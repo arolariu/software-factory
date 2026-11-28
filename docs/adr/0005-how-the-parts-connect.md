@@ -69,8 +69,14 @@ flowchart LR
    - **Change notices carry no sequence.** After any reconnect, the page re-reads the summaries it shows.
    - **The server keeps streams healthy.** It sends a periodic heartbeat comment so idle proxies keep the stream open. It ends every stream when it starts draining.
    - **GitHub-managed run pages** subscribe the same way. They receive change notices from the observer's polls, but no activity feed.
+   - **Streams follow access.** Delivery and replay make the same checks as private REST reads: a valid portal session, and repository access verified within the last 15 minutes. When either fails, the server sends the problem code (`AUTH_REQUIRED`, `ACCESS_DENIED` or `ACCESS_UNVERIFIED`) as a final event and closes the stream. The portal clears the affected views and counts, as it does when a read fails the same way.
    - **When streaming is unavailable,** the portal polls the same reads and says how old its data is.
    - **Streams carry normalized activity only:** no transcripts, prompts or tokens.
+   - **The route.** Accepting this decision adds `GET /api/events` to the internal API.
+     - **Scope:** the requester's change notices, plus one run's activity when `run` names a run the requester can read. `after` sets where replay starts.
+     - **Authentication and errors:** the same as any private read. A problem found before the stream opens gets the same status and problem code as a read. A later one ends the stream, as above.
+     - **Caching:** `Cache-Control: no-store`.
+     - **Superseded rules:** the [internal API](../superpowers/specs/2026-11-26-internal-api-design.md)'s "the UI observes progress with ordinary authenticated GETs" becomes the fallback. The [Active Sessions design](../superpowers/specs/2026-11-26-active-sessions-attention-design.md)'s "no event log" gives way to the bounded activity log each run keeps.
 8. **Durable effects.** Every external effect is reserved in SQLite before it is made, then confirmed by its exact provider reference. The effects are:
    - creating or resuming a session;
    - filing an issue, a sub-issue link or a blocked-by link;

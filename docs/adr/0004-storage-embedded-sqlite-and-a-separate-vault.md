@@ -21,8 +21,8 @@ The decision covers:
   - better-sqlite3, synchronous and in-process, with its bundled native binary.
   - The server refuses to start unless the database is in WAL mode, and foreign keys are always on.
 - **Location.**
-  - The data directory is private to the server's user, on a host-local filesystem: ext4, XFS, Btrfs or ZFS in the container.
-  - Network shares and memory-backed mounts are refused.
+  - In the container, the data directory must be private to the server's user and on a host-local ext4, XFS, Btrfs or ZFS filesystem. The server checks this at start-up and refuses anything else, including network shares and memory-backed mounts.
+  - On the desktop and under `npm start`, the same rule holds but nothing enforces it: the server checks only that the directory exists and is writable. The desktop supervisor uses a per-user data directory and only resolves its path. `npm start` defaults to a `data` directory beside `dist`. Keep both on a local disk, never on a network share.
   - The whole directory is mounted, because WAL keeps `-wal` and `-shm` files beside the database.
 - **One writer.** An exclusive lock on `.factory-instance.sqlite` allows one running instance per data directory. A replacement starts only after the old instance has stopped.
 - **Migrations.**
@@ -73,7 +73,7 @@ The decision covers:
 - **No horizontal scaling,** and no overlapping replicas during upgrades.
 - **The synchronous driver blocks the event loop for the duration of a query.** Queries stay indexed and paginated, and transactions stay short.
 - **Migrations only move forward.** Rolling back an image needs a compatible backup from before the upgrade.
-- **Losing the vault key loses the stored grants, not the factory's records.** The requester signs in again and reconnects.
+- **Losing the vault key locks the instance.** The server refuses to start while the vault exists without its matching key, so reconnecting can't recover it. Recovery means restoring the escrowed key.
 - **Runs add their tables through new migrations,** under the invariants in the [GitHub team runs design](../superpowers/specs/2026-11-28-github-team-runs-design.md#records-and-invariants).
 
 For details, see the [storage and container design](../superpowers/specs/2026-11-26-storage-and-container-design.md#sqlite-schema), the [backend system design](../superpowers/specs/2026-11-26-backend-system-design.md#sqlite-and-runtime-lifecycle), the [container image](../superpowers/specs/2026-11-26-docker-image-design.md#deployment-contract) and the [diagrams](../architecture/software-factory/README.md).

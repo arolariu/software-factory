@@ -145,8 +145,8 @@ So Home is the one canonical list of what needs the requester. Active Sessions k
    | --- | --- |
    | Planning | `planning` or `filing` |
    | Plan approval | `awaiting_approval` |
-   | Building | `working`, while any piece is implementing or revising |
-   | In review | `working`, once every remaining piece is in review or ready |
+   | Building | `working`, while any piece is `filed`, `implementing` or `revising`, or no piece is `in_review` |
+   | In review | `working`, while at least one piece is `in_review` and none is `filed`, `implementing` or `revising`. Blocked and ready pieces may remain. |
    | Ready for review | `ready_for_review` or `waiting_for_merge` |
 
    Runs that need a reconnect, a recovery or a retry, and runs that are stopping, show that state instead of a stage. They count only under **All**.
@@ -239,7 +239,7 @@ On a new instance, a short checklist leads the page until each step is done: con
 
 ![GitHub-managed run with a piece blocked on GitHub](mockups/06-run-github-managed-blocked.png)
 
-- **No live stream.** GitHub-managed work shows "Status from GitHub, 12 s ago" and **Open on GitHub** instead. **Check GitHub status** asks the observer to poll this run now, within the same rate budget.
+- **No activity feed.** The page still receives change notices when the observer's polls find a change, and shows "Status from GitHub, 12 s ago" and **Open on GitHub**. **Check GitHub status** asks the observer to poll this run now, within the same rate budget.
 - **Blockers name their way out:**
   - **Workflow changes need your approval on GitHub** links to the PR.
   - **Copilot is waiting for you** links to the session on GitHub. The factory never answers for the requester.
@@ -267,7 +267,7 @@ Every run that hasn't ended appears in **Runs in progress**. The run states that
 | `awaiting_approval` | Plan ready for you | Plan approval | **Review plan** |
 | `filing` | Filing pieces | Planning | **Open run** |
 | `working` | Working | Building or In review | **Open run** |
-| `waiting_for_merge` | Waiting for your merge | Ready for review | **Review PR** |
+| `waiting_for_merge` | Waiting for your merge | Ready for review | **Review PRs** |
 | `ready_for_review` | Ready for review | Ready for review | **Review PRs** |
 | `needs_attention` | Needs you | none | The named way out, such as **Retry planning** |
 | `needs_auth` | Reconnect required | none | **Reconnect** |
@@ -284,9 +284,9 @@ The server computes every item with these rules. That keeps Home, the header cou
 | Plan approval | Run | `awaiting_approval` | Plan ready | Plan ready for you | **Review plan** | Amber |
 | Copilot waiting | Piece | Its session waits for the requester | Copilot is waiting | Copilot is waiting for you | **Answer on GitHub** | Amber |
 | Checks approval | Piece | A held workflow run on a PR that changes workflow files | Checks need approval | Workflow changes need your approval on GitHub | **Approve checks on GitHub** | Amber |
-| Merge needed | Run | `waiting_for_merge` | Merge needed | Waiting for your merge | **Review PR** | Amber |
-| Retry | Run or piece | Planning, an implementer or a reviewer failed | Needs you | The failure, in words | **Retry planning**, **Retry piece** or **Retry review** | Amber |
-| PR ready | Piece | The piece is ready, with or without open findings | Ready for review | Ready for review | **Review PR** | Neutral |
+| Merge needed | Piece | The run is `waiting_for_merge`, this piece's PR is ready, and another piece waits for it to merge | Merge needed | Waiting for your merge | **Review PR** | Amber |
+| Retry | Run or piece | Planning, an implementer or a reviewer failed, or a prerequisite PR was closed without merging | Needs you | The failure, in words | **Retry planning**, **Retry piece** or **Retry review** | Amber |
+| PR ready | Piece | The piece is ready, with or without open findings, and isn't Merge needed | Ready for review | Ready for review | **Review PR** | Neutral |
 | Reconnect | Run | `needs_auth` | Reconnect required | Reconnect required | **Reconnect** | Neutral |
 | Recovery | Run or piece | An effect's outcome is uncertain | Needs recovery | Needs recovery, naming the effect | **Recheck** | Neutral |
 
@@ -298,8 +298,10 @@ The server computes every item with these rules. That keeps Home, the header cou
 
 ### Freshness and failure
 
-- **Every read view shows the time of its last successful read.** A failed refresh keeps the last rows, marks them stale, and offers **Retry**.
-- **A first load shows a skeleton.** Later refreshes keep known rows visible.
+- **Every read view shows the time of its last successful read.**
+  - A transient failure keeps the last rows, marks them stale, and offers **Retry**.
+  - An authorization failure clears the affected rows and counts instead, and says how to regain access. This covers being signed out, and repository access being denied or unverified.
+- **A first load shows a skeleton.** Later refreshes keep known rows visible while they load.
 - **Empty and failed reads look different.** "No open issues" appears only after a successful empty read. A failed read says what failed and how to recover.
 - **Errors say what happened and what to do next.** Examples:
   - "Repository access was denied. Reconnect it in Settings."
@@ -315,6 +317,7 @@ The server computes every item with these rules. That keeps Home, the header cou
 - **The header count and Home update from change notices.** They never need a page reload.
 - **GitHub-managed run pages** update when the observer's polls find a change. They have no activity feed.
 - **When the stream drops,** the page keeps what it has, shows **Reconnecting… live updates are paused** after a short debounce, and catches up when it reconnects.
+- **When access ends,** the stream closes and the page clears the private rows and counts it showed, as an authorization failure on a read does.
 - **If streaming is unavailable,** the page polls and says how old its data is.
 - **Nothing refreshes while the tab is hidden.** Returning to the tab triggers one refresh.
 
