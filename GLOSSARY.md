@@ -1,11 +1,11 @@
 # Software Factory
 
-Software Factory connects a requester's repositories and coordinates GitHub Copilot cloud agents that work on their issues, so the requester decides on plans and pull requests instead of doing the work.
+Software Factory connects a requester's repositories and coordinates GitHub Copilot agents that work on their issues, so the requester decides on plans and pull requests instead of doing the work.
 
 ## Runs
 
 **Run**:
-One parent issue worked on by a team of Copilot cloud agents, from a plan to draft pull requests, owned by one requester.
+One parent issue worked on by a team of Copilot agents, from a plan to draft pull requests, owned by one requester.
 _Avoid_: Task (the earlier single-session unit), job, swarm
 
 **Plan revision**:
@@ -17,7 +17,7 @@ One approved unit of a run's plan, filed as a sub-issue of the parent issue and 
 _Avoid_: Subtask, chunk, work package
 
 **Session**:
-One Copilot cloud agent working for a run in a single role.
+One Copilot agent working for a run in a single role, on GitHub-hosted compute or, in BYOC, on a runner.
 _Avoid_: Agent task (GitHub's API term), worker, job
 
 **Planner**:
@@ -34,7 +34,7 @@ _Avoid_: Auditor, checker
 One reviewer verdict on one head revision of a piece's pull request, plus the follow-up it triggers.
 
 **Work mode**:
-How a run's implementation work gets done on GitHub: **GitHub-managed** or **factory-managed**, chosen per run.
+How a run's work gets done, chosen per run: **GitHub-managed** or **factory-managed** implementation on GitHub-hosted Copilot, or **BYOC**, where a runner runs every session.
 _Avoid_: Implementer mode, mode A, mode B
 
 **GitHub-managed**:
@@ -44,6 +44,10 @@ _Avoid_: GitHub assignment, native mode
 **Factory-managed**:
 The work mode in which the factory creates and manages Copilot cloud sessions itself.
 _Avoid_: Factory sessions, live mode
+
+**BYOC**:
+Bring your own compute: the work mode in which a runner on the requester's own compute runs all of a run's sessions, each with its loadout. It works for any git repository.
+_Avoid_: Self-hosted mode, runner mode
 
 ## People
 
@@ -77,10 +81,33 @@ _Avoid_: Refresh (re-reading what the factory already stored), import
 A delegation the requester gave the instance's GitHub App for one purpose: signing in, a connection, or Copilot.
 _Avoid_: Token, credential, PAT
 
+## Skills and tools
+
+**Skill**:
+A named set of instructions in the Agent Skills format, a `SKILL.md` with optional files, kept and versioned in the instance's skill store.
+_Avoid_: Playbook, prompt pack
+
+**MCP server**:
+A versioned definition, kept in the instance's MCP server store, of how to start or reach one Model Context Protocol server, with its secrets and the tools it exposes.
+_Avoid_: MCP connection (a connection is a repository link), connector, integration
+
+**Built-in**:
+A skill or MCP server that ships with a release of Software Factory, read-only and versioned by release.
+_Avoid_: System skill, default skill
+
+**Loadout**:
+The skills and tools one role receives in a run, pinned to exact versions when the run starts and never changed afterwards. A requester's default loadouts are where each run's loadouts start.
+_Avoid_: Capability set, toolkit, bundle, selection
+
 ## Layers
 
 **Coordination layer**:
 The factory's part of a run: decisions, evidence, receipts and measured cost. It never runs repository code.
 
 **Execution layer**:
-GitHub-hosted Copilot compute and the repository, where sessions run and where their branches and pull requests live.
+Where sessions run and where their branches and pull requests live: GitHub-hosted Copilot compute or, in BYOC, a runner on the requester's own compute, plus the repository.
+_Avoid_: Compute layer
+
+**Runner**:
+A program defined by Software Factory, installed on compute the requester provides and connected to the instance, that runs BYOC sessions in microVMs.
+_Avoid_: Worker, agent host
