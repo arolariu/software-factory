@@ -11,7 +11,7 @@ export function linkEvidence(input: {
   const { task, pull, closing, expected } = input;
   if (task.creatorId !== expected.requesterId) return { linked: false, reason: 'other_requester' };
   if (task.pullNumbers.length === 0) return { linked: false, reason: 'no_pull_artifact' };
-  if (pull === null) return { linked: false, reason: 'pull_missing' };
+  if (pull === null || !task.pullNumbers.includes(pull.number)) return { linked: false, reason: 'pull_missing' };
   if (pull.headRepoId !== expected.repoId) return { linked: false, reason: 'other_repository' };
   if (!closing.includes(expected.issueNumber)) return { linked: false, reason: 'not_closing' };
   return { linked: true, pull };

@@ -32,6 +32,17 @@ it('reports a PR that does not exist', () => {
   expect(linkEvidence({ task, pull: null, closing: [57], expected })).toEqual({ linked: false, reason: 'pull_missing' });
 });
 
+it("refuses a PR that is not one of the task's pull artifacts", () => {
+  expect(linkEvidence({ task, pull: { ...pull, number: 99, url: 'https://github.com/octo/app/pull/99' }, closing: [57], expected }))
+    .toEqual({ linked: false, reason: 'pull_missing' });
+});
+
+it("links a PR from any of the task's pull artifacts", () => {
+  const second = { ...pull, number: 62, url: 'https://github.com/octo/app/pull/62' };
+  expect(linkEvidence({ task: { ...task, pullNumbers: [61, 62] }, pull: second, closing: [57], expected }))
+    .toEqual({ linked: true, pull: second });
+});
+
 it('refuses a PR whose head is in another repository', () => {
   expect(linkEvidence({ task, pull: { ...pull, headRepoId: '99' }, closing: [], expected }))
     .toEqual({ linked: false, reason: 'other_repository' });

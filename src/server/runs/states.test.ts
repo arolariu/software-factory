@@ -63,6 +63,15 @@ it('needs attention when a blocked piece waits on a prerequisite that a merge ca
   ])).toBe('needs_attention');
 });
 
+it.each([
+  { situation: 'a blocker and every prerequisite merged', prerequisite: 'merged', blocker: 'effect_uncertain' },
+  { situation: 'a blocker and a ready prerequisite', prerequisite: 'ready', blocker: 'effect_uncertain' },
+  { situation: 'every prerequisite merged', prerequisite: 'merged', blocker: null },
+] as const)('needs attention, not waiting_for_merge, for a blocked piece with $situation', ({ prerequisite, blocker }) => {
+  expect(deriveWorkingState([piece('p1', { state: prerequisite }), piece('p2', { state: 'blocked', blocker, dependsOn: ['p1'] })]))
+    .toBe('needs_attention');
+});
+
 it('offers plan decisions only while awaiting approval', () => {
   expect(runActions({ run: run({ state: 'awaiting_approval' }), revisions: [revision(1)], pieces: [] })).toEqual({
     approve: { available: true }, requestChanges: { available: true }, reject: { available: true },

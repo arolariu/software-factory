@@ -23,14 +23,16 @@ export function isTerminal(state: RunState): boolean {
 
 export function deriveWorkingState(pieces: readonly PieceRecord[]):
   'working' | 'waiting_for_merge' | 'ready_for_review' | 'completed' | 'needs_attention' {
-  const mergedOrReady = new Set(pieces.filter(({ state }) => state === 'merged' || state === 'ready').map(({ pieceId }) => pieceId));
+  const stateOf = new Map(pieces.map(({ pieceId, state }) => [pieceId, state]));
+  const waitsOnlyForMerges = ({ state, blocker, dependsOn }: PieceRecord) => {
+    const unmerged = dependsOn.filter((id) => stateOf.get(id) !== 'merged');
+    return state === 'blocked' && blocker === null && unmerged.length > 0 && unmerged.every((id) => stateOf.get(id) === 'ready');
+  };
   const remaining = pieces.filter(({ state }) => state !== 'merged' && state !== 'closed');
   if (remaining.length === 0) return 'completed';
   if (remaining.every(({ state }) => state === 'ready')) return 'ready_for_review';
   if (remaining.some(({ state, blocker }) => progressing.has(state) && blocker === null)) return 'working';
-  if (remaining.some(({ state, dependsOn }) => state === 'blocked' && dependsOn.every((id) => mergedOrReady.has(id)))) {
-    return 'waiting_for_merge';
-  }
+  if (remaining.some(waitsOnlyForMerges)) return 'waiting_for_merge';
   return 'needs_attention';
 }
 

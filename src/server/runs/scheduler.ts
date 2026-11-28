@@ -1,8 +1,10 @@
-import { runLimits, type PieceRecord } from './types.js';
+import { runLimits, type PieceRecord, type PieceState } from './types.js';
+
+const slotHolders: readonly PieceState[] = ['implementing', 'in_review', 'revising'];
 
 export function startablePieces(pieces: readonly PieceRecord[], maxParallel: number = runLimits.maxParallel): PieceRecord[] {
   const merged = new Set(pieces.filter((piece) => piece.state === 'merged').map((piece) => piece.pieceId));
-  const busy = pieces.filter((piece) => piece.state === 'implementing' || piece.state === 'revising').length;
+  const busy = pieces.filter((piece) => slotHolders.includes(piece.state)).length;
   return pieces
     .filter((piece) => (piece.state === 'filed' || piece.state === 'blocked') && piece.blocker === null &&
       piece.dependsOn.every((id) => merged.has(id)))

@@ -25,11 +25,18 @@ it('holds back pieces with an unmerged prerequisite, a blocker, or no issue yet'
   expect(startablePieces(pieces)).toEqual([]);
 });
 
-it('starts at most 3 pieces at once, counting those implementing or revising', () => {
+it('starts at most 3 pieces at once, counting those implementing, revising or in review', () => {
   const filed = [piece('p5', 5), piece('p6', 6), piece('p7', 7), piece('p8', 8)];
   expect(ids(startablePieces(filed))).toEqual(['p5', 'p6', 'p7']);
-  const busy = [piece('p1', 1, { state: 'implementing' }), piece('p2', 2, { state: 'revising' }), piece('p3', 3, { state: 'in_review' })];
+  const busy = [
+    piece('p1', 1, { state: 'implementing' }), piece('p2', 2, { state: 'revising' }), piece('p3', 3, { state: 'ready', prNumber: 63 }),
+  ];
   expect(ids(startablePieces([...busy, ...filed]))).toEqual(['p5']);
+});
+
+it('leaves no free slot while 3 pieces are in review', () => {
+  const inReview = [1, 2, 3].map((ordinal) => piece(`p${ordinal}`, ordinal, { state: 'in_review', prNumber: 60 + ordinal }));
+  expect(startablePieces([...inReview, piece('p4', 4), piece('p5', 5)])).toEqual([]);
 });
 
 it('honours a smaller parallel limit', () => {
