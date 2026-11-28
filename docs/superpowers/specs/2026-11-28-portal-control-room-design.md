@@ -170,7 +170,7 @@ The other four candidates weren't dealt: a queue with a detail pane, an attentio
 **Top bar.** It is 44px tall, in the lilac header colour.
 
 - The scope picker, then search. On the right: freshness, the needs-you pill, credits this week and the account menu (account, Copilot account, sign out).
-- The needs-you pill always counts every repository. Selecting it opens Runs filtered to Needs you.
+- The needs-you pill counts runs with at least one pending item, across every repository whose access is checked. While any repository is unchecked, it reads "≥ 3" and names the unchecked repositories on hover. Selecting it opens Runs › Needs you across all repositories, clearing the scope and any other filters.
 - Credits this week reads "≥ 46.2" when any session hasn't reported. Selecting it opens Insights.
 
 **Repository scope.** The requester chose the picker. Its behavior is *(designer's call)*:
@@ -203,7 +203,11 @@ The Overview answers three questions in one look: what needs me, what is moving,
    - PRs merged, plus those closed unmerged;
    - credits, marked "≥" with the number of sessions that haven't reported;
    - median credits per merged PR, with its sample size.
-2. **Needs you** lists every item the person owes, by type: Plan approval, Question, Held CI, Reconnect, Recovery or Review rounds used up. Each row shows the run, what is needed and its age, plus one primary action that opens the right place (Review plan, Answer, Recheck). A factory-managed session's question can be answered in place. A GitHub-managed session's question opens on GitHub, because the factory can't read it. Only decision types are amber; Reconnect, Recovery and retries use the neutral outline with explicit words. When the scope hides items, a row says how many there are and links to them.
+2. **Needs you** lists every pending item, so one run can appear more than once. The pill and the rail count runs instead. Item types:
+   - **Decisions:** Plan approval, Question and Held CI.
+   - **Actions:** Retry planning, Retry piece, Retry review, Recheck, Reconnect and Check access, which appears once per repository whose access is unchecked.
+
+   Each row shows the run, what is needed and its age, plus one primary action that opens that exact item on the run page (Review plan, Answer, Recheck, and so on). A factory-managed session's question can be answered in place. A GitHub-managed session's question opens on GitHub, because the factory can't read it. Only decisions are amber; actions use the neutral outline with explicit words. When the scope hides items, a row says how many there are and links to them.
 3. **Runs in flight** shows up to 8 runs, closest to done first, with stage, a pieces bar, credits and age. "All runs" opens Runs. The cap keeps the Overview from becoming the list.
 4. **Credits by day** for the period. Today is shaded as partial, with a note when totals are a lower bound.
 5. **Models used:** each model's share of measured credits, by role.
@@ -247,7 +251,7 @@ Runs is the full list of the person's runs in scope. It replaces Active Sessions
 - **Filters,** each with a count: state family, repository (when the scope is All), work mode, model, "has failed checks" and "used every review round". Search by title or number. Sort by age, credits or last event.
 - **Saved views** keep a name, filters, sort and column choice. They're personal, stored in the browser for now, and shareable as a URL. A view shows a "modified" marker after changes *(designer's call)*.
 - **Bulk Stop:** selecting rows (X, or the checkbox column) shows a bulk bar with Stop runs. Its confirmation repeats the count, the filter and what stopping does, for example "Stop 4 runs matching Working · web-portal?" *(designer's call)*.
-- **Rows:** a row opens the run page. Rows in Needs you also show their primary action inline: Review plan, Answer or Recheck.
+- **Rows:** a row opens the run page. Rows in Needs you also show the primary action for their oldest pending item inline (Review plan, Answer or Recheck), with "+1 more" when the run has others.
 - **Density:** compact rows of about 32px.
 
 Runs, the run page and the run modules on the Overview arrive after #17 merges. Today's tasks aren't shown as runs: they exist only in the developer trial, so a bridge isn't worth building *(designer's call)*.
@@ -266,14 +270,24 @@ The URL is `/runs/{runId}`, with `#piece-2`, `#session-…` and `#event-…` anc
 - The current station is blue. A station waiting on the person is amber. Future stations are hollow.
 - Build, Review and Merge also show how many pieces are at that station.
 
-**What needs you** is pinned above everything else, in one of these forms:
+**What needs you** is pinned above everything else. The run's pending items are listed oldest first, each with its own anchor (`#pending-…`), so a Needs you row opens the exact item. With one item, it is shown expanded. With several, the first is expanded and the rest show one line each.
+
+Decisions are amber:
 
 - **Plan approval:** the plan summary and revision ("Revision 2 of 3"), with Approve plan, Request changes… (which requires a note) and Reject (red, confirmed). Approve says what comes next: "Files 3 sub-issues as you, then starts up to 3 implementers." If the plan changed after the page loaded, the decision is refused and the page says "Plan changed, review again". This is #17's `409 PLAN_REVISION_CHANGED`.
 - **Question,** for a factory-managed session: the piece and role asking, the question, its age, a reply box and Send answer. The box says "Answering resumes the session and uses credits." Open session links to GitHub. The person types the answer, so this isn't the factory answering on their behalf, which #17 rules out *(designer's call)*.
 - **Question,** for a GitHub-managed session: "Copilot is waiting for you on GitHub", with Open session. The agent tasks API returns no agent output, so the factory can't show the question.
 - **Held CI with workflow changes:** the PR and the reason, with a link to approve it on GitHub.
+
+Actions use the neutral outline. They cover every blocker in #17:
+
+- **Planning needs a retry:** the planner failed, or returned an invalid plan twice. The card shows the planner's summary and offers Retry planning, which resumes the planner or starts a new one. Revision numbering continues, and the 3-revision limit still applies. Reject and Stop run stay available.
+- **Piece needs a retry:** the implementer failed (with the error GitHub reported), or a prerequisite PR was closed without merging, so the pieces that depend on it stay blocked. Retry piece acts only once the old session is terminal.
+- **Review needs a retry:** the reviewer session failed. Retry review starts a new reviewer on the current head.
 - **Reconnect:** the grant that expired, with a link to Settings.
-- **Recovery:** the effect whose outcome is unknown, with Recheck.
+- **Recovery:** the effect, on a piece or on the whole run, whose outcome is unknown, with Recheck.
+
+A piece that has used every review round isn't blocked: #17 makes it "ready with open findings". It shows as "Ready · 2 open findings" in Pieces, and the findings stay listed there for the person's PR review.
 
 **Tabs.** Pieces is the default once pieces exist; Plan is the default while planning or waiting for approval.
 
@@ -396,9 +410,9 @@ Existing flows keep their behavior. Their routes may move under `/settings`.
 | Needs your decision | Amber fill and ink, with a label | `awaiting_approval` | A piece blocked on your answer (#17's `waiting_for_user` blocker) | `waiting_for_user` |
 | Needs your action | Neutral outline with explicit words | `needs_attention` (for example "Planning needs a retry"), `needs_auth`, `needs_recovery` | `needs_recovery` | — |
 | Working | Blue fill and ink | `planning`, `filing`, `working` | `implementing`, `in_review`, `revising` | `queued`, `in_progress` |
-| Ready | Green fill and ink | `ready_for_review`, `waiting_for_merge` ("Merge #61 to continue") | `ready` | — |
+| Ready | Green fill and ink | `ready_for_review`, `waiting_for_merge` ("Merge #61 to continue") | `ready`, including "Ready · 2 open findings" | — |
 | Done | Green ink, no fill | `completed` | `merged` | `completed` |
-| Waiting | Slate fill and ink | — | `filed`, `blocked` (with the reason) | `idle` |
+| Waiting | Slate fill and ink | `stopping` ("Stopping · 2 sessions still running on GitHub", linking each one) | `filed`, `blocked` (with the reason) | `idle` |
 | Stopped | Slate ink, no fill | `stopped`, `rejected` | `closed` | `cancelled` |
 | Failed | Red fill and ink | `failed` | `failed` | `failed`, `timed_out` |
 | Unknown | Dashed outline, muted ink | Any unverified or unrecognized state | Same | Same |
@@ -538,7 +552,9 @@ Building starts after #17 merges, so the two efforts never rewrite the same comp
 
 - At 1080 × 720 and 1440 × 900, no page scrolls horizontally.
 - At 1080 × 720, the Overview's summary strip and Needs you are above the fold. At 1440 × 900, Needs you, Runs in flight and the charts are too.
-- From any page, every needs-you item opens in at most two clicks. The needs-you count is the same on every page and in every scope.
+- From any page, every needs-you item opens in at most two clicks. The needs-you count is the same on every page and in every scope, and selecting the pill clears the scope.
+- When two pieces of one run wait at the same time, both items are pinned, and each Needs you row opens its own item.
+- While a repository's access is unchecked, the pill reads "≥", and Needs you lists a Check access item for that repository.
 - With the scope narrowed, items in other repositories are counted and linked, never silent.
 - A repository whose access lapses drops out with "Check access", while the rest of the page and its totals ("2 of 3 repositories") remain.
 - No screen shows 0 for an unmeasured value. Totals that include silent sessions show "≥".
