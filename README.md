@@ -121,12 +121,12 @@ The terminal asks you to type `run proofs on OWNER/REPOSITORY`, then to approve 
 | 2 | A factory-managed implementer's task lists a pull request that closes its sub-issue. If the session only pushes a branch, the proof fails and says so. |
 | 3 | A reviewer session on the pull request's branch returns a valid verdict and leaves the head unchanged. |
 | 4 | Resuming the implementer with findings moves the head of the same pull request. |
-| 5 | Sub-issues and a dependency are created, Copilot is assigned with a model and instructions, its task links to a pull request that closes the sub-issue, and an `@copilot` comment moves that pull request's head. |
+| 5 | Sub-issues and a dependency are created, Copilot is assigned with a model and instructions, its task links to a pull request that closes the sub-issue, and an `@copilot` comment moves that pull request's head. When the agent tasks API reports the models of the task's sessions, the requested model must be among them; the receipt says whether they were reported. |
 | 6 | The agent tasks API reports usage for the sessions of Proofs 1 to 5, in the same credit units as the SDK's samples. |
 | 7 | Three implementer sessions are in progress at once within 10 minutes. |
 | 8 | Aborting a running session through the SDK brings its task to a terminal state within 5 minutes. |
 | 9 | A new session started on the pull request's head branch commits to it, and its task lists only that pull request. |
-| 10 | A held workflow run is approved and leaves the held state, and the checks read awaiting approval, then pending, then the runs' outcome, never none or passed while a run is still going. |
+| 10 | A held workflow run is approved and leaves the held state, and the checks read awaiting approval, then pending (even before the approved runs create their check runs), then the runs' outcome. |
 
 Every proof that waits for a turn also checks how polling behaves: each read resumes the session from a fresh SDK runtime, so the session's events must gain no `session.resume` events, and a later read must show the same final reply. The receipt also records the turn's shape: split assistant messages, missing interaction IDs and out-of-order events. Proof 10 never approves a run on a pull request that changes `.github/workflows/` or whose file list is incomplete.
 

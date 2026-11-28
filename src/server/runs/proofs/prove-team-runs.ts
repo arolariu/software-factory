@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import Type from 'typebox';
 import { ApiFailure } from '../../http/problems.js';
 import { authorizeCopilotCheck } from '../../identity/copilot-access.js';
 import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
@@ -12,7 +13,7 @@ import type { CloudEvent } from '../../tasks/cloud-launch.js';
 import { createSessionPort } from '../copilot/sessions.js';
 import { createAgentTasks } from '../github/agent-tasks.js';
 import { createGitHubPort } from '../github/github-port.js';
-import { createGitHubRest } from '../github/rest.js';
+import { createGitHubRest, payload, type GitHubRest } from '../github/rest.js';
 import { pickReviewer } from '../models.js';
 import { proofs, type ProofContext, type ProofReceipt } from './proof-steps.js';
 
@@ -37,6 +38,10 @@ interface ProofOptions {
 const createToolsSdk = createSdk as RuntimeFactory<Awaited<ReturnType<typeof createSdk>> & SessionToolsClient>;
 const deadlineMs = 1_800_000;
 const readTimeoutMs = 30_000;
+const agentTasksVersion = '2026-03-10';
+const taskSessions = Type.Object({
+  sessions: Type.Optional(Type.Array(Type.Object({ model: Type.Optional(Type.Union([Type.String(), Type.Null()])) }))),
+});
 const canonicalRepo = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})$/;
 const githubId = /^[1-9][0-9]{0,19}$/;
 const publicClientId = /^[A-Za-z0-9_.-]+$/;
@@ -97,6 +102,15 @@ async function chooseModels(token: string, model: string | undefined, reviewerMo
   const implementer = model ?? enabled[0];
   return implementer === undefined
     ? null : { model: implementer, reviewerModel: reviewerModel ?? pickReviewer(implementer, enabled).model };
+}
+
+// The agent tasks API reports each session's model, which the AgentTask adapter leaves out, so the raw task is read here.
+export function taskModelReader(rest: GitHubRest, owner: string, name: string) {
+  const tasks = `/agents/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/tasks`;
+  return async (taskId: string): Promise<string[]> => {
+    const { data } = await rest.request('GET', `${tasks}/${encodeURIComponent(taskId)}`, { apiVersion: agentTasksVersion });
+    return (payload(taskSessions, data).sessions ?? []).flatMap(({ model }) => (model ? [model] : []));
+  };
 }
 
 export function sdkSessionTools(token: string, expectedLogin: string,
@@ -164,6 +178,7 @@ export async function runProofCli(argv: string[], env: NodeJS.ProcessEnv, io: Pr
     },
     repo: { owner, name, id: repository.id, defaultBranch: repository.defaultBranch }, viewer, ...models,
     newId: randomUUID, now: Date.now, sleep: wait, deadlineMs, log: io.show, ...sdkSessionTools(token, viewer.login),
+    taskModels: taskModelReader(rest, owner, name),
   };
   const selected = proofs.filter(({ id }) => options.selected.includes(id));
   io.show(`Running proofs ${selected.map(({ id }) => id).join(', ')} on ${target} as ${viewer.login}: ` +

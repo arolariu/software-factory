@@ -1,6 +1,6 @@
 import { ApiFailure } from '../../http/problems.js';
 import type { CloudEvent } from '../../tasks/cloud-launch.js';
-import { classifyChecks, heldRunsFor, isHeldRun, touchesWorkflows } from '../checks.js';
+import { classifyChecks, heldRunsFor, isHeldRun, runningRunsFor, touchesWorkflows } from '../checks.js';
 import { isCopilotLogin, linkEvidence } from '../evidence.js';
 import { followUp, implementerInstructions, marker, pieceIssueBody, plannerPrompt, reviewerPrompt } from '../instructions.js';
 import { parsePlan } from '../plan.js';
@@ -15,7 +15,9 @@ export interface ProofContext { ports: RunPorts; repo: { owner: string; name: st
   sleep: (ms: number) => Promise<void>; deadlineMs: number; log: (line: string) => void;
   abortSession(sessionId: string): Promise<void>;
   // Resumes the session the way every poll does, so its events also show what the polls left behind.
-  sessionEvents(sessionId: string): Promise<CloudEvent[]> }
+  sessionEvents(sessionId: string): Promise<CloudEvent[]>;
+  // The models the agent tasks API reports for a task's sessions, which AgentTask leaves out.
+  taskModels(taskId: string): Promise<string[]> }
 export interface ProofReceipt { proof: number; title: string; passed: boolean; observedAt: string;
   evidence: Record<string, string | number | boolean | null>; problem: string | null }
 
@@ -142,10 +144,13 @@ async function taskState({ ctx }: Probe, sessionId: string): Promise<string> {
   return (await ctx.ports.tasks.task(sessionId))?.state ?? 'missing';
 }
 
-async function checksState(github: GitHubPort, headSha: string, heldRuns: number): Promise<ChecksState> {
+// Classifies the head's checks the way the reviewing phase does, from one read of its workflow runs.
+async function checksState(github: GitHubPort, headSha: string, runs: readonly WorkflowRunInfo[]): Promise<ChecksState> {
   const checkRuns = await github.checkRuns(headSha);
   const statuses = await github.statuses(headSha);
-  return classifyChecks({ checkRuns, statuses, heldRuns }).state;
+  return classifyChecks({
+    checkRuns, statuses, heldRuns: heldRunsFor(runs, headSha).length, runningRuns: runningRunsFor(runs, headSha).length,
+  }).state;
 }
 
 // The shape of one turn in a session's events: types, counts and order only, never content.
@@ -355,7 +360,7 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
       baseBranch: ctx.repo.defaultBranch, model: ctx.model,
       instructions: implementerInstructions({ workMode: 'github_managed', piece, issueNumber: issue.number, parentNumber, planSummary }),
     });
-    probe.note({ model: ctx.model });
+    probe.note({ requestedModel: ctx.model });
     await probe.until(`Copilot among #${issue.number}'s assignees`, async () =>
       ((await github.issue(issue.number))?.assigneeLogins.some(isCopilotLogin) ? true : null));
     probe.note({ copilotAssigned: true });
@@ -378,6 +383,10 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
       return task !== null && !runningStates.includes(task.state) ? task : null;
     });
     probe.note({ taskState: finished.state });
+    // Read before the @copilot follow-up, whose own session needn't use the assignment's model.
+    const observedModels = await probe.until("the models of Copilot's task", () => ctx.taskModels(found.task.id));
+    const modelObservable = observedModels.length > 0;
+    probe.note({ observedModels: modelObservable ? observedModels.join(',') : null, modelObservable });
     const before = await readOpenPull(probe, found.pull.number);
     probe.note({ headBefore: before.headSha });
     probe.step(`mentioning @copilot on pull request #${found.pull.number}`);
@@ -387,6 +396,9 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
     }));
     probe.note({ commentId: comment.id });
     await headMoved(probe, found.pull.number, before.headSha);
+    // Checked last, so a run also learns whether the @copilot follow-up works.
+    check(!modelObservable || observedModels.includes(ctx.model),
+      `Copilot's task ran ${observedModels.join(', ')}, not the requested ${ctx.model}`);
   }),
 
   proof(6, 'Tasks API reports usage for every session', async (probe, prior) => {
@@ -515,11 +527,12 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
     const prNumber = priorNumber(prior, 5, 'prNumber') ?? priorNumber(prior, 2, 'prNumber');
     check(prNumber !== null, 'Proof 10 needs the Copilot pull request of Proof 5 or Proof 2; run one of them first');
     probe.note({ prNumber });
-    const { headSha, held } = await probe.until(`a held workflow run on pull request #${prNumber}`, async () => {
+    const { headSha, runs, held } = await probe.until(`a held workflow run on pull request #${prNumber}`, async () => {
       const pull = await github.pull(prNumber);
       check(pull !== null && pull.state === 'open', `Pull request #${prNumber} is gone or closed`);
-      const runs = heldRunsFor(await github.workflowRuns(pull.headSha), pull.headSha);
-      return runs.length > 0 ? { headSha: pull.headSha, held: runs } : null;
+      const current = await github.workflowRuns(pull.headSha);
+      const heldNow = heldRunsFor(current, pull.headSha);
+      return heldNow.length > 0 ? { headSha: pull.headSha, runs: current, held: heldNow } : null;
     });
     const [run] = held as [WorkflowRunInfo, ...WorkflowRunInfo[]];
     probe.note({
@@ -527,7 +540,7 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
       event: run.event, heldBy: run.conclusion === 'action_required' ? 'conclusion' : 'status',
     });
     probe.step('reading the checks on the held head');
-    const before = await checksState(github, headSha, held.length);
+    const before = await checksState(github, headSha, runs);
     probe.note({ checksBeforeApproval: before });
     probe.step(`reading the files of pull request #${prNumber}`);
     const touches = touchesWorkflows(await github.pullFiles(prNumber));
@@ -545,22 +558,18 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
     });
     probe.note({ heldAfterApproval: false });
     const seen: ChecksState[] = [before];
-    let premature = 0;
+    // Right after an approval, a run's check runs may not exist yet; the running runs keep the checks pending until then.
     const settled = await probe.until('the approved runs to complete', async () => {
-      const runs = await github.workflowRuns(headSha);
-      const state = await checksState(github, headSha, heldRunsFor(runs, headSha).length);
+      const current = await github.workflowRuns(headSha);
+      const state = await checksState(github, headSha, current);
       if (seen.at(-1) !== state) seen.push(state);
-      // Copilot's own agent runs (event "dynamic") aren't CI, so they never hold the checks open.
-      const ci = runs.filter(({ event }) => event !== 'dynamic');
-      const done = ci.every(({ status }) => status === 'completed');
-      // While a run is still going, "none" or "passed" would let a piece look ready before its CI ends.
-      if (!done && (state === 'none' || state === 'passed')) premature += 1;
-      probe.note({ checksStates: seen.join(','), prematureChecks: premature });
-      return done ? { ci, state } : null;
+      probe.note({ checksStates: seen.join(',') });
+      return runningRunsFor(current, headSha).length === 0 ? { runs: current, state } : null;
     });
-    const expected = settled.ci.every(({ conclusion }) => succeeded.includes(conclusion)) ? 'passed' : 'failed';
+    // Copilot's own agent runs (event "dynamic") aren't CI.
+    const ci = settled.runs.filter(({ event }) => event !== 'dynamic');
+    const expected = ci.every(({ conclusion }) => succeeded.includes(conclusion)) ? 'passed' : 'failed';
     probe.note({ checksAfterRuns: settled.state });
-    check(premature === 0, 'The checks read none or passed while a workflow run was still running');
     check(settled.state === expected, `The checks read ${settled.state} after the runs concluded ${expected}`);
   }),
 ];

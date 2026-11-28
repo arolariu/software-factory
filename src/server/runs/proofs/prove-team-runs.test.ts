@@ -5,8 +5,9 @@ import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
 import type { CloudEvent } from '../../tasks/cloud-launch.js';
+import { createGitHubRest } from '../github/rest.js';
 import type { ProofReceipt } from './proof-steps.js';
-import { runProofCli, sdkSessionTools, terminalIo } from './prove-team-runs.js';
+import { runProofCli, sdkSessionTools, taskModelReader, terminalIo } from './prove-team-runs.js';
 
 vi.mock('node:timers/promises', () => ({ setTimeout: async () => {} }));
 vi.mock('../../identity/copilot-catalog.js', () => ({ inspectCatalogWithSdk: vi.fn() }));
@@ -43,7 +44,7 @@ function github({ user = 14, repo = 7, denied = false } = {}) {
   const created = (data: unknown) => Response.json(data, { status: 201 });
   const task = {
     id: 'task-1', state: 'completed', created_at: '2026-11-28T10:00:00Z', html_url: 'https://github.com/org/repo/copilot/tasks/task-1',
-    creator: { id: 14 }, artifacts: [{ type: 'pull', data: { id: 5046 } }], sessions: [],
+    creator: { id: 14 }, artifacts: [{ type: 'pull', data: { id: 5046 } }], sessions: [{ model: 'gpt-5' }, { model: null }],
   };
   const routes: Record<string, () => Response> = {
     'POST https://github.com/login/device/code': () => Response.json({
@@ -203,11 +204,33 @@ it('runs the GitHub-managed proof through the real adapters with the one token, 
   const [receipt] = JSON.parse(written.at(-1)?.[1] ?? '[]') as ProofReceipt[];
   expect(receipt).toMatchObject({ proof: 5, passed: true, evidence: {
     subIssueNumber: 44, dependentNumber: 45, taskId: 'task-1', taskUrl: 'https://github.com/org/repo/copilot/tasks/task-1',
-    prNumber: 46, headBefore: 'sha-1', commentId: '9001', headAfter: 'sha-2',
+    prNumber: 46, requestedModel: 'gpt-5', observedModels: 'gpt-5', modelObservable: true, headBefore: 'sha-1',
+    commentId: '9001', headAfter: 'sha-2',
   } });
   const apiCalls = wire.mock.calls.filter(([url]) => String(url).startsWith('https://api.github.com/'));
   expect(apiCalls.length).toBeGreaterThan(10);
   expect(apiCalls.every(([, init]) => new Headers(init?.headers).get('Authorization') === 'Bearer ghu_proof_token')).toBe(true);
+  const taskReads = apiCalls.filter(([url]) => String(url) === 'https://api.github.com/agents/repos/org/repo/tasks/task-1');
+  expect(taskReads.map(([, init]) => new Headers(init?.headers).get('X-GitHub-Api-Version'))).toEqual(['2026-03-10', '2026-03-10']);
+});
+
+it.each<[string, unknown, string[]]>([
+  ['the models of its sessions', { sessions: [{ model: 'gpt-5' }, { model: '' }, { model: null }, {}, { model: 'claude-sonnet-4' }] },
+    ['gpt-5', 'claude-sonnet-4']],
+  ['no models when it lists no sessions', { id: 'task 1', state: 'queued' }, []],
+])('reads %s from an agent task', async (_case, task, models) => {
+  const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => Response.json(task));
+  const read = taskModelReader(createGitHubRest({ token: 'ghu_proof_token', fetcher }), 'org', 'repo');
+  expect(await read('task/1')).toEqual(models);
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.github.com/agents/repos/org/repo/tasks/task%2F1',
+    expect.objectContaining({ method: 'GET' }));
+  expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('X-GitHub-Api-Version')).toBe('2026-03-10');
+});
+
+it('refuses an agent task whose session models are malformed', async () => {
+  const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => Response.json({ sessions: [{ model: 5 }] }));
+  await expect(taskModelReader(createGitHubRest({ token: 'ghu_proof_token', fetcher }), 'org', 'repo')('task-1'))
+    .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
 it.each<[string, string[], string]>([

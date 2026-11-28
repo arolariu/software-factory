@@ -21,17 +21,16 @@ const credits: SessionUsage = { aiCredits: 1.5, premiumRequests: null };
 interface World {
   plannerReply: string; reviewerReply: string; sdkUsage: SessionUsage | null; taskUsage: SessionUsage | null;
   opensPulls: boolean; closesIssues: boolean; branchSessions: 'push' | 'unlisted' | 'open'; reviewerPushes: boolean;
-  followUps: 'push' | 'stall' | 'open'; holdsRuns: boolean; heldBy: 'conclusion' | 'status'; checksWhileQueued: boolean;
-  agentRun: boolean;
-  ciConclusion: string; taskClockSkewMs: number; resumeEvents: number; continuesAfterEnd: false | 'started' | 'replied';
-  laterTurn: boolean; messyEvents: boolean; abortStops: boolean; onTick: (state: FakeState) => void;
+  followUps: 'push' | 'stall' | 'open'; reportedModels: 'assigned' | readonly string[]; holdsRuns: boolean;
+  heldBy: 'conclusion' | 'status'; checksWhileQueued: boolean; agentRun: boolean; ciConclusion: string; taskClockSkewMs: number;
+  resumeEvents: number; continuesAfterEnd: false | 'started' | 'replied'; laterTurn: boolean; messyEvents: boolean;
+  abortStops: boolean; onTick: (state: FakeState) => void;
 }
 const calm: World = {
   plannerReply: validPlan, reviewerReply: validVerdict, sdkUsage: credits, taskUsage: credits, opensPulls: true,
-  closesIssues: true, branchSessions: 'push', reviewerPushes: false, followUps: 'push', holdsRuns: true, heldBy: 'conclusion',
-  checksWhileQueued: true, agentRun: false, ciConclusion: 'success', taskClockSkewMs: 0, resumeEvents: 0,
-  continuesAfterEnd: false,
-  laterTurn: false, messyEvents: false, abortStops: true, onTick: () => {},
+  closesIssues: true, branchSessions: 'push', reviewerPushes: false, followUps: 'push', reportedModels: 'assigned',
+  holdsRuns: true, heldBy: 'conclusion', checksWhileQueued: true, agentRun: false, ciConclusion: 'success', taskClockSkewMs: 0,
+  resumeEvents: 0, continuesAfterEnd: false, laterTurn: false, messyEvents: false, abortStops: true, onTick: () => {},
 };
 
 const passed = (proof: number, evidence: ProofReceipt['evidence']): ProofReceipt =>
@@ -198,6 +197,12 @@ function setup(overrides: Partial<World> = {}) {
       if (world.abortStops) taskOf(sessionId).state = 'cancelled';
     },
     sessionEvents: async (sessionId) => events(state.sessions.find(({ id }) => id === sessionId) as FakeSession),
+    // A GitHub-managed task's sessions report the model of the assignment that started it, unless the world says otherwise.
+    async taskModels(taskId) {
+      if (world.reportedModels !== 'assigned') return [...world.reportedModels];
+      const model = state.issues.find(({ number }) => `copilot-${number}` === taskId)?.assignment?.model;
+      return model === undefined ? [] : [model];
+    },
   };
   const run = (id: number, prior: ProofReceipt[] = []) =>
     (proofs.find((entry) => entry.id === id) as (typeof proofs)[number]).run(ctx, prior);
@@ -364,10 +369,10 @@ it('passes Proof 5 when GitHub-managed work is assigned, linked on evidence and 
   const { run, state } = setup();
   const receipt = await run(5);
   expect(receipt).toMatchObject({ proof: 5, passed: true, evidence: {
-    parentNumber: 43, subIssueNumber: 44, dependentNumber: 45, subIssuesLinked: true, dependencyAdded: true, model: 'gpt-5',
-    copilotAssigned: true, taskId: 'copilot-44', taskUrl: 'https://github.com/org/repo/copilot/tasks/copilot-44', prNumber: 46,
-    prUrl: 'https://github.com/org/repo/pull/46', taskState: 'idle', headBefore: 'sha-1', commentId: '9001',
-    headAfter: 'sha-2',
+    parentNumber: 43, subIssueNumber: 44, dependentNumber: 45, subIssuesLinked: true, dependencyAdded: true,
+    requestedModel: 'gpt-5', copilotAssigned: true, taskId: 'copilot-44',
+    taskUrl: 'https://github.com/org/repo/copilot/tasks/copilot-44', prNumber: 46, prUrl: 'https://github.com/org/repo/pull/46',
+    taskState: 'idle', observedModels: 'gpt-5', modelObservable: true, headBefore: 'sha-1', commentId: '9001', headAfter: 'sha-2',
   } });
   const [, , sub, dependent] = state.issues;
   expect(sub?.assignment).toMatchObject({ baseBranch: 'main', model: 'gpt-5' });
@@ -406,6 +411,21 @@ it.each<[string, Partial<World>, (harness: Harness) => void, string]>([
 it("finds Copilot's task when GitHub's clock runs up to 5 minutes behind the assignment", async () => {
   const { run } = setup({ taskClockSkewMs: 4 * minute });
   expect(await run(5)).toMatchObject({ proof: 5, passed: true, evidence: { taskId: 'copilot-44', prNumber: 46 } });
+});
+
+it.each<[string, readonly string[], Partial<ProofReceipt>]>([
+  ['reports the requested model among others', ['gpt-5-mini', 'gpt-5'], {
+    passed: true, problem: null, evidence: { requestedModel: 'gpt-5', observedModels: 'gpt-5-mini,gpt-5', modelObservable: true },
+  }],
+  ['reports another model', ['claude-opus-4'], {
+    passed: false, problem: "Copilot's task ran claude-opus-4, not the requested gpt-5",
+    evidence: { requestedModel: 'gpt-5', observedModels: 'claude-opus-4', modelObservable: true, headAfter: 'sha-2' },
+  }],
+  ['reports no models', [], {
+    passed: true, problem: null, evidence: { requestedModel: 'gpt-5', observedModels: null, modelObservable: false },
+  }],
+])('checks the model of GitHub-managed work when its task %s', async (_case, reportedModels, receipt) => {
+  expect(await setup({ reportedModels }).run(5)).toMatchObject({ proof: 5, ...receipt });
 });
 
 const sessionReceipts = [
@@ -532,10 +552,17 @@ it.each<[string, Partial<World>, ProofReceipt['evidence']]>([
   expect(receipt).toMatchObject({ proof: 10, passed: true, evidence: {
     prNumber: 44, headSha: 'sha-1', heldRuns: 1, workflowRunId: '900', runUrl: 'https://github.com/org/repo/actions/runs/900',
     event: 'pull_request', checksBeforeApproval: 'awaiting_approval', touchesWorkflows: false, approvedRuns: 1,
-    heldAfterApproval: false, prematureChecks: 0, ...evidence,
+    heldAfterApproval: false, ...evidence,
   } });
   expect(harness.fakes.calls.filter((call) => call === 'github.approveWorkflowRun')).toHaveLength(1);
   expect(harness.state.workflowRuns[0]?.status).toBe('completed');
+});
+
+it('reads a queued run with no check runs yet as pending, not none', async () => {
+  const harness = setup({ checksWhileQueued: false });
+  expect(await harness.run(10, [await proofTwo(harness)])).toMatchObject({ proof: 10, passed: true, evidence: {
+    checksBeforeApproval: 'awaiting_approval', checksStates: 'awaiting_approval,pending,passed', checksAfterRuns: 'passed',
+  } });
 });
 
 it("approves the held run on Proof 5's GitHub-managed pull request when both earlier proofs ran", async () => {
@@ -551,8 +578,9 @@ it.each<[string, Partial<World>, (harness: Harness) => void, string]>([
   ['the approval does not take', {}, (harness) => {
     harness.ctx.ports = { ...harness.fakes, github: { ...harness.fakes.github, approveWorkflowRun: async () => {} } };
   }, 'Timed out waiting for the approved runs to leave the held state'],
-  ['the checks read none while the approved run is queued', { checksWhileQueued: false }, () => {},
-    'The checks read none or passed while a workflow run was still running'],
+  ["the checks disagree with the runs' outcome", { onTick: (state) => {
+    for (const { headSha } of state.workflowRuns) state.statuses.set(headSha, [{ context: 'external', state: 'failure', url: null }]);
+  } }, () => {}, 'The checks read failed after the runs concluded passed'],
 ])('fails Proof 10 when %s', async (_case, world, prepare, problem) => {
   const harness = setup(world);
   const second = await proofTwo(harness);
