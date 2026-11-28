@@ -22,6 +22,8 @@ const mention = marker('run-1', 'mention:p2:1');
 // Character references that GitHub decodes to @ before it looks for mentions (in an HTML block, even without a ;).
 const encodedMentions = '&#64;octocat &#x40;octocat &commat;octocat &#0064;octocat &#64octocat';
 const decodesToAt = /&(?:#0*64|#x0*40|commat)/i;
+// An @ that inert left alone.
+const bareAt = /@(?!\u200b)/g;
 const findings: Finding[] = [{
   severity: 'high', path: 'src/rows.ts', line: 3, summary: `Ask @copilot and @octocat <!-- hidden --> ${encodedMentions}`,
   suggestion: 'Stream rows.',
@@ -110,7 +112,7 @@ it('keeps the reviewer read-only and asks for a verdict block that parses', () =
 it('starts GitHub-managed follow-ups with @copilot and ends them with the marker', () => {
   const github = followUp({ workMode: 'github_managed', findings, failingChecks: checks, marker: mention });
   expect(github.startsWith('@copilot Please revise this pull request.')).toBe(true);
-  expect(github.match(/@\w/g)).toEqual(['@c']);
+  expect([...github.matchAll(bareAt)].map(({ index }) => index)).toEqual([0]);
   expect(github).not.toMatch(decodesToAt);
   expect(github.endsWith(`\n\n${mention}`)).toBe(true);
   expect(github.indexOf('<!--')).toBe(github.length - mention.length);
@@ -137,7 +139,7 @@ it('keeps check names in closed code spans and hostile check URLs out of plain t
 it('gives factory-managed follow-ups neither the mention nor the marker', () => {
   const factory = followUp({ workMode: 'factory_managed', findings, failingChecks: [], marker: mention });
   expect(factory.startsWith('Please revise this pull request.')).toBe(true);
-  expect(factory.match(/@\w/g)).toBeNull();
+  expect(factory.match(bareAt)).toBeNull();
   expect(factory).not.toContain('<!--');
   expect(JSON.parse(fenced('review-findings', factory))).toEqual(findings);
   expect(factory).not.toContain('These checks failed');
@@ -184,6 +186,7 @@ it('keeps reviewer text in the findings table from mentioning anyone or forging 
   const own = marker('run-1', 'findings:p2:1');
   const body = findingsComment({ attempt: 1, headSha: head, verdict, reviewerModel: 'gpt-5', marker: own });
   expect(body).not.toMatch(/@copilot/i);
+  expect(body.match(bareAt)).toBeNull();
   expect(body).not.toMatch(decodesToAt);
   expect(body).toContain('| `src/a&b&\u200b#64;c.ts` |');
   expect(body).not.toContain(mention);
@@ -217,7 +220,7 @@ it('posts planner text inert in the plan comment and piece issues', () => {
   const body = pieceIssueBody({ piece: hostilePiece, parentNumber: 42, marker: issueTag });
   for (const [text, tag] of [[comment, planTag], [body, issueTag]] as const) {
     expect(text.split(posted)).toHaveLength(3);
-    expect(text.match(/@\w/g)).toBeNull();
+    expect(text.match(bareAt)).toBeNull();
     expect(text).not.toMatch(decodesToAt);
     expect(text.indexOf('<!--')).toBe(text.length - tag.length);
     expect(text.endsWith(`\n\n${tag}`)).toBe(true);
@@ -230,4 +233,27 @@ it('breaks up only ampersands that start a character reference', () => {
   const body = pieceIssueBody({ piece: { ...piece, scope }, parentNumber: 42, marker: marker('run-1', 'issue:p2') });
   expect(body.startsWith(`${kept}but break &\u200b#64;a &\u200b#x40;b &\u200b#64c &\u200b#0064;d &\u200bcommat;e.\n\n`))
     .toBe(true);
+});
+
+it('breaks up every @, including one before a look-alike letter or HTML', () => {
+  // U+212A KELVIN SIGN and U+017F LATIN SMALL LETTER LONG S fold to k and s in GitHub's username match.
+  const lookAlikes = '@\u212Aentcdodds @\u017Findresorhus @<foo></foo>octocat';
+  const neutralized = '@\u200b\u212Aentcdodds @\u200b\u017Findresorhus @\u200b<foo></foo>octocat';
+  const lookAlikePiece: PlanPiece = { ...piece, title: lookAlikes, scope: lookAlikes, acceptanceChecks: [lookAlikes] };
+  const lookAlikeFinding: Finding = { severity: 'low', path: lookAlikes, summary: lookAlikes, suggestion: lookAlikes };
+  const bodies = [
+    [pieceIssueBody({ piece: lookAlikePiece, parentNumber: 42, marker: marker('run-1', 'issue:p2') }), 2],
+    [planComment({
+      revision: 1, plan: { summary: lookAlikes, pieces: [lookAlikePiece] }, issues: [{ pieceId: 'p2', number: 57 }],
+      marker: marker('run-1', 'comment:plan'),
+    }), 2],
+    [findingsComment({
+      attempt: 1, headSha: head, verdict: { verdict: 'changes_requested', findings: [lookAlikeFinding] }, reviewerModel: 'gpt-5',
+      marker: marker('run-1', 'findings:p2:1'),
+    }), 3],
+  ] as const;
+  for (const [body, occurrences] of bodies) {
+    expect(body.split(neutralized)).toHaveLength(occurrences + 1);
+    expect(body.match(bareAt)).toBeNull();
+  }
 });

@@ -14,9 +14,10 @@ const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join
 const jsonBlock = (value: unknown) => `${fence}json\n${JSON.stringify(value, null, 2)}\n${fence}`;
 // Model and CI text that the factory posts to GitHub as the requester must not @-mention anyone (on a PR, @copilot
 // starts Copilot work) or forge a marker. GitHub decodes character references such as &#64; before it finds mentions,
-// so an & that starts one (numeric with or without a ;, or named with a ;) is broken up first.
+// so an & that starts one (numeric with or without a ;, or named with a ;) is broken up first. Every @ is broken up,
+// because GitHub also folds look-alike letters such as U+212A KELVIN SIGN into usernames.
 const inert = (text: string) =>
-  text.replace(/&(?=#|[A-Za-z][A-Za-z0-9]*;)/g, '&\u200b').replace(/<!--/g, '&lt;!--').replace(/@(?=\w)/g, '@\u200b');
+  text.replace(/&(?=#|[A-Za-z][A-Za-z0-9]*;)/g, '&\u200b').replace(/<!--/g, '&lt;!--').replace(/@/g, '@\u200b');
 // A fence longer than any backtick run inside keeps the text from closing the span early, so it can't open other Markdown.
 const code = (text: string) => {
   const fence = '`'.repeat(Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1);
