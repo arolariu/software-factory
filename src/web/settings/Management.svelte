@@ -23,6 +23,11 @@
   const recovery = $derived(flowHelp[flowState]);
   let code = $state('');
   let repo = $state('');
+  let teamRunsMode = $state<InstanceSettings['teamRuns']>('off');
+  let teamRunRepositoryText = $state('');
+  const repositoryId = /^[1-9][0-9]{0,19}$/;
+  const teamRunRepositories = $derived([...new Set(teamRunRepositoryText.split('\n').map((line) => line.trim()).filter(Boolean))]);
+  const teamRunRepositoriesValid = $derived(teamRunRepositories.every((id) => repositoryId.test(id)));
   let paired = $state(false);
   let busy = $state(false);
   let message = $state('');
@@ -70,6 +75,7 @@
     if (!identity.ok) throw new Error('Could not load identity.');
     me = await identity.json() as ApiDto<'me'>;
     settings = await read<InstanceSettings>('/api/settings/instance');
+    showTeamRuns(settings);
     connections = (await read<ApiDto<'connections'>>('/api/connections')).items;
     if (settings.copilotEnabled) {
       const { items, defaultAccountId } = await read<ApiDto<'copilotAccounts'>>('/api/copilot/accounts');
@@ -124,6 +130,21 @@
       settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
         version: previous.version, repositoryEnabled: !previous.repositoryEnabled,
       });
+    });
+  }
+
+  function showTeamRuns(current: InstanceSettings) {
+    teamRunsMode = current.teamRuns;
+    teamRunRepositoryText = current.teamRunRepositories.join('\n');
+  }
+
+  function saveTeamRuns(previous: InstanceSettings) {
+    void perform(async () => {
+      settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
+        version: previous.version, repositoryEnabled: previous.repositoryEnabled,
+        teamRuns: teamRunsMode, teamRunRepositories,
+      });
+      showTeamRuns(settings);
     });
   }
 
@@ -267,6 +288,27 @@
         <a href="https://github.com/arolariu/software-factory#check-copilot-access">Read about the operator access check</a>
       {/if}
     </div>
+    <div class="group">
+      <h3>Team runs</h3>
+      <p>Choose whether teams of Copilot cloud agents can work on GitHub issues, and in which repositories.</p>
+      <form class="team-runs" onsubmit={(event) => { event.preventDefault(); saveTeamRuns(currentSettings); }}>
+        <label for="team-runs-mode">Team runs</label>
+        <select id="team-runs-mode" bind:value={teamRunsMode}>
+          <option value="off">Off</option>
+          <option value="factory_managed">Factory-managed only</option>
+          <option value="all">GitHub-managed and factory-managed</option>
+        </select>
+        <label for="team-run-repositories">Repositories allowed for team runs</label>
+        <textarea id="team-run-repositories" rows="4" spellcheck="false" bind:value={teamRunRepositoryText}
+          aria-invalid={!teamRunRepositoriesValid}
+          aria-describedby={teamRunRepositoriesValid ? 'team-run-repositories-help' : 'team-run-repositories-help team-run-repositories-error'}></textarea>
+        <p class="muted" id="team-run-repositories-help">Find an ID with <code>gh api repos/OWNER/REPO --jq .id</code>.</p>
+        {#if !teamRunRepositoriesValid}
+          <p class="field-error" id="team-run-repositories-error" role="alert">Use numeric GitHub repository IDs, one per line.</p>
+        {/if}
+        <button class="primary" type="submit" disabled={busy || !teamRunRepositoriesValid}>Save team runs</button>
+      </form>
+    </div>
   {:else if setup}
     <div class="group approval">
     {#if setup.state === 'unclaimed' && !paired}
@@ -310,5 +352,13 @@
   .connection-name strong { margin-inline-end: .35rem; }
   .copilot-account { border-top: 1px solid var(--line); margin-block-start: .7rem; padding-block-start: .7rem; }
   h4 { margin: .75rem 0 .25rem; }
+  .team-runs { display: grid; gap: .35rem; max-inline-size: 34rem; }
+  .team-runs select, .team-runs button { justify-self: start; }
+  .team-runs p { margin: 0; }
+  .team-runs button { margin-block-start: .35rem; }
+  textarea { min-block-size: 6rem; padding: .45rem .65rem; border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: .95rem/1.45 var(--mono); resize: vertical; }
+  textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+  textarea[aria-invalid='true'] { border-color: var(--danger); }
+  .field-error { color: var(--danger); font-weight: 600; }
   @media (max-width: 480px) { .settings-head, .group { padding-inline: .85rem; } }
 </style>

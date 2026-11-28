@@ -3,10 +3,46 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { buildApp } from '../build-app.js';
+import { sha256Hex } from '../digest.js';
+import { createRegistry } from '../identity/github-hosts.js';
 import { issueOperatorCode } from '../management/operator.js';
 import { openManagementRuntime } from '../management/runtime.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
+
+async function signedInOwner() {
+  const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-http-'));
+  const db = openDatabase(join(root, 'factory.sqlite'));
+  migrate(db);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
+  const origin = 'https://factory.example';
+  const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+    .registration('github.com', 'portal').binding;
+  db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
+  db.exec(`INSERT INTO users VALUES ('owner');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+  db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+    VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
+  db.prepare("INSERT INTO portal_sessions VALUES (?,'csrf-fixture','owner','identity','github.com',?,?)")
+    .run(sha256Hex('owner-session'), binding, Date.now() + 60_000);
+  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' });
+  if (!management.portal) throw new Error('Missing management portal');
+  const app = await buildApp({
+    db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+  });
+  const headers = { cookie: 'factory_session=owner-session', origin, 'x-csrf-token': 'csrf-fixture' };
+  return {
+    read: () => app.inject({ url: '/api/settings/instance', headers }),
+    save: (payload: object) => app.inject({ method: 'PUT', url: '/api/settings/instance', headers, payload }),
+    async close() {
+      await app.close();
+      await management.close();
+      db.close();
+      rmSync(root, { recursive: true });
+    },
+  };
+}
 
 it('hosts credential-free setup, accepts only a same-origin pre-session, and has no remote code issuer', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-management-http-'));
@@ -153,7 +189,10 @@ it('claims only via the initiating browser and authorizes repositories explicitl
       method: 'PUT', url: '/api/settings/instance', headers: signed, payload: { version, repositoryEnabled },
     });
     const info = await app.inject({ url: '/api/settings/instance', headers: signed });
-    expect(info.json()).toEqual({ version: 0, repositoryEnabled: true, githubClientId: 'factory-client', copilotEnabled: true });
+    expect(info.json()).toEqual({
+      version: 0, repositoryEnabled: true, githubClientId: 'factory-client', copilotEnabled: true,
+      teamRuns: 'off', teamRunRepositories: [],
+    });
     expect(info.body).not.toContain('ghu_');
     expect((await app.inject({ url: '/api/connections', headers: signed })).json()).toEqual({ items: [] });
     expect((await update(0, false)).statusCode).toBe(200);
@@ -341,5 +380,36 @@ it('polls a durable flow in its worker and does not poll after it stops', async 
     await management.close();
     db.close();
     rmSync(root, { recursive: true });
+  }
+});
+
+it('accepts team runs settings', async () => {
+  const owner = await signedInOwner();
+  try {
+    const saved = await owner.save({
+      version: 0, repositoryEnabled: true, teamRuns: 'factory_managed', teamRunRepositories: ['123456789', '42'],
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toEqual({
+      version: 1, repositoryEnabled: true, githubClientId: 'factory-client',
+      teamRuns: 'factory_managed', teamRunRepositories: ['123456789', '42'],
+    });
+    expect((await owner.read()).json()).toEqual(saved.json());
+  } finally {
+    await owner.close();
+  }
+});
+
+it('rejects a non-numeric repository ID with 400', async () => {
+  const owner = await signedInOwner();
+  try {
+    for (const id of ['octo/repo', '12a']) {
+      const rejected = await owner.save({ version: 0, repositoryEnabled: true, teamRuns: 'all', teamRunRepositories: [id] });
+      expect(rejected.statusCode, id).toBe(400);
+      expect(rejected.json().code).toBe('INVALID_REQUEST');
+    }
+    expect((await owner.read()).json()).toMatchObject({ version: 0, teamRuns: 'off', teamRunRepositories: [] });
+  } finally {
+    await owner.close();
   }
 });

@@ -3,10 +3,14 @@ import type { InstanceSettings, UpdateInstanceSettings } from '../../shared/api/
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 
+export interface TeamRunSettings { mode: 'off' | 'factory_managed' | 'all'; repositories: ReadonlySet<string> }
+
 export function createManagementSettings(db: SQLite.Database, githubClientId: string, copilotEnabled = false) {
-  const readRow = db.prepare<[], { version: number; repository_enabled: number }>(
-    'SELECT version,repository_enabled FROM management_settings WHERE singleton=1',
+  const readRow = db.prepare<[], { version: number; repository_enabled: number; team_runs: TeamRunSettings['mode'] }>(
+    'SELECT version,repository_enabled,team_runs FROM management_settings WHERE singleton=1',
   );
+  // Each save replaces every row, so rowid order is the order the owner entered.
+  const readRepositories = db.prepare<[], string>('SELECT provider_repo_id FROM team_run_repositories ORDER BY rowid').pluck();
   function state(): InstanceSettings {
     const stored = readRow.get();
     return {
@@ -14,6 +18,8 @@ export function createManagementSettings(db: SQLite.Database, githubClientId: st
       repositoryEnabled: stored?.repository_enabled !== 0,
       githubClientId,
       ...(copilotEnabled ? { copilotEnabled: true as const } : {}),
+      teamRuns: stored?.team_runs ?? 'off',
+      teamRunRepositories: readRepositories.all(),
     };
   }
   function authorize(requester: Requester): void {
@@ -26,6 +32,10 @@ export function createManagementSettings(db: SQLite.Database, githubClientId: st
   }
   return {
     repositoryAllowed: () => state().repositoryEnabled,
+    teamRuns(): TeamRunSettings {
+      const { teamRuns: mode, teamRunRepositories } = state();
+      return { mode, repositories: new Set(teamRunRepositories) };
+    },
     read(requester: Requester) {
       authorize(requester);
       return state();
@@ -33,12 +43,21 @@ export function createManagementSettings(db: SQLite.Database, githubClientId: st
     update(requester: Requester, input: UpdateInstanceSettings): InstanceSettings {
       return db.transaction(() => {
         authorize(requester);
-        if (state().version !== input.version) throw new ApiFailure('SETTINGS_CHANGED');
-        db.prepare(`INSERT INTO management_settings (singleton,version,repository_enabled) VALUES (1,?,?)
-          ON CONFLICT(singleton) DO UPDATE SET version=excluded.version,repository_enabled=excluded.repository_enabled`)
-          .run(input.version + 1, input.repositoryEnabled ? 1 : 0);
-        db.prepare('INSERT INTO management_audit (actor,action,occurred_at) VALUES (?,?,?)')
-          .run(requester.id, 'REPOSITORY_POLICY_UPDATED', Date.now());
+        const current = state();
+        if (current.version !== input.version) throw new ApiFailure('SETTINGS_CHANGED');
+        db.prepare(`INSERT INTO management_settings (singleton,version,repository_enabled,team_runs) VALUES (1,?,?,?)
+          ON CONFLICT(singleton) DO UPDATE SET version=excluded.version,repository_enabled=excluded.repository_enabled,
+            team_runs=excluded.team_runs`)
+          .run(input.version + 1, input.repositoryEnabled ? 1 : 0, input.teamRuns ?? current.teamRuns);
+        if (input.teamRunRepositories) {
+          db.prepare('DELETE FROM team_run_repositories').run();
+          const allowRepository = db.prepare('INSERT INTO team_run_repositories (provider_repo_id) VALUES (?)');
+          for (const id of input.teamRunRepositories) allowRepository.run(id);
+        }
+        const audit = db.prepare('INSERT INTO management_audit (actor,action,occurred_at) VALUES (?,?,?)');
+        const at = Date.now();
+        audit.run(requester.id, 'REPOSITORY_POLICY_UPDATED', at);
+        if (input.teamRuns || input.teamRunRepositories) audit.run(requester.id, 'TEAM_RUNS_UPDATED', at);
         return state();
       }).immediate();
     },

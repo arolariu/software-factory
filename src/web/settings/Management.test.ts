@@ -36,6 +36,28 @@ async function click(root: HTMLElement, text: string) {
   });
 }
 
+function signedInOwner() {
+  let settings: object = {
+    version: 3, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', teamRunRepositories: ['7'],
+  };
+  const wire = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url);
+    if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
+    if (path === '/api/authorization/flows') return json({ flow: null });
+    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/connections') return json({ items: [] });
+    if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
+    if (path === '/api/settings/instance' && init?.method === 'PUT') {
+      const { version, ...update } = JSON.parse(String(init.body)) as { version: number };
+      settings = { ...settings, ...update, version: version + 1 };
+    }
+    if (path === '/api/settings/instance') return json(settings);
+    return json({ revision: null, builtAt: null, runUrl: null });
+  });
+  vi.stubGlobal('fetch', wire);
+  return wire;
+}
+
 it('links Copilot separately and shows models and account quota in their reported units', async () => {
   let linked = false;
   let samples = 0;
@@ -46,7 +68,9 @@ it('links Copilot separately and shows models and account quota in their reporte
     if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
     if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
     if (path === '/api/connections') return json({ items: [] });
-    if (path === '/api/settings/instance') return json({ version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: true });
+    if (path === '/api/settings/instance') return json({
+      version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: true, teamRuns: 'off', teamRunRepositories: [],
+    });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
     if (path === '/api/authorization/flows') {
       if (init?.method !== 'POST') return json({ flow: null });
@@ -150,7 +174,9 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
     }
     if (path === '/api/settings/instance') {
       if (method === 'PUT') allowed = !allowed;
-      return json({ version: allowed ? 0 : 1, repositoryEnabled: allowed, githubClientId: 'factory-client' });
+      return json({
+        version: allowed ? 0 : 1, repositoryEnabled: allowed, githubClientId: 'factory-client', teamRuns: 'off', teamRunRepositories: [],
+      });
     }
     if (path === '/api/connections') return json({ items: [{ id: 'connection', name: 'Sample', state: connection }] });
     if (path === '/api/connections/connection/authorization') { connection = 'needs_auth'; return noContent(); }
@@ -252,4 +278,42 @@ it('allows entering a fresh host code after cancelling an expired pairing', asyn
   await click(root, 'Pair this browser');
   await click(root, 'Sign in with GitHub');
   await vi.waitFor(() => expect(root.textContent).toContain('WXYZ-ABCD'));
+});
+
+it('saves the team runs mode and repository IDs', async () => {
+  const wire = signedInOwner();
+  const root = mountSetup();
+  const repositories = page.getByLabelText('Repositories allowed for team runs');
+  await expect.element(repositories).toHaveValue('7');
+  expect(root.textContent).toContain('Find an ID with gh api repos/OWNER/REPO --jq .id.');
+  await page.getByRole('combobox', { name: 'Team runs' }).selectOptions('Factory-managed only');
+  await repositories.fill(' 123456789\n\n42\n123456789 ');
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+  const save = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Save team runs');
+  // A second click while the first save is pending must not send the same version again.
+  save?.click();
+  save?.click();
+  await expect.element(repositories).toHaveValue('123456789\n42');
+  const saves = wire.mock.calls.filter(([, init]) => init?.method === 'PUT');
+  expect(saves).toHaveLength(1);
+  expect(saves[0]?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
+  expect(JSON.parse(String(saves[0]?.[1]?.body))).toEqual({
+    version: 3, repositoryEnabled: true, teamRuns: 'factory_managed', teamRunRepositories: ['123456789', '42'],
+  });
+});
+
+it('blocks saving a non-numeric repository ID', async () => {
+  const wire = signedInOwner();
+  mountSetup();
+  const repositories = page.getByLabelText('Repositories allowed for team runs');
+  const save = page.getByRole('button', { name: 'Save team runs' });
+  const invalid = page.getByText('Use numeric GitHub repository IDs, one per line.');
+  await repositories.fill('42\nocto/repo');
+  await expect.element(invalid).toBeVisible();
+  await expect.element(repositories).toHaveAttribute('aria-invalid', 'true');
+  await expect.element(save).toBeDisabled();
+  await repositories.fill('42');
+  await expect.element(save).toBeEnabled();
+  await expect.element(invalid).not.toBeInTheDocument();
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
 });
