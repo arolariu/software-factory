@@ -6,7 +6,8 @@ const thirtyMinutes = 30 * 60_000;
 const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord => ({
   runId: 'run-1', pieceId, ordinal: 1, title: `Piece ${pieceId}`, scope: 'Scope', acceptanceChecks: ['Tests pass'], dependsOn: [],
   state: 'filed', blocker: null, issueNumber: null, issueId: null, issueUrl: null, prNumber: null, prUrl: null, headSha: null,
-  headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: null, updatedAt: 0, ...patch,
+  headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: null, attempts: 0, updatedAt: 0,
+  ...patch,
 });
 const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   id: 'run-1', requesterId: 'user-1', connectionId: 'conn-1', repoId: 'repo-1', identityId: 'identity-1', connectionGeneration: 1,

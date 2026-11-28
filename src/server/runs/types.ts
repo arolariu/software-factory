@@ -44,7 +44,7 @@ export interface PieceRecord {
   dependsOn: string[]; state: PieceState; blocker: PieceBlocker | null; issueNumber: number | null; issueId: string | null;
   issueUrl: string | null; prNumber: number | null; prUrl: string | null; headSha: string | null; headRef: string | null;
   roundsUsed: number; openFindings: number | null; checks: ChecksState | null; checksWaitStartedAt: number | null;
-  assignedAt: number | null; updatedAt: number;
+  assignedAt: number | null; attempts: number; updatedAt: number;
 }
 export interface SessionRecord {
   id: string; runId: string; pieceId: string | null; role: SessionRole; workMode: WorkMode; model: string;

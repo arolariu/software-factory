@@ -204,7 +204,7 @@ it('restarts a closed piece and unblocks the pieces that depend on it', () => {
   const runId = working(store);
   store.updatePiece(runId, 'p1', {
     state: 'closed', prNumber: 61, prUrl: 'https://github.com/org/repo/pull/61', headSha: 'abc123', headRef: 'copilot/p1',
-    roundsUsed: 2, openFindings: 3, checks: 'failed', checksWaitStartedAt: 1_500, assignedAt: 1_200,
+    roundsUsed: 2, openFindings: 3, checks: 'failed', checksWaitStartedAt: 1_500, assignedAt: 1_200, attempts: 2,
   });
   store.updatePiece(runId, 'p2', { blocker: 'prerequisite_closed' });
   clock.now = 3_000;
@@ -212,7 +212,7 @@ it('restarts a closed piece and unblocks the pieces that depend on it', () => {
   expect(store.pieces(runId)).toMatchObject([
     {
       pieceId: 'p1', state: 'filed', blocker: null, issueNumber: 57, prNumber: null, prUrl: null, headSha: null, headRef: null,
-      roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: 1_200,
+      roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: 1_200, attempts: 2,
     },
     { pieceId: 'p2', state: 'blocked', blocker: null },
   ]);

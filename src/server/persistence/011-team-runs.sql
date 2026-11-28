@@ -94,6 +94,7 @@ CREATE TABLE run_pieces (
   checks TEXT CHECK (checks IS NULL OR checks IN ('awaiting_approval', 'none', 'pending', 'passed', 'failed')),
   checks_wait_started_at INTEGER,
   assigned_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (run_id, piece_id),
   UNIQUE (run_id, ordinal),

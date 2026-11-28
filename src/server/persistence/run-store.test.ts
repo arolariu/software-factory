@@ -242,7 +242,8 @@ it('updates a piece only from the expected states', () => {
   store.createPieces(runId, plan);
   const pending = {
     state: 'pending', blocker: null, issueNumber: null, issueId: null, issueUrl: null, prNumber: null, prUrl: null, headSha: null,
-    headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: null, updatedAt: 1_000,
+    headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: null, attempts: 0,
+    updatedAt: 1_000,
   };
   expect(store.pieces(runId)).toEqual(plan.pieces.map(({ id, ...piece }, index) => ({
     runId, pieceId: id, ordinal: index + 1, ...piece, ...pending,
@@ -257,6 +258,15 @@ it('updates a piece only from the expected states', () => {
   expect(store.pieces(runId)).toMatchObject([
     { ...filed, blocker: null, updatedAt: 2_000 }, { state: 'pending', blocker: 'prerequisite_closed', issueNumber: null },
   ]);
+});
+
+it('round-trips the attempt counter of a piece', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  expect(store.updatePiece(runId, 'p1', { state: 'implementing', attempts: 3 })).toBe(true);
+  expect(store.updatePiece(runId, 'p1', { blocker: 'agent_waiting' })).toBe(true);
+  expect(store.pieces(runId).map(({ pieceId, attempts }) => [pieceId, attempts])).toEqual([['p1', 3], ['p2', 0]]);
 });
 
 it('keeps one active implementer per piece', () => {

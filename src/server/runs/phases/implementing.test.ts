@@ -1,0 +1,275 @@
+import SQLite from 'better-sqlite3';
+import { afterEach, expect, it } from 'vitest';
+import { migrate } from '../../persistence/migrations.js';
+import { createRunEffects } from '../../persistence/run-effects.js';
+import { createRunStore, type PiecePatch } from '../../persistence/run-store.js';
+import { createEffectsRunner } from '../effects-runner.js';
+import { createRunEngine } from '../engine.js';
+import { createFakePorts, seedRun, type FakePull } from '../fake-ports.js';
+import type { PhaseContext } from '../phase.js';
+import { linkWaitMs } from '../review-policy.js';
+import type { Finding, PieceState, PlanPiece, TurnRead, Verdict, WorkMode } from '../types.js';
+import { createWorkMode } from '../work-modes.js';
+import { implementing } from './implementing.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+const planPiece = (id: string, dependsOn: string[] = []): PlanPiece =>
+  ({ id, title: `Piece ${id}`, scope: `Change ${id}.`, acceptanceChecks: [`${id} works`], dependsOn });
+const ended: TurnRead = { status: 'ended', text: 'Opened a draft PR.', activity: [], usage: null };
+const finding: Finding = { severity: 'medium', path: 'src/cursor.ts', summary: 'The cursor skips a row.', suggestion: 'Fix the bound.' };
+
+function fixture(pieces: PlanPiece[], workMode: WorkMode = 'factory_managed') {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const effects = createRunEffects(db, now);
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const run = seedRun(db, store, { workMode });
+  const plan = { summary: 'Split the import work.', pieces };
+  store.appendRevision(run.id, plan);
+  store.decideRevision(run.id, 1, 'approve', null);
+  store.createPieces(run.id, plan);
+  store.transition(run.id, ['planning'], 'filing');
+  store.transition(run.id, ['filing'], 'working');
+  const issueOf = new Map(pieces.map(({ id }, index) => [id, 43 + index]));
+  pieces.forEach(({ id, title, dependsOn }, index) => {
+    const number = 43 + index;
+    const url = `https://github.com/org/repo/issues/${number}`;
+    ports.state.issues.push({
+      number, id: String(100_000 + number), url, state: 'open', title, body: '', assigneeLogins: [], authorLogin: 'alice',
+      createdAt: 0, subIssueIds: [], blockedByIds: [], assignment: null,
+    });
+    store.updatePiece(run.id, id, {
+      state: dependsOn.length > 0 ? 'blocked' : 'filed', issueNumber: number, issueId: String(100_000 + number), issueUrl: url,
+    });
+  });
+  const runner = createEffectsRunner({ effects, store, now });
+  const strategy = createWorkMode(workMode);
+  let ids = 0;
+  const newId = () => `id-${++ids}`;
+  const ctx = (): PhaseContext => ({ run: store.run(run.id)!, ports, store, effects: runner, workMode: strategy, now, newId, signal: undefined });
+  const patch = (pieceId: string, piecePatch: PiecePatch) => store.updatePiece(run.id, pieceId, piecePatch);
+  // Opens draft PR `number`, which closes the piece's sub-issue.
+  function addPull(pieceId: string, number: number, pull: Partial<FakePull> = {}) {
+    ports.state.pulls.push({
+      number, url: `https://github.com/org/repo/pull/${number}`, headSha: `head-${number}`, headRef: `copilot/pull-${number}`,
+      headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot', files: [], complete: true,
+      closingIssueNumbers: [issueOf.get(pieceId)!], ...pull,
+    });
+  }
+  // Gives the piece draft PR `number`, as the turn that opened it would have.
+  function withPull(pieceId: string, number: number, state: PieceState, pull: Partial<FakePull> = {}) {
+    addPull(pieceId, number, pull);
+    patch(pieceId, {
+      state, prNumber: number, prUrl: `https://github.com/org/repo/pull/${number}`, headSha: `head-${number}`,
+      headRef: `copilot/pull-${number}`,
+    });
+  }
+  return {
+    clock, store, effects, ports, run, runner, ctx, patch, addPull, withPull,
+    tick: () => implementing(ctx()),
+    engine: () => createRunEngine({
+      store, effects, access: { open: async () => ports }, now, newId, phases: { reviewing: async () => {} },
+    }),
+    piece: (pieceId: string) => store.pieces(run.id).find((candidate) => candidate.pieceId === pieceId)!,
+    states: () => store.pieces(run.id).map(({ pieceId, state, blocker }) => [pieceId, state, blocker]),
+    rows: () => store.sessions(run.id).filter(({ role }) => role === 'implementer'),
+    notes: () => store.activity(run.id, 100).filter(({ kind }) => kind === 'note').map(({ pieceId, label }) => [pieceId, label]),
+    session: (id: string) => ports.state.sessions.find((candidate) => candidate.id === id)!,
+    task: (id: string) => ports.state.tasks.find((candidate) => candidate.id === id)!,
+  };
+}
+
+it('starts at most 3 pieces in plan order', async () => {
+  const { tick, states, ports } = fixture([planPiece('p1'), planPiece('p2'), planPiece('p3'), planPiece('p4')]);
+  await tick();
+  const started = [['p1', 'implementing', null], ['p2', 'implementing', null], ['p3', 'implementing', null], ['p4', 'filed', null]];
+  expect(states()).toEqual(started);
+  expect(ports.state.sessions.map(({ prompts }) => /issue #(\d+)/.exec(prompts[0]!.prompt)?.[1])).toEqual(['43', '44', '45']);
+  expect(ports.calls).toEqual(['sessions.start', 'sessions.start', 'sessions.start']);
+
+  await tick();
+  expect(states()).toEqual(started);
+  expect(ports.calls.filter((call) => call === 'sessions.start')).toHaveLength(3);
+});
+
+it('starts a dependent piece after its prerequisite merges', async () => {
+  const { tick, states, rows, ports, patch, withPull } = fixture([planPiece('p1'), planPiece('p2', ['p1'])]);
+  await tick();
+  patch('p1', { state: 'ready', prNumber: 50, headSha: 'head-50' });
+  await tick();
+  withPull('p1', 50, 'ready');
+  await tick();
+  expect(states()).toEqual([['p1', 'ready', null], ['p2', 'blocked', null]]);
+
+  Object.assign(ports.state.pulls[0]!, { state: 'closed', merged: true });
+  await tick();
+  expect(states()).toEqual([['p1', 'merged', null], ['p2', 'implementing', null]]);
+  expect(rows().map(({ pieceId, active }) => [pieceId, active])).toEqual([['p1', false], ['p2', true]]);
+});
+
+it('blocks dependents when a prerequisite PR closes unmerged', async () => {
+  const { tick, states, rows, ports, withPull } = fixture([planPiece('p1'), planPiece('p2', ['p1']), planPiece('p3', ['p2'])]);
+  await tick();
+  withPull('p1', 50, 'in_review', { state: 'closed' });
+  await tick();
+  expect(states()).toEqual([['p1', 'closed', null], ['p2', 'blocked', 'prerequisite_closed'], ['p3', 'blocked', null]]);
+  expect(rows().map(({ pieceId, active }) => [pieceId, active])).toEqual([['p1', false]]);
+  expect(ports.calls.filter((call) => call === 'sessions.start')).toHaveLength(1);
+});
+
+it('merges a PR whose implementer was already retired', async () => {
+  const { tick, states, rows, store, patch, withPull } = fixture([planPiece('p1')]);
+  await tick();
+  withPull('p1', 50, 'in_review', { state: 'closed', merged: true });
+  patch('p1', { blocker: 'implementer_failed' });
+  store.updateSession(rows()[0]!.id, { active: false });
+  await tick();
+  expect(states()).toEqual([['p1', 'merged', null]]);
+});
+
+it('fails a piece whose turn ends without a PR', async () => {
+  const { tick, states, rows, notes, session } = fixture([planPiece('p1')]);
+  await tick();
+  session('id-1').turns.set('id-2', ended);
+  await tick();
+  expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
+  expect(notes()).toEqual([['p1', 'Ended without a pull request']]);
+  expect(rows().map(({ active }) => active)).toEqual([false]);
+});
+
+it('fails a piece whose implementer fails, and starts a new session on retry', async () => {
+  const { tick, states, rows, notes, patch, task, ports } = fixture([planPiece('p1')]);
+  await tick();
+  Object.assign(task('id-1'), { state: 'cancelled', error: null });
+  await tick();
+  expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
+  expect(notes()).toEqual([]);
+
+  patch('p1', { state: 'filed', blocker: null });
+  await tick();
+  expect(states()).toEqual([['p1', 'implementing', null]]);
+  expect(rows().map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', false], ['id-3', true]]);
+  expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1', 'id-3']);
+});
+
+it('shows agent_waiting and clears it', async () => {
+  const { tick, states, task } = fixture([planPiece('p1')]);
+  await tick();
+  task('id-1').state = 'waiting_for_user';
+  await tick();
+  expect(states()).toEqual([['p1', 'implementing', 'agent_waiting']]);
+  await tick();
+  expect(states()).toEqual([['p1', 'implementing', 'agent_waiting']]);
+  task('id-1').state = 'in_progress';
+  await tick();
+  expect(states()).toEqual([['p1', 'implementing', null]]);
+});
+
+it('does not create a second session after an ambiguous start', async () => {
+  const { tick, states, rows, ports, runner, ctx, clock } = fixture([planPiece('p1')]);
+  ports.fault('sessions.start', 'lose');
+  await tick();
+  await tick();
+  expect(states()).toEqual([['p1', 'filed', null]]);
+  expect(ports.calls).toEqual(['sessions.start']);
+
+  clock.now += 10_000;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  await tick();
+  expect(states()).toEqual([['p1', 'implementing', null]]);
+  expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1']);
+  expect(rows().map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', true]]);
+  expect(ports.calls).toEqual(['sessions.start', 'tasks.task']);
+});
+
+it('sends a piece to review when its turn ends with a PR, and marks an unchanged revision ready', async () => {
+  const { tick, ctx, store, run, states, piece, patch, addPull, session, task, ports } = fixture([planPiece('p1'), planPiece('p2')]);
+  await tick();
+  const opened = [{ id: 'p1', sessionId: 'id-1', turnId: 'id-2', number: 50 }, { id: 'p2', sessionId: 'id-3', turnId: 'id-4', number: 51 }];
+  for (const { id, sessionId, turnId, number } of opened) {
+    addPull(id, number);
+    task(sessionId).pullNumbers = [number];
+    session(sessionId).turns.set(turnId, ended);
+  }
+  await tick();
+  expect(states()).toEqual([['p1', 'in_review', null], ['p2', 'in_review', null]]);
+  expect(piece('p1')).toMatchObject({
+    prNumber: 50, prUrl: 'https://github.com/org/repo/pull/50', headSha: 'head-50', headRef: 'copilot/pull-50',
+  });
+
+  // A review asked for changes on both pieces, and their follow-ups were sent.
+  const verdict: Verdict = { verdict: 'changes_requested', findings: [finding, finding] };
+  for (const { id, number } of opened) {
+    const reviewer = store.addSession({
+      runId: run.id, pieceId: id, role: 'reviewer', workMode: 'factory_managed', model: 'claude-sonnet-4', reasoningEffort: null,
+      sessionId: `review-${id}`, headSha: `head-${number}`, pendingTurnId: 'turn-1',
+    });
+    store.addRound({ runId: run.id, pieceId: id, headSha: `head-${number}`, reviewerSession: reviewer.id });
+    store.updateRound(run.id, id, 1, { state: 'followed_up', counted: true, verdict });
+    await expect(ctx().workMode.followUp(ctx(), piece(id), { text: 'Please revise this pull request.', subject: `mention:${id}:1` }))
+      .resolves.toBe('sent');
+    patch(id, { state: 'revising', roundsUsed: 1 });
+  }
+  session('id-1').turns.set('mention-p1-1', ended);
+  session('id-3').turns.set('mention-p2-1', ended);
+  ports.state.pulls[1]!.headSha = 'head-51-revised';
+  await tick();
+  expect(states()).toEqual([['p1', 'ready', null], ['p2', 'in_review', null]]);
+  expect(piece('p1')).toMatchObject({ openFindings: 2, headSha: 'head-50' });
+  expect(piece('p2')).toMatchObject({ openFindings: null, headSha: 'head-51-revised' });
+});
+
+it('does not fail a retried piece on the failure it was retried from', async () => {
+  const { tick, states, piece, patch, notes, session, task, clock, withPull } = fixture([planPiece('p1')]);
+  await tick();
+  withPull('p1', 50, 'revising');
+  clock.now += 10_000;
+  Object.assign(task('id-1'), { state: 'failed', error: 'The session crashed.', updatedAt: clock.now });
+  await tick();
+  expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
+
+  patch('p1', { state: 'filed', blocker: null });
+  clock.now += 10_000;
+  await tick();
+  expect(piece('p1')).toMatchObject({ state: 'implementing', blocker: null, prNumber: 50, assignedAt: clock.now, attempts: 2 });
+  expect(session('id-1').prompts.at(-1)).toEqual({ turnId: 'mention-p1-retry-2', prompt: 'Continue this piece on its pull request.' });
+
+  clock.now += 10_000;
+  await tick();
+  expect(states()).toEqual([['p1', 'implementing', null]]);
+  task('id-1').updatedAt = clock.now;
+  await tick();
+  expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
+  expect(notes()).toEqual([['p1', 'The session crashed.'], ['p1', 'The session crashed.']]);
+});
+
+it('assigns an unlinked GitHub-managed piece again on retry', async () => {
+  const { tick, states, piece, patch, ports, clock } = fixture([planPiece('p1')], 'github_managed');
+  await tick();
+  clock.now += linkWaitMs;
+  await tick();
+  expect(states()).toEqual([['p1', 'implementing', null]]);
+
+  patch('p1', { state: 'filed' });
+  await tick();
+  expect(ports.calls).toEqual(['github.assignCopilot', 'tasks.tasksSince', 'github.unassignCopilot', 'github.assignCopilot']);
+  expect(piece('p1')).toMatchObject({ state: 'implementing', assignedAt: clock.now, attempts: 2 });
+});
+
+it('keeps the run working when a merged prerequisite frees a piece that cannot start yet', async () => {
+  const { tick, engine, store, run, states, ports, clock, withPull } = fixture([planPiece('p1'), planPiece('p2', ['p1'])]);
+  await tick();
+  withPull('p1', 50, 'ready', { state: 'closed', merged: true });
+  ports.fault('sessions.start', 'rate_limit');
+  await engine().runNext();
+  expect(states()).toEqual([['p1', 'merged', null], ['p2', 'filed', null]]);
+  expect(store.run(run.id)).toMatchObject({ state: 'working', nextPollAt: clock.now + 5_000 });
+});
