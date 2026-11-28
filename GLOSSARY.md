@@ -51,6 +51,32 @@ _Avoid_: Factory sessions, live mode
 The signed-in person who starts a run, decides on its plan, and owns every write the run makes.
 _Avoid_: User, owner (an instance owner is a different role)
 
+**Instance owner**:
+The requester who claimed an instance at setup and the only person who can change its settings. In the proof of concept, the instance's only requester.
+_Avoid_: Admin, owner (alone)
+
+**Operator**:
+The person who runs an instance's host or desktop install: deploys it, issues its one-time setup code, and keeps its backups and vault key.
+_Avoid_: Admin, sysadmin
+
+## Instances and access
+
+**Instance**:
+One installation of Software Factory, with its own data directory and one owner.
+_Avoid_: Deployment, server, tenant
+
+**Connection**:
+A requester's authorized link to one GitHub repository; the factory reads and writes that repository only through it, as the requester.
+_Avoid_: Tab, integration, repo link
+
+**Sync**:
+The requester's explicit refresh of a connection's issues and pull requests from GitHub into the factory.
+_Avoid_: Refresh (re-reading what the factory already stored), import
+
+**Grant**:
+A delegation the requester gave the instance's GitHub App for one purpose: signing in, a connection, or Copilot.
+_Avoid_: Token, credential, PAT
+
 ## Layers
 
 **Coordination layer**:

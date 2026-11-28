@@ -1,0 +1,87 @@
+---
+status: accepted
+---
+
+# Backend: one Node.js process running a Fastify modular monolith
+
+The factory server is one Node.js 24 process written in strict TypeScript.
+
+- Fastify 5 serves the portal, the JSON API and the provider callbacks.
+- The domain lives in modules inside that process.
+- A durable, in-process operation loop carries out every external effect.
+- The only process the server starts itself is the Copilot SDK runtime, which it runs as a child when it needs one.
+
+**Why one process.** The factory coordinates work rather than executing it: GitHub-hosted Copilot runs the agents ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md)). So the server's job is identity, decisions, evidence and recovery for a single instance. Splitting that into an API, workers and a queue would add deployment units and credential hand-offs long before there is load to spread.
+
+**Why Node.js and TypeScript.** The Copilot SDK is a Node package. One language across the server, the portal and the wire schemas means no type is ever copied by hand from one side to the other.
+
+The decision covers:
+
+- **Runtime.**
+  - Node.js 24 LTS and npm, both pinned exactly.
+  - ES modules and strict TypeScript, including `exactOptionalPropertyTypes` and `noUncheckedIndexedAccess`.
+  - Every dependency is pinned and installed from the approved feed. The [dependency baseline](../superpowers/specs/2026-11-26-npm-dependencies.md) decides what gets added.
+- **HTTP edge.** Fastify:
+  - validates every request and response against the TypeBox schemas shared with the portal, and rejects unknown fields;
+  - resolves the requester from the session cookie;
+  - checks Origin and CSRF on unsafe requests;
+  - answers errors with stable problem codes.
+
+  Routes never see SQL or provider objects.
+- **Modules.** Identity, management, repositories, tasks (which runs will succeed), and persistence.
+  - A pure `buildApp` function composes them, separately from process start-up, so tests inject requests into the real composition.
+  - Each provider or runtime variation sits behind a narrow interface, with a real adapter and a test adapter.
+- **Provider calls.** Plain `fetch` against GitHub's REST and GraphQL APIs with the requester's delegated token. There's no GitHub client library in the baseline.
+- **Operation loop.** A command that changes anything outside the process is first accepted durably, with `202` and a `Location`. An in-process loop then claims it and runs it:
+  1. reserve the effect;
+  2. mark it in flight;
+  3. act;
+  4. confirm by provider evidence.
+
+  An uncertain outcome becomes needs recovery, never a blind retry. There's no queue service, broker or cache.
+- **Copilot SDK runtime.**
+  - The server starts the SDK's runtime, the Copilot CLI, as a child process that speaks JSON-RPC over stdio.
+  - The runtime gets a fresh temporary directory, a minimal environment and only the requester's Copilot grant. It never runs as a logged-in CLI user.
+  - It lives only as long as its use: one check, or the active factory-managed sessions of one Copilot account.
+  - The server restarts it if it crashes and stops it on shutdown.
+- **Lifecycle.**
+  - On start-up, the server validates its configuration, takes the data-directory lock, and opens and migrates SQLite. Only then does it listen.
+  - On `SIGTERM`, it reports unready, stops claiming work, drains, and closes SQLite.
+  - Shutting down never stops GitHub-hosted sessions.
+
+## Considered options
+
+- **An API plus separate workers and a queue.**
+  - For: independent scaling and failure isolation.
+  - Against: more deployment units, tokens handed between processes, and recovery spread across them. One instance per owner doesn't need that.
+  - Rejected for now. The operation loop's interface keeps the option open.
+- **Go or .NET for the API, with a Node worker for the SDK.**
+  - For: strong runtimes.
+  - Against: two languages, two toolchains, and wire types copied by hand between them.
+  - Rejected.
+- **NestJS, or a full-stack framework's server.**
+  - For: more structure.
+  - Against: heavy abstractions over a small surface. Fastify's schema-first routes and plugin encapsulation are enough.
+  - Rejected.
+- **Express.**
+  - For: familiarity.
+  - Against: no built-in schema validation or serialization.
+  - Rejected.
+- **The SDK runtime in-process, over its native interface.**
+  - For: no child process to manage.
+  - Against: the SDK marks this mode experimental, and a runtime crash would take the server down with it.
+  - Rejected.
+- **Running agents on the factory host.**
+  - For: full control.
+  - Against: the factory would own sandboxing, worker lifecycle and recovery for repository code.
+  - Rejected for GitHub in ADR 0001. Azure DevOps is a later, separate decision.
+
+## Consequences
+
+- **One process per data directory.** An instance is as available as one process on one host. Upgrades stop the old process before starting the new one.
+- **Only the server** holds tokens, talks to providers and decides state.
+- **The operation loop must stay restart-safe.** Every new effect type needs its reconciliation rule before it is enabled.
+- **The server supervises its SDK runtime children:** their readiness, crashes and stops, and the disk use of their temporary directories.
+- **Scaling** means a bigger host, or another instance with its own data directory. It doesn't mean replicas of one instance.
+
+For details, see the [backend system design](../superpowers/specs/2026-11-26-backend-system-design.md), the [internal API](../superpowers/specs/2026-11-26-internal-api-design.md), the [container image](../superpowers/specs/2026-11-26-docker-image-design.md) and the [diagrams](../architecture/software-factory/README.md).
