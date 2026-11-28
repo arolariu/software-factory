@@ -27,6 +27,7 @@ src/server/http/**
 !src/server/http/navigation.ts
 !src/server/http/portal-modules.ts
 !src/server/http/problems.ts
+!src/server/http/problems.test.ts
 !src/server/http/routes.ts
 !src/server/http/management-routes.ts
 !src/server/http/management-routes.test.ts
@@ -46,6 +47,7 @@ src/server/persistence/**
 !src/server/persistence/008-task-controls.sql
 !src/server/persistence/009-task-sdk-usage.sql
 !src/server/persistence/010-task-start-options.sql
+!src/server/persistence/011-capability-stores.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -82,6 +84,12 @@ src/server/management/**
 !src/server/management/operator.ts
 !src/server/management/owner-rebind.ts
 !src/server/management/owner-rebind.test.ts
+!src/server/management/owner.ts
+!src/server/management/owner.test.ts
+!src/server/capabilities/
+src/server/capabilities/**
+!src/server/capabilities/audit.ts
+!src/server/capabilities/audit.test.ts
 !src/server/repositories/
 src/server/repositories/**
 !src/server/repositories/provider.ts

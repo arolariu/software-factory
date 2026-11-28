@@ -75,6 +75,7 @@ export const ApiSchemas = {
     type: Type.Literal('about:blank'), title: nonempty, status: Type.Integer({ minimum: 400, maximum: 599 }),
     code: reasonCode, requestId: nonempty,
     fields: Type.Optional(Type.Array(object({ field: nonempty, code: reasonCode }))),
+    existingId: Type.Optional(id),
   }),
   byId: object({ id }),
   byKey: object({ id, key: id }),

@@ -1,9 +1,17 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { hasCurrentSchema, migrate } from './migrations.js';
 import { openDatabase } from './open.js';
+
+function migrated() {
+  const db = new SQLite(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db);
+  return db;
+}
 
 it('rejects migration gaps and downgrades without overwriting the existing version', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factory-migration-'));
@@ -58,4 +66,38 @@ it('upgrades the prior hosted schema without changing the owner or shared-app re
     expect(db.prepare('SELECT version,repository_enabled FROM management_settings').get()).toEqual({ version: 9, repository_enabled: 0 });
     expect(db.prepare('SELECT count(*) AS n FROM task_starts').get()).toEqual({ n: 0 });
   } finally { db.close(); rmSync(directory, { recursive: true }); }
+});
+
+it('creates the capability store tables and keeps versions immutable', () => {
+  const db = migrated();
+  try {
+    expect(() => migrate(db)).not.toThrow();
+    expect(db.pragma('user_version', { simple: true })).toBe(11);
+    expect(hasCurrentSchema(db)).toBe(true);
+    db.exec("INSERT INTO skills VALUES ('s','alpha','owner',NULL,1)");
+    db.exec(`INSERT INTO skill_versions VALUES ('s',1,'${'a'.repeat(64)}','d',0,'owner',NULL,NULL,1)`);
+    expect(() => db.exec("UPDATE skill_versions SET description='x'")).toThrow('skill versions are immutable');
+    expect(() => db.exec("INSERT INTO skills VALUES ('t','ALPHA','owner',NULL,1)")).toThrow(/UNIQUE/);
+    db.exec("INSERT INTO skill_files VALUES ('s',1,'SKILL.md','text','body')");
+    expect(() => db.exec("UPDATE skill_files SET content='x'")).toThrow('skill files are immutable');
+    db.exec("INSERT INTO mcp_servers VALUES ('m','docs','owner',NULL,1)");
+    db.exec("INSERT INTO mcp_server_versions VALUES ('m',1,'http','{}',30000,'https://mcp.example','[]','owner',NULL,NULL,1)");
+    expect(() => db.exec('UPDATE mcp_server_versions SET timeout_ms=2000')).toThrow('server versions are immutable');
+    expect(() => db.exec("INSERT INTO mcp_servers VALUES ('n','DOCS','owner',NULL,1)")).toThrow(/UNIQUE/);
+  } finally {
+    db.close();
+  }
+});
+
+it('refuses to delete a skill a default loadout still references', () => {
+  const db = migrated();
+  try {
+    db.exec(`INSERT INTO users VALUES ('owner');
+      INSERT INTO skills VALUES ('s','alpha','owner',NULL,1);
+      INSERT INTO default_loadout_settings VALUES ('owner',1);
+      INSERT INTO default_loadout_skills VALUES ('owner','planner','s')`);
+    expect(() => db.exec("DELETE FROM skills WHERE id='s'")).toThrow(/FOREIGN KEY/);
+  } finally {
+    db.close();
+  }
 });

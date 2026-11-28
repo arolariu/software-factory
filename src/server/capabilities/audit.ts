@@ -1,0 +1,22 @@
+import type SQLite from 'better-sqlite3';
+
+export type AuditAction =
+  | 'SKILL_CREATED' | 'SKILL_VERSION_ADDED' | 'SKILL_DUPLICATED' | 'SKILL_ARCHIVED' | 'SKILL_RESTORED' | 'SKILL_DELETED'
+  | 'BUILT_IN_SEEDED'
+  | 'SERVER_CREATED' | 'SERVER_VERSION_ADDED' | 'SERVER_IMPORTED' | 'SERVER_ARCHIVED' | 'SERVER_RESTORED' | 'SERVER_DELETED'
+  | 'SECRET_SET' | 'SECRET_CONFIRMED' | 'SECRET_DELETED'
+  | 'LISTING_RECORDED' | 'LISTING_ACCEPTED'
+  | 'DEFAULT_LOADOUTS_UPDATED';
+
+export interface AuditEntry {
+  actor: string;
+  action: AuditAction;
+  objectType: 'skill' | 'mcp_server' | 'default_loadouts';
+  objectId: string;
+  version?: number | null;
+}
+
+export function recordAudit(db: SQLite.Database, entry: AuditEntry, at: number): void {
+  db.prepare(`INSERT INTO management_audit (actor,action,object_type,object_id,object_version,occurred_at)
+    VALUES (?,?,?,?,?,?)`).run(entry.actor, entry.action, entry.objectType, entry.objectId, entry.version ?? null, at);
+}

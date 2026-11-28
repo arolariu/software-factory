@@ -19,6 +19,7 @@ const migrations: readonly Migration[] = [
   { version: 8, sql: readMigration('./008-task-controls.sql') },
   { version: 9, sql: readMigration('./009-task-sdk-usage.sql') },
   { version: 10, sql: readMigration('./010-task-start-options.sql') },
+  { version: 11, sql: readMigration('./011-capability-stores.sql') },
 ];
 
 const requiredTables = [
@@ -28,6 +29,8 @@ const requiredTables = [
   'management_owner', 'management_pairing', 'management_claims', 'management_pair_attempts',
   'management_flows', 'management_flow_admission', 'management_settings', 'management_audit',
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
+  'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
+  'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
 ];
 const requiredIndexes = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',
