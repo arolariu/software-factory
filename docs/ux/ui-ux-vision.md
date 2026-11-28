@@ -159,7 +159,7 @@ On a new instance, a short checklist leads the page until each step is done: con
 ![Repository workbench: open issues with Start run and the gear](mockups/02-workbench-open-issues.png)
 
 - **Views.** The views stay in this order: Active runs, Open issues (selected by default), Active PRs, Closed PRs, Closed issues. **Sync** stays beside the views, with the time of the last successful Sync.
-- **Open issues.** Each eligible open issue shows **Start run**, then a gear that opens **Configure run**. The row title toggles the issue's details in place; the launch controls never do. When an issue already has an active run or a linked PR, its row says so, and its details give the reason instead of offering a second run.
+- **Open issues.** Each eligible open issue shows **Start run**, then a gear that opens **Configure run**. The row title toggles the issue's details in place; the launch controls never do. When an issue already has an active run, is a piece of one, or has a linked PR, its row says so and links that run or PR. Its details give the reason instead of offering another run.
 - **Active runs.** One row per run that hasn't ended. A row expands in place to a compact summary: state, plan revision, pieces with their PRs, and the one action that applies now. **Open run** leads to the run page.
 - **Pull requests.** PR rows keep their CI count for the displayed head revision, plus provenance (**Factory**, **Mine** or **Others**) and, for factory PRs, the run that produced them.
 
@@ -175,7 +175,7 @@ On a new instance, a short checklist leads the page until each step is done: con
 
     Each option carries its one-line trade-off. An unavailable mode is shown disabled, with the reason in words. For example: "Copilot can't be assigned in this repository" or "The GitHub App needs Contents: write".
   - **Implementer:** model and reasoning effort.
-  - **Reviewer:** a model from another family. When none is enabled, the dialog says the reviewer will use the same family.
+  - **Reviewer:** a model from another family. When the account has no other family enabled, the dialog says the reviewer will use the same family, and the run page keeps that label beside the reviewer's model.
   - **Limits:** read-only text: up to 6 pieces, 3 at once, 3 plan revisions, 2 review rounds.
   - **Usage:** a line saying the run uses the requester's Copilot quota, and that usage appears as it's measured.
 - **Cancel** or Escape discards the choices and returns focus to the gear. **Start run** submits them for this run only.
