@@ -1,0 +1,170 @@
+import { expect, it, vi } from 'vitest';
+import { createGitHubRest } from './rest.js';
+
+function setup(token: string, responses: Response[] = [], clock = { now: 0 }) {
+  const fetcher = vi.fn<typeof fetch>();
+  for (const response of responses) fetcher.mockResolvedValueOnce(response);
+  const sleep = vi.fn(async (_ms: number) => {});
+  return { fetcher, sleep, rest: createGitHubRest({ token, fetcher, now: () => clock.now, sleep }) };
+}
+
+const linkedTo = (url: string) => ({ headers: { link: `<${url}>; rel="next", <${url}&last=1>; rel="last"` } });
+const headers = { Authorization: 'Bearer ghu_headers', Accept: 'application/vnd.github+json', 'User-Agent': 'software-factory' };
+
+it('sends bearer, accept and API version headers', async () => {
+  const link = '<https://api.github.com/repositories/81/issues?page=2>; rel="next"';
+  const { fetcher, rest } = setup('ghu_headers', [
+    Response.json([{ number: 1 }], { headers: { link } }),
+    Response.json({ id: 7 }, { status: 201 }),
+    new Response(null, { status: 204 }),
+  ]);
+  expect(await rest.request('GET', '/repos/o/n/issues', { query: { state: 'all', creator_id: [7, 8] } }))
+    .toEqual({ status: 200, data: [{ number: 1 }], link });
+  expect(await rest.request('POST', '/repos/o/n/issues', { body: { title: 'Piece' }, apiVersion: '2026-03-10' }))
+    .toEqual({ status: 201, data: { id: 7 }, link: null });
+  expect(await rest.request('DELETE', '/repos/o/n/issues/1/assignees')).toEqual({ status: 204, data: null, link: null });
+  expect(fetcher).toHaveBeenNthCalledWith(1, 'https://api.github.com/repos/o/n/issues?state=all&creator_id=7&creator_id=8', {
+    method: 'GET', redirect: 'manual', signal: expect.any(AbortSignal), headers: { ...headers, 'X-GitHub-Api-Version': '2022-11-28' },
+  });
+  expect(fetcher).toHaveBeenNthCalledWith(2, 'https://api.github.com/repos/o/n/issues', {
+    method: 'POST', redirect: 'manual', signal: expect.any(AbortSignal), body: '{"title":"Piece"}',
+    headers: { ...headers, 'X-GitHub-Api-Version': '2026-03-10', 'Content-Type': 'application/json' },
+  });
+});
+
+it('maps 403 with no remaining quota to RATE_LIMITED with retry-after', async () => {
+  const clock = { now: 1_800_000_000_000 };
+  const exhausted = { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000042' };
+  const { rest } = setup('ghu_quota', [
+    new Response('', { status: 403, headers: exhausted }),
+    new Response('', { status: 403, headers: { ...exhausted, 'retry-after': '7' } }),
+    new Response('', { status: 429, headers: { ...exhausted, 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT' } }),
+    new Response('', { status: 429 }),
+    new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1700000000' } }),
+    new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '12' } }),
+  ], clock);
+  for (const retryAfter of [42, 7, 42, 60, 0]) {
+    await expect(rest.request('GET', '/user')).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter });
+  }
+  await expect(rest.request('GET', '/user')).rejects.toMatchObject({ code: 'ACCESS_DENIED', retryAfter: undefined });
+});
+
+it('maps 404 and 410 to NOT_FOUND and 422 to INVALID_REQUEST', async () => {
+  const { rest } = setup('ghu_missing', [
+    new Response('', { status: 404 }), new Response('', { status: 410 }), new Response('{"message":"invalid"}', { status: 422 }),
+  ]);
+  await expect(rest.request('GET', '/repos/o/n/issues/1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(rest.request('GET', '/repos/o/n/issues/1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(rest.request('POST', '/repos/o/n/issues', { body: {} })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+});
+
+it('maps 401 to AUTH_REQUIRED and other failures to PROVIDER_ERROR without upstream detail', async () => {
+  const { rest } = setup('ghu_failures', [
+    new Response('private', { status: 401 }),
+    new Response('private', { status: 400 }),
+    new Response('private', { status: 502 }),
+    new Response('{"private":', { status: 200 }),
+  ]);
+  for (const code of ['AUTH_REQUIRED', 'PROVIDER_ERROR', 'PROVIDER_ERROR', 'PROVIDER_ERROR']) {
+    await expect(rest.request('GET', '/user')).rejects.toMatchObject({ code, message: code });
+  }
+});
+
+it('times out after 10 seconds as PROVIDER_ERROR', async () => {
+  const timer = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal);
+  try {
+    const fetcher = vi.fn<typeof fetch>((_url, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => { reject(timer.signal.reason); });
+    }));
+    const pending = createGitHubRest({ token: 'ghu_timeout', fetcher }).request('GET', '/user');
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(10_000);
+    expect(fetcher.mock.calls[0]?.[1]?.signal).toBe(timer.signal);
+    timer.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    await expect(pending).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
+it.each([
+  ['GET', 301], ['POST', 307],
+] as const)('maps a redirect to NOT_FOUND without following it (%s %i)', async (method, status) => {
+  const { fetcher, rest } = setup(`ghu_redirect_${status}`, [
+    new Response(null, { status, headers: { location: 'https://elsewhere.example/repos/o/n/issues/1' } }),
+  ]);
+  await expect(rest.request(method, '/repos/o/n/issues/1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.github.com/repos/o/n/issues/1',
+    expect.objectContaining({ method, redirect: 'manual' }));
+});
+
+it('maps a network-level TypeError to PROVIDER_ERROR', async () => {
+  const { fetcher, rest } = setup('ghu_network');
+  fetcher.mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND api.github.com') }));
+  await expect(rest.request('GET', '/repos/o/n')).rejects.toMatchObject({ code: 'PROVIDER_ERROR', message: 'PROVIDER_ERROR' });
+});
+
+it('spaces writes with the same token by one second', async () => {
+  const clock = { now: 50_000 };
+  const { rest, sleep } = setup('ghu_spacing', Array.from({ length: 6 }, () => Response.json({})), clock);
+  await rest.request('POST', '/repos/o/n/issues', { body: {} });
+  await rest.request('PATCH', '/repos/o/n/issues/1', { body: {} });
+  clock.now += 1_500;
+  await rest.request('DELETE', '/repos/o/n/issues/1/assignees');
+  await rest.request('GET', '/repos/o/n/issues/1');
+  clock.now += 5_000;
+  await Promise.all([rest.request('POST', '/repos/o/n/issues'), rest.request('POST', '/repos/o/n/issues')]);
+  expect(sleep.mock.calls).toEqual([[1_000], [500], [1_000]]);
+  const other = setup('ghu_other_writer', [Response.json({})], clock);
+  await other.rest.request('POST', '/repos/o/n/issues');
+  expect(other.sleep).not.toHaveBeenCalled();
+});
+
+it('follows Link pages and reports an incomplete listing at the cap', async () => {
+  const { fetcher, rest } = setup('ghu_pages', [
+    Response.json([1, 2], linkedTo('https://api.github.com/repositories/81/issues?state=all&per_page=100&page=2')),
+    Response.json([3], linkedTo('https://api.github.com/repositories/81/issues?state=all&per_page=100&page=3')),
+    Response.json({ check_runs: [4], total_count: 1 }),
+  ]);
+  expect(await rest.paginate('/repos/o/n/issues', { query: { state: 'all' }, maxPages: 2 }))
+    .toEqual({ items: [1, 2, 3], complete: false });
+  expect(await rest.paginate('/repos/o/n/commits/abc/check-runs', { key: 'check_runs', maxPages: 3, apiVersion: '2026-03-10' }))
+    .toEqual({ items: [4], complete: true });
+  expect(fetcher.mock.calls.map(([url, init]) => [url, init?.headers])).toEqual([
+    ['https://api.github.com/repos/o/n/issues?state=all&per_page=100', expect.objectContaining({ 'X-GitHub-Api-Version': '2022-11-28' })],
+    ['https://api.github.com/repositories/81/issues?state=all&per_page=100&page=2', expect.anything()],
+    ['https://api.github.com/repos/o/n/commits/abc/check-runs?per_page=100', expect.objectContaining({ 'X-GitHub-Api-Version': '2026-03-10' })],
+  ]);
+});
+
+it('never follows a next page to another origin and rejects pages that are not lists', async () => {
+  const { fetcher, rest } = setup('ghu_foreign_pages', [
+    Response.json([1], linkedTo('https://elsewhere.example/repositories/81/issues?page=2')),
+    Response.json({ items: [] }),
+    Response.json({ check_runs: null }),
+  ]);
+  await expect(rest.paginate('/repos/o/n/issues', { maxPages: 3 })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(fetcher).toHaveBeenCalledOnce();
+  await expect(rest.paginate('/repos/o/n/issues', { maxPages: 3 })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(rest.paginate('/repos/o/n/commits/abc/check-runs', { key: 'check_runs', maxPages: 3 }))
+    .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+it('maps GraphQL errors', async () => {
+  const { fetcher, rest, sleep } = setup('ghu_graphql', [
+    Response.json({ data: { viewer: { login: 'requester' } } }),
+    Response.json({ data: { node: null }, errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a node' }] }),
+    Response.json({ data: null, errors: [{ type: 'NOT_FOUND' }, { type: 'FORBIDDEN' }] }),
+    Response.json({ errors: [{ message: 'Something went wrong' }] }),
+    Response.json({ data: null }),
+    new Response('', { status: 401 }),
+  ]);
+  expect(await rest.graphql('query { viewer { login } }', { first: 1 })).toEqual({ viewer: { login: 'requester' } });
+  for (const code of ['NOT_FOUND', 'PROVIDER_ERROR', 'PROVIDER_ERROR', 'PROVIDER_ERROR', 'AUTH_REQUIRED']) {
+    await expect(rest.graphql('query { viewer { login } }', {})).rejects.toMatchObject({ code });
+  }
+  expect(fetcher).toHaveBeenNthCalledWith(1, 'https://api.github.com/graphql', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ query: 'query { viewer { login } }', variables: { first: 1 } }),
+  }));
+  expect(sleep).not.toHaveBeenCalled();
+});

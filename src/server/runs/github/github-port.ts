@@ -1,0 +1,206 @@
+import Type, { type TSchema } from 'typebox';
+import { ApiFailure } from '../../http/problems.js';
+import { publicHttpsUrl } from '../../provider-http.js';
+import { numeric } from '../../repositories/client.js';
+import type { GitHubPort, IssueRef } from '../types.js';
+import { lookup, payload, type GitHubRest, type Query } from './rest.js';
+
+const copilotLogin = 'copilot-swe-agent';
+const copilotAssignee = `${copilotLogin}[bot]`;
+const maxRequesterComments = 20;
+const maxListedFiles = 3_000;
+
+const databaseId = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+const text = Type.String({ minLength: 1 });
+const nullableText = Type.Optional(Type.Union([Type.String(), Type.Null()]));
+const openOrClosed = Type.Enum(['open', 'closed']);
+const account = Type.Object({ login: text });
+const identified = Type.Object({ id: databaseId });
+const issueFields = { number: databaseId, id: databaseId, html_url: text };
+const issueRef = Type.Object(issueFields);
+const listedIssue = Type.Object({ ...issueFields, body: nullableText, pull_request: Type.Optional(Type.Unknown()) });
+const issueDetail = Type.Object({
+  ...issueFields, state: openOrClosed, title: Type.String(), body: nullableText,
+  assignees: Type.Optional(Type.Union([Type.Array(account), Type.Null()])), pull_request: Type.Optional(Type.Unknown()),
+});
+const comment = Type.Object({ id: databaseId, body: nullableText, user: Type.Optional(Type.Union([account, Type.Null()])) });
+const user = Type.Object({ login: text, id: databaseId });
+const repositoryDetail = Type.Object({
+  id: databaseId, default_branch: text, permissions: Type.Optional(Type.Object({ push: Type.Optional(Type.Boolean()) })),
+});
+const pullDetail = Type.Object({
+  number: databaseId, html_url: text, state: openOrClosed, merged: Type.Optional(Type.Boolean()), draft: Type.Optional(Type.Boolean()),
+  user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text }),
+  head: Type.Object({ sha: text, ref: text, repo: Type.Optional(Type.Union([identified, Type.Null()])) }),
+});
+const pullFile = Type.Object({ filename: text, previous_filename: Type.Optional(Type.String()) });
+const checkRun = Type.Object({ name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText });
+const combinedStatus = Type.Object({
+  statuses: Type.Array(Type.Object({
+    context: Type.String(), state: Type.Enum(['error', 'failure', 'pending', 'success']), target_url: nullableText,
+  })),
+});
+const workflowRun = Type.Object({
+  id: databaseId, status: nullableText, conclusion: nullableText, event: Type.String(), head_sha: text, html_url: nullableText,
+  pull_requests: Type.Optional(Type.Union([Type.Array(Type.Object({ number: databaseId })), Type.Null()])),
+});
+const installation = Type.Object({ id: databaseId, permissions: Type.Record(Type.String(), Type.String()) });
+const assignable = Type.Object({ repository: Type.Object({ suggestedActors: Type.Object({
+  nodes: Type.Array(Type.Object({ login: Type.String() })),
+}) }) });
+const closing = Type.Object({ repository: Type.Object({ pullRequest: Type.Object({ closingIssuesReferences: Type.Object({
+  nodes: Type.Array(Type.Object({ number: databaseId, repository: Type.Object({ databaseId }) })),
+}) }) }) });
+
+const assignableQuery = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    suggestedActors(capabilities: [CAN_BE_ASSIGNED], first: 100) { nodes { login } }
+  }
+}`;
+const closingQuery = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      closingIssuesReferences(first: 50) { nodes { number repository { databaseId } } }
+    }
+  }
+}`;
+
+const refOf = ({ number, id, html_url }: { number: number; id: number; html_url: string }): IssueRef =>
+  ({ number, id: String(id), url: html_url });
+
+export function createGitHubPort({ rest, owner, name, repoId }: {
+  rest: GitHubRest; owner: string; name: string; repoId: string;
+}): GitHubPort {
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+
+  async function read<T extends TSchema>(schema: T, path: string, query: Query = {}) {
+    return payload(schema, (await rest.request('GET', path, { query })).data);
+  }
+
+  async function list<T extends TSchema>(schema: T, path: string, maxPages: number, options: { query?: Query; key?: string } = {}) {
+    const { items, complete } = await rest.paginate(path, { ...options, maxPages });
+    return { items: payload(Type.Array(schema), items), complete };
+  }
+
+  async function post<T extends TSchema>(schema: T, path: string, body: unknown) {
+    return payload(schema, (await rest.request('POST', path, { body })).data);
+  }
+
+  return {
+    async viewer() {
+      const data = await read(user, '/user');
+      return { login: data.login, id: String(data.id) };
+    },
+    async repository() {
+      const data = await read(repositoryDetail, base);
+      return { id: String(data.id), defaultBranch: data.default_branch, canPush: data.permissions?.push === true };
+    },
+    async issue(issueNumber) {
+      const data = await lookup(read(issueDetail, `${base}/issues/${issueNumber}`));
+      if (!data || data.pull_request) return null;
+      return {
+        ...refOf(data), state: data.state, title: data.title, body: data.body ?? '',
+        assigneeLogins: (data.assignees ?? []).map(({ login }) => login),
+      };
+    },
+    async requesterComments(issueNumber, login) {
+      const { items } = await list(comment, `${base}/issues/${issueNumber}/comments`, 5);
+      return items.flatMap(({ user, body }) => user?.login === login && body ? [body] : []).slice(0, maxRequesterComments);
+    },
+    async createIssue({ title, body }) {
+      return refOf(await post(issueRef, `${base}/issues`, { title, body }));
+    },
+    async findIssueByMarker(marker, createdSince, creatorLogin) {
+      const { items } = await list(listedIssue, `${base}/issues`, 3, { query: {
+        creator: creatorLogin, state: 'all', since: new Date(createdSince).toISOString(), sort: 'created', direction: 'desc',
+      } });
+      const found = items.find((item) => !item.pull_request && item.body?.includes(marker));
+      return found ? refOf(found) : null;
+    },
+    async addSubIssue(parentNumber, childId) {
+      await rest.request('POST', `${base}/issues/${parentNumber}/sub_issues`, { body: { sub_issue_id: numeric(childId) } });
+    },
+    async subIssueIds(parentNumber) {
+      return (await list(identified, `${base}/issues/${parentNumber}/sub_issues`, 3)).items.map(({ id }) => String(id));
+    },
+    async addBlockedBy(issueNumber, blockerId) {
+      await rest.request('POST', `${base}/issues/${issueNumber}/dependencies/blocked_by`, { body: { issue_id: numeric(blockerId) } });
+    },
+    async blockedByIds(issueNumber) {
+      return (await list(identified, `${base}/issues/${issueNumber}/dependencies/blocked_by`, 2)).items.map(({ id }) => String(id));
+    },
+    async createComment(issueNumber, body) {
+      return { id: String((await post(identified, `${base}/issues/${issueNumber}/comments`, { body })).id) };
+    },
+    async findCommentByMarker(issueNumber, marker) {
+      const { items } = await list(comment, `${base}/issues/${issueNumber}/comments`, 10);
+      const found = items.find(({ body }) => body?.includes(marker));
+      return found ? { id: String(found.id) } : null;
+    },
+    async assignCopilot(issueNumber, { baseBranch, instructions, model }) {
+      await rest.request('POST', `${base}/issues/${issueNumber}/assignees`, { body: {
+        assignees: [copilotAssignee],
+        agent_assignment: { target_repo: `${owner}/${name}`, base_branch: baseBranch, custom_instructions: instructions, model },
+      } });
+    },
+    async unassignCopilot(issueNumber) {
+      await rest.request('DELETE', `${base}/issues/${issueNumber}/assignees`, { body: { assignees: [copilotAssignee] } });
+    },
+    async copilotAssignable() {
+      const data = payload(assignable, await rest.graphql(assignableQuery, { owner, name }));
+      return data.repository.suggestedActors.nodes.some(({ login }) => login === copilotLogin);
+    },
+    async pull(pullNumber) {
+      const data = await lookup(read(pullDetail, `${base}/pulls/${pullNumber}`));
+      return data && {
+        number: data.number, url: data.html_url, headSha: data.head.sha, headRef: data.head.ref,
+        headRepoId: String(data.head.repo?.id ?? ''), baseRef: data.base.ref, state: data.state, merged: data.merged === true,
+        draft: data.draft === true, authorLogin: data.user?.login ?? null,
+      };
+    },
+    async pullFiles(pullNumber) {
+      const { items, complete } = await list(pullFile, `${base}/pulls/${pullNumber}/files`, 30);
+      return {
+        files: items.map((file) => ({ path: file.filename, previousPath: file.previous_filename ?? null })),
+        // GitHub stops listing a pull request's files at 3,000, so a listing that reaches it may be truncated.
+        complete: complete && items.length < maxListedFiles,
+      };
+    },
+    async closingIssueNumbers(pullNumber) {
+      const data = payload(closing, await rest.graphql(closingQuery, { owner, name, number: pullNumber }));
+      return data.repository.pullRequest.closingIssuesReferences.nodes
+        .filter((node) => String(node.repository.databaseId) === repoId).map((node) => node.number);
+    },
+    async checkRuns(sha) {
+      const { items } = await list(checkRun, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 3,
+        { query: { filter: 'latest' }, key: 'check_runs' });
+      return items.map((run) => ({
+        name: run.name, status: run.status, conclusion: run.conclusion ?? null, url: publicHttpsUrl(run.html_url),
+      }));
+    },
+    async statuses(sha) {
+      // Only the per-context statuses count: the combined state reads "pending" on Actions-only repositories.
+      const data = await read(combinedStatus, `${base}/commits/${encodeURIComponent(sha)}/status`, { per_page: 100 });
+      return data.statuses.map((status) => ({ context: status.context, state: status.state, url: publicHttpsUrl(status.target_url) }));
+    },
+    async workflowRuns(sha) {
+      const { items } = await list(workflowRun, `${base}/actions/runs`, 3, { query: { head_sha: sha }, key: 'workflow_runs' });
+      return items.map((run) => ({
+        id: String(run.id), status: run.status ?? '', conclusion: run.conclusion ?? null, event: run.event, headSha: run.head_sha,
+        pullNumbers: (run.pull_requests ?? []).map(({ number }) => number), url: publicHttpsUrl(run.html_url),
+      }));
+    },
+    async approveWorkflowRun(runId) {
+      const { status } = await rest.request('POST', `${base}/actions/runs/${numeric(runId)}/approve`);
+      if (status !== 201) throw new ApiFailure('PROVIDER_ERROR');
+    },
+    async installationPermissions() {
+      const { items } = await list(installation, '/user/installations', 5, { key: 'installations' });
+      for (const { id, permissions } of items) {
+        const repositories = await list(identified, `/user/installations/${id}/repositories`, 10, { key: 'repositories' });
+        if (repositories.items.some((entry) => String(entry.id) === repoId)) return permissions;
+      }
+      return null;
+    },
+  };
+}
