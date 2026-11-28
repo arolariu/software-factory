@@ -316,17 +316,32 @@ it('links an agent_waiting piece to its latest implementer session', async () =>
   expect(target.textContent).not.toContain('Live sessions on GitHub');
 });
 
+it('links the planner session when the planner is waiting', async () => {
+  show([runDetail({
+    attention: { code: 'PLANNER_WAITING', note: null },
+    sessions: [
+      session('planner', 'waiting_for_user', { id: 'planner-new', observedAt: '2026-11-28T10:05:00.000Z', url: task('planner-new') }),
+      session('planner', 'failed', { id: 'planner-old', observedAt: '2026-11-28T10:01:00.000Z', url: task('planner-old') }),
+    ],
+  }, { state: 'needs_attention' })]);
+  await expect.element(page.getByRole('status').filter({ hasText: 'waiting' })).toHaveTextContent('The planner is waiting for you on GitHub.');
+  await expect.element(page.getByRole('link', { name: 'Open the planner session' })).toHaveAttribute('href', task('planner-new'));
+});
+
 it.each([
-  ['a live session', 'Planner',
+  ['a live session', 'Planner', 'Planner',
     runDetail({ sessions: [session('planner', 'in_progress')], actions: { ...settled, stop: unavailable('ALREADY_STOPPING') } }, { state: 'stopping' })],
-  ['a waiting piece', 'Copilot is waiting for you', runDetail({
+  ['a waiting piece', 'Copilot is waiting for you', 'Copilot is waiting for you', runDetail({
     pieces: [piece('p1', 'Page cursor encoding', { state: 'implementing', blocker: 'agent_waiting', issue: issue(57) })],
     sessions: [session('implementer', 'waiting_for_user', { pieceId: 'p1' })],
   })],
-] as const)('renders no link for %s without a verified session URL', async (_case, text, detail) => {
+  ['a waiting planner', 'The planner is waiting for you on GitHub.', 'Open the planner session', runDetail({
+    attention: { code: 'PLANNER_WAITING', note: null }, sessions: [session('planner', 'waiting_for_user')],
+  }, { state: 'needs_attention' })],
+] as const)('renders no link for %s without a verified session URL', async (_case, text, link, detail) => {
   show([detail]);
   await expect.element(page.getByText(text, { exact: true })).toBeVisible();
-  expect(page.getByRole('link', { name: text }).query()).toBeNull();
+  expect(page.getByRole('link', { name: link }).query()).toBeNull();
 });
 
 it('shows GitHub status age for GitHub-managed runs', async () => {
@@ -405,11 +420,12 @@ it('shows the effect named by needs_recovery', async () => {
 
 it('retries planning that needs attention', async () => {
   const { posts } = show([runDetail({
-    attention: { code: 'PLAN_INVALID', note: 'The plan named piece p9.' }, sessions: [session('planner', 'failed')],
+    attention: { code: 'PLAN_INVALID', note: 'The plan named piece p9.' }, sessions: [session('planner', 'failed', { url: task('planner') })],
     actions: { ...settled, retryPlanning: available },
   }, { state: 'needs_attention' })]);
   await expect.element(page.getByText("The planner couldn't produce a valid plan. The plan named piece p9.")).toBeVisible();
   await expect.element(page.getByText('Sessions: planner failed · implementers 0 · reviewer 0')).toBeVisible();
+  expect(page.getByRole('link', { name: 'Open the planner session' }).query()).toBeNull();
   await button('Retry planning').click();
   await expect.element(page.getByText('Request accepted.')).toBeVisible();
   expect(posts).toEqual([{ url: '/api/runs/run-1/actions', body: { requestId: expect.stringMatching(uuid), action: 'retry_planning' } }]);

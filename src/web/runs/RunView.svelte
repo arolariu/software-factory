@@ -166,9 +166,9 @@
   }
 
   const observed = (session: Session) => session.observedAt === null ? -Infinity : Date.parse(session.observedAt);
-  // The newest observation wins; without one, the last session listed does.
-  const implementerOf = (sessions: Detail['sessions'], pieceId: string) => sessions
-    .filter((session) => session.role === 'implementer' && session.pieceId === pieceId)
+  // The newest observation wins; without one, the last matching session listed does.
+  const latestSession = (sessions: Detail['sessions'], matches: (session: Session) => boolean) => sessions
+    .filter(matches)
     .reduce<Session | undefined>((latest, session) => !latest || observed(session) >= observed(latest) ? session : latest, undefined);
 
   const dependencies = (plan: Plan, ids: readonly string[]) =>
@@ -213,7 +213,14 @@
       {/if}
     </div>
     {#if detail.reviewer.sameFamily}<p class="note">The reviewer is from the same model family as the implementer.</p>{/if}
-    {#if detail.attention}<p class="attention" role="status">{attentionText(detail.attention.code, detail.attention.note)}</p>{/if}
+    {#if detail.attention}
+      {@const planner = detail.attention.code === 'PLANNER_WAITING'
+        ? latestSession(detail.sessions, (session) => session.role === 'planner')?.url : null}
+      <div class="attention">
+        <p role="status">{attentionText(detail.attention.code, detail.attention.note)}</p>
+        {#if planner}<a href={planner} target="_blank" rel="noreferrer">Open the planner session</a>{/if}
+      </div>
+    {/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     {#if notice}<p class="muted" role="status">{notice}</p>{/if}
     {#if detail.plan && !detail.pieces.length}
@@ -271,7 +278,7 @@
               </span>
               <span class="chip">{state}</span>
               {#if piece.blocker === 'agent_waiting'}
-                {@const url = implementerOf(detail.sessions, piece.id)?.url}
+                {@const url = latestSession(detail.sessions, (session) => session.role === 'implementer' && session.pieceId === piece.id)?.url}
                 {#if url}
                   <a class="waiting" href={url} target="_blank" rel="noreferrer" aria-describedby={`${uid}-piece-${piece.id}`}>Copilot is waiting for you</a>
                 {:else}
@@ -351,7 +358,7 @@
   .summary, .problem, .buttons, .footer, .pieces li, .plan-pieces li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; }
   .summary { align-items: baseline; }
   .note { color: var(--muted); font-size: .86rem; }
-  .attention { padding: .45rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--question-surface); color: var(--question); }
+  .attention { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; padding: .45rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--question-surface); color: var(--question); }
   .problem { color: var(--danger); }
   .buttons { gap: .5rem; }
   .plan-summary { max-inline-size: 72ch; white-space: pre-wrap; }
