@@ -11,7 +11,7 @@ Each instance keeps its state in SQLite files in one host-local data directory:
 
 The server opens both in-process with better-sqlite3 and is their only user. The key that opens the vault is kept outside both files.
 
-**Why embedded SQLite.** An instance has one owner and one server process. That process is the only writer. What it needs is durable intent, receipts and snapshots that survive restarts, not a shared database. A database server would be one more thing to deploy, secure, back up and upgrade, and it couldn't ship inside a desktop install.
+**Why embedded SQLite.** An instance has one instance owner and one server process. That process is the only writer. What it needs is durable intent, receipts and snapshots that survive restarts, not a shared database. A database server would be one more thing to deploy, secure, back up and upgrade, and it couldn't ship inside a desktop install.
 
 **Why a separate file for credentials.** Tokens never share a table, a backup or a blast radius with the rest of the data.
 
@@ -32,10 +32,10 @@ The decision covers:
   - An image refuses a database that is newer than the image itself.
 - **Queries.**
   - Plain SQL through prepared statements, with no ORM or query builder.
-  - Invariants live in the schema: foreign keys, `CHECK` constraints, and partial unique indexes. Examples are one current connection per user and repository, and one Sync in flight per connection.
+  - Invariants live in the schema: foreign keys, `CHECK` constraints, and partial unique indexes. Examples are one current connection per user and repository, and one Sync in flight per connection generation.
   - Transactions are short and never span network I/O.
 - **What's stored.**
-  - Connections, snapshots, tasks and runs, operations, effect receipts, observations and measured usage.
+  - Connections, snapshots, tasks (and, once built, runs), operations, effect receipts, observations and measured usage.
   - Never tokens or transcripts, and receipts never hold prompt text.
   - Plan text, feedback, instructions and review findings are protected application state, with bounded size.
 - **The vault.**
@@ -53,7 +53,7 @@ The decision covers:
 
 - **PostgreSQL, in a container or as a managed service.**
   - For: concurrent writers, replicas and richer types.
-  - Against: another service to run and secure, and it doesn't fit a desktop install. A single-owner instance needs none of what it adds.
+  - Against: another service to run and secure, and it doesn't fit a desktop install. An instance with a single requester needs none of what it adds.
   - Rejected for the PoC. SQL stays inside the persistence modules, so a later move is bounded.
 - **Node's built-in `node:sqlite`.**
   - For: no native addon.

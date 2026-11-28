@@ -62,7 +62,7 @@ _Avoid_: Admin, sysadmin
 ## Instances and access
 
 **Instance**:
-One installation of Software Factory, with its own data directory and one owner.
+One installation of Software Factory, with its own data directory and one instance owner.
 _Avoid_: Deployment, server, tenant
 
 **Connection**:
@@ -70,7 +70,7 @@ A requester's authorized link to one GitHub repository; the factory reads and wr
 _Avoid_: Tab, integration, repo link
 
 **Sync**:
-The requester's explicit refresh of a connection's issues and pull requests from GitHub into the factory.
+The requester's explicit update of a connection's issues and pull requests from GitHub into the factory.
 _Avoid_: Refresh (re-reading what the factory already stored), import
 
 **Grant**:

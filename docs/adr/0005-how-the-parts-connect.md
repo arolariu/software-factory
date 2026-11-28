@@ -13,7 +13,7 @@ An instance of Software Factory has three parts:
 Everything else is GitHub. This record fixes how those parts talk to each other, so that:
 
 - every surface agrees;
-- every write has one owner;
+- every write has one author;
 - a restart never loses or repeats work.
 
 ```mermaid
@@ -34,7 +34,7 @@ flowchart LR
 1. **One instance, one origin.**
    - The factory server serves the portal, the JSON API and the provider callbacks from one HTTPS origin. The desktop edition uses its own private origin.
    - The browser never calls GitHub or Copilot itself, and nothing is cross-origin.
-   - An instance is one process on one data directory. In the PoC it has a single requester: its owner.
+   - An instance is one process on one data directory. In the PoC it has a single requester: its instance owner.
 2. **The server decides, the portal presents.** The server computes each of these and sends it with each read:
    - eligibility: whether an issue can start a run;
    - run and piece state;
@@ -54,7 +54,8 @@ flowchart LR
 
    Planner and reviewer sessions are factory-managed in both work modes. An unavailable work mode is shown with its reason, and a run never falls back to the other work mode.
 5. **GitHub only in the PoC.**
-   - Supported: repositories on github.com, including Enterprise Managed Users, and on approved `<tenant>.ghe.com` hosts.
+   - Supported: repositories on github.com, including Enterprise Managed Users.
+   - `<tenant>.ghe.com` hosts work today only in the legacy configured mode. Bringing them to the device-flow setup is deferred.
    - Azure DevOps connections stay out of the PoC. Its runner is a later, separate decision.
    - GitHub Enterprise Server isn't supported.
 6. **Freshness by request and by bounded polling.**
@@ -62,13 +63,17 @@ flowchart LR
    - Active runs are observed by polling the agent tasks API, pull requests, checks and issues at a bounded rate, with at most one poll in flight per run.
    - A state changes only on evidence from GitHub.
 7. **Live updates: persist first, then push.** Session events from factory-managed work, and changes the observer finds, are normalized and written to SQLite. Only then are they pushed to the portal over Server-Sent Events.
-   - The run view subscribes to its run's stream. Each event carries the run's sequence number. A reconnecting browser sends `Last-Event-ID` and fills any gap with a REST read.
-   - Other views subscribe to one stream of change notices for the requester, and re-read whichever summary a notice names.
-   - When a stream is unavailable, the portal polls the same reads and says how old its data is.
-   - Streams carry normalized activity only: no transcripts, prompts or tokens.
+   - **One stream per browser tab.** It carries change notices for the requester and, on a run page, that run's activity.
+   - **Activity replays from its sequence number.** Every activity event carries its run's sequence number as its event ID. The server replays missed events from `Last-Event-ID` when the browser reconnects automatically, or from `?after=<sequence>` when the page opens a new stream.
+   - **An old gap resets the page.** When a gap is older than the retained activity, the server sends a reset and the page re-reads the run. Activity is kept for a bounded window per run, which the builder sets.
+   - **Change notices carry no sequence.** After any reconnect, the page re-reads the summaries it shows.
+   - **The server keeps streams healthy.** It sends a periodic heartbeat comment so idle proxies keep the stream open. It ends every stream when it starts draining.
+   - **GitHub-managed run pages** subscribe the same way. They receive change notices from the observer's polls, but no activity feed.
+   - **When streaming is unavailable,** the portal polls the same reads and says how old its data is.
+   - **Streams carry normalized activity only:** no transcripts, prompts or tokens.
 8. **Durable effects.** Every external effect is reserved in SQLite before it is made, then confirmed by its exact provider reference. The effects are:
    - creating or resuming a session;
-   - filing an issue or a sub-issue link;
+   - filing an issue, a sub-issue link or a blocked-by link;
    - posting a comment or an `@copilot` mention;
    - assigning Copilot;
    - approving a held workflow run.
@@ -99,13 +104,14 @@ flowchart LR
   - Against: tokens in the browser, and decisions split across two places.
   - Rejected.
 - **A gateway or backend-for-frontend in front of the server.**
+  - For: one place for cross-cutting concerns such as caching.
   - Against: there's nothing to gain when one process already serves one origin.
   - Rejected.
 
 ## Consequences
 
-- **Polling has a budget.** An active run costs a bounded number of GitHub calls per minute under the requester's rate limit. The observer backs off when GitHub says so.
-- **Proxies must stream.** The hosted ingress and the desktop's native proxy must pass `text/event-stream` responses through without buffering.
+- **Polling has a budget.** An active run costs a bounded number of GitHub calls per minute under the requester's rate limit. Polls use conditional requests, which GitHub doesn't count against the rate limit when nothing has changed. The observer backs off when GitHub says so.
+- **Proxies must stream.** The hosted ingress and the desktop's native proxy must pass `text/event-stream` responses through without buffering. The hosted ingress should speak HTTP/2, so that several open tabs don't exhaust the browser's per-host connection limit.
 - **Every view distinguishes three freshness states:**
   - live;
   - stale, with the time of the last read;

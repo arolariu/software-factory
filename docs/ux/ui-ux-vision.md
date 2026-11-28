@@ -4,11 +4,17 @@
 
 It extends the shipped workbench from #9 and #11, and the portal sketches in the [GitHub team runs design](../superpowers/specs/2026-11-28-github-team-runs-design.md#portal). How the portal is built, and how it talks to the server, is recorded in [ADR 0002](../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md) and [ADR 0005](../adr/0005-how-the-parts-connect.md).
 
-The product facts below come from the existing designs and the requester's own earlier direction. Anything new is a proposal and is marked as one.
+The product facts come from the existing designs and the requester's own earlier direction. Everything this document adds to them is a proposal:
+
+- Home;
+- the run page and **Configure run**;
+- the attention rules;
+- the live behavior;
+- the budgets.
 
 ## Who it's for
 
-- **The requester.** A developer or lead who points the factory at their own GitHub repositories and hands it issues. In the PoC, an instance has exactly one requester: its owner.
+- **The requester.** A developer or lead who points the factory at GitHub repositories they can access and hands it issues. In the PoC, an instance has exactly one requester: its instance owner.
 
   They come to the portal on a laptop, between other work, to make decisions:
 
@@ -18,7 +24,7 @@ The product facts below come from the existing designs and the requester's own e
 
   They don't come to watch agents type.
 - **The team.** Never opens the portal. They meet the factory's work on GitHub, as sub-issues and draft PRs authored by the requester.
-- **The operator.** Uses the portal once, for setup: the setup code, sign-in and the instance settings. After that, they use it only for settings.
+- **The operator.** Never needs the portal. They issue the one-time setup code from a terminal on the host, and keep the backups and the vault key. The instance owner enters that code at `/setup`, signs in, and owns the instance settings.
 
 ## What it's for
 
@@ -79,11 +85,11 @@ The shell stays the one shipped in #11:
 - a narrow rail with context and build provenance;
 - a work area with one sheet per view.
 
-The header gains **Home**. On the right it shows two stacked metrics, as the original sketch asked: active sessions, above the requester's measured AI credits for factory runs.
+The header gains **Home**. On the right it shows two stacked metrics, as the original sketch asked: active sessions, above the all-time total of AI credits measured through the factory.
 
 ```text
-[■ Software Factory]  Home (3)  Repositories  Active Sessions  Statistics  Settings        4 active sessions
-                                                                                     24.5 AI credits measured
+[■ Software Factory]  Home (4)  Repositories  Active Sessions  Statistics  Settings        4 active sessions
+                                                                                     41.6 AI credits measured
 ┌ rail ─────────┐┌ work area ─────────────────────────────────────────────────────────────────────────────┐
 │ context       ││ page title, freshness, one primary action                                               │
 │               ││ one ruled record sheet; rows open in place                                              │
@@ -96,9 +102,9 @@ The header gains **Home**. On the right it shows two stacked metrics, as the ori
 | Home | `/` | Needs your decision, runs in progress by stage, recently finished. |
 | Repositories | `/connections/{id}/…` | The workbench per repository: Active runs, Open issues (the default), Active PRs, Closed PRs, Closed issues. |
 | Run | `/runs/{id}` | One run: plan, pieces, sessions, review rounds, checks, cost, actions. Also reached by expanding a row in Active runs. |
-| Active Sessions | `/active-sessions` | Every active Copilot session the factory started, across repositories, with its role and run. |
+| Active Sessions | `/active-sessions` | Every active Copilot session working on the requester's runs, whether the factory or GitHub started it, with its role and run. |
 | Statistics | `/statistics` | Runs, delivered PRs and measured usage by week and by repository. |
-| Settings | `/setup`, `/settings/…` | Setup, connections, Copilot accounts and run defaults, instance settings (owner only). |
+| Settings | `/setup`, `/settings/…` | Setup, connections, Copilot accounts and run defaults, instance settings (instance owner only). |
 
 The count next to **Home** is the number of items that need the requester. It turns amber only when it isn't zero.
 
@@ -110,13 +116,22 @@ The mockups below are illustrations at 1440 × 900 in the shipped tokens. They f
 
 ![Home: Needs your decision, runs in progress, recently finished](mockups/01-home.png)
 
+**Why Home exists.** The [Active Sessions design](../superpowers/specs/2026-11-26-active-sessions-attention-design.md#approaches) deferred a separate overview, because it would duplicate Active Sessions and Statistics. Runs change that. These are decisions about runs and pieces, not about sessions, so a session list can't hold them all:
+
+- approving a plan;
+- reviewing a PR;
+- approving held checks;
+- merging.
+
+So Home is the one canonical list of what needs the requester. Active Sessions keeps its strip as a filter over sessions, computed by the same server rule, so the two never disagree.
+
 1. **Needs your decision.** One row per item, newest first, for the requester's own work only. Each row shows:
    - the kind, in words;
-   - the issue and the repository;
+   - the issue or PR and the repository;
    - how long it has waited;
-   - one verb: **Review plan**, **Review PR**, **Answer on GitHub**, **Approve checks on GitHub**, **Reconnect** or **Recheck**.
+   - one verb, from [What needs the requester](#what-needs-the-requester).
 
-   The section hides itself when empty. **Nothing needs you right now** appears only after a successful read. A failed read says so and offers **Retry**.
+   When nothing needs the requester, the section shrinks to one line, **Nothing needs you right now**, shown only after a successful read. A failed read says so and offers **Retry**.
 2. **Runs in progress.** Counts by stage form a single line that doubles as a filter. Below it is one row per active run, showing:
    - its work mode;
    - pieces ready out of total;
@@ -133,6 +148,8 @@ The mockups below are illustrations at 1440 × 900 in the shipped tokens. They f
    | Building | `working`, while any piece is implementing or revising |
    | In review | `working`, once every remaining piece is in review or ready |
    | Ready for review | `ready_for_review` or `waiting_for_merge` |
+
+   Runs that need a reconnect, a recovery or a retry, and runs that are stopping, show that state instead of a stage. They count only under **All**.
 3. **Recently finished.** Runs that ended in the last seven days, with their outcome, for example "Completed · 3 PRs merged", "Stopped" or "Plan rejected".
 
 On a new instance, a short checklist leads the page until each step is done: connect a repository, link Copilot, Sync, start a first run.
@@ -153,8 +170,8 @@ On a new instance, a short checklist leads the page until each step is done: con
 - **Start run** uses the requester's defaults from Copilot settings.
 - The gear opens a dialog, as the requester asked, with:
   - **Work mode:**
-    - **Factory-managed:** live sessions the factory runs and streams.
-    - **GitHub-managed:** GitHub runs the sessions from assigned sub-issues; follow-ups are `@copilot` mentions.
+    - **Factory-managed:** the factory starts, streams and resumes each Copilot cloud session, and the sessions still run on GitHub.
+    - **GitHub-managed:** GitHub starts the sessions from assigned sub-issues; follow-ups are `@copilot` mentions.
 
     Each option carries its one-line trade-off. An unavailable mode is shown disabled, with the reason in words. For example: "Copilot can't be assigned in this repository" or "The GitHub App needs Contents: write".
   - **Implementer:** model and reasoning effort.
@@ -185,7 +202,13 @@ On a new instance, a short checklist leads the page until each step is done: con
 
   One line beside them says what approval does next: it files the pieces as sub-issues of the parent issue on GitHub.
 - After revision 3, only **Approve plan** and **Reject** remain.
-- **A stale decision.** If the plan changes while the requester reads it, their decision isn't sent. A notice says a newer revision is ready and shows it.
+- **A stale decision.** If the plan changed while the requester read it, the server refuses a decision that names the older revision. The page says a newer revision is ready and shows it.
+- **Stop run** asks to confirm. The confirmation says the run:
+  - stops scheduling;
+  - asks active sessions to stop;
+  - never closes issues or PRs.
+
+  The run shows **Stopping** until every session has ended.
 
 ### Run page: working, factory-managed
 
@@ -216,7 +239,7 @@ On a new instance, a short checklist leads the page until each step is done: con
 
 ![GitHub-managed run with a piece blocked on GitHub](mockups/06-run-github-managed-blocked.png)
 
-- **No live stream.** GitHub-managed work shows "Status from GitHub, 12 s ago" and **Open on GitHub** instead.
+- **No live stream.** GitHub-managed work shows "Status from GitHub, 12 s ago" and **Open on GitHub** instead. **Check GitHub status** asks the observer to poll this run now, within the same rate budget.
 - **Blockers name their way out:**
   - **Workflow changes need your approval on GitHub** links to the PR.
   - **Copilot is waiting for you** links to the session on GitHub. The factory never answers for the requester.
@@ -225,48 +248,52 @@ On a new instance, a short checklist leads the page until each step is done: con
 
 ### Active Sessions, Statistics and Settings
 
-- **Active Sessions** keeps its attention strip: **Needs your answer**, **Reconnect required**, **Needs recovery**. Plans awaiting approval join the front of that group. Rows gain the session's role and a link to its run.
-- **Statistics** counts runs and delivered PRs, and sums measured credits per run, week and repository. Each figure states its date range. Missing usage is explained, never plotted as zero.
+- **Active Sessions** keeps its attention strip: **Needs your answer**, **Reconnect required**, **Needs recovery**. Plans and held checks awaiting approval join the front of that group, computed by the same rule as Home. Rows gain the session's role and a link to its run.
+- **Statistics** counts runs and delivered PRs, and sums measured usage per run, week and repository, keeping AI credits and premium requests apart. Each figure states its date range. Missing usage is explained, never plotted as zero.
 - **Settings:**
   - **Copilot settings** gain the default work mode and default models.
   - **Connections** accepts GitHub repository URLs only.
-  - **Instance settings** stay owner-only.
+  - **Instance settings** stay with the instance owner.
 
 ## States, words and attention
 
 ### Run states
 
-| Run state | Label | Where it appears | The one action |
+Every run that hasn't ended appears in **Runs in progress**. The run states that need the requester also put an item in **Needs your decision**.
+
+| Run state | Label | Home stage | The one action |
 | --- | --- | --- | --- |
-| `planning` | Planning | Runs in progress | **Open run** |
-| `awaiting_approval` | Plan ready for you | Needs your decision | **Review plan** |
-| `filing` | Filing pieces | Runs in progress | **Open run** |
-| `working` | Working | Runs in progress | **Open run** |
-| `waiting_for_merge` | Waiting for your merge | Needs your decision | **Review PR** |
-| `ready_for_review` | Ready for review | Needs your decision | **Review PRs** |
-| `needs_attention` | Needs you | Needs your decision | The named way out, such as **Retry planning** |
-| `needs_auth` | Reconnect required | Needs your decision | **Reconnect** |
-| `needs_recovery` | Needs recovery | Needs your decision | **Recheck** |
-| `stopping` | Stopping | Runs in progress | **Open on GitHub** |
+| `planning` | Planning | Planning | **Open run** |
+| `awaiting_approval` | Plan ready for you | Plan approval | **Review plan** |
+| `filing` | Filing pieces | Planning | **Open run** |
+| `working` | Working | Building or In review | **Open run** |
+| `waiting_for_merge` | Waiting for your merge | Ready for review | **Review PR** |
+| `ready_for_review` | Ready for review | Ready for review | **Review PRs** |
+| `needs_attention` | Needs you | none | The named way out, such as **Retry planning** |
+| `needs_auth` | Reconnect required | none | **Reconnect** |
+| `needs_recovery` | Needs recovery | none | **Recheck** |
+| `stopping` | Stopping | none | **Open on GitHub** |
 | `completed`, `rejected`, `stopped`, `failed` | Completed, Plan rejected, Stopped, Failed | Recently finished | none |
 
 ### What needs the requester
 
-Home uses a short label for each kind of item. The run page states the same thing in full.
+The server computes every item with these rules. That keeps Home, the header count, Active Sessions and the run page in agreement. Items marked "Piece" are per piece, so one run can contribute several items. Home uses the short label; the run page states the same thing in full.
 
-| Home label | On the run page | The one action |
-| --- | --- | --- |
-| Plan ready | Plan ready for you | **Review plan** |
-| Copilot is waiting | Copilot is waiting for you | **Answer on GitHub** |
-| Checks need approval | Workflow changes need your approval on GitHub | **Approve checks on GitHub** |
-| Ready for review | Ready for review | **Review PR** |
-| Reconnect required | Reconnect required | **Reconnect** |
-| Needs recovery | Needs recovery | **Recheck** |
+| Kind | Level | When | Home label | On the run page | The one action | Flag |
+| --- | --- | --- | --- | --- | --- | --- |
+| Plan approval | Run | `awaiting_approval` | Plan ready | Plan ready for you | **Review plan** | Amber |
+| Copilot waiting | Piece | Its session waits for the requester | Copilot is waiting | Copilot is waiting for you | **Answer on GitHub** | Amber |
+| Checks approval | Piece | A held workflow run on a PR that changes workflow files | Checks need approval | Workflow changes need your approval on GitHub | **Approve checks on GitHub** | Amber |
+| Merge needed | Run | `waiting_for_merge` | Merge needed | Waiting for your merge | **Review PR** | Amber |
+| Retry | Run or piece | Planning, an implementer or a reviewer failed | Needs you | The failure, in words | **Retry planning**, **Retry piece** or **Retry review** | Amber |
+| PR ready | Piece | The piece is ready, with or without open findings | Ready for review | Ready for review | **Review PR** | Neutral |
+| Reconnect | Run | `needs_auth` | Reconnect required | Reconnect required | **Reconnect** | Neutral |
+| Recovery | Run or piece | An effect's outcome is uncertain | Needs recovery | Needs recovery, naming the effect | **Recheck** | Neutral |
 
 ### Piece and session labels
 
-- **Pieces:** Filed, Waiting for #n to merge (n is the blocking pull request), Implementing, In review (round n of 2), Revising, Ready for review, Ready with open findings, Merged, Closed, Failed, Needs recovery.
-- **Sessions:** Queued, Working, Waiting for you on GitHub, Done, Failed, Timed out, Cancelled, Unverified.
+- **Pieces:** Filed, Assigned; waiting for GitHub (GitHub-managed only), Waiting for #n to merge (n is the blocking pull request), Implementing, In review (round n of 2), Revising, Ready for review, Ready with open findings, Merged, Closed, Failed, Needs recovery.
+- **Sessions:** Queued, Working, Idle, Waiting for you on GitHub, Done, Failed, Timed out, Cancelled, Unverified.
 - **No color alone.** A state is always a word. A dot or icon may accompany it but never replaces it.
 
 ### Freshness and failure
@@ -286,16 +313,17 @@ Home uses a short label for each kind of item. The run page states the same thin
   - New activity appears at the top of its session line.
   - A state change updates the label and announces it once to screen readers.
 - **The header count and Home update from change notices.** They never need a page reload.
+- **GitHub-managed run pages** update when the observer's polls find a change. They have no activity feed.
 - **When the stream drops,** the page keeps what it has, shows **Reconnecting… live updates are paused** after a short debounce, and catches up when it reconnects.
 - **If streaming is unavailable,** the page polls and says how old its data is.
 - **Nothing refreshes while the tab is hidden.** Returning to the tab triggers one refresh.
 
 ## Cost and usage
 
-- **Each session shows what GitHub or the SDK measured,** in premium requests or AI credits. One session never shows both.
+- **Each session shows what GitHub or the SDK measured for it.** AI credits and premium requests stay apart: they are never added together or converted.
 - **Sessions without a measurement.** A session that has run but has no measurement shows **Not yet measured**. A queued session has no usage yet and isn't counted as unmeasured.
 - **A run's total** is the sum of its measured sessions, plus a count of sessions with no measurement yet. For example: "41.2 AI credits measured · 1 session not yet measured".
-- **The header metric** sums measured factory usage for the requester. It isn't an account-wide bill.
+- **The header metric** is the all-time total of AI credits measured through the factory for the requester. Premium requests are totaled in Statistics. It isn't an account-wide bill.
 - **No estimates.** The portal never converts usage into money and never fills gaps.
 
 ## Visual language
@@ -325,7 +353,9 @@ The world is **Production Proof**, the light workbench approved in #11. The visi
   - Flat sheets separated by rules.
   - A shadow only on surfaces that float above the workbench: popovers and dialogs.
 - **Color.**
-  - Amber means a human answer is needed, and nothing else. It appears only where the requester acts: Home's decision list, the run page's state, and piece and session blockers. Mentions elsewhere stay neutral, such as an issue row noting that its run's plan is ready.
+  - Amber marks an item that stops a run until the requester answers or approves. These are the amber rows in [What needs the requester](#what-needs-the-requester).
+  - Ready-for-review, reconnect and recovery items stay neutral and explicit in words, as Active Sessions already does.
+  - Mentions elsewhere stay neutral too, such as an issue row noting that its run's plan is ready.
   - Red means consequence: destructive actions and failures.
   - Running work uses ordinary text.
 - **Motion.**

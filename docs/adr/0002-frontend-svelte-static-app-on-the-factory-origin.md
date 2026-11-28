@@ -17,7 +17,7 @@ The decision covers:
 
 - **Build and serving.**
   - Vite builds `src/web` into `dist/web`: one `index.html` and fingerprinted assets.
-  - The server serves those assets as immutable. It returns `index.html` only for known portal paths.
+  - The server serves those assets as immutable. It returns `index.html` for page navigations outside `/api`, `/auth`, `/healthz` and `/assets`.
   - `/api/*`, `/auth/*`, `/healthz` and missing assets never fall back to the app.
 - **Routing.**
   - The app shell chooses the view from the URL path, and top-level sections are ordinary links.
@@ -25,10 +25,10 @@ The decision covers:
   - A router library comes in only if nested views make the hand-written routes hard to follow.
 - **Contract.**
   - The wire types come from the TypeBox schemas in `src/shared/api`, which the server also validates against.
-  - The portal imports the types only, so the validation code stays on the server.
+  - The portal imports the types, plus the small route-ID pattern, so the validation code stays on the server.
   - Nobody writes a DTO type by hand.
 - **State.**
-  - Each view fetches its own data, keyed by connection and view, so one repository's rows never appear under another's tab.
+  - Each view fetches its own data, keyed by connection and view, so one repository's rows never appear under another connection.
   - Version tickets stop a late response from overwriting a newer one.
   - Browser state is disposable, and nothing private is kept in browser storage.
 - **Styling.** Hand-written CSS with custom properties for color, type, radius and spacing tokens:
@@ -71,7 +71,7 @@ The decision covers:
 
   The portal formats and asks; it doesn't decide.
 - **The run view will be the largest screen.** It loads as its own chunk and is built from panels small enough to test on their own.
-- **No realtime client library.** Live updates use the browser's built-in `EventSource`.
+- **No realtime client library.** The live updates proposed in ADR 0005 use the browser's built-in `EventSource`.
 - **Out of scope:** a dark theme, mobile layouts and localization. The tokens leave room for a later theme without touching components.
 
 For details, see the [portal design](../superpowers/specs/2026-11-26-storage-and-container-design.md#repository-portal), the [dependency baseline](../superpowers/specs/2026-11-26-npm-dependencies.md) and the [diagrams](../architecture/software-factory/README.md).

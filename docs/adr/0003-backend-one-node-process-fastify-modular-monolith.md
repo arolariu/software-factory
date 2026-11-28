@@ -42,18 +42,18 @@ The decision covers:
 - **Copilot SDK runtime.**
   - The server starts the SDK's runtime, the Copilot CLI, as a child process that speaks JSON-RPC over stdio.
   - The runtime gets a fresh temporary directory, a minimal environment and only the requester's Copilot grant. It never runs as a logged-in CLI user.
-  - It lives only as long as its use: one check, or the active factory-managed sessions of one Copilot account.
-  - The server restarts it if it crashes and stops it on shutdown.
+  - Today it lives for one use: a catalog or quota check, or one trial dispatch.
+  - For runs (planned), one runtime per Copilot account stays up while that account has active factory-managed sessions. The server restarts it if it crashes and stops it on shutdown.
 - **Lifecycle.**
   - On start-up, the server validates its configuration, takes the data-directory lock, and opens and migrates SQLite. Only then does it listen.
-  - On `SIGTERM`, it reports unready, stops claiming work, drains, and closes SQLite.
+  - On `SIGTERM`, it reports unready, stops claiming work, drains within a deadline, and closes SQLite. Long-lived connections, such as the event streams ADR 0005 proposes, must end when draining starts.
   - Shutting down never stops GitHub-hosted sessions.
 
 ## Considered options
 
 - **An API plus separate workers and a queue.**
   - For: independent scaling and failure isolation.
-  - Against: more deployment units, tokens handed between processes, and recovery spread across them. One instance per owner doesn't need that.
+  - Against: more deployment units, tokens handed between processes, and recovery spread across them. An instance with a single requester doesn't need that.
   - Rejected for now. The operation loop's interface keeps the option open.
 - **Go or .NET for the API, with a Node worker for the SDK.**
   - For: strong runtimes.

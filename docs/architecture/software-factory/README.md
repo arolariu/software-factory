@@ -39,6 +39,8 @@ From top to bottom:
 
 ![Factory server components](03-server-components.png)
 
+The HTTP routes themselves are listed in the [internal API design](../../superpowers/specs/2026-11-26-internal-api-design.md#route-inventory) and the [GitHub team runs design](../../superpowers/specs/2026-11-28-github-team-runs-design.md#http-contract-additions).
+
 ## 4. Portal components
 
 - **The app shell.**
