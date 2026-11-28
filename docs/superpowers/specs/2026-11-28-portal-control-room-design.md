@@ -372,7 +372,10 @@ Insights replaces Statistics. Statistics' current numbers move here, labelled by
 - **Ownership:** each person has their own MCP servers, with their own secrets. Only their own runs use them.
 - **List:** name, transport (HTTP or a local command), endpoint, tools found at the last test, roles and repositories, enabled, and the last test result.
 - **Actions:** create, edit, test connection, disable and delete (confirmed).
-- **Test connection** makes one HTTPS request with the stored credentials and lists the tools found. It refuses loopback and link-local addresses. It never runs a local command, because the factory never runs repository or tool code on its own host. A local-command server is stored for cloud sessions and shows "Can't be tested here" *(designer's call)*.
+- **Test connection** runs a bounded MCP handshake over HTTPS: `initialize`, then the `initialized` notification, then `tools/list`, each with a short timeout and a response size limit. It then lists the tools found *(designer's call)*.
+  - **Destinations:** public addresses only. The factory resolves the host once and rejects loopback, link-local, private and other non-public ranges. It then pins the connection to the address it validated, so a later DNS answer can't send it elsewhere. A server on a private network can't be tested from the factory.
+  - **Redirects** are refused. Credentials are attached only after the destination passes validation.
+  - **No local commands:** the factory never runs repository or tool code on its own host. A local-command server is stored for cloud sessions and shows "Can't be tested here".
 - **Secrets** go into the factory's credential store under the person's account. They're never shown again after saving and never reach the browser.
 - **Availability:** until cloud sessions are proven to accept per-session MCP servers, the page says so at the top. Attaching a server to a run stays disabled and shows that reason.
 
