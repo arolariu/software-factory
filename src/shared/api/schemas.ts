@@ -182,7 +182,7 @@ export const ApiSchemas = {
     sessions: Type.Array(object({
       ...taskFields, state: sessionState,
       blocker: nullable(names('repo_auth', 'copilot_auth', 'recovery', 'plan_approval', 'checks_approval', 'agent_waiting')),
-      runId: Type.Optional(id), role: Type.Optional(names('planner', 'implementer', 'reviewer')),
+      runId: Type.Optional(id), role: Type.Optional(names('planner', 'implementer', 'reviewer')), connectionId: Type.Optional(id),
     })),
   }),
   unlinkedSessions: availablePage(object({ id, runtimeKind: runtime, title: nullable(text), url: nullable(url) })),

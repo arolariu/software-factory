@@ -46,6 +46,8 @@
     .toSorted((left, right) => Number(planApproval(right)) - Number(planApproval(left))));
   const counts = $derived(attention.map((state) => ({ state, count: scoped.filter((session) => session.state === state).length })));
   const isAttention = (session: Session) => planApproval(session) || attention.some((state) => state === session.state);
+  const runHref = (connectionId: string, runId: string) =>
+    `/connections/${encodeURIComponent(connectionId)}/runs?run=${encodeURIComponent(runId)}`;
   function clearCloud() {
     cloudNote = '';
     cloudUsage = undefined;
@@ -182,6 +184,8 @@
                 {#if session.issueUrl}<a href={session.issueUrl}>View issue</a>{/if}
                 {#if !session.runId}
                   <button type="button" aria-expanded={taskId === session.taskId} onclick={() => void viewTask(session.taskId)}>View task</button>
+                {:else if session.connectionId}
+                  <a class="control-link" href={runHref(session.connectionId, session.runId)}>{planApproval(session) ? 'Review plan' : 'View run'}</a>
                 {/if}
               </div>
               {#if taskId === session.taskId}

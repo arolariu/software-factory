@@ -366,6 +366,29 @@ it('shows run session roles', async () => {
   expect(row('Single task').querySelector('button')?.textContent).toBe('View task');
 });
 
+it('links run rows to their run in the portal', async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [
+      { repoId: 'r1', connectionId: 'conn:1', workItemKey: '42', taskId: 'run:7', title: 'Fix pagination', state: 'waiting_input',
+        issueUrl: 'https://github.com/octo/factory/issues/42', blocker: 'plan_approval', runId: 'run:7', role: 'planner' },
+      { repoId: 'r1', connectionId: 'conn:1', workItemKey: '57', taskId: 's1', title: 'Page cursor encoding', state: 'running',
+        issueUrl: 'https://github.com/octo/factory/issues/57', blocker: null, runId: 'run:8', role: 'implementer' },
+      { repoId: 'r1', workItemKey: '7', taskId: 'a', title: 'Single task', state: 'running',
+        issueUrl: 'https://github.com/octo/factory/issues/7', blocker: null },
+    ],
+  }));
+  await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(3));
+  const links = (title: string) => [...row(title).querySelectorAll('a')].map((link) => [link.textContent, link.getAttribute('href')]);
+  expect(links('Fix pagination')).toEqual([
+    ['View issue', 'https://github.com/octo/factory/issues/42'], ['Review plan', '/connections/conn%3A1/runs?run=run%3A7'],
+  ]);
+  expect(links('Page cursor encoding')).toEqual([
+    ['View issue', 'https://github.com/octo/factory/issues/57'], ['View run', '/connections/conn%3A1/runs?run=run%3A8'],
+  ]);
+  expect(links('Single task')).toEqual([['View issue', 'https://github.com/octo/factory/issues/7']]);
+});
+
 it('shows an unmeasured usage sample as not measured rather than zero', async () => {
   browse('/active-sessions', (url) => url === '/api/tasks/a'
     ? Response.json({

@@ -349,12 +349,12 @@ it('lists a plan awaiting approval as attention', () => {
 
   const sessions = reads.activeSessions(alice);
   expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions })).toBe(true);
-  expect(sessions.map(({ runId, role, state, blocker }) => [runId, role, state, blocker])).toEqual([
-    [awaiting, 'planner', 'waiting_input', 'plan_approval'], [busy, 'implementer', 'running', null],
+  expect(sessions.map(({ runId, connectionId, role, state, blocker }) => [runId, connectionId, role, state, blocker])).toEqual([
+    [awaiting, 'conn', 'planner', 'waiting_input', 'plan_approval'], [busy, 'conn', 'implementer', 'running', null],
   ]);
   expect(sessions[0]).toEqual({
-    taskId: awaiting, repoId: 'repo', workItemKey: '42', title: 'Issue 42', issueUrl: 'https://github.com/org/repo/issues/42',
-    state: 'waiting_input', blocker: 'plan_approval', runId: awaiting, role: 'planner',
+    taskId: awaiting, repoId: 'repo', connectionId: 'conn', workItemKey: '42', title: 'Issue 42',
+    issueUrl: 'https://github.com/org/repo/issues/42', state: 'waiting_input', blocker: 'plan_approval', runId: awaiting, role: 'planner',
   });
 });
 
@@ -377,16 +377,18 @@ it('maps active implementer and reviewer sessions to Active Sessions rows', () =
   store.updatePiece(runId, 'p2', { state: 'implementing' });
   const rows: ApiDto<'activeSessions'>['sessions'] = reads.activeSessions(alice);
   expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions: rows })).toBe(true);
-  const piece1 = { repoId: 'repo', workItemKey: '57', title: 'Page cursor encoding', issueUrl: 'https://github.com/org/repo/issues/57' };
+  const piece1 = {
+    repoId: 'repo', connectionId: 'conn', workItemKey: '57', title: 'Page cursor encoding', issueUrl: 'https://github.com/org/repo/issues/57',
+  };
   expect(rows).toEqual([
     {
-      taskId: implementer, repoId: 'repo', workItemKey: '42', title: 'Issue 42', issueUrl: 'https://github.com/org/repo/issues/42',
-      state: 'waiting_input', blocker: 'checks_approval', runId, role: 'implementer',
+      taskId: implementer, repoId: 'repo', connectionId: 'conn', workItemKey: '42', title: 'Issue 42',
+      issueUrl: 'https://github.com/org/repo/issues/42', state: 'waiting_input', blocker: 'checks_approval', runId, role: 'implementer',
     },
     { taskId: reviewer, ...piece1, state: 'queued', blocker: null, runId, role: 'reviewer' },
     {
-      taskId: waiting, repoId: 'repo', workItemKey: '58', title: 'Docs for large imports', issueUrl: 'https://github.com/org/repo/issues/58',
-      state: 'waiting_input', blocker: 'agent_waiting', runId, role: 'implementer',
+      taskId: waiting, repoId: 'repo', connectionId: 'conn', workItemKey: '58', title: 'Docs for large imports',
+      issueUrl: 'https://github.com/org/repo/issues/58', state: 'waiting_input', blocker: 'agent_waiting', runId, role: 'implementer',
     },
   ]);
 
@@ -411,7 +413,7 @@ it('shows one checks approval row for each piece waiting on workflow approval', 
   const rows = reads.activeSessions(alice);
   expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions: rows })).toBe(true);
   const checks = {
-    repoId: 'repo', workItemKey: '42', title: 'Issue 42', issueUrl: 'https://github.com/org/repo/issues/42',
+    repoId: 'repo', connectionId: 'conn', workItemKey: '42', title: 'Issue 42', issueUrl: 'https://github.com/org/repo/issues/42',
     state: 'waiting_input', blocker: 'checks_approval', runId, role: 'implementer',
   };
   expect(rows).toEqual([{ taskId: implementer.id, ...checks }, { taskId: `${runId}:p2`, ...checks }]);

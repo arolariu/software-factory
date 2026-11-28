@@ -170,7 +170,7 @@ export function createRunReads(deps: {
       const approvals: Session[] = [];
       const working: Session[] = [];
       for (const run of visibleRuns(requester, true)) {
-        const ofRun = { repoId: run.repoId, ...issueOf(run, undefined), runId: run.id };
+        const ofRun = { repoId: run.repoId, connectionId: run.connectionId, ...issueOf(run, undefined), runId: run.id };
         if (run.state === 'awaiting_approval') {
           approvals.push({ taskId: run.id, ...ofRun, state: 'waiting_input', blocker: 'plan_approval', role: 'planner' });
         }
@@ -189,7 +189,7 @@ export function createRunReads(deps: {
           if (state === undefined) continue;
           const piece = pieces.find(({ pieceId }) => pieceId === session.pieceId);
           working.push({
-            taskId: session.id, repoId: run.repoId, ...issueOf(run, piece), state,
+            taskId: session.id, repoId: run.repoId, connectionId: run.connectionId, ...issueOf(run, piece), state,
             blocker: state === 'waiting_input' ? 'agent_waiting' : null, runId: run.id, role: session.role,
           });
         }
