@@ -14,8 +14,15 @@ const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join
 const jsonBlock = (value: unknown) => `${fence}json\n${JSON.stringify(value, null, 2)}\n${fence}`;
 // Model and CI text that the factory posts to GitHub as the requester must not @-mention anyone (on a PR, @copilot
 // starts Copilot work) or forge a marker. GitHub decodes character references such as &#64; before it finds mentions,
-// so every & is broken up first.
-const inert = (text: string) => text.replace(/&/g, '&\u200b').replace(/<!--/g, '&lt;!--').replace(/@(?=\w)/g, '@\u200b');
+// so an & that starts one (numeric with or without a ;, or named with a ;) is broken up first.
+const inert = (text: string) =>
+  text.replace(/&(?=#|[A-Za-z][A-Za-z0-9]*;)/g, '&\u200b').replace(/<!--/g, '&lt;!--').replace(/@(?=\w)/g, '@\u200b');
+// A fence longer than any backtick run inside keeps the text from closing the span early, so it can't open other Markdown.
+const code = (text: string) => {
+  const fence = '`'.repeat(Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1);
+  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${text}${pad}${fence}`;
+};
 const checklist = (items: readonly string[]) => items.map((item) => `- [ ] ${inert(oneLine(item))}`).join('\n');
 const cell = (text: string) => inert(text).replace(/\|/g, '\\|').replace(/\r\n|\r|\n/g, '<br>');
 // JSON escapes leave the data unchanged for the agent but keep raw mentions, character references, tags and comments
@@ -23,7 +30,7 @@ const cell = (text: string) => inert(text).replace(/\|/g, '\\|').replace(/\r\n|\
 const jsonData = (value: unknown) =>
   JSON.stringify(value, null, 2).replace(/[<@&]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 // An autolink keeps a CI URL whole, and nothing inside a link becomes a mention.
-const autolinkUrl = /^https?:\/\/[^\x00-\x20\x7f<>]+$/;
+const autolinkUrl = /^https?:\/\/[^\s\x00-\x1f\x7f`"'<>\\]+$/;
 
 const examplePlan = {
   pieces: [
@@ -189,7 +196,7 @@ export function findingsComment(input: {
   const { attempt, headSha, verdict, reviewerModel, marker: tag } = input;
   const rows = verdict.findings.map(({ severity, path, line, summary, suggestion }) => {
     const location = line === undefined ? path : `${path}:${line}`;
-    return `| ${severityLabels[severity]} | \`${cell(location)}\` | ${cell(summary)} | ${cell(suggestion)} |`;
+    return `| ${severityLabels[severity]} | ${code(cell(location))} | ${cell(summary)} | ${cell(suggestion)} |`;
   });
   const table = rows.length === 0
     ? 'No findings.'
@@ -216,7 +223,7 @@ export function followUp(input: {
   }
   if (failingChecks.length > 0) {
     const checks = failingChecks.map(({ name, url }) =>
-      `- ${inert(oneLine(name))}${url !== null && autolinkUrl.test(url) ? `: <${url}>` : ''}`);
+      `- ${code(inert(oneLine(name)))}${url !== null && autolinkUrl.test(url) ? `: <${url}>` : ''}`);
     parts.push(`These checks failed:\n${checks.join('\n')}`);
   }
   const text = parts.join('\n\n');
