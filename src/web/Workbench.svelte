@@ -6,19 +6,21 @@
   import type { ApiDto } from '../shared/api/schemas.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from './portal-read.js';
   import IssueTaskLaunch, { type StartAttempt } from './IssueTaskLaunch.svelte';
+  import ActiveRuns from './runs/ActiveRuns.svelte';
   import RunLaunch from './runs/RunLaunch.svelte';
+  import { readRuns } from './runs/run-api.js';
 
   type Connection = ApiDto<'connections'>['items'][number];
   type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;
   const readLocation = (url: URL) => {
     const path = url.pathname.split('/');
-    return { id: path[2], kind: path[3] === 'pull-requests' ? 'pull-requests' as const : 'issues' as const,
-      closed: url.searchParams.get('state') === 'closed' };
+    const kind = path[3] === 'pull-requests' ? 'pull-requests' as const : path[3] === 'runs' ? 'runs' as const : 'issues' as const;
+    return { id: path[2], kind, closed: url.searchParams.get('state') === 'closed', run: url.searchParams.get('run') };
   };
   let view = $state(readLocation(new URL(location.href)));
   const kind = $derived(view.kind);
   const closed = $derived(view.closed);
-  const filter = $derived(closed ? 'closed' : { issues: 'open', 'pull-requests': 'active' }[kind]);
+  const filter = $derived(closed ? 'closed' : kind === 'issues' ? 'open' : 'active');
   const repoPath = (id: string) => `/connections/${encodeURIComponent(id)}`;
   let repos = $state<Connection[]>([]);
   let selected = $state<Connection>();
@@ -30,6 +32,8 @@
   let detailAlert = $state('');
   const syncNotes = new SvelteMap<string, string>();
   const startAttempts = new SvelteMap<string, StartAttempt>();
+  const runsOffered = new SvelteMap<string, boolean>();
+  let runsReload = $state(0);
   let busy = $state(true);
   let commentBusy = $state(false);
   let syncing = $state(false);
@@ -58,6 +62,11 @@
   }
 
   async function list(repo: Connection, cursor?: string) {
+    // Active runs loads its own list; reloading it means mounting it again.
+    if (kind === 'runs') {
+      runsReload++;
+      return;
+    }
     const ticket = listVersion.next();
     const query = new URLSearchParams({ state: filter });
     if (cursor) query.set('cursor', cursor);
@@ -116,7 +125,20 @@
     alert = '';
     busy = false;
     const repo = selected;
-    if (repo?.state === 'connected') void run(() => list(repo), repo);
+    if (repo?.state === 'connected') {
+      void probeRuns(repo);
+      void run(() => list(repo), repo);
+    }
+  }
+
+  async function probeRuns(repo: Connection) {
+    try {
+      await readRuns(repo.id, null, lifetime.signal);
+      runsOffered.set(repo.id, true);
+    } catch (error) {
+      if (problemCode(error) === 'CAPABILITY_UNAVAILABLE') runsOffered.set(repo.id, false);
+      else clearAccess(error, repo);
+    }
   }
 
   function rememberView(url: URL) {
@@ -243,9 +265,12 @@
     {@const syncNote = syncNotes.get(repo.id)}
     <div class="toolbar">
       <nav aria-label="Repository views">
+        {#if runsOffered.get(repo.id)}
+          <a onclick={navigate} href={`${repoPath(repo.id)}/runs`} aria-current={kind === 'runs' ? 'page' : undefined}>Active runs</a>
+        {/if}
         <a onclick={navigate} href={`${repoPath(repo.id)}/issues?state=open`} aria-current={filter === 'open' ? 'page' : undefined}>Open issues</a>
         <a onclick={navigate} href={`${repoPath(repo.id)}/issues?state=closed`} aria-current={closed && kind === 'issues' ? 'page' : undefined}>Closed issues</a>
-        <a onclick={navigate} href={`${repoPath(repo.id)}/pull-requests?state=active`} aria-current={filter === 'active' ? 'page' : undefined}>Active PRs</a>
+        <a onclick={navigate} href={`${repoPath(repo.id)}/pull-requests?state=active`} aria-current={!closed && kind === 'pull-requests' ? 'page' : undefined}>Active PRs</a>
         <a onclick={navigate} href={`${repoPath(repo.id)}/pull-requests?state=closed`} aria-current={closed && kind === 'pull-requests' ? 'page' : undefined}>Closed PRs</a>
       </nav>
       <div class="actions">
@@ -260,7 +285,16 @@
     {#if snapshot?.fetchedAt}
       <p class="freshness">{snapshot.freshness === 'stale' ? 'Stale snapshot' : 'Last synced'}: <time datetime={snapshot.fetchedAt}>{snapshot.fetchedAt.replace('T', ' ').slice(0, 19)} UTC</time></p>
     {/if}
-    {#if snapshot?.items?.length}
+    {#if kind === 'runs'}
+      {#if runsOffered.get(repo.id) === false}
+        <div class="state-panel"><p class="state-heading">Team runs aren't available for this repository.</p></div>
+      {:else if !alert}
+        {#key runsReload}
+          <ActiveRuns connectionId={repo.id} lifetime={lifetime.signal} focusRunId={view.run}
+            onAccessLost={(error) => clearAccess(error, repo)} />
+        {/key}
+      {/if}
+    {:else if snapshot?.items?.length}
       <div class:issue-columns={kind === 'issues'} class="register-head" aria-hidden="true">
         <span>Ref.</span><span>{kind === 'issues' ? 'Issue' : 'Pull request'}</span>
         {#if kind === 'issues'}<span>Author</span><span>Opened</span><span>Assigned to</span>
@@ -304,7 +338,10 @@
                       <RunLaunch issue={detail.issue} connectionId={repo.id} lifetime={lifetime.signal}
                         onStarted={(id) => { startedRunId = id; }} onAccessLost={(error) => clearAccess(error, repo)} />
                     {:else}
-                      <p class="run-notice" role="status">A run is active on this issue.</p>
+                      <div class="run-notice">
+                        <p role="status">A run is active on this issue.</p>
+                        <a onclick={navigate} href={`${repoPath(repo.id)}/runs?${new URLSearchParams({ run: runId })}`}>View run</a>
+                      </div>
                     {/if}
                   {/if}
                   {#each detail.comments.items as comment (comment.id)}
@@ -370,7 +407,8 @@
   .description :global(p), .description :global(ul), .description :global(ol) { margin-block: .5rem; }
   .description :global(pre), .description :global(table) { display: block; max-width: 100%; overflow-x: auto; }
   .comment { border-block-start: 1px solid var(--line); }
-  .run-notice { margin-block: .65rem; padding-block-start: .65rem; border-block-start: 1px solid var(--line); }
+  .run-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .75rem; margin-block: .65rem; padding-block-start: .65rem; border-block-start: 1px solid var(--line); }
+  .run-notice p { margin: 0; }
   .meta, .freshness { color: var(--muted); font-size: .86rem; }
   .metadata-term { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
   .freshness { margin: 0; padding: .45rem 1rem; }

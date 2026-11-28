@@ -26,11 +26,14 @@ const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected
 const issue = { key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: { displayName: 'Issue author' }, createdAt: builtAt, assignees: [] };
 const pull = { key: '8', title: 'Improve startup', url: 'https://github.com/org/repo/pull/8', state: 'active', sourceBranch: 'change', targetBranch: 'main', draft: true, origin: 'mine', checks: { availability: { available: true }, passed: 1, total: 3 } };
 const snapshot = (items: object[], nextCursor: string | null = null) => ({ items, fetchedAt: builtAt, freshness: 'current', nextCursor });
+type Reply = Response | Promise<Response>;
+const runsUnavailable = () => Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
 
-function browse(path: string, handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
+function browse(path: string, handler: (url: string, init?: RequestInit) => Reply, runs: (url: string) => Reply = runsUnavailable) {
   const previous = location.href;
   history.replaceState(null, '', path);
-  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => handler(url, init)));
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) =>
+    /^\/api\/connections\/[^/]+\/runs\?/.test(url) ? runs(url) : handler(url, init)));
   try { app = mount(Workbench, { target }); }
   finally { history.replaceState(null, '', previous); }
 }
@@ -536,6 +539,105 @@ it('shows an active run notice', async () => {
   await press('Cache builds');
   await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
   expect(target.textContent).not.toContain(notice);
+});
+
+const runRow = {
+  runId: 'run-7', connectionId: 'r.1', repoId: 'repo-1', workItemKey: '42', title: 'Document startup', issueUrl: issue.url,
+  state: 'awaiting_approval', workMode: 'factory_managed', createdAt: builtAt, updatedAt: builtAt,
+  pieces: { total: 0, ready: 0, merged: 0 }, usage: { aiCredits: null, premiumRequests: null, unmeasuredSessions: 1 },
+};
+const decided = { available: false, reasonCode: 'NOT_NEEDED' };
+const runDetail = {
+  run: runRow, implementer: { model: 'gpt-5', reasoningEffort: null },
+  reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, attention: null,
+  plan: {
+    revision: 1, summary: 'Document the startup path.', decision: null, feedback: null,
+    pieces: [{ id: 'p1', title: 'Startup guide', scope: 'docs', acceptanceChecks: ['A guide exists'], dependsOn: [] }],
+  },
+  previousPlan: null, revisionsLeft: 2, pieces: [], sessions: [], activity: [], observedAt: null,
+  actions: {
+    approve: { available: true }, requestChanges: { available: true }, reject: { available: true },
+    retryPlanning: decided, recheck: decided, stop: { available: true },
+  },
+};
+const repositoryViews = () => page.getByRole('navigation', { name: 'Repository views' }).getByRole('link');
+
+it('shows Active runs when the connection offers runs', async () => {
+  const active = [runRow];
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    return new Response(null, { status: 404 });
+  }, () => Response.json({ items: active, nextCursor: null }));
+  const tab = page.getByRole('link', { name: 'Active runs' });
+  await expect.element(tab).toHaveAttribute('href', '/connections/r.1/runs');
+  expect(repositoryViews().elements().map((link) => link.textContent?.trim()))
+    .toEqual(['Active runs', 'Open issues', 'Closed issues', 'Active PRs', 'Closed PRs']);
+  await tab.click();
+  await expect.element(page.getByRole('button', { name: '#42 Document startup' })).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(page.getByText('Usage not measured (1 session)')).toBeVisible();
+  expect(location.pathname).toBe('/connections/r.1/runs');
+  await expect.element(tab).toHaveAttribute('aria-current', 'page');
+  expect(repositoryViews().elements().filter((link) => link.hasAttribute('aria-current'))).toEqual([tab.element()]);
+  expect(target.querySelector('[aria-label="Repository records"]')).toBeNull();
+  active.push({ ...runRow, runId: 'run-8', workItemKey: '43', title: 'Index search' });
+  await press('Refresh list');
+  await expect.element(page.getByRole('button', { name: '#43 Index search' })).toBeVisible();
+});
+
+it('hides Active runs on CAPABILITY_UNAVAILABLE', async () => {
+  const runs = vi.fn(runsUnavailable);
+  browse('/connections/r.1/runs', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    throw new Error(`Unexpected request: ${url}`);
+  }, runs);
+  await expect.element(page.getByText("Team runs aren't available for this repository.")).toBeVisible();
+  expect(runs).toHaveBeenCalled();
+  expect(repositoryViews().elements().map((link) => link.textContent?.trim()))
+    .toEqual(['Open issues', 'Closed issues', 'Active PRs', 'Closed PRs']);
+  expect(target.textContent).not.toContain("Runs couldn't be loaded.");
+});
+
+it('opens the run from the issue panel', async () => {
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', 'run-7'));
+    if (url === '/api/runs/run-7') return Response.json(runDetail);
+    return new Response(null, { status: 404 });
+  }, () => Response.json({ items: [{ ...runRow, runId: 'run-6', workItemKey: '41', title: 'Cache builds' }, runRow], nextCursor: null }));
+  await press('Document startup');
+  await expect.element(page.getByText('A run is active on this issue.')).toHaveAttribute('role', 'status');
+  const view = page.getByRole('link', { name: 'View run' });
+  await expect.element(view).toHaveAttribute('href', '/connections/r.1/runs?run=run-7');
+  await view.click();
+  const run = page.getByRole('button', { name: '#42 Document startup' });
+  await expect.element(run).toHaveAttribute('aria-expanded', 'true');
+  await expect.element(run).toHaveFocus();
+  await expect.element(page.getByRole('heading', { name: 'Plan v1' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Approve plan' })).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: '#41 Cache builds' })).toHaveAttribute('aria-expanded', 'false');
+  expect(`${location.pathname}${location.search}`).toBe('/connections/r.1/runs?run=run-7');
+  await expect.element(page.getByRole('link', { name: 'Active runs' })).toHaveAttribute('aria-current', 'page');
+});
+
+it('clears the repository view when runs lose access', async () => {
+  let denied = false;
+  browse('/connections/r.1/runs', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    throw new Error(`Unexpected request: ${url}`);
+  }, () => denied ? Response.json({ code: 'ACCESS_DENIED' }, { status: 403 }) : Response.json({ items: [runRow], nextCursor: null }));
+  await expect.element(page.getByRole('button', { name: '#42 Document startup' })).toBeVisible();
+  denied = true;
+  await press('Refresh list');
+  await vi.waitFor(() => expect(target.textContent).toContain('Repository access was denied'));
+  expect(target.textContent).not.toContain('Document startup');
+  const issues = page.getByRole('link', { name: 'Open issues' });
+  await issues.click();
+  await expect.element(issues).toHaveAttribute('aria-current', 'page');
+  await vi.waitFor(() => expect(target.textContent).toContain('Repository access was denied'));
+  expect(target.textContent).not.toContain('Document startup');
 });
 
 it('retains the snapshot after a transient list failure but clears it on a late detail access denial', async () => {

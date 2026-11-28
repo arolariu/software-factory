@@ -34,7 +34,25 @@ const reasons = new Map(Object.entries({
   PLAN_DECISION_CLOSED: "This plan can't be decided anymore.",
   ACTION_UNAVAILABLE: "That action isn't available anymore.",
   PIECE_BUSY: "Wait for the piece's current session to finish.",
+  REVISION_LIMIT: 'A plan can have at most 3 revisions. Approve or reject this one.',
 }));
+
+const attention = new Map(Object.entries({
+  PLAN_INVALID: "The planner couldn't produce a valid plan.",
+  PLANNING_FAILED: 'Planning failed.',
+  PLANNER_WAITING: 'The planner is waiting for you on GitHub.',
+  EFFECT_UNCERTAIN: "Software Factory couldn't confirm a change on GitHub.",
+  EFFECT_FAILED: 'GitHub refused a change.',
+  PIECES_BLOCKED: 'Every remaining piece needs you.',
+  REAUTH_REQUIRED: 'Reconnect to continue this run.',
+  ACCESS_LOST: 'Reconnect to continue this run.',
+  ACCOUNT_CHANGED: 'Reconnect the account that started this run.',
+  ISSUE_GONE: 'The issue no longer exists.',
+  REPOSITORY_GONE: 'The repository is no longer available.',
+}));
+
+const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const counted = (count: number, one: string, many: string) => `${amount.format(count)} ${count === 1 ? one : many}`;
 
 export function runStateLabel(state: ApiDto<'runDetail'>['run']['state']): string {
   return runStates.get(state) ?? state;
@@ -46,4 +64,24 @@ export function pieceStateLabel(state: ApiDto<'runDetail'>['pieces'][number]['st
 
 export function reasonText(code: string): string {
   return reasons.get(code) ?? `Unavailable (${code}).`;
+}
+
+export function workModeText(mode: string): string {
+  return mode === 'github_managed' || mode === 'factory_managed' ? workModeLabel[mode] : mode;
+}
+
+export function attentionText(code: string, note: string | null): string {
+  const text = attention.get(code) ?? reasonText(code);
+  return note ? `${text} ${note}` : text;
+}
+
+// Unmeasured sessions are counted, never shown as zero usage.
+export function usageText(usage: ApiDto<'runs'>['items'][number]['usage']): string {
+  const measured = [
+    usage.aiCredits === null ? '' : counted(usage.aiCredits, 'credit', 'credits'),
+    usage.premiumRequests === null ? '' : counted(usage.premiumRequests, 'premium request', 'premium requests'),
+  ].filter(Boolean).join(' · ');
+  const sessions = counted(usage.unmeasuredSessions, 'session', 'sessions');
+  if (!measured) return `Usage not measured (${sessions})`;
+  return usage.unmeasuredSessions ? `${measured} (${sessions} not measured)` : measured;
 }

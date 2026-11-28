@@ -336,6 +336,9 @@ it('follows a callback to a dotted connection ID but rejects dot-segment destina
   const done = await callback();
   expect(done.headers.location).toBe(path);
   expect((await app.inject({ url: path, headers: { accept: 'text/html' } })).body).toContain('<main>Portal</main>');
+  const runs = await app.inject({ url: '/connections/repo.one/runs?run=run-7', headers: { accept: 'text/html' } });
+  expect(runs.statusCode).toBe(200);
+  expect(runs.body).toContain('<main>Portal</main>');
   expect((await app.inject({ url: '/connections/repo.one/missing.js', headers: { accept: 'text/html' } })).statusCode).toBe(404);
   for (const invalid of ['/connections/../issues', '/connections/./tasks']) {
     f.identity.completeAuthorization.mockReturnValueOnce({ redirectTo: invalid });
