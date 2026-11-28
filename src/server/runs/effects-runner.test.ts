@@ -1,0 +1,387 @@
+import SQLite from 'better-sqlite3';
+import { afterEach, expect, it, vi } from 'vitest';
+import { ApiFailure } from '../http/problems.js';
+import { migrate } from '../persistence/migrations.js';
+import { createRunEffects } from '../persistence/run-effects.js';
+import { createRunStore } from '../persistence/run-store.js';
+import { createEffectsRunner, describeEffect } from './effects-runner.js';
+import { createFakePorts, seedRun } from './fake-ports.js';
+import { marker } from './instructions.js';
+import type { PhaseContext, WorkModeStrategy } from './phase.js';
+import { RunAccessLost, type EffectKind, type Plan } from './types.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+type Input = { pieceId: string | null; kind: EffectKind; subject: string };
+const plan: Plan = {
+  summary: 'Encode the cursor, then document large imports.',
+  pieces: [
+    { id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [] },
+    { id: 'p2', title: 'Docs for large imports', scope: 'Document the cursor.', acceptanceChecks: ['Docs name it'], dependsOn: ['p1'] },
+  ],
+};
+const unused = () => Promise.reject(new Error('Effects never use the work mode.'));
+const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
+const issueInput = { pieceId: null, kind: 'create_issue', subject: 'issue:p1' } as const;
+
+function fixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const effects = createRunEffects(db, now);
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const run = seedRun(db, store);
+  const runner = createEffectsRunner({ effects, store, now });
+  const ctx: PhaseContext = { run, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined };
+  const createIssue = (subject = 'issue:p1') => async () => {
+    const issue = await ports.github.createIssue({ title: 'Page cursor encoding', body: `Scope\n\n${marker(run.id, subject)}` });
+    return `${issue.id}#${issue.number}`;
+  };
+  // Leaves an effect uncertain: its response is lost after it acted, or its call failed before acting.
+  async function uncertain(target: string, acted: boolean, input: Input, act: () => Promise<string>) {
+    if (acted) ports.fault(target, 'lose');
+    else ports.fault(target, 'refuse', 'PROVIDER_ERROR');
+    await expect(runner.perform(ctx, input, act)).resolves.toMatchObject({ status: 'uncertain' });
+  }
+  async function settleLater() {
+    clock.now += 10_000;
+    await expect(runner.settle(ctx)).resolves.toEqual([]);
+  }
+  // Files the plan's pieces as issues #43 and #44.
+  async function filePieces() {
+    store.createPieces(run.id, plan);
+    for (const { id, title } of plan.pieces) {
+      const issue = await ports.github.createIssue({ title, body: id });
+      store.updatePiece(run.id, id, { issueNumber: issue.number, issueId: issue.id, issueUrl: issue.url });
+    }
+  }
+  const find = (kind: EffectKind, subject: string) => effects.find(run.id, kind, subject);
+  return { clock, effects, ports, run, runner, ctx, store, find, createIssue, uncertain, settleLater, filePieces };
+}
+
+it('performs once and replays the confirmation', async () => {
+  const { ctx, runner, ports, store, run, find, createIssue } = fixture();
+  const act = vi.fn(createIssue());
+  await expect(runner.perform(ctx, issueInput, act)).resolves.toEqual({ status: 'confirmed', ref: '100043#43' });
+  await expect(runner.perform(ctx, issueInput, act)).resolves.toEqual({ status: 'confirmed', ref: '100043#43' });
+  expect(act).toHaveBeenCalledOnce();
+  expect(ports.calls).toEqual(['github.createIssue']);
+  expect(find('create_issue', 'issue:p1')).toMatchObject({
+    state: 'confirmed', providerRef: '100043#43', attempts: 1, connectionGeneration: 1,
+  });
+  expect(store.activity(run.id, 10)).toEqual([
+    { id: expect.any(Number), runId: run.id, pieceId: 'p1', kind: 'effect', label: 'Created an issue', occurredAt: 1_000_000 },
+  ]);
+});
+
+it('marks a lost response uncertain and does not act again', async () => {
+  const { ctx, runner, ports, effects, run, find, createIssue } = fixture();
+  ports.fault('github.createIssue', 'lose');
+  const act = vi.fn(createIssue());
+  const uncertain = expect.objectContaining({ subject: 'issue:p1', state: 'uncertain', problemCode: 'PROVIDER_ERROR' });
+  await expect(runner.perform(ctx, issueInput, act)).resolves.toEqual({ status: 'uncertain', effect: uncertain });
+  await expect(runner.perform(ctx, issueInput, act)).resolves.toEqual({ status: 'uncertain', effect: uncertain });
+  expect(act).toHaveBeenCalledOnce();
+  expect(ports.state.issues.map(({ number }) => number)).toEqual([42, 43]);
+
+  const aborted = { pieceId: null, kind: 'post_comment', subject: 'comment:plan' } as const;
+  await expect(runner.perform(ctx, aborted, async () => { throw new DOMException('The operation was aborted.', 'AbortError'); }))
+    .resolves.toMatchObject({ status: 'uncertain', effect: { state: 'uncertain', problemCode: 'PROVIDER_ERROR' } });
+
+  const inFlight = effects.reserve({ runId: run.id, pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1', generation: 1 });
+  effects.begin(inFlight.id);
+  const assign = vi.fn(async () => 'copilot');
+  await expect(runner.perform(ctx, { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1' }, assign))
+    .resolves.toMatchObject({ status: 'uncertain', effect: { id: inFlight.id, state: 'in_flight' } });
+  expect(assign).not.toHaveBeenCalled();
+  expect(find('assign_copilot', 'assign:p1:1')?.attempts).toBe(1);
+});
+
+it('fails on ACCESS_DENIED', async () => {
+  const { ctx, runner, ports, find } = fixture();
+  const codes = ['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'CAPABILITY_UNAVAILABLE'] as const;
+  for (const [index, code] of codes.entries()) {
+    if (code === 'ACCESS_DENIED') ports.fault('github.addSubIssue', 'refuse');
+    else ports.fault('github.addSubIssue', 'refuse', code);
+    const act = vi.fn(async () => {
+      await ports.github.addSubIssue(42, '100043');
+      return '100043';
+    });
+    const input = { pieceId: null, kind: 'link_sub_issue', subject: `sub:p${index + 1}` } as const;
+    await expect(runner.perform(ctx, input, act)).resolves.toEqual({ status: 'failed', code });
+    await expect(runner.perform(ctx, input, act)).resolves.toEqual({ status: 'failed', code });
+    expect(act).toHaveBeenCalledOnce();
+    expect(find('link_sub_issue', input.subject)).toMatchObject({ state: 'failed', problemCode: code });
+  }
+  expect(ports.state.issues[0]?.subIssueIds).toEqual([]);
+});
+
+it('defers on RATE_LIMITED', async () => {
+  const { ctx, runner, ports, find, createIssue } = fixture();
+  ports.fault('github.createIssue', 'rate_limit');
+  const act = vi.fn(createIssue());
+  await expect(runner.perform(ctx, issueInput, act)).resolves.toEqual({ status: 'deferred', retryAfter: 5 });
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'reserved', problemCode: null, attempts: 1 });
+  await expect(runner.perform(ctx, issueInput, act)).resolves.toEqual({ status: 'confirmed', ref: '100043#43' });
+  expect(act).toHaveBeenCalledTimes(2);
+
+  const unhinted = { pieceId: null, kind: 'create_issue', subject: 'issue:p2' } as const;
+  await expect(runner.perform(ctx, unhinted, async () => { throw new ApiFailure('RATE_LIMITED'); }))
+    .resolves.toEqual({ status: 'deferred', retryAfter: 60 });
+});
+
+it('throws REAUTH_REQUIRED when the token is rejected', async () => {
+  const { ctx, runner, ports, find, createIssue } = fixture();
+  ports.fault('github.createIssue', 'reauth');
+  const rejected = runner.perform(ctx, issueInput, createIssue());
+  await expect(rejected).rejects.toBeInstanceOf(RunAccessLost);
+  await expect(rejected).rejects.toMatchObject({ code: 'REAUTH_REQUIRED', generation: null });
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  const session = { pieceId: null, kind: 'create_session', subject: 'session:planner' } as const;
+  await expect(runner.perform(ctx, session, async () => { throw new ApiFailure('COPILOT_REAUTH_REQUIRED'); }))
+    .rejects.toMatchObject({ code: 'REAUTH_REQUIRED' });
+  expect(find('create_session', 'session:planner')?.state).toBe('reserved');
+  expect(ports.state.issues).toHaveLength(1);
+});
+
+it('waits 10 seconds before reconciling', async () => {
+  const { ctx, runner, ports, clock, find, createIssue } = fixture();
+  ports.fault('github.createIssue', 'lose');
+  await runner.perform(ctx, issueInput, createIssue());
+  ports.fault('github.createComment', 'refuse');
+  const comment = { pieceId: null, kind: 'post_comment', subject: 'comment:plan' } as const;
+  await runner.perform(ctx, comment, async () => (await ports.github.createComment(42, 'Plan')).id);
+
+  clock.now += 9_999;
+  await expect(runner.settle(ctx)).resolves.toEqual([]);
+  expect(find('create_issue', 'issue:p1')?.state).toBe('uncertain');
+  clock.now += 1;
+  await expect(runner.settle(ctx)).resolves.toEqual([]);
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'confirmed', providerRef: '100043#43' });
+  expect(find('post_comment', 'comment:plan')).toMatchObject({ state: 'failed', problemCode: 'ACCESS_DENIED' });
+  expect(ports.calls).toEqual(['github.createIssue', 'github.createComment', 'github.findIssueByMarker']);
+});
+
+it("reconciles an uncertain issue by its marker among the requester's recent issues", async () => {
+  const { ctx, runner, ports, clock, run, store, find, createIssue } = fixture();
+  const tag = marker(run.id, 'issue:p1');
+  clock.now = 699_999;
+  await ports.github.createIssue({ title: 'Filed before the window', body: tag });
+  clock.now = 1_000_000;
+  ports.state.viewer = { login: 'mallory', id: '66' };
+  await ports.github.createIssue({ title: 'Filed by someone else', body: tag });
+  ports.state.viewer = { login: 'alice', id: '14' };
+  ports.fault('github.createIssue', 'lose');
+  await runner.perform(ctx, issueInput, createIssue());
+  const lookup = vi.spyOn(ports.github, 'findIssueByMarker');
+
+  clock.now += 10_000;
+  await expect(runner.settle(ctx)).resolves.toEqual([]);
+  expect(lookup).toHaveBeenCalledExactlyOnceWith(tag, 700_000, 'alice');
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'confirmed', providerRef: '100045#45' });
+  expect(store.activity(run.id, 1)).toMatchObject([{ kind: 'effect', label: 'Created an issue', pieceId: 'p1' }]);
+});
+
+it('releases an absent comment for a retry', async () => {
+  const { ctx, runner, ports, run, find, settleLater } = fixture();
+  const input = { pieceId: null, kind: 'post_comment', subject: 'comment:plan' } as const;
+  const act = vi.fn(async () => (await ports.github.createComment(42, `Plan\n\n${marker(run.id, 'comment:plan')}`)).id);
+  ports.fault('github.createComment', 'refuse', 'PROVIDER_ERROR');
+  await expect(runner.perform(ctx, input, act)).resolves.toMatchObject({ status: 'uncertain' });
+
+  await settleLater();
+  expect(find('post_comment', 'comment:plan')).toMatchObject({ state: 'reserved', problemCode: null });
+  await expect(runner.perform(ctx, input, act)).resolves.toEqual({ status: 'confirmed', ref: '9001' });
+  expect(ports.state.comments).toEqual([expect.objectContaining({ id: '9001', issueNumber: 42 })]);
+  expect(ports.calls).toEqual(['github.createComment', 'github.findCommentByMarker', 'github.createComment']);
+});
+
+it("looks for a findings comment on the piece's pull request", async () => {
+  const { ports, run, store, find, filePieces, uncertain, settleLater } = fixture();
+  await filePieces();
+  ports.state.pulls.push({
+    number: 61, url: 'https://github.com/org/repo/pull/61', headSha: 'abc', headRef: 'copilot/p1', headRepoId: '7', baseRef: 'main',
+    state: 'open', merged: false, draft: true, authorLogin: 'Copilot', files: [], complete: true, closingIssueNumbers: [43],
+  });
+  store.updatePiece(run.id, 'p1', { prNumber: 61, prUrl: 'https://github.com/org/repo/pull/61', headSha: 'abc' });
+  const subject = 'findings:p1:1';
+  await uncertain('github.createComment', true, { pieceId: 'p1', kind: 'post_comment', subject },
+    async () => (await ports.github.createComment(61, `Findings\n\n${marker(run.id, subject)}`)).id);
+  const lookup = vi.spyOn(ports.github, 'findCommentByMarker');
+  await settleLater();
+  expect(lookup).toHaveBeenCalledExactlyOnceWith(61, marker(run.id, subject));
+  expect(find('post_comment', subject)).toMatchObject({ state: 'confirmed', providerRef: '9001' });
+});
+
+it('reports unknown when the lookup fails', async () => {
+  const { ctx, runner, ports, clock, effects, run, find, createIssue } = fixture();
+  ports.fault('github.createIssue', 'lose');
+  await runner.perform(ctx, issueInput, createIssue());
+  const orphan = effects.reserve({ runId: run.id, pieceId: null, kind: 'link_sub_issue', subject: 'sub:p9', generation: 1 });
+  effects.begin(orphan.id);
+  effects.uncertain(orphan.id, 'PROVIDER_ERROR');
+
+  clock.now += 10_000;
+  ports.fault('github.findIssueByMarker', 'refuse', 'TEMPORARILY_UNAVAILABLE');
+  await expect(runner.settle(ctx)).resolves.toEqual([
+    expect.objectContaining({ subject: 'issue:p1', state: 'uncertain' }), expect.objectContaining({ id: orphan.id }),
+  ]);
+  expect(find('create_issue', 'issue:p1')?.state).toBe('uncertain');
+  expect(find('link_sub_issue', 'sub:p9')?.state).toBe('uncertain');
+  expect(ports.calls).toEqual(['github.createIssue', 'github.findIssueByMarker']);
+});
+
+it('keeps an effect uncertain while its lookup is rate limited or its token is rejected', async () => {
+  const { ctx, runner, ports, clock, find, createIssue } = fixture();
+  ports.fault('github.createIssue', 'lose');
+  await runner.perform(ctx, issueInput, createIssue());
+  clock.now += 10_000;
+  ports.fault('github.findIssueByMarker', 'rate_limit');
+  await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 5 });
+  ports.fault('github.findIssueByMarker', 'reauth');
+  const rejected = runner.settle(ctx);
+  await expect(rejected).rejects.toBeInstanceOf(RunAccessLost);
+  await expect(rejected).rejects.toMatchObject({ code: 'REAUTH_REQUIRED' });
+  expect(find('create_issue', 'issue:p1')?.state).toBe('uncertain');
+});
+
+it('confirms a started session by its reserved session ID', async () => {
+  const { ports, store, run, find, uncertain, settleLater } = fixture();
+  const planner = (sessionId: string) => store.addSession({
+    runId: run.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: null,
+    sessionId, headSha: null, pendingTurnId: 'turn-1',
+  });
+  const start = (sessionId: string) => async () => {
+    await ports.sessions.start({ sessionId, branch: 'main', model: 'gpt-5', reasoningEffort: null, prompt: 'Plan.', turnId: 'turn-1' });
+    return sessionId;
+  };
+  const started = planner('session-1');
+  await uncertain('sessions.start', true, { pieceId: null, kind: 'create_session', subject: `session:${started.id}` }, start('session-1'));
+  store.updateSession(started.id, { active: false });
+  const missing = planner('session-2');
+  await uncertain('sessions.start', false, { pieceId: null, kind: 'create_session', subject: `session:${missing.id}` }, start('session-2'));
+
+  await settleLater();
+  expect(find('create_session', `session:${started.id}`)).toMatchObject({ state: 'confirmed', providerRef: 'session-1' });
+  expect(find('create_session', `session:${missing.id}`)?.state).toBe('reserved');
+  expect(ports.calls.filter((call) => call === 'tasks.task')).toHaveLength(2);
+});
+
+it('confirms a resumed turn once the session reports it', async () => {
+  const { ports, store, run, find, uncertain, settleLater } = fixture();
+  const planner = store.addSession({
+    runId: run.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: null,
+    sessionId: 'session-1', headSha: null, pendingTurnId: 'turn-1',
+  });
+  await ports.sessions.start({ sessionId: 'session-1', branch: 'main', model: 'gpt-5', reasoningEffort: null, prompt: 'Plan.', turnId: 'turn-1' });
+  const send = (turnId: string) => async () => {
+    await ports.sessions.send({ sessionId: 'session-1', prompt: 'Revise the plan.', turnId });
+    return turnId;
+  };
+  await uncertain('sessions.send', true, { pieceId: null, kind: 'resume_session', subject: `turn:${planner.id}:turn-2` }, send('turn-2'));
+  await uncertain('sessions.send', false, { pieceId: null, kind: 'resume_session', subject: `turn:${planner.id}:turn-3` }, send('turn-3'));
+
+  await settleLater();
+  expect(find('resume_session', `turn:${planner.id}:turn-2`)).toMatchObject({ state: 'confirmed', providerRef: 'turn-2' });
+  expect(find('resume_session', `turn:${planner.id}:turn-3`)?.state).toBe('reserved');
+});
+
+it("confirms a sub-issue link among the parent issue's sub-issues", async () => {
+  const { ports, find, filePieces, uncertain, settleLater } = fixture();
+  await filePieces();
+  const link = (childId: string) => async () => {
+    await ports.github.addSubIssue(42, childId);
+    return childId;
+  };
+  await uncertain('github.addSubIssue', true, { pieceId: null, kind: 'link_sub_issue', subject: 'sub:p1' }, link('100043'));
+  await uncertain('github.addSubIssue', false, { pieceId: null, kind: 'link_sub_issue', subject: 'sub:p2' }, link('100044'));
+
+  await settleLater();
+  expect(find('link_sub_issue', 'sub:p1')).toMatchObject({ state: 'confirmed', providerRef: '100043' });
+  expect(find('link_sub_issue', 'sub:p2')?.state).toBe('reserved');
+});
+
+it("confirms a dependency among the issue's blockers", async () => {
+  const { ports, find, filePieces, uncertain, settleLater } = fixture();
+  await filePieces();
+  const block = (issueNumber: number, blockerId: string) => async () => {
+    await ports.github.addBlockedBy(issueNumber, blockerId);
+    return blockerId;
+  };
+  await uncertain('github.addBlockedBy', true, { pieceId: null, kind: 'add_dependency', subject: 'dep:p2:p1' }, block(44, '100043'));
+  await uncertain('github.addBlockedBy', false, { pieceId: null, kind: 'add_dependency', subject: 'dep:p1:p2' }, block(43, '100044'));
+
+  await settleLater();
+  expect(find('add_dependency', 'dep:p2:p1')).toMatchObject({ state: 'confirmed', providerRef: '100043' });
+  expect(find('add_dependency', 'dep:p1:p2')?.state).toBe('reserved');
+});
+
+it("confirms a Copilot assignment from the issue's assignees", async () => {
+  const { ports, find, filePieces, uncertain, settleLater } = fixture();
+  await filePieces();
+  const assign = (issueNumber: number) => async () => {
+    await ports.github.assignCopilot(issueNumber, { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' });
+    return 'copilot';
+  };
+  await uncertain('github.assignCopilot', true, { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1' }, assign(43));
+  await uncertain('github.assignCopilot', false, { pieceId: 'p2', kind: 'assign_copilot', subject: 'assign:p2:1' }, assign(44));
+  await settleLater();
+  expect(ports.state.issues.find(({ number }) => number === 43)?.assigneeLogins).toEqual(['Copilot']);
+  expect(find('assign_copilot', 'assign:p1:1')).toMatchObject({ state: 'confirmed', providerRef: 'copilot' });
+  expect(find('assign_copilot', 'assign:p2:1')?.state).toBe('reserved');
+
+  // A deleted issue holds no assignment.
+  await uncertain('github.assignCopilot', false, { pieceId: 'p2', kind: 'assign_copilot', subject: 'assign:p2:2' }, assign(44));
+  ports.state.issues = ports.state.issues.filter(({ number }) => number !== 44);
+  await settleLater();
+  expect(find('assign_copilot', 'assign:p2:2')?.state).toBe('reserved');
+});
+
+it('confirms an unassignment once no Copilot assignee remains', async () => {
+  const { ports, find, filePieces, uncertain, settleLater } = fixture();
+  await filePieces();
+  const assignment = { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' };
+  await ports.github.assignCopilot(43, assignment);
+  await ports.github.assignCopilot(44, assignment);
+  const unassign = (issueNumber: number) => async () => {
+    await ports.github.unassignCopilot(issueNumber);
+    return 'unassigned';
+  };
+  await uncertain('github.unassignCopilot', true, { pieceId: 'p1', kind: 'unassign_copilot', subject: 'unassign:p1:1' }, unassign(43));
+  await uncertain('github.unassignCopilot', false, { pieceId: 'p2', kind: 'unassign_copilot', subject: 'unassign:p2:1' }, unassign(44));
+
+  await settleLater();
+  expect(find('unassign_copilot', 'unassign:p1:1')).toMatchObject({ state: 'confirmed', providerRef: 'unassigned' });
+  expect(find('unassign_copilot', 'unassign:p2:1')?.state).toBe('reserved');
+});
+
+it('confirms an approval once the workflow run is no longer held', async () => {
+  const { ports, find, uncertain, settleLater } = fixture();
+  const held = (id: string) => ({
+    id, status: 'completed', conclusion: 'action_required', event: 'pull_request', headSha: 'abc', pullNumbers: [61], url: null,
+  });
+  ports.state.workflowRuns.push(held('901'), held('902'), { ...held('903'), conclusion: 'success' });
+  const approve = (id: string) => async () => {
+    await ports.github.approveWorkflowRun(id);
+    return id;
+  };
+  await uncertain('github.approveWorkflowRun', true, { pieceId: 'p1', kind: 'approve_workflow_run', subject: 'approve:901:abc' }, approve('901'));
+  await uncertain('github.approveWorkflowRun', false, { pieceId: 'p1', kind: 'approve_workflow_run', subject: 'approve:902:abc' }, approve('902'));
+
+  await settleLater();
+  expect(find('approve_workflow_run', 'approve:901:abc')).toMatchObject({ state: 'confirmed', providerRef: '901' });
+  expect(find('approve_workflow_run', 'approve:902:abc')?.state).toBe('reserved');
+});
+
+it('names an effect by its kind and piece', () => {
+  expect(describeEffect({ kind: 'create_issue', subject: 'issue:p2', pieceId: null })).toBe('create issue for piece p2');
+  expect(describeEffect({ kind: 'post_comment', subject: 'comment:plan', pieceId: null })).toBe('post comment');
+  expect(describeEffect({ kind: 'resume_session', subject: 'turn:row-1:turn-2', pieceId: 'p3' })).toBe('resume session for piece p3');
+});
