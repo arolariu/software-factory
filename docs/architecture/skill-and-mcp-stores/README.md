@@ -65,7 +65,7 @@ One server through three versions:
 
 ## 6. Tool listing and acceptance
 
-A swimlane from **Refresh tools** to an accepted listing. It covers the owner check, the network guard, `initialize` and `tools/list`, hashing, and the instance owner's review.
+A swimlane from **List tools** to an accepted listing. It covers the owner check, the network guard, `initialize` and `tools/list`, hashing, and the instance owner's review.
 
 ![Tool listing and acceptance](06-tool-listing-and-acceptance.png)
 

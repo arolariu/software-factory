@@ -121,7 +121,7 @@ These failure modes are most likely to bite a real user, yet nothing in the spec
 | `src/server/capabilities/mcp-listing.ts` | MCP `initialize` and `tools/list` over an injected transport |
 | `src/server/capabilities/network-guard.ts` | Address policy and the guarded HTTPS transport |
 | `src/server/capabilities/loadouts.ts` | Default loadouts, resolution and preview |
-| `src/server/capabilities/module.ts` | `createCapabilityStores`: composition and tool refresh |
+| `src/server/capabilities/module.ts` | `createCapabilityStores`: composition and tool listing |
 | `src/shared/api/capability-schemas.ts` | typebox DTOs and request bodies |
 | `src/server/http/capability-routes.ts` | Store and default-loadout routes |
 | `src/web/markdown.ts` | Sanitized Markdown, extracted from `Workbench.svelte` |
@@ -1125,9 +1125,9 @@ Expected: PASS.
 
 - Consumes: the stores from Tasks 4, 5 and 7, plus `listRemoteTools` and `createGuardedTransport` from Task 6.
 - **Produces, in `module.ts`:**
-  - `interface CapabilityStores { skills: SkillStore; servers: McpServerStore; loadouts: LoadoutStore; refreshTools(requester: Requester, serverId: string): Promise<ToolListing> }`
+  - `interface CapabilityStores { skills: SkillStore; servers: McpServerStore; loadouts: LoadoutStore; listTools(requester: Requester, serverId: string): Promise<ToolListing> }`
   - `createCapabilityStores(options: { db: SQLite.Database; vault: CredentialVault; release: string; clock?: () => number; transport?: HttpTransport }): CapabilityStores`. It seeds the built-in skills and the built-in server once, on creation.
-- **`refreshTools`** gets the endpoint with `servers.listingEndpoint`, calls `listRemoteTools`, then calls `servers.recordListing`. It maps a `ListingFailure`:
+- **`listTools`** gets the endpoint with `servers.listingEndpoint`, calls `listRemoteTools`, then calls `servers.recordListing`. It maps a `ListingFailure`:
   - `TIMEOUT` and `NETWORK_ERROR` become `TEMPORARILY_UNAVAILABLE`, with `[{field:'listing', code: reason}]`;
   - every other reason becomes `PROVIDER_ERROR`, with the same field.
 - **Produces, in `capability-routes.ts`:**
@@ -1187,7 +1187,7 @@ it('duplicates, archives, restores and deletes through the API', async () => {
 });
 // module.test.ts
 it('seeds built-ins on creation and maps listing failures to safe problems', async () => {
-  // createCapabilityStores with a transport that throws ListingFailure('AUTH_FAILED') makes refreshTools reject with
+  // createCapabilityStores with a transport that throws ListingFailure('AUTH_FAILED') makes listTools reject with
   // ApiFailure PROVIDER_ERROR and fields [{ field: 'listing', code: 'AUTH_FAILED' }]; ListingFailure('TIMEOUT') gives TEMPORARILY_UNAVAILABLE
 });
 // management-routes.test.ts
@@ -1474,7 +1474,7 @@ Expected: PASS.
     - **Confirm for <target>** appears when the secret is `unconfirmed`.
     - **Remove**.
   - **Tools.**
-    - **Refresh tools** appears for `http` servers only. A pending listing shows the added, removed and changed tool names, and a tool table with hidden-character badges, then **Accept listing**.
+    - **List tools** appears for `http` servers only. A pending listing shows the added, removed and changed tool names, and a tool table with hidden-character badges, then **Accept listing**.
     - `SECRET_NOT_READY` shows: "Set or confirm these secrets first: <names>."
     - A `PROVIDER_ERROR` or `TEMPORARILY_UNAVAILABLE` shows `listingMessage(fields[0].code)`.
     - Local, `sse` and built-in servers show "Tools are declared, not listed."
@@ -1492,7 +1492,7 @@ it('sets a secret without leaving its value anywhere on the page', async () => {
   // afterwards document.body.innerHTML doesn't contain 'sk-secret', and no input holds it
 });
 it('confirms a secret after the server moved to a new target', async () => { /* an unconfirmed secret shows "Confirm for https://new.example"; clicking it posts .../confirm */ });
-it('refreshes tools, shows what changed and accepts the listing', async () => { /* changes.changed ['get_issue'] is visible; Accept listing posts .../tool-listings/l-2/accept */ });
+it('lists tools, shows what changed and accepts the listing', async () => { /* changes.changed ['get_issue'] is visible; Accept listing posts .../tool-listings/l-2/accept */ });
 it('tells a desktop owner to declare tools when the server is on a private address', async () => {
   // tool-listing returns 502 with fields [{ field: 'listing', code: 'PRIVATE_ADDRESS' }]; the PRIVATE_ADDRESS sentence is shown
 });

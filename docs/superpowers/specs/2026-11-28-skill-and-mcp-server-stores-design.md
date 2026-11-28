@@ -195,7 +195,7 @@ Each server version has a tool list. Every tool records:
   - **declared:** the instance owner entered it, as a name with an optional description. This applies to local servers and to remote servers the factory can't reach.
   - **listed by a runner:** added once runners exist.
 
-**Refresh tools** is an action the instance owner starts. The factory's listing call:
+**List tools** is an action the instance owner starts. The factory's listing call:
 
 - is bounded in time and size;
 - uses HTTPS only and follows no redirects;
@@ -206,7 +206,7 @@ The tool descriptions and schemas it returns are untrusted text.
 **Accepting a listing.**
 
 - **Definition hashes.** Each listed tool's definition (its name, description and input schema) is hashed.
-- **Review before use.** A refresh shows which tools were added, removed or changed since the accepted listing. New or changed tools become available to loadouts only after the instance owner accepts the listing. This keeps a server from quietly rewriting a tool's description after it was chosen.
+- **Review before use.** A new listing shows which tools were added, removed or changed since the accepted listing. New or changed tools become available to loadouts only after the instance owner accepts the listing. This keeps a server from quietly rewriting a tool's description after it was chosen.
 - **Runner checks.** Loadouts pin each chosen listed tool's definition hash. Before starting a session, a runner refuses a tool whose definition is missing or different, and fails closed.
 
 **Declared tools.**
@@ -518,7 +518,7 @@ These follow in the runner design: the runner, the runner API, BYOC in the run e
 **MCP servers.**
 
 - Import an `mcpServers` file with one local and one remote server. Literal header and environment values become write-only secrets, and the versions keep `${NAME}` references in their place.
-- Refreshing a reachable remote server lists its tools. When a refresh changes a tool's description, that tool can't be chosen until the instance owner accepts the listing.
+- **List tools** on a reachable remote server lists its tools. When a new listing changes a tool's description, that tool can't be chosen until the instance owner accepts the listing.
 - A new version that moves a remote server to another origin leaves its secrets unconfirmed. The server is incomplete until the instance owner confirms or replaces each one.
 - A URL that resolves to a private address is refused.
 
