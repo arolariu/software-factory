@@ -34,7 +34,7 @@ export function createManagementSettings(db: SQLite.Database, githubClientId: st
       return db.transaction(() => {
         authorize(requester);
         if (state().version !== input.version) throw new ApiFailure('SETTINGS_CHANGED');
-        db.prepare(`INSERT INTO management_settings VALUES (1,?,?)
+        db.prepare(`INSERT INTO management_settings (singleton,version,repository_enabled) VALUES (1,?,?)
           ON CONFLICT(singleton) DO UPDATE SET version=excluded.version,repository_enabled=excluded.repository_enabled`)
           .run(input.version + 1, input.repositoryEnabled ? 1 : 0);
         db.prepare('INSERT INTO management_audit (actor,action,occurred_at) VALUES (?,?,?)')
