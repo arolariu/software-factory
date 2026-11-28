@@ -47,7 +47,7 @@ sequenceDiagram
     F->>P: Plan only, no edits
     P-->>F: Summary and plan JSON with 1 to 6 pieces
     F->>R: Plan revision for approval
-    R->>F: Approve the revision (or request changes, at most 3)
+    R->>F: Approve the revision (or request changes, up to 3 revisions)
     F->>G: File sub-issues, blocked_by links and a plan comment
     par Up to 3 pieces at once
         alt GitHub-managed
@@ -57,21 +57,23 @@ sequenceDiagram
             F->>I: Create a cloud session for the piece (Copilot SDK)
         end
         I->>G: copilot/ branch and a draft PR that closes the sub-issue
-        F->>G: Approve held workflow runs as the requester
+        F->>G: Link the PR by evidence
+        F->>G: Approve held workflow runs on that head (never for workflow-file changes)
     end
-    F->>G: Link each PR by evidence
     loop At most 2 review rounds per PR
         F->>V: Review the PR head, no pushes
         V-->>F: Verdict and findings for that head SHA
         F->>G: Findings as one PR comment
-        alt GitHub-managed
-            F->>G: @copilot mention with the findings
-            G->>I: Copilot continues on the same PR
-        else Factory-managed
-            F->>I: Resume the session with the findings
+        opt Changes requested or failing checks, and a round remains
+            alt GitHub-managed
+                F->>G: @copilot mention with the findings
+                G->>I: Copilot continues on the same PR
+            else Factory-managed
+                F->>I: Resume the session with the findings
+            end
+            I->>G: New commits on the same PR
+            F->>G: Approve held workflow runs on the new head (never for workflow-file changes)
         end
-        I->>G: New commits on the same PR
-        F->>G: Approve held workflow runs on the new head
     end
     F->>R: Pieces ready for review
     R->>G: Review and merge the draft PRs

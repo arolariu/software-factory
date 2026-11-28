@@ -147,7 +147,7 @@ After approval, the factory makes these writes in order, all authored by the req
 3. The `blocked_by` dependencies between pieces.
 4. One comment on the parent issue that lists the approved plan and its sub-issues.
 
-Each write is reserved before it is made and confirmed by the ID GitHub returns. If the outcome of creating an issue or comment is uncertain, the factory first looks for its marker among the parent's sub-issues or comments, and only retries if the marker isn't there.
+Each write is reserved before it is made and confirmed by the ID GitHub returns. If the outcome of creating an issue is uncertain, the factory lists the repository's issues that the requester opened since the reservation, linked to the parent or not, and looks for the piece's marker. For an uncertain comment, it looks for the marker among the parent's comments. It retries only when a complete search finds no marker; an outcome it can't settle stays `needs_recovery`.
 
 ### Implementers
 
@@ -203,14 +203,17 @@ Both work modes need Actions: write to approve held runs. Turning off the reposi
 | `needs_recovery` | Blocked on the requester: the outcome of an effect on the whole run is uncertain. |
 | `rejected`, `stopped`, `failed` | Terminal. |
 
-Pieces move through `filed`, `blocked`, `implementing`, `in_review`, `revising`, `ready`, and finally `merged` or `closed`. `failed` and `needs_recovery` are the exceptions.
+Pieces move through `filed`, `blocked`, `implementing`, `in_review`, `revising`, `ready`, and finally `merged` or `closed`. A `closed` piece returns to `implementing` when **Retry piece** opens a replacement PR. `failed` and `needs_recovery` are the exceptions.
 
-A failed implementer session doesn't fail the run. The piece shows the error GitHub reported and offers **Retry piece**, which acts only after the old session is terminal. A piece links at most one PR, and the factory never closes PRs:
+A failed implementer session doesn't fail the run. The piece shows the error GitHub reported and offers **Retry piece**, which acts only after the old session is terminal. A piece has at most one open linked PR at a time, and the factory never closes PRs:
 
 | Situation | GitHub-managed | Factory-managed |
 | --- | --- | --- |
 | No linked PR yet | Unassign Copilot, then assign it again, which creates a new task. | Start a new implementer session. |
 | A PR is already linked | Post an `@copilot` mention on the linked PR. | Resume the original session if it accepts input. Otherwise, once Proof 9 passes, start a new session from the PR's head branch. Until then the piece stays blocked and links the PR. |
+| The linked PR was closed without merging | Unassign Copilot, then assign it again, which creates a new task and a replacement PR. | Start a new implementer session from the default branch, which opens a replacement PR. |
+
+A replacement PR must close the same sub-issue. The closed PR stays in the piece's history, and the piece links the replacement once the evidence is complete.
 
 A branch that was left behind without a PR stays where it is, for the requester to delete.
 
@@ -235,7 +238,7 @@ The requester has these ways out, offered only where they apply:
 | **Recheck** | Reruns reconciliation for the effect that `needs_recovery` names. The run continues only when the evidence settles the outcome. |
 | **Stop run** | Available at any time. |
 
-When Copilot waits for the requester, the piece links the session on GitHub. The factory never answers on the requester's behalf. When a prerequisite PR is closed without merging, the pieces that depend on it stay blocked with that reason until **Retry piece** runs on the prerequisite.
+When Copilot waits for the requester, the piece links the session on GitHub. The factory never answers on the requester's behalf. When a prerequisite PR is closed without merging, the pieces that depend on it stay blocked with that reason. **Retry piece** on the prerequisite opens a replacement PR, and the dependents start once that PR merges.
 
 A run becomes `failed` only when it can't continue under its own binding: the parent issue or the repository is gone, or only a different account could act for it. If a request for changes can't resume the planner session after a long wait, the factory starts a new planner session with the last revision and the feedback. That attempt counts toward the revision limit.
 
@@ -274,7 +277,8 @@ Role instructions belong to the factory and are passed with each session, so not
 | Effect | How an uncertain outcome is resolved |
 | --- | --- |
 | Creating a factory-managed session | The session ID is reserved in advance, so the factory looks up that ID. |
-| Creating an issue or comment | The factory looks for its marker. |
+| Creating an issue | The factory looks for the piece's marker among the repository's issues that the requester opened since the reservation, linked to the parent or not. |
+| Creating a comment | The factory looks for its marker among the parent's comments. |
 | Assigning Copilot | The factory checks the issue's assignees and the requester's tasks. |
 | Approving a held workflow run | The factory reads the run again, and approves only if it is still held for the same head. |
 
