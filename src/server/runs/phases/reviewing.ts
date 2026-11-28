@@ -1,11 +1,12 @@
 import { ApiFailure } from '../../http/problems.js';
-import { classifyChecks, heldRunsFor, touchesWorkflows } from '../checks.js';
+import { classifyChecks, heldRunsFor, runningRunsFor, touchesWorkflows } from '../checks.js';
 import { proceed } from '../effects-runner.js';
 import { findingsComment, followUp, marker, reviewerPrompt } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { nextReviewStep } from '../review-policy.js';
 import type {
   AgentTaskState, EffectKind, PieceRecord, PullFile, PullInfo, RevisionRecord, RoundRecord, SessionRecord, Verdict,
+  WorkflowRunInfo,
 } from '../types.js';
 import { pickUsage } from '../usage.js';
 import { parseVerdict } from '../verdict.js';
@@ -15,6 +16,9 @@ type Reviewed = RoundRecord & { verdict: Verdict };
 type Checks = ReturnType<typeof classifyChecks>;
 
 const failedTasks = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
+const busyTasks = new Set<AgentTaskState>(['queued', 'in_progress']);
+// A review whose turn is lost, or whose reviewer stopped without ending it, fails once its round is this old.
+const stalledAfterMs = 600_000;
 // A head is reviewed once: a round under way, or one that ended other than failed or discarded, holds it.
 const headRounds = new Set<RoundRecord['state']>(['reviewing', 'posted', 'followed_up', 'concluded']);
 // Rate limits and lost grants are the engine's to handle.
@@ -62,10 +66,9 @@ async function changedFiles(ctx: PhaseContext, piece: Piece): Promise<{ files: P
 }
 
 // Approves the workflow runs that GitHub holds on the current head, as the requester, each at most once. A pull request that
-// changes workflows, or whose files can't all be read, waits for the requester instead. Returns the number of runs held.
-async function approveHeldRuns(ctx: PhaseContext, piece: Piece): Promise<number> {
+// changes workflows, or whose files can't all be read, waits for the requester instead.
+async function approveHeldRuns(ctx: PhaseContext, piece: Piece, held: readonly WorkflowRunInfo[]): Promise<void> {
   const { run, store, ports: { github } } = ctx;
-  const held = heldRunsFor(await github.workflowRuns(piece.headSha), piece.headSha);
   const waitForRequester = () => store.updatePiece(run.id, piece.pieceId, { blocker: 'workflow_approval' });
   if (held.length === 0) {
     if (piece.blocker === 'workflow_approval') store.updatePiece(run.id, piece.pieceId, { blocker: null });
@@ -84,7 +87,6 @@ async function approveHeldRuns(ctx: PhaseContext, piece: Piece): Promise<number>
       }, waitForRequester);
     }
   }
-  return held.length;
 }
 
 // The reviewer failed or couldn't start. Retry review needs the reviewer inactive.
@@ -147,7 +149,11 @@ async function readVerdict(ctx: PhaseContext, piece: Piece, round: RoundRecord):
     }
   }
   const turn = await ports.sessions.readTurn({ sessionId, turnId: reviewer.pendingTurnId as string }, ctx.signal);
-  if (turn.status !== 'ended') return null;
+  if (turn.status !== 'ended') {
+    const stalled = turn.status === 'missing' || (task !== null && !busyTasks.has(task.state));
+    if (stalled && ctx.now() - round.createdAt >= stalledAfterMs) failReview(ctx, piece, reviewer.id, round.attempt);
+    return null;
+  }
   const parsed = parseVerdict(turn.text);
   if (!parsed.ok) {
     failReview(ctx, piece, reviewer.id, round.attempt);
@@ -223,9 +229,12 @@ async function review(ctx: PhaseContext, stored: Piece): Promise<void> {
   // The implementing phase settles merged and closed pull requests.
   if (!pull || pull.state !== 'open') return;
   const piece = pull.headSha === stored.headSha ? stored : moveHead(ctx, stored, pull);
-  const heldRuns = await approveHeldRuns(ctx, piece);
+  const runs = await github.workflowRuns(piece.headSha);
+  const held = heldRunsFor(runs, piece.headSha);
+  await approveHeldRuns(ctx, piece, held);
   const checks = classifyChecks({
-    checkRuns: await github.checkRuns(piece.headSha), statuses: await github.statuses(piece.headSha), heldRuns,
+    checkRuns: await github.checkRuns(piece.headSha), statuses: await github.statuses(piece.headSha), heldRuns: held.length,
+    runningRuns: runningRunsFor(runs, piece.headSha).length,
   });
   store.updatePiece(run.id, piece.pieceId, { checks: checks.state });
   const round = store.rounds(run.id, piece.pieceId)

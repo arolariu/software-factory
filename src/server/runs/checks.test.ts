@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { classifyChecks, heldRunsFor, isHeldRun, touchesWorkflows } from './checks.js';
+import { classifyChecks, heldRunsFor, isHeldRun, runningRunsFor, touchesWorkflows } from './checks.js';
 import type { CheckRun, CommitStatus, WorkflowRunInfo } from './types.js';
 
 const workflowRun = (patch: Partial<WorkflowRunInfo> = {}): WorkflowRunInfo => ({
@@ -38,6 +38,19 @@ it('keeps only the held runs on the PR head', () => {
     workflowRun({ id: '4', status: 'action_required', conclusion: null, event: 'push' }),
   ];
   expect(heldRunsFor(runs, 'head').map((run) => run.id)).toEqual(['1', '4']);
+});
+
+it('keeps only the runs on the PR head whose checks are still to come', () => {
+  const runs = [
+    workflowRun({ id: '1', status: 'queued', conclusion: null }),
+    workflowRun({ id: '2', status: 'in_progress', conclusion: null, event: 'push' }),
+    workflowRun({ id: '3', status: 'waiting', conclusion: null }),
+    workflowRun({ id: '4', status: 'in_progress', conclusion: null, headSha: 'older' }),
+    workflowRun({ id: '5', conclusion: 'success' }),
+    workflowRun({ id: '6', status: 'action_required', conclusion: null }),
+    workflowRun({ id: '7', status: 'in_progress', conclusion: null, event: 'dynamic' }),
+  ];
+  expect(runningRunsFor(runs, 'head').map((run) => run.id)).toEqual(['1', '2', '3']);
 });
 
 it('detects workflow changes by path or previous path, ignoring case', () => {
@@ -93,6 +106,19 @@ it('is pending while a check run is unfinished or a status is pending', () => {
 
 it('reports no checks when nothing ran', () => {
   expect(classifyChecks({ checkRuns: [], statuses: [], heldRuns: 0 })).toEqual({ state: 'none', passed: 0, total: 0, failing: [] });
+});
+
+it('is pending while a workflow run is still running', () => {
+  expect(classifyChecks({ checkRuns: [], statuses: [], heldRuns: 0, runningRuns: 1 }))
+    .toEqual({ state: 'pending', passed: 0, total: 0, failing: [] });
+  expect(classifyChecks({ checkRuns: [checkRun('build', 'completed', 'success')], statuses: [], heldRuns: 0, runningRuns: 2 }))
+    .toEqual({ state: 'pending', passed: 1, total: 1, failing: [] });
+});
+
+it('reports failed or held checks ahead of running workflow runs', () => {
+  expect(classifyChecks({ checkRuns: [checkRun('test', 'completed', 'failure')], statuses: [], heldRuns: 0, runningRuns: 1 }).state)
+    .toBe('failed');
+  expect(classifyChecks({ checkRuns: [], statuses: [], heldRuns: 1, runningRuns: 1 }).state).toBe('awaiting_approval');
 });
 
 it('passes when every check succeeded, was neutral or was skipped', () => {

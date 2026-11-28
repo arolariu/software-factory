@@ -37,6 +37,7 @@ const held = (id: string, headSha: string, patch: Partial<WorkflowRunInfo> = {})
 const workflowFile: PullFile = { path: '.github/workflows/ci.yml', previousPath: null };
 const workflowWait = ['Workflow changes need your approval on GitHub', 'p1'];
 const thirtyMinutes = 1_800_000;
+const tenMinutes = 600_000;
 
 // A working run whose first piece is in review on pull request #61 at head sha-1. The implementer is seedRun's gpt-5, and
 // the reviewer is a model from another family.
@@ -166,10 +167,10 @@ it('refuses a later head that adds workflow changes', async () => {
   expect(piece()).toMatchObject({ headSha: 'sha-2', blocker: 'workflow_approval', checks: 'awaiting_approval' });
   expect(notes()).toEqual([workflowWait]);
 
-  // The requester approves the run on GitHub.
+  // The requester approves the run on GitHub; it is queued, so its checks are still to come.
   Object.assign(ports.state.workflowRuns[1]!, { status: 'queued', conclusion: null });
   await tick();
-  expect(piece()).toMatchObject({ blocker: null, checks: 'none' });
+  expect(piece()).toMatchObject({ blocker: null, checks: 'pending' });
 });
 
 it('does not approve when the file list is incomplete', async () => {
@@ -229,7 +230,29 @@ it('does not approve waiting or dynamic runs', async () => {
   await tick();
   expect(approvals()).toBe(0);
   expect(ports.calls).not.toContain('github.pullFiles');
-  expect(piece()).toMatchObject({ blocker: null, checks: 'none' });
+  // The waiting run hasn't concluded, so its checks are still to come.
+  expect(piece()).toMatchObject({ blocker: null, checks: 'pending' });
+});
+
+it('keeps an approved piece waiting for checks while the runs it approved have none yet', async () => {
+  const { tick, ports, piece, rounds, review } = fixture();
+  ports.state.workflowRuns.push(held('901', 'sha-1'));
+  await review(approved);
+  expect(ports.state.workflowRuns[0]!.status).toBe('queued');
+  expect(piece()).toMatchObject({ state: 'in_review', checks: 'pending' });
+  expect(rounds()[0]!.state).toBe('posted');
+
+  Object.assign(ports.state.workflowRuns[0]!, { status: 'completed', conclusion: 'success' });
+  ports.state.checkRuns.set('sha-1', [{ name: 'test', status: 'completed', conclusion: 'success', url: null }]);
+  await tick();
+  expect(piece()).toMatchObject({ state: 'ready', checks: 'passed', openFindings: 0 });
+});
+
+it("does not wait for Copilot's own agent runs", async () => {
+  const { ports, piece, review } = fixture();
+  ports.state.workflowRuns.push(held('901', 'sha-1', { status: 'in_progress', conclusion: null, event: 'dynamic' }));
+  await review(approved);
+  expect(piece()).toMatchObject({ state: 'ready', checks: 'none', openFindings: 0 });
 });
 
 it('waits for the requester when an approval is refused', async () => {
@@ -468,7 +491,8 @@ it('follows up on checks that fail while the piece waits for them', async () => 
   const subject = 'mention:p1:1';
   const failingChecks = [{ name: 'test', url: null }];
   expect(followUps).toEqual([{
-    pieceId: 'p1', subject, text: followUp({ workMode: 'factory_managed', findings: [], failingChecks, marker: marker(run.id, subject) }),
+    pieceId: 'p1', subject,
+    text: followUp({ workMode: 'factory_managed', findings: [], failingChecks, marker: marker(run.id, subject) }),
   }]);
   expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checks: 'failed', checksWaitStartedAt: null });
 });
@@ -560,6 +584,60 @@ it("blocks with reviewer_failed when the reviewer's task fails", async () => {
   }
   expect(rounds().map(({ attempt, state }) => [attempt, state])).toEqual([[1, 'failed'], [2, 'failed'], [3, 'failed']]);
   expect(ports.calls).not.toContain('sessions.readTurn');
+});
+
+it('fails a review whose turn is still missing after 10 minutes', async () => {
+  const { tick, ports, clock, piece, rounds, reviewers, retryReviewOffered } = fixture();
+  await tick();
+  ports.state.sessions[0]!.turns.clear();
+  const started = rounds()[0]!.createdAt;
+  clock.now = started + tenMinutes - 1;
+  await tick();
+  expect(rounds()[0]!.state).toBe('reviewing');
+
+  clock.now = started + tenMinutes;
+  await tick();
+  expect(rounds()).toEqual([expect.objectContaining({ state: 'failed' })]);
+  expect(reviewers()[0]).toMatchObject({ active: false, providerState: 'in_progress' });
+  expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+  expect(retryReviewOffered()).toBe(true);
+});
+
+it('fails a review whose reviewer stopped without ending its turn after 10 minutes', async () => {
+  const { tick, ports, clock, piece, rounds, reviewers, retryReview } = fixture();
+  for (const state of ['idle', 'completed'] as const) {
+    await tick();
+    ports.state.tasks.at(-1)!.state = state;
+    const started = rounds().at(-1)!.createdAt;
+    clock.now = started + tenMinutes - 1;
+    await tick();
+    expect(rounds().at(-1)!.state).toBe('reviewing');
+
+    clock.now = started + tenMinutes;
+    await tick();
+    expect(rounds().at(-1)!.state).toBe('failed');
+    expect(reviewers().at(-1)).toMatchObject({ active: false, providerState: state });
+    expect(piece().blocker).toBe('reviewer_failed');
+    retryReview();
+  }
+});
+
+it('keeps waiting for a reviewer still at work after 10 minutes', async () => {
+  const { tick, ports, clock, piece, rounds, reviewers } = fixture();
+  await tick();
+  const task = ports.state.tasks[0]!;
+  for (const state of ['queued', 'in_progress'] as const) {
+    task.state = state;
+    clock.now += tenMinutes;
+    await tick();
+  }
+  // With no task to say otherwise, a turn still pending is work under way.
+  ports.state.tasks = [];
+  clock.now += tenMinutes;
+  await tick();
+  expect(rounds()).toEqual([expect.objectContaining({ state: 'reviewing' })]);
+  expect(reviewers()[0]!.active).toBe(true);
+  expect(piece().blocker).toBeNull();
 });
 
 it("blocks with reviewer_failed when the reviewer can't start", async () => {
