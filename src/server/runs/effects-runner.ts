@@ -5,11 +5,15 @@ import { isHeldRun } from './checks.js';
 import { isCopilotLogin } from './evidence.js';
 import { marker } from './instructions.js';
 import type { PhaseContext } from './phase.js';
-import { RunAccessLost, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort } from './types.js';
+import {
+  RunAccessLost, terminalRunStates, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort, type RunRecord,
+  type RunState,
+} from './types.js';
 
 export type EffectResult = { status: 'confirmed'; ref: string } | { status: 'uncertain'; effect: EffectRecord }
   | { status: 'failed'; code: string } | { status: 'deferred'; retryAfter: number };
 export interface EffectsRunner {
+  // Throws RunStopping, without acting, once the run is stopping or has ended.
   perform(ctx: PhaseContext, input: { pieceId: string | null; kind: EffectKind; subject: string }, act: () => Promise<string>):
     Promise<EffectResult>;
   reconcile(ctx: PhaseContext, effect: EffectRecord): Promise<'confirmed' | 'absent' | 'unknown'>;
@@ -19,8 +23,16 @@ export interface EffectsRunner {
 }
 type Named = Pick<EffectRecord, 'kind' | 'subject' | 'pieceId'>;
 
+// A Stop stops new work, even in the middle of a tick: the effect keeps its reservation, and the engine ends the tick quietly.
+export class RunStopping extends Error {
+  constructor() {
+    super('The run is stopping.');
+  }
+}
+
 // An unresolved effect waits this long after its last update before reconciliation looks it up.
 export const reconcileDelayMs = 10_000;
+const haltedStates = new Set<RunState>([...terminalRunStates, 'stopping']);
 const markerWindowMs = 300_000;
 const refusals = new Set<string>(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'CAPABILITY_UNAVAILABLE']);
 const rejectedGrants = new Set<string>(['AUTH_REQUIRED', 'COPILOT_REAUTH_REQUIRED']);
@@ -115,6 +127,8 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
 // uncertain is never acted on again until reconciliation proves it present or absent, or it is abandoned as failed.
 export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore; now: () => number }): EffectsRunner {
   const { effects, store, now } = deps;
+  // A stop can land while a phase awaits an earlier effect, so the run is read afresh before each provider call.
+  const halted = (runId: string) => haltedStates.has((store.run(runId) as RunRecord).state);
 
   function confirmed(ctx: PhaseContext, effect: EffectRecord, ref: string) {
     effects.confirm(effect.id, ref);
@@ -176,6 +190,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       const effect = effects.reserve({ ...input, runId: ctx.run.id, generation: ctx.run.connectionGeneration });
       if (effect.state === 'confirmed') return { status: 'confirmed', ref: effect.providerRef as string };
       if (effect.state === 'failed') return { status: 'failed', code: effect.problemCode as string };
+      if (effect.state === 'reserved' && halted(ctx.run.id)) throw new RunStopping();
       const begun = effect.state === 'reserved' ? effects.begin(effect.id) : undefined;
       if (!begun) return { status: 'uncertain', effect };
       let ref: string;

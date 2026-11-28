@@ -4,7 +4,7 @@ import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
-import { createEffectsRunner, describeEffect } from './effects-runner.js';
+import { createEffectsRunner, describeEffect, RunStopping } from './effects-runner.js';
 import { createFakePorts, seedRun } from './fake-ports.js';
 import { marker } from './instructions.js';
 import type { PhaseContext, WorkModeStrategy } from './phase.js';
@@ -149,6 +149,32 @@ it('throws REAUTH_REQUIRED when the token is rejected', async () => {
     .rejects.toMatchObject({ code: 'REAUTH_REQUIRED' });
   expect(find('create_session', 'session:planner')?.state).toBe('reserved');
   expect(ports.state.issues).toHaveLength(1);
+});
+
+it('makes no new effect once the run is stopping or has ended, leaving it reserved', async () => {
+  const { ctx, runner, ports, store, run, find, createIssue } = fixture();
+  const act = vi.fn(createIssue());
+  store.transition(run.id, ['planning'], 'stopping');
+  await expect(runner.perform(ctx, issueInput, act)).rejects.toBeInstanceOf(RunStopping);
+  store.transition(run.id, ['stopping'], 'stopped');
+  await expect(runner.perform(ctx, issueInput, act)).rejects.toBeInstanceOf(RunStopping);
+  expect(act).not.toHaveBeenCalled();
+  expect(ports.calls).toEqual([]);
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'reserved', attempts: 0 });
+});
+
+it('still replays a confirmed effect, and reports an unresolved one uncertain, on a stopping run', async () => {
+  const { ctx, runner, effects, store, run, createIssue } = fixture();
+  const act = vi.fn(createIssue());
+  await runner.perform(ctx, issueInput, act);
+  const assign = { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1' } as const;
+  effects.begin(effects.reserve({ ...assign, runId: run.id, generation: 1 }).id);
+  store.transition(run.id, ['planning'], 'stopping');
+  const again = vi.fn(async () => 'copilot');
+  await expect(runner.perform(ctx, issueInput, act)).resolves.toEqual({ status: 'confirmed', ref: '100043#43' });
+  await expect(runner.perform(ctx, assign, again)).resolves.toMatchObject({ status: 'uncertain', effect: { state: 'in_flight' } });
+  expect(act).toHaveBeenCalledOnce();
+  expect(again).not.toHaveBeenCalled();
 });
 
 it('waits 10 seconds before reconciling', async () => {

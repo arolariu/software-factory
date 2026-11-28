@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RunStore } from '../persistence/run-store.js';
-import { createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, retryAfterSeconds } from './effects-runner.js';
+import {
+  createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, retryAfterSeconds, RunStopping,
+} from './effects-runner.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -170,6 +172,8 @@ export function createRunEngine(deps: {
   }
 
   function recover(runId: string, error: unknown, signal: AbortSignal | undefined) {
+    // A stop landed mid-tick, so the run made no new effect; its next tick runs the stop phase.
+    if (error instanceof RunStopping) return;
     if (error instanceof RunAccessLost) return accessLost(runId, error.code);
     const lost = lostAccess(error);
     if (lost) return accessLost(runId, lost);

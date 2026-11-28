@@ -741,3 +741,25 @@ it('never polls a run that needs attention for its planning', async () => {
   expect(phases.planning).not.toHaveBeenCalled();
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
 });
+
+it('makes no new effect once a stop lands mid-tick, and ends the tick quietly', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const assigned: string[] = [];
+  const implementing = vi.fn<Phase>(async (ctx) => {
+    for (const pieceId of ['p1', 'p2']) {
+      await ctx.effects.perform(ctx, { pieceId, kind: 'assign_copilot', subject: `assign:${pieceId}:1` }, async () => {
+        assigned.push(pieceId);
+        ctx.store.transition(ctx.run.id, ['working'], 'stopping');
+        return 'copilot';
+      });
+    }
+  });
+  const { engine, store, effects, clock, phases, run } = fixture({ implementing });
+  work(store, run.id, ['implementing', 'implementing']);
+  await engine.runNext();
+  expect(assigned).toEqual(['p1']);
+  expect(effects.find(run.id, 'assign_copilot', 'assign:p2:1')).toMatchObject({ state: 'reserved', attempts: 0 });
+  expect(phases.reviewing).not.toHaveBeenCalled();
+  expect(log).not.toHaveBeenCalled();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopping', nextPollAt: clock.now + pollMs.active });
+});
