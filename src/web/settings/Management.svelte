@@ -2,8 +2,10 @@
   import { onMount } from 'svelte';
   import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
+  import { workModeLabel } from '../runs/labels.js';
 
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
+  type RunDefaults = ApiDto<'runDefaults'>;
   let setup = $state<SetupStatus>();
   let settings = $state<InstanceSettings>();
   let me = $state<ApiDto<'me'>>();
@@ -11,6 +13,10 @@
   let copilotAccounts = $state<ApiDto<'copilotAccounts'>['items']>([]);
   let defaultCopilotAccount = $state<string | null>(null);
   let catalog = $state<{ accountId: string; data: ApiDto<'copilotCatalog'> }>();
+  let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
+  let runWorkMode = $state('');
+  let implementerModel = $state('');
+  let reviewerModel = $state('');
   const quotaLabels = new Map([['chat', 'Chat'], ['completions', 'Completions'], ['premium_interactions', 'Premium interactions']]);
   let flow = $state<Flow>();
   let flowState = $state<FlowStatus['state']>('pending');
@@ -66,6 +72,7 @@
     catalog = undefined;
     copilotAccounts = [];
     defaultCopilotAccount = null;
+    runDefaultsStatus = 'hidden';
     if ((await loadSetup()).signInAvailable) {
       const active = await read<{ flow: Flow | null }>('/api/authorization/flows');
       flow = active.flow ?? undefined;
@@ -81,6 +88,7 @@
       const { items, defaultAccountId } = await read<ApiDto<'copilotAccounts'>>('/api/copilot/accounts');
       copilotAccounts = items;
       defaultCopilotAccount = defaultAccountId;
+      await loadRunDefaults();
     }
   }
   onMount(() => {
@@ -160,6 +168,33 @@
     void perform(async () => {
       await mutate('/api/copilot/accounts/default', 'PUT', { accountId });
       defaultCopilotAccount = accountId;
+    });
+  }
+
+  async function loadRunDefaults() {
+    try {
+      const response = await fetch('/api/copilot/run-defaults', { signal: lifetime.signal });
+      // 409 means this Factory doesn't offer team runs, so there are no run defaults to set.
+      if (response.status === 409) return;
+      if (!response.ok) throw new Error(`Factory request failed (${response.status}).`);
+      showRunDefaults(await response.json() as RunDefaults);
+    } catch {
+      runDefaultsStatus = 'failed';
+    }
+  }
+
+  function showRunDefaults(defaults: RunDefaults) {
+    runWorkMode = defaults.workMode ?? '';
+    implementerModel = defaults.implementerModel ?? '';
+    reviewerModel = defaults.reviewerModel ?? '';
+    runDefaultsStatus = 'ready';
+  }
+
+  function saveRunDefaults() {
+    void perform(async () => {
+      showRunDefaults(await mutate<RunDefaults>('/api/copilot/run-defaults', 'PUT', {
+        workMode: runWorkMode || null, implementerModel: implementerModel.trim() || null, reviewerModel: reviewerModel.trim() || null,
+      }));
     });
   }
 </script>
@@ -283,6 +318,28 @@
             {/if}
           </div>
         {/each}
+        {#if runDefaultsStatus !== 'hidden'}
+          <div class="run-defaults">
+            <h4 id="run-defaults-heading">Run defaults</h4>
+            {#if runDefaultsStatus === 'failed'}
+              <p role="alert">Run defaults could not be read. Reload this page to try again.</p>
+            {:else}
+              <form aria-labelledby="run-defaults-heading" onsubmit={(event) => { event.preventDefault(); saveRunDefaults(); }}>
+                <label for="run-work-mode">Work mode</label>
+                <select id="run-work-mode" bind:value={runWorkMode}>
+                  <option value="">No default</option>
+                  <option value="github_managed">{workModeLabel.github_managed}</option>
+                  <option value="factory_managed">{workModeLabel.factory_managed}</option>
+                </select>
+                <label for="run-implementer-model">Implementer model</label>
+                <input id="run-implementer-model" bind:value={implementerModel} maxlength={128} placeholder="No default" autocomplete="off" spellcheck="false" />
+                <label for="run-reviewer-model">Reviewer model</label>
+                <input id="run-reviewer-model" bind:value={reviewerModel} maxlength={128} placeholder="No default" autocomplete="off" spellcheck="false" />
+                <button class="primary" type="submit" disabled={busy}>Save</button>
+              </form>
+            {/if}
+          </div>
+        {/if}
       {:else}
         <p>Not verified in this portal. GitHub sign-in does not verify Copilot access or a Copilot plan.</p>
         <a href="https://github.com/arolariu/software-factory#check-copilot-access">Read about the operator access check</a>
@@ -351,11 +408,12 @@
   .connection-name { flex: 1 1 10rem; }
   .connection-name strong { margin-inline-end: .35rem; }
   .copilot-account { border-top: 1px solid var(--line); margin-block-start: .7rem; padding-block-start: .7rem; }
+  .run-defaults { border-top: 1px solid var(--line); margin-block-start: .7rem; }
   h4 { margin: .75rem 0 .25rem; }
-  .team-runs { display: grid; gap: .35rem; max-inline-size: 34rem; }
-  .team-runs select, .team-runs button { justify-self: start; }
+  .team-runs, .run-defaults form { display: grid; gap: .35rem; max-inline-size: 34rem; }
+  .team-runs select, .team-runs button, .run-defaults select, .run-defaults button { justify-self: start; }
   .team-runs p { margin: 0; }
-  .team-runs button { margin-block-start: .35rem; }
+  .team-runs button, .run-defaults button { margin-block-start: .35rem; }
   textarea { min-block-size: 6rem; padding: .45rem .65rem; border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: .95rem/1.45 var(--mono); resize: vertical; }
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
   textarea[aria-invalid='true'] { border-color: var(--danger); }

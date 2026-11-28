@@ -17,6 +17,11 @@
   ]);
   const cloudUnavailable = 'GitHub status unavailable.';
   const usageLabels = new Map([['ai_credits', 'AI credits'], ['premium_requests', 'premium requests']]);
+  const roles = new Map([['planner', 'Planner'], ['implementer', 'Implementer'], ['reviewer', 'Reviewer']]);
+  const blockers = new Map([
+    ['plan_approval', 'Plan awaiting your approval'], ['checks_approval', 'Workflow approval needed on GitHub'],
+    ['agent_waiting', 'Copilot is waiting for you'],
+  ]);
   const sections = [true, false] as const;
   const initial = new URLSearchParams(location.search);
   let repository = $state(initial.get('repository') ?? '');
@@ -35,9 +40,12 @@
   const effectiveRepository = $derived(repositories.has(repository) ? repository : '');
   const effectiveStatus = $derived(Object.hasOwn(labels, status) ? status : '');
   const scoped = $derived((results?.sessions ?? []).filter((session) => !effectiveRepository || session.repoId === effectiveRepository));
-  const visible = $derived(scoped.filter((session) => !effectiveStatus || session.state === effectiveStatus));
+  const planApproval = (session: Session) => session.blocker === 'plan_approval';
+  // Plans awaiting approval lead the attention group; other rows keep the server's order.
+  const visible = $derived(scoped.filter((session) => !effectiveStatus || session.state === effectiveStatus)
+    .toSorted((left, right) => Number(planApproval(right)) - Number(planApproval(left))));
   const counts = $derived(attention.map((state) => ({ state, count: scoped.filter((session) => session.state === state).length })));
-  const isAttention = (session: Session) => attention.some((state) => state === session.state);
+  const isAttention = (session: Session) => planApproval(session) || attention.some((state) => state === session.state);
   function clearCloud() {
     cloudNote = '';
     cloudUsage = undefined;
@@ -162,13 +170,19 @@
         <h3>{priority ? 'Needs attention' : 'Other sessions'}</h3>
         <ul>
           {#each rows as session (session.taskId)}
+            {@const role = roles.get(session.role ?? '')}
+            {@const blocker = blockers.get(session.blocker ?? '')}
             <li>
               <div class="session">
                 <span class="muted">{repositories.get(session.repoId)}</span>
                 <strong>{`#${session.workItemKey} ${session.title ?? 'Untitled task'}`}</strong>
+                {#if role}<span class="chip">{role}</span>{/if}
                 <span class="chip">{labels[session.state]}</span>
+                {#if blocker}<span class="chip blocker">{blocker}</span>{/if}
                 {#if session.issueUrl}<a href={session.issueUrl}>View issue</a>{/if}
-                <button type="button" aria-expanded={taskId === session.taskId} onclick={() => void viewTask(session.taskId)}>View task</button>
+                {#if !session.runId}
+                  <button type="button" aria-expanded={taskId === session.taskId} onclick={() => void viewTask(session.taskId)}>View task</button>
+                {/if}
               </div>
               {#if taskId === session.taskId}
                 <div class="inset">
@@ -221,6 +235,7 @@
   .result-count { margin-inline-start: auto; font-size: .88rem; }
   h3 { margin: 0; font-size: .94rem; padding: .55rem 1rem; background: var(--rail); }
   button.question { color: var(--question); background: var(--question-surface); }
+  .blocker { color: var(--question); background: var(--question-surface); }
   button[aria-pressed="true"] { color: var(--action-hover); background: var(--selection); border-color: var(--action); }
   .inset p { margin: 0; padding: .55rem .8rem; }
   .cloud-status { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; padding: .2rem .8rem .55rem; }

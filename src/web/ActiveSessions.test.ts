@@ -37,6 +37,12 @@ async function press(label: string) {
   });
 }
 
+function row(title: string) {
+  const item = [...target.querySelectorAll('li')].find((entry) => entry.querySelector('strong')?.textContent?.endsWith(title));
+  expect(item, title).toBeDefined();
+  return item as HTMLLIElement;
+}
+
 it('does not present unavailable session data as an empty queue, and lets users retry', async () => {
   let calls = 0;
   browse('/active-sessions', (url) => {
@@ -305,6 +311,76 @@ it('keeps focus and fits the session filters and first row at 1080 by 720', asyn
     expect(page.getByText('Needs context', { exact: false }).element().getBoundingClientRect().bottom).toBeLessThan(720);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1080);
   });
+
+it('lists plan approvals first with their text', async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [
+      { repoId: 'r1', workItemKey: '3', taskId: 'a', title: 'Answer me', state: 'waiting_input', issueUrl: null, blocker: null },
+      { repoId: 'r1', workItemKey: '57', taskId: 's2', title: 'Import batching', state: 'running',
+        issueUrl: 'https://github.com/octo/factory/issues/57', blocker: 'checks_approval', runId: 'run-1', role: 'implementer' },
+      { repoId: 'r1', workItemKey: '58', taskId: 's3', title: 'Docs for large imports', state: 'waiting_input',
+        issueUrl: 'https://github.com/octo/factory/issues/58', blocker: 'agent_waiting', runId: 'run-1', role: 'implementer' },
+      // The planner row's state isn't an attention state, but a plan awaiting approval always needs the requester.
+      { repoId: 'r1', workItemKey: '42', taskId: 's1', title: 'Fix pagination', state: 'unverified',
+        issueUrl: 'https://github.com/octo/factory/issues/42', blocker: 'plan_approval', runId: 'run-2', role: 'planner' },
+    ],
+  }));
+  await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(4));
+  expect([...target.querySelectorAll('h3, li strong')].map((node) => node.textContent)).toEqual([
+    'Needs attention', '#42 Fix pagination', '#3 Answer me', '#58 Docs for large imports',
+    'Other sessions', '#57 Import batching',
+  ]);
+  expect(row('Fix pagination').textContent).toContain('Plan awaiting your approval');
+  expect(row('Import batching').textContent).toContain('Workflow approval needed on GitHub');
+  expect(row('Docs for large imports').textContent).toContain('Copilot is waiting for you');
+  expect(row('Answer me').textContent).not.toMatch(/approval|waiting for you/);
+});
+
+it('shows run session roles', async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [
+      { repoId: 'r1', workItemKey: '42', taskId: 's1', title: 'Fix pagination', state: 'running',
+        issueUrl: 'https://github.com/octo/factory/issues/42', blocker: null, runId: 'run-1', role: 'planner' },
+      { repoId: 'r1', workItemKey: '57', taskId: 's2', title: 'Page cursor encoding', state: 'running',
+        issueUrl: 'https://github.com/octo/factory/issues/57', blocker: null, runId: 'run-1', role: 'implementer' },
+      { repoId: 'r1', workItemKey: '58', taskId: 's3', title: 'Import batching', state: 'queued',
+        issueUrl: 'https://github.com/octo/factory/issues/58', blocker: null, runId: 'run-1', role: 'reviewer' },
+      { repoId: 'r1', workItemKey: '7', taskId: 'a', title: 'Single task', state: 'running', issueUrl: null, blocker: null },
+    ],
+  }));
+  await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(4));
+  for (const [title, role, issueUrl] of [
+    ['Fix pagination', 'Planner', 'https://github.com/octo/factory/issues/42'],
+    ['Page cursor encoding', 'Implementer', 'https://github.com/octo/factory/issues/57'],
+    ['Import batching', 'Reviewer', 'https://github.com/octo/factory/issues/58'],
+  ] as const) {
+    const session = row(title);
+    expect(session.textContent, title).toContain(role);
+    expect(session.querySelector('a')?.getAttribute('href'), title).toBe(issueUrl);
+    // Run sessions are not single-session tasks, so there are no task details to open.
+    expect(session.querySelector('button'), title).toBeNull();
+  }
+  expect(row('Single task').textContent).not.toMatch(/Planner|Implementer|Reviewer/);
+  expect(row('Single task').querySelector('button')?.textContent).toBe('View task');
+});
+
+it('shows an unmeasured usage sample as not measured rather than zero', async () => {
+  browse('/active-sessions', (url) => url === '/api/tasks/a'
+    ? Response.json({
+      task: { state: 'running' }, pendingQuestion: null,
+      sdkUsage: { observedAt: '2026-11-28T00:00:00.000Z', nanoAiu: null, premiumRequests: null },
+    })
+    : Response.json({
+      repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', taskId: 'a', title: 'Review', state: 'running', issueUrl: null }],
+    }));
+  await press('View task');
+  await vi.waitFor(() => expect(target.textContent).toContain('AI units not measured'));
+  expect(target.textContent).toContain('premium requests not measured');
+  expect(target.textContent).not.toMatch(/\b0 (nano-AI units|premium requests)/);
+});
 
 it('cannot restore a late summary after a detail read reports unverified access', async () => {
     const pending = Promise.withResolvers<Response>();

@@ -3,13 +3,13 @@
   import { readReport } from './report-read.svelte.js';
   const report = readReport<'statistics'>('/api/statistics', 'Statistics are unavailable. Try again later.');
   const stats = $derived(report.data);
-  const weeks = $derived((stats?.weekly ?? []).toSorted((left, right) => left.weekStart.localeCompare(right.weekStart)));
-  const largest = $derived(Math.max(1, ...(stats?.repositories ?? []).map((repo) => repo.completed)));
-  const range = $derived(weeks.map((week) => week.weekStart).slice(0, 1).concat(weeks.slice(-1).map((week) => week.weekStart)).join(' through '));
 </script>
 
 <ReportFrame title="Statistics" {report}>
   {#if stats}
+    {@const weeks = stats.weekly.toSorted((left, right) => left.weekStart.localeCompare(right.weekStart))}
+    {@const largest = Math.max(1, ...stats.repositories.map((repo) => repo.completed))}
+    {@const range = weeks.map((week) => week.weekStart).slice(0, 1).concat(weeks.slice(-1).map((week) => week.weekStart)).join(' through ')}
     <dl data-numeric>
       <div><dt>Active tasks</dt><dd>{stats.activeTasks}</dd></div>
       <div><dt>Completed</dt><dd>{stats.completed}</dd></div>
@@ -51,6 +51,19 @@
       </div>
     {/if}
     </div>
+    {#if stats.runs}
+      {@const runs = stats.runs}
+      {@const usage = runs.usage}
+      <section class="team-runs" aria-labelledby="team-runs-heading" data-numeric>
+        <h3 id="team-runs-heading">Team runs</h3>
+        <ul>
+          <li>{`Active ${runs.active} · Completed ${runs.completed}`}</li>
+          <li>{`Delivered PRs ${runs.deliveredPrs}`}</li>
+          <li>{`Credits ${usage.aiCredits ?? 'Not measured'}`}{#if usage.unmeasuredSessions}<span class="muted">{` (${usage.unmeasuredSessions} sessions not measured)`}</span>{/if}</li>
+          {#if usage.premiumRequests !== null}<li>{`Premium requests ${usage.premiumRequests}`}</li>{/if}
+        </ul>
+      </section>
+    {/if}
   {/if}
 </ReportFrame>
 
@@ -66,6 +79,10 @@
   thead { color: var(--muted); background: var(--quiet); font-size: .84rem; }
   .statistics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: .8rem; padding: .6rem 1rem 1rem; }
   .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+  .team-runs { margin: 0 1rem 1rem; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+  .team-runs h3 { margin: 0; padding: .45rem .7rem; font-size: 1em; }
+  .team-runs ul { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0; padding: .45rem .7rem; border-top: 1px solid var(--line); list-style: none; }
+  .team-runs li { overflow-wrap: anywhere; }
   meter { display: block; width: 4rem; height: .45rem; }
   meter::-webkit-meter-bar { background: var(--quiet); border: 0; }
   meter::-webkit-meter-optimum-value { background: var(--action); }
