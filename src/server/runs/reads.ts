@@ -170,18 +170,22 @@ export function createRunReads(deps: {
       const approvals: Session[] = [];
       const working: Session[] = [];
       for (const run of visibleRuns(requester, true)) {
-        const ofRun = { repoId: run.repoId, connectionId: run.connectionId, ...issueOf(run, undefined), runId: run.id };
+        const ofRun = { repoId: run.repoId, connectionId: run.connectionId, runId: run.id };
         if (run.state === 'awaiting_approval') {
-          approvals.push({ taskId: run.id, ...ofRun, state: 'waiting_input', blocker: 'plan_approval', role: 'planner' });
+          approvals.push({
+            taskId: run.id, ...ofRun, ...issueOf(run, undefined), state: 'waiting_input', blocker: 'plan_approval', role: 'planner',
+          });
         }
         const pieces = store.pieces(run.id);
         const sessions = store.sessions(run.id);
         const replaced = new Set<string>();
-        for (const { pieceId } of pieces.filter(({ blocker }) => blocker === 'workflow_approval')) {
-          const implementer = sessions.findLast((session) => session.role === 'implementer' && session.pieceId === pieceId);
-          const taskId = implementer?.id ?? `${run.id}:${pieceId}`;
+        for (const piece of pieces.filter(({ blocker }) => blocker === 'workflow_approval')) {
+          const implementer = sessions.findLast((session) => session.role === 'implementer' && session.pieceId === piece.pieceId);
+          const taskId = implementer?.id ?? `${run.id}:${piece.pieceId}`;
           replaced.add(taskId);
-          working.push({ taskId, ...ofRun, state: 'waiting_input', blocker: 'checks_approval', role: 'implementer' });
+          working.push({
+            taskId, ...ofRun, ...issueOf(run, piece), state: 'waiting_input', blocker: 'checks_approval', role: 'implementer',
+          });
         }
         for (const session of sessions) {
           const state = session.active && session.role !== 'planner' && session.providerState !== null && !replaced.has(session.id)
@@ -189,8 +193,8 @@ export function createRunReads(deps: {
           if (state === undefined) continue;
           const piece = pieces.find(({ pieceId }) => pieceId === session.pieceId);
           working.push({
-            taskId: session.id, repoId: run.repoId, connectionId: run.connectionId, ...issueOf(run, piece), state,
-            blocker: state === 'waiting_input' ? 'agent_waiting' : null, runId: run.id, role: session.role,
+            taskId: session.id, ...ofRun, ...issueOf(run, piece), state, blocker: state === 'waiting_input' ? 'agent_waiting' : null,
+            role: session.role,
           });
         }
       }

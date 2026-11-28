@@ -381,10 +381,7 @@ it('maps active implementer and reviewer sessions to Active Sessions rows', () =
     repoId: 'repo', connectionId: 'conn', workItemKey: '57', title: 'Page cursor encoding', issueUrl: 'https://github.com/org/repo/issues/57',
   };
   expect(rows).toEqual([
-    {
-      taskId: implementer, repoId: 'repo', connectionId: 'conn', workItemKey: '42', title: 'Issue 42',
-      issueUrl: 'https://github.com/org/repo/issues/42', state: 'waiting_input', blocker: 'checks_approval', runId, role: 'implementer',
-    },
+    { taskId: implementer, ...piece1, state: 'waiting_input', blocker: 'checks_approval', runId, role: 'implementer' },
     { taskId: reviewer, ...piece1, state: 'queued', blocker: null, runId, role: 'reviewer' },
     {
       taskId: waiting, repoId: 'repo', connectionId: 'conn', workItemKey: '58', title: 'Docs for large imports',
@@ -412,11 +409,17 @@ it('shows one checks approval row for each piece waiting on workflow approval', 
   store.updatePiece(runId, 'p2', { state: 'in_review', blocker: 'workflow_approval', prNumber: 62, headSha: 'def456' });
   const rows = reads.activeSessions(alice);
   expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions: rows })).toBe(true);
-  const checks = {
-    repoId: 'repo', connectionId: 'conn', workItemKey: '42', title: 'Issue 42', issueUrl: 'https://github.com/org/repo/issues/42',
-    state: 'waiting_input', blocker: 'checks_approval', runId, role: 'implementer',
-  };
-  expect(rows).toEqual([{ taskId: implementer.id, ...checks }, { taskId: `${runId}:p2`, ...checks }]);
+  const checks = { repoId: 'repo', connectionId: 'conn', state: 'waiting_input', blocker: 'checks_approval', runId, role: 'implementer' };
+  expect(rows).toEqual([
+    {
+      taskId: implementer.id, ...checks, workItemKey: '57', title: 'Page cursor encoding',
+      issueUrl: 'https://github.com/org/repo/issues/57',
+    },
+    {
+      taskId: `${runId}:p2`, ...checks, workItemKey: '58', title: 'Docs for large imports',
+      issueUrl: 'https://github.com/org/repo/issues/58',
+    },
+  ]);
 });
 
 it('counts merged pieces as delivered PRs', () => {

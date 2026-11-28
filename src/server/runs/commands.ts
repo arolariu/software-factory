@@ -14,6 +14,9 @@ const reopened = {
   prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null,
 } as const;
 const accepted = ({ runId }: Receipt): ApiDto<'runAccepted'> => ({ runId, state: 'planning' });
+// The engine parks a run once every remaining piece needs the requester. Acting on a piece lets the engine look again, and the
+// engine parks the run again if it is still stuck.
+const parked = (run: RunRecord) => run.state === 'needs_attention' && run.attentionCode === 'PIECES_BLOCKED';
 
 function ensure(availability: Availability): void {
   if (!availability.available) throw new ApiFailure(availability.reasonCode === 'SESSION_ACTIVE' ? 'PIECE_BUSY' : 'ACTION_UNAVAILABLE');
@@ -59,7 +62,7 @@ export function createRunCommands(deps: {
   function recheck(run: RunRecord, pieces: readonly PieceRecord[]): void {
     for (const effect of effects.unsettled(run.id)) if (effect.state === 'failed') effects.release(effect.id);
     for (const piece of pieces) if (piece.blocker === 'effect_uncertain') store.updatePiece(run.id, piece.pieceId, { blocker: null });
-    if (run.state === 'needs_recovery') store.resume(run.id);
+    if (run.state === 'needs_recovery' || parked(run)) store.resume(run.id);
   }
 
   function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[]): void {
@@ -126,10 +129,11 @@ export function createRunCommands(deps: {
         if (input.action === 'retry_review') {
           ensure(actions.retryReview);
           store.updatePiece(runId, piece.pieceId, { blocker: null });
-          return;
+        } else {
+          ensure(actions.retryPiece);
+          retryPiece(run, piece, pieces);
         }
-        ensure(actions.retryPiece);
-        retryPiece(run, piece, pieces);
+        if (parked(run)) store.resume(runId);
       });
     },
     stop(requester: Requester, runId: string): ApiDto<'operationAccepted'> {

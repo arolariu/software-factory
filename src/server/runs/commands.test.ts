@@ -278,6 +278,33 @@ it('recheck releases failed effects and resumes the run', () => {
   expect(store.run(runId)?.state).toBe('working');
 });
 
+it('hands a run parked on its pieces back to the engine after a retry or a recheck', () => {
+  const { clock, store, commands } = fixture();
+  const runId = working(store);
+  store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+  store.block(runId, 'needs_attention', 'PIECES_BLOCKED');
+  clock.now = 6_000;
+  expect(store.nextDue(6_000)).toBeUndefined();
+  commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
+  expect(store.run(runId)).toMatchObject({ state: 'working', resumeState: null, attentionCode: null, nextPollAt: 6_000 });
+  expect(store.nextDue(6_000)?.id).toBe(runId);
+
+  store.updatePiece(runId, 'p1', { state: 'in_review', blocker: 'reviewer_failed', prNumber: 61, headSha: 'abc123' });
+  store.block(runId, 'needs_attention', 'PIECES_BLOCKED');
+  commands.act(alice, runId, { requestId: 'action-2', action: 'retry_review', pieceId: 'p1' });
+  expect(store.run(runId)?.state).toBe('working');
+
+  store.updatePiece(runId, 'p1', { blocker: 'effect_uncertain' });
+  store.block(runId, 'needs_attention', 'PIECES_BLOCKED');
+  commands.act(alice, runId, { requestId: 'action-3', action: 'recheck' });
+  expect(store.run(runId)?.state).toBe('working');
+
+  store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+  store.block(runId, 'needs_recovery', 'EFFECT_UNCERTAIN', "Couldn't confirm: create issue for piece p2");
+  commands.act(alice, runId, { requestId: 'action-4', action: 'retry_piece', pieceId: 'p1' });
+  expect(store.run(runId)).toMatchObject({ state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN' });
+});
+
 it('refuses an action that is not available with ACTION_UNAVAILABLE', () => {
   const { store, commands } = fixture();
   const runId = working(store);
