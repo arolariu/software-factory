@@ -1,0 +1,201 @@
+import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { createInterface } from 'node:readline/promises';
+import { setTimeout as wait } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+import { ApiFailure } from '../../http/problems.js';
+import { authorizeCopilotCheck } from '../../identity/copilot-access.js';
+import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
+import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from '../../identity/copilot-runtime.js';
+import { createGitHubDeviceFlow, githubDeviceApproval } from '../../identity/device-flow.js';
+import type { CloudEvent } from '../../tasks/cloud-launch.js';
+import { createSessionPort } from '../copilot/sessions.js';
+import { createAgentTasks } from '../github/agent-tasks.js';
+import { createGitHubPort } from '../github/github-port.js';
+import { createGitHubRest } from '../github/rest.js';
+import { pickReviewer } from '../models.js';
+import { proofs, type ProofContext, type ProofReceipt } from './proof-steps.js';
+
+type Deny = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
+export interface SessionToolsClient {
+  getAuthStatus(): Promise<{ isAuthenticated: boolean; authType?: string; login?: string }>;
+  resumeSession(sessionId: string, config: {
+    availableTools: []; continuePendingWork: true; suppressResumeEvent: true; onPermissionRequest: () => Deny;
+  }): Promise<{ getEvents(): Promise<CloudEvent[]>; abort(): Promise<void> }>;
+}
+type ToolsSession = Awaited<ReturnType<SessionToolsClient['resumeSession']>>;
+interface ProofIo {
+  terminal: boolean; ask(question: string): Promise<string>; show(line: string): void;
+  writeReceipt(path: string, json: string): Promise<void>;
+}
+interface ProofOptions {
+  clientId: string; owner: string; name: string; repoId: string; userId: string; selected: number[]; receiptPath: string;
+  model: string | undefined; reviewerModel: string | undefined;
+}
+
+// createSdk constructs the SDK's CopilotClient, which also implements resumeSession.
+const createToolsSdk = createSdk as RuntimeFactory<Awaited<ReturnType<typeof createSdk>> & SessionToolsClient>;
+const deadlineMs = 1_800_000;
+const readTimeoutMs = 30_000;
+const canonicalRepo = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})$/;
+const githubId = /^[1-9][0-9]{0,19}$/;
+const publicClientId = /^[A-Za-z0-9_.-]+$/;
+const modelId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const proofList = /^(?:all|[0-9]+(?:,[0-9]+)*)$/;
+const flagSpec = {
+  repo: { type: 'string' }, 'repo-id': { type: 'string' }, 'user-id': { type: 'string' }, proofs: { type: 'string' },
+  receipt: { type: 'string' }, model: { type: 'string' }, 'reviewer-model': { type: 'string' },
+} as const;
+const usage = 'Usage: bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/NAME --repo-id ID --user-id ID ' +
+  '--proofs 1,2,...|all --receipt PATH [--model ID] [--reviewer-model ID], from an interactive terminal with ' +
+  "FACTORY_GITHUB_CLIENT_ID set to the GitHub App's public Client ID.";
+
+function flags(argv: string[]) {
+  try {
+    return parseArgs({ args: argv, options: flagSpec, strict: true, allowPositionals: false }).values;
+  } catch {
+    return null;
+  }
+}
+
+function parse(argv: string[], env: NodeJS.ProcessEnv): ProofOptions | null {
+  const values = flags(argv);
+  if (values === null) return null;
+  const {
+    repo = '', 'repo-id': repoId = '', 'user-id': userId = '', proofs: list = '', receipt: receiptPath = '', model,
+    'reviewer-model': reviewerModel,
+  } = values;
+  const [, owner, name] = canonicalRepo.exec(repo) ?? [];
+  const clientId = env['FACTORY_GITHUB_CLIENT_ID'] ?? '';
+  const selected = list === 'all' ? proofs.map(({ id }) => id) : list.split(',').map(Number);
+  if (owner === undefined || name === undefined || name === '.' || name === '..' || !githubId.test(repoId) ||
+    !githubId.test(userId) || !proofList.test(list) || !selected.every((id) => proofs.some((proof) => proof.id === id)) ||
+    receiptPath === '' || !publicClientId.test(clientId) ||
+    ![model, reviewerModel].every((id) => id === undefined || modelId.test(id))) return null;
+  return { clientId, owner, name, repoId, userId, selected, receiptPath, model, reviewerModel };
+}
+
+// One device approval yields the requester's token for both GitHub and Copilot, since they are the same user.
+async function verifiedAccess({ clientId, owner, name, repoId }: ProofOptions, io: ProofIo) {
+  try {
+    const token = await authorizeCopilotCheck(clientId, createGitHubDeviceFlow(),
+      (code) => io.show(`Open ${githubDeviceApproval} and enter ${code}.`), wait, Date.now);
+    const rest = createGitHubRest({ token, fetcher: fetch });
+    const github = createGitHubPort({ rest, owner, name, repoId });
+    return { token, rest, github, viewer: await github.viewer(), repository: await github.repository() };
+  } catch {
+    return null;
+  }
+}
+
+// Without both models, the proofs use the catalog the way the factory does: an enabled implementer, and a reviewer from
+// another family when one is enabled.
+async function chooseModels(token: string, model: string | undefined, reviewerModel: string | undefined) {
+  if (model !== undefined && reviewerModel !== undefined) return { model, reviewerModel };
+  const enabled = await inspectCatalogWithSdk(token).then(
+    ({ models }) => (models ?? []).filter(({ policy }) => policy === 'enabled').map(({ id }) => id), () => []);
+  const implementer = model ?? enabled[0];
+  return implementer === undefined
+    ? null : { model: implementer, reviewerModel: reviewerModel ?? pickReviewer(implementer, enabled).model };
+}
+
+export function sdkSessionTools(token: string, expectedLogin: string,
+  create: RuntimeFactory<Runtime & SessionToolsClient> = createToolsSdk) {
+  const resumed = <T>(sessionId: string, act: (session: ToolsSession) => Promise<T>) =>
+    withCopilotRuntime(token, create, async (client) => {
+      const status = await client.getAuthStatus();
+      if (!status.isAuthenticated || status.authType !== 'token' || status.login?.toLowerCase() !== expectedLogin.toLowerCase()) {
+        throw new ApiFailure('ACCESS_UNVERIFIED');
+      }
+      // Resumed like every poll: no session.resume event is recorded, and pending work goes on rather than being interrupted.
+      return act(await client.resumeSession(sessionId, {
+        availableTools: [], continuePendingWork: true, suppressResumeEvent: true,
+        onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
+      }));
+    }, readTimeoutMs).catch((error: unknown) => {
+      throw error instanceof ApiFailure ? error : new ApiFailure('PROVIDER_ERROR');
+    });
+  return {
+    abortSession: (sessionId: string) => resumed(sessionId, (session) => session.abort()),
+    sessionEvents: (sessionId: string) => resumed(sessionId, (session) => session.getEvents()),
+  };
+}
+
+export async function runProofCli(argv: string[], env: NodeJS.ProcessEnv, io: ProofIo): Promise<number> {
+  const options = io.terminal ? parse(argv, env) : null;
+  if (options === null) {
+    io.show(usage);
+    return 2;
+  }
+  const { owner, name, repoId, receiptPath } = options;
+  const target = `${owner}/${name}`;
+  const phrase = `run proofs on ${target}`;
+  const answer = await io.ask('The proofs start billable Copilot cloud sessions and create issues, comments and pull ' +
+    `requests in ${target}. Type "${phrase}" to continue: `).catch(() => '');
+  if (answer !== phrase) {
+    io.show('Stopped: the confirmation did not match. No proof ran.');
+    return 2;
+  }
+  try {
+    await io.writeReceipt(receiptPath, '[]');
+  } catch {
+    io.show(`Can't write the receipt file ${receiptPath}. No proof ran.`);
+    return 2;
+  }
+  const access = await verifiedAccess(options, io);
+  if (access === null) {
+    io.show('GitHub could not authorize the device or verify the account and repository. No proof ran.');
+    return 1;
+  }
+  const { token, rest, github, viewer, repository } = access;
+  if (viewer.id !== options.userId || repository.id !== repoId) {
+    io.show('The approved token is not for --user-id on --repo-id. No proof ran.');
+    return 1;
+  }
+  const models = await chooseModels(token, options.model, options.reviewerModel);
+  if (models === null) {
+    io.show('Copilot did not list an enabled model. Pass --model and --reviewer-model. No proof ran.');
+    return 1;
+  }
+  const ctx: ProofContext = {
+    ports: {
+      github, tasks: createAgentTasks({ rest, owner, name, repoId }),
+      sessions: createSessionPort({ token, repository: { owner, name }, expectedLogin: viewer.login }),
+    },
+    repo: { owner, name, id: repository.id, defaultBranch: repository.defaultBranch }, viewer, ...models,
+    newId: randomUUID, now: Date.now, sleep: wait, deadlineMs, log: io.show, ...sdkSessionTools(token, viewer.login),
+  };
+  const selected = proofs.filter(({ id }) => options.selected.includes(id));
+  io.show(`Running proofs ${selected.map(({ id }) => id).join(', ')} on ${target} as ${viewer.login}: ` +
+    `${models.model} implements, ${models.reviewerModel} reviews.`);
+  const receipts: ProofReceipt[] = [];
+  for (const proof of selected) {
+    const receipt = await proof.run(ctx, [...receipts]);
+    receipts.push(receipt);
+    io.show(receipt.passed ? `Proof ${receipt.proof} passed.` : `Proof ${receipt.proof} failed: ${receipt.problem}`);
+    await io.writeReceipt(receiptPath, JSON.stringify(receipts, null, 2));
+  }
+  io.show(`Receipts: ${receiptPath}`);
+  return receipts.every(({ passed }) => passed) ? 0 : 1;
+}
+
+export function terminalIo(input: NodeJS.ReadableStream & { isTTY?: boolean },
+  output: NodeJS.WritableStream & { isTTY?: boolean }): ProofIo {
+  return {
+    terminal: input.isTTY === true && output.isTTY === true,
+    async ask(question) {
+      const shell = createInterface({ input, output });
+      try {
+        return await shell.question(question);
+      } finally {
+        shell.close();
+      }
+    },
+    show(line) {
+      output.write(`${line}\n`);
+    },
+    writeReceipt: (path, json) => writeFile(path, `${json}\n`),
+  };
+}
+
+if (import.meta.main) process.exitCode = await runProofCli(process.argv.slice(2), process.env, terminalIo(process.stdin, process.stdout));

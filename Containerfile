@@ -15,7 +15,7 @@ ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
 ARG BUILD_RUN_URL=
 RUN --network=none npm run check && npm test && npm run build
-RUN rm dist/server/identity/copilot-access.js dist/server/management/desktop-sidecar.js dist/server/tasks/copilot-cloud-trial.js dist/server/tasks/copilot-portal-trial.js
+RUN rm dist/server/identity/copilot-access.js dist/server/management/desktop-sidecar.js dist/server/tasks/copilot-cloud-trial.js dist/server/tasks/copilot-portal-trial.js dist/server/runs/proofs/prove-team-runs.js dist/server/runs/proofs/proof-steps.js
 
 FROM npm-base AS prod-deps
 RUN --mount=type=secret,id=npm_config,required=true \
