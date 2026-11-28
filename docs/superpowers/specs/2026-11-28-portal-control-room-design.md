@@ -300,7 +300,7 @@ A piece that has used every review round isn't blocked: #17 makes it "ready with
   Plan text is model output, labelled as the planner's proposal. Comparing two revisions shows added, removed and changed pieces *(designer's call)*.
 - **Sessions:** role, model and effort, state, start time, last event, credits (or "—") and a link to GitHub.
 - **Activity:** event summaries, newest first, each with a permalink. Events include turns starting and ending, tool categories, state changes, verdicts, checks, merges and your own actions. Filter by piece, role or kind. There are no transcripts or prompts. GitHub-managed runs show "Status from GitHub, 12 s ago" instead of a live feed.
-- **Cost:** credits by role, session and model, with premium requests listed separately. Each value is marked as measured, reported by GitHub, or not reported.
+- **Cost:** credits by role, session and model, with premium requests listed separately. Each value names its source: GitHub's report, the SDK sample, or not reported.
 
 **Side column** (300px):
 
@@ -485,7 +485,7 @@ DESIGN.md will be regenerated from the built portal once the build finishes, so 
 ## Honest data
 
 - **Unknown is never zero.** Unreported usage shows "—". A total that includes silent sessions reads "≥ 46.2 · 3 not reporting".
-- **Sources stay separate.** GitHub-reported and SDK-sampled usage are never combined, as #17 requires, and premium requests and AI credits remain separate units.
+- **One source per session.** Each session's usage comes from GitHub's report when GitHub has one, otherwise from the SDK sample, and never from both, as #17 requires. Totals add sessions' values in the same unit and keep each value's source. Premium requests and AI credits remain separate units.
 - **Gaps stay visible.** Partial periods are shaded, and empty, stale and unavailable remain distinct. A total that leaves out a repository says so, for example "2 of 3 repositories".
 - **Times:** relative under a day ("12 m", "1 h 12 m"), then "Nov 28, 12:52" in local time. Hovering shows the exact UTC time from the `time` element.
 - **Model output says so.** Plans, findings and questions are labelled, for example "Planner's proposal" or "Reviewer findings".
