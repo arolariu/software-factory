@@ -28,6 +28,8 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
   const markOutcome = db.prepare("UPDATE run_effects SET state=?,problem_code=?,updated_at=? WHERE id=? AND state='in_flight'");
   const markReserved = db.prepare(`UPDATE run_effects SET state='reserved',problem_code=NULL,updated_at=?
     WHERE id=? AND state IN ('in_flight','uncertain','failed')`);
+  const markAbandoned = db.prepare(`UPDATE run_effects SET state='failed',problem_code=?,updated_at=?
+    WHERE id=? AND state IN ('in_flight','uncertain')`);
   const unsettled = db.prepare<[string], EffectRow>(`SELECT * FROM run_effects
     WHERE run_id=? AND state IN ('in_flight','uncertain','failed') ORDER BY reserved_at,rowid`);
   const interrupted = db.prepare("UPDATE run_effects SET state='uncertain',updated_at=? WHERE state='in_flight'");
@@ -51,6 +53,8 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
     uncertain(id: string, problemCode: string): void { markOutcome.run('uncertain', problemCode, now(), id); },
     fail(id: string, problemCode: string): void { markOutcome.run('failed', problemCode, now(), id); },
     release(id: string): void { markReserved.run(now(), id); },
+    // Concludes an effect whose outcome stayed unknown too long, as if it had failed; only a release acts on it again.
+    abandon(id: string, problemCode: string): void { markAbandoned.run(problemCode, now(), id); },
     find,
     unsettled(runId: string): EffectRecord[] { return unsettled.all(runId).map(toEffect); },
     recoverInterrupted(): number { return interrupted.run(now()).changes; },

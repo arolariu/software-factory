@@ -6,7 +6,7 @@ import { createRunEffects, type RunEffects } from '../persistence/run-effects.js
 import { createRunStore, type RunStore } from '../persistence/run-store.js';
 import { createRunEngine, pollMs } from './engine.js';
 import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
-import { marker } from './instructions.js';
+import { marker, plannerPrompt, plannerRevisionPrompt } from './instructions.js';
 import type { Phase, WorkModeStrategy } from './phase.js';
 import { planning } from './phases/planning.js';
 import {
@@ -31,6 +31,11 @@ const unused = () => Promise.reject(new Error('The engine tests inject their pha
 const strategy: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 const task = (id: string, state: AgentTask['state']): AgentTask => ({
   id, state, createdAt: 0, updatedAt: 0, creatorId: '14', pullNumbers: [], url: null, usage: null, error: null,
+});
+const reply = ({ summary, pieces }: Plan) => `${summary}\n\n\`\`\`json\n${JSON.stringify({ pieces })}\n\`\`\``;
+const firstPrompt = plannerPrompt({
+  repository: 'org/repo', requesterComments: [],
+  issue: { number: 42, title: 'Fix pagination on large imports', body: 'Imports over 10,000 rows time out.' },
 });
 
 function fixture(phases: Partial<Record<PhaseName, Phase>> = {}) {
@@ -443,7 +448,7 @@ it('logs an unexpected phase error without details and retries later', async () 
   expect(store.run(run.id)).toMatchObject({ state: 'planning', nextPollAt: clock.now + pollMs.waiting });
 
   const { engine: other, open } = fixture();
-  open.mockRejectedValueOnce(new ApiFailure('ACCESS_UNVERIFIED'));
+  open.mockRejectedValueOnce(new ApiFailure('TEMPORARILY_UNAVAILABLE'));
   await other.runNext();
   expect(log).toHaveBeenCalledTimes(2);
 });
@@ -486,6 +491,253 @@ it('resumes a run that was awaiting approval without running a phase', async () 
   store.block(run.id, 'needs_auth', 'REAUTH_REQUIRED');
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'awaiting_approval', attentionCode: null });
-  expect(ports.calls).toEqual([]);
+  expect(ports.calls).toEqual(['github.issue', 'tasks.tasksSince']);
   for (const phase of Object.values(phases)) expect(phase).not.toHaveBeenCalled();
+});
+
+it('falls back to a new planner when a feedback resume stays unconfirmed, without needing recovery', async () => {
+  const { engine, store, effects, ports, clock, run } = fixture({ planning });
+  await engine.runNext();
+  ports.state.sessions[0]!.turns.set('id-2', { status: 'ended', text: reply(plan), activity: [], usage: null });
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('awaiting_approval');
+
+  // The requester asks for changes after the planner session has expired: every call to it fails, but none is refused.
+  const feedback = 'Leave the docs for later.';
+  store.decideRevision(run.id, 1, 'request_changes', feedback);
+  store.transition(run.id, ['awaiting_approval'], 'planning', { pendingFeedback: feedback });
+  store.schedule(run.id, clock.now);
+  ports.fault('sessions.send', 'refuse', 'PROVIDER_ERROR');
+  ports.fault('sessions.readTurn', 'refuse', 'PROVIDER_ERROR');
+  ports.fault('sessions.readTurn', 'refuse', 'PROVIDER_ERROR');
+  await engine.runNext();
+  const resume = `turn:${store.sessions(run.id)[0]!.id}:revision-2`;
+  expect(effects.find(run.id, 'resume_session', resume)?.state).toBe('uncertain');
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('planning');
+
+  clock.now += 590_000;
+  await engine.runNext();
+  expect(effects.find(run.id, 'resume_session', resume)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+  expect(store.sessions(run.id).map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', false], ['id-3', true]]);
+  expect(ports.state.sessions[1]?.prompts).toEqual([
+    { turnId: 'id-4', prompt: `${firstPrompt}\n\n${plannerRevisionPrompt({ feedback, previous: plan })}` },
+  ]);
+  expect(store.run(run.id)).toMatchObject({ state: 'planning', pendingFeedback: feedback });
+  expect(store.activity(run.id, 20).filter(({ kind }) => kind === 'state').map(({ label }) => label))
+    .toEqual(['Planning', 'Awaiting approval']);
+});
+
+it('never blocks a run that was stopped while a lookup hung', async () => {
+  const { engine, store, effects, ports, open, clock, run } = fixture();
+  approve(store, run.id);
+  store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
+  runningPlanner(store, ports, run.id, 'session-1');
+  uncertain(effects, run.id, null, 'create_issue', 'issue:p2');
+  uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
+  clock.now += 10_000;
+  const lookup = new AbortController();
+  ports.state.signal = lookup.signal;
+  ports.fault('github.findIssueByMarker', 'hang');
+  ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
+
+  const running = engine.runNext();
+  await vi.waitFor(() => expect(ports.calls).toContain('github.findIssueByMarker'));
+  // The requester stops the run while the tick awaits the lookup.
+  store.transition(run.id, ['filing'], 'stopping');
+  lookup.abort();
+  await running;
+  expect(store.run(run.id)).toMatchObject({ state: 'stopping', attentionCode: null });
+  expect(store.pieces(run.id).map(({ blocker }) => blocker)).toEqual([null, null]);
+  expect(ports.calls).toEqual(['github.findIssueByMarker', 'github.issue', 'tasks.task']);
+
+  // An access loss that names no new generation doesn't block it either.
+  open.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED'));
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopping', attentionCode: null, nextPollAt: clock.now + pollMs.active });
+  expect(store.activity(run.id, 10).filter(({ kind }) => kind === 'state').map(({ label }) => label)).toEqual(['Stopping', 'Filing']);
+});
+
+it('advances the generation past an unknown piece effect, blocking only that piece', async () => {
+  const implementing = vi.fn<Phase>(async () => {});
+  const { engine, store, effects, ports, open, clock, run } = fixture({ implementing });
+  work(store, run.id, ['implementing', 'filed']);
+  store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
+  uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
+  clock.now += 10_000;
+  open.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
+  ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
+
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'working', connectionGeneration: 2 });
+  expect(store.pieces(run.id).map(({ blocker }) => blocker)).toEqual(['effect_uncertain', null]);
+  expect(implementing).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    run: expect.objectContaining({ connectionGeneration: 2 }),
+  }));
+  expect(ports.calls.filter((call) => call === 'github.issue')).toHaveLength(2);
+});
+
+it('unblocks a piece once a later tick confirms its effect', async () => {
+  const { engine, store, effects, ports, clock, run } = fixture();
+  work(store, run.id, ['implementing', 'filed']);
+  const issue = await ports.github.createIssue({ title: 'Page cursor encoding', body: '' });
+  store.updatePiece(run.id, 'p1', { issueNumber: issue.number, issueId: issue.id, issueUrl: issue.url });
+  await ports.github.assignCopilot(issue.number, { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' });
+  uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
+  clock.now += 10_000;
+  ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
+
+  await engine.runNext();
+  expect(store.pieces(run.id)[0]?.blocker).toBe('effect_uncertain');
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.pieces(run.id)[0]?.blocker).toBeNull();
+  expect(effects.find(run.id, 'assign_copilot', 'assign:p1:1')).toMatchObject({ state: 'confirmed', providerRef: 'copilot' });
+});
+
+it('resumes a run waiting on auth only once both grants answer', async () => {
+  const { engine, store, ports, open, clock, phases, run } = fixture();
+  open.mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
+  await engine.runNext();
+  const blocked = store.activity(run.id, 10);
+  expect(blocked.map(({ label }) => label)).toEqual(['Needs auth']);
+
+  // Each grant still reads, but GitHub refuses the token.
+  ports.fault('github.issue', 'reauth');
+  clock.now += pollMs.auth;
+  await engine.runNext();
+  ports.fault('tasks.tasksSince', 'refuse', 'COPILOT_REAUTH_REQUIRED');
+  clock.now += pollMs.auth;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_auth', attentionCode: 'REAUTH_REQUIRED', nextPollAt: clock.now + pollMs.auth,
+  });
+  expect(store.activity(run.id, 10)).toEqual(blocked);
+  expect(phases.planning).not.toHaveBeenCalled();
+
+  clock.now += pollMs.auth;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'planning', attentionCode: null });
+  expect(phases.planning).toHaveBeenCalledOnce();
+  expect(ports.calls).toEqual([
+    'github.issue', 'github.issue', 'tasks.tasksSince', 'github.issue', 'tasks.tasksSince', 'github.issue',
+  ]);
+});
+
+it('fails a run waiting on auth whose issue is gone', async () => {
+  const { engine, store, ports, run } = fixture();
+  store.block(run.id, 'needs_auth', 'REAUTH_REQUIRED');
+  ports.state.issues = [];
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
+  expect(ports.calls).toEqual(['github.issue']);
+});
+
+it('keeps a run waiting on auth while its probe is rate limited', async () => {
+  const { engine, store, ports, clock, phases, run } = fixture();
+  store.block(run.id, 'needs_auth', 'REAUTH_REQUIRED');
+  ports.fault('tasks.tasksSince', 'rate_limit');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_auth', attentionCode: 'REAUTH_REQUIRED', nextPollAt: clock.now + 5_000 });
+  expect(phases.planning).not.toHaveBeenCalled();
+});
+
+it('ends a run that was stopped while its auth probe was refused', async () => {
+  const { engine, store, ports, run } = fixture();
+  runningPlanner(store, ports, run.id, 'session-1');
+  store.block(run.id, 'needs_auth', 'REAUTH_REQUIRED');
+  vi.spyOn(ports.tasks, 'tasksSince').mockImplementationOnce(async () => {
+    store.transition(run.id, ['needs_auth'], 'stopping');
+    throw new ApiFailure('AUTH_REQUIRED');
+  });
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', attentionCode: null });
+  expect(store.sessions(run.id).map(({ active }) => active)).toEqual([false]);
+});
+
+it('needs auth, without logging, when the parent issue read is refused', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { engine, store, ports, clock, phases, run } = fixture();
+  ports.fault('github.issue', 'refuse');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_auth', attentionCode: 'ACCESS_LOST', nextPollAt: clock.now + pollMs.auth });
+  expect(log).not.toHaveBeenCalled();
+
+  clock.now += pollMs.auth;
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('planning');
+  expect(phases.planning).toHaveBeenCalledOnce();
+});
+
+it("needs auth when the Copilot account that answers isn't the requester's", async () => {
+  const reading = vi.fn<Phase>(async (ctx) => {
+    await ctx.ports.sessions.readTurn({ sessionId: 'session-1', turnId: 'turn-1' }, ctx.signal);
+  });
+  const { engine, store, ports, run } = fixture({ planning: reading });
+  ports.fault('sessions.readTurn', 'refuse', 'ACCESS_UNVERIFIED');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_auth', resumeState: 'planning', attentionCode: 'ACCOUNT_CHANGED' });
+});
+
+it('polls a parked run every minute, leaving it untouched while its pieces still wait on the requester', async () => {
+  const order: string[] = [];
+  const implementing = vi.fn<Phase>(async () => { order.push('implementing'); });
+  const reviewing = vi.fn<Phase>(async () => { order.push('reviewing'); });
+  const { engine, store, clock, run } = fixture({ implementing, reviewing });
+  work(store, run.id, ['implementing', 'blocked']);
+  store.updatePiece(run.id, 'p1', { blocker: 'workflow_approval' });
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PIECES_BLOCKED', nextPollAt: clock.now + pollMs.active,
+  });
+
+  const parkedRun = store.run(run.id)!;
+  const rows = store.activity(run.id, 20);
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)).toEqual({ ...parkedRun, nextPollAt: clock.now + pollMs.parked });
+  expect(store.activity(run.id, 20)).toEqual(rows);
+  clock.now += pollMs.parked - 1;
+  await engine.runNext();
+  expect(order).toEqual(['implementing', 'reviewing', 'implementing', 'reviewing']);
+  clock.now += 1;
+  await engine.runNext();
+  expect(order).toHaveLength(6);
+});
+
+it('returns a parked run to working once a phase clears its last blocker', async () => {
+  const reviewing = vi.fn<Phase>(async (ctx) => { ctx.store.updatePiece(ctx.run.id, 'p1', { blocker: null }); });
+  const { engine, store, run } = fixture({ reviewing });
+  work(store, run.id, ['implementing', 'blocked']);
+  store.updatePiece(run.id, 'p1', { blocker: 'workflow_approval' });
+  store.transition(run.id, ['working'], 'needs_attention', { attentionCode: 'PIECES_BLOCKED', attentionNote: null });
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'working', resumeState: null, attentionCode: null, attentionNote: null });
+  expect(store.activity(run.id, 2).map(({ label }) => label)).toEqual(['Working', 'Needs attention']);
+});
+
+it('leaves a parked run that is stopped during its tick to stop', async () => {
+  const reviewing = vi.fn<Phase>(async (ctx) => {
+    ctx.store.updatePiece(ctx.run.id, 'p1', { blocker: null });
+    ctx.store.transition(ctx.run.id, ['needs_attention'], 'stopping');
+  });
+  const { engine, store, run } = fixture({ reviewing });
+  work(store, run.id, ['implementing', 'blocked']);
+  store.updatePiece(run.id, 'p1', { blocker: 'workflow_approval' });
+  store.transition(run.id, ['working'], 'needs_attention', { attentionCode: 'PIECES_BLOCKED', attentionNote: null });
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('stopping');
+});
+
+it('never polls a run that needs attention for its planning', async () => {
+  const { engine, store, open, clock, phases, run } = fixture();
+  store.block(run.id, 'needs_attention', 'PLANNING_FAILED');
+  clock.now += 24 * 60 * 60_000;
+  await engine.runNext();
+  expect(open).not.toHaveBeenCalled();
+  expect(phases.planning).not.toHaveBeenCalled();
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
 });

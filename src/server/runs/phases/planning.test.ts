@@ -206,7 +206,38 @@ it('needs attention when the planner session is refused', async () => {
   expect(store.run(run.id)).toMatchObject({
     state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: create session (ACCESS_DENIED)',
   });
+  expect(store.sessions(run.id).map(({ active }) => active)).toEqual([false]);
   expect(ports.state.sessions).toEqual([]);
+});
+
+it('starts a new planner when planning is retried after a refused start', async () => {
+  const { tick, ports, store, run } = fixture();
+  ports.fault('sessions.start', 'refuse');
+  await tick();
+  // Retry planning only moves the run back to planning: the refused planner is already inactive.
+  store.transition(run.id, ['needs_attention'], 'planning', { attentionCode: null, attentionNote: null, planCorrectionUsed: false });
+  await tick();
+  expect(store.sessions(run.id).map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', false], ['id-3', true]]);
+  expect(ports.state.sessions.map(({ id, prompts }) => [id, prompts])).toEqual([['id-3', [{ turnId: 'id-4', prompt: firstPrompt() }]]]);
+  expect(store.run(run.id)?.state).toBe('planning');
+});
+
+it('fails planning when the planner start stays unconfirmed for 10 minutes', async () => {
+  const { tick, ports, store, effects, run, clock } = fixture();
+  ports.fault('sessions.start', 'refuse', 'PROVIDER_ERROR');
+  await tick();
+  const subject = `session:${store.sessions(run.id)[0]!.id}`;
+  clock.now += 599_999;
+  await tick();
+  expect(store.run(run.id)?.state).toBe('planning');
+  clock.now += 1;
+  await tick();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: "Couldn't confirm: create session",
+  });
+  expect(effects.find(run.id, 'create_session', subject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+  expect(store.sessions(run.id).map(({ active }) => active)).toEqual([false]);
+  expect(ports.calls.filter((call) => call === 'sessions.start')).toHaveLength(1);
 });
 
 it('waits out a rate limit and starts the reserved session on a later tick', async () => {
@@ -265,4 +296,5 @@ it('needs attention when the correction cannot be sent', async () => {
     state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: resume session (NOT_FOUND)',
     planCorrectionUsed: false,
   });
+  expect(store.activeSession(run.id, 'planner', null)).toBeUndefined();
 });

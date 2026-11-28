@@ -1,12 +1,13 @@
 import { ApiFailure } from '../../http/problems.js';
-import { proceed, refusal } from '../effects-runner.js';
+import { describeEffect, proceed, refusal } from '../effects-runner.js';
 import { plannerCorrectionPrompt, plannerPrompt, plannerRevisionPrompt } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { parsePlan, type PlanProblem } from '../plan.js';
 import type { AgentTaskState, EffectKind, Plan, RevisionRecord, SessionRecord } from '../types.js';
 import { pickUsage } from '../usage.js';
 
-const missingTurnMs = 600_000;
+// How long planning waits for a planner's turn to appear, or for a planner effect's outcome to become known.
+const plannerWaitMs = 600_000;
 const maxNoteLength = 4_000;
 const failedTasks = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
 
@@ -16,12 +17,24 @@ function attention(ctx: PhaseContext, code: string, note: string | null) {
   ctx.store.transition(ctx.run.id, ['planning'], 'needs_attention', { attentionCode: code, attentionNote: note });
 }
 
-// Performs a planner effect and reports whether it confirmed; a refused effect is handed to `refused` with a note.
-async function confirmed(ctx: PhaseContext, kind: EffectKind, subject: string, act: () => Promise<string>,
-  refused: (note: string) => Promise<void> | void): Promise<boolean> {
+// Performs a planner effect and reports whether it confirmed. A refused effect, or one whose outcome is still unknown 10
+// minutes after it was reserved, ends this planner: the row is deactivated in the same step, and the effect concluded.
+// Then planning fails, or, for a request-changes resume, a new planner takes over.
+async function confirmed(ctx: PhaseContext, planner: SessionRecord, kind: EffectKind, subject: string,
+  act: () => Promise<string>, otherwise: 'fail' | 'replace'): Promise<boolean> {
   const result = await ctx.effects.perform(ctx, { pieceId: null, kind, subject }, act);
-  if (result.status === 'failed') await refused(refusal({ kind, subject, pieceId: null }, result.code));
-  return proceed(ctx, result) !== null;
+  const named = { kind, subject, pieceId: null };
+  const unresolved = result.status === 'uncertain' && ctx.now() - result.effect.reservedAt >= plannerWaitMs ? result.effect : null;
+  const note = result.status === 'failed' ? refusal(named, result.code)
+    : unresolved ? `Couldn't confirm: ${describeEffect(named)}` : null;
+  if (note === null) return proceed(ctx, result) !== null;
+  ctx.store.atomic(() => {
+    if (unresolved) ctx.effects.abandon(unresolved);
+    ctx.store.updateSession(planner.id, { active: false });
+    if (otherwise === 'fail') attention(ctx, 'PLANNING_FAILED', note);
+  });
+  if (otherwise === 'replace') await startPlanner(ctx);
+  return false;
 }
 
 async function initialPrompt(ctx: PhaseContext): Promise<string> {
@@ -42,14 +55,14 @@ async function initialPrompt(ctx: PhaseContext): Promise<string> {
 function startSession(ctx: PhaseContext, planner: SessionRecord, turnId: string): Promise<boolean> {
   const { run, store, ports } = ctx;
   const sessionId = planner.sessionId as string;
-  return confirmed(ctx, 'create_session', `session:${planner.id}`, async () => {
+  return confirmed(ctx, planner, 'create_session', `session:${planner.id}`, async () => {
     const { sessionUrl } = await ports.sessions.start({
       sessionId, branch: run.defaultBranch, model: planner.model, reasoningEffort: planner.reasoningEffort,
       prompt: await initialPrompt(ctx), turnId,
     }, ctx.signal);
     store.updateSession(planner.id, { sessionUrl });
     return sessionId;
-  }, (note) => attention(ctx, 'PLANNING_FAILED', note));
+  }, 'fail');
 }
 
 async function startPlanner(ctx: PhaseContext): Promise<void> {
@@ -65,28 +78,26 @@ async function startPlanner(ctx: PhaseContext): Promise<void> {
 
 // A follow-up turn is named after the revision it should produce, so a retry reuses the same effect and never sends twice.
 function sendTurn(ctx: PhaseContext, planner: SessionRecord, turnId: string, prompt: string,
-  refused: (note: string) => Promise<void> | void): Promise<boolean> {
-  return confirmed(ctx, 'resume_session', `turn:${planner.id}:${turnId}`, async () => {
+  otherwise: 'fail' | 'replace'): Promise<boolean> {
+  return confirmed(ctx, planner, 'resume_session', `turn:${planner.id}:${turnId}`, async () => {
     await ctx.ports.sessions.send({ sessionId: planner.sessionId as string, prompt, turnId }, ctx.signal);
     return turnId;
-  }, refused);
+  }, otherwise);
 }
 
 const nextRevision = (ctx: PhaseContext) => ctx.store.revisions(ctx.run.id).length + 1;
 
+// A planner that can't take the feedback, refused or never confirmed, gives way to a new one with the last plan.
 async function revise(ctx: PhaseContext, planner: SessionRecord, feedback: string): Promise<void> {
   const turnId = `revision-${nextRevision(ctx)}`;
-  const sent = await sendTurn(ctx, planner, turnId, plannerRevisionPrompt({ feedback, previous: null }), async () => {
-    ctx.store.updateSession(planner.id, { active: false });
-    await startPlanner(ctx);
-  });
-  if (sent) ctx.store.updateSession(planner.id, { pendingTurnId: turnId });
+  if (await sendTurn(ctx, planner, turnId, plannerRevisionPrompt({ feedback, previous: null }), 'replace')) {
+    ctx.store.updateSession(planner.id, { pendingTurnId: turnId });
+  }
 }
 
 async function correct(ctx: PhaseContext, planner: SessionRecord, problem: PlanProblem): Promise<void> {
   const turnId = `revision-${nextRevision(ctx)}-correction`;
-  const refused = (note: string) => attention(ctx, 'PLANNING_FAILED', note);
-  if (!(await sendTurn(ctx, planner, turnId, plannerCorrectionPrompt(problem), refused))) return;
+  if (!(await sendTurn(ctx, planner, turnId, plannerCorrectionPrompt(problem), 'fail'))) return;
   ctx.store.atomic(() => {
     ctx.store.updateSession(planner.id, { pendingTurnId: turnId });
     ctx.store.transition(ctx.run.id, ['planning'], 'planning', { planCorrectionUsed: true });
@@ -116,7 +127,7 @@ async function readTurn(ctx: PhaseContext, planner: SessionRecord, turnId: strin
   }
   const turn = await ports.sessions.readTurn({ sessionId, turnId }, ctx.signal);
   if (turn.status === 'missing') {
-    if (ctx.now() - planner.createdAt >= missingTurnMs) attention(ctx, 'PLANNING_FAILED', null);
+    if (ctx.now() - planner.createdAt >= plannerWaitMs) attention(ctx, 'PLANNING_FAILED', null);
     return;
   }
   if (turn.status === 'pending') return;

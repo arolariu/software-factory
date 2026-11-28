@@ -125,7 +125,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       AND (@createdAt IS NULL OR created_at<@createdAt OR (created_at=@createdAt AND id>@id))
     ORDER BY created_at DESC,id LIMIT @limit`);
   const due = db.prepare<[number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
-      AND state NOT IN ('awaiting_approval','needs_attention','needs_recovery') AND next_poll_at<=?
+      AND state NOT IN ('awaiting_approval','needs_recovery') AND (state<>'needs_attention' OR attention_code='PIECES_BLOCKED')
+      AND next_poll_at<=?
     ORDER BY next_poll_at,created_at,id LIMIT 1`);
   const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
   const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,

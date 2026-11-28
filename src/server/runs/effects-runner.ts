@@ -5,7 +5,7 @@ import { isHeldRun } from './checks.js';
 import { isCopilotLogin } from './evidence.js';
 import { marker } from './instructions.js';
 import type { PhaseContext } from './phase.js';
-import { RunAccessLost, type EffectKind, type EffectRecord, type GitHubPort } from './types.js';
+import { RunAccessLost, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort } from './types.js';
 
 export type EffectResult = { status: 'confirmed'; ref: string } | { status: 'uncertain'; effect: EffectRecord }
   | { status: 'failed'; code: string } | { status: 'deferred'; retryAfter: number };
@@ -14,13 +14,21 @@ export interface EffectsRunner {
     Promise<EffectResult>;
   reconcile(ctx: PhaseContext, effect: EffectRecord): Promise<'confirmed' | 'absent' | 'unknown'>;
   settle(ctx: PhaseContext): Promise<EffectRecord[]>;   // returns uncertain effects whose reconciliation was 'unknown'
+  // Concludes an effect whose outcome stayed unknown too long as failed (PROVIDER_ERROR), so nothing waits on it any more.
+  abandon(effect: EffectRecord): void;
 }
 type Named = Pick<EffectRecord, 'kind' | 'subject' | 'pieceId'>;
 
-const reconcileAfterMs = 10_000;
+// An unresolved effect waits this long after its last update before reconciliation looks it up.
+export const reconcileDelayMs = 10_000;
 const markerWindowMs = 300_000;
 const refusals = new Set<string>(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'CAPABILITY_UNAVAILABLE']);
 const rejectedGrants = new Set<string>(['AUTH_REQUIRED', 'COPILOT_REAUTH_REQUIRED']);
+// A read refused like this means the run's grants no longer act for its requester.
+const readAccessLosses: Partial<Record<ApiFailure['code'], AccessLostCode>> = {
+  AUTH_REQUIRED: 'REAUTH_REQUIRED', COPILOT_REAUTH_REQUIRED: 'REAUTH_REQUIRED', ACCESS_DENIED: 'ACCESS_LOST',
+  ACCESS_UNVERIFIED: 'ACCOUNT_CHANGED',
+};
 const pieceSubject = /^(?:issue|sub|dep|findings|mention|assign|unassign):([^:]+)/;
 const doneLabels: Record<EffectKind, string> = {
   create_session: 'Started a session', resume_session: 'Resumed a session', create_issue: 'Created an issue',
@@ -51,6 +59,11 @@ export function refusal(effect: Named, code: string): string {
 
 export function retryAfterSeconds(failure: ApiFailure): number {
   return failure.retryAfter ?? 60;
+}
+
+// The access loss a refused read means, if any: a rejected token, a lost repository grant, or another Copilot account.
+export function lostAccess(error: unknown): AccessLostCode | null {
+  return error instanceof ApiFailure ? readAccessLosses[error.code] ?? null : null;
 }
 
 // The ref of a confirmed effect, or null when the phase ends its tick. A deferred effect reschedules the run.
@@ -99,13 +112,21 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
 }
 
 // Every external effect is reserved, marked in flight, and confirmed by its provider ref. An effect whose outcome is
-// uncertain is never acted on again until reconciliation proves it present or absent.
+// uncertain is never acted on again until reconciliation proves it present or absent, or it is abandoned as failed.
 export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore; now: () => number }): EffectsRunner {
   const { effects, store, now } = deps;
 
   function confirmed(ctx: PhaseContext, effect: EffectRecord, ref: string) {
     effects.confirm(effect.id, ref);
     store.addActivity(ctx.run.id, 'effect', doneLabels[effect.kind], pieceOf(effect));
+  }
+
+  // A piece blocked only on uncertain effects is free again once none of its effects is left unresolved.
+  function unblock(runId: string, pieceId: string) {
+    if (effects.unsettled(runId).some((other) => other.pieceId === pieceId && other.state !== 'failed')) return;
+    if (store.pieces(runId).find((piece) => piece.pieceId === pieceId)?.blocker === 'effect_uncertain') {
+      store.updatePiece(runId, pieceId, { blocker: null });
+    }
   }
 
   function outcome(effect: EffectRecord, error: unknown): EffectResult {
@@ -122,6 +143,11 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       effects.release(effect.id);
       throw new RunAccessLost('REAUTH_REQUIRED');
     }
+    // A resume checks the Copilot login before it sends anything; a start may also refuse after creating its session.
+    if (failure.code === 'ACCESS_UNVERIFIED' && effect.kind === 'resume_session') {
+      effects.release(effect.id);
+      throw new RunAccessLost('ACCOUNT_CHANGED');
+    }
     // Aborts, timeouts and lost responses leave the outcome unknown.
     effects.uncertain(effect.id, failure.code);
     return { status: 'uncertain', effect: effects.find(effect.runId, effect.kind, effect.subject) as EffectRecord };
@@ -132,16 +158,17 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     try {
       ref = await lookup(ctx, effect);
     } catch (error) {
-      if (error instanceof ApiFailure && rejectedGrants.has(error.code)) throw new RunAccessLost('REAUTH_REQUIRED');
+      const lost = lostAccess(error);
+      if (lost) throw new RunAccessLost(lost);
       if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') throw error;
       return 'unknown';
     }
-    if (ref === null) {
-      effects.release(effect.id);
-      return 'absent';
-    }
-    confirmed(ctx, effect, ref);
-    return 'confirmed';
+    store.atomic(() => {
+      if (ref === null) effects.release(effect.id);
+      else confirmed(ctx, effect, ref);
+      if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
+    });
+    return ref === null ? 'absent' : 'confirmed';
   }
 
   return {
@@ -164,10 +191,13 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     async settle(ctx) {
       const unknown: EffectRecord[] = [];
       for (const effect of effects.unsettled(ctx.run.id)) {
-        if (effect.state === 'failed' || now() - effect.updatedAt < reconcileAfterMs) continue;
+        if (effect.state === 'failed' || now() - effect.updatedAt < reconcileDelayMs) continue;
         if (await reconcile(ctx, effect) === 'unknown') unknown.push(effect);
       }
       return unknown;
+    },
+    abandon(effect) {
+      effects.abandon(effect.id, 'PROVIDER_ERROR');
     },
   };
 }

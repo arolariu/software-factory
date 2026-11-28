@@ -283,6 +283,7 @@ it('hands a run parked on its pieces back to the engine after a retry or a reche
   const runId = working(store);
   store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
   store.block(runId, 'needs_attention', 'PIECES_BLOCKED');
+  store.schedule(runId, 60_000);
   clock.now = 6_000;
   expect(store.nextDue(6_000)).toBeUndefined();
   commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });

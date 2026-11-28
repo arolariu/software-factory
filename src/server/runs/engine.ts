@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RunStore } from '../persistence/run-store.js';
-import { createEffectsRunner, describeEffect, retryAfterSeconds } from './effects-runner.js';
+import { createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, retryAfterSeconds } from './effects-runner.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -10,18 +10,25 @@ import { planning } from './phases/planning.js';
 import { reviewing } from './phases/reviewing.js';
 import { deriveWorkingState, isTerminal } from './states.js';
 import {
-  RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type RunAccess, type RunPorts, type RunRecord, type RunState,
-  type WorkMode,
+  RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type RunAccess, type RunPorts, type RunRecord,
+  type RunState, type WorkMode,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
 
-export const pollMs = { active: 10_000, waiting: 20_000, auth: 60_000 } as const;
+export const pollMs = { active: 10_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
 type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing';
+// An opened run's context, and whether opening it already settled its effects (after a reconnect).
+type Opened = { ctx: PhaseContext; settled: boolean };
 const workingStates: readonly RunState[] = ['working', 'waiting_for_merge', 'ready_for_review'];
 const liveStates = runStates.filter((state) => !isTerminal(state));
+// A stop always wins: a stopping run is never blocked on the requester again.
+const blockableStates: readonly RunState[] = liveStates.filter((state) => state !== 'stopping');
 const busyTasks = new Set<AgentTaskState>(['queued', 'in_progress']);
-const rejectedGrants = new Set<string>(['AUTH_REQUIRED', 'COPILOT_REAUTH_REQUIRED']);
+// Planner sessions are the only session effects without a piece; planning bounds their wait itself.
+const plannerEffects = new Set<EffectKind>(['create_session', 'resume_session']);
+// A run parked while every remaining piece waits on the requester. Those blockers clear on GitHub, so it keeps polling.
+const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
 
 // Advances one due run per call, never overlapping. Every provider call runs with the requester's own grants, as opened by
 // `access` for the run's connection generation, and every external effect goes through the effect ledger.
@@ -46,7 +53,7 @@ export function createRunEngine(deps: {
 
   // A stopping run whose sessions can't be observed any more stops at once; the sessions finish on their own. Returns
   // false when the run isn't stopping.
-  function abandon(runId: string): boolean {
+  function endStopping(runId: string): boolean {
     return store.atomic(() => {
       if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
       for (const { id } of store.sessions(runId).filter(({ active }) => active)) store.updateSession(id, { active: false });
@@ -54,54 +61,90 @@ export function createRunEngine(deps: {
     });
   }
 
+  // Blocks the run on the requester unless, by now, it is stopping or has ended: a stop can land while a tick awaits the
+  // provider, and the run's current state decides.
+  function hold(runId: string, to: 'needs_auth' | 'needs_recovery', code: string, note: string | null = null): boolean {
+    return store.transition(runId, blockableStates, to, { attentionCode: code, attentionNote: note });
+  }
+
   function accessLost(runId: string, code: AccessLostCode) {
     // Removing the connection stops the run; its issues and pull requests stay as they are.
     if (code === 'CONNECTION_REMOVED') return end(runId, 'stopped', 'CONNECTION_REMOVED');
     // The requester has already stopped the run, so it never waits for a reconnect.
-    if (code !== 'GENERATION_ADVANCED' && abandon(runId)) return;
+    if (code !== 'GENERATION_ADVANCED' && endStopping(runId)) return;
     if (code === 'TARGET_GONE') return end(runId, 'failed', 'REPOSITORY_GONE');
-    store.block(runId, 'needs_auth', code);
-    store.schedule(runId, now() + pollMs.auth);
+    if (hold(runId, 'needs_auth', code)) store.schedule(runId, now() + pollMs.auth);
   }
 
-  // An uncertain effect that can't be reconciled blocks its piece, or the whole run when the effect belongs to the run.
-  // A stopping run makes no new effects, so settling it is best effort and never blocks it. Returns false once the run is
-  // blocked.
+  // Settles the run's uncertain effects. One that stays unknown blocks its piece, or, for a filing effect, the whole run.
+  // Planner session effects are left to planning, and a stopping run is never blocked: it makes no new effects. The
+  // decisions are made against the run's current state. Returns false once the run is blocked.
   async function settled(ctx: PhaseContext): Promise<boolean> {
     const unknown = await runner.settle(ctx);
-    if (ctx.run.state === 'stopping') return true;
-    for (const { pieceId } of unknown) {
-      if (pieceId !== null) store.updatePiece(ctx.run.id, pieceId, { blocker: 'effect_uncertain' });
-    }
-    const blocking = unknown.find(({ pieceId }) => pieceId === null);
-    if (blocking) store.block(ctx.run.id, 'needs_recovery', 'EFFECT_UNCERTAIN', `Couldn't confirm: ${describeEffect(blocking)}`);
-    return blocking === undefined;
+    const filing = unknown.find(({ pieceId, kind }) => pieceId === null && !plannerEffects.has(kind));
+    return store.atomic(() => {
+      if (!blockableStates.includes((store.run(ctx.run.id) as RunRecord).state)) return true;
+      for (const { pieceId } of unknown) {
+        if (pieceId !== null) store.updatePiece(ctx.run.id, pieceId, { blocker: 'effect_uncertain' });
+      }
+      if (!filing) return true;
+      hold(ctx.run.id, 'needs_recovery', 'EFFECT_UNCERTAIN', `Couldn't confirm: ${describeEffect(filing)}`);
+      return false;
+    });
   }
 
-  // After a verified reconnect, the effects made under the old generation are reconciled with the new grants first. The
-  // run moves to the new generation only once none of them is left in flight or uncertain, unless it is stopping and so
-  // makes no new effects.
-  async function open(run: RunRecord, signal: AbortSignal | undefined): Promise<PhaseContext | undefined> {
+  // After a verified reconnect, the effects made under the old generation are reconciled with the new grants first, and
+  // the run is then reported as settled. It moves to the new generation once every one of them was looked up: an unknown
+  // filing effect blocks the run, an unknown piece effect its piece, and planning bounds a planner effect's wait. A
+  // stopping run makes no new effects, so it moves on at once.
+  async function open(run: RunRecord, signal: AbortSignal | undefined): Promise<Opened | undefined> {
     try {
-      return context(run, await access.open(run, signal), signal);
+      return { ctx: context(run, await access.open(run, signal), signal), settled: false };
     } catch (error) {
       const generation = error instanceof RunAccessLost && error.code === 'GENERATION_ADVANCED' ? error.generation : null;
       if (generation === null) throw error;
       const reopened = { ...run, connectionGeneration: generation };
       const ctx = context(reopened, await access.open(reopened, signal), signal);
       if (!(await settled(ctx))) return undefined;
-      if (run.state !== 'stopping' && effects.unsettled(run.id).some(({ state }) => state !== 'failed')) return undefined;
+      const waiting = effects.unsettled(run.id)
+        .some(({ state, updatedAt }) => state !== 'failed' && now() - updatedAt < reconcileDelayMs);
+      if (run.state !== 'stopping' && waiting) return undefined;
       store.advanceGeneration(run.id, generation);
-      return ctx;
+      return { ctx, settled: true };
     }
   }
 
+  // A revoked grant can still be read, so a run waiting on auth resumes only once each grant answers a call for the
+  // requester. Until then it stays as it is, with no transition and no activity row.
+  async function reauthorized(ctx: PhaseContext): Promise<boolean> {
+    const { run, ports } = ctx;
+    try {
+      if (!(await ports.github.issue(run.parentIssueNumber))) {
+        end(run.id, 'failed', 'ISSUE_GONE');
+        return false;
+      }
+      await ports.tasks.tasksSince(run.requesterGithubId, now());
+    } catch (error) {
+      if (!lostAccess(error)) throw error;
+      if (!endStopping(run.id)) store.schedule(run.id, now() + pollMs.auth);
+      return false;
+    }
+    store.resume(run.id);
+    return true;
+  }
+
+  // Runs the work phases, then moves the run to the state its pieces imply. A parked run leaves needs_attention only once
+  // its pieces can move; until then it stays as it is, with no transition and no activity row.
   async function work(ctx: PhaseContext) {
     await phases.implementing(ctx);
     await phases.reviewing(ctx);
     const next = deriveWorkingState(store.pieces(ctx.run.id));
-    const patch = next === 'needs_attention' ? { attentionCode: 'PIECES_BLOCKED', attentionNote: null } : {};
-    store.transition(ctx.run.id, workingStates, next, patch);
+    if (!parked(ctx.run)) {
+      const patch = next === 'needs_attention' ? { attentionCode: 'PIECES_BLOCKED', attentionNote: null } : {};
+      store.transition(ctx.run.id, workingStates, next, patch);
+    } else if (next !== 'needs_attention') {
+      store.transition(ctx.run.id, ['needs_attention'], next, { attentionCode: null, attentionNote: null });
+    }
   }
 
   // Stopping never closes issues or pull requests: the run waits until no session is queued or in progress. A run stopped
@@ -120,7 +163,7 @@ export function createRunEngine(deps: {
   async function dispatch(ctx: PhaseContext) {
     const { run, ports } = ctx;
     if (run.state === 'stopping') return stop(ctx);
-    const phase = phaseFor[run.state];
+    const phase = parked(run) ? work : phaseFor[run.state];
     if (!phase) return;
     if (!(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
     await phase(ctx);
@@ -128,7 +171,8 @@ export function createRunEngine(deps: {
 
   function recover(runId: string, error: unknown, signal: AbortSignal | undefined) {
     if (error instanceof RunAccessLost) return accessLost(runId, error.code);
-    if (error instanceof ApiFailure && rejectedGrants.has(error.code)) return accessLost(runId, 'REAUTH_REQUIRED');
+    const lost = lostAccess(error);
+    if (lost) return accessLost(runId, lost);
     if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {
       return store.schedule(runId, now() + retryAfterSeconds(error) * 1_000);
     }
@@ -141,13 +185,14 @@ export function createRunEngine(deps: {
     const at = now();
     const due = store.nextDue(at);
     if (!due) return;
-    store.schedule(due.id, at + pollMs.active);
+    store.schedule(due.id, at + (parked(due) ? pollMs.parked : pollMs.active));
     try {
       const opened = await open(due, signal);
       if (!opened) return;
-      if (due.state === 'needs_auth') store.resume(due.id);
-      const ctx = { ...opened, run: store.run(due.id) as RunRecord };
-      if (await settled(ctx)) await dispatch(ctx);
+      if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
+      // The run as it is now: a stop may have landed while the tick awaited the provider.
+      const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
+      if (opened.settled || await settled(current())) await dispatch(current());
     } catch (error) {
       recover(due.id, error, signal);
     }

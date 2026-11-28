@@ -118,6 +118,28 @@ it('releases an effect proven absent', () => {
   expect(current()).toMatchObject({ state: 'confirmed', providerRef: 'I_1#57', attempts: 3 });
 });
 
+it('abandons only an effect whose outcome is still unknown', () => {
+  const { effects, runId, reserve, clock } = fixture();
+  const current = (subject: string) => effects.find(runId, 'post_comment', subject);
+  const inFlight = reserve('in-flight');
+  effects.begin(inFlight);
+  const uncertain = reserve('uncertain');
+  effects.begin(uncertain);
+  effects.uncertain(uncertain, 'TEMPORARILY_UNAVAILABLE');
+  const confirmed = reserve('confirmed');
+  effects.begin(confirmed);
+  effects.confirm(confirmed, 'IC_1');
+  const reserved = reserve('reserved');
+
+  clock.now = 2_000;
+  for (const id of [inFlight, uncertain, confirmed, reserved]) effects.abandon(id, 'PROVIDER_ERROR');
+  expect(current('in-flight')).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR', updatedAt: 2_000 });
+  expect(current('uncertain')).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR', updatedAt: 2_000 });
+  expect(current('confirmed')).toMatchObject({ state: 'confirmed', providerRef: 'IC_1', updatedAt: 1_000 });
+  expect(current('reserved')).toMatchObject({ state: 'reserved', problemCode: null, updatedAt: 1_000 });
+  expect(effects.begin(uncertain)).toBeUndefined();
+});
+
 it('lists unsettled effects', () => {
   const { effects, runId, otherRunId, reserve } = fixture();
   const begun = (subject: string, run = runId) => {

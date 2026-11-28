@@ -202,6 +202,22 @@ it('nextDue skips runs waiting on the requester', () => {
   expect(store.nextDue(2_000)).toMatchObject({ id: planning, nextPollAt: 950 });
 });
 
+it('nextDue polls a run parked on its pieces, but not one that needs attention for planning', () => {
+  const { store } = fixture();
+  const parked = store.createRun(newRun(1));
+  store.transition(parked, ['planning'], 'working');
+  store.block(parked, 'needs_attention', 'PIECES_BLOCKED');
+  const planning = store.createRun(newRun(2));
+  store.block(planning, 'needs_attention', 'PLANNING_FAILED');
+  store.schedule(planning, 0);
+  store.schedule(parked, 500);
+
+  expect(store.nextDue(499)).toBeUndefined();
+  expect(store.nextDue(500)).toMatchObject({ id: parked, state: 'needs_attention', attentionCode: 'PIECES_BLOCKED' });
+  store.schedule(parked, 2_000);
+  expect(store.nextDue(1_999)).toBeUndefined();
+});
+
 it('appends at most three revisions and clears feedback', () => {
   const { store, clock } = fixture();
   const runId = store.createRun(newRun());

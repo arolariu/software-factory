@@ -238,7 +238,7 @@ it('reports unknown when the lookup fails', async () => {
   expect(ports.calls).toEqual(['github.createIssue', 'github.findIssueByMarker']);
 });
 
-it('keeps an effect uncertain while its lookup is rate limited or its token is rejected', async () => {
+it('keeps an effect uncertain while its lookup is rate limited or its grants no longer act for the requester', async () => {
   const { ctx, runner, ports, clock, find, createIssue } = fixture();
   ports.fault('github.createIssue', 'lose');
   await runner.perform(ctx, issueInput, createIssue());
@@ -249,7 +249,69 @@ it('keeps an effect uncertain while its lookup is rate limited or its token is r
   const rejected = runner.settle(ctx);
   await expect(rejected).rejects.toBeInstanceOf(RunAccessLost);
   await expect(rejected).rejects.toMatchObject({ code: 'REAUTH_REQUIRED' });
+  ports.fault('github.findIssueByMarker', 'refuse');
+  await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'ACCESS_LOST' });
+  ports.fault('github.findIssueByMarker', 'refuse', 'ACCESS_UNVERIFIED');
+  await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
   expect(find('create_issue', 'issue:p1')?.state).toBe('uncertain');
+});
+
+it('stops a resume when another Copilot account answers, but not a start that may have acted', async () => {
+  const { ctx, runner, ports, store, run, find } = fixture();
+  const planner = store.addSession({
+    runId: run.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: null,
+    sessionId: 'session-1', headSha: null, pendingTurnId: 'turn-1',
+  });
+  const turn = { pieceId: null, kind: 'resume_session', subject: `turn:${planner.id}:turn-2` } as const;
+  ports.fault('sessions.send', 'refuse', 'ACCESS_UNVERIFIED');
+  const send = async () => {
+    await ports.sessions.send({ sessionId: 'session-1', prompt: 'Revise the plan.', turnId: 'turn-2' });
+    return 'turn-2';
+  };
+  const rejected = runner.perform(ctx, turn, send);
+  await expect(rejected).rejects.toBeInstanceOf(RunAccessLost);
+  await expect(rejected).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+  expect(find('resume_session', turn.subject)).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  const start = { pieceId: null, kind: 'create_session', subject: `session:${planner.id}` } as const;
+  await expect(runner.perform(ctx, start, async () => { throw new ApiFailure('ACCESS_UNVERIFIED'); }))
+    .resolves.toMatchObject({ status: 'uncertain', effect: { state: 'uncertain', problemCode: 'ACCESS_UNVERIFIED' } });
+});
+
+it('abandons an effect whose outcome stays unknown, concluding it as failed', async () => {
+  const { ctx, runner, ports, find, createIssue } = fixture();
+  ports.fault('github.createIssue', 'refuse', 'PROVIDER_ERROR');
+  await expect(runner.perform(ctx, issueInput, createIssue())).resolves.toMatchObject({ status: 'uncertain' });
+  runner.abandon(find('create_issue', 'issue:p1')!);
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+  await expect(runner.perform(ctx, issueInput, createIssue())).resolves.toEqual({ status: 'failed', code: 'PROVIDER_ERROR' });
+  expect(ports.state.issues).toHaveLength(1);
+});
+
+it("clears a piece's effect_uncertain blocker once none of its effects is unresolved", async () => {
+  const { ctx, runner, ports, store, run, clock, find, filePieces, uncertain } = fixture();
+  await filePieces();
+  const assignment = { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' };
+  const assign = (issueNumber: number) => async () => {
+    await ports.github.assignCopilot(issueNumber, assignment);
+    return 'copilot';
+  };
+  await uncertain('github.assignCopilot', true, { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1' }, assign(43));
+  await uncertain('github.assignCopilot', false, { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:2' }, assign(43));
+  await uncertain('github.assignCopilot', true, { pieceId: 'p2', kind: 'assign_copilot', subject: 'assign:p2:1' }, assign(44));
+  store.updatePiece(run.id, 'p1', { blocker: 'effect_uncertain' });
+  store.updatePiece(run.id, 'p2', { blocker: 'reviewer_failed' });
+
+  // p1's second effect is confirmed, but its first stays unknown, so p1 stays blocked; p2 keeps its other blocker.
+  clock.now += 10_000;
+  ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
+  await expect(runner.settle(ctx)).resolves.toEqual([expect.objectContaining({ subject: 'assign:p1:1' })]);
+  expect([find('assign_copilot', 'assign:p1:2')?.state, find('assign_copilot', 'assign:p2:1')?.state]).toEqual(['confirmed', 'confirmed']);
+  expect(store.pieces(run.id).map(({ blocker }) => blocker)).toEqual(['effect_uncertain', 'reviewer_failed']);
+
+  await expect(runner.settle(ctx)).resolves.toEqual([]);
+  expect(find('assign_copilot', 'assign:p1:1')?.state).toBe('confirmed');
+  expect(store.pieces(run.id).map(({ blocker }) => blocker)).toEqual([null, 'reviewer_failed']);
 });
 
 it('confirms a started session by its reserved session ID', async () => {
