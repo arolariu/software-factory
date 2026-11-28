@@ -279,6 +279,33 @@ it('ignores the failure a piece was retried from for 10 minutes', async () => {
   expect(notes()).toEqual([['p1', 'The session crashed.'], ['p1', 'The session crashed.']]);
 });
 
+it("ends a retried piece's turn on its own PR", async () => {
+  const { tick, states, piece, patch, addPull, withPull, session, task, ports, clock } = fixture([planPiece('p1'), planPiece('p2')]);
+  await tick();
+  withPull('p1', 50, 'revising');
+  withPull('p2', 52, 'revising');
+  clock.now += 10_000;
+  for (const id of ['id-1', 'id-3']) Object.assign(task(id), { state: 'failed', updatedAt: clock.now });
+  await tick();
+  expect(states()).toEqual([['p1', 'failed', 'implementer_failed'], ['p2', 'failed', 'implementer_failed']]);
+  for (const id of ['p1', 'p2']) patch(id, { state: 'filed', blocker: null });
+  clock.now += 10_000;
+  await tick();
+  expect(states()).toEqual([['p1', 'implementing', null], ['p2', 'implementing', null]]);
+
+  // The first session also lists another PR that closes the sub-issue; the second session's task is gone.
+  addPull('p1', 51);
+  clock.now += 10_000;
+  Object.assign(task('id-1'), { state: 'idle', updatedAt: clock.now, pullNumbers: [51, 50] });
+  ports.state.tasks = ports.state.tasks.filter(({ id }) => id !== 'id-3');
+  session('id-1').turns.set('mention-p1-retry-2', ended);
+  session('id-3').turns.set('mention-p2-retry-2', ended);
+  await tick();
+  expect(states()).toEqual([['p1', 'in_review', null], ['p2', 'in_review', null]]);
+  expect(piece('p1')).toMatchObject({ prNumber: 50, prUrl: 'https://github.com/org/repo/pull/50', headSha: 'head-50' });
+  expect(piece('p2')).toMatchObject({ prNumber: 52, prUrl: 'https://github.com/org/repo/pull/52', headSha: 'head-52' });
+});
+
 it('assigns an unlinked GitHub-managed piece again on retry', async () => {
   const { tick, states, piece, patch, ports, clock } = fixture([planPiece('p1')], 'github_managed');
   await tick();

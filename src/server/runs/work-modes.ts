@@ -187,9 +187,10 @@ const factoryManaged: Mode = {
     if (sample?.source === 'sdk' && row.usageSource !== 'tasks_api') {
       store.updateSession(row.id, { usageSource: 'sdk', usage: sample.usage });
     }
-    // A revision continues the piece's own pull request; a first turn links one only on full evidence.
-    const pull = piece.state === 'revising'
-      ? await ports.github.pull(piece.prNumber as number)
+    // A piece links at most one pull request: once it has one, every later turn (a revision or a retry) continues it. Only a
+    // first turn links one, and only on full evidence.
+    const pull = piece.prNumber !== null
+      ? await ports.github.pull(piece.prNumber)
       : task && await linkedPull(ctx, piece, task);
     return { kind: 'turn_ended', pull };
   },
