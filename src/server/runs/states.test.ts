@@ -1,0 +1,206 @@
+import { expect, it } from 'vitest';
+import { deriveWorkingState, isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
+import { runStates, type PieceBlocker, type PieceRecord, type RevisionRecord, type RunRecord, type RunState, type WorkMode } from './types.js';
+
+const thirtyMinutes = 30 * 60_000;
+const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord => ({
+  runId: 'run-1', pieceId, ordinal: 1, title: `Piece ${pieceId}`, scope: 'Scope', acceptanceChecks: ['Tests pass'], dependsOn: [],
+  state: 'filed', blocker: null, issueNumber: null, issueId: null, issueUrl: null, prNumber: null, prUrl: null, headSha: null,
+  headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: null, updatedAt: 0, ...patch,
+});
+const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
+  id: 'run-1', requesterId: 'user-1', connectionId: 'conn-1', repoId: 'repo-1', identityId: 'identity-1', connectionGeneration: 1,
+  copilotAccountId: 'copilot-1', repoOwner: 'octo', repoName: 'app', providerRepoId: '81', defaultBranch: 'main',
+  requesterLogin: 'octocat', requesterGithubId: '42', workItemKey: '7', parentIssueNumber: 7, title: 'Fix pagination',
+  issueUrl: 'https://github.com/octo/app/issues/7', workMode: 'factory_managed', implementer: { model: 'gpt-5', reasoningEffort: null },
+  reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, state: 'working', resumeState: null,
+  attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, nextPollAt: 0, createdAt: 0, updatedAt: 0,
+  ...patch,
+});
+const revision = (number: number): RevisionRecord => ({
+  runId: 'run-1', revision: number, plan: { summary: 'Plan', pieces: [] }, decision: null, feedback: null, decidedAt: null, createdAt: 0,
+});
+const idle = { implementerActive: false, reviewerActive: false, now: 0 };
+const failedPiece = piece('p1', { state: 'failed' });
+const failedReview = piece('p2', { state: 'in_review', prNumber: 61, blocker: 'reviewer_failed' });
+const uncertainPiece = piece('p3', { state: 'in_review', prNumber: 62, blocker: 'effect_uncertain' });
+
+it('treats only completed, rejected, stopped and failed runs as terminal', () => {
+  expect(runStates.filter(isTerminal)).toEqual(['completed', 'rejected', 'stopped', 'failed']);
+});
+
+it('completes when every piece is merged or closed', () => {
+  expect(deriveWorkingState([piece('p1', { state: 'merged' }), piece('p2', { state: 'closed' })])).toBe('completed');
+});
+
+it('is ready for review when every remaining piece is ready', () => {
+  expect(deriveWorkingState([piece('p1', { state: 'merged' }), piece('p2', { state: 'ready' }), piece('p3', { state: 'ready' })]))
+    .toBe('ready_for_review');
+});
+
+it.each(['pending', 'filed', 'implementing', 'in_review', 'revising'] as const)('keeps working while a %s piece can progress', (state) => {
+  expect(deriveWorkingState([piece('p1', { state: 'failed' }), piece('p2', { state })])).toBe('working');
+});
+
+it('does not count a piece held by a blocker as working', () => {
+  expect(deriveWorkingState([
+    piece('p1', { state: 'in_review', blocker: 'workflow_approval' }), piece('p2', { state: 'implementing', blocker: 'agent_waiting' }),
+  ])).toBe('needs_attention');
+});
+
+it('derives waiting_for_merge when only merges can unblock', () => {
+  expect(deriveWorkingState([
+    piece('p1', { state: 'merged' }), piece('p2', { state: 'ready' }), piece('p3', { state: 'blocked', dependsOn: ['p1', 'p2'] }),
+  ])).toBe('waiting_for_merge');
+});
+
+it('needs attention when a blocked piece waits on a prerequisite that a merge cannot finish', () => {
+  expect(deriveWorkingState([
+    piece('p1', { state: 'ready' }), piece('p2', { state: 'failed' }), piece('p3', { state: 'blocked', dependsOn: ['p1', 'p2'] }),
+  ])).toBe('needs_attention');
+  expect(deriveWorkingState([
+    piece('p1', { state: 'closed' }), piece('p2', { state: 'blocked', blocker: 'prerequisite_closed', dependsOn: ['p1'] }),
+  ])).toBe('needs_attention');
+});
+
+it('offers plan decisions only while awaiting approval', () => {
+  expect(runActions({ run: run({ state: 'awaiting_approval' }), revisions: [revision(1)], pieces: [] })).toEqual({
+    approve: { available: true }, requestChanges: { available: true }, reject: { available: true },
+    retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' }, recheck: { available: false, reasonCode: 'NOTHING_TO_RECHECK' },
+    stop: { available: true },
+  });
+  const closed = { available: false, reasonCode: 'NOT_AWAITING_APPROVAL' };
+  expect(runActions({ run: run({ state: 'planning' }), revisions: [revision(1)], pieces: [] }))
+    .toMatchObject({ approve: closed, requestChanges: closed, reject: closed });
+});
+
+it('closes change requests at the third revision', () => {
+  const requestChanges = (revisions: RevisionRecord[]) =>
+    runActions({ run: run({ state: 'awaiting_approval' }), revisions, pieces: [] }).requestChanges;
+  expect(requestChanges([revision(1), revision(2)])).toEqual({ available: true });
+  expect(requestChanges([revision(1), revision(2), revision(3)])).toEqual({ available: false, reasonCode: 'REVISION_LIMIT' });
+});
+
+it.each(['PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING'])('offers retry planning when planning needs attention (%s)', (attentionCode) => {
+  expect(runActions({ run: run({ state: 'needs_attention', attentionCode }), revisions: [], pieces: [] }).retryPlanning)
+    .toEqual({ available: true });
+});
+
+it('does not offer retry planning for other attention', () => {
+  const retryPlanning = (state: RunState, attentionCode: string) =>
+    runActions({ run: run({ state, attentionCode }), revisions: [], pieces: [] }).retryPlanning;
+  expect(retryPlanning('needs_attention', 'PIECES_BLOCKED')).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+  expect(retryPlanning('needs_recovery', 'PLANNING_FAILED')).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+});
+
+it('offers recheck for a run in needs_recovery or a piece whose effect is uncertain', () => {
+  const recheck = (state: RunState, pieces: PieceRecord[]) => runActions({ run: run({ state }), revisions: [], pieces }).recheck;
+  const nothing = { available: false, reasonCode: 'NOTHING_TO_RECHECK' };
+  expect(recheck('needs_recovery', [])).toEqual({ available: true });
+  expect(recheck('working', [piece('p1', { state: 'implementing' }), uncertainPiece])).toEqual({ available: true });
+  expect(recheck('working', [piece('p1', { state: 'implementing' })])).toEqual(nothing);
+  expect(recheck('working', [failedPiece, failedReview])).toEqual(nothing);
+});
+
+it('offers stop while the run is active', () => {
+  expect(runActions({ run: run({ state: 'needs_auth' }), revisions: [], pieces: [] }).stop).toEqual({ available: true });
+});
+
+it.each(['completed', 'rejected', 'stopped', 'failed'] as const)('offers nothing in a %s run', (state) => {
+  const terminal = { available: false, reasonCode: 'TERMINAL' };
+  expect(runActions({ run: run({ state }), revisions: [revision(1)], pieces: [failedPiece, failedReview, uncertainPiece] })).toEqual({
+    approve: terminal, requestChanges: terminal, reject: terminal, retryPlanning: terminal, recheck: terminal, stop: terminal,
+  });
+  expect(pieceActions({ run: run({ state }), piece: failedPiece, ...idle }).retryPiece).toEqual(terminal);
+  expect(pieceActions({ run: run({ state }), piece: failedReview, ...idle }).retryReview).toEqual(terminal);
+});
+
+it('disables retries, Recheck and Stop while the run is stopping', () => {
+  const stopping = { available: false, reasonCode: 'ALREADY_STOPPING' };
+  const closed = { available: false, reasonCode: 'NOT_AWAITING_APPROVAL' };
+  expect(runActions({ run: run({ state: 'stopping' }), revisions: [revision(1)], pieces: [failedPiece, failedReview, uncertainPiece] }))
+    .toEqual({ approve: closed, requestChanges: closed, reject: closed, retryPlanning: stopping, recheck: stopping, stop: stopping });
+  expect(pieceActions({ run: run({ state: 'stopping' }), piece: failedPiece, ...idle, implementerActive: true }).retryPiece)
+    .toEqual(stopping);
+  expect(pieceActions({ run: run({ state: 'stopping' }), piece: failedReview, ...idle }).retryReview).toEqual(stopping);
+});
+
+it.each([
+  { state: 'failed' }, { state: 'closed' }, { state: 'implementing', blocker: 'implementer_failed' },
+  { state: 'blocked', blocker: 'prerequisite_closed' },
+] as const)('offers retry piece for a failed or closed piece, or a failed implementer or closed prerequisite (%j)', (patch) => {
+  expect(pieceActions({ run: run(), piece: piece('p1', patch), ...idle }).retryPiece).toEqual({ available: true });
+});
+
+it('does not offer retry piece while the piece progresses', () => {
+  expect(pieceActions({ run: run(), piece: piece('p1', { state: 'in_review', prNumber: 61 }), ...idle }).retryPiece)
+    .toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+});
+
+it('offers retry for a GitHub-managed piece unlinked for 30 minutes', () => {
+  const retryPiece = (workMode: WorkMode, patch: Partial<PieceRecord>, now: number) => pieceActions({
+    run: run({ workMode }), piece: piece('p1', { state: 'implementing', assignedAt: 1_000, ...patch }), ...idle, now,
+  }).retryPiece;
+  const notNeeded = { available: false, reasonCode: 'NOT_NEEDED' };
+  expect(retryPiece('github_managed', {}, 1_000 + thirtyMinutes - 1)).toEqual(notNeeded);
+  expect(retryPiece('github_managed', {}, 1_000 + thirtyMinutes)).toEqual({ available: true });
+  expect(retryPiece('github_managed', { prNumber: 61 }, 1_000 + thirtyMinutes)).toEqual(notNeeded);
+  expect(retryPiece('github_managed', { assignedAt: null }, 1_000 + thirtyMinutes)).toEqual(notNeeded);
+  expect(retryPiece('factory_managed', {}, 1_000 + thirtyMinutes)).toEqual(notNeeded);
+});
+
+it('refuses retry piece while the implementer session is active', () => {
+  expect(pieceActions({ run: run(), piece: piece('p1', { state: 'failed' }), ...idle, implementerActive: true }).retryPiece)
+    .toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
+});
+
+it('offers retry review only after the reviewer failed and is no longer active', () => {
+  const retryReview = (blocker: PieceBlocker | null, reviewerActive: boolean) =>
+    pieceActions({ run: run(), piece: piece('p1', { state: 'in_review', blocker }), ...idle, reviewerActive }).retryReview;
+  expect(retryReview('reviewer_failed', false)).toEqual({ available: true });
+  expect(retryReview('reviewer_failed', true)).toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
+  expect(retryReview(null, false)).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+});
+
+it('labels a GitHub-managed piece implementing without a PR as waiting for GitHub', () => {
+  expect(pieceLabel(piece('p1', { state: 'implementing' }), [], 'github_managed')).toBe('Assigned; waiting for GitHub');
+  expect(pieceLabel(piece('p1', { state: 'implementing', prNumber: 61 }), [], 'github_managed')).toBeNull();
+});
+
+it('has no label for a factory-managed piece implementing without a PR', () => {
+  expect(pieceLabel(piece('p1', { state: 'implementing' }), [], 'factory_managed')).toBeNull();
+});
+
+it('names the first unmerged prerequisite of a blocked piece and the PR to merge', () => {
+  const blocked = piece('p4', { state: 'blocked', dependsOn: ['p1', 'p2', 'p3'] });
+  const pieces = [
+    piece('p1', { state: 'merged', issueNumber: 56, prNumber: 60 }), piece('p2', { state: 'ready', issueNumber: 57, prNumber: 61 }),
+    piece('p3', { state: 'ready', issueNumber: 58, prNumber: 62 }), blocked,
+  ];
+  expect(pieceLabel(blocked, pieces, 'factory_managed')).toBe('Waiting · blocked by #57 (merge PR #61)');
+});
+
+it('leaves out the merge hint while the prerequisite has no open PR', () => {
+  const blocked = piece('p2', { state: 'blocked', dependsOn: ['p1'] });
+  expect(pieceLabel(blocked, [piece('p1', { state: 'implementing', issueNumber: 57 }), blocked], 'factory_managed'))
+    .toBe('Waiting · blocked by #57');
+  expect(pieceLabel(blocked, [piece('p1', { state: 'closed', issueNumber: 57, prNumber: 61 }), blocked], 'factory_managed'))
+    .toBe('Waiting · blocked by #57');
+});
+
+it('has no waiting label once every prerequisite is merged', () => {
+  const blocked = piece('p2', { state: 'blocked', dependsOn: ['p1'] });
+  expect(pieceLabel(blocked, [piece('p1', { state: 'merged', issueNumber: 57, prNumber: 61 }), blocked], 'factory_managed')).toBeNull();
+});
+
+it.each([['none', 'No checks'], ['pending', 'Checks pending'], ['passed', null], ['failed', null]] as const)(
+  'labels a ready piece whose checks are %s', (checks, label) => {
+    expect(pieceLabel(piece('p1', { state: 'ready', prNumber: 61, checks }), [], 'factory_managed')).toBe(label);
+  },
+);
+
+it('labels a piece whose workflow changes need the requester on GitHub', () => {
+  expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61, blocker: 'workflow_approval' }), [], 'factory_managed'))
+    .toBe('Workflow changes need your approval on GitHub');
+  expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61 }), [], 'factory_managed')).toBeNull();
+});
