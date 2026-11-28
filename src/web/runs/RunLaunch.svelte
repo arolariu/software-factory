@@ -100,7 +100,7 @@
     problem = '';
     try {
       const receipt = await startRun(connectionId, input, lifetime);
-      if (receipt.state !== 'planning' || !cleanId.test(receipt.runId)) throw new Error('Unconfirmed receipt');
+      if (receipt.state !== 'planning' || typeof receipt.runId !== 'string' || !cleanId.test(receipt.runId)) throw new Error('Unconfirmed receipt');
       if (starts.current(ticket)) onStarted(receipt.runId);
     } catch (error) {
       if (lifetime.aborted || onAccessLost(error) || !starts.current(ticket)) return;

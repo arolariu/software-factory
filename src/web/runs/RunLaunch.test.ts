@@ -170,31 +170,29 @@ it('notes a same-family reviewer', async () => {
   await expect.element(note).not.toBeInTheDocument();
 });
 
-it('retries with the same startRequestId after a network failure', async () => {
+it.each([
+  ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['a receipt without a runId', () => Response.json({ state: 'planning' }, { status: 202 })],
+  ['a receipt with a null runId', () => Response.json({ runId: null, state: 'planning' }, { status: 202 })],
+  ['a receipt with a numeric runId', () => Response.json({ runId: 42, state: 'planning' }, { status: 202 })],
+  ['a receipt with an unsafe runId', () => Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })],
+  ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
+])('retries with the same startRequestId after %s', async (_outcome, unconfirmed: () => Response | Promise<Response>) => {
   const bodies: string[] = [];
-  const replies = [
-    () => Promise.reject(new TypeError('Failed to fetch')),
-    () => Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 }),
-    () => Response.json({ runId: 'run-3', state: 'planning' }, { status: 202 }),
-  ];
   const { onStarted } = launch(runOptions(), (init) => {
     bodies.push(String(init.body));
-    return replies[bodies.length - 1]!();
+    return bodies.length === 1 ? unconfirmed() : Response.json({ runId: 'run-3', state: 'planning' }, { status: 202 });
   });
-  const retry = page.getByRole('button', { name: 'Retry start' });
   await startButton().click();
-  await expect.element(page.getByText("Start wasn't confirmed. Retrying uses the same request.")).toBeVisible();
-  await retry.click();
-  await vi.waitFor(() => expect(bodies).toHaveLength(2));
   await vi.waitFor(() => {
     expect(onStarted).not.toHaveBeenCalled();
-    expect(target.textContent).toContain('Retry start');
+    expect(target.textContent).toContain("Start wasn't confirmed. Retrying uses the same request.");
   });
-  await retry.click();
+  await page.getByRole('button', { name: 'Retry start' }).click();
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-3'));
   expect(onStarted).toHaveBeenCalledOnce();
-  expect(bodies).toHaveLength(3);
-  expect(new Set(bodies).size).toBe(1);
+  expect(bodies).toHaveLength(2);
+  expect(bodies[1]).toBe(bodies[0]);
 });
 
 it('shows RUN_ALREADY_ACTIVE as text', async () => {
