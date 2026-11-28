@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CloudEvent } from '../../tasks/cloud-launch.js';
-import type { ActivityEvent } from '../types.js';
+import type { ActivityEvent, SessionUsage } from '../types.js';
 import { createSessionPort, type SessionClient } from './sessions.js';
 
 const base = 1_795_860_000_000; // 2026-11-28T10:00:00.000Z
@@ -56,6 +56,10 @@ const endedTurn: CloudEvent[] = [
   { type: 'assistant.message', timestamp: time(3), data: { interactionId: 'planning', turnId: '0', content: 'Done',
     toolRequests: [] } },
   { type: 'assistant.turn_end', timestamp: time(4), data: { turnId: '0' } },
+];
+const endedActivity: ActivityEvent[] = [
+  { kind: 'turn_started', label: 'Turn started', at: base + 2_000 },
+  { kind: 'turn_ended', label: 'Turn ended', at: base + 4_000 },
 ];
 
 it('starts with the reserved session ID and expected login', async () => {
@@ -121,7 +125,7 @@ it('confirms follow-up delivery by client turn ID', async () => {
   expect(client.createSession).not.toHaveBeenCalled();
 });
 
-it('resumes reads and follow-ups without interrupting pending work', async () => {
+it('resumes reads and follow-ups without a resume event or interrupting pending work', async () => {
   const { client, emit, port, session } = fixture();
   session.getEvents.mockResolvedValueOnce(endedTurn);
   await port.readTurn({ sessionId: 'reserved-session', turnId: 'turn-1' });
@@ -131,8 +135,8 @@ it('resumes reads and follow-ups without interrupting pending work', async () =>
   });
   await port.send(followUp);
   expect(client.resumeSession.mock.calls).toEqual([
-    ['reserved-session', expect.objectContaining({ continuePendingWork: true })],
-    ['reserved-session', expect.objectContaining({ continuePendingWork: true })],
+    ['reserved-session', expect.objectContaining({ continuePendingWork: true, suppressResumeEvent: true })],
+    ['reserved-session', expect.objectContaining({ continuePendingWork: true, suppressResumeEvent: true })],
   ]);
 });
 
@@ -211,7 +215,7 @@ it('reads the final assistant message of the turn', async () => {
     { type: 'assistant.message', timestamp: time(17), data: { interactionId: 'later', turnId: '0', content: 'Later reply' } },
   ]);
   await expect(port.readTurn({ sessionId: 'reserved-session', turnId: 'turn-2' })).resolves.toEqual({
-    status: 'ended', text: 'Revised plan', usage: { aiCredits: null, premiumRequests: 2 },
+    status: 'ended', text: 'Revised plan', usage: { aiCredits: 1.5, premiumRequests: 2 },
     activity: [
       { kind: 'turn_started', label: 'Turn started', at: base + 6_000 },
       { kind: 'tool', label: 'Used a tool', at: base + 8_000 },
@@ -294,7 +298,7 @@ it('normalizes tool activity without arguments', async () => {
     tool(17, 'bash'),
   ]);
   await expect(port.readTurn({ sessionId: 'reserved-session', turnId: 'turn-1' })).resolves.toEqual({
-    status: 'ended', text: 'Done', usage: { aiCredits: null, premiumRequests: 2 },
+    status: 'ended', text: 'Done', usage: { aiCredits: 1.5, premiumRequests: 2 },
     activity: [
       { kind: 'turn_started', label: 'Turn started', at: base + 3_000 },
       { kind: 'tool', label: 'Edited files', at: base + 5_000 },
@@ -318,10 +322,21 @@ it.each<[string, () => Promise<unknown>]>([
   session.getEvents.mockResolvedValueOnce(endedTurn);
   session.rpc.usage.getMetrics.mockImplementationOnce(metrics);
   await expect(port.readTurn({ sessionId: 'reserved-session', turnId: 'turn-1' })).resolves.toEqual({
-    status: 'ended', text: 'Done', usage: null,
-    activity: [
-      { kind: 'turn_started', label: 'Turn started', at: base + 2_000 },
-      { kind: 'turn_ended', label: 'Turn ended', at: base + 4_000 },
-    ],
+    status: 'ended', text: 'Done', usage: null, activity: endedActivity,
+  });
+});
+
+it.each<[string, unknown, SessionUsage | null]>([
+  ['an all-zero sample', { aiCreditsStatus: 'complete', totalNanoAiu: 0, totalPremiumRequestCost: 0 }, null],
+  ['AI credits from nano units', { aiCreditsStatus: 'complete', totalNanoAiu: 2_500_000_000, totalPremiumRequestCost: 0 },
+    { aiCredits: 2.5, premiumRequests: 0 }],
+  ['premium requests without AI credits', { aiCreditsStatus: 'partial', totalNanoAiu: 7, totalPremiumRequestCost: 1.5 },
+    { aiCredits: null, premiumRequests: 1.5 }],
+])('reports usage only when a unit was counted (%s)', async (_case, metrics, usage) => {
+  const { port, session } = fixture();
+  session.getEvents.mockResolvedValueOnce(endedTurn);
+  session.rpc.usage.getMetrics.mockResolvedValueOnce(metrics);
+  await expect(port.readTurn({ sessionId: 'reserved-session', turnId: 'turn-1' })).resolves.toEqual({
+    status: 'ended', text: 'Done', usage, activity: endedActivity,
   });
 });

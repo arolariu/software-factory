@@ -7,7 +7,9 @@ import type { ActivityEvent, SessionPort, SessionUsage, TurnRead } from '../type
 
 type Deny = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
 export interface SessionClient extends CloudLaunchClient {
-  resumeSession(sessionId: string, config: { availableTools: []; continuePendingWork: true; onPermissionRequest: () => Deny }):
+  resumeSession(sessionId: string, config: {
+    availableTools: []; continuePendingWork: true; suppressResumeEvent: true; onPermissionRequest: () => Deny;
+  }):
     Promise<{ sessionId: string; getEvents(): Promise<CloudEvent[]>; on(handler: (event: CloudEvent) => void): () => void;
       send(input: { prompt: string; clientTurnId: string }): Promise<string>;
       rpc: { usage: { getMetrics(): Promise<unknown> } } }>;
@@ -17,6 +19,7 @@ type ClassifiedTurn = Exclude<TurnRead, { status: 'ended' }> | Omit<Extract<Turn
 
 // createSdk constructs the SDK's CopilotClient, which also implements resumeSession.
 const createSessionSdk = createSdk as RuntimeFactory<Awaited<ReturnType<typeof createSdk>> & SessionClient>;
+const nanoUnitsPerCredit = 1e9;
 const toolLabels: readonly (readonly [RegExp, string])[] = [
   [/^(?:apply_patch|create|edit)$/, 'Edited files'],
   [/^(?:(?:list|read|stop|write)_)?(?:bash|powershell)$/, 'Ran a command'],
@@ -26,8 +29,9 @@ const toolLabels: readonly (readonly [RegExp, string])[] = [
 const isRoot = ({ agentId, data }: CloudEvent) => !agentId && !data?.parentToolCallId;
 const toolLabel = (name: string) => toolLabels.find(([pattern]) => pattern.test(name))?.[1] ?? 'Used a tool';
 const resume = (client: SessionClient, sessionId: string) => client.resumeSession(sessionId, {
-  // The SDK's default treats pending work as interrupted on resume; a poll must never stop a running turn.
-  availableTools: [], continuePendingWork: true,
+  // Every poll resumes, so resuming must have no side effects: no persisted session.resume event, and the SDK's
+  // default of treating pending work as interrupted must never stop a running turn.
+  availableTools: [], continuePendingWork: true, suppressResumeEvent: true,
   onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
 });
 
@@ -105,9 +109,13 @@ function classify(events: readonly CloudEvent[], turnId: string): ClassifiedTurn
 }
 
 function sessionUsage(raw: unknown): SessionUsage | null {
-  const premiumRequests = readCopilotUsage(raw)?.premiumRequests ?? null;
-  // The codebase has no nano-AIU-to-credit conversion, so AI credits stay unmeasured.
-  return premiumRequests === null ? null : { aiCredits: null, premiumRequests };
+  const sample = readCopilotUsage(raw);
+  if (!sample) return null;
+  const usage = {
+    aiCredits: sample.nanoAiu === null ? null : sample.nanoAiu / nanoUnitsPerCredit, premiumRequests: sample.premiumRequests,
+  };
+  // A fresh runtime may not have counted a remote session's usage, so a sample with no positive unit stays unmeasured.
+  return [usage.aiCredits, usage.premiumRequests].some((value) => value !== null && value > 0) ? usage : null;
 }
 
 async function read(session: CloudSession, turnId: string, cancelled: Promise<never>): Promise<TurnRead> {
