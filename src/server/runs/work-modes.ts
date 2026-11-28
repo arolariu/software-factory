@@ -1,11 +1,11 @@
 import type { SessionPatch } from '../persistence/run-store.js';
-import { verifiedCloudSessionUrl } from '../tasks/cloud-session-link.js';
 import { proceed, refusal, type EffectResult } from './effects-runner.js';
 import { linkEvidence } from './evidence.js';
 import { implementerInstructions, marker } from './instructions.js';
 import type { ImplementerObservation, PhaseContext, WorkModeStrategy } from './phase.js';
+import { verifiedSessionUrl } from './session-url.js';
 import type {
-  ActivityEvent, AgentTask, AgentTaskState, EffectKind, PieceRecord, PullInfo, RevisionRecord, RunRecord, SessionRecord, WorkMode,
+  ActivityEvent, AgentTask, AgentTaskState, EffectKind, PieceRecord, PullInfo, RevisionRecord, SessionRecord, WorkMode,
 } from './types.js';
 import { pickUsage } from './usage.js';
 
@@ -25,6 +25,9 @@ interface Mode {
 }
 
 const discoveryWindowMs = 300_000;
+// How long a follow-up discounts a failure that the task reported before it. A session that never takes the follow-up up
+// must not hold its piece for longer.
+const staleFailureMs = 600_000;
 const recentActivity = 50;
 const working = { kind: 'working' } as const;
 const busy = new Set<AgentTaskState>(['queued', 'in_progress']);
@@ -53,18 +56,6 @@ function instructions(ctx: PhaseContext, piece: PieceRecord, workMode: WorkMode)
   });
 }
 
-// A session URL is stored only once verified: the cloud session's own URL, or its task URL in the run's repository, whose owner
-// and name compare case-insensitively.
-function verifiedUrl(run: RunRecord, sessionId: string, url: string | null): string | null {
-  const cloud = verifiedCloudSessionUrl(sessionId, url);
-  if (cloud !== undefined) return cloud;
-  const root = 'https://github.com/';
-  const task = `/copilot/tasks/${encodeURIComponent(sessionId)}`;
-  const repository = `${encodeURIComponent(run.repoOwner)}/${encodeURIComponent(run.repoName)}`;
-  return url !== null && url.startsWith(root) && url.endsWith(task) &&
-    url.slice(root.length, -task.length).toLowerCase() === repository.toLowerCase() ? url : null;
-}
-
 // Records what the tasks API reported for the session: its state, when it was seen, and its usage once measured.
 function observed(ctx: PhaseContext, row: SessionRecord, task: AgentTask): void {
   const measured = pickUsage(task.usage, null);
@@ -89,13 +80,15 @@ async function linkedPull(ctx: PhaseContext, piece: PieceRecord, task: AgentTask
 
 // A finished state that the task reported before the latest follow-up on its session belongs to the turn before it. It counts
 // only once the task has changed since that follow-up: a retry's (the attempt's assignedAt, once the session row existed), or
-// the review follow-up that a revising piece waits on.
+// the review follow-up that a revising piece waits on. A failure counts anyway once the follow-up is 10 minutes old.
 function current(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord, task: AgentTask): boolean {
   const retried = piece.assignedAt !== null && piece.assignedAt > row.createdAt ? piece.assignedAt : null;
   const followedUp = piece.state === 'revising'
     ? ctx.store.rounds(ctx.run.id, piece.pieceId).findLast(({ state }) => state === 'followed_up')?.updatedAt ?? null
     : null;
-  return [retried, followedUp].every((since) => since === null || task.updatedAt > since);
+  const failure = failedStates.has(task.state);
+  return [retried, followedUp].every((since) =>
+    since === null || task.updatedAt > since || (failure && ctx.now() - since >= staleFailureMs));
 }
 
 // Records the turn's latest tool category when it differs from the piece's latest activity.
@@ -163,7 +156,7 @@ const factoryManaged: Mode = {
         sessionId, branch: run.defaultBranch, model: row.model, reasoningEffort: row.reasoningEffort,
         prompt: instructions(ctx, piece, 'factory_managed'), turnId: row.pendingTurnId as string,
       }, ctx.signal);
-      store.updateSession(row.id, { sessionUrl: verifiedUrl(run, sessionId, sessionUrl) });
+      store.updateSession(row.id, { sessionUrl: verifiedSessionUrl(run, { sessionId, sessionUrl }) });
       return sessionId;
     });
     if (result.status === 'failed') return refused(ctx, piece, attempt, effect, result.code, row);
@@ -220,7 +213,9 @@ const factoryManaged: Mode = {
 // What a linked task's state says about its implementer.
 async function taskState(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord, task: AgentTask):
   Promise<ImplementerObservation> {
-  if (task.state === 'waiting_for_user') return { kind: 'agent_waiting', url: verifiedUrl(ctx.run, task.id, task.url) };
+  if (task.state === 'waiting_for_user') {
+    return { kind: 'agent_waiting', url: verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url }) };
+  }
   if (busy.has(task.state) || !current(ctx, piece, row, task)) return working;
   if (failedStates.has(task.state)) return { kind: 'failed', error: task.error };
   return { kind: 'turn_ended', pull: await ctx.ports.github.pull(piece.prNumber as number) };
@@ -241,7 +236,7 @@ async function discover(ctx: PhaseContext, piece: PieceRecord): Promise<Implemen
         runId: run.id, pieceId: piece.pieceId, role: 'implementer', workMode: 'github_managed', model: run.implementer.model,
         reasoningEffort: null, sessionId: task.id, headSha: null, pendingTurnId: null,
       });
-      store.updateSession(added.id, { sessionUrl: verifiedUrl(run, task.id, task.url) });
+      store.updateSession(added.id, { sessionUrl: verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url }) });
       store.updatePiece(run.id, piece.pieceId, {
         prNumber: pull.number, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef,
       });

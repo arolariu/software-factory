@@ -1,36 +1,41 @@
 import type { PiecePatch } from '../../persistence/run-store.js';
 import type { ImplementerObservation, Phase, PhaseContext } from '../phase.js';
 import { startablePieces } from '../scheduler.js';
-import type { PieceRecord, PieceState, RoundRecord, Verdict } from '../types.js';
+import type { PieceRecord, PieceState, RoundRecord, SessionRole, Verdict } from '../types.js';
 
-const withPull = new Set<PieceState>(['ready', 'in_review', 'revising']);
+const settled = new Set<PieceState>(['merged', 'closed']);
 const observable = new Set<PieceState>(['implementing', 'revising']);
 
-// Retires the piece's implementer row: its session has nothing left to do for the piece, and Retry piece waits for that.
-function retire(ctx: PhaseContext, pieceId: string): void {
-  const row = ctx.store.activeSession(ctx.run.id, 'implementer', pieceId);
-  if (row) ctx.store.updateSession(row.id, { active: false });
+// Retires the piece's active sessions in these roles, which have nothing left to do for it. Retry piece waits until its
+// implementer is retired.
+function retire(ctx: PhaseContext, pieceId: string, roles: readonly SessionRole[]): void {
+  const { run, store } = ctx;
+  for (const { id } of store.sessions(run.id).filter((row) => row.active && row.pieceId === pieceId && roles.includes(row.role))) {
+    store.updateSession(id, { active: false });
+  }
 }
 
 function fail(ctx: PhaseContext, piece: PieceRecord, note: string | null): void {
   const { run, store } = ctx;
   store.atomic(() => {
     store.updatePiece(run.id, piece.pieceId, { state: 'failed', blocker: 'implementer_failed' }, [piece.state]);
-    retire(ctx, piece.pieceId);
+    retire(ctx, piece.pieceId, ['implementer']);
     if (note !== null) store.addActivity(run.id, 'note', note, piece.pieceId);
   });
 }
 
-// 1. A merged or closed pull request settles its piece. One closed without merging blocks the pieces that depend on it.
+// 1. A merged or closed pull request settles its piece, whatever the piece was doing: the requester may merge or close it at
+// any time. Every session of a settled piece is done with it, and one closed without merging blocks the pieces that depend on
+// it.
 async function settle(ctx: PhaseContext): Promise<void> {
   const { run, store, ports: { github } } = ctx;
   const pieces = store.pieces(run.id);
-  for (const piece of pieces.filter(({ state, prNumber }) => prNumber !== null && withPull.has(state))) {
+  for (const piece of pieces.filter(({ state, prNumber }) => prNumber !== null && !settled.has(state))) {
     const pull = await github.pull(piece.prNumber as number);
     if (pull?.state !== 'closed') continue;
     store.atomic(() => {
       store.updatePiece(run.id, piece.pieceId, { state: pull.merged ? 'merged' : 'closed', blocker: null });
-      retire(ctx, piece.pieceId);
+      retire(ctx, piece.pieceId, ['implementer', 'reviewer']);
       if (pull.merged) return;
       for (const dependent of pieces.filter(({ dependsOn }) => dependsOn.includes(piece.pieceId))) {
         store.updatePiece(run.id, dependent.pieceId, { blocker: 'prerequisite_closed' });

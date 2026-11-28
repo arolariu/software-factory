@@ -241,35 +241,15 @@ it('describes the pieces with their labels, review rounds and actions', () => {
   expect(pieces()[1]?.actions.retryPiece).toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
 });
 
-it('shows only verified session URLs', () => {
-  const { store, reads, create } = fixture();
-  const runId = create(42, 1_000);
-  const sessions = [
-    ['planner-1', 'https://github.com/copilot/tasks/planner-1'],
-    ['planner-2', 'https://github.com/copilot/tasks/planner-1'],
-    ['planner-3', 'https://example.com/copilot/tasks/planner-3'],
-    ['planner-4', null],
-  ] as const;
-  for (const [sessionId, sessionUrl] of sessions) {
-    const added = store.addSession(session(runId, null, 'planner', sessionId));
-    store.updateSession(added.id, { sessionUrl, active: false });
-  }
-  store.addSession({ ...session(runId, null, 'planner', 'unused'), sessionId: null });
-  expect(reads.detail(alice, runId).sessions.map(({ url }) => url)).toEqual([
-    'https://github.com/copilot/tasks/planner-1', null, null, null, null,
-  ]);
-});
-
-it("shows agent task URLs only for the run's own repository", () => {
+it("shows a session URL only once it is verified for the run's repository", () => {
   const { store, reads, create } = fixture();
   const runId = create(42, 1_000, { workMode: 'github_managed' });
   working(store, runId);
+  const planner = store.addSession(session(runId, null, 'planner', 'planner-1'));
+  store.updateSession(planner.id, { sessionUrl: 'https://github.com/copilot/tasks/planner-1', active: false });
   const tasks = [
-    ['task-1', 'https://github.com/org/repo/copilot/tasks/task-1'],
-    ['task-2', 'https://github.com/Org/REPO/copilot/tasks/task-2'],
-    ['task-3', 'https://github.com/org/other/copilot/tasks/task-3'],
-    ['task-4', 'https://github.com/org/repo/copilot/tasks/task-1'],
-    ['task-5', 'https://github.com/org/repo/pull/61/copilot/tasks/task-5'],
+    ['task-1', 'https://github.com/Org/REPO/copilot/tasks/task-1'],
+    ['task-2', 'https://github.com/org/other/copilot/tasks/task-2'],
   ] as const;
   for (const [sessionId, sessionUrl] of tasks) {
     const added = store.addSession({ ...session(runId, 'p1', 'implementer', sessionId), workMode: 'github_managed' });
@@ -278,7 +258,7 @@ it("shows agent task URLs only for the run's own repository", () => {
   const detail = reads.detail(alice, runId);
   expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
   expect(detail.sessions.map(({ url }) => url)).toEqual([
-    'https://github.com/org/repo/copilot/tasks/task-1', 'https://github.com/Org/REPO/copilot/tasks/task-2', null, null, null,
+    'https://github.com/copilot/tasks/planner-1', 'https://github.com/Org/REPO/copilot/tasks/task-1', null,
   ]);
 });
 

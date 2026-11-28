@@ -135,6 +135,30 @@ it('merges a PR whose implementer was already retired', async () => {
   expect(states()).toEqual([['p1', 'merged', null]]);
 });
 
+it('retires every session of a piece whose PR merges', async () => {
+  const { tick, states, store, run, withPull } = fixture([planPiece('p1'), planPiece('p2')]);
+  await tick();
+  withPull('p1', 50, 'in_review', { state: 'closed', merged: true });
+  store.addSession({
+    runId: run.id, pieceId: 'p1', role: 'reviewer', workMode: 'factory_managed', model: 'claude-sonnet-4', reasoningEffort: null,
+    sessionId: 'review-p1', headSha: 'head-50', pendingTurnId: 'turn-1',
+  });
+  await tick();
+  expect(states()).toEqual([['p1', 'merged', null], ['p2', 'implementing', null]]);
+  expect(store.sessions(run.id).filter(({ active }) => active).map(({ pieceId, role }) => [pieceId, role]))
+    .toEqual([['p2', 'implementer']]);
+});
+
+it('settles a failed or implementing piece whose PR the requester merged or closed', async () => {
+  const { tick, states, store, run, withPull } = fixture([planPiece('p1'), planPiece('p2'), planPiece('p3', ['p2'])]);
+  await tick();
+  withPull('p1', 50, 'failed', { state: 'closed', merged: true });
+  withPull('p2', 51, 'implementing', { state: 'closed' });
+  await tick();
+  expect(states()).toEqual([['p1', 'merged', null], ['p2', 'closed', null], ['p3', 'blocked', 'prerequisite_closed']]);
+  expect(store.sessions(run.id).filter(({ active }) => active)).toEqual([]);
+});
+
 it('fails a piece whose turn ends without a PR', async () => {
   const { tick, states, rows, notes, session } = fixture([planPiece('p1')]);
   await tick();
@@ -227,7 +251,7 @@ it('sends a piece to review when its turn ends with a PR, and marks an unchanged
   expect(piece('p2')).toMatchObject({ openFindings: null, headSha: 'head-51-revised' });
 });
 
-it('does not fail a retried piece on the failure it was retried from', async () => {
+it('ignores the failure a piece was retried from for 10 minutes', async () => {
   const { tick, states, piece, patch, notes, session, task, clock, withPull } = fixture([planPiece('p1')]);
   await tick();
   withPull('p1', 50, 'revising');
@@ -239,13 +263,17 @@ it('does not fail a retried piece on the failure it was retried from', async () 
   patch('p1', { state: 'filed', blocker: null });
   clock.now += 10_000;
   await tick();
-  expect(piece('p1')).toMatchObject({ state: 'implementing', blocker: null, prNumber: 50, assignedAt: clock.now, attempts: 2 });
+  const retriedAt = clock.now;
+  expect(piece('p1')).toMatchObject({ state: 'implementing', blocker: null, prNumber: 50, assignedAt: retriedAt, attempts: 2 });
   expect(session('id-1').prompts.at(-1)).toEqual({ turnId: 'mention-p1-retry-2', prompt: 'Continue this piece on its pull request.' });
 
   clock.now += 10_000;
   await tick();
+  clock.now = retriedAt + 599_999;
+  await tick();
   expect(states()).toEqual([['p1', 'implementing', null]]);
-  task('id-1').updatedAt = clock.now;
+  // A session that never takes the retry up can't hold the piece longer than that.
+  clock.now = retriedAt + 600_000;
   await tick();
   expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
   expect(notes()).toEqual([['p1', 'The session crashed.'], ['p1', 'The session crashed.']]);

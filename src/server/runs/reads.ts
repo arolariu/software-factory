@@ -4,7 +4,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RunStore } from '../persistence/run-store.js';
-import { verifiedCloudSessionUrl } from '../tasks/cloud-session-link.js';
+import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
 import {
   runLimits, type AgentTaskState, type PieceRecord, type RevisionRecord, type RunRecord, type RunState, type SessionRecord,
@@ -26,24 +26,11 @@ const sessionStates = new Map<AgentTaskState, Session['state']>([
   ['queued', 'queued'], ['in_progress', 'running'], ['waiting_for_user', 'waiting_input'],
 ]);
 const iso = (at: number) => new Date(at).toISOString();
-const githubRoot = 'https://github.com/';
 
 function planView({ revision, plan, decision, feedback }: RevisionRecord): NonNullable<Detail['plan']> {
   const pieces = plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
     ({ id, title, scope, acceptanceChecks, dependsOn }));
   return { revision, summary: plan.summary, pieces, decision, feedback };
-}
-
-// A session link shows only when it is exactly that session's URL: the cloud session form, or the agent task form in the
-// run's repository, whose owner and name compare case-insensitively.
-function verifiedSessionUrl(run: RunRecord, { sessionId, sessionUrl }: SessionRecord): string | null {
-  const cloud = verifiedCloudSessionUrl(sessionId, sessionUrl);
-  if (cloud !== undefined) return cloud;
-  if (!sessionId || !sessionUrl) return null;
-  const task = `/copilot/tasks/${encodeURIComponent(sessionId)}`;
-  const repository = `${encodeURIComponent(run.repoOwner)}/${encodeURIComponent(run.repoName)}`;
-  return sessionUrl.startsWith(githubRoot) && sessionUrl.endsWith(task) &&
-    sessionUrl.slice(githubRoot.length, -task.length).toLowerCase() === repository.toLowerCase() ? sessionUrl : null;
 }
 
 function sessionView(run: RunRecord, session: SessionRecord): Detail['sessions'][number] {

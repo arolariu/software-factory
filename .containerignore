@@ -163,6 +163,8 @@ src/server/runs/**
 !src/server/runs/commands.test.ts
 !src/server/runs/reads.ts
 !src/server/runs/reads.test.ts
+!src/server/runs/session-url.ts
+!src/server/runs/session-url.test.ts
 !src/server/runs/access.ts
 !src/server/runs/access.test.ts
 !src/server/runs/module.ts

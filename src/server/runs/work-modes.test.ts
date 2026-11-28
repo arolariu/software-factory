@@ -292,11 +292,15 @@ it("does not treat the previous session's end as the follow-up's end", async () 
   });
   store.addRound({ runId: run.id, pieceId: 'p1', headSha: 'head-50', reviewerSession: reviewer.id });
   clock.now += 60_000;
+  const followedUpAt = clock.now;
   store.updateRound(run.id, 'p1', 1, { state: 'followed_up', counted: true });
   patch({ state: 'revising' });
-  task.updatedAt = clock.now;
+  task.updatedAt = followedUpAt;
   expect(await github.observe()).toEqual(working);
-  task.updatedAt = clock.now + 1;
+  // Only failures stop being discounted after 10 minutes; an earlier end never counts as the follow-up's.
+  clock.now += 600_000;
+  expect(await github.observe()).toEqual(working);
+  task.updatedAt = followedUpAt + 1;
   expect(await github.observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50 } });
 
   const factory = fixture();
