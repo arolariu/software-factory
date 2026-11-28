@@ -9,7 +9,7 @@ A requester points Software Factory at a GitHub repository they can access and h
 1. A planner proposes how to split the issue into pieces.
 2. The requester approves the plan.
 3. Implementers work on the pieces in parallel.
-4. A reviewer from a different model family checks each pull request until it holds up.
+4. A reviewer checks each pull request until it holds up, using a model from a different family when the account has one.
 
 The run ends with draft PRs that the team reviews and merges. Everything executes on GitHub-hosted Copilot compute, under the requester's own Copilot license and delegated GitHub identity. The factory only coordinates.
 
@@ -22,7 +22,7 @@ Both work modes run on GitHub-hosted compute. In both, the factory plans, holds 
 
 Today the factory starts one opaque Copilot session per issue, with no plan, no roles and no review, and live task execution exists only as a developer trial. Yet the factory exists so that agents can collaborate on issues. The loop that makes that collaboration work is a gated plan, a lead agent with specialist reviewers, a check by a second model and bounded follow-up after the PR opens. Owning the agent runtime would add workers, sandboxing, fleet operations and a long tail of recovery rules. This design keeps the loop and leaves execution to GitHub.
 
-**The proof of concept is ready when** one real issue on an approved, disposable GitHub repository completes a run in each work mode, and in each run:
+**The proof of concept is ready when** one real issue on an approved, disposable GitHub repository completes a run in each work mode, under an account with models from more than one family, and in each run:
 
 - a plan with at least two pieces is approved after one change request;
 - the pieces become sub-issues, including their dependency;
@@ -36,7 +36,7 @@ Today the factory starts one opaque Copilot session per issue, with no plan, no 
 
 **Goals**
 
-- One run per GitHub issue: plan, approval, sub-issues, parallel implementers, review rounds by another model family, and draft PRs ready for the team.
+- One run per GitHub issue: plan, approval, sub-issues, parallel implementers, review rounds by another model family when the account has one, and draft PRs ready for the team.
 - Two work modes, chosen per run: **GitHub-managed** and **factory-managed**. Planning, approval, filing pieces, review and CI approval behave the same way in both.
 - An accurate polled run view for GitHub-managed work and a live run view for factory-managed work, each showing the run's measured cost.
 - Orchestration that survives restarts without duplicating sessions, issues, comments or PRs.
@@ -76,7 +76,7 @@ These were checked against GitHub's documentation on 2026-11-28, except where ma
 | Assigning issues to Copilot | The issues REST and GraphQL APIs assign `copilot-swe-agent` with an `agent_assignment` (`target_repo`, `base_branch`, `custom_instructions`, `custom_agent`, `model`). This requires a user token; GitHub App user-to-server tokens qualify. A fine-grained token needs read and write access to actions, contents, issues and pull requests. Whether Copilot can be assigned shows up in `suggestedActors(capabilities:[CAN_BE_ASSIGNED])`. | GitHub-managed implementers use this, and their follow-ups are `@copilot` mentions. GitHub-managed work needs broader App permissions than factory-managed work. |
 | Sub-issues and dependencies | REST endpoints add, list and reorder sub-issues, and add, list and remove `blocked_by` dependencies. | The approved plan becomes visible structure on GitHub. |
 | Held workflow runs | By default, GitHub doesn't run Actions workflows on commits that Copilot pushes until someone with write access approves them. `POST /repos/{owner}/{repo}/actions/runs/{run_id}/approve` approves a held run, and accepts GitHub App user tokens with Actions: write. GitHub documents it for fork pull requests. GitHub's agentic workflows use it for pull requests that Copilot created, and treat a run as held when its status is `action_required` or `waiting`, or its conclusion is `action_required`. | The factory approves held runs on a piece's PR as the requester, in both work modes (Proof 10). The checks reader treats all three signals as held. |
-| Cloud agent guarantees | The agent pushes only to its own branch: a new `copilot/` branch, or the PR's branch when a follow-up arrives on the PR. It is subject to branch protections and required checks. By default it runs a security check and gets a Copilot code review before it finishes. | The factory needs no sandbox for GitHub runs. Our review adds a second model family on top of GitHub's own review. |
+| Cloud agent guarantees | The agent pushes only to its own branch: a new `copilot/` branch, or the PR's branch when a follow-up arrives on the PR. It is subject to branch protections and required checks. By default it runs a security check and gets a Copilot code review before it finishes. | The factory needs no sandbox for GitHub runs. Our review adds a second model family, when the account has one, on top of GitHub's own review. |
 
 Rules from the existing designs still apply:
 
@@ -147,7 +147,7 @@ After approval, the factory makes these writes in order, all authored by the req
 3. The `blocked_by` dependencies between pieces.
 4. One comment on the parent issue that lists the approved plan and its sub-issues.
 
-Each write is reserved before it is made and confirmed by the ID GitHub returns. If the outcome of creating an issue is uncertain, the factory lists the repository's issues that the requester opened since the reservation, linked to the parent or not, and looks for the piece's marker. For an uncertain comment, it looks for the marker among the parent's comments. It retries only when a complete search finds no marker; an outcome it can't settle stays `needs_recovery`.
+Each write is reserved before it is made and confirmed by the ID GitHub returns. If the outcome of creating an issue is uncertain, the factory lists the repository's issues that the requester opened since the reservation, open or closed and linked to the parent or not, and looks for the piece's marker. For an uncertain comment, it looks for the marker among the parent's comments. It retries only when a complete search finds no marker; an outcome it can't settle stays `needs_recovery`.
 
 ### Implementers
 
@@ -160,7 +160,7 @@ A piece's PR is linked only on evidence from the provider: the task's `pull` art
 
 ### Review rounds
 
-When an implementer's turn ends with a linked PR, the factory starts a reviewer session from the PR's head branch. The reviewer uses a model from a different family than the implementer's, and receives the reviewer instructions, the piece's acceptance checks and the plan summary. It must not change code or create branches or PRs. It ends with a fenced JSON verdict, either `approve` or `changes_requested`, plus findings, each with a `severity`, a `path`, an optional `line`, a `summary` and a `suggestion`.
+When an implementer's turn ends with a linked PR, the factory starts a reviewer session from the PR's head branch. The reviewer uses a model from a different family than the implementer's. When the account has no other family enabled, it uses the same family, and the run says so (see [Portal](#portal)). The reviewer receives the reviewer instructions, the piece's acceptance checks and the plan summary. It must not change code or create branches or PRs. It ends with a fenced JSON verdict, either `approve` or `changes_requested`, plus findings, each with a `severity`, a `path`, an optional `line`, a `summary` and a `suggestion`.
 
 The verdict is tied to the head commit (SHA) it reviewed. If the head moves before the follow-up is sent, the factory discards the verdict and starts a new round on the new head.
 
@@ -196,14 +196,15 @@ Both work modes need Actions: write to approve held runs. Turning off the reposi
 | `filing` | The plan is approved, and the sub-issues, dependencies and plan comment are being created. |
 | `working` | At least one piece is being implemented or reviewed. |
 | `waiting_for_merge` | No piece can progress until the requester merges a PR that another piece depends on. |
-| `ready_for_review` | Every piece is ready (with or without open findings) or merged. |
-| `completed` | Every piece's PR is merged or closed. |
+| `ready_for_review` | Every piece is ready (with or without open findings), merged or closed, and at least one is ready. |
+| `completed` | Terminal: every piece is merged or closed. |
 | `needs_attention` | Blocked on the requester: planning needs a retry, or every remaining piece is blocked. |
 | `needs_auth` | Blocked on the requester: a grant expired or was revoked. |
 | `needs_recovery` | Blocked on the requester: the outcome of an effect on the whole run is uncertain. |
+| `stopping` | **Stop run** was confirmed. No new work starts, and the run waits for its live sessions to end. |
 | `rejected`, `stopped`, `failed` | Terminal. |
 
-Pieces move through `filed`, `blocked`, `implementing`, `in_review`, `revising`, `ready`, and finally `merged` or `closed`. A `closed` piece returns to `implementing` when **Retry piece** opens a replacement PR. `failed` and `needs_recovery` are the exceptions.
+Pieces move through `filed`, `blocked`, `implementing`, `in_review`, `revising`, `ready`, and finally `merged` or `closed`. A `closed` piece counts as settled, but the pieces that depend on it stay blocked. It returns to `implementing` when **Retry piece** opens a replacement PR. `failed` and `needs_recovery` are the exceptions.
 
 A failed implementer session doesn't fail the run. The piece shows the error GitHub reported and offers **Retry piece**, which acts only after the old session is terminal. A piece has at most one open linked PR at a time, and the factory never closes PRs:
 
@@ -224,7 +225,7 @@ A branch that was left behind without a PR stays where it is, for the requester 
 A blocker belongs either to one piece or to the whole run. A piece's blocker stops only that piece, and the other pieces keep going.
 
 - **Piece blockers:** the implementer failed; Copilot is waiting for the requester (`waiting_for_user`); the reviewer failed; a piece effect is uncertain; a prerequisite PR was closed without merging.
-- **Run blockers:** planning failed, or the plan was invalid twice; a grant expired or was revoked; an effect on the whole run (filing pieces) is uncertain.
+- **Run blockers:** planning failed, or the plan was invalid twice; a grant expired or was revoked; an effect on the whole run (a planner session, or a write while filing pieces) is uncertain.
 
 The run moves to `needs_attention` only when planning needs a retry, or when every remaining piece is blocked on the requester.
 
@@ -235,7 +236,7 @@ The requester has these ways out, offered only where they apply:
 | **Retry planning** | Resumes the planner session if it accepts input. Otherwise it starts a new planner session with the last revision and the feedback. Revision numbering continues, and the 3-revision limit still applies. |
 | **Retry review** | Starts a new reviewer session on the current head. |
 | **Retry piece** | Restarts the implementer, as described in the previous table. |
-| **Recheck** | Reruns reconciliation for the effect that `needs_recovery` names. The run continues only when the evidence settles the outcome. |
+| **Recheck** | Reruns reconciliation for the effect that `needs_recovery` names. The run or piece continues only when the evidence settles the outcome. |
 | **Stop run** | Available at any time. |
 
 When Copilot waits for the requester, the piece links the session on GitHub. The factory never answers on the requester's behalf. When a prerequisite PR is closed without merging, the pieces that depend on it stay blocked with that reason. **Retry piece** on the prerequisite opens a replacement PR, and the dependents start once that PR merges.
@@ -277,18 +278,18 @@ Role instructions belong to the factory and are passed with each session, so not
 | Effect | How an uncertain outcome is resolved |
 | --- | --- |
 | Creating a factory-managed session | The session ID is reserved in advance, so the factory looks up that ID. |
-| Creating an issue | The factory looks for the piece's marker among the repository's issues that the requester opened since the reservation, linked to the parent or not. |
+| Creating an issue | The factory looks for the piece's marker among the repository's issues that the requester opened since the reservation, open or closed and linked to the parent or not. |
 | Creating a comment | The factory looks for its marker among the parent's comments. |
 | Assigning Copilot | The factory checks the issue's assignees and the requester's tasks. |
 | Approving a held workflow run | The factory reads the run again, and approves only if it is still held for the same head. |
 
-Anything that can't be proven moves the run to `needs_recovery`, naming the specific effect, and nothing is retried while its outcome is uncertain. After a restart, active runs resume from their stored state, and factory-managed sessions are reattached by ID.
+Anything that can't be proven moves the effect's piece to `needs_recovery`, so the other pieces keep going. A run-wide effect (a planner session, or a write while filing pieces) moves the whole run instead. The blocker names the specific effect, and nothing is retried while its outcome is uncertain. After a restart, active runs resume from their stored state, and factory-managed sessions are reattached by ID.
 
 **Cost.** Each session's usage comes from GitHub's tasks API when GitHub reports it; otherwise it comes from the SDK's usage sample, and never from both. A run's total is the sum of its measured sessions, shown together with the number of sessions that have no measurement. Premium requests and AI credits are reported separately. Neither the run view nor Statistics shows unmeasured usage as zero.
 
 ## Portal
 
-Each row in Open issues keeps two controls: **Start run**, which uses the defaults, and the gear, which opens **Configure run**. The defaults come from Copilot settings, which gain a default work mode and default models.
+Each row in Open issues keeps two controls: **Start run**, which uses the defaults, and the gear, which opens **Configure run**. The defaults come from Copilot settings, which gain a default work mode and default models. **Start run** is unavailable on an issue that has a nonterminal run or is a piece of one; the row says why and links that run.
 
 ```text
 Configure run · #42 Fix pagination on large imports
@@ -298,7 +299,7 @@ Configure run · #42 Fix pagination on large imports
                                           [Cancel]  [Start run]
 ```
 
-An unavailable work mode is shown disabled, with its reason. Only models valid for the selected work mode and account are offered, and everything is checked again at start. If no model from another family is enabled, the reviewer uses the same family and the run view says so.
+An unavailable work mode is shown disabled, with its reason. Only models valid for the selected work mode and account are offered, and everything is checked again at start. If no model from another family is enabled, the reviewer uses the same family. Configure run says so before the run starts, and the run view keeps saying so.
 
 The repository's **Active tasks** pane becomes **Active runs**: one row per nonterminal run, which expands inline into the run view. Two example states of that view:
 
@@ -332,20 +333,31 @@ Every route follows the [shared HTTP rules](2026-11-26-internal-api-design.md#sh
 | Method and path | Contract |
 | --- | --- |
 | `GET /api/connections/{id}/run-options` | Optional `copilotAccountId`. Returns `200 {copilotAccountId, start: Availability, workModes: {github_managed: Availability, factory_managed: Availability}, models: {availability, items: {id, name, family, supportedEfforts, workModes}[]}, limits: {maxPieces, maxParallel, maxPlanRevisions, maxReviewRounds}}`. |
-| `POST /api/connections/{id}/runs` | Takes `StartRun` and returns `202 {runId, state: "planning"}` with `Location: /api/runs/{id}`. Replays return the same receipt. A different request reusing the same ID returns `409 REQUEST_ID_REUSED`, and an active run on the same issue returns `409 RUN_ALREADY_ACTIVE`. |
+| `POST /api/connections/{id}/runs` | Takes `StartRun` and returns `202 {runId, state: "planning"}` with `Location: /api/runs/{id}`. Replays return the same receipt. A different request reusing the same ID returns `409 REQUEST_ID_REUSED`. An issue that already has a nonterminal run returns `409 RUN_ALREADY_ACTIVE`, and an issue that is a piece of one returns `409 PIECE_OF_ACTIVE_RUN`. |
 | `GET /api/connections/{id}/runs` | `state=active`, with cursor and limit. Returns `Page<RunRow>`. |
-| `GET /api/runs/{id}` | Returns `RunDetail`: the state, work mode and models; the current and previous plan revisions; the pieces with their sub-issue, PR, checks and review rounds; the sessions with their role, state, observation time and link; usage; and the actions available now. |
+| `GET /api/runs/{id}` | Returns `RunDetail`: the state, work mode and models, marking a same-family reviewer; the current and previous plan revisions; the pieces with their sub-issue, PR, checks and review rounds; the sessions with their role, state, observation time and link; usage; and the actions available now. |
 | `POST /api/runs/{id}/plan-decisions` | Takes `{requestId, revision, decision: "approve" \| "request_changes" \| "reject", feedback?}` and returns `202 {operationId}`. Returns `409 PLAN_REVISION_CHANGED` or `409 PLAN_DECISION_CLOSED`. |
 | `POST /api/runs/{id}/actions` | Takes `{requestId, action: "retry_planning" \| "retry_review" \| "retry_piece" \| "recheck", pieceId?}` and returns `202 {operationId}`. Returns `409 ACTION_UNAVAILABLE` when the action doesn't apply to the current state, or `409 PIECE_BUSY` while that piece's previous session is still active. |
 | `POST /api/runs/{id}/stop` | Takes `{confirmed: true}` and returns `202 {operationId}`. |
 
-`StartRun` is `{startRequestId, workItemKey, copilotAccountId, workMode: "github_managed" | "factory_managed", implementer?: {model, reasoningEffort?}, reviewer?: {model, reasoningEffort?}}`, and the start fingerprint covers every field. `ActiveSessionSummary` rows gain `runId` and `role`, and `blocker` gains the values `plan_approval`, `checks_approval` and `agent_waiting`.
+The shared schemas gain these shapes, so the server and the portal keep one wire contract:
+
+- `StartRun` is `{startRequestId, workItemKey, copilotAccountId, workMode: "github_managed" | "factory_managed", implementer?: {model, reasoningEffort?}, reviewer?: {model, reasoningEffort?}}`. The start fingerprint covers every field.
+- `RunRow` is `{runId, workItemKey, title, issueUrl, state, workMode, pieceCounts, liveSessions, usage: {measured, unmeasuredSessions}, updatedAt}`, where `pieceCounts` counts the run's pieces by piece state.
+- `OperationView.kind` gains `plan_decision`, `run_action` and `stop_run`, one for each command route. The run view shows what an operation changed.
+- Each `ActiveSessionSummary` session row gets its own `sessionId` and an `owner`, which replaces the required `taskId`:
+  - `{kind: "task", taskId}` for the trial's tasks;
+  - `{kind: "run", runId, pieceId, role}` for a run's sessions, where `pieceId` is `null` for the planner.
+
+  A run session's `workItemKey`, `title` and `issueUrl` name its piece's sub-issue, or the parent issue for the planner. `blocker` gains the values `plan_approval`, `checks_approval` and `agent_waiting`.
+- Issue rows gain `run: {runId, relation: "parent" | "piece"} | null`. While that run is nonterminal, `launch` is unavailable with `RUN_ALREADY_ACTIVE` or `PIECE_OF_ACTIVE_RUN`.
 
 ## Records and invariants
 
 The builder chooses the tables and migrations, but these must hold:
 
 - There is at most one nonterminal run per repository and parent issue, at most one active implementer per piece, and at most one active reviewer per piece and head SHA.
+- An issue that is a piece of a nonterminal run, by the run's records or by the piece's marker, can't be the parent issue of another run.
 - A run's requester, Copilot account, work mode and models are fixed when it starts. Its connection generation moves forward only through a verified reconnect of the same account, and a different account never inherits a run.
 - Plan revisions are append-only. Exactly one revision per run can be approved, and the pieces reference it.
 - Every session row records its role, work mode and model; the task ID that was requested or discovered; the session URL, only once it is verified; the provider's state, with the time it was observed; and usage, with its source.
@@ -418,6 +430,8 @@ The PoC definition in [Intent](#intent) must hold. These fault tests must also p
 - checks that are missing or never complete;
 - Copilot waiting for the requester;
 - unmeasured usage;
+- an account with models from only one family;
+- a start on an issue that is a piece of an active run;
 - a capability missing for only one work mode.
 
 Strict checks and both 95% coverage gates pass.

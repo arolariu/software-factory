@@ -27,7 +27,7 @@ The session role that proposes a run's plan without changing code.
 The session role that delivers one piece as a draft pull request.
 
 **Reviewer**:
-The session role that checks one pull request, using a model from a different family than the implementer's.
+The session role that checks one pull request, using a model from a different family than the implementer's when the account has one.
 _Avoid_: Auditor, checker
 
 **Review round**:

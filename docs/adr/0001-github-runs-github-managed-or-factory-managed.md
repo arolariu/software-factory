@@ -11,10 +11,10 @@ For repositories on GitHub, Software Factory never runs repository code itself. 
 
 Both work modes share the same two layers:
 
-- **The factory is the coordination layer.** It runs a planner session and holds the requester's approval of the plan. Then it files the approved pieces as sub-issues, schedules implementers, runs review rounds with a model from another family, follows up, and approves the workflow runs that GitHub holds on Copilot's pushes, as the requester. It keeps the evidence, receipts and measured cost.
+- **The factory is the coordination layer.** It runs a planner session and holds the requester's approval of the plan. Then it files the approved pieces as sub-issues, schedules implementers, runs review rounds with a model from another family when the account has one, follows up, and approves the workflow runs that GitHub holds on Copilot's pushes, as the requester. It keeps the evidence, receipts and measured cost.
 - **GitHub is the execution layer.** Every session, branch, pull request and check lives there. Every write is made by the requester or by Copilot.
 
-Planning and the review by another model family always run as factory-managed cloud sessions, in both work modes. GitHub's agent tasks API reports state, artifacts and usage, but not what an agent said, and a plan or a verdict has to come back as data.
+Planning and review always run as factory-managed cloud sessions, in both work modes. GitHub's agent tasks API reports state, artifacts and usage, but not what an agent said, and a plan or a verdict has to come back as data.
 
 We chose this so that the factory never owns a sandbox, a worker fleet or a second agent runtime for GitHub work, and so that the team sees the work where it already looks. We offer both work modes because they trade off different things. GitHub-managed work is native to GitHub: it is linked and shown by GitHub's own interface. Factory-managed work gives live progress, direct follow-ups and usage per session.
 
