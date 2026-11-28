@@ -544,16 +544,19 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 
 ## Delivery order
 
-Building starts after #17 merges, so the two efforts never rewrite the same components at once. Each step can then ship on its own *(designer's call)*:
+Building starts after #17 merges, so the two efforts never rewrite the same components at once. Each step ships on its own, but only once what it needs exists. Every screen it replaces, #17's included, keeps working until then *(designer's call)*.
 
-1. **Product truth and identity.** Refresh PRODUCT.md with this persona and scope, and write the surface brief's direction contract. Add the tokens, status families, density levels and type scale. Fix the Statistics repository names.
-2. **The shell.** The rail, top bar, scope picker, command palette, freshness and the needs-you pill, with access checks and per-repository availability. Settings moves under the rail.
-3. **Overview and Runs,** on the runs read model, with live updates.
-4. **Issues and Pull requests** as scope-aware lists, plus New issue and Configure run.
-5. **The run page,** with the plan history, event log, answers and Steer.
-6. **Insights,** replacing Statistics.
-7. **Skills and MCP servers,** behind their capability gates.
-8. **Finish:** the finish review, then DESIGN.md regenerated from the built portal.
+| Step | Ships | Needs first | Replaces |
+| --- | --- | --- | --- |
+| 1 | Product truth and identity: refresh PRODUCT.md, write the surface brief's direction contract, add the tokens, status families, density levels and type scale, fix the Statistics repository names | Nothing | Nothing; restyles today's pages |
+| 2 | The shell: rail, top bar, scope picker, command palette and freshness. Settings moves under the rail. Today's pages and #17's screens render inside it, and the needs-you pill waits for step 3 | Access checks and availability per connection | The header tabs |
+| 3 | Runs and the run page together, with the needs-you pill. Question cards link to GitHub until step 7 | The runs read model, every plan revision in the run detail, and the stored event log | Active Sessions and #17's Active runs pane |
+| 4 | The Overview. A module without data shows "Not measured yet" | Step 3, plus usage samples over time | The home view |
+| 5 | Issues and Pull requests as scope-aware lists, New issue, and Configure run without skills | Issues: write for New issue | Today's workbench and #17's launch control |
+| 6 | Insights | Usage samples over time and the friction counts | Statistics |
+| 7 | Answers and Steer for factory-managed runs | The answer effect | The links to GitHub on question cards |
+| 8 | Skills and MCP servers. Skill choices join Configure run and the Settings defaults; attaching MCP servers stays gated | Personal skill and MCP stores, and skills recorded on run start | Nothing |
+| 9 | Finish: the finish review, then DESIGN.md regenerated from the built portal | Steps 1–8 | Nothing |
 
 ## Acceptance checks
 
