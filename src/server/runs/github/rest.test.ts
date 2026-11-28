@@ -32,21 +32,48 @@ it('sends bearer, accept and API version headers', async () => {
   });
 });
 
+const limitedAt = { now: 1_800_000_000_000 };
+const exhausted = { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000042' };
+
 it('maps 403 with no remaining quota to RATE_LIMITED with retry-after', async () => {
-  const clock = { now: 1_800_000_000_000 };
-  const exhausted = { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000042' };
   const { rest } = setup('ghu_quota', [
     new Response('', { status: 403, headers: exhausted }),
     new Response('', { status: 403, headers: { ...exhausted, 'retry-after': '7' } }),
     new Response('', { status: 429, headers: { ...exhausted, 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT' } }),
     new Response('', { status: 429 }),
-    new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1700000000' } }),
-    new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '12' } }),
-  ], clock);
-  for (const retryAfter of [42, 7, 42, 60, 0]) {
+  ], limitedAt);
+  for (const retryAfter of [42, 7, 42, 60]) {
     await expect(rest.request('GET', '/user')).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter });
   }
-  await expect(rest.request('GET', '/user')).rejects.toMatchObject({ code: 'ACCESS_DENIED', retryAfter: undefined });
+});
+
+it('maps a 403 with retry-after and quota remaining to RATE_LIMITED', async () => {
+  const { rest } = setup('ghu_retry_after', [
+    new Response('', { status: 403, headers: { 'retry-after': '30', 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': '1800000600' } }),
+  ], limitedAt);
+  await expect(rest.request('POST', '/repos/o/n/issues', { body: {} })).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 30 });
+});
+
+it('maps a 403 secondary rate limit without headers to RATE_LIMITED after 60 seconds', async () => {
+  const { rest } = setup('ghu_secondary', [
+    Response.json({ message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.' }, { status: 403 }),
+    Response.json({ message: 'Resource not accessible by integration' }, { status: 403, headers: { 'x-ratelimit-remaining': '12' } }),
+    new Response('<p>secondary rate limit</p>', { status: 403 }),
+  ]);
+  await expect(rest.request('POST', '/repos/o/n/issues/1/comments', { body: {} }))
+    .rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 60, message: 'RATE_LIMITED' });
+  await expect(rest.request('GET', '/user')).rejects.toMatchObject({ code: 'ACCESS_DENIED', retryAfter: undefined, message: 'ACCESS_DENIED' });
+  await expect(rest.request('GET', '/user')).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+});
+
+it('waits at least one second when the reset time has passed', async () => {
+  const { rest } = setup('ghu_past_reset', [
+    new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1700000000' } }),
+    new Response('', { status: 429, headers: { 'retry-after': '0' } }),
+  ], limitedAt);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await expect(rest.request('GET', '/user')).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 1 });
+  }
 });
 
 it('maps 404 and 410 to NOT_FOUND and 422 to INVALID_REQUEST', async () => {
@@ -167,4 +194,26 @@ it('maps GraphQL errors', async () => {
     method: 'POST', body: JSON.stringify({ query: 'query { viewer { login } }', variables: { first: 1 } }),
   }));
   expect(sleep).not.toHaveBeenCalled();
+});
+
+it('maps a GraphQL 200 rate-limit error to RATE_LIMITED with the right retry time', async () => {
+  const { rest } = setup('ghu_graphql_limited', [
+    Response.json({ errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded for user ID 42.' }] },
+      { headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000120' } }),
+    Response.json({ data: null, errors: [{ type: 'RATE_LIMITED' }] }, { headers: { 'retry-after': '30', 'x-ratelimit-remaining': '4000' } }),
+    Response.json({ errors: [{ message: 'You have exceeded a secondary rate limit. Please wait a few minutes.' }] }),
+  ], limitedAt);
+  for (const retryAfter of [120, 30, 60]) {
+    await expect(rest.graphql('query { viewer { login } }', {}))
+      .rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter, message: 'RATE_LIMITED' });
+  }
+});
+
+it('maps GraphQL errors sent with an exhausted quota to RATE_LIMITED', async () => {
+  const { rest } = setup('ghu_graphql_exhausted', [
+    Response.json({ errors: [{ message: 'API rate limit exceeded for user ID 42.' }] }, { headers: exhausted }),
+    Response.json({ data: { viewer: { login: 'requester' } } }, { headers: exhausted }),
+  ], limitedAt);
+  await expect(rest.graphql('query { viewer { login } }', {})).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 42 });
+  expect(await rest.graphql('query { viewer { login } }', {})).toEqual({ viewer: { login: 'requester' } });
 });
