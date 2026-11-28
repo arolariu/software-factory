@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
-import { dispatchCloudTask, probeCloudTask, type CloudEvent, type CloudLaunchClient } from './cloud-launch.js';
+import {
+  dispatchCloudTask, probeCloudTask, startCloudSession, type CloudEvent, type CloudLaunchClient,
+} from './cloud-launch.js';
 
 function fixture() {
   const listeners = new Set<(event: CloudEvent) => void>();
@@ -226,5 +228,38 @@ it('preserves delivery when usage RPC does not complete', async () => {
   await vi.waitFor(() => expect(session.rpc.usage.getMetrics).toHaveBeenCalledOnce());
   controller.abort();
   expect(await pending).toEqual({ sessionId: session.sessionId, usage: null });
+  expect(listeners.size).toBe(0);
+});
+
+it('passes the branch to the cloud repository', async () => {
+  const { client, emit, session } = fixture();
+  session.getEvents.mockResolvedValueOnce([{ type: 'session.start', data: { producer: 'copilot-agent' } }]);
+  session.send.mockImplementationOnce(async ({ clientTurnId }) => {
+    emit({ type: 'user.message', data: { clientTurnId } });
+    return 'message-id';
+  });
+  const repository = { owner: 'example', name: 'disposable', branch: 'copilot/fix-readme' };
+  await expect(startCloudSession(client, { ...request, repository })).resolves.toEqual({ sessionId: 'provided-session' });
+  expect(client.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    cloud: { repository: { owner: 'example', name: 'disposable', branch: 'copilot/fix-readme' } },
+  }));
+});
+
+it('startCloudSession returns the verified session URL without sampling usage', async () => {
+  const { client, emit, session, listeners } = fixture();
+  session.getEvents.mockResolvedValueOnce([
+    { type: 'session.start', data: { producer: 'copilot-agent' } },
+    { type: 'session.info', data: { infoType: 'remote', url: 'https://github.com/copilot/tasks/provided-session' } },
+  ]);
+  session.send.mockImplementationOnce(async ({ clientTurnId }) => {
+    emit({ type: 'user.message', data: { clientTurnId, interactionId: 'interaction' } });
+    emit({ type: 'assistant.turn_start', data: { interactionId: 'interaction', turnId: 'main' } });
+    emit({ type: 'assistant.turn_end', data: { turnId: 'main' } });
+    return 'message-id';
+  });
+  await expect(startCloudSession(client, request)).resolves.toEqual({
+    sessionId: 'provided-session', sessionUrl: 'https://github.com/copilot/tasks/provided-session',
+  });
+  expect(session.rpc.usage.getMetrics).not.toHaveBeenCalled();
   expect(listeners.size).toBe(0);
 });
