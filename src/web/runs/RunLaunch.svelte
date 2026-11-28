@@ -1,0 +1,215 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { ApiDto } from '../../shared/api/schemas.js';
+  import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
+  import { problemCode, requestVersion } from '../portal-read.js';
+  import { reasonText, workModeLabel } from './labels.js';
+  import { readRunOptions, startRun } from './run-api.js';
+
+  type Options = ApiDto<'runOptions'>;
+  type WorkMode = keyof Options['workModes'];
+  type StartRun = ApiDto<'startRun'>;
+  type Launch = Omit<StartRun, 'startRequestId' | 'workItemKey'>;
+
+  let { issue, connectionId, lifetime, onStarted, onAccessLost }: {
+    issue: ApiDto<'issue'>['issue']; connectionId: string; lifetime: AbortSignal;
+    onStarted: (runId: string) => void; onAccessLost: (error: unknown) => boolean;
+  } = $props();
+
+  const panel = new AbortController();
+  const starts = requestVersion();
+  const fieldId = $props.id();
+  const cleanId = new RegExp(`^${opaqueIdSegment}$`);
+  const modes = [
+    ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
+    ['factory_managed', `${workModeLabel.factory_managed} (live sessions)`],
+  ] as const;
+  let options = $state<Options>();
+  let models = $state<Options['models']['items']>([]);
+  let loadFailed = $state(false);
+  let configuring = $state(false);
+  let gear = $state<HTMLButtonElement>();
+  let workMode = $state<WorkMode>('factory_managed');
+  let implementerId = $state('');
+  let effort = $state('');
+  let reviewerId = $state('');
+  let attempt = $state<{ input: StartRun; state: 'starting' | 'retry' }>();
+  let problem = $state('');
+
+  const account = $derived(options?.start.available ? options.copilotAccountId : null);
+  const implementers = $derived(models.filter((model) => model.workModes.includes(workMode)));
+  const implementer = $derived(implementers.find((model) => model.id === implementerId));
+  // Reviewers always run as factory-managed sessions; another family is offered first.
+  const reviewers = $derived.by(() => {
+    const candidates = models.filter((model) => model.workModes.includes('factory_managed'));
+    return [
+      ...candidates.filter((model) => model.family !== implementer?.family),
+      ...candidates.filter((model) => model.family === implementer?.family),
+    ];
+  });
+  const reviewer = $derived(reviewers.find((model) => model.id === reviewerId));
+  const sameFamily = $derived(!!implementer && implementer.family === reviewer?.family);
+  const defaultLaunch = $derived<Launch | undefined>(account && options?.defaults
+    ? { copilotAccountId: account, ...options.defaults } : undefined);
+  const configuredLaunch = $derived<Launch | undefined>(account && implementer && reviewer && options?.workModes[workMode].available ? {
+    copilotAccountId: account, workMode,
+    implementer: { model: implementer.id, ...(effort && { reasoningEffort: effort }) },
+    reviewer: { model: reviewer.id },
+  } : undefined);
+
+  onMount(() => {
+    void loadOptions();
+    return () => {
+      starts.next();
+      panel.abort();
+    };
+  });
+
+  async function loadOptions() {
+    try {
+      const loaded = await readRunOptions(connectionId, null, panel.signal);
+      models = loaded.models.items;
+      options = loaded;
+    } catch (error) {
+      if (!panel.signal.aborted && !onAccessLost(error)) loadFailed = true;
+    }
+  }
+
+  function toggleConfigure() {
+    configuring = !configuring;
+    if (!configuring) return;
+    const defaults = options?.defaults;
+    workMode = defaults?.workMode === 'github_managed' ? 'github_managed' : 'factory_managed';
+    implementerId = defaults?.implementer.model ?? '';
+    effort = defaults?.implementer.reasoningEffort ?? '';
+    reviewerId = defaults?.reviewer.model ?? '';
+  }
+
+  function cancel() {
+    configuring = false;
+    gear?.focus();
+  }
+
+  function begin(launch: Launch) {
+    void send({ startRequestId: crypto.randomUUID(), workItemKey: issue.key, ...launch });
+  }
+
+  async function send(input: StartRun) {
+    const ticket = starts.next();
+    attempt = { input, state: 'starting' };
+    problem = '';
+    try {
+      const receipt = await startRun(connectionId, input, lifetime);
+      if (receipt.state !== 'planning' || !cleanId.test(receipt.runId)) throw new Error('Unconfirmed receipt');
+      if (starts.current(ticket)) onStarted(receipt.runId);
+    } catch (error) {
+      if (lifetime.aborted || onAccessLost(error) || !starts.current(ticket)) return;
+      const code = problemCode(error);
+      if (code) {
+        attempt = undefined;
+        problem = reasonText(code);
+      } else attempt = { input, state: 'retry' };
+    }
+  }
+</script>
+
+{#snippet modelOptions(choices: Options['models']['items'])}
+  <option value="">Choose a model</option>
+  {#each choices as model (model.id)}<option value={model.id}>{model.name}</option>{/each}
+{/snippet}
+
+<div class="run-launch">
+  {#if loadFailed}
+    <p role="alert">Could not check run options. Reopen this issue to try again.</p>
+  {:else if !options}
+    <p class="muted" role="status">Checking run options...</p>
+  {:else if attempt?.state === 'starting'}
+    <button class="primary" type="button" disabled>Starting run...</button>
+  {:else if attempt}
+    {@const input = attempt.input}
+    <p role="status">Start wasn't confirmed. Retrying uses the same request.</p>
+    <button class="primary" type="button" onclick={() => void send(input)}>Retry start</button>
+  {:else}
+    {@const startNote = !options.start.available ? reasonText(options.start.reasonCode)
+      : options.defaults ? '' : 'Choose models in Configure run.'}
+    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+    {#if !configuring}
+      <button class="primary" type="button" disabled={!defaultLaunch} aria-describedby={startNote ? `${fieldId}-start` : undefined}
+        onclick={() => defaultLaunch && begin(defaultLaunch)}>Start run</button>
+    {/if}
+    <button bind:this={gear} class="gear" type="button" aria-label="Configure run" aria-expanded={configuring} onclick={toggleConfigure}>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.2"/><path stroke-width="2.6" stroke-linecap="butt" d="M12 3.4V6m0 12v2.6M3.4 12H6m12 0h2.6M5.92 5.92l1.84 1.84m8.48 8.48 1.84 1.84M5.92 18.08l1.84-1.84m8.48-8.48 1.84-1.84"/></svg>
+    </button>
+    {#if startNote && !configuring}<span class="note" id={`${fieldId}-start`}>{startNote}</span>{/if}
+    {#if configuring}
+      <div class="configure" role="group" aria-labelledby={`${fieldId}-title`}>
+        <p id={`${fieldId}-title`}><strong>Configure run</strong> · {`#${issue.key} ${issue.title}`}</p>
+        <fieldset>
+          <legend>Work mode</legend>
+          <div class="modes">
+            {#each modes as [mode, label] (mode)}
+              {@const availability = options.workModes[mode]}
+              <span class="mode">
+                <label>
+                  <input type="radio" name={`${fieldId}-mode`} checked={workMode === mode} disabled={!availability.available}
+                    aria-describedby={availability.available ? undefined : `${fieldId}-${mode}`} onchange={() => { workMode = mode; }} />
+                  <span>{label}</span>
+                </label>
+                {#if !availability.available}<span class="note" id={`${fieldId}-${mode}`}>{reasonText(availability.reasonCode)}</span>{/if}
+              </span>
+            {/each}
+          </div>
+        </fieldset>
+        {#if !options.models.availability.available}<p class="note">{reasonText(options.models.availability.reasonCode)}</p>{/if}
+        <div class="fields">
+          <div class="field">
+            <label for={`${fieldId}-implementer`}>Implementer model</label>
+            <select id={`${fieldId}-implementer`} bind:value={implementerId} onchange={() => { effort = ''; }}>
+              {@render modelOptions(implementers)}
+            </select>
+          </div>
+          <div class="field">
+            <label for={`${fieldId}-effort`}>Effort</label>
+            <select id={`${fieldId}-effort`} bind:value={effort}>
+              <option value="">Default</option>
+              {#each implementer?.supportedEfforts ?? [] as choice (choice)}<option>{choice}</option>{/each}
+            </select>
+          </div>
+          <div class="field">
+            <label for={`${fieldId}-reviewer`}>Reviewer model</label>
+            <select id={`${fieldId}-reviewer`} bind:value={reviewerId} aria-describedby={sameFamily ? `${fieldId}-family` : undefined}>
+              {@render modelOptions(reviewers)}
+            </select>
+          </div>
+          {#if sameFamily}<span class="note" id={`${fieldId}-family`}>Same family as the implementer.</span>{/if}
+        </div>
+        <div class="actions">
+          <button type="button" onclick={cancel}>Cancel</button>
+          <button class="primary" type="button" disabled={!configuredLaunch}
+            onclick={() => configuredLaunch && begin(configuredLaunch)}>Start run</button>
+        </div>
+      </div>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .run-launch { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; border-block-start: 1px solid var(--line); margin-block: .65rem; padding-block-start: .65rem; }
+  p { margin: 0; overflow-wrap: anywhere; }
+  .problem, .configure { flex-basis: 100%; }
+  .note { color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
+  .gear { display: inline-flex; align-items: center; justify-content: center; inline-size: 34px; padding: 0; }
+  .gear svg { width: 16px; height: 16px; }
+  .gear[aria-expanded='true'] { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
+  .configure { display: grid; gap: .65rem; padding: .65rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
+  fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+  legend { padding: 0; margin-block-end: .25rem; font-weight: 600; }
+  .modes, .fields, .actions { display: flex; flex-wrap: wrap; gap: .45rem 1rem; }
+  .modes { align-items: center; }
+  .mode, .mode label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+  .mode input { min-height: 0; margin: 0; padding: 0; accent-color: var(--action); }
+  .fields { align-items: end; }
+  .field { display: grid; gap: .2rem; min-inline-size: 0; max-inline-size: 100%; }
+  .field select { min-inline-size: 0; }
+  .actions { gap: .5rem; justify-content: flex-end; }
+</style>

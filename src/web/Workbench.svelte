@@ -6,6 +6,7 @@
   import type { ApiDto } from '../shared/api/schemas.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from './portal-read.js';
   import IssueTaskLaunch, { type StartAttempt } from './IssueTaskLaunch.svelte';
+  import RunLaunch from './runs/RunLaunch.svelte';
 
   type Connection = ApiDto<'connections'>['items'][number];
   type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;
@@ -23,6 +24,7 @@
   let selected = $state<Connection>();
   let snapshot = $state<Snapshot>();
   let detail = $state<ApiDto<'issue'>>();
+  let startedRunId = $state<string>();
   let expanded = $state<string>();
   let alert = $state('');
   let detailAlert = $state('');
@@ -100,6 +102,7 @@
     detailVersion.next();
     expanded = undefined;
     detail = undefined;
+    startedRunId = undefined;
     detailAlert = '';
     commentBusy = false;
   }
@@ -293,8 +296,16 @@
                 {#if detail}
                   {@render providerText(detail.description)}
                   {#if detail.issue?.state === 'open'}
-                    <IssueTaskLaunch issue={detail.issue} connectionId={repo.id} attempts={startAttempts} lifetime={lifetime.signal}
-                      onAccessLost={(error) => clearAccess(error, repo)} />
+                    {@const runId = startedRunId ?? detail.issue.runId}
+                    {#if runId === undefined}
+                      <IssueTaskLaunch issue={detail.issue} connectionId={repo.id} attempts={startAttempts} lifetime={lifetime.signal}
+                        onAccessLost={(error) => clearAccess(error, repo)} />
+                    {:else if runId === null}
+                      <RunLaunch issue={detail.issue} connectionId={repo.id} lifetime={lifetime.signal}
+                        onStarted={(id) => { startedRunId = id; }} onAccessLost={(error) => clearAccess(error, repo)} />
+                    {:else}
+                      <p class="run-notice" role="status">A run is active on this issue.</p>
+                    {/if}
                   {/if}
                   {#each detail.comments.items as comment (comment.id)}
                     <div class="comment">{@render providerText(comment.body)}</div>
@@ -359,6 +370,7 @@
   .description :global(p), .description :global(ul), .description :global(ol) { margin-block: .5rem; }
   .description :global(pre), .description :global(table) { display: block; max-width: 100%; overflow-x: auto; }
   .comment { border-block-start: 1px solid var(--line); }
+  .run-notice { margin-block: .65rem; padding-block-start: .65rem; border-block-start: 1px solid var(--line); }
   .meta, .freshness { color: var(--muted); font-size: .86rem; }
   .metadata-term { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
   .freshness { margin: 0; padding: .45rem 1rem; }

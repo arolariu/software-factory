@@ -447,6 +447,97 @@ it.each([200, 403])('ignores a late eligibility response (%i) after closing the 
   expect(target.textContent).not.toContain('Start task');
 });
 
+const runOptions = {
+  copilotAccountId: 'approved-account', start: { available: true },
+  workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+  models: { availability: { available: true }, items: [
+    { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
+    { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
+  ] },
+  defaults: { workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4.5' } },
+  limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
+};
+const runIssue = (key: string, runId: string | null) => {
+  const detail = issueDetail(true);
+  return { ...detail, issue: { ...detail.issue, key, runId } };
+};
+
+it('shows Start run when the issue offers runs', async () => {
+  const taskOptions = vi.fn();
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url === '/api/connections/r.1/run-options') return Response.json(runOptions);
+    if (url.endsWith('/task-options')) taskOptions();
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: 'Configure run' })).toBeVisible();
+  expect(taskOptions).not.toHaveBeenCalled();
+  expect(target.textContent).not.toContain('Start task');
+});
+
+it('clears repository evidence when run options lose access', async () => {
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url === '/api/connections/r.1/run-options') return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await vi.waitFor(() => expect(target.textContent).toContain('Repository access was denied'));
+  expect(target.textContent).not.toContain('Document startup');
+  expect(target.textContent).not.toContain('Could not check run options');
+});
+
+it('keeps the task launcher when runs are not offered', async () => {
+  const runOptionsRead = vi.fn();
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(issueDetail(true));
+    if (url.endsWith('/task-options')) return Response.json(launchOptions);
+    if (url.endsWith('/run-options')) runOptionsRead();
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await expect.element(page.getByRole('button', { name: 'Start task', exact: true })).toBeEnabled();
+  expect(runOptionsRead).not.toHaveBeenCalled();
+  expect(target.textContent).not.toContain('Start run');
+});
+
+it('shows an active run notice', async () => {
+  const notice = 'A run is active on this issue.';
+  const starts = vi.fn(() => Response.json({ runId: 'run-8', state: 'planning' }, { status: 202 }));
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([
+      issue, { ...issue, key: '43', title: 'Index search' }, { ...issue, key: '44', title: 'Cache builds' },
+    ]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', 'run-7'));
+    if (url.endsWith('/issues/43')) return Response.json(runIssue('43', null));
+    if (url.endsWith('/issues/44')) return Response.json(runIssue('44', null));
+    if (url === '/api/connections/r.1/run-options') return Response.json(runOptions);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url === '/api/connections/r.1/runs' && init?.method === 'POST') return starts();
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await expect.element(page.getByText(notice)).toHaveAttribute('role', 'status');
+  expect(target.textContent).not.toMatch(/Start (run|task)/);
+  await press('Index search');
+  await press('Start run');
+  await expect.element(page.getByText(notice)).toBeVisible();
+  expect(starts).toHaveBeenCalledOnce();
+  expect(target.textContent).not.toContain('Start run');
+  await press('Cache builds');
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+  expect(target.textContent).not.toContain(notice);
+});
+
 it('retains the snapshot after a transient list failure but clears it on a late detail access denial', async () => {
   const delayed = Promise.withResolvers<Response>();
   let reads = 0;
