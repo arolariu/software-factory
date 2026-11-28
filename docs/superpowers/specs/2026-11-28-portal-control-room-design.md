@@ -63,7 +63,7 @@ The requester made each decision above; the last three came after a builder revi
 
 - Views of other people's runs, team dashboards, roles or multiple approvers.
 - Shared skill or MCP server libraries.
-- A dark theme, theme picker, custom branding or mobile layouts.
+- A dark theme, theme picker, custom branding or designed mobile layouts. Zoom reflow still applies; see Accessibility.
 - Push notifications, email or chat integrations.
 - A kanban board, canvas or chat as the main surface.
 - Agent transcripts. GitHub keeps the full log; the portal shows event summaries.
@@ -242,7 +242,7 @@ Runs is the full list of the person's runs in scope. It replaces Active Sessions
   - the run's issue number and title;
   - the repository, under All;
   - state, with its family colour and words;
-  - a pieces bar, one segment per piece coloured by its state;
+  - a pieces bar with one segment per piece, filled or outlined by state, beside a count of pieces that are ready or merged, such as "2/3";
   - PRs open and merged;
   - checks, as n of m;
   - credits;
@@ -385,13 +385,13 @@ Existing flows keep their behavior. Their routes may move under `/settings`.
 
 - **Connections:** connect, reconnect or disconnect a repository; its last sync; and the GitHub App permissions each work mode needs (#17). This replaces "Manage connections" in today's workbench.
 - **Copilot:** linked accounts, the default account, the model catalog and quota, and run defaults: work mode, implementer and reviewer models, effort and default skills.
-- **Account:** identity and sign out.
+- **Account:** identity, keyboard shortcuts and sign out.
 - **Factory** (owner only): setup, browser pairing and the GitHub App.
 
 ## Live updates, freshness and access
 
 - **Transport:** the factory pushes changes to open pages over one same-origin event stream (server-sent events, *designer's call*). Without the stream, a visible page polls the existing read endpoints.
-- **In-place updates:** events update values in place. Rows keep their positions while the person's focus is in the list; a "3 updates" chip re-sorts the list on request.
+- **In-place updates:** events update values in place. Rows keep their positions while the person's focus or pointer is in the list, so a live reorder can't move a different run under a click. A "3 updates" chip re-sorts the list on request.
 - **Highlight:** a changed value is highlighted briefly, for at most 600ms, and not at all under reduced motion.
 - **Freshness** shows on every live surface and in the top bar: "Live · 3 s ago", "Polled · 12 s ago", "Stale since 12:52" or "Unavailable".
 - **No state from events alone:** a state change still waits for evidence from the provider, as #17 requires. An event only tells the page to read again.
@@ -403,7 +403,8 @@ Existing flows keep their behavior. Their routes may move under `/settings`.
 
 - **Ctrl K** opens the command palette. It can jump to a page, a repository, a run (by number or title), an issue or a PR. It can also run actions such as Start run on #47, New issue, Switch repository or Stop run; Stop run still asks for confirmation.
 - **Global keys:** `/` focuses search and R opens the repository scope. G followed by O, R, I, P or N goes to Overview, Runs, Issues, Pull requests or Insights. `?` lists all shortcuts.
-- **In lists:** J and K move, Enter opens, X selects, Space opens an issue in place and Esc closes it.
+- **In lists:** J and K move, Enter opens, X selects, Space opens an issue in place and Esc closes it. These keys work only while a list has focus.
+- **Character-key shortcuts:** the global single-character shortcuts (`/`, R, the G sequences and `?`) can be turned off, or set to require a modifier key, in Settings › Account. This meets WCAG 2.1.4, so speech-input users don't trigger navigation by accident.
 - **Safety:** no single key approves, rejects, stops or deletes anything. Those actions need a click, or a confirmation dialog.
 
 ## Status families
@@ -426,11 +427,13 @@ Both "needs your" families appear in Needs you, but only decisions are amber. Th
 | --- | --- | --- | --- |
 | Amber (existing) | `#fff0d7` | `#81410e` | `#c27a1a` |
 | Blue (new) | `#e8eefa` | `#234a8c` | `#2f5fa7` |
-| Green (new) | `#e3f1e7` | `#1d6738` | `#2f7d4a`; `#8cc5a0` for ready pieces |
-| Slate (new) | `#eef0f5` | `#4b5370` | `#b6bacb` |
+| Green (new) | `#e3f1e7` | `#1d6738` | `#2f7d4a`: filled when merged, outlined when ready |
+| Slate (new) | `#eef0f5` | `#4b5370` | `#6c7390`, outlined |
 | Red (existing) | `#fce8ea` | `#bc2634` | `#bc2634` |
 
 The builder verifies that each ink-on-fill pair reaches 4.5:1 and adjusts the ink, not the meaning, if one falls short.
+
+Marks that carry meaning (status marks, pieces-bar segments, chart series) reach 3:1 against their background and their neighbours. Where two marks sit side by side, a 1–2px gap or border separates them. Shape carries state as well as colour: a pieces bar fills merged and working segments, outlines ready and waiting ones, and sits beside a count of pieces that are ready or merged, such as "2/3". Its accessible name lists each piece's state.
 
 ## Visual identity: Production Proof, grown
 
@@ -450,7 +453,7 @@ The builder verifies that each ink-on-fill pair reaches 4.5:1 and adjusts the in
 **Add:**
 
 - **Status families,** as above.
-- **A chart palette:** indigo `#413a9d` for the main series, then blue `#2f5fa7`, lilac `#a9a3e3` and slate `#9aa0bd`. At most four series, each labelled directly. Partial periods use a light fill with a dashed outline.
+- **A chart palette:** indigo `#413a9d` for the main series, then blue `#2f5fa7`, violet `#7c74d6` and slate `#737a96`. Each reaches at least 3.9:1 against white. Use at most four series, each labelled directly, with 1px gaps between adjacent segments. Partial periods use a light fill with a dashed indigo outline.
 - **A type scale.** Font stack: Segoe UI, Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif.
 
   | Role | Size · weight · line height |
@@ -492,12 +495,13 @@ DESIGN.md will be regenerated from the built portal once the build finishes, so 
 
 - **Standard:** WCAG 2.2 AA.
   - Text contrast is at least 4.5:1, including chip ink on its fill.
+  - Marks that carry meaning reach 3:1 against their background and neighbours, as described under Status families.
   - Focus uses the existing 2px Link Blue outline with a 2px offset.
   - Targets are at least 24px.
-- **Not colour alone:** every status chip carries words, and every icon has a name.
-- **Announcements:** changes to the needs-you count and to the pinned item are announced politely. Routine value changes aren't.
+- **Not colour alone:** every status chip carries words, pieces bars differ by shape as well as colour, and every icon has a name.
+- **Announcements:** changes to the needs-you count and to the pinned items are announced politely. Routine value changes aren't.
 - **Charts and keyboard:** every chart has a table. The keyboard reaches every control, and the command palette works with screen readers.
-- **Zoom:** at 200% zoom on a 1080 × 720 window, the layout reflows to one column without horizontal scrolling.
+- **Reflow:** at 320 CSS px wide, for example a 1280px window at 400% zoom, content reflows to one column with no horizontal page scrolling. Below 768 CSS px the rail collapses behind a menu button in the top bar, and wide tables scroll inside their own frames. This is a zoom requirement, not a designed mobile layout.
 
 ## Performance
 
@@ -563,8 +567,10 @@ Building starts after #17 merges, so the two efforts never rewrite the same comp
 - No screen shows 0 for an unmeasured value. Totals that include silent sessions show "≥".
 - A plan decision made against a stale revision is refused, and the page explains why.
 - The keyboard alone can find a run, open it, answer a factory-managed session's question and approve a plan. No single key performs a consequential action.
-- A live update changes a value in place within 1 s and never moves the focused row.
-- Contrast, focus and reduced-motion checks pass for every status family.
+- A live update changes a value in place within 1 s and never moves a row that is under the focus or the pointer.
+- Contrast, focus and reduced-motion checks pass for every status family, and every meaningful mark reaches 3:1.
+- At 320 CSS px wide, no page scrolls horizontally; wide tables scroll inside their own frames.
+- The single-character shortcuts can be turned off or set to require a modifier key.
 - Nothing from another person's runs or connections appears anywhere.
 
 ## Left to the builder
