@@ -44,18 +44,32 @@ export function createRunEngine(deps: {
     store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
   }
 
+  // A stopping run whose sessions can't be observed any more stops at once; the sessions finish on their own. Returns
+  // false when the run isn't stopping.
+  function abandon(runId: string): boolean {
+    return store.atomic(() => {
+      if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
+      for (const { id } of store.sessions(runId).filter(({ active }) => active)) store.updateSession(id, { active: false });
+      return true;
+    });
+  }
+
   function accessLost(runId: string, code: AccessLostCode) {
-    if (code === 'TARGET_GONE') return end(runId, 'failed', 'REPOSITORY_GONE');
     // Removing the connection stops the run; its issues and pull requests stay as they are.
     if (code === 'CONNECTION_REMOVED') return end(runId, 'stopped', 'CONNECTION_REMOVED');
+    // The requester has already stopped the run, so it never waits for a reconnect.
+    if (code !== 'GENERATION_ADVANCED' && abandon(runId)) return;
+    if (code === 'TARGET_GONE') return end(runId, 'failed', 'REPOSITORY_GONE');
     store.block(runId, 'needs_auth', code);
     store.schedule(runId, now() + pollMs.auth);
   }
 
   // An uncertain effect that can't be reconciled blocks its piece, or the whole run when the effect belongs to the run.
-  // Returns false once the run is blocked.
+  // A stopping run makes no new effects, so settling it is best effort and never blocks it. Returns false once the run is
+  // blocked.
   async function settled(ctx: PhaseContext): Promise<boolean> {
     const unknown = await runner.settle(ctx);
+    if (ctx.run.state === 'stopping') return true;
     for (const { pieceId } of unknown) {
       if (pieceId !== null) store.updatePiece(ctx.run.id, pieceId, { blocker: 'effect_uncertain' });
     }
@@ -65,7 +79,8 @@ export function createRunEngine(deps: {
   }
 
   // After a verified reconnect, the effects made under the old generation are reconciled with the new grants first. The
-  // run moves to the new generation only once none of them is left in flight or uncertain.
+  // run moves to the new generation only once none of them is left in flight or uncertain, unless it is stopping and so
+  // makes no new effects.
   async function open(run: RunRecord, signal: AbortSignal | undefined): Promise<PhaseContext | undefined> {
     try {
       return context(run, await access.open(run, signal), signal);
@@ -74,7 +89,8 @@ export function createRunEngine(deps: {
       if (generation === null) throw error;
       const reopened = { ...run, connectionGeneration: generation };
       const ctx = context(reopened, await access.open(reopened, signal), signal);
-      if (!(await settled(ctx)) || effects.unsettled(run.id).some(({ state }) => state !== 'failed')) return undefined;
+      if (!(await settled(ctx))) return undefined;
+      if (run.state !== 'stopping' && effects.unsettled(run.id).some(({ state }) => state !== 'failed')) return undefined;
       store.advanceGeneration(run.id, generation);
       return ctx;
     }
@@ -88,14 +104,17 @@ export function createRunEngine(deps: {
     store.transition(ctx.run.id, workingStates, next, patch);
   }
 
-  // Stopping never closes issues or pull requests: the run waits until no session is queued or in progress.
+  // Stopping never closes issues or pull requests: the run waits until no session is queued or in progress. A run stopped
+  // from a blocked state keeps no attention code.
   async function stop(ctx: PhaseContext) {
     const { run, ports } = ctx;
     for (const session of store.sessions(run.id).filter(({ active }) => active)) {
       const task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
       if (!task || !busyTasks.has(task.state)) store.updateSession(session.id, { active: false });
     }
-    if (store.sessions(run.id).every(({ active }) => !active)) store.transition(run.id, ['stopping'], 'stopped');
+    if (store.sessions(run.id).every(({ active }) => !active)) {
+      store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
+    }
   }
 
   async function dispatch(ctx: PhaseContext) {

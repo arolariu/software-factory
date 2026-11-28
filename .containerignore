@@ -154,6 +154,7 @@ src/server/runs/**
 !src/server/runs/engine.ts
 !src/server/runs/engine.test.ts
 !src/server/runs/fake-ports.ts
+!src/server/runs/fake-ports.test.ts
 !src/server/runs/work-modes.ts
 !src/server/runs/work-modes.test.ts
 !src/server/runs/capabilities.ts

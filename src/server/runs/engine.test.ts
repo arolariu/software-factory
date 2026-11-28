@@ -2,14 +2,16 @@ import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
-import { createRunEffects } from '../persistence/run-effects.js';
+import { createRunEffects, type RunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type RunStore } from '../persistence/run-store.js';
 import { createRunEngine, pollMs } from './engine.js';
-import { createFakePorts, seedRun } from './fake-ports.js';
+import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
 import { marker } from './instructions.js';
 import type { Phase, WorkModeStrategy } from './phase.js';
 import { planning } from './phases/planning.js';
-import { RunAccessLost, type AgentTask, type PieceState, type Plan, type RunAccess, type WorkMode } from './types.js';
+import {
+  RunAccessLost, type AgentTask, type EffectKind, type PieceState, type Plan, type RunAccess, type WorkMode,
+} from './types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -66,6 +68,21 @@ function work(store: RunStore, runId: string, states: readonly PieceState[]) {
   approve(store, runId);
   store.transition(runId, ['filing'], 'working');
   states.forEach((state, index) => store.updatePiece(runId, `p${index + 1}`, { state }));
+}
+
+function uncertain(effects: RunEffects, runId: string, pieceId: string | null, kind: EffectKind, subject: string) {
+  const effect = effects.reserve({ runId, pieceId, kind, subject, generation: 1 });
+  effects.begin(effect.id);
+  effects.uncertain(effect.id, 'PROVIDER_ERROR');
+}
+
+// An active planner session whose task GitHub reports in progress.
+function runningPlanner(store: RunStore, ports: FakePorts, runId: string, sessionId: string) {
+  store.addSession({
+    runId, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: 'high', sessionId,
+    headSha: null, pendingTurnId: null,
+  });
+  ports.state.tasks.push(task(sessionId, 'in_progress'));
 }
 
 it('advances one due run per call and never overlaps', async () => {
@@ -247,12 +264,86 @@ it('stops once no session is queued or in progress', async () => {
   for (const phase of Object.values(phases)) expect(phase).not.toHaveBeenCalled();
 });
 
+it('stops a run from needs_recovery without bouncing back while its effects stay unknown', async () => {
+  const { engine, store, effects, ports, clock, run } = fixture();
+  approve(store, run.id);
+  store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
+  runningPlanner(store, ports, run.id, 'session-1');
+  uncertain(effects, run.id, null, 'create_issue', 'issue:p2');
+  clock.now += 5_000;
+  // These two are due for reconciliation only once the run is stopping.
+  uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
+  await ports.github.createComment(42, `Plan\n\n${marker(run.id, 'comment:plan')}`);
+  for (let lookup = 0; lookup < 3; lookup += 1) ports.fault('github.findIssueByMarker', 'refuse', 'PROVIDER_ERROR');
+  for (let lookup = 0; lookup < 2; lookup += 1) ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
+  clock.now += 5_000;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN' });
+
+  // As the stop command does: the run moves to stopping and is due at once.
+  store.transition(run.id, ['needs_recovery'], 'stopping');
+  store.schedule(run.id, clock.now);
+  clock.now += 5_000;
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('stopping');
+  expect(store.pieces(run.id).map(({ blocker }) => blocker)).toEqual([null, null]);
+  expect(effects.find(run.id, 'post_comment', 'comment:plan')).toMatchObject({ state: 'confirmed', providerRef: '9001' });
+  expect(effects.unsettled(run.id).map(({ subject, state }) => [subject, state])).toEqual([
+    ['issue:p2', 'uncertain'], ['assign:p1:1', 'uncertain'],
+  ]);
+
+  ports.state.tasks[0]!.state = 'completed';
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', attentionCode: null, attentionNote: null });
+  expect(store.sessions(run.id).map(({ active }) => active)).toEqual([false]);
+  expect(store.activity(run.id, 10).filter(({ kind }) => kind === 'state').map(({ label }) => label))
+    .toEqual(['Stopped', 'Stopping', 'Needs recovery', 'Filing']);
+  expect(ports.calls.filter((call) => call === 'github.findIssueByMarker')).toHaveLength(3);
+});
+
+it('ends a stopping run that loses its access and deactivates its sessions', async () => {
+  const { engine, store, ports, open, clock, db, run } = fixture();
+  const losses = [
+    () => open.mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED')),
+    () => open.mockRejectedValueOnce(new RunAccessLost('ACCESS_LOST')),
+    () => open.mockRejectedValueOnce(new RunAccessLost('ACCOUNT_CHANGED')),
+    () => open.mockRejectedValueOnce(new RunAccessLost('TARGET_GONE')),
+    () => ports.fault('tasks.task', 'reauth'),
+    () => ports.fault('tasks.task', 'refuse', 'COPILOT_REAUTH_REQUIRED'),
+  ];
+  for (const [index, lose] of losses.entries()) {
+    const stopping = index === 0 ? run : seedRun(db, store, { parentIssueNumber: 42 + index });
+    runningPlanner(store, ports, stopping.id, `session-${index}`);
+    store.transition(stopping.id, ['planning'], 'stopping');
+    lose();
+    await engine.runNext();
+    expect(store.run(stopping.id)).toMatchObject({ state: 'stopped', attentionCode: null, attentionNote: null });
+    expect(store.sessions(stopping.id).map(({ active }) => active)).toEqual([false]);
+    clock.now += 1;
+  }
+  // The sessions finish on their own.
+  expect(ports.state.tasks.map(({ state }) => state)).toEqual(Array(losses.length).fill('in_progress'));
+});
+
+it('advances the generation of a stopping run without waiting for uncertain effects', async () => {
+  const { engine, store, effects, ports, open, run } = fixture();
+  runningPlanner(store, ports, run.id, 'session-1');
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
+  store.transition(run.id, ['planning'], 'stopping');
+  open.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
+  await engine.runNext();
+  expect(open.mock.calls.map(([opened]) => opened.connectionGeneration)).toEqual([1, 2]);
+  expect(store.run(run.id)).toMatchObject({ state: 'stopping', connectionGeneration: 2 });
+  expect(effects.find(run.id, 'post_comment', 'comment:plan')?.state).toBe('uncertain');
+  expect(ports.calls).toEqual(['tasks.task']);
+});
+
 it('blocks needs_recovery naming an effect that cannot be reconciled', async () => {
   const { engine, store, effects, ports, clock, phases, run } = fixture();
   approve(store, run.id);
-  const effect = effects.reserve({ runId: run.id, pieceId: null, kind: 'create_issue', subject: 'issue:p2', generation: 1 });
-  effects.begin(effect.id);
-  effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  uncertain(effects, run.id, null, 'create_issue', 'issue:p2');
   clock.now += 10_000;
   ports.fault('github.findIssueByMarker', 'refuse', 'PROVIDER_ERROR');
 
@@ -268,9 +359,7 @@ it('blocks needs_recovery naming an effect that cannot be reconciled', async () 
 it('keeps the old generation while an effect made under it cannot be reconciled', async () => {
   const { engine, store, effects, ports, open, clock, phases, run } = fixture();
   approve(store, run.id);
-  const effect = effects.reserve({ runId: run.id, pieceId: null, kind: 'post_comment', subject: 'comment:plan', generation: 1 });
-  effects.begin(effect.id);
-  effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
   clock.now += 10_000;
   open.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
   ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
@@ -291,9 +380,7 @@ it('blocks only the piece whose effect cannot be reconciled', async () => {
   const { engine, store, effects, ports, clock, run } = fixture({ implementing, reviewing });
   work(store, run.id, ['implementing', 'blocked']);
   store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
-  const effect = effects.reserve({ runId: run.id, pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1', generation: 1 });
-  effects.begin(effect.id);
-  effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
   clock.now += 10_000;
   ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
 
