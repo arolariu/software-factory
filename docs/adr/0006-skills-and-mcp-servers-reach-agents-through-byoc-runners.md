@@ -86,4 +86,4 @@ flowchart LR
     RN --> M[microVM: Copilot SDK session<br/>skills, chosen MCP tools,<br/>software-factory tools]
 ```
 
-See the [design](../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md).
+See the [design](../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md) and the [diagrams](../architecture/skill-and-mcp-stores/README.md).

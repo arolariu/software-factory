@@ -1,6 +1,6 @@
 # Skill and MCP server stores, and BYOC runs
 
-**Status:** Proposed for review. Extends [GitHub team runs](2026-11-28-github-team-runs-design.md), the [backend system design](2026-11-26-backend-system-design.md), the [internal API](2026-11-26-internal-api-design.md) and the [desktop management plane](2026-11-27-desktop-management-plane-design.md). The decision is recorded in [ADR 0006](../../adr/0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md), and the words are defined in the [glossary](../../../GLOSSARY.md).
+**Status:** Proposed for review. Extends [GitHub team runs](2026-11-28-github-team-runs-design.md), the [backend system design](2026-11-26-backend-system-design.md), the [internal API](2026-11-26-internal-api-design.md) and the [desktop management plane](2026-11-27-desktop-management-plane-design.md). The decision is recorded in [ADR 0006](../../adr/0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md), the C4 views and flows are in [the diagrams](../../architecture/skill-and-mcp-stores/README.md), and the words are defined in the [glossary](../../../GLOSSARY.md).
 
 ## Intent
 

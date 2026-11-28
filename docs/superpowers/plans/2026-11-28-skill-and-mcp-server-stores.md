@@ -1591,6 +1591,7 @@ Expected: PASS.
 **Files:**
 
 - Modify: `README.md`, adding a **Skill and MCP server stores** section after **Configure delegated identity**
+- Modify: `docs/architecture/skill-and-mcp-stores/skill-and-mcp-stores-c4.excalidraw`, its PNGs and its `README.md`, so what this plan built is drawn as built
 
 **The README section says, in plain sentences:**
 
@@ -1602,25 +1603,33 @@ Expected: PASS.
 
 - [ ] **Step 1: Write the README section**
 
-- [ ] **Step 2: Run every check**
+- [ ] **Step 2: Mark what shipped as built in the diagrams**
+
+In the Excalidraw source, every card this plan built gets a solid border and loses "[planned]" from its title, and each frame's subtitle status changes to match. Team runs, BYOC, the runner and the runner API stay as they are. Export a new PNG of every changed frame, and update the set's status table if it no longer fits.
+
+Run, in Bash: `grep -o '"text": "[^"]*\[planned\][^"]*"' docs/architecture/skill-and-mcp-stores/skill-and-mcp-stores-c4.excalidraw | grep -v '= planned'`
+
+Expected: only work this plan didn't build: the team-runs arrow label in frame 1, and the GitHub-managed and factory-managed cards in frame 8, unless team runs has shipped by then.
+
+- [ ] **Step 3: Run every check**
 
 Run: `npm run check && npm run coverage && npm run build`
 
 Expected: PASS, with both coverage reports at 95% or above for lines, statements, branches and functions.
 
-- [ ] **Step 3: Confirm every new file is allowlisted**
+- [ ] **Step 4: Confirm every new file is allowlisted**
 
 Run: `bash -c 'for f in $(git diff --name-only --diff-filter=A main -- src); do grep -qxF "!$f" .containerignore || echo "missing: $f"; done'`
 
 Expected: no output.
 
-- [ ] **Step 4: Prove the image still builds, where Podman is available**
+- [ ] **Step 5: Prove the image still builds, where Podman is available**
 
 Run: `bash scripts/container-smoke.sh podman "$npm_config_path"`
 
 Expected: the image builds, and the smoke checks pass.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add -A && git commit -m "docs: describe the skill and MCP server stores"
