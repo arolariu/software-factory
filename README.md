@@ -131,7 +131,7 @@ Team runs rely on GitHub and Copilot behavior that only a live repository can co
 - A renamed repository fails its runs.
 - There is no flow to remove a connection yet, and disconnecting holds its runs in Needs auth.
 - Polling costs GitHub API quota: an active run polls every 30 seconds, and a run that waits on you, on reviews or on merges polls every minute. Conditional requests (ETags) are a follow-up.
-- The container smoke wasn't run for this change.
+- Only the Podman container smoke has run for this change; the Rancher Desktop Moby path hasn't.
 
 ## Proving team runs
 
