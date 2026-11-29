@@ -16,6 +16,8 @@ src/shared/api/**
 !src/shared/api/schemas.ts
 !src/shared/api/opaque-id.ts
 !src/shared/api/management-schemas.ts
+!src/shared/api/capability-schemas.ts
+!src/shared/api/capability-schemas.test.ts
 !src/shared/api/schemas.test.ts
 !src/server/
 src/server/**
@@ -90,12 +92,15 @@ src/server/management/**
 src/server/capabilities/**
 !src/server/capabilities/audit.ts
 !src/server/capabilities/audit.test.ts
+!src/server/capabilities/builtins.ts
 !src/server/capabilities/hidden-characters.ts
 !src/server/capabilities/hidden-characters.test.ts
 !src/server/capabilities/mcp-format.ts
 !src/server/capabilities/mcp-format.test.ts
 !src/server/capabilities/skill-format.ts
 !src/server/capabilities/skill-format.test.ts
+!src/server/capabilities/skill-store.ts
+!src/server/capabilities/skill-store.test.ts
 !src/server/capabilities/tool-definitions.ts
 !src/server/capabilities/tool-definitions.test.ts
 !src/server/repositories/
