@@ -41,7 +41,7 @@ const contents = Type.Union([
   Type.Object({ type: Type.Literal('file'), encoding: Type.String(), content: Type.String() }),
   Type.Object({ type: Type.Enum(['symlink', 'submodule']) }), Type.Array(Type.Unknown()),
 ]);
-const comparison = Type.Object({ files: Type.Array(pullFile) });
+const comparison = Type.Object({ files: Type.Optional(Type.Array(pullFile)) });
 const checkRun = Type.Object({ name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText });
 const combinedStatus = Type.Object({
   statuses: Type.Array(Type.Object({
@@ -205,7 +205,8 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     },
     async compare(baseSha, headSha) {
       const data = await lookup(read(comparison, `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
-      if (!data) return { files: [], complete: false };
+      // A comparison GitHub can't make, or sends without its file list, says nothing about what changed.
+      if (!data?.files) return { files: [], complete: false };
       // GitHub lists at most 300 of the files a comparison changes.
       return { files: data.files.map(changedFile), complete: data.files.length < maxComparedFiles };
     },

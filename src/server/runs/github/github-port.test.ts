@@ -373,6 +373,12 @@ it('lists the files changed between two commits', async () => {
   ]);
 });
 
+it('reads a comparison without a file list as incomplete', async () => {
+  const { fetcher, port } = github(Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, commits: [] }));
+  expect(await port.compare('abc', 'def')).toEqual({ files: [], complete: false });
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/compare/abc...def` }]);
+});
+
 it('lists the latest check runs for a commit', async () => {
   const { fetcher, port } = github(Response.json({ total_count: 2, check_runs: [
     { id: 1, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/octo-org/widgets/runs/1' },

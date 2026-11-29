@@ -118,7 +118,8 @@ export interface GitHubPort {
   markReadyForReview(pullNumber: number): Promise<void>;
   // A file's text at a commit; null when the commit has no file at the path.
   fileAt(path: string, ref: string): Promise<string | null>;
-  // The files changed from base to head. GitHub lists at most 300, and a comparison it can't make lists none: neither is complete.
+  // The files changed from base to head. A listing that reaches GitHub's limit of 300 files is incomplete, and so is the empty
+  // one given when GitHub can't compare the commits or leaves the file list out.
   compare(base: string, head: string): Promise<{ files: PullFile[]; complete: boolean }>;
   checkRuns(sha: string): Promise<CheckRun[]>;
   statuses(sha: string): Promise<CommitStatus[]>;
