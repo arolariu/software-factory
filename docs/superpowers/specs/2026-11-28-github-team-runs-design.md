@@ -75,7 +75,7 @@ These were checked against GitHub's documentation on 2026-11-28, except where ma
 | Agent tasks REST API (preview) | Lists and gets tasks with their `state` (`queued`, `in_progress`, `completed`, `failed`, `idle`, `waiting_for_user`, `timed_out`, `cancelled`), their `artifacts` (a PR ID or branch refs), and `sessions[]` with model, timestamps, `usage` (`ai_credits` or `premium_requests`) and an error message. Only user-to-server tokens are accepted. **It returns no agent output.** `POST …/tasks` is limited to Copilot Business and Enterprise, and accepts `create_pull_request`, `base_ref` and `head_ref`. | In both work modes, the tasks API is the source of truth for state, artifacts and usage. Plans and review verdicts can't come back through it, so the planner and the reviewer always run as SDK sessions. |
 | Assigning issues to Copilot | The issues REST and GraphQL APIs assign `copilot-swe-agent` with an `agent_assignment` (`target_repo`, `base_branch`, `custom_instructions`, `custom_agent`, `model`). This requires a user token; GitHub App user-to-server tokens qualify. A fine-grained token needs read and write access to actions, contents, issues and pull requests. Whether Copilot can be assigned shows up in `suggestedActors(capabilities:[CAN_BE_ASSIGNED])`. | GitHub-managed implementers use this, and their follow-ups are `@copilot` mentions. GitHub-managed work needs broader App permissions than factory-managed work. |
 | Sub-issues and dependencies | REST endpoints add, list and reorder sub-issues, and add, list and remove `blocked_by` dependencies. | The approved plan becomes visible structure on GitHub. |
-| Held workflow runs | By default, GitHub doesn't run Actions workflows on commits that Copilot pushes until someone with write access approves them. `POST /repos/{owner}/{repo}/actions/runs/{run_id}/approve` approves a held run, and accepts GitHub App user tokens with Actions: write. GitHub documents it for fork pull requests. GitHub's agentic workflows use it for pull requests that Copilot created, and treat a run as held when its status is `action_required` or `waiting`, or its conclusion is `action_required`. | The factory approves held runs on a piece's PR as the requester, in both work modes (Proof 10). The checks reader treats all three signals as held. |
+| Held workflow runs | By default, GitHub doesn't run Actions workflows on commits that Copilot pushes until someone with write access approves them. `POST /repos/{owner}/{repo}/actions/runs/{run_id}/approve` approves a held run, and accepts GitHub App user tokens with Actions: write. GitHub documents it for fork pull requests. GitHub's agentic workflows use it for pull requests that Copilot created, and treat a run as held when its status is `action_required` or `waiting`, or its conclusion is `action_required`. | The factory approves held runs (`action_required`) on a piece's PR as the requester, in both work modes (Proof 10). A `waiting` run is a deployment gate: the checks reader treats it as awaiting approval, and the factory never approves it. |
 | Cloud agent guarantees | The agent pushes only to its own branch: a new `copilot/` branch, or the PR's branch when a follow-up arrives on the PR. It is subject to branch protections and required checks. By default it runs a security check and gets a Copilot code review before it finishes. | The factory needs no sandbox for GitHub runs. Our review adds a second model family, when the account has one, on top of GitHub's own review. |
 
 Rules from the existing designs still apply:
@@ -198,7 +198,7 @@ Both work modes need Actions: write to approve held runs. Turning off the reposi
 | `waiting_for_merge` | No piece can progress until the requester merges a PR that another piece depends on. |
 | `ready_for_review` | Every piece is ready (with or without open findings), merged or closed, and at least one is ready. |
 | `completed` | Terminal: every piece is merged or closed. |
-| `needs_attention` | Blocked on the requester: planning needs a retry, or every remaining piece is blocked. |
+| `needs_attention` | Blocked on the requester: planning needs a retry or an answer, every remaining piece is blocked, or team runs are turned off for the run. |
 | `needs_auth` | Blocked on the requester: a grant expired or was revoked. |
 | `needs_recovery` | Blocked on the requester: the outcome of an effect on the whole run is uncertain. |
 | `stopping` | **Stop run** was confirmed. No new work starts, and the run waits for its live sessions to end. |
@@ -210,7 +210,7 @@ A failed implementer session doesn't fail the run. The piece shows the error Git
 
 | Situation | GitHub-managed | Factory-managed |
 | --- | --- | --- |
-| No linked PR yet | Unassign Copilot, then assign it again, which creates a new task. | Start a new implementer session. |
+| No linked PR yet | Unassign Copilot, then assign it again, which creates a new task. | Start a new implementer session. If the last session opened a PR that doesn't close the sub-issue, resume that session to link it instead, so the piece never gets a second open PR. |
 | A PR is already linked | Post an `@copilot` mention on the linked PR. | Resume the original session if it accepts input. Otherwise, once Proof 9 passes, start a new session from the PR's head branch. Until then the piece stays blocked and links the PR. |
 | The linked PR was closed without merging | Unassign Copilot, then assign it again, which creates a new task and a replacement PR. | Start a new implementer session from the default branch, which opens a replacement PR. |
 
@@ -227,7 +227,7 @@ A blocker belongs either to one piece or to the whole run. A piece's blocker sto
 - **Piece blockers:** the implementer failed; Copilot is waiting for the requester (`waiting_for_user`); the reviewer failed; a piece effect is uncertain; a prerequisite PR was closed without merging.
 - **Run blockers:** planning failed, or the plan was invalid twice; a grant expired or was revoked; an effect on the whole run (a planner session, or a write while filing pieces) is uncertain.
 
-The run moves to `needs_attention` only when planning needs a retry, or when every remaining piece is blocked on the requester.
+The run moves to `needs_attention` only when planning needs a retry, when every remaining piece is blocked on the requester, or when team runs are turned off for it. Turning team runs off for a run's repository or work mode holds the active run until they are on again, when it resumes where it was.
 
 The requester has these ways out, offered only where they apply:
 
@@ -239,7 +239,7 @@ The requester has these ways out, offered only where they apply:
 | **Recheck** | Reruns reconciliation for the effect that `needs_recovery` names. The run or piece continues only when the evidence settles the outcome. |
 | **Stop run** | Available at any time. |
 
-When Copilot waits for the requester, the piece links the session on GitHub. The factory never answers on the requester's behalf. When a prerequisite PR is closed without merging, the pieces that depend on it stay blocked with that reason. **Retry piece** on the prerequisite opens a replacement PR, and the dependents start once that PR merges.
+When Copilot waits for the requester, the piece links the session on GitHub. The factory never answers on the requester's behalf. A planner waiting for the requester keeps being checked, so planning goes on once its turn ends. When a prerequisite PR is closed without merging, the pieces that depend on it stay blocked with that reason. **Retry piece** on the prerequisite opens a replacement PR, and the dependents start once that PR merges.
 
 A run becomes `failed` only when it can't continue under its own binding: the parent issue or the repository is gone, or only a different account could act for it. If a request for changes can't resume the planner session after a long wait, the factory starts a new planner session with the last revision and the feedback. That attempt counts toward the revision limit.
 
@@ -283,7 +283,7 @@ Role instructions belong to the factory and are passed with each session, so not
 | Assigning Copilot | The factory checks the issue's assignees and the requester's tasks. |
 | Approving a held workflow run | The factory reads the run again, and approves only if it is still held for the same head. |
 
-Anything that can't be proven moves the effect's piece to `needs_recovery`, so the other pieces keep going. A run-wide effect (a planner session, or a write while filing pieces) moves the whole run instead. The blocker names the specific effect, and nothing is retried while its outcome is uncertain. After a restart, active runs resume from their stored state, and factory-managed sessions are reattached by ID.
+Anything that can't be proven moves the effect's piece to `needs_recovery`, so the other pieces keep going. A run-wide effect (a planner session, or a write while filing pieces) moves the whole run instead. The blocker names the specific effect, and nothing is retried while its outcome is uncertain. An effect proven absent is attempted at most three times; after that it fails, and the piece or run offers its retry action. After a restart, active runs resume from their stored state, and factory-managed sessions are reattached by ID.
 
 **Cost.** Each session's usage comes from GitHub's tasks API when GitHub reports it; otherwise it comes from the SDK's usage sample, and never from both. A run's total is the sum of its measured sessions, shown together with the number of sessions that have no measurement. Premium requests and AI credits are reported separately. Neither the run view nor Statistics shows unmeasured usage as zero.
 

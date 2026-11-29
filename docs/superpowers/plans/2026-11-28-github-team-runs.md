@@ -563,7 +563,7 @@ runDefaults: runDefaultsBody,
 
 Changes to existing schemas:
 - `issueRow` gains `runId: Type.Optional(nullable(id))`, the issue's nonterminal run.
-- Each `activeSessions.sessions[]` item gains `runId: Type.Optional(id)` and `role: Type.Optional(names('planner', 'implementer', 'reviewer'))`. Its `blocker` enum gains `'plan_approval'`, `'checks_approval'` and `'agent_waiting'`.
+- Each `activeSessions.sessions[]` item gains `runId: Type.Optional(id)`, `role: Type.Optional(names('planner', 'implementer', 'reviewer'))` and `connectionId: Type.Optional(id)`. Its `blocker` enum gains `'plan_approval'`, `'checks_approval'` and `'agent_waiting'`.
 - `statistics` gains `runs: Type.Optional(object({ active: count, completed: count, deliveredPrs: count, usage: runUsage }))`.
 
 Stop reuses the existing `confirmed` body. Decisions, actions and stop reuse `operationAccepted`.
@@ -1490,12 +1490,13 @@ export function createRunReads(deps: { store: RunStore; effects: RunEffects;
 - **`act`:**
   - An action that isn't available → `ACTION_UNAVAILABLE`.
   - `retry_piece` with an active implementer → `PIECE_BUSY`.
-  - **`retry_planning`:** deactivate the planner, then move from `needs_attention` to `planning`, clearing attention and `planCorrectionUsed`.
+  - **`retry_planning`:** deactivate the planner, then move from `needs_attention` to `planning`, clearing attention and `planCorrectionUsed`. A planner waiting for the requester (`PLANNER_WAITING`) is kept, and the run only returns to `planning`.
   - **`retry_review`:** clear the `reviewer_failed` blocker.
   - **`retry_piece`:** set the piece to `filed` and clear its blocker.
     - A `closed` piece also has its PR fields, `roundsUsed`, `openFindings` and `checks` cleared.
     - Dependents blocked with `prerequisite_closed` have that blocker cleared.
   - **`recheck`:** release every `failed` effect, clear `effect_uncertain` blockers, and resume a `needs_recovery` run.
+  - `retry_review`, `retry_piece` and `recheck` also resume a run parked in `needs_attention` (`PIECES_BLOCKED`).
   - Every action records a receipt and schedules the run now.
 - **`stop`.** A terminal run → `ACTION_UNAVAILABLE`. Otherwise move to `stopping`, returning a new operation ID each time.
 

@@ -96,6 +96,43 @@ Ctrl+C drains Factory and removes its temporary database; it does not stop upstr
 
 The portal's Active Sessions and Statistics screens distinguish an unavailable backend from a verified empty result. They do not discover sessions, launch work, or estimate unmeasured usage.
 
+## Team runs
+
+A team run hands one open GitHub issue to a team of Copilot cloud agents. A planner proposes pieces, you approve the plan, implementers open one draft pull request per piece, and a reviewer from another model family checks each one. Runs are available in the normal hosted and desktop startup, not in the developer trials. The [design](docs/superpowers/specs/2026-11-28-github-team-runs-design.md) describes them in full.
+
+### Enable team runs
+
+In Settings, the Factory owner sets **Team runs** to **Factory-managed only** or **GitHub-managed and factory-managed**, and lists the numeric GitHub IDs of the repositories allowed for team runs (`gh api repos/OWNER/REPO --jq .id`). Turning team runs off, removing a repository from the list, or turning off GitHub-managed work holds each affected active run in Needs attention. A held run resumes where it was once runs are offered again, and **Stop run** stays available.
+
+### GitHub App permissions
+
+Add these repository permissions to the GitHub App, then accept them on each installation:
+
+- Issues: read and write;
+- Pull requests: read and write;
+- Actions: read and write, to approve the workflow runs that GitHub holds on Copilot's pushes;
+- Contents: read and write, for GitHub-managed work;
+- Checks: read;
+- Commit statuses: read;
+- Agent tasks: read;
+- Metadata: read.
+
+### Run the proofs
+
+Team runs rely on GitHub and Copilot behavior that only a live repository can confirm. Run the ten proofs described in [Proving team runs](#proving-team-runs) before you enable a work mode.
+
+### Known limits
+
+- GitHub has no API to stop a cloud session, so a stopping run waits for its sessions to end. Proof 8 records whether the SDK's `abort()` stops one.
+- Starting a new session on an existing pull request waits for Proof 9. Until then, a piece whose session can't take a follow-up stays blocked and links its pull request.
+- Only Proof 5 checks the model that GitHub-managed work runs on.
+- A run only advances while the Factory runs. Its sessions keep working on GitHub meanwhile.
+- Copilot entitlement is only known when a session starts, so an account without it fails at its first planner session.
+- A renamed repository fails its runs.
+- There is no flow to remove a connection yet, and disconnecting holds its runs in Needs auth.
+- Polling costs GitHub API quota: an active run polls every 30 seconds, and a run that waits on you, on reviews or on merges polls every minute. Conditional requests (ETags) are a follow-up.
+- The container smoke wasn't run for this change.
+
 ## Proving team runs
 
 Team runs rely on GitHub and Copilot behavior that only a live repository can confirm. On a development host, run `npm run build`, then run the ten proofs from the design against one disposable repository. You need:
@@ -121,16 +158,16 @@ The terminal asks you to type `run proofs on OWNER/REPOSITORY`, then to approve 
 | 2 | A factory-managed implementer's task lists a draft pull request that closes its sub-issue. If the session only pushes a branch, the proof fails and says so. |
 | 3 | A reviewer session on the pull request's branch returns a valid verdict, leaves the head unchanged, and its task lists no pull request or branch. |
 | 4 | Resuming the implementer with findings moves the head of the same pull request. |
-| 5 | Sub-issues and a dependency are created, Copilot is assigned with a model and instructions, its task links to a pull request that closes the sub-issue, and an `@copilot` comment moves that pull request's head. When the agent tasks API reports the models of the task's sessions, the requested model must be among them; the receipt says whether they were reported. |
-| 6 | In both work modes, the agent tasks API reports usage for the sessions of Proofs 1 to 5, in the same credit units as the SDK's samples. |
+| 5 | Sub-issues and a dependency are created, Copilot is assigned with a model and instructions, its task links to a pull request that closes the sub-issue, and an `@copilot` comment moves that pull request's head. When the agent tasks API reports the models of the task's sessions, the requested model must be among them; the receipt says whether they were reported, and whether the comment was taken up in the same task (`sameTask`). |
+| 6 | In both work modes, the agent tasks API reports usage for the sessions of Proofs 1 to 5, in the same credit units as the SDK's samples. At least one session must report usage from both sources, so the units are compared. |
 | 7 | Three implementer sessions are in progress at once within 10 minutes. |
 | 8 | Aborting a running session through the SDK brings its task to a terminal state within 5 minutes. |
 | 9 | A new session started on the pull request's head branch commits to it, and its task lists no other pull request. |
-| 10 | A held workflow run is approved and leaves the held state, and the checks read awaiting approval, then pending (even before the approved runs create their check runs), then the runs' outcome. |
+| 10 | A held workflow run is approved and leaves the held state, and the checks read awaiting approval before the approval, then pending (even before the approved runs create their check runs), then the runs' outcome. The receipt records which signal held the run; a run that only waits as a deployment, which Factory never approves, fails the proof. |
 
 Every proof that waits for a turn also checks how polling behaves: each read resumes the session from a fresh SDK runtime, so the session's events must gain no `session.resume` events, and a later read must show the same final reply. The receipt also records the turn's shape: split assistant messages, missing interaction IDs and out-of-order events. Proof 10 never approves a run on a pull request that changes `.github/workflows/` or whose file list is incomplete.
 
-Each proof waits for up to 30 minutes. A full run starts about ten billable cloud sessions, and they can go on working, and open pull requests, after their proof ends. The receipt file is a JSON array, rewritten after each proof. Each receipt holds the proof's number, title, `passed`, `observedAt` and `problem`, and evidence made only of IDs, URLs, states, counts, SHAs and credit amounts, never tokens or prompt text. The command exits 0 when every selected proof passed, 1 when any failed or the token, account or repository was refused, and 2 for a usage error or a declined confirmation. A failed proof disables only what depends on it. The proof entry point is left out of the production image and the staged Windows runtime.
+Each proof waits for up to 30 minutes. A full run starts about ten billable cloud sessions, and they can go on working, and open pull requests, after their proof ends. The receipt file is a JSON array, rewritten after each proof. Each receipt holds the proof's number, title, `passed`, `observedAt` and `problem`, and evidence made only of IDs, URLs, states, counts, SHAs and credit amounts, never tokens or prompt text. The command exits 0 when every selected proof passed; 1 when any proof failed, or the token, account, repository or model was refused; and 2 for a usage error, a declined confirmation or an unwritable receipt. A failed proof disables only what depends on it. The proof entry point is left out of the production image and the staged Windows runtime.
 
 ## Test coverage
 
