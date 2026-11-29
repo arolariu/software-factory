@@ -15,7 +15,8 @@ import { createAgentTasks } from '../github/agent-tasks.js';
 import { createGitHubPort } from '../github/github-port.js';
 import { createGitHubRest, payload, type GitHubRest } from '../github/rest.js';
 import { pickReviewer } from '../models.js';
-import { proofs, type ProofContext, type ProofReceipt } from './proof-steps.js';
+import type { GitHubPort } from '../types.js';
+import { proofs, type ProofContext, type ProofReceipt, type TaskArtifact } from './proof-steps.js';
 
 type Deny = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
 export interface SessionToolsClient {
@@ -39,9 +40,20 @@ const createToolsSdk = createSdk as RuntimeFactory<Awaited<ReturnType<typeof cre
 const deadlineMs = 1_800_000;
 const readTimeoutMs = 30_000;
 const agentTasksVersion = '2026-03-10';
+const databaseId = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const taskSessions = Type.Object({
   sessions: Type.Optional(Type.Array(Type.Object({ model: Type.Optional(Type.Union([Type.String(), Type.Null()])) }))),
 });
+const taskArtifactList = Type.Object({
+  artifacts: Type.Optional(Type.Array(Type.Object({
+    type: Type.String(), data: Type.Object({ id: Type.Optional(databaseId), head_ref: Type.Optional(Type.String()) }),
+  }))),
+});
+const repositoryAccess = Type.Object({
+  id: databaseId, default_branch: Type.String({ minLength: 1 }), owner: Type.Object({ id: databaseId, type: Type.String() }),
+  permissions: Type.Optional(Type.Object({ push: Type.Optional(Type.Boolean()) })),
+});
+const userToken = /^ghu_[A-Za-z0-9_]+$/;
 const canonicalRepo = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})$/;
 const githubId = /^[1-9][0-9]{0,19}$/;
 const publicClientId = /^[A-Za-z0-9_.-]+$/;
@@ -80,17 +92,39 @@ function parse(argv: string[], env: NodeJS.ProcessEnv): ProofOptions | null {
   return { clientId, owner, name, repoId, userId, selected, receiptPath, model, reviewerModel };
 }
 
-// One device approval yields the requester's token for both GitHub and Copilot, since they are the same user.
-async function verifiedAccess({ clientId, owner, name, repoId }: ProofOptions, io: ProofIo) {
+// The port's repository read leaves out the owner, so the repository is read raw, once.
+async function readAccount(rest: GitHubRest, github: GitHubPort, owner: string, name: string) {
+  const viewer = await github.viewer();
+  const { data } = await rest.request('GET', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`);
+  const repository = payload(repositoryAccess, data);
+  return {
+    viewer, repository: { id: String(repository.id), defaultBranch: repository.default_branch },
+    personal: repository.owner.type === 'User' && String(repository.owner.id) === viewer.id,
+    canPush: repository.permissions?.push === true,
+  };
+}
+
+// One device approval yields the requester's token for both GitHub and Copilot, since they are the same user. Like the
+// cloud trial, the proofs run only in a personal repository of that user, who must also be able to push to it for Proof 10's
+// approvals. Returns why access was refused, or the access.
+async function verifiedAccess({ clientId, owner, name, repoId, userId }: ProofOptions, io: ProofIo) {
+  let token: string;
   try {
-    const token = await authorizeCopilotCheck(clientId, createGitHubDeviceFlow(),
+    token = await authorizeCopilotCheck(clientId, createGitHubDeviceFlow(),
       (code) => io.show(`Open ${githubDeviceApproval} and enter ${code}.`), wait, Date.now);
-    const rest = createGitHubRest({ token, fetcher: fetch });
-    const github = createGitHubPort({ rest, owner, name, repoId });
-    return { token, rest, github, viewer: await github.viewer(), repository: await github.repository() };
   } catch {
-    return null;
+    return 'GitHub did not authorize the device.';
   }
+  if (!userToken.test(token)) return "GitHub's grant isn't a GitHub App user token.";
+  const rest = createGitHubRest({ token, fetcher: fetch });
+  const github = createGitHubPort({ rest, owner, name, repoId });
+  const account = await readAccount(rest, github, owner, name).catch(() => null);
+  if (account === null) return 'GitHub could not verify the account and repository.';
+  const { viewer, repository } = account;
+  if (viewer.id !== userId || repository.id !== repoId) return 'The approved token is not for --user-id on --repo-id.';
+  if (!account.personal) return `${owner}/${name} is not a personal repository of ${viewer.login}.`;
+  if (!account.canPush) return `${viewer.login} can't push to ${owner}/${name}.`;
+  return { token, rest, github, viewer, repository };
 }
 
 // Without both models, the proofs use the catalog the way the factory does: an enabled implementer, and a reviewer from
@@ -104,12 +138,19 @@ async function chooseModels(token: string, model: string | undefined, reviewerMo
     ? null : { model: implementer, reviewerModel: reviewerModel ?? pickReviewer(implementer, enabled).model };
 }
 
-// The agent tasks API reports each session's model, which the AgentTask adapter leaves out, so the raw task is read here.
-export function taskModelReader(rest: GitHubRest, owner: string, name: string) {
+// The agent tasks API reports each session's model and every artifact, including a branch pushed without a pull request,
+// which the AgentTask adapter leaves out, so the raw task is read here.
+export function agentTaskReader(rest: GitHubRest, owner: string, name: string) {
   const tasks = `/agents/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/tasks`;
-  return async (taskId: string): Promise<string[]> => {
-    const { data } = await rest.request('GET', `${tasks}/${encodeURIComponent(taskId)}`, { apiVersion: agentTasksVersion });
-    return (payload(taskSessions, data).sessions ?? []).flatMap(({ model }) => (model ? [model] : []));
+  const read = async (taskId: string): Promise<unknown> =>
+    (await rest.request('GET', `${tasks}/${encodeURIComponent(taskId)}`, { apiVersion: agentTasksVersion })).data;
+  return {
+    taskModels: async (taskId: string): Promise<string[]> =>
+      (payload(taskSessions, await read(taskId)).sessions ?? []).flatMap(({ model }) => (model ? [model] : [])),
+    taskArtifacts: async (taskId: string): Promise<TaskArtifact[]> =>
+      (payload(taskArtifactList, await read(taskId)).artifacts ?? []).map(({ type, data }) => ({
+        type, pullId: data.id === undefined ? null : String(data.id), headRef: data.head_ref ?? null,
+      })),
   };
 }
 
@@ -157,15 +198,11 @@ export async function runProofCli(argv: string[], env: NodeJS.ProcessEnv, io: Pr
     return 2;
   }
   const access = await verifiedAccess(options, io);
-  if (access === null) {
-    io.show('GitHub could not authorize the device or verify the account and repository. No proof ran.');
+  if (typeof access === 'string') {
+    io.show(`${access} No proof ran.`);
     return 1;
   }
   const { token, rest, github, viewer, repository } = access;
-  if (viewer.id !== options.userId || repository.id !== repoId) {
-    io.show('The approved token is not for --user-id on --repo-id. No proof ran.');
-    return 1;
-  }
   const models = await chooseModels(token, options.model, options.reviewerModel);
   if (models === null) {
     io.show('Copilot did not list an enabled model. Pass --model and --reviewer-model. No proof ran.');
@@ -178,7 +215,7 @@ export async function runProofCli(argv: string[], env: NodeJS.ProcessEnv, io: Pr
     },
     repo: { owner, name, id: repository.id, defaultBranch: repository.defaultBranch }, viewer, ...models,
     newId: randomUUID, now: Date.now, sleep: wait, deadlineMs, log: io.show, ...sdkSessionTools(token, viewer.login),
-    taskModels: taskModelReader(rest, owner, name),
+    ...agentTaskReader(rest, owner, name),
   };
   const selected = proofs.filter(({ id }) => options.selected.includes(id));
   io.show(`Running proofs ${selected.map(({ id }) => id).join(', ')} on ${target} as ${viewer.login}: ` +

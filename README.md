@@ -100,7 +100,7 @@ The portal's Active Sessions and Statistics screens distinguish an unavailable b
 
 Team runs rely on GitHub and Copilot behavior that only a live repository can confirm. On a development host, run `npm run build`, then run the ten proofs from the design against one disposable repository. You need:
 
-- a disposable GitHub.com repository with a CI workflow on its default branch. The proofs create issues, sub-issues, comments and pull requests in it, and approve the workflow runs that GitHub holds on Copilot's pushes;
+- a disposable personal GitHub.com repository that you own and can push to, with a CI workflow on its default branch. The proofs create issues, sub-issues, comments and pull requests in it, and approve the workflow runs that GitHub holds on Copilot's pushes;
 - Copilot cloud agent enabled for your account and that repository, including assigning issues to Copilot;
 - the GitHub App installed on the repository with these permissions: Issues, Pull requests, Actions and Contents (read and write); Checks, Commit statuses, Agent tasks and Metadata (read).
 
@@ -111,26 +111,26 @@ bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/REPOSITORY --rep
   --user-id GITHUB_USER_ID --proofs all --receipt team-run-proofs.json
 ```
 
-`--proofs` takes `all` or a list such as `1,2,3`, and the proofs always run in order. Proofs 3, 4 and 9 continue Proof 2's pull request, Proof 6 reads the usage of the sessions from Proofs 1 to 5, and Proof 10 uses the pull request from Proof 5 (or else Proof 2), so run those in the same invocation. `--model` and `--reviewer-model` choose the implementer and reviewer models. Without them, the implementer is the first model the Copilot catalog enables, and the reviewer comes from another model family when one is enabled.
+`--proofs` takes `all` or a list such as `1,2,3`, and the proofs always run in order. Proofs 3, 4 and 9 continue Proof 2's pull request, Proof 6 reads the usage of the sessions from Proofs 1 to 5 and needs Proof 5 and at least one of Proofs 1 to 3, and Proof 10 uses the pull request from Proof 5 (or else Proof 2), so run those in the same invocation. `--model` and `--reviewer-model` choose the implementer and reviewer models. Without them, the implementer is the first model the Copilot catalog enables, and the reviewer comes from another model family when one is enabled.
 
-The terminal asks you to type `run proofs on OWNER/REPOSITORY`, then to approve a fresh device code. That one token serves both GitHub and Copilot, because they are the same user. Nothing runs unless the approved account is `--user-id` and the repository is `--repo-id`.
+The terminal asks you to type `run proofs on OWNER/REPOSITORY`, then to approve a fresh device code. That one token serves both GitHub and Copilot, because they are the same user. Nothing runs unless GitHub grants a GitHub App user token, the approved account is `--user-id`, and the repository is `--repo-id`, belongs to that account and lets it push.
 
 | Proof | Passes when |
 | --- | --- |
-| 1 | A planner session ends with a valid plan, and its agent task, found under the session's ID, lists no pull request. |
-| 2 | A factory-managed implementer's task lists a pull request that closes its sub-issue. If the session only pushes a branch, the proof fails and says so. |
-| 3 | A reviewer session on the pull request's branch returns a valid verdict and leaves the head unchanged. |
+| 1 | A planner session ends with a valid plan, and its agent task, found under the session's ID, lists no pull request or branch. |
+| 2 | A factory-managed implementer's task lists a draft pull request that closes its sub-issue. If the session only pushes a branch, the proof fails and says so. |
+| 3 | A reviewer session on the pull request's branch returns a valid verdict, leaves the head unchanged, and its task lists no pull request or branch. |
 | 4 | Resuming the implementer with findings moves the head of the same pull request. |
 | 5 | Sub-issues and a dependency are created, Copilot is assigned with a model and instructions, its task links to a pull request that closes the sub-issue, and an `@copilot` comment moves that pull request's head. When the agent tasks API reports the models of the task's sessions, the requested model must be among them; the receipt says whether they were reported. |
-| 6 | The agent tasks API reports usage for the sessions of Proofs 1 to 5, in the same credit units as the SDK's samples. |
+| 6 | In both work modes, the agent tasks API reports usage for the sessions of Proofs 1 to 5, in the same credit units as the SDK's samples. |
 | 7 | Three implementer sessions are in progress at once within 10 minutes. |
 | 8 | Aborting a running session through the SDK brings its task to a terminal state within 5 minutes. |
-| 9 | A new session started on the pull request's head branch commits to it, and its task lists only that pull request. |
+| 9 | A new session started on the pull request's head branch commits to it, and its task lists no other pull request. |
 | 10 | A held workflow run is approved and leaves the held state, and the checks read awaiting approval, then pending (even before the approved runs create their check runs), then the runs' outcome. |
 
 Every proof that waits for a turn also checks how polling behaves: each read resumes the session from a fresh SDK runtime, so the session's events must gain no `session.resume` events, and a later read must show the same final reply. The receipt also records the turn's shape: split assistant messages, missing interaction IDs and out-of-order events. Proof 10 never approves a run on a pull request that changes `.github/workflows/` or whose file list is incomplete.
 
-Each proof waits for up to 30 minutes. A full run starts about ten billable cloud sessions, and they can go on working, and open pull requests, after their proof ends. The receipt file is a JSON array, rewritten after each proof. Each receipt holds the proof's number, title, `passed`, `observedAt` and `problem`, and evidence made only of IDs, URLs, states, counts, SHAs and credit amounts, never tokens or prompt text. The command exits 0 when every selected proof passed, 1 when any failed or the account couldn't be verified, and 2 for a usage error or a declined confirmation. A failed proof disables only what depends on it. The proof entry point is not available in the production image.
+Each proof waits for up to 30 minutes. A full run starts about ten billable cloud sessions, and they can go on working, and open pull requests, after their proof ends. The receipt file is a JSON array, rewritten after each proof. Each receipt holds the proof's number, title, `passed`, `observedAt` and `problem`, and evidence made only of IDs, URLs, states, counts, SHAs and credit amounts, never tokens or prompt text. The command exits 0 when every selected proof passed, 1 when any failed or the token, account or repository was refused, and 2 for a usage error or a declined confirmation. A failed proof disables only what depends on it. The proof entry point is left out of the production image and the staged Windows runtime.
 
 ## Test coverage
 

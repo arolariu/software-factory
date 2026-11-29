@@ -6,8 +6,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
 import type { CloudEvent } from '../../tasks/cloud-launch.js';
 import { createGitHubRest } from '../github/rest.js';
-import type { ProofReceipt } from './proof-steps.js';
-import { runProofCli, sdkSessionTools, taskModelReader, terminalIo } from './prove-team-runs.js';
+import type { ProofReceipt, TaskArtifact } from './proof-steps.js';
+import { agentTaskReader, runProofCli, sdkSessionTools, terminalIo } from './prove-team-runs.js';
 
 vi.mock('node:timers/promises', () => ({ setTimeout: async () => {} }));
 vi.mock('../../identity/copilot-catalog.js', () => ({ inspectCatalogWithSdk: vi.fn() }));
@@ -22,7 +22,7 @@ const args = ['--repo', 'https://github.com/org/repo', '--repo-id', '7', '--user
   '--receipt', 'receipts.json', '--model', 'gpt-5', '--reviewer-model', 'claude-sonnet-4'];
 const replaced = (flag: string, value: string) => args.map((arg, index) => (args[index - 1] === flag ? value : arg));
 const without = (flag: string) => args.filter((arg, index) => arg !== flag && args[index - 1] !== flag);
-const authorizationFailure = 'GitHub could not authorize the device or verify the account and repository. No proof ran.';
+const authorizationFailure = 'GitHub did not authorize the device. No proof ran.';
 
 function terminal(answer = 'run proofs on org/repo') {
   const shown: string[] = [];
@@ -36,9 +36,12 @@ function terminal(answer = 'run proofs on org/repo') {
   return { io, shown, written };
 }
 
-// GitHub as the proofs see it: the device flow, the viewer and repository, and the calls Proof 5 makes for GitHub-managed
-// work, where Copilot's task has already pushed pull request #46 and a @copilot comment moves its head.
-function github({ user = 14, repo = 7, denied = false } = {}) {
+// GitHub as the proofs see it: the device flow, the viewer and their personal repository, and the calls Proof 5 makes for
+// GitHub-managed work, where Copilot's task has already pushed pull request #46 and a @copilot comment moves its head.
+function github({
+  user = 14, repo = 7, owner = { id: 14, type: 'User' }, push = true, denied = false, token = 'ghu_proof_token',
+  userStatus = 200,
+} = {}) {
   let issues = 42;
   let commented = false;
   const created = (data: unknown) => Response.json(data, { status: 201 });
@@ -52,10 +55,12 @@ function github({ user = 14, repo = 7, denied = false } = {}) {
       expires_in: 900, interval: 5,
     }),
     'POST https://github.com/login/oauth/access_token': () => Response.json(denied ? { error: 'access_denied' } : {
-      access_token: 'ghu_proof_token', refresh_token: 'ghr_private_refresh', token_type: 'bearer', expires_in: 28_800,
+      access_token: token, refresh_token: 'ghr_private_refresh', token_type: 'bearer', expires_in: 28_800,
     }),
-    'GET https://api.github.com/user': () => Response.json({ login: 'alice', id: user }),
-    'GET https://api.github.com/repos/org/repo': () => Response.json({ id: repo, default_branch: 'main', permissions: { push: true } }),
+    'GET https://api.github.com/user': () => Response.json({ login: 'alice', id: user }, { status: userStatus }),
+    'GET https://api.github.com/repos/org/repo': () => Response.json({
+      id: repo, default_branch: 'main', owner, permissions: { push },
+    }),
     'POST https://api.github.com/repos/org/repo/issues': () => {
       issues += 1;
       return created({ number: issues, id: 1_000 + issues, html_url: `https://github.com/org/repo/issues/${issues}` });
@@ -168,6 +173,34 @@ it('stops when GitHub denies the device approval', async () => {
   expect(written).toEqual([['receipts.json', '[]']]);
 });
 
+it('refuses a grant that is not a GitHub App user token before calling the API', async () => {
+  const wire = github({ token: 'ghu_not a user token!' });
+  const { io, shown, written } = terminal();
+  expect(await runProofCli(args, env, io)).toBe(1);
+  expect(shown).toEqual([
+    'Open https://github.com/login/device and enter ABCD-EFGH.',
+    "GitHub's grant isn't a GitHub App user token. No proof ran.",
+  ]);
+  expect(wire.mock.calls.map(([url]) => String(url)))
+    .toEqual(['https://github.com/login/device/code', 'https://github.com/login/oauth/access_token']);
+  expect(written).toEqual([['receipts.json', '[]']]);
+});
+
+it.each<[string, Parameters<typeof github>[0], string]>([
+  ["an organization's repository", { owner: { id: 14, type: 'Organization' } }, 'org/repo is not a personal repository of alice.'],
+  ["another user's repository", { owner: { id: 15, type: 'User' } }, 'org/repo is not a personal repository of alice.'],
+  ['a repository the account cannot push to', { push: false }, "alice can't push to org/repo."],
+  ['an account GitHub cannot read', { userStatus: 502 }, 'GitHub could not verify the account and repository.'],
+  ['a repository GitHub describes malformed', { repo: 0 }, 'GitHub could not verify the account and repository.'],
+])('refuses %s before any proof runs', async (_case, account, problem) => {
+  github(account);
+  const { io, shown, written } = terminal();
+  expect(await runProofCli(args, env, io)).toBe(1);
+  expect(shown).toEqual(['Open https://github.com/login/device and enter ABCD-EFGH.', `${problem} No proof ran.`]);
+  expect(written).toEqual([['receipts.json', '[]']]);
+  expect(inspectCatalogWithSdk).not.toHaveBeenCalled();
+});
+
 it('writes receipts and exits 1 when a proof fails', async () => {
   github();
   const { io, shown, written } = terminal();
@@ -214,22 +247,30 @@ it('runs the GitHub-managed proof through the real adapters with the one token, 
   expect(taskReads.map(([, init]) => new Headers(init?.headers).get('X-GitHub-Api-Version'))).toEqual(['2026-03-10', '2026-03-10']);
 });
 
-it.each<[string, unknown, string[]]>([
+it.each<[string, unknown, 'taskModels' | 'taskArtifacts', string[] | TaskArtifact[]]>([
   ['the models of its sessions', { sessions: [{ model: 'gpt-5' }, { model: '' }, { model: null }, {}, { model: 'claude-sonnet-4' }] },
-    ['gpt-5', 'claude-sonnet-4']],
-  ['no models when it lists no sessions', { id: 'task 1', state: 'queued' }, []],
-])('reads %s from an agent task', async (_case, task, models) => {
+    'taskModels', ['gpt-5', 'claude-sonnet-4']],
+  ['no models when it lists no sessions', { id: 'task 1', state: 'queued' }, 'taskModels', []],
+  ['its pull request and branch artifacts', { artifacts: [
+    { provider: 'github', type: 'pull', data: { id: 5_046, global_id: 'PR_kwDO' } },
+    { provider: 'github', type: 'branch', data: { head_ref: 'copilot/fix-44', base_ref: 'main' } },
+  ] }, 'taskArtifacts', [{ type: 'pull', pullId: '5046', headRef: null }, { type: 'branch', pullId: null, headRef: 'copilot/fix-44' }]],
+  ['no artifacts when it lists none', { id: 'task 1', state: 'queued' }, 'taskArtifacts', []],
+])('reads %s from an agent task', async (_case, task, read, expected) => {
   const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => Response.json(task));
-  const read = taskModelReader(createGitHubRest({ token: 'ghu_proof_token', fetcher }), 'org', 'repo');
-  expect(await read('task/1')).toEqual(models);
+  const reader = agentTaskReader(createGitHubRest({ token: 'ghu_proof_token', fetcher }), 'org', 'repo');
+  expect(await reader[read]('task/1')).toEqual(expected);
   expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.github.com/agents/repos/org/repo/tasks/task%2F1',
     expect.objectContaining({ method: 'GET' }));
   expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('X-GitHub-Api-Version')).toBe('2026-03-10');
 });
 
-it('refuses an agent task whose session models are malformed', async () => {
-  const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => Response.json({ sessions: [{ model: 5 }] }));
-  await expect(taskModelReader(createGitHubRest({ token: 'ghu_proof_token', fetcher }), 'org', 'repo')('task-1'))
+it.each<[string, unknown, 'taskModels' | 'taskArtifacts']>([
+  ['session models', { sessions: [{ model: 5 }] }, 'taskModels'],
+  ['artifacts', { artifacts: [{ type: 'pull', data: { id: 'PR_kwDO' } }] }, 'taskArtifacts'],
+])('refuses an agent task whose %s are malformed', async (_case, task, read) => {
+  const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => Response.json(task));
+  await expect(agentTaskReader(createGitHubRest({ token: 'ghu_proof_token', fetcher }), 'org', 'repo')[read]('task-1'))
     .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 

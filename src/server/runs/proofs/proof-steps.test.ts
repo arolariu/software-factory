@@ -20,14 +20,15 @@ const credits: SessionUsage = { aiCredits: 1.5, premiumRequests: null };
 // How the simulated GitHub and Copilot behave; each failing case changes one of these.
 interface World {
   plannerReply: string; reviewerReply: string; sdkUsage: SessionUsage | null; taskUsage: SessionUsage | null;
-  opensPulls: boolean; closesIssues: boolean; branchSessions: 'push' | 'unlisted' | 'open'; reviewerPushes: boolean;
+  opens: 'draft' | 'ready' | 'branch' | 'nothing'; closesIssues: boolean;
+  branchSessions: 'push' | 'unlisted' | 'open' | 'pushAndOpen'; reviewerPushes: boolean;
   followUps: 'push' | 'stall' | 'open'; reportedModels: 'assigned' | readonly string[]; holdsRuns: boolean;
   heldBy: 'conclusion' | 'status'; checksWhileQueued: boolean; agentRun: boolean; ciConclusion: string; taskClockSkewMs: number;
   resumeEvents: number; continuesAfterEnd: false | 'started' | 'replied'; laterTurn: boolean; messyEvents: boolean;
   abortStops: boolean; onTick: (state: FakeState) => void;
 }
 const calm: World = {
-  plannerReply: validPlan, reviewerReply: validVerdict, sdkUsage: credits, taskUsage: credits, opensPulls: true,
+  plannerReply: validPlan, reviewerReply: validVerdict, sdkUsage: credits, taskUsage: credits, opens: 'draft',
   closesIssues: true, branchSessions: 'push', reviewerPushes: false, followUps: 'push', reportedModels: 'assigned',
   holdsRuns: true, heldBy: 'conclusion', checksWhileQueued: true, agentRun: false, ciConclusion: 'success', taskClockSkewMs: 0,
   resumeEvents: 0, continuesAfterEnd: false, laterTurn: false, messyEvents: false, abortStops: true, onTick: () => {},
@@ -46,6 +47,8 @@ function setup(overrides: Partial<World> = {}) {
   const { state } = fakes;
   const lines: string[] = [];
   const handled = new Set<string>();
+  // Raw branch artifacts per task ID; pull artifacts come from each task's pull numbers.
+  const branches = new Map<string, string[]>();
   let clock = t0;
   let ids = 0;
   let shas = 0;
@@ -80,7 +83,7 @@ function setup(overrides: Partial<World> = {}) {
     const number = Math.max(...[...state.issues, ...state.pulls].map((item) => item.number)) + 1;
     const pull: FakePull = {
       number, url: `https://github.com/org/repo/pull/${number}`, headSha: `sha-${++shas}`, headRef, headRepoId: '7',
-      baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+      baseRef: 'main', state: 'open', merged: false, draft: world.opens !== 'ready', authorLogin: 'Copilot',
       files: [{ path: `proofs/issue-${issueNumber}.md`, previousPath: null }], complete: true,
       closingIssueNumbers: world.closesIssues ? [issueNumber] : [],
     };
@@ -95,12 +98,15 @@ function setup(overrides: Partial<World> = {}) {
     if (own) {
       if (world.followUps === 'push') push(own);
       if (world.followUps === 'open') openPull(issueNumber, task, `${own.headRef}-again`);
-    } else if (onBranch && world.branchSessions !== 'open') {
-      push(onBranch);
-      if (world.branchSessions === 'push') task.pullNumbers.push(onBranch.number);
     } else if (onBranch) {
-      openPull(issueNumber, task, `${onBranch.headRef}-again`);
-    } else if (world.opensPulls) {
+      if (world.branchSessions !== 'open') push(onBranch);
+      if (world.branchSessions === 'push') task.pullNumbers.push(onBranch.number);
+      if (world.branchSessions === 'open' || world.branchSessions === 'pushAndOpen') {
+        openPull(issueNumber, task, `${onBranch.headRef}-again`);
+      }
+    } else if (world.opens === 'branch') {
+      branches.set(task.id, [`copilot/issue-${issueNumber}`]);
+    } else if (world.opens !== 'nothing') {
       openPull(issueNumber, task, `copilot/issue-${issueNumber}`);
     }
   }
@@ -203,6 +209,11 @@ function setup(overrides: Partial<World> = {}) {
       const model = state.issues.find(({ number }) => `copilot-${number}` === taskId)?.assignment?.model;
       return model === undefined ? [] : [model];
     },
+    // The API identifies a pull artifact by the pull request's database ID, not its number.
+    taskArtifacts: async (taskId) => [
+      ...taskOf(taskId).pullNumbers.map((number) => ({ type: 'pull', pullId: String(5_000 + number), headRef: null })),
+      ...(branches.get(taskId) ?? []).map((headRef) => ({ type: 'branch', pullId: null, headRef })),
+    ],
   };
   const run = (id: number, prior: ProofReceipt[] = []) =>
     (proofs.find((entry) => entry.id === id) as (typeof proofs)[number]).run(ctx, prior);
@@ -215,12 +226,12 @@ function setup(overrides: Partial<World> = {}) {
       return result;
     } } };
   };
-  return { ctx, fakes, state, lines, run, onStart };
+  return { ctx, fakes, state, lines, branches, run, onStart };
 }
 type Harness = ReturnType<typeof setup>;
 const proofTwo = (harness: Harness) => harness.run(2, [passed(1, { issueNumber: 42 })]);
 
-it('passes Proof 1 when the planner ends with a valid plan and its task has no pull request', async () => {
+it('passes Proof 1 when the planner ends with a valid plan and its task has no pull request or branch', async () => {
   const { run, state } = setup();
   const receipt = await run(1);
   expect(receipt).toEqual({
@@ -230,7 +241,7 @@ it('passes Proof 1 when the planner ends with a valid plan and its task has no p
       sessionUrl: 'https://github.com/copilot/tasks/id-2', model: 'gpt-5', taskState: 'idle', taskFound: true, pendingReads: 1,
       sdkCredits: 1.5, sdkPremiumRequests: null, resumeEvents: 0, assistantMessages: 2, modelTurns: 2,
       missingInteractionIds: 0, eventsOrdered: true, endConfirmed: true, planValid: true, pieces: 1, pullArtifacts: 0,
-      transientErrors: 0,
+      branchArtifacts: 0, transientErrors: 0,
     },
   });
   expect(state.sessions).toEqual([expect.objectContaining({ id: 'id-2', branch: 'main', model: 'gpt-5', reasoningEffort: null })]);
@@ -240,7 +251,9 @@ it('passes Proof 1 when the planner ends with a valid plan and its task has no p
 it.each<[string, Partial<World>, (harness: Harness) => void, string]>([
   ['the reply has no plan', { plannerReply: 'No plan today.' }, () => {}, "The planner's reply had no valid plan (NO_PLAN_BLOCK)"],
   ['its task lists a pull request', { onTick: (state) => { state.tasks[0]!.pullNumbers = [99]; } }, () => {},
-    "The planner's task has a pull request artifact"],
+    "The planner's task lists a pull request or branch artifact"],
+  ['its task lists a branch', {}, (harness) => { harness.branches.set('id-2', ['copilot/plan']); },
+    "The planner's task lists a pull request or branch artifact"],
   ['polling added resume events', { resumeEvents: 2 }, () => {}, 'Polling added 2 session.resume events'],
   ['the turn started another iteration after it was read as ended', { continuesAfterEnd: 'started' }, () => {},
     "The planner's turn went on after it was read as ended"],
@@ -302,12 +315,12 @@ it('records an unmeasured SDK usage sample as null, never zero', async () => {
   expect(await run(1)).toMatchObject({ passed: true, evidence: { sdkCredits: null, sdkPremiumRequests: null } });
 });
 
-it('passes Proof 2 when the implementer opens a pull request that closes its sub-issue', async () => {
+it('passes Proof 2 when the implementer opens a draft pull request that closes its sub-issue', async () => {
   const harness = setup();
   const receipt = await proofTwo(harness);
   expect(receipt).toMatchObject({ proof: 2, passed: true, problem: null, evidence: {
     parentNumber: 42, subIssueNumber: 43, subIssueUrl: 'https://github.com/org/repo/issues/43', sessionId: 'id-2',
-    model: 'gpt-5', taskFound: true, endConfirmed: true, pullArtifacts: 1, prNumber: 44,
+    model: 'gpt-5', taskFound: true, endConfirmed: true, branchArtifacts: 0, pullArtifacts: 1, prNumber: 44,
     prUrl: 'https://github.com/org/repo/pull/44', headSha: 'sha-1', headRef: 'copilot/issue-43', draft: true,
     closesSubIssue: true,
   } });
@@ -319,8 +332,12 @@ it('passes Proof 2 when the implementer opens a pull request that closes its sub
 it.each<[string, Partial<World>, string, ProofReceipt['evidence']]>([
   ['its pull request does not close the sub-issue', { closesIssues: false },
     "The pull request didn't link to the sub-issue (not_closing)", { prNumber: 44, closesSubIssue: false }],
-  ['the session opens no pull request', { opensPulls: false },
-    "The implementer's task never listed a pull request; the session may have pushed only a branch", { endConfirmed: true }],
+  ['its pull request is not a draft', { opens: 'ready' }, "The implementer's pull request is not a draft",
+    { prNumber: 44, closesSubIssue: true, draft: false }],
+  ['the session pushes only a branch', { opens: 'branch' }, 'The implementer pushed a branch but opened no PR',
+    { branchArtifacts: 1 }],
+  ['the session pushes nothing', { opens: 'nothing' }, "The implementer's task never listed a pull request",
+    { branchArtifacts: 0 }],
 ])('fails Proof 2 when %s', async (_case, world, problem, evidence) => {
   expect(await proofTwo(setup(world))).toMatchObject({ proof: 2, passed: false, problem, evidence });
 });
@@ -330,18 +347,23 @@ it('passes Proof 3 when a reviewer on the pull request branch returns a verdict 
   const receipt = await harness.run(3, [await proofTwo(harness)]);
   expect(receipt).toMatchObject({ proof: 3, passed: true, evidence: {
     prNumber: 44, headSha: 'sha-1', sessionId: 'id-5', reviewerModel: 'claude-sonnet-4', endConfirmed: true,
-    verdictValid: true, verdict: 'changes_requested', findings: 1, headAfter: 'sha-1',
+    verdictValid: true, verdict: 'changes_requested', findings: 1, headAfter: 'sha-1', pullArtifacts: 0, branchArtifacts: 0,
   } });
   expect(harness.state.sessions[1]).toMatchObject({ branch: 'copilot/issue-43', model: 'claude-sonnet-4' });
   expect(harness.state.sessions[1]?.prompts[0]?.prompt).toContain('Review pull request #44 at head commit sha-1');
 });
 
-it.each<[string, Partial<World>, string]>([
-  ['the reviewer pushes', { reviewerPushes: true }, "The reviewer's session changed the pull request's head"],
-  ['the reply has no verdict', { reviewerReply: 'Looks fine.' }, "The reviewer's reply had no valid verdict (NO_VERDICT_BLOCK)"],
-])('fails Proof 3 when %s', async (_case, world, problem) => {
+it.each<[string, Partial<World>, (harness: Harness) => void, string]>([
+  ['the reviewer pushes', { reviewerPushes: true }, () => {}, "The reviewer's session changed the pull request's head"],
+  ['the reply has no verdict', { reviewerReply: 'Looks fine.' }, () => {},
+    "The reviewer's reply had no valid verdict (NO_VERDICT_BLOCK)"],
+  ["the reviewer's task lists a branch", {}, (harness) => { harness.branches.set('id-5', ['copilot/review-notes']); },
+    "The reviewer's task lists a pull request or branch artifact"],
+])('fails Proof 3 when %s', async (_case, world, prepare, problem) => {
   const harness = setup(world);
-  expect(await harness.run(3, [await proofTwo(harness)])).toMatchObject({ proof: 3, passed: false, problem });
+  const second = await proofTwo(harness);
+  prepare(harness);
+  expect(await harness.run(3, [second])).toMatchObject({ proof: 3, passed: false, problem });
 });
 
 it('passes Proof 4 when resuming the implementer with findings moves the head of the same pull request', async () => {
@@ -459,6 +481,17 @@ it.each<[string, SessionUsage | null, string, ProofReceipt['evidence']]>([
   expect(await run(6, sessionReceipts)).toMatchObject({ proof: 6, passed: false, problem, evidence });
 });
 
+it.each<[string, ProofReceipt[], string]>([
+  ['only factory-managed sessions ran, as with --proofs 1,6', [passed(1, { sessionId: 'planner-1', sdkCredits: 1.5 })],
+    "Proof 6 needs Proof 5's GitHub-managed task too; run Proof 5"],
+  ['only GitHub-managed work ran', [passed(5, { taskId: 'copilot-1' })],
+    'Proof 6 needs a factory-managed session from Proof 1, 2 or 3 too; run one of them'],
+])('fails Proof 6 at once when %s', async (_case, prior, problem) => {
+  const { run, fakes } = setup();
+  expect(await run(6, prior)).toMatchObject({ proof: 6, passed: false, problem });
+  expect(fakes.calls).toEqual([]);
+});
+
 it('passes Proof 7 when three implementer sessions are in progress at once', async () => {
   const { run, state } = setup();
   expect(await run(7)).toMatchObject({ proof: 7, passed: true, observedAt: '2026-11-28T10:00:00.000Z', evidence: {
@@ -512,20 +545,24 @@ it.each<[string, Partial<World>, (harness: Harness) => void, string, string]>([
   expect(await harness.run(8)).toMatchObject({ proof: 8, passed: false, problem, observedAt });
 });
 
-it('passes Proof 9 when a new session on the pull request branch commits to that pull request', async () => {
-  const harness = setup();
+it.each<[string, World['branchSessions'], number]>([
+  ['lists that pull request', 'push', 1],
+  ['lists no pull request', 'unlisted', 0],
+])('passes Proof 9 when a new session on the pull request branch commits to it and its task %s', async (_case, branchSessions,
+  pullArtifacts) => {
+  const harness = setup({ branchSessions });
   const receipt = await harness.run(9, [await proofTwo(harness)]);
   expect(receipt).toMatchObject({ proof: 9, passed: true, evidence: {
-    prNumber: 44, headBefore: 'sha-1', headRef: 'copilot/issue-43', sessionId: 'id-5', endConfirmed: true, pullArtifacts: 1,
-    headAfter: 'sha-2',
+    prNumber: 44, headBefore: 'sha-1', headRef: 'copilot/issue-43', sessionId: 'id-5', endConfirmed: true, headAfter: 'sha-2',
+    pullArtifacts,
   } });
   expect(harness.state.sessions[1]).toMatchObject({ branch: 'copilot/issue-43', model: 'gpt-5' });
   expect(harness.state.sessions[1]?.prompts[0]?.prompt).toContain('Pull request #44 already exists');
 });
 
 it.each<[string, World['branchSessions'], string]>([
-  ['opens another pull request', 'open', "The new session's task lists pull requests other than #44"],
-  ['commits without its task listing the pull request', 'unlisted', "The new session's task never listed a pull request"],
+  ['commits to it but opens another pull request', 'pushAndOpen', "The new session's task lists pull requests other than #44"],
+  ['opens another pull request instead of committing to it', 'open', 'Timed out waiting for a new commit on pull request #44'],
 ])('fails Proof 9 when the new session %s', async (_case, branchSessions, problem) => {
   const harness = setup({ branchSessions });
   expect(await harness.run(9, [await proofTwo(harness)])).toMatchObject({ proof: 9, passed: false, problem });

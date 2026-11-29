@@ -17,19 +17,24 @@ export interface ProofContext { ports: RunPorts; repo: { owner: string; name: st
   // Resumes the session the way every poll does, so its events also show what the polls left behind.
   sessionEvents(sessionId: string): Promise<CloudEvent[]>;
   // The models the agent tasks API reports for a task's sessions, which AgentTask leaves out.
-  taskModels(taskId: string): Promise<string[]> }
+  taskModels(taskId: string): Promise<string[]>;
+  // A task's raw artifacts, which also show a branch pushed without a pull request that AgentTask leaves out.
+  taskArtifacts(taskId: string): Promise<TaskArtifact[]> }
+// A pull artifact names its pull request by database ID, which isn't the pull request's number.
+export interface TaskArtifact { type: string; pullId: string | null; headRef: string | null }
 export interface ProofReceipt { proof: number; title: string; passed: boolean; observedAt: string;
   evidence: Record<string, string | number | boolean | null>; problem: string | null }
 
 type Evidence = ProofReceipt['evidence'];
 type Prior = readonly ProofReceipt[];
+interface UntilOptions { by?: number; timedOut?: string | (() => string) }
 interface Probe {
   readonly ctx: ProofContext;
   readonly runId: string;
   readonly deadline: number;
   note(values: Evidence): void;
   step(label: string): void;
-  until<T>(what: string, read: () => Promise<T | null>, options?: { by?: number; timedOut?: string }): Promise<T>;
+  until<T>(what: string, read: () => Promise<T | null>, options?: UntilOptions): Promise<T>;
 }
 
 const pollMs = 15_000;
@@ -66,6 +71,7 @@ const addLine = (id: string, line: string): Finding => ({
   suggestion: `Add "${line}" as the last line of proofs/${id}.md.`,
 });
 const onlyPull = (task: AgentTask, prNumber: number) => task.pullNumbers.length === 1 && task.pullNumbers[0] === prNumber;
+const countOf = (artifacts: readonly TaskArtifact[], type: string) => artifacts.filter((artifact) => artifact.type === type).length;
 
 function priorValue(prior: Prior, proof: number, key: string) {
   return prior.findLast((receipt) => receipt.proof === proof)?.evidence[key];
@@ -131,13 +137,12 @@ async function headMoved(probe: Probe, prNumber: number, headSha: string): Promi
   probe.note({ headAfter: pull.headSha });
 }
 
-async function pullArtifact(probe: Probe, role: string, sessionId: string, timedOut: string): Promise<AgentTask> {
-  const task = await probe.until(`a pull request on the ${role}'s task`, async () => {
-    const current = await probe.ctx.ports.tasks.task(sessionId);
-    return current !== null && current.pullNumbers.length > 0 ? current : null;
-  }, { timedOut });
-  probe.note({ pullArtifacts: task.pullNumbers.length });
-  return task;
+async function checkNothingPushed(probe: Probe, role: string, sessionId: string): Promise<void> {
+  const artifacts = await probe.until(`the artifacts of the ${role}'s task`, () => probe.ctx.taskArtifacts(sessionId));
+  const pullArtifacts = countOf(artifacts, 'pull');
+  const branchArtifacts = countOf(artifacts, 'branch');
+  probe.note({ pullArtifacts, branchArtifacts });
+  check(pullArtifacts === 0 && branchArtifacts === 0, `The ${role}'s task lists a pull request or branch artifact`);
 }
 
 async function taskState({ ctx }: Probe, sessionId: string): Promise<string> {
@@ -221,7 +226,7 @@ function proof(id: number, title: string, body: (probe: Probe, prior: Prior) => 
           ctx.log(`Proof ${id}: ${label}`);
         },
         async until<T>(what: string, read: () => Promise<T | null>,
-          { by = probe.deadline, timedOut = `Timed out waiting for ${what}` }: { by?: number; timedOut?: string } = {}) {
+          { by = probe.deadline, timedOut = `Timed out waiting for ${what}` }: UntilOptions = {}) {
           probe.step(`waiting for ${what}`);
           for (;;) {
             let wait = pollMs;
@@ -234,7 +239,7 @@ function proof(id: number, title: string, body: (probe: Probe, prior: Prior) => 
               transientErrors += 1;
               wait = Math.max(pollMs, (error.retryAfter ?? 0) * 1_000);
             }
-            if (ctx.now() >= by) throw new ProofFailure(timedOut);
+            if (ctx.now() >= by) throw new ProofFailure(typeof timedOut === 'string' ? timedOut : timedOut());
             await ctx.sleep(wait);
           }
         },
@@ -267,12 +272,11 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
       }),
     });
     probe.note({ sessionId: session.sessionId, sessionUrl: session.sessionUrl, model: ctx.model });
-    const { text, task } = await awaitTurn(probe, 'planner', session.sessionId, session.turnId);
+    const { text } = await awaitTurn(probe, 'planner', session.sessionId, session.turnId);
     const parsed = parsePlan(text);
     probe.note({ planValid: parsed.ok, pieces: parsed.ok ? parsed.plan.pieces.length : null });
     if (!parsed.ok) throw new ProofFailure(`The planner's reply had no valid plan (${parsed.reason})`);
-    probe.note({ pullArtifacts: task.pullNumbers.length });
-    check(task.pullNumbers.length === 0, "The planner's task has a pull request artifact");
+    await checkNothingPushed(probe, 'planner', session.sessionId);
   }),
 
   proof(2, 'Factory-managed implementer opens a linked pull request', async (probe, prior) => {
@@ -284,8 +288,17 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
     const session = await startSession(probe, 'implementer', implementer(probe, piece, issue.number, parentNumber));
     probe.note({ sessionId: session.sessionId, sessionUrl: session.sessionUrl, model: ctx.model });
     await awaitTurn(probe, 'implementer', session.sessionId, session.turnId);
-    const task = await pullArtifact(probe, 'implementer', session.sessionId,
-      "The implementer's task never listed a pull request; the session may have pushed only a branch");
+    let branchArtifacts = 0;
+    const task = await probe.until("a pull request on the implementer's task", async () => {
+      branchArtifacts = countOf(await ctx.taskArtifacts(session.sessionId), 'branch');
+      probe.note({ branchArtifacts });
+      const current = await ctx.ports.tasks.task(session.sessionId);
+      return current !== null && current.pullNumbers.length > 0 ? current : null;
+    }, {
+      timedOut: () => (branchArtifacts > 0
+        ? 'The implementer pushed a branch but opened no PR' : "The implementer's task never listed a pull request"),
+    });
+    probe.note({ pullArtifacts: task.pullNumbers.length });
     const pull = await readOpenPull(probe, task.pullNumbers[0] as number);
     const closing = await ctx.ports.github.closingIssueNumbers(pull.number);
     probe.note({
@@ -296,6 +309,7 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
       task, pull, closing, expected: { issueNumber: issue.number, repoId: ctx.repo.id, requesterId: ctx.viewer.id },
     });
     if (!link.linked) throw new ProofFailure(`The pull request didn't link to the sub-issue (${link.reason})`);
+    check(pull.draft, "The implementer's pull request is not a draft");
   }),
 
   proof(3, 'Reviewer returns a verdict without pushing', async (probe, prior) => {
@@ -318,6 +332,7 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
     const after = await readOpenPull(probe, prNumber);
     probe.note({ headAfter: after.headSha });
     check(after.headSha === pull.headSha, "The reviewer's session changed the pull request's head");
+    await checkNothingPushed(probe, 'reviewer', session.sessionId);
   }),
 
   proof(4, 'Resumed implementer pushes to the same pull request', async (probe, prior) => {
@@ -414,6 +429,10 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
       { role: 'github', id: priorText(prior, 5, 'taskId'), sdk: null },
     ].flatMap(({ id, ...session }) => (id === null ? [] : [{ ...session, id }]));
     check(sessions.length > 0, 'Proof 6 reads the usage of the sessions from Proofs 1 to 5; run them first');
+    // Usage is proved in both work modes: the factory's own sessions and the task Copilot starts when assigned.
+    check(sessions.some(({ role }) => role !== 'github'),
+      'Proof 6 needs a factory-managed session from Proof 1, 2 or 3 too; run one of them');
+    check(sessions.some(({ role }) => role === 'github'), "Proof 6 needs Proof 5's GitHub-managed task too; run Proof 5");
     const usage = await probe.until('usage from the tasks API for every session', async () => {
       const measured: SessionUsage[] = [];
       for (const { role, id, sdk } of sessions) {
@@ -517,9 +536,13 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
     });
     probe.note({ sessionId: session.sessionId, sessionUrl: session.sessionUrl });
     await awaitTurn(probe, 'implementer', session.sessionId, session.turnId);
-    const task = await pullArtifact(probe, 'new session', session.sessionId, "The new session's task never listed a pull request");
-    check(onlyPull(task, prNumber), `The new session's task lists pull requests other than #${prNumber}`);
+    // The engine goes on with the pull request it stored, so the new commit is what counts; the task needn't list it.
     await headMoved(probe, prNumber, before.headSha);
+    // Read after the commit, so a pull request opened alongside it is listed too.
+    const task = await probe.until("the new session's task", () => ctx.ports.tasks.task(session.sessionId));
+    probe.note({ pullArtifacts: task.pullNumbers.length });
+    check(task.pullNumbers.every((number) => number === prNumber),
+      `The new session's task lists pull requests other than #${prNumber}`);
   }),
 
   proof(10, 'Held workflow runs are approved and checks classified', async (probe, prior) => {
