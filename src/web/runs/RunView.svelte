@@ -2,7 +2,9 @@
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { problemCode, requestVersion } from '../portal-read.js';
-  import { attentionText, pieceStateLabel, pullStatus, reasonText, runStateLabel, usageText, workModeText } from './labels.js';
+  import { pieceStatus, reasonStatus, runStatus } from '../status/families.js';
+  import StatusChip from '../status/StatusChip.svelte';
+  import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
 
   type Detail = ApiDto<'runDetail'>;
@@ -234,7 +236,7 @@
     {@const activity = latest(detail.activity)}
     <div class="summary">
       <h3>{`#${run.workItemKey} ${run.title}`}</h3>
-      <p>{`${workModeText(run.workMode)} · ${runStateLabel(run.state)}`}</p>
+      <p><span>{workModeText(run.workMode)}</span> <StatusChip status={runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })} /></p>
       <p class="muted" data-numeric>{usageText(run.usage)}</p>
       {#if run.workMode === 'github_managed'}
         {#if detail.pull}
@@ -247,10 +249,12 @@
     </div>
     {#if detail.reviewer.sameFamily}<p class="note">The reviewer is from the same model family as the implementer.</p>{/if}
     {#if detail.attention}
-      {@const planner = detail.attention.code === 'PLANNER_WAITING'
+      {@const { code, note } = detail.attention}
+      {@const reason = reasonStatus(code, detail.pieces)}
+      {@const planner = code === 'PLANNER_WAITING'
         ? latestSession(detail.sessions, (session) => session.role === 'planner')?.url : null}
-      <div class="attention">
-        <p role="status">{attentionText(detail.attention.code, detail.attention.note)}</p>
+      <div class="attention" data-family={reason.family}>
+        <p role="status">{note ? `${reason.label}. ${note}` : `${reason.label}.`}{#if reason.family === 'unknown'}{' '}<code>{code}</code>{/if}</p>
         {#if planner}<a href={planner} target="_blank" rel="noreferrer">Open the planner session</a>{/if}
       </div>
     {/if}
@@ -307,7 +311,7 @@
         {#if detail.plan?.documents}{@render planDocuments(detail.plan.documents)}{/if}
         <ul class="pieces compact-list" aria-labelledby={`${uid}-pieces`}>
           {#each detail.pieces as piece (piece.id)}
-            {@const state = piece.label ?? pieceStateLabel(piece.state)}
+            {@const status = pieceStatus(piece)}
             {@const checks = checksText(piece)}
             {@const review = reviewText(piece)}
             {@const open = unresolved(piece)}
@@ -316,7 +320,7 @@
                 {#if piece.issue}<a href={piece.issue.url} target="_blank" rel="noreferrer">{`#${piece.issue.number}`}</a>{/if}
                 <span>{piece.title}</span>
               </span>
-              <span class="chip">{state}</span>
+              <StatusChip {status} />
               {#if piece.blockerNote}<span class="note">{piece.blockerNote}</span>{/if}
               {#if piece.note}<span class="note">{piece.note}</span>{/if}
               {#if piece.blocker === 'agent_waiting'}
@@ -335,7 +339,7 @@
                 {/if}
                 {#if piece.round}<span>{`round ${piece.round} of ${maxReviewRounds}`}</span>{/if}
                 {#if review}<span>{review}</span>{/if}
-                {#if checks && checks !== state}<span>{checks}</span>{/if}
+                {#if checks && checks !== status.label}<span>{checks}</span>{/if}
                 {#if piece.openFindings}<span>{`${piece.openFindings} open ${piece.openFindings === 1 ? 'finding' : 'findings'}`}</span>{/if}
               </span>
               {#if piece.actions.retryPiece.available}
@@ -410,7 +414,13 @@
   .summary, .problem, .buttons, .footer, .pieces li, .plan-pieces li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; }
   .summary { align-items: baseline; }
   .note { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
-  .attention { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; padding: .45rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--question-surface); color: var(--question); }
+  .attention { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; padding: .45rem .65rem; border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
+  .attention[data-family='decision'] { background: var(--amber-fill); color: var(--amber-ink); }
+  .attention[data-family='waiting'] { background: var(--slate-fill); color: var(--slate-ink); }
+  .attention[data-family='stopped'] { background: none; color: var(--slate-ink); }
+  .attention[data-family='failed'] { background: var(--red-fill); color: var(--red-ink); }
+  .attention[data-family='unknown'] { border-style: dashed; border-color: currentColor; color: var(--muted); }
+  .attention code { font: var(--text-label)/1.4 var(--mono); }
   .problem { color: var(--danger); }
   .buttons { gap: .5rem; }
   .plan-summary { max-inline-size: 72ch; white-space: pre-wrap; }
@@ -434,4 +444,5 @@
   .footer { justify-content: space-between; padding-block-start: .55rem; border-block-start: 1px solid var(--line); }
   .activity li { display: flex; flex-wrap: wrap; gap: .1rem .65rem; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .activity time { color: var(--muted); font: var(--text-label)/1.4 var(--mono); }
+  @media (prefers-reduced-motion: reduce) { .attention { transition: none; } }
 </style>

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { runStateLabel, usageText, workModeText } from './labels.js';
+  import { runStatus } from '../status/families.js';
+  import StatusChip from '../status/StatusChip.svelte';
+  import { usageText, workModeText } from './labels.js';
   import { readRuns } from './run-api.js';
   import RunView from './RunView.svelte';
 
@@ -61,7 +63,8 @@
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
               <span>{`#${row.workItemKey} ${row.title}`}</span>
             </button>
-            <span class="meta">{`${workModeText(row.workMode)} · ${runStateLabel(row.state)}`}</span>
+            <!-- One cell holds the mode and the chip, so the chip keeps its own width instead of filling a grid column. -->
+            <span class="meta"><span>{workModeText(row.workMode)}</span> <StatusChip status={runStatus(row.state)} /></span>
             <span class="meta" data-numeric>{usageText(row.usage)}</span>
           </div>
           {#if open}<RunView runId={row.runId} {lifetime} {onAccessLost} />{/if}

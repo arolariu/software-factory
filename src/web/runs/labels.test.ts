@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
-import { ApiSchemas } from '../../shared/api/schemas.js';
-import { attentionText, pieceStateLabel, pullStatus, reasonText, runStateLabel, usageText, workModeText } from './labels.js';
+import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
 
 it('maps every reason code', () => {
   const reasons = {
@@ -28,34 +27,11 @@ it('maps every reason code', () => {
   expect(Object.fromEntries(Object.keys(reasons).map((code) => [code, reasonText(code)]))).toEqual(reasons);
 });
 
-it('falls back to the raw code', () => {
-  expect(reasonText('PROVIDER_ERROR')).toBe('Unavailable (PROVIDER_ERROR).');
-  expect([runStateLabel('paused'), pieceStateLabel('parked'), runStateLabel('constructor')]).toEqual(['paused', 'parked', 'constructor']);
-  expect([workModeText('github_managed'), workModeText('factory_managed'), workModeText('toString')])
-    .toEqual(['GitHub-managed', 'Factory-managed', 'toString']);
-});
-
-it('says what a run needs and appends its note', () => {
-  const attention = {
-    PLAN_INVALID: "The planner couldn't produce a valid plan.",
-    PLAN_UNCHANGED: "Copilot didn't change the plan. Retry planning to ask again.",
-    PLANNING_FAILED: 'Planning failed.',
-    PLANNER_WAITING: 'The planner is waiting for you on GitHub.',
-    PULL_CLOSED: 'The pull request was closed without merging. Only Stop is left.',
-    EFFECT_UNCERTAIN: "Software Factory couldn't confirm a change on GitHub.",
-    EFFECT_FAILED: 'GitHub refused a change.',
-    PIECES_BLOCKED: 'Every remaining piece needs you.',
-    REAUTH_REQUIRED: 'Reconnect to continue this run.',
-    ACCESS_LOST: 'Reconnect to continue this run.',
-    ACCOUNT_CHANGED: 'Reconnect the account that started this run.',
-    ISSUE_GONE: 'The issue no longer exists.',
-    REPOSITORY_GONE: 'The repository is no longer available.',
-    RUNS_DISABLED: "Team runs, or this run's work mode, are turned off. Turn them on in Settings to continue.",
-  };
-  expect(Object.fromEntries(Object.keys(attention).map((code) => [code, attentionText(code, null)]))).toEqual(attention);
-  expect(attentionText('PLAN_INVALID', 'The plan named piece p9.')).toBe("The planner couldn't produce a valid plan. The plan named piece p9.");
-  expect(attentionText('PIECE_BUSY', null)).toBe("Wait for the piece's current session to finish.");
-  expect(attentionText('CONNECTION_REMOVED', 'Removed in Settings.')).toBe('Unavailable (CONNECTION_REMOVED). Removed in Settings.');
+it('says when it does not recognize a reason or a work mode, without the raw value', () => {
+  expect([reasonText('PROVIDER_ERROR'), reasonText('constructor')])
+    .toEqual(['Unavailable · reason not recognized', 'Unavailable · reason not recognized']);
+  expect([workModeText('github_managed'), workModeText('factory_managed'), workModeText('byoc'), workModeText('toString')])
+    .toEqual(['GitHub-managed', 'Factory-managed', 'Unknown work mode', 'Unknown work mode']);
 });
 
 it('reports measured credits apart from the sessions without a measurement', () => {
@@ -75,17 +51,6 @@ it('reports measured credits apart from the sessions without a measurement', () 
     '1,234.57 credits (2 sessions not measured)',
   ]);
 });
-
-it('labels every run and piece state in sentence case', () => {
-  const runStates = ApiSchemas.runDetail.properties.run.properties.state.enum;
-  const pieceStates = ApiSchemas.runDetail.properties.pieces.items.properties.state.enum;
-  for (const label of [...runStates.map(runStateLabel), ...pieceStates.map(pieceStateLabel)]) {
-    expect(label).toMatch(/^[A-Z][a-z]*(?: [a-z]+)*$/);
-  }
-  expect([runStateLabel('awaiting_approval'), pieceStateLabel('in_review'), runStateLabel('needs_recovery')])
-    .toEqual(['Awaiting your approval', 'In review', 'Needs recovery']);
-});
-
 it('describes a pull request status from the run state and attention code', () => {
   expect([
     pullStatus('planning', null),

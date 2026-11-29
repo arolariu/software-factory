@@ -3,7 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem } from '../portal-read.js';
+import type { Family } from '../status/families.js';
 import RunView from './RunView.svelte';
+import '../portal.css';
 
 type Detail = ApiDto<'runDetail'>;
 type Availability = Detail['actions']['stop'];
@@ -116,6 +118,14 @@ function show(reads: (Detail | Response | Promise<Response>)[], reply: Reply = a
 const button = (name: string) => page.getByRole('button', { name, exact: true });
 const lines = (items: Element[]) => items.map((item) => item.textContent?.replace(/\s+/g, ' ').trim());
 
+// The summary reads the run's work mode, and its state in a chip of its family.
+async function expectState(mode: string, label: string, family: Family) {
+  await expect.element(page.getByText(mode)).toBeVisible();
+  const chip = page.getByText(label);
+  await expect.element(chip).toHaveClass('status');
+  await expect.element(chip).toHaveAttribute('data-family', family);
+}
+
 function visible() {
   let state: DocumentVisibilityState = 'visible';
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state);
@@ -125,7 +135,7 @@ function visible() {
 it('approves the shown revision', async () => {
   const { posts } = show([awaiting(2)]);
   await expect.element(page.getByRole('heading', { name: '#42 Fix pagination on large imports' })).toBeVisible();
-  await expect.element(page.getByText('Factory-managed · Awaiting your approval')).toBeVisible();
+  await expectState('Factory-managed', 'Awaiting your approval', 'decision');
   await expect.element(page.getByText('41.2 credits')).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Plan v2 (v1: changes requested)' })).toBeVisible();
   await expect.element(page.getByText('Revision 2 keeps imports resumable.')).toBeVisible();
@@ -230,7 +240,7 @@ it('retries a piece and a review', async () => {
     '#58 Import batching In review PR #62 round 1 of 2 Checks awaiting approval Retry review',
     '#59 Docs for large imports No checks PR #63 round 2 of 2 2 open findings',
     '#60 Cache warmup Assigned; waiting for GitHub Checks passed',
-    'Release notes Waiting to be filed Checks pending 1 open finding',
+    'Release notes Not started Checks pending 1 open finding',
   ]);
   await expect.element(page.getByRole('link', { name: '#57' })).toHaveAttribute('href', 'https://github.com/org/repo/issues/57');
   await expect.element(page.getByRole('link', { name: 'PR #62' })).toHaveAttribute('href', 'https://github.com/org/repo/pull/62');
@@ -386,7 +396,7 @@ it('links the planner session when the planner is waiting', async () => {
       session('planner', 'failed', { id: 'planner-old', observedAt: '2026-11-28T10:01:00.000Z', url: task('planner-old') }),
     ],
   }, { state: 'needs_attention' })]);
-  await expect.element(page.getByRole('status').filter({ hasText: 'waiting' })).toHaveTextContent('The planner is waiting for you on GitHub.');
+  await expect.element(page.getByRole('status').filter({ hasText: 'planner' })).toHaveTextContent('The planner is asking you something.');
   await expect.element(page.getByRole('link', { name: 'Open the planner session' })).toHaveAttribute('href', task('planner-new'));
 });
 
@@ -397,7 +407,7 @@ it.each([
     pieces: [piece('p1', 'Page cursor encoding', { state: 'implementing', blocker: 'agent_waiting', issue: issue(57) })],
     sessions: [session('implementer', 'waiting_for_user', { pieceId: 'p1' })],
   })],
-  ['a waiting planner', 'The planner is waiting for you on GitHub.', 'Open the planner session', runDetail({
+  ['a waiting planner', 'The planner is asking you something.', 'Open the planner session', runDetail({
     attention: { code: 'PLANNER_WAITING', note: null }, sessions: [session('planner', 'waiting_for_user')],
   }, { state: 'needs_attention' })],
 ] as const)('renders no link for %s without a verified session URL', async (_case, text, link, detail) => {
@@ -411,7 +421,7 @@ it('shows GitHub status age for GitHub-managed runs', async () => {
   visible();
   const github = { workMode: 'github_managed' };
   show([runDetail({ observedAt: null }, github), runDetail({ observedAt: '2026-11-28T09:59:53.000Z' }, github)]);
-  await expect.element(page.getByText('GitHub-managed · Working')).toBeVisible();
+  await expectState('GitHub-managed', 'Working', 'working');
   await expect.element(page.getByText('No status from GitHub yet.')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toHaveAttribute('href', 'https://github.com/org/repo/issues/42');
   vi.advanceTimersByTime(5_000);
@@ -468,18 +478,18 @@ it('stops polling when hidden or terminal', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const setVisibility = visible();
   const { reads } = show([runDetail(), runDetail({}, { state: 'waiting_for_merge' }), runDetail({}, { state: 'stopped' })]);
-  await expect.element(page.getByText('Factory-managed · Working')).toBeVisible();
+  await expectState('Factory-managed', 'Working', 'working');
   expect(reads()).toBe(1);
   vi.advanceTimersByTime(5_000);
   expect(reads()).toBe(2);
-  await expect.element(page.getByText('Factory-managed · Waiting for merge')).toBeVisible();
+  await expectState('Factory-managed', 'Merge needed', 'decision');
   setVisibility('hidden');
   vi.advanceTimersByTime(15_000);
   expect(reads()).toBe(2);
   setVisibility('visible');
   vi.advanceTimersByTime(5_000);
   expect(reads()).toBe(3);
-  await expect.element(page.getByText('Factory-managed · Stopped')).toBeVisible();
+  await expectState('Factory-managed', 'Stopped', 'stopped');
   vi.advanceTimersByTime(15_000);
   expect(reads()).toBe(3);
 });
@@ -489,12 +499,12 @@ it('keeps the newest state when an older read finishes late', async () => {
   visible();
   const late = Promise.withResolvers<Response>();
   const { reads } = show([runDetail(), late.promise, runDetail({}, { state: 'stopping' })]);
-  await expect.element(page.getByText('Factory-managed · Working')).toBeVisible();
+  await expectState('Factory-managed', 'Working', 'working');
   vi.advanceTimersByTime(5_000);
   expect(reads()).toBe(2);
   await button('Stop run').click();
   await page.getByRole('group').getByRole('button', { name: 'Stop run' }).click();
-  await expect.element(page.getByText('Factory-managed · Stopping')).toBeVisible();
+  await expectState('Factory-managed', 'Stopping', 'waiting');
   vi.advanceTimersByTime(5_000);
   expect(reads()).toBe(4);
   const response = Response.json(runDetail({}, { state: 'needs_attention' }));
@@ -508,7 +518,7 @@ it('keeps the newest state when an older read finishes late', async () => {
   late.resolve(response);
   await parsed.promise;
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  expect(target.textContent).toContain('Factory-managed · Stopping');
+  await expectState('Factory-managed', 'Stopping', 'waiting');
 });
 
 it('shows the effect named by needs_recovery', async () => {
@@ -518,7 +528,7 @@ it('shows the effect named by needs_recovery', async () => {
   }, { state: 'needs_recovery' })]);
   await expect.element(page.getByRole('status').filter({ hasText: 'GitHub' }))
     .toHaveTextContent("Software Factory couldn't confirm a change on GitHub. Couldn't confirm: create issue for piece p2");
-  await expect.element(page.getByText('Factory-managed · Needs recovery')).toBeVisible();
+  await expectState('Factory-managed', 'Needs recovery', 'action');
   await button('Recheck').click();
   await expect.element(page.getByText('Rechecking.')).toBeVisible();
   expect(posts).toEqual([{ url: '/api/runs/run-1/actions', body: { requestId: expect.stringMatching(uuid), action: 'recheck' } }]);
@@ -529,13 +539,38 @@ it('retries planning that needs attention', async () => {
     attention: { code: 'PLAN_INVALID', note: 'The plan named piece p9.' }, sessions: [session('planner', 'failed', { url: task('planner') })],
     actions: { ...settled, retryPlanning: available },
   }, { state: 'needs_attention' })]);
-  await expect.element(page.getByText("The planner couldn't produce a valid plan. The plan named piece p9.")).toBeVisible();
+  await expect.element(page.getByText('Planning needs a retry. The plan named piece p9.')).toBeVisible();
   await expect.element(page.getByText('Sessions: planner failed · implementers 0 · reviewer 0')).toBeVisible();
   expect(page.getByRole('link', { name: 'Open the planner session' }).query()).toBeNull();
   await button('Retry planning').click();
   await expect.element(page.getByText('Retrying planning.')).toBeVisible();
   expect(posts).toEqual([{ url: '/api/runs/run-1/actions', body: { requestId: expect.stringMatching(uuid), action: 'retry_planning' } }]);
   expect(target.textContent).not.toContain('Recheck');
+});
+
+it.each([
+  ['REAUTH_REQUIRED', 'action'], ['PLANNER_WAITING', 'decision'], ['ISSUE_GONE', 'failed'], ['EFFECT_UNCERTAIN', 'action'],
+  ['GENERATION_ADVANCED', 'waiting'],
+] as const)('styles the %s reason as %s', async (code, family) => {
+  show([runDetail({ attention: { code, note: null } }, { state: 'needs_attention' })]);
+  await expect.element(page.getByRole('heading', { name: '#42 Fix pagination on large imports' })).toBeVisible();
+  const box = target.querySelector<HTMLElement>('.attention')!;
+  // Amber means only a decision the person owes.
+  const amber = getComputedStyle(box).backgroundColor === 'rgb(255, 240, 215)';
+  expect([box.getAttribute('data-family'), amber]).toEqual([family, family === 'decision']);
+});
+
+it('shows a reason it does not know apart from its code', async () => {
+  show([runDetail({ attention: { code: 'NEW_REASON', note: null } }, { state: 'needs_attention' })]);
+  await expect.element(page.getByRole('status').filter({ hasText: 'not recognized' }))
+    .toHaveTextContent('Needs you · reason not recognized. NEW_REASON');
+  const box = target.querySelector<HTMLElement>('.attention')!;
+  const code = box.querySelector('code')!;
+  const [look, mono] = [getComputedStyle(box), getComputedStyle(code)];
+  expect([box.getAttribute('data-family'), code.textContent, mono.fontSize, mono.fontFamily.split(',')[0]])
+    .toEqual(['unknown', 'NEW_REASON', '12px', 'Consolas']);
+  const muted = 'rgb(83, 91, 118)';
+  expect([look.borderTopStyle, look.borderTopColor, look.color]).toEqual(['dashed', muted, muted]);
 });
 
 it('summarises sessions and the latest activity', async () => {
@@ -561,7 +596,7 @@ it('explains a run that cannot be loaded and keeps retrying it', async () => {
   vi.advanceTimersByTime(5_000);
   expect(reads()).toBe(2);
   await button('Retry').click();
-  await expect.element(page.getByText('Factory-managed · Working')).toBeVisible();
+  await expectState('Factory-managed', 'Working', 'working');
   await expect.element(page.getByText('Sessions: planner pending · implementers 0 · reviewer 0')).toBeVisible();
   expect(reads()).toBe(3);
   expect(target.querySelector('[role="alert"]')).toBeNull();
@@ -573,7 +608,7 @@ it('shows a rejected plan without actions', async () => {
     plan: planRevision(2, 'reject'), previousPlan: planRevision(1, 'request_changes'), revisionsLeft: 1,
     actions: { approve: ended, requestChanges: ended, reject: ended, retryPlanning: ended, recheck: ended, stop: ended },
   }, { state: 'rejected' })]);
-  await expect.element(page.getByText('Factory-managed · Plan rejected')).toBeVisible();
+  await expectState('Factory-managed', 'Plan rejected', 'stopped');
   await expect.element(page.getByRole('heading', { name: 'Plan v2 (v1: changes requested)' })).toBeVisible();
   expect(target.querySelectorAll('button')).toHaveLength(0);
 });
