@@ -634,16 +634,16 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 
 ## What this design needs beyond #17 and #21
 
-#17 ships first, as designed, with the screens #22 builds. This design then replaces those screens: Start run and Configure run, the Active runs pane and its run view, and the changes to Active Sessions, Statistics and Settings. The data below comes in follow-up migrations and routes after #17 merges, under #17's rules for reserving, confirming and recovering effects.
+#17 ships first, as GitHub-native team runs revise it, with the screens #22 builds. This design then replaces those screens: Start run and Configure run, the Active runs pane and its run view, and the changes to Active Sessions, Statistics and Settings. The data below comes in follow-up migrations and routes after #17 merges, under #17's rules for reserving, confirming and recovering effects.
 
 | Need | Used by |
 | --- | --- |
 | A runs read model across repositories, including finished runs, with needs-you counts and facets | Overview, Runs, the needs-you pill, Insights |
-| Every plan revision, with its decision and feedback, in the run detail (#17's `GET /api/runs/{id}` returns only the current and previous revisions) | Plan tab, revision comparison |
-| A stored run event log with stable IDs, roles, kinds and timestamps | Activity tab and its permalinks, friction counts, time waiting on the person |
-| Usage samples over time, per session | Credits by day, Insights, cost per merged PR |
+| Every plan revision in the run detail, with its decision, feedback, head commit and count of files outside the plan documents (#22's run detail returns only the current and previous revisions) | Plan tab, revision comparison |
+| A stored run event log with stable IDs, roles, kinds and timestamps, including each request posted to Copilot and what each session changed | Activity tab and its permalinks, friction counts, time waiting on the person |
+| Usage samples over time, per Copilot task | Credits by day, Insights, cost per merged PR |
+| Each session's model as GitHub's tasks API reports it, beside the model Software Factory asked for | Models used, the Sessions tab, Insights |
 | #21's skill and MCP server stores, default loadouts and their preview, with MCP secrets in the vault | Skills, MCP servers, Settings › Copilot |
-| An answer effect that resumes a session the factory created (a planner, a reviewer or a factory-managed implementer), plus Steer in the same family | Question card, Send guidance |
 | Access checks while a portal tab is open, and availability per connection in cross-repository reads | Every scope-aware page |
 | GitHub's pending deployments for a held workflow run, including whether the person can approve them (Actions: read, within #17's Actions: write) | Deployment approval items |
 | An event stream endpoint | Live updates |
@@ -652,29 +652,31 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 
 | Capability | Depends on | Until it's available |
 | --- | --- | --- |
-| Runs, plans, pieces, review rounds, work modes | #17 merging, then the needs above | #17's screens, as #22 builds them |
-| New issue and filed sub-issues | Issues: write (in #17's permission set) | New issue is disabled, with the reason |
+| Runs, plans, pieces, review rounds, work modes | #17 merging, with GitHub-native team runs from #22, then the needs above | #17's screens, as #22 builds them |
+| New issue | Issues: write (in #17's permission set) | New issue is disabled, with the reason |
 | Event stream | The new endpoint | Visible pages poll the existing reads |
+| Models as GitHub reports them | Each session's model from the tasks API | Sessions after the plan show "Picked by GitHub", without a model name |
 | Overview and Insights aggregates (median per merged PR, friction counts) | The runs read model and the event log | The module shows "—" and "Not measured yet" |
 | Skills and MCP servers in runs | BYOC, and a runner, in its own design after #21 | The libraries and default loadouts can be edited and previewed. No run receives them |
 | BYOC work mode | A runner | Configure run shows BYOC disabled, with the reason. Runner setup and health pages come with the runner design |
-| Answers and Steer | The answer effect, for sessions the factory created | Implementers in GitHub-managed runs link to GitHub |
+| Factory-managed work mode | SDK cloud sessions, which GitHub doesn't allow yet | Configure run shows it disabled with "GitHub doesn't let Software Factory start Copilot cloud sessions yet" (`CLOUD_SESSIONS_UNAVAILABLE`), and Settings' factory-managed only offers no runs |
+| Answers and Steer | SDK cloud sessions, then an answer effect that resumes a session with the person's words | Every question links to GitHub, and Steer isn't offered |
 
 ## Delivery order
 
-Building starts after #17 merges, so the two efforts never rewrite the same components at once. Each step ships on its own, but only once what it needs exists. Every screen it replaces, including #22's, keeps working until then *(designer's call)*.
+Building starts after #17 merges, so the two efforts never rewrite the same components at once. Each step ships on its own, but only once what it needs exists. Every screen it replaces, including #22's, keeps working until then *(designer's call)*. Step 7 is deferred until GitHub allows SDK cloud sessions, and no other step waits for it.
 
 | Step | Ships | Needs first | Replaces |
 | --- | --- | --- | --- |
 | 1 | Product truth and identity: refresh PRODUCT.md, write the surface brief's direction contract, add the tokens, status families, density levels and type scale, fix the Statistics repository names, and mark #19's UI/UX vision as superseded for screens, states and look, pointing here | Nothing | Nothing; restyles today's pages |
 | 2 | The shell: rail, top bar, scope picker, command palette and freshness. Settings moves under the rail. Today's pages and #22's screens render inside it, and the needs-you pill waits for step 3 | Access checks and availability per connection | The header tabs |
-| 3 | Runs and the run page together, with the needs-you pill. Question cards link to GitHub until step 7 | The runs read model, every plan revision in the run detail, and the stored event log | Active Sessions, and #22's Active runs pane and run view |
+| 3 | Runs and the run page together, with the needs-you pill. The run page shows the run's PR and plan documents, and question cards link to GitHub | The runs read model, every plan revision in the run detail, and the stored event log | Active Sessions, and #22's Active runs pane and run view |
 | 4 | The Overview. A module without data shows "Not measured yet" | Step 3, plus usage samples over time | The home view |
-| 5 | Issues and Pull requests as scope-aware lists, New issue, and Configure run | Issues: write for New issue | Today's workbench, and #22's Start run and Configure run |
+| 5 | Issues, and Pull requests with one PR per run, as scope-aware lists; New issue; and Configure run with the planner's model | Issues: write for New issue | Today's workbench, and #22's Start run and Configure run |
 | 6 | Insights | Usage samples over time and the friction counts | Statistics, with #22's runs figures |
-| 7 | Answers to sessions the factory created, and Steer for factory-managed runs | The answer effect | The links to GitHub on those question cards |
+| 7 | Deferred until GitHub allows SDK cloud sessions: answers in place, and Steer, for sessions the factory creates | SDK cloud sessions, then the answer effect | The links to GitHub on question cards |
 | 8 | Skills, MCP servers and default loadouts, as #21 defines them, in this design's look. BYOC stays disabled in Configure run | #21's stores and their routes | #21's own Settings screens, if they shipped first |
-| 9 | Finish: the finish review, then DESIGN.md regenerated from the built portal | Steps 1–8 | Nothing |
+| 9 | Finish: the finish review, then DESIGN.md regenerated from the built portal | Steps 1–6 and 8 | Nothing |
 
 ## Acceptance checks
 
