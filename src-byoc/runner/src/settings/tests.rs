@@ -1,6 +1,7 @@
 use std::fs;
 
 use super::{Settings, SettingsError};
+use crate::engine::MountPathStyle;
 
 #[test]
 fn missing_file_gives_defaults() {
@@ -9,6 +10,30 @@ fn missing_file_gives_defaults() {
     assert_eq!(settings.capacity, None);
     assert_eq!(settings.cpus(), 2.0);
     assert_eq!(settings.memory_gib(), 3);
+    assert_eq!(settings.mount_paths, None);
+}
+
+#[test]
+fn reads_the_mount_path_style() {
+    let data = tempfile::tempdir().unwrap();
+    let file = data.path().join("settings.json");
+    for (text, style) in [
+        (r#"{"mountPaths":"native"}"#, MountPathStyle::Native),
+        (r#"{"mountPaths":"wsl-mnt"}"#, MountPathStyle::WslMnt),
+    ] {
+        fs::write(&file, text).unwrap();
+        assert_eq!(
+            Settings::load(data.path()).unwrap().mount_paths,
+            Some(style)
+        );
+    }
+
+    fs::write(&file, r#"{"mountPaths":"other"}"#).unwrap();
+    let error = Settings::load(data.path()).unwrap_err();
+    assert!(
+        matches!(&error, SettingsError::Invalid { field: Some(field), .. } if field == "mountPaths"),
+        "{error:?}"
+    );
 }
 
 #[test]

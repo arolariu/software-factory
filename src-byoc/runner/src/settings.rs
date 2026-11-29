@@ -11,6 +11,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use crate::engine::MountPathStyle;
+
 const FILE_NAME: &str = "settings.json";
 const DEFAULT_CPUS_PER_SESSION: f64 = 2.0;
 const DEFAULT_MEMORY_GIB_PER_SESSION: u32 = 3;
@@ -46,6 +48,9 @@ pub struct Settings {
     pub cpus_per_session: Option<f64>,
     /// GiB of memory for each session, from 1 to 256.
     pub memory_gib_per_session: Option<u32>,
+    /// How the engine wants the host paths of bind mounts, `"native"` or `"wsl-mnt"`, instead of
+    /// the engine's default.
+    pub mount_paths: Option<MountPathStyle>,
 }
 
 impl Settings {

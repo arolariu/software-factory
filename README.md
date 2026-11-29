@@ -149,4 +149,10 @@ Run the format check, Clippy and the tests with Bash (Git Bash on Windows):
 bash scripts/test-byoc.sh
 ```
 
-The runner keeps its data in the per-user local data directory, or in `FACTORY_RUNNER_HOME`, which must be an absolute path. A `settings.json` file there can set `capacity` (1 to 256 sessions; without it, the capacity follows the cores, memory and free disk), `cpusPerSession` (0.5 to 64, 2 by default) and `memoryGibPerSession` (1 to 256, 3 by default).
+The tests that need a container engine are ignored by default. To run them too, on `DOCKER_HOST` or else on the first engine that answers:
+
+```bash
+FACTORY_TEST_ENGINE=1 bash scripts/test-byoc.sh -- --include-ignored
+```
+
+The runner keeps its data in the per-user local data directory, or in `FACTORY_RUNNER_HOME`, which must be an absolute path. A `settings.json` file there can set `capacity` (1 to 256 sessions; without it, the capacity follows the cores, memory and free disk), `cpusPerSession` (0.5 to 64, 2 by default), `memoryGibPerSession` (1 to 256, 3 by default) and `mountPaths` (`native`, or `wsl-mnt` to mount `C:\x` as `/mnt/c/x`; by default `wsl-mnt` for Podman on Windows, and `native` for every other engine).
