@@ -1,6 +1,6 @@
 # Portal control room
 
-**Status:** Proposed for review. Replaces the portal's information architecture and grows the Production Proof visual identity. It is the portal's one source for UI, UX and look: it supersedes the screens in #19's UI/UX vision and replaces the interim screens from #17, #21 and #22 (see [Designs in flight](#designs-in-flight)). Building starts after #17 merges. Builds on the [portal design](2026-11-26-storage-and-container-design.md), [Active Sessions](2026-11-26-active-sessions-attention-design.md), and three open designs: [GitHub team runs](https://github.com/arolariu/software-factory/pull/17) (#17); [GitHub-native team runs](2026-11-29-github-native-runs-design.md), which revises #17's GitHub-managed work mode and lands with #22; and the [skill and MCP server stores](https://github.com/arolariu/software-factory/pull/21) (#21). Research input: the [UI benchmark](../research/2026-11-28-agent-factory-ui-benchmark.md).
+**Status:** Proposed for review. Replaces the portal's information architecture and grows the Production Proof visual identity. It is the portal's one source for UI, UX and look: it supersedes the screens in #19's UI/UX vision and replaces the interim screens from #17, #21 and #22 (see [Designs in flight](#designs-in-flight)). It's built as a stack of draft PRs on #22's branch, one per delivery step. Builds on the [portal design](2026-11-26-storage-and-container-design.md), [Active Sessions](2026-11-26-active-sessions-attention-design.md), and three open designs: [GitHub team runs](https://github.com/arolariu/software-factory/pull/17) (#17); [GitHub-native team runs](2026-11-29-github-native-runs-design.md), which revises #17's GitHub-managed work mode and lands with #22; and the [skill and MCP server stores](https://github.com/arolariu/software-factory/pull/21) (#21). Research input: the [UI benchmark](../research/2026-11-28-agent-factory-ui-benchmark.md).
 
 ## Intent
 
@@ -52,12 +52,12 @@ Today's four screens can't carry runs, and they already feel thin. A session row
 | Repository switching | One scope picker in the top bar |
 | Run page | As sketched below |
 | Access checks | Run automatically while the portal is open. A repository whose access lapses drops out on its own; the rest of the page stays. |
-| Sequencing | #17 ships first, including its own screens. This design replaces those screens later and adds the data it needs in follow-up migrations. |
+| Sequencing | Build now, as a stack of draft PRs on #22's branch, one per delivery step. Steps 1 and 2 start first; step 3 onward waits until GitHub-native team runs reach #22. This design replaces #22's screens and adds the data it needs in follow-up migrations. |
 | Skills and MCP servers | The instance's own, edited by its owner. In the proof of concept an instance has one person, who is both its owner and its only requester (#21) |
 | Precedence | This design overrides the portal design and UI in #17, #19, #21 and #22, and absorbs the behavior they decide |
 | Run model | GitHub-native team runs: one pull request per run |
 
-The requester made each decision above. Access checks and sequencing came after a builder review of the first draft. Precedence and the ownership of skills and MCP servers came after reviewing #17, #19, #21 and #22. The run model was decided in the team runs redesign. Points marked *(designer's call)* are proposals the requester saw and didn't correct.
+The requester made each decision above. Access checks and the first sequencing came after a builder review of the first draft, and the sequencing was revised when the build began. Precedence and the ownership of skills and MCP servers came after reviewing #17, #19, #21 and #22. The run model was decided in the team runs redesign. Points marked *(designer's call)* are proposals. The requester saw the earlier ones and didn't correct them; the ones added for GitHub-native runs still await their review.
 
 ## Goals, non-goals and anti-goals
 
@@ -300,7 +300,7 @@ Runs is the full list of the person's runs in scope. It replaces Active Sessions
 - **Rows:** a row opens the run page. Rows in Needs you also show the primary action for their oldest pending item inline (Review plan, Open in GitHub, Recheck or Stop run), with "+1 more" when the run has others.
 - **Density:** compact rows of about 32px.
 
-Runs, the run page and the run modules on the Overview arrive after #17 merges. Today's tasks aren't shown as runs: they exist only in the developer trial, so a bridge isn't worth building *(designer's call)*.
+Runs, the run page and the run modules on the Overview arrive with step 3, once GitHub-native team runs are on #22's branch. Today's tasks aren't shown as runs: they exist only in the developer trial, so a bridge isn't worth building *(designer's call)*.
 
 ## Run page
 
@@ -634,7 +634,7 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 
 ## What this design needs beyond #17 and #21
 
-#17 ships first, as GitHub-native team runs revise it, with the screens #22 builds. This design then replaces those screens: Start run and Configure run, the Active runs pane and its run view, and the changes to Active Sessions, Statistics and Settings. The data below comes in follow-up migrations and routes after #17 merges, under #17's rules for reserving, confirming and recovering effects.
+#22 builds #17's screens, as GitHub-native team runs revise them. This design then replaces those screens: Start run and Configure run, the Active runs pane and its run view, and the changes to Active Sessions, Statistics and Settings. The data below comes in follow-up migrations and routes on top of #22, under #17's rules for reserving, confirming and recovering effects.
 
 | Need | Used by |
 | --- | --- |
@@ -664,7 +664,7 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 
 ## Delivery order
 
-Building starts after #17 merges, so the two efforts never rewrite the same components at once. Each step ships on its own, but only once what it needs exists. Every screen it replaces, including #22's, keeps working until then *(designer's call)*. Step 7 is deferred until GitHub allows SDK cloud sessions, and no other step waits for it.
+The build is a stack of draft PRs on #22's branch, one per step, each based on the step it needs. Steps 1 and 2 go first. Step 3 onward waits until GitHub-native team runs reach #22, so the two efforts don't rewrite the run screens at once. Each step ships on its own, but only once what it needs exists. Every screen it replaces, including #22's, keeps working until then *(designer's call)*. Step 7 is deferred until GitHub allows SDK cloud sessions, and no other step waits for it.
 
 | Step | Ships | Needs first | Replaces |
 | --- | --- | --- | --- |
