@@ -164,7 +164,7 @@
     {#each sections as priority (priority)}
       {@const rows = visible.filter((session) => isAttention(session) === priority)}
       {#if rows.length}
-        <h3>{priority ? 'Needs attention' : 'Other sessions'}</h3>
+        <h2>{priority ? 'Needs attention' : 'Other sessions'}</h2>
         <ul class="compact-list">
           {#each rows as session (session.sessionId)}
             {@const owner = session.owner}
@@ -234,7 +234,7 @@
   .attention, .filters { padding: .65rem var(--space-4); border-bottom: 1px solid var(--line); }
   .attention { background: var(--quiet); }
   .result-count { margin-inline-start: auto; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
-  h3 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; padding: .55rem var(--space-4); background: var(--rail); }
+  h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; padding: .55rem var(--space-4); background: var(--rail); }
   button.question { color: var(--question); background: var(--question-surface); }
   button[aria-pressed="true"] { color: var(--action-hover); background: var(--selection); border-color: var(--action); }
   .inset p { margin: 0; padding: .55rem .8rem; }

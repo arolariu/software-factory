@@ -60,7 +60,7 @@
       {@const runs = stats.runs}
       {@const usage = runs.usage}
       <section class="team-runs" aria-labelledby="team-runs-heading" data-numeric>
-        <h3 id="team-runs-heading">Team runs</h3>
+        <h2 id="team-runs-heading">Team runs</h2>
         <ul>
           <li>{`Active ${runs.active} · Completed ${runs.completed}`}</li>
           <li>{`Delivered PRs ${runs.deliveredPrs}`}</li>
@@ -86,7 +86,7 @@
   .statistics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: .8rem; padding: .6rem var(--space-4) var(--space-4); }
   .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
   .team-runs { margin: 0 var(--space-4) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
-  .team-runs h3 { margin: 0; padding: 5px var(--space-4); font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  .team-runs h2 { margin: 0; padding: 5px var(--space-4); font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   .team-runs ul { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0; padding: 5px var(--space-4); border-top: 1px solid var(--line); list-style: none; }
   .team-runs li { overflow-wrap: anywhere; }
   meter { display: block; width: 4rem; height: .45rem; }

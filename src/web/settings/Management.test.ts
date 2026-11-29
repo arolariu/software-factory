@@ -369,7 +369,8 @@ it("lists the default Copilot account's enabled models in the run defaults and s
   const reviewer = page.getByLabelText('Reviewer model');
   // The models load in the background, so the rest of Settings stays usable meanwhile.
   await expect.element(planner).toHaveAccessibleDescription('Loading models...');
-  await expect.element(page.getByRole('heading', { name: 'Run defaults' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { level: 2, name: 'Account', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('heading', { level: 3, name: 'Run defaults' })).toBeVisible();
   await expect.element(mode).toHaveValue('github_managed');
   await expect.element(planner).toHaveValue('gpt-5');
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();

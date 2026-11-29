@@ -374,7 +374,8 @@ it('lists plan approvals first with their text, and says which approval a piece 
     ],
   }));
   await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(5));
-  expect([...target.querySelectorAll('h3, li strong')].map((node) => node.textContent)).toEqual([
+  await expect.element(page.getByRole('heading', { level: 2, name: 'Needs attention' })).toBeVisible();
+  expect([...target.querySelectorAll('h2, li strong')].map((node) => node.textContent)).toEqual([
     'Needs attention', '#42 Fix pagination', '#3 Answer me', '#58 Docs for large imports', '#59 Release notes',
     'Other sessions', '#57 Import batching',
   ]);
@@ -428,7 +429,7 @@ it("shows a run's planner with its role and its run, and a planner waiting for y
     ],
   }));
   await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(2));
-  expect([...target.querySelectorAll('h3, li strong')].map((node) => node.textContent)).toEqual([
+  expect([...target.querySelectorAll('h2, li strong')].map((node) => node.textContent)).toEqual([
     'Needs attention', '#43 Index search', 'Other sessions', '#42 Fix pagination',
   ]);
   const links = (title: string) => [...row(title).querySelectorAll('a')].map((link) => [link.textContent, link.getAttribute('href')]);

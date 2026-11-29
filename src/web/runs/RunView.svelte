@@ -236,7 +236,7 @@
     {@const actions = detail.actions}
     {@const activity = latest(detail.activity)}
     <div class="summary">
-      <h3>{`#${run.workItemKey} ${run.title}`}</h3>
+      <h2>{`#${run.workItemKey} ${run.title}`}</h2>
       <p><span>{workModeText(run.workMode)}</span> <StatusChip status={runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })} /></p>
       <p class="muted" data-numeric>{usageText(run.usage)}</p>
       {#if run.workMode === 'github_managed'}
@@ -265,9 +265,9 @@
     {#if detail.plan && !detail.pieces.length}
       {@const plan = detail.plan}
       <div class="part roomy">
-        <h4 id={`${uid}-plan`}>
+        <h3 id={`${uid}-plan`}>
           {`Plan v${plan.revision}`}{#if detail.previousPlan}<span class="muted">{` (v${detail.previousPlan.revision}: changes requested)`}</span>{/if}
-        </h4>
+        </h3>
         {#if plan.documents}{@render planDocuments(plan.documents)}{/if}
         {#if plan.outsideFiles}
           <p class="note">{`This pull request also changes ${plan.outsideFiles} ${plan.outsideFiles === 1 ? 'file' : 'files'} outside the plan documents.`}</p>
@@ -309,7 +309,7 @@
     {/if}
     {#if detail.pieces.length}
       <div class="part">
-        <h4 id={`${uid}-pieces`}>Pieces</h4>
+        <h3 id={`${uid}-pieces`}>Pieces</h3>
         {#if detail.plan?.documents}{@render planDocuments(detail.plan.documents)}{/if}
         <ul class="pieces compact-list" aria-labelledby={`${uid}-pieces`}>
           {#each detail.pieces as piece (piece.id)}
@@ -366,7 +366,7 @@
       {@const live = liveSessions(detail.sessions)}
       {#if live.length}
         <div class="part">
-          <h4 id={`${uid}-live`}>Live sessions on GitHub</h4>
+          <h3 id={`${uid}-live`}>Live sessions on GitHub</h3>
           <ul class="live" aria-labelledby={`${uid}-live`}>
             {#each live as { session, state } (session.id)}
               {@const name = sessionName(session, detail.pieces)}
@@ -395,7 +395,7 @@
     </div>
     {#if activity.length}
       <div class="part">
-        <h4 id={`${uid}-activity`}>Activity</h4>
+        <h3 id={`${uid}-activity`}>Activity</h3>
         <ol class="activity" aria-labelledby={`${uid}-activity`}>
           {#each activity as entry}
             <li><When at={entry.at} {now} /> <span>{entry.label}</span></li>
@@ -411,8 +411,8 @@
 <style>
   .run-view { display: grid; gap: .65rem; margin: 0 var(--space-4) .75rem; padding: .75rem var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
   p { margin: 0; }
-  h3 { flex-basis: 100%; margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
-  h4 { margin: 0 0 .35rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  h2 { flex-basis: 100%; margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  h3 { margin: 0 0 .35rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   .summary, .problem, .buttons, .footer, .pieces li, .plan-pieces li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; }
   .summary { align-items: baseline; }
   .note { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }

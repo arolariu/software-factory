@@ -82,12 +82,13 @@ it('shows team runs and delivered PRs', async () => {
     runs: { active: 2, completed: 5, deliveredPrs: 3, usage: { aiCredits: 41.2, premiumRequests: 0, unmeasuredSessions: 0 } },
   }));
   expect(await teamRunLines()).toEqual(['Active 2 · Completed 5', 'Delivered PRs 3', 'Credits 41.2', 'Premium requests 0']);
+  await expect.element(page.getByRole('heading', { level: 2, name: 'Team runs' })).toBeVisible();
   // Its title and lines start where the tables' text does.
   const textStart = (selector: string) => {
     const element = target.querySelector(selector)!;
     return Math.round((element.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(element).paddingLeft)) * 10) / 10;
   };
-  expect([textStart('.team-runs h3'), textStart('.team-runs ul')]).toEqual([textStart('caption'), textStart('caption')]);
+  expect([textStart('.team-runs h2'), textStart('.team-runs ul')]).toEqual([textStart('caption'), textStart('caption')]);
 });
 
 it('shows not measured instead of zero credits', async () => {
