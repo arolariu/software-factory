@@ -2,6 +2,8 @@
 
 **Status:** Proposed for review. Extends the [backend system design](2026-11-26-backend-system-design.md), the [internal API](2026-11-26-internal-api-design.md), the [portal design](2026-11-26-storage-and-container-design.md) and [Active Sessions](2026-11-26-active-sessions-attention-design.md). Builds on the supervised cloud launch on `feat/live-copilot`. The decision is recorded in [ADR 0001](../../adr/0001-github-runs-github-managed-or-factory-managed.md), and the C4 views, swimlanes and lifecycle are in [the diagrams](../../architecture/github-team-runs/README.md).
 
+**Revised 2026-11-29:** Factory can't start Copilot cloud sessions, so the GitHub-managed work mode now delivers each run as one pull request driven by `@copilot` mentions. See [GitHub-native team runs](2026-11-29-github-native-runs-design.md), which replaces this document's planner, reviewer, sub-issue and per-piece pull request steps for GitHub-managed runs. The factory-managed work mode below is unavailable until GitHub allows SDK cloud sessions.
+
 ## Intent
 
 A requester points Software Factory at a GitHub repository they can access and hands it one open issue. A team of GitHub Copilot cloud agents works on that issue:
