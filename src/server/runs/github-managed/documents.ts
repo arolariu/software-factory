@@ -35,15 +35,19 @@ export async function readVerdict(ctx: PhaseContext, path: string, headSha: stri
   return read.ok ? read : { ok: false, problem: read.reason };
 }
 
-// The plan documents are everything in the issue's directory outside reviews/. A renamed file counts where it is now.
+// The plan documents are everything in the issue's directory outside reviews/. A renamed file counts once in each category that
+// its new or previous path lies in, listed under the path that lies there: the new path when both do.
 export function classifyChanges(files: readonly PullFile[], issueNumber: number):
   { planDocuments: string[]; reviews: string[]; other: string[] } {
   const directory = `${documentPaths(issueNumber).directory}/`;
   const reviews = `${directory}reviews/`;
-  const paths = files.map(({ path }) => path);
-  return {
-    planDocuments: paths.filter((path) => path.startsWith(directory) && !path.startsWith(reviews)),
-    reviews: paths.filter((path) => path.startsWith(reviews)),
-    other: paths.filter((path) => !path.startsWith(directory)),
-  };
+  const categoryOf = (path: string) =>
+    path.startsWith(reviews) ? 'reviews' : path.startsWith(directory) ? 'planDocuments' : 'other';
+  const sorted = { planDocuments: [] as string[], reviews: [] as string[], other: [] as string[] };
+  for (const { path, previousPath } of files) {
+    const category = categoryOf(path);
+    sorted[category].push(path);
+    if (previousPath !== null && categoryOf(previousPath) !== category) sorted[categoryOf(previousPath)].push(previousPath);
+  }
+  return sorted;
 }

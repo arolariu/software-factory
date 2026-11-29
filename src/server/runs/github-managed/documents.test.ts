@@ -59,13 +59,22 @@ it('sorts changed files into plan documents, reviews and the rest', () => {
     { path: 'docs/plans/issue-42/plan.md', previousPath: null },
     { path: 'src/imports/parser.ts', previousPath: null },
     { path: 'docs/plans/issue-42/reviews/piece-p1-round-1.md', previousPath: null },
-    { path: 'docs/plans/issue-42/adr.md', previousPath: 'src/decision.md' },
-    { path: 'docs/plan.md', previousPath: 'docs/plans/issue-42/notes.md' },
     { path: 'docs/plans/issue-420/plan.md', previousPath: null },
   ];
   expect(classifyChanges(files, 42)).toEqual({
-    planDocuments: ['docs/plans/issue-42/plan.md', 'docs/plans/issue-42/adr.md'],
+    planDocuments: ['docs/plans/issue-42/plan.md'],
     reviews: ['docs/plans/issue-42/reviews/piece-p1-round-1.md'],
-    other: ['src/imports/parser.ts', 'docs/plan.md', 'docs/plans/issue-420/plan.md'],
+    other: ['src/imports/parser.ts', 'docs/plans/issue-420/plan.md'],
   });
+});
+
+it('counts a renamed file under both of its paths', () => {
+  const renamed = (previousPath: string, path: string) => classifyChanges([{ path, previousPath }], 42);
+  expect(renamed('src/a.ts', 'src/b.ts')).toEqual({ planDocuments: [], reviews: [], other: ['src/b.ts'] });
+  expect(renamed('docs/plans/issue-42/adr.md', 'docs/adr.md'))
+    .toEqual({ planDocuments: ['docs/plans/issue-42/adr.md'], reviews: [], other: ['docs/adr.md'] });
+  expect(renamed('src/decision.md', 'docs/plans/issue-42/adr.md'))
+    .toEqual({ planDocuments: ['docs/plans/issue-42/adr.md'], reviews: [], other: ['src/decision.md'] });
+  expect(renamed('src/x.ts', 'docs/plans/issue-42/reviews/piece-p1-round-1.md'))
+    .toEqual({ planDocuments: [], reviews: ['docs/plans/issue-42/reviews/piece-p1-round-1.md'], other: ['src/x.ts'] });
 });
