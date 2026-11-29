@@ -47,6 +47,11 @@ it.each([
   [{ url: 'https://:pw@mcp.example/mcp' }, 'url', 'URL_INVALID'],
   [{ url: 'not a url' }, 'url', 'URL_INVALID'],
   [{ url: 'https://mcp.example/\u0000' }, 'url', 'TEXT_INVALID'],
+  [{ url: ' https://mcp.example/mcp' }, 'url', 'URL_INVALID'],
+  [{ url: 'https://mcp.example/mcp ' }, 'url', 'URL_INVALID'],
+  [{ url: 'https://mcp.exa\tmple/mcp' }, 'url', 'URL_INVALID'],
+  [{ url: 'https://mcp.example/\u007Fmcp' }, 'url', 'URL_INVALID'],
+  [{ url: 'https://mcp.example\\@evil.example/mcp' }, 'url', 'URL_INVALID'],
   [{ type: 'http' }, 'url', 'URL_INVALID'],
   [{ type: 'sse', url: 5 }, 'url', 'URL_INVALID'],
   [{}, 'command', 'COMMAND_INVALID'],
@@ -70,7 +75,7 @@ it.each([
   [{ command: 'run', args: ['--', '${}'] }, 'args[1]', 'REFERENCE_UNSUPPORTED'],
   [{ command: 'run', args: [5] }, 'args[0]', 'TEXT_INVALID'],
   [{ command: 'run', args: '--verbose' }, 'args', 'TEXT_INVALID'],
-  [{ command: 'run', env: { TOKEN: '${env:lower}' } }, 'env.TOKEN', 'REFERENCE_UNSUPPORTED'],
+  [{ command: 'run', env: { TOKEN: '${env:my var}' } }, 'env.TOKEN', 'REFERENCE_UNSUPPORTED'],
   [{ command: 'run', env: { TOKEN: '${input:1st}' } }, 'env.TOKEN', 'REFERENCE_UNSUPPORTED'],
   [{ command: 'run', env: { '${KEY}': '${VALUE}' } }, 'env.${KEY}', 'REFERENCE_UNSUPPORTED'],
   [{ command: 'run', env: { LOG_LEVEL: 'debug\u0000' } }, 'env.LOG_LEVEL', 'TEXT_INVALID'],
@@ -116,15 +121,16 @@ it('infers transports, keeps sse, applies the timeout and reads tools ["*"] as n
 
 it('turns VS Code env and input references into secret references without failing the import', () => {
   const [docs] = parseImport(JSON.stringify({ servers: { docs: { command: 'run',
-    args: ['--token=${input:api-key}', '${input:my.token}${env:HOME}'],
-    env: { API_KEY: '${env:API_KEY}', MIXED: 'Bearer ${input:Api-Key}' } } } }));
+    args: ['--token=${input:api-key}', '${input:my.token}${env:HOME}', '--config=${env:AppData}/docs.json'],
+    env: { API_KEY: '${env:API_KEY}', MIXED: 'Bearer ${input:Api-Key}', HTTPS_PROXY: '${env:https_proxy}' } } } }));
   expect(docs).toStrictEqual({
     definition: { name: 'docs', transport: 'local', timeoutMs: 60_000, declaredTools: [], settings: { command: 'run',
-      args: ['--token=${API_KEY}', '${MY_TOKEN}${HOME}'], env: { API_KEY: '${API_KEY}', MIXED: 'Bearer ${API_KEY}' } } },
+      args: ['--token=${API_KEY}', '${MY_TOKEN}${HOME}', '--config=${APPDATA}/docs.json'],
+      env: { API_KEY: '${API_KEY}', MIXED: 'Bearer ${API_KEY}', HTTPS_PROXY: '${HTTPS_PROXY}' } } },
     secretValues: {},
     literalSecrets: [],
   });
-  expect(secretReferences(docs!.definition.settings)).toEqual(['API_KEY', 'HOME', 'MY_TOKEN']);
+  expect(secretReferences(docs!.definition.settings)).toEqual(['API_KEY', 'APPDATA', 'HOME', 'HTTPS_PROXY', 'MY_TOKEN']);
 });
 
 it('moves literal env and header values into secrets, except the values kept as plain text', () => {
@@ -235,7 +241,8 @@ it('validates a normalized definition by the same rules, keeping plain values pl
 });
 
 const valid = { name: 'docs', transport: 'local', settings: { command: 'npx', args: [], env: {} }, timeoutMs: 60_000, declaredTools: [] };
-const withHeaders = (headers: Record<string, string>) => ({ ...valid, transport: 'http', settings: { url: 'https://mcp.example', headers } });
+const remoteWith = (settings: { url?: string; headers?: Record<string, string> }) =>
+  ({ ...valid, transport: 'http', settings: { url: 'https://mcp.example', headers: {}, ...settings } });
 
 it.each([
   [{ ...valid, transport: 'stdio' }, 'transport', 'TRANSPORT_INVALID'],
@@ -248,14 +255,16 @@ it.each([
   [{ ...valid, declaredTools: ['get'] }, 'declaredTools[0]', 'TOOL_NAME_INVALID'],
   [{ ...valid, declaredTools: [{ name: 'get', description: 'a\u0000b' }] }, 'declaredTools[0].description', 'TEXT_INVALID'],
   [{ ...valid, declaredTools: [{ name: 'get', description: 5 }] }, 'declaredTools[0].description', 'TEXT_INVALID'],
-  [withHeaders({ 'Bad Header': 'x' }), 'headers.Bad Header', 'HEADER_INVALID'],
-  [withHeaders({ 'X:Note': 'x' }), 'headers.X:Note', 'HEADER_INVALID'],
-  [withHeaders({ 'X-Note': 'a\nb' }), 'headers.X-Note', 'HEADER_INVALID'],
-  [withHeaders({ 'X-Note': 'a\rb' }), 'headers.X-Note', 'HEADER_INVALID'],
-  [withHeaders({ 'X-Note': 'a\u0001b' }), 'headers.X-Note', 'HEADER_INVALID'],
-  [withHeaders({ 'X-Note': 'a\u007Fb' }), 'headers.X-Note', 'HEADER_INVALID'],
-  [withHeaders({ 'X-Note': 'price \u20AC' }), 'headers.X-Note', 'HEADER_INVALID'],
-  [withHeaders({ 'X-Note': 'a\u0000b' }), 'headers.X-Note', 'TEXT_INVALID'],
+  [remoteWith({ headers: { 'Bad Header': 'x' } }), 'headers.Bad Header', 'HEADER_INVALID'],
+  [remoteWith({ headers: { 'X:Note': 'x' } }), 'headers.X:Note', 'HEADER_INVALID'],
+  [remoteWith({ headers: { 'X-Note': 'a\nb' } }), 'headers.X-Note', 'HEADER_INVALID'],
+  [remoteWith({ headers: { 'X-Note': 'a\rb' } }), 'headers.X-Note', 'HEADER_INVALID'],
+  [remoteWith({ headers: { 'X-Note': 'a\u0001b' } }), 'headers.X-Note', 'HEADER_INVALID'],
+  [remoteWith({ headers: { 'X-Note': 'a\u007Fb' } }), 'headers.X-Note', 'HEADER_INVALID'],
+  [remoteWith({ headers: { 'X-Note': 'price \u20AC' } }), 'headers.X-Note', 'HEADER_INVALID'],
+  [remoteWith({ headers: { 'X-Note': 'a\u0000b' } }), 'headers.X-Note', 'TEXT_INVALID'],
+  [remoteWith({ url: 'https://mcp.example/mcp\n' }), 'url', 'URL_INVALID'],
+  [remoteWith({ url: 'https://mcp.example\\@evil.example/mcp' }), 'url', 'URL_INVALID'],
 ])('refuses the definition %j', (definition, field, code) => {
   expect(() => validateServerDefinition(definition)).toThrow(refused({ field, code }));
 });

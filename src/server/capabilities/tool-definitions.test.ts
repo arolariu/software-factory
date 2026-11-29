@@ -67,10 +67,34 @@ it.each([
   ['name', 'TOOL_NAME_INVALID', { name: '' }],
   ['name', 'TOOL_NAME_INVALID', { name: 'get\u200B' }],
   ['name', 'TOOL_NAME_INVALID', JSON.parse('{"name":5}')],
+  ['name', 'TOOL_NAME_INVALID', JSON.parse('null')],
+  ['name', 'TOOL_NAME_INVALID', JSON.parse('"get"')],
+  ['name', 'TOOL_NAME_INVALID', JSON.parse('[{"name":"get"}]')],
+  ['name', 'TEXT_INVALID', { name: 'get\u0000' }],
+  ['name', 'TEXT_INVALID', { name: 'get\uD800' }],
+  ['description', 'TEXT_INVALID', { name: 'x', description: 'Get\u0000' }],
+  ['description', 'TEXT_INVALID', { name: 'x', description: 'Get\uDC00' }],
   ['description', 'TOOL_TOO_LARGE', { name: 'x', description: 'd'.repeat(8_193) }],
   ['inputSchema', 'TOOL_TOO_LARGE', { name: 'x', inputSchema: { d: `${'é'.repeat(32_764)}x` } }],
 ])('refuses tool %#, giving %s %s', (field, code, tool) => {
   expect(() => toToolDefinition(tool)).toThrow(refused({ field, code }));
+});
+
+const nested = (levels: number, wrap: (inner: unknown) => unknown = (inner) => ({ a: inner })) => {
+  let value: unknown = {};
+  for (let level = 1; level < levels; level += 1) value = wrap(value);
+  return value;
+};
+
+it('refuses a schema nested more than 64 levels deep, counting objects and arrays, before hashing it', () => {
+  const tooDeep = refused({ field: 'inputSchema', code: 'TOOL_TOO_LARGE' });
+  expect(toToolDefinition({ name: 'x', inputSchema: nested(64) }).inputSchema).toStrictEqual(nested(64));
+  expect(toToolDefinition({ name: 'x', inputSchema: nested(64, (inner) => [inner]) }).name).toBe('x');
+  expect(toToolDefinition({ name: 'x', inputSchema: { type: 'object', properties: { a: {}, b: nested(62) } } }).name).toBe('x');
+  expect(() => toToolDefinition({ name: 'x', inputSchema: nested(65) })).toThrow(tooDeep);
+  expect(() => toToolDefinition({ name: 'x', inputSchema: nested(65, (inner) => [inner]) })).toThrow(tooDeep);
+  expect(() => toToolDefinition({ name: 'x', inputSchema: { type: 'object', properties: { a: {}, b: nested(63) } } })).toThrow(tooDeep);
+  expect(() => toToolDefinition({ name: 'x', inputSchema: nested(2_000) })).toThrow(tooDeep);
 });
 
 it('collects every tool error into one refusal', () => {

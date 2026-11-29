@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { countHiddenCharacters } from './hidden-characters.js';
-import { ServerInvalid, toolNamePattern } from './mcp-format.js';
+import { isStorableText, ServerInvalid, toolNamePattern } from './mcp-format.js';
 
 export interface ListedToolInput {
   name: string;
@@ -18,9 +18,21 @@ export interface ToolDefinition {
   hiddenCharacters: number;
 }
 
-const toolLimits = { schemaBytes: 65_536, descriptionLength: 8_192 } as const;
+const toolLimits = { schemaBytes: 65_536, schemaDepth: 64, descriptionLength: 8_192 } as const;
 
 const byKey = ([a]: [string, unknown], [b]: [string, unknown]) => Number(a > b) - Number(a < b);
+
+// Walks the value with its own stack instead of recursing, so no depth can exhaust the call stack.
+function nestedDeeperThan(value: unknown, levels: number): boolean {
+  const pending: [unknown, number][] = [[value, 1]];
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const [item, depth] = next;
+    if (typeof item !== 'object' || item === null) continue;
+    if (depth > levels) return true;
+    for (const child of Object.values(item)) pending.push([child, depth + 1]);
+  }
+  return false;
+}
 
 // Sorts object keys by UTF-16 code units at every depth, and leaves out what JSON.stringify leaves out. For JSON data
 // this is the RFC 8785 form, so a runner can reproduce a definition hash.
@@ -33,15 +45,22 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-// A listing is untrusted, so a description or read-only hint of the wrong type counts as absent.
+// A listing is untrusted: anything but an object with a text name is refused before it's hashed, and a description or read-only
+// hint of the wrong type counts as absent.
 export function toToolDefinition(input: ListedToolInput): ToolDefinition {
-  const { name, inputSchema = {}, annotations } = input;
-  const description = typeof input.description === 'string' ? input.description : '';
-  const schema = canonicalJson(inputSchema);
+  const tool: Partial<ListedToolInput> = typeof input === 'object' && input !== null && !Array.isArray(input) ? input : {};
+  const { inputSchema = {}, annotations } = tool;
+  const name = typeof tool.name === 'string' ? tool.name : '';
+  const description = typeof tool.description === 'string' ? tool.description : '';
   const fields: { field: string; code: string }[] = [];
-  if (typeof name !== 'string' || !toolNamePattern.test(name)) fields.push({ field: 'name', code: 'TOOL_NAME_INVALID' });
-  if (description.length > toolLimits.descriptionLength) fields.push({ field: 'description', code: 'TOOL_TOO_LARGE' });
-  if (Buffer.byteLength(schema) > toolLimits.schemaBytes) fields.push({ field: 'inputSchema', code: 'TOOL_TOO_LARGE' });
+  const report = (field: string, code: string) => fields.push({ field, code });
+  if (!isStorableText(name)) report('name', 'TEXT_INVALID');
+  else if (!toolNamePattern.test(name)) report('name', 'TOOL_NAME_INVALID');
+  if (!isStorableText(description)) report('description', 'TEXT_INVALID');
+  else if (description.length > toolLimits.descriptionLength) report('description', 'TOOL_TOO_LARGE');
+  const tooDeep = nestedDeeperThan(inputSchema, toolLimits.schemaDepth);
+  const schema = tooDeep ? '' : canonicalJson(inputSchema);
+  if (tooDeep || Buffer.byteLength(schema) > toolLimits.schemaBytes) report('inputSchema', 'TOOL_TOO_LARGE');
   if (fields.length > 0) throw new ServerInvalid(fields);
   const readOnlyHint = annotations?.readOnlyHint;
   return {

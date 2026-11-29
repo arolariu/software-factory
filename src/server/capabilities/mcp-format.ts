@@ -49,14 +49,18 @@ export const secretNamePattern = /^[A-Z_][A-Z0-9_]{0,63}$/;
 export const timeoutBounds = { min: 1_000, max: 600_000, default: 60_000 } as const;
 export const toolNamePattern = /^[A-Za-z0-9_.-]{1,128}$/;
 
+// Stored text is UTF-8 without NUL.
+export function isStorableText(text: string): boolean {
+  return text.isWellFormed() && !text.includes('\u0000');
+}
+
 type Report = (field: string, code: string) => void;
 interface KeptPlain { server: string; kind: 'env' | 'header'; key: string }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-// Stored text is UTF-8 without NUL.
-const storable = (text: string) => text.isWellFormed() && !text.includes('\u0000');
-// Literal values' keys and `${input:id}` ids become secret names in upper case, with `-` and `.` turned into `_`.
+// Literal values' keys and the ids in VS Code's `${env:…}` and `${input:…}` become secret names in upper case, with `-` and `.`
+// turned into `_`.
 const secretNameFor = (text: string) => text.toUpperCase().replace(/[-.]/g, '_');
 const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 // Node's https.request takes only tab, U+0020–U+007E and U+0080–U+00FF in a header value, so no CR, LF, other C0 control or DEL.
@@ -74,22 +78,25 @@ function referenceNames(text: string): string[] | undefined {
   return names;
 }
 
+// The URL is stored as written, so refuse what the parser would quietly drop or rewrite: surrounding whitespace, C0 controls,
+// DEL and `\`.
 function isHttpsUrl(text: string): boolean {
-  const url = text.includes('${') ? null : URL.parse(text);
+  if (text !== text.trim() || /[\u0000-\u001F\u007F\\]/.test(text) || text.includes('${')) return false;
+  const url = URL.parse(text);
   return url?.protocol === 'https:' && url.username === '' && url.password === '';
 }
 
 // Reports TEXT_INVALID for text that can't be stored, and `code` for a value that isn't text or that `valid` refuses.
 // The result is meaningful only when nothing was reported.
 function readText(field: string, value: unknown, code: string, report: Report, valid: (text: string) => boolean = () => true): string {
-  if (typeof value === 'string' && !storable(value)) report(field, 'TEXT_INVALID');
+  if (typeof value === 'string' && !isStorableText(value)) report(field, 'TEXT_INVALID');
   else if (typeof value !== 'string' || !valid(value)) report(field, code);
   return typeof value === 'string' ? value : '';
 }
 
 // Arguments, environment values and header values may hold `${NAME}` references. Returns undefined when it reports.
 function readSettingValue(field: string, value: unknown, header: boolean, report: Report): string | undefined {
-  if (typeof value !== 'string' || !storable(value)) report(field, 'TEXT_INVALID');
+  if (typeof value !== 'string' || !isStorableText(value)) report(field, 'TEXT_INVALID');
   else if (header && !headerValuePattern.test(value)) report(field, 'HEADER_INVALID');
   else if (referenceNames(value) === undefined) report(field, 'REFERENCE_UNSUPPORTED');
   else return value;
@@ -114,7 +121,7 @@ function readEntries(field: 'env' | 'headers', entries: unknown, report: Report)
   const valid: [string, string][] = [];
   for (const [key, value] of Object.entries(entries)) {
     const location = `${field}.${key}`;
-    if (!storable(key)) report(location, 'TEXT_INVALID');
+    if (!isStorableText(key)) report(location, 'TEXT_INVALID');
     else if (key.includes('${')) report(location, 'REFERENCE_UNSUPPORTED');
     else if (header && !headerNamePattern.test(key)) report(location, 'HEADER_INVALID');
     else {
@@ -198,10 +205,10 @@ export function secretReferences(settings: LocalSettings | RemoteSettings): stri
   return [...new Set(values.flatMap((value) => referenceNames(value) ?? []))].sort();
 }
 
-// VS Code writes `${env:NAME}`, which becomes `${NAME}`, and `${input:id}`, which becomes `${ID}`.
+// VS Code writes `${env:NAME}` and `${input:id}`; both become `${NAME}` references.
 function withSecretReferences(value: unknown): unknown {
   if (typeof value !== 'string') return value;
-  return value.replace(/\$\{(env|input):([^}]*)\}/g, (_, kind: string, id: string) => `\${${kind === 'env' ? id : secretNameFor(id)}}`);
+  return value.replace(/\$\{(?:env|input):([^}]*)\}/g, (_, id: string) => `\${${secretNameFor(id)}}`);
 }
 
 const withSecretReferenceValues = (entries: unknown) => isRecord(entries)
