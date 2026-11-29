@@ -1,0 +1,231 @@
+import { expect, it } from 'vitest';
+import { parseImport, secretReferences, ServerInvalid, serverTarget, validateServerDefinition } from './mcp-format.js';
+
+const refused = (...fields: { field: string; code: string }[]) => expect.objectContaining({ fields });
+const notEchoing = (text: RegExp) => expect.objectContaining({ message: expect.not.stringMatching(text) });
+const server = (config: unknown) => ({ mcpServers: { x: config } });
+
+it('imports mcpServers and VS Code servers alike, moving literal secrets into references', () => {
+  const copilot = parseImport(JSON.stringify({ mcpServers: { sentry: { type: 'http', url: 'https://mcp.sentry.dev/mcp',
+    headers: { Authorization: 'Bearer example-1', 'X-Org': '${env:ORG}' }, tools: ['get_issue'] } } }));
+  const vscode = parseImport(JSON.stringify({ servers: { docs: { type: 'stdio', command: 'npx',
+    args: ['-y', '@acme/docs', '--key', '${input:api-key}'], env: { LOG_LEVEL: 'debug' } } } }), [
+    { server: 'docs', kind: 'env', key: 'LOG_LEVEL' }]);
+  expect(copilot[0]).toEqual({
+    definition: { name: 'sentry', transport: 'http', timeoutMs: 60_000, declaredTools: [{ name: 'get_issue' }],
+      settings: { url: 'https://mcp.sentry.dev/mcp', headers: { Authorization: '${AUTHORIZATION}', 'X-Org': '${ORG}' } } },
+    secretValues: { AUTHORIZATION: 'Bearer example-1' },
+    literalSecrets: [{ kind: 'header', key: 'Authorization', secretName: 'AUTHORIZATION' }],
+  });
+  expect(vscode[0]?.definition).toMatchObject({ transport: 'local',
+    settings: { command: 'npx', args: ['-y', '@acme/docs', '--key', '${API_KEY}'], env: { LOG_LEVEL: 'debug' } } });
+  expect(serverTarget(vscode[0]!.definition)).toBe('["npx","-y","@acme/docs","--key","${API_KEY}"]');
+  expect(secretReferences(copilot[0]!.definition.settings)).toEqual(['AUTHORIZATION', 'ORG']);
+});
+
+it.each([
+  [{ mcpServers: { x: { url: 'http://insecure.example' } } }, 'url', 'URL_INVALID'],
+  [{ mcpServers: { x: { url: 'https://${HOST}/mcp' } } }, 'url', 'URL_INVALID'],
+  [{ mcpServers: { x: { command: 'run', args: ['${lower}'] } } }, 'args[0]', 'REFERENCE_UNSUPPORTED'],
+  [{ mcpServers: { 'Bad Name': { command: 'run' } } }, 'name', 'NAME_INVALID'],
+  [{ other: {} }, 'json', 'SERVERS_MISSING'],
+  [[], 'json', 'SERVERS_MISSING'],
+  [{ mcpServers: [] }, 'json', 'SERVERS_MISSING'],
+  [{ mcpServers: {} }, 'json', 'SERVERS_MISSING'],
+  [{ mcpServers: { [`a${'b'.repeat(64)}`]: { command: 'run' } } }, 'name', 'NAME_INVALID'],
+  [{ mcpServers: { 'a\u0000': { command: 'run' } } }, 'name', 'TEXT_INVALID'],
+  [server({ url: 'https://user:pw@mcp.example/mcp' }), 'url', 'URL_INVALID'],
+  [server({ url: 'https://user@mcp.example/mcp' }), 'url', 'URL_INVALID'],
+  [server({ url: 'https://:pw@mcp.example/mcp' }), 'url', 'URL_INVALID'],
+  [server({ url: 'not a url' }), 'url', 'URL_INVALID'],
+  [server({ url: 'https://mcp.example/\u0000' }), 'url', 'TEXT_INVALID'],
+  [server({ type: 'http' }), 'url', 'URL_INVALID'],
+  [server({ type: 'sse', url: 5 }), 'url', 'URL_INVALID'],
+  [server({}), 'command', 'COMMAND_INVALID'],
+  [server('npx docs'), 'command', 'COMMAND_INVALID'],
+  [server({ command: ' ' }), 'command', 'COMMAND_INVALID'],
+  [server({ command: '${TOOL}' }), 'command', 'COMMAND_INVALID'],
+  [server({ command: 'run\u0000' }), 'command', 'TEXT_INVALID'],
+  [server({ type: 'websocket', url: 'https://mcp.example' }), 'transport', 'TRANSPORT_INVALID'],
+  [server({ type: 'builtin' }), 'transport', 'TRANSPORT_INVALID'],
+  [server({ command: 'run', timeout: 999 }), 'timeoutMs', 'TIMEOUT_INVALID'],
+  [server({ command: 'run', timeout: 600_001 }), 'timeoutMs', 'TIMEOUT_INVALID'],
+  [server({ command: 'run', timeout: 1_500.5 }), 'timeoutMs', 'TIMEOUT_INVALID'],
+  [server({ command: 'run', timeout: '60000' }), 'timeoutMs', 'TIMEOUT_INVALID'],
+  [server({ command: 'run', tools: ['bad name'] }), 'declaredTools[0]', 'TOOL_NAME_INVALID'],
+  [server({ command: 'run', tools: ['*', 'get'] }), 'declaredTools[0]', 'TOOL_NAME_INVALID'],
+  [server({ command: 'run', tools: ['get', 'get'] }), 'declaredTools[1]', 'TOOL_NAME_INVALID'],
+  [server({ command: 'run', tools: [{ name: 'get', roles: ['planner'] }] }), 'declaredTools[0]', 'TOOL_NAME_INVALID'],
+  [server({ command: 'run', tools: ['get\u0000'] }), 'declaredTools[0]', 'TEXT_INVALID'],
+  [server({ command: 'run', tools: '*' }), 'declaredTools', 'TOOL_NAME_INVALID'],
+  [server({ command: 'run', args: ['${A'] }), 'args[0]', 'REFERENCE_UNSUPPORTED'],
+  [server({ command: 'run', args: ['--', '${}'] }), 'args[1]', 'REFERENCE_UNSUPPORTED'],
+  [server({ command: 'run', args: ['a', 'b', 'c\u0000'] }), 'args[2]', 'TEXT_INVALID'],
+  [server({ command: 'run', args: [5] }), 'args[0]', 'TEXT_INVALID'],
+  [server({ command: 'run', args: '--verbose' }), 'args', 'TEXT_INVALID'],
+  [server({ command: 'run', env: { TOKEN: '${env:lower}' } }), 'env.TOKEN', 'REFERENCE_UNSUPPORTED'],
+  [server({ command: 'run', env: { TOKEN: '${input:1st}' } }), 'env.TOKEN', 'REFERENCE_UNSUPPORTED'],
+  [server({ command: 'run', env: { '${KEY}': '${VALUE}' } }), 'env.${KEY}', 'REFERENCE_UNSUPPORTED'],
+  [server({ command: 'run', env: { LOG_LEVEL: 'debug\u0000' } }), 'env.LOG_LEVEL', 'TEXT_INVALID'],
+  [server({ command: 'run', env: { 'LOG\u0000LEVEL': '${LEVEL}' } }), 'env.LOG\u0000LEVEL', 'TEXT_INVALID'],
+  [server({ command: 'run', env: { PORT: 8080 } }), 'env.PORT', 'TEXT_INVALID'],
+  [server({ command: 'run', env: ['A=1'] }), 'env', 'TEXT_INVALID'],
+  [server({ url: 'https://mcp.example', headers: { Authorization: 'Bearer ${workspaceFolder}' } }), 'headers.Authorization', 'REFERENCE_UNSUPPORTED'],
+  [server({ url: 'https://mcp.example', headers: { Authorization: 'Bearer \uD800' } }), 'headers.Authorization', 'TEXT_INVALID'],
+  [server({ url: 'https://mcp.example', headers: 'Authorization: x' }), 'headers', 'TEXT_INVALID'],
+])('refuses %j', (config, field, code) => {
+  expect(() => parseImport(JSON.stringify(config))).toThrow(expect.objectContaining({ fields: [expect.objectContaining({ field, code })] }));
+});
+
+it('refuses JSON that does not parse, without echoing it', () => {
+  const attempt = () => parseImport('{"mcpServers": {"x": {"headers": {"A": "example-hidden" oops}}}}');
+  expect(attempt).toThrow(ServerInvalid);
+  expect(attempt).toThrow(refused({ field: 'json', code: 'JSON_INVALID' }));
+  expect(attempt).toThrow(notEchoing(/example-hidden/));
+});
+
+it('infers transports, keeps sse, applies the timeout and reads tools ["*"] as no declared tools', () => {
+  const servers = parseImport(JSON.stringify({ mcpServers: {
+    plain: { command: 'run' },
+    local: { type: 'local', command: 'run', timeout: 1_000 },
+    remote: { url: 'https://mcp.example/mcp', timeout: 600_000, tools: ['*'] },
+    events: { type: 'sse', url: 'https://events.example:8443/sse', command: 'ignored', env: { IGNORED: 'x' } },
+  } }));
+  expect(servers.map(({ definition }) => definition)).toStrictEqual([
+    { name: 'plain', transport: 'local', settings: { command: 'run', args: [], env: {} }, timeoutMs: 60_000, declaredTools: [] },
+    { name: 'local', transport: 'local', settings: { command: 'run', args: [], env: {} }, timeoutMs: 1_000, declaredTools: [] },
+    { name: 'remote', transport: 'http', settings: { url: 'https://mcp.example/mcp', headers: {} }, timeoutMs: 600_000, declaredTools: [] },
+    { name: 'events', transport: 'sse', settings: { url: 'https://events.example:8443/sse', headers: {} }, timeoutMs: 60_000,
+      declaredTools: [] },
+  ]);
+  expect(servers.every(({ secretValues, literalSecrets }) => Object.keys(secretValues).length === 0 && literalSecrets.length === 0))
+    .toBe(true);
+  expect(serverTarget(servers[3]!.definition)).toBe('https://events.example:8443');
+});
+
+it('turns VS Code env and input references into secret references without failing the import', () => {
+  const [docs] = parseImport(JSON.stringify({ servers: { docs: { command: 'run',
+    args: ['--token=${input:api-key}', '${input:my.token}${env:HOME}'],
+    env: { API_KEY: '${env:API_KEY}', MIXED: 'Bearer ${input:Api-Key}' } } } }));
+  expect(docs).toStrictEqual({
+    definition: { name: 'docs', transport: 'local', timeoutMs: 60_000, declaredTools: [], settings: { command: 'run',
+      args: ['--token=${API_KEY}', '${MY_TOKEN}${HOME}'], env: { API_KEY: '${API_KEY}', MIXED: 'Bearer ${API_KEY}' } } },
+    secretValues: {},
+    literalSecrets: [],
+  });
+  expect(secretReferences(docs!.definition.settings)).toEqual(['API_KEY', 'HOME', 'MY_TOKEN']);
+});
+
+it('moves literal env and header values into secrets, except the values kept as plain text', () => {
+  const [local, remote] = parseImport(JSON.stringify({ mcpServers: {
+    local: { command: 'run', args: ['--key', 'example-arg'], env: { API_KEY: 'example-env', DEBUG: '1', TOKEN: '${TOKEN}' } },
+    remote: { url: 'https://mcp.example/mcp', headers: { 'x-api-key': 'example-header', 'X-Trace': 'on', Authorization: 'Bearer ${TOKEN}',
+      'X-Copy': 'same', X_COPY: 'same' } },
+  } }), [
+    { server: 'local', kind: 'env', key: 'DEBUG' },
+    { server: 'remote', kind: 'header', key: 'X-Trace' },
+    { server: 'remote', kind: 'env', key: 'API_KEY' },
+    { server: 'local', kind: 'header', key: 'API_KEY' },
+  ]);
+  expect(local).toStrictEqual({
+    definition: { name: 'local', transport: 'local', timeoutMs: 60_000, declaredTools: [],
+      settings: { command: 'run', args: ['--key', 'example-arg'], env: { API_KEY: '${API_KEY}', DEBUG: '1', TOKEN: '${TOKEN}' } } },
+    secretValues: { API_KEY: 'example-env' },
+    literalSecrets: [{ kind: 'env', key: 'API_KEY', secretName: 'API_KEY' }],
+  });
+  expect(remote?.definition.settings).toStrictEqual({ url: 'https://mcp.example/mcp', headers: {
+    'x-api-key': '${X_API_KEY}', 'X-Trace': 'on', Authorization: 'Bearer ${TOKEN}', 'X-Copy': '${X_COPY}', X_COPY: '${X_COPY}' } });
+  expect(remote?.secretValues).toStrictEqual({ X_API_KEY: 'example-header', X_COPY: 'same' });
+  expect(remote?.literalSecrets).toStrictEqual([
+    { kind: 'header', key: 'x-api-key', secretName: 'X_API_KEY' },
+    { kind: 'header', key: 'X-Copy', secretName: 'X_COPY' },
+    { kind: 'header', key: 'X_COPY', secretName: 'X_COPY' },
+  ]);
+  expect(secretReferences(remote!.definition.settings)).toEqual(['TOKEN', 'X_API_KEY', 'X_COPY']);
+});
+
+it.each([
+  [server({ command: 'run', env: { http_proxy: 'http://proxy.internal' } }), 'env.http_proxy'],
+  [server({ url: 'https://mcp.example', headers: { 'X.Key': 'literal' } }), 'headers.X.Key'],
+  [server({ url: 'https://mcp.example', headers: { 'X-Key': 'first', X_KEY: 'second' } }), 'headers.X_KEY'],
+])('refuses a literal value that has no secret name of its own in %j', (config, field) => {
+  const attempt = () => parseImport(JSON.stringify(config));
+  expect(attempt).toThrow(refused({ field, code: 'REFERENCE_UNSUPPORTED' }));
+  expect(attempt).toThrow(notEchoing(/proxy\.internal|literal|first|second/));
+});
+
+it('keeps such a value as plain text when asked to', () => {
+  const [kept] = parseImport(JSON.stringify(server({ command: 'run', env: { http_proxy: 'http://proxy.internal' } })),
+    [{ server: 'x', kind: 'env', key: 'http_proxy' }]);
+  expect(kept?.definition.settings).toStrictEqual({ command: 'run', args: [], env: { http_proxy: 'http://proxy.internal' } });
+  expect(kept?.secretValues).toStrictEqual({});
+});
+
+it('collects every field error of the first invalid server, never echoing values', () => {
+  const json = JSON.stringify({ mcpServers: {
+    fine: { command: 'run' },
+    'Bad Name': { type: 'http', url: 'http://mcp.example', headers: { Authorization: 'example-hidden ${x}' }, timeout: 5, tools: ['a b'] },
+    later: { type: 'nope' },
+  } });
+  expect(() => parseImport(json)).toThrow(refused(
+    { field: 'name', code: 'NAME_INVALID' },
+    { field: 'url', code: 'URL_INVALID' },
+    { field: 'headers.Authorization', code: 'REFERENCE_UNSUPPORTED' },
+    { field: 'timeoutMs', code: 'TIMEOUT_INVALID' },
+    { field: 'declaredTools[0]', code: 'TOOL_NAME_INVALID' },
+  ));
+  expect(() => parseImport(json)).toThrow(notEchoing(/example-hidden/));
+});
+
+it('validates a normalized definition by the same rules, keeping plain values plain and applying the defaults', () => {
+  expect(validateServerDefinition({ name: 'docs', transport: 'local', settings: { command: 'npx', args: ['--key', '${API_KEY}'],
+    env: { MODE: 'plain' } } })).toStrictEqual({ name: 'docs', transport: 'local',
+    settings: { command: 'npx', args: ['--key', '${API_KEY}'], env: { MODE: 'plain' } }, timeoutMs: 60_000, declaredTools: [] });
+  expect(validateServerDefinition({ name: 'docs', transport: 'local', settings: { command: 'npx' } }).settings)
+    .toStrictEqual({ command: 'npx', args: [], env: {} });
+  const remote = { name: 'sentry', transport: 'sse', timeoutMs: 5_000,
+    settings: { url: 'https://mcp.sentry.dev/sse', headers: { Authorization: 'Bearer plain-token' }, command: 'dropped' },
+    declaredTools: [{ name: 'get_issue', description: 'Gets an issue.', extra: true }, { name: 'list.issues-v2' }] };
+  expect(validateServerDefinition(remote)).toStrictEqual({ name: 'sentry', transport: 'sse', timeoutMs: 5_000,
+    settings: { url: 'https://mcp.sentry.dev/sse', headers: { Authorization: 'Bearer plain-token' } },
+    declaredTools: [{ name: 'get_issue', description: 'Gets an issue.' }, { name: 'list.issues-v2' }] });
+  expect(validateServerDefinition({ ...remote, name: 'a'.repeat(64), transport: 'http', settings: { url: 'https://mcp.sentry.dev' },
+    declaredTools: [] }).settings).toStrictEqual({ url: 'https://mcp.sentry.dev', headers: {} });
+});
+
+const valid = { name: 'docs', transport: 'local', settings: { command: 'npx', args: [], env: {} }, timeoutMs: 60_000, declaredTools: [] };
+
+it.each([
+  [{ ...valid, transport: 'stdio' }, 'transport', 'TRANSPORT_INVALID'],
+  [{ ...valid, transport: 'builtin' }, 'transport', 'TRANSPORT_INVALID'],
+  [{ ...valid, name: undefined }, 'name', 'NAME_INVALID'],
+  [{ ...valid, settings: undefined }, 'command', 'COMMAND_INVALID'],
+  [{ ...valid, timeoutMs: 0 }, 'timeoutMs', 'TIMEOUT_INVALID'],
+  [{ ...valid, declaredTools: [{ name: 'submit_plan', roles: ['planner'] }] }, 'declaredTools[0]', 'ROLES_NOT_ALLOWED'],
+  [{ ...valid, declaredTools: [{ name: 'x'.repeat(129) }] }, 'declaredTools[0]', 'TOOL_NAME_INVALID'],
+  [{ ...valid, declaredTools: ['get'] }, 'declaredTools[0]', 'TOOL_NAME_INVALID'],
+  [{ ...valid, declaredTools: [{ name: 'get', description: 'a\u0000b' }] }, 'declaredTools[0].description', 'TEXT_INVALID'],
+  [{ ...valid, declaredTools: [{ name: 'get', description: 5 }] }, 'declaredTools[0].description', 'TEXT_INVALID'],
+])('refuses the definition %j', (definition, field, code) => {
+  expect(() => validateServerDefinition(definition)).toThrow(refused({ field, code }));
+});
+
+it('refuses something that is not a definition at all', () => {
+  expect(() => validateServerDefinition(null)).toThrow(refused(
+    { field: 'name', code: 'NAME_INVALID' },
+    { field: 'transport', code: 'TRANSPORT_INVALID' },
+  ));
+});
+
+it('derives the target from the origin or the command line', () => {
+  expect(serverTarget({ transport: 'http', settings: { url: 'https://MCP.Example:443/a/b?q=1#f', headers: { A: '${A}' } } }))
+    .toBe('https://mcp.example');
+  expect(serverTarget({ transport: 'sse', settings: { url: 'https://mcp.example:8443/sse', headers: {} } })).toBe('https://mcp.example:8443');
+  expect(serverTarget({ transport: 'local', settings: { command: 'npx', args: [], env: { A: '${A}' } } })).toBe('["npx"]');
+});
+
+it('lists the secret references sorted and once each, from the places that allow them', () => {
+  expect(secretReferences({ command: 'run', args: ['${B}', '${A}-${B}'], env: { X: '${C}', Y: 'plain' } })).toEqual(['A', 'B', 'C']);
+  expect(secretReferences({ url: 'https://mcp.example', headers: { A: 'Bearer ${TOKEN}', B: '${TOKEN}' } })).toEqual(['TOKEN']);
+  expect(secretReferences({ command: 'run', args: ['${lower}'], env: {} })).toEqual([]);
+});

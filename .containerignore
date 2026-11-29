@@ -92,8 +92,12 @@ src/server/capabilities/**
 !src/server/capabilities/audit.test.ts
 !src/server/capabilities/hidden-characters.ts
 !src/server/capabilities/hidden-characters.test.ts
+!src/server/capabilities/mcp-format.ts
+!src/server/capabilities/mcp-format.test.ts
 !src/server/capabilities/skill-format.ts
 !src/server/capabilities/skill-format.test.ts
+!src/server/capabilities/tool-definitions.ts
+!src/server/capabilities/tool-definitions.test.ts
 !src/server/repositories/
 src/server/repositories/**
 !src/server/repositories/provider.ts
