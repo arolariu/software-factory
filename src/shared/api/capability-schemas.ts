@@ -196,7 +196,9 @@ export const RolePreview = strictObject({
     serverId: id, serverName: Type.String(), name: secretName, state: Type.Enum(['set', 'unset', 'unconfirmed']),
   })),
   problems: Type.Array(strictObject({
-    code: Type.Enum(['SKILL_ARCHIVED', 'SERVER_ARCHIVED', 'SECRET_UNSET', 'SECRET_UNCONFIRMED', 'TOOL_MISSING', 'LISTING_NEEDED']),
+    code: Type.Enum([
+      'SKILL_ARCHIVED', 'SKILL_MISSING', 'SERVER_ARCHIVED', 'SECRET_UNSET', 'SECRET_UNCONFIRMED', 'TOOL_MISSING', 'LISTING_NEEDED',
+    ]),
     subject: Type.String(),
   })),
 });

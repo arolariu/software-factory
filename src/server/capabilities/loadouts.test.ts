@@ -223,6 +223,28 @@ it('checks only the entries a save adds to a role, and keeps the ones it already
   expect(loadouts.update(owner, withDocs).version).toBe(4);
 });
 
+it('refuses to add a tool of a server that lost its listing, and keeps the ones a role already holds', () => {
+  const wiki = serverStore.create(owner, { name: 'wiki', ...remote('https://wiki.example/mcp'), declaredTools: [{ name: 'search' }] })
+    .detail.server.id;
+  serverStore.acceptListing(owner, wiki, serverStore.recordListing(owner, wiki, [{ name: 'get_page' }]).id);
+  const getPage = { serverId: wiki, name: 'get_page' };
+  const saved = loadouts.update(owner, adding(loadouts.read(owner), 'implementer', { tools: [getPage] }));
+  // A new origin starts with no accepted listing: the tools accepted for the old one don't carry over.
+  serverStore.addVersion(owner, wiki, { baseVersion: 1, ...remote('https://wiki.example.org/mcp'), declaredTools: [{ name: 'search' }] });
+  const kept = loadouts.update(owner, saved);
+  expect(kept).toEqual({ ...saved, version: 2 });
+  expect(loadouts.preview(owner).roles.implementer).toMatchObject({ ready: false, problems: [{ code: 'LISTING_NEEDED', subject: 'wiki' }] });
+  // Even a tool the server declares, or one another role already holds, waits for a listing of the new origin.
+  const added = adding(adding(kept, 'implementer', { tools: [{ serverId: wiki, name: 'search' }] }), 'reviewer', { tools: [getPage] });
+  expect(() => loadouts.update(owner, added)).toThrow(expect.objectContaining({ code: 'INVALID_LOADOUT', fields: [
+    { field: 'roles.implementer.tools[5]', code: 'LISTING_NEEDED' },
+    { field: 'roles.reviewer.tools[4]', code: 'LISTING_NEEDED' },
+  ] }));
+  serverStore.acceptListing(owner, wiki, serverStore.recordListing(owner, wiki, [{ name: 'get_page' }]).id);
+  expect(loadouts.update(owner, added).version).toBe(3);
+  expect(loadouts.preview(owner).roles.implementer).toMatchObject({ ready: true, problems: [] });
+});
+
 it('keeps each requester\'s defaults apart, with no owner check', () => {
   db.exec("INSERT INTO users VALUES ('member')");
   const member = { id: 'member' };
@@ -367,6 +389,7 @@ it('resolves each tool against its server\'s snapshot and names each problem onc
   ]);
   expect(preview.problems).toEqual([
     { code: 'SKILL_ARCHIVED', subject: 'release-notes' },
+    { code: 'SKILL_MISSING', subject: 'gone' },
     { code: 'SERVER_ARCHIVED', subject: 'sentry' },
     { code: 'TOOL_MISSING', subject: 'sentry.resolve' },
     { code: 'LISTING_NEEDED', subject: 'moved' },
@@ -378,6 +401,24 @@ it('resolves each tool against its server\'s snapshot and names each problem onc
     { code: 'SECRET_UNCONFIRMED', subject: 'sentry.SENTRY_TOKEN' },
     { code: 'SECRET_UNSET', subject: 'docs.DOCS_TOKEN' },
   ]);
+});
+
+it('fails closed on a skill or a server it doesn\'t know', () => {
+  const unknownSkill = resolveRole('implementer', { skills: ['gone'], tools: [] }, new Map(), []);
+  expect(unknownSkill).toEqual({
+    ready: false, toolCount: 0, warnings: [], tools: [], secrets: [],
+    skills: [{ skillId: 'gone', name: 'gone', version: null, contentHash: null, hiddenCharacters: 0 }],
+    problems: [{ code: 'SKILL_MISSING', subject: 'gone' }],
+  });
+  const unknownServer = resolveRole('implementer', { skills: [], tools: [{ serverId: 'gone', name: 'search' }] }, new Map(), []);
+  expect(unknownServer).toEqual({
+    ready: false, toolCount: 1, warnings: [], skills: [], secrets: [],
+    tools: [{
+      serverId: 'gone', serverName: 'gone', serverVersion: null, name: 'search', source: 'missing', definitionHash: null, required: false,
+    }],
+    problems: [{ code: 'TOOL_MISSING', subject: 'gone.search' }],
+  });
+  expect([Value.Check(RolePreview, unknownSkill), Value.Check(RolePreview, unknownServer)]).toEqual([true, true]);
 });
 
 it('warns above 25 tools, the required ones included', () => {

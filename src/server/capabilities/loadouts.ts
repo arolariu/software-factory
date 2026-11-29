@@ -45,11 +45,13 @@ function skillRefusal(skills: SkillVersions, skillId: string): string | undefine
   return skill.archived ? 'SKILL_ARCHIVED' : undefined;
 }
 
-// A tool can be chosen when its server is active and complete, and lists or declares it for the role with no change pending review.
+// A tool can be chosen when its server is active and complete, with an accepted listing for its target if it needs one, and lists or
+// declares the tool for the role with no change pending review.
 function toolRefusal(role: Role, server: ServerSnapshot | undefined, name: string): string | undefined {
   if (server === undefined) return 'SERVER_UNKNOWN';
   if (server.archived) return 'SERVER_ARCHIVED';
   if (server.incomplete) return 'SERVER_INCOMPLETE';
+  if (server.listingNeeded) return 'LISTING_NEEDED';
   const declared = server.declaredTools.find((tool) => tool.name === name);
   if (declared === undefined && !server.acceptedTools?.some((tool) => tool.name === name)) return 'TOOL_UNKNOWN';
   if (declared?.roles !== undefined && !declared.roles.includes(role)) return 'TOOL_ROLE_MISMATCH';
@@ -91,7 +93,8 @@ function definitionOf(server: ServerSnapshot, name: string, report: Report): Pic
 }
 
 // Resolves a role's loadout as a run starting now would: each skill to its latest version, each tool to its server's latest
-// version and its definition, and each secret to its state. Every problem that would block the run is named once.
+// version and its definition, and each secret to its state. It fails closed: an entry it can't resolve is a problem, and every
+// problem that would block the run is named once.
 export function resolveRole(role: Role, selection: RoleLoadout, skills: SkillVersions, servers: readonly ServerSnapshot[]): RolePreview {
   const byId = new Map(servers.map((server) => [server.id, server]));
   const used = new Map<string, ServerSnapshot>();
@@ -101,7 +104,10 @@ export function resolveRole(role: Role, selection: RoleLoadout, skills: SkillVer
   };
   const resolvedSkills = selection.skills.map((skillId): RolePreview['skills'][number] => {
     const skill = skills.get(skillId);
-    if (skill === undefined) return { skillId, name: skillId, version: null, contentHash: null, hiddenCharacters: 0 };
+    if (skill === undefined) {
+      report('SKILL_MISSING', skillId);
+      return { skillId, name: skillId, version: null, contentHash: null, hiddenCharacters: 0 };
+    }
     if (skill.archived) report('SKILL_ARCHIVED', skill.name);
     return { skillId, name: skill.name, version: skill.version, contentHash: skill.contentHash, hiddenCharacters: skill.hiddenCharacters };
   });
