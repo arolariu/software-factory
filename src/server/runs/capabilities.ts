@@ -124,7 +124,9 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     const account = accounts.items.find(({ id }) => id === (query.copilotAccountId ?? accounts.defaultAccountId));
     if (!account) return { accountId: null, reason: 'COPILOT_ACCOUNT_REQUIRED' };
     if (account.state === 'needs_auth') return { accountId: account.id, reason: 'COPILOT_REAUTH_REQUIRED' };
-    if (account.entitlement !== 'verified') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE' };
+    // Nothing verifies the entitlement yet, so only a known lack of it refuses. An account without it still can't act:
+    // GitHub-managed work needs Copilot to be assignable, and a factory-managed session fails to start.
+    if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE' };
     const found = await probe(requester, connection, account.id, mode === 'all');
     if (found.start !== null) return { accountId: account.id, reason: found.start };
     return {

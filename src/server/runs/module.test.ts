@@ -66,6 +66,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
   ports.state.now = () => clock.now;
   const state = {
     settings,
+    entitlement: 'verified' as ApiDto<'copilotAccounts'>['items'][number]['entitlement'],
     catalog: { models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('claude-sonnet-4', 'enabled'),
       catalogModel('gemini-2.5-pro', 'disabled')] } as ApiDto<'copilotCatalog'>,
   };
@@ -76,7 +77,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
     readCopilotToken: () => Promise.reject(new Error('The fake ports need no tokens.')),
     copilotLaunchAccount: () => undefined,
     copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
-      items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+      items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: state.entitlement }],
       defaultAccountId: 'copilot',
     }),
   };
@@ -125,6 +126,16 @@ it('takes a factory-managed run from start to awaiting approval', async () => {
   // A replayed start returns the same receipt, and the request ID can't start anything else.
   expect(await runs.port.start(alice, 'conn', startRun())).toEqual({ runId, state: 'planning' });
   await expect(runs.port.start(alice, 'conn', startRun({ workItemKey: '43' }))).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+});
+
+// The identity module reports every Copilot account's cloud agent entitlement as unverified (R76).
+it('starts a run end to end for an account whose entitlement is unverified', async () => {
+  const world = fixture();
+  world.state.entitlement = 'unverified';
+  expect((await world.runs.port.options(alice, 'conn', {})).start).toEqual({ available: true });
+  const runId = await awaitingApproval(world);
+  expect(world.ports.state.sessions).toEqual([expect.objectContaining({ branch: 'main', model: 'gpt-5' })]);
+  expect((await world.runs.port.detail(alice, runId)).run).toMatchObject({ state: 'awaiting_approval', workMode: 'factory_managed' });
 });
 
 it('files pieces after approval', async () => {

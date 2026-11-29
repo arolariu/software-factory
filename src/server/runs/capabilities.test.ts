@@ -141,7 +141,7 @@ it.each<[string, (state: State) => void, string, string | null]>([
     state.accounts = { items: [{ ...account, state: 'needs_auth', entitlement: 'unverified' }], defaultAccountId: 'copilot' };
   }, 'COPILOT_REAUTH_REQUIRED', 'copilot'],
   ['the account is not entitled to the cloud agent', (state) => {
-    state.accounts = { items: [{ ...account, entitlement: 'unverified' }], defaultAccountId: 'copilot' };
+    state.accounts = { items: [{ ...account, entitlement: 'unavailable' }], defaultAccountId: 'copilot' };
   }, 'CLOUD_AGENT_UNAVAILABLE', 'copilot'],
   ['the GitHub App is not installed', (state) => {
     state.permissions = null;
@@ -158,6 +158,14 @@ it.each<[string, (state: State) => void, string, string | null]>([
   expect(Value.Check(ApiSchemas.runOptions, options)).toBe(true);
   expect(state.calls).not.toContain('models');
   await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+});
+
+it('offers runs to an account whose cloud agent entitlement is unverified', async () => {
+  const verified = await world().capabilities.options(requester, 'conn', {});
+  const { state, capabilities } = world();
+  state.accounts = { items: [{ ...account, entitlement: 'unverified' }], defaultAccountId: 'copilot' };
+  expect(await capabilities.options(requester, 'conn', {})).toEqual(verified);
+  await expect(capabilities.admit(requester, 'conn', start())).resolves.toMatchObject({ copilotAccountId: 'copilot' });
 });
 
 it('checks the connection and its access before the allowlist', async () => {
