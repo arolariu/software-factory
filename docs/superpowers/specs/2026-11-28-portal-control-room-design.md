@@ -163,14 +163,14 @@ The other four candidates weren't dealt: a queue with a detail pane, an attentio
 **Rail.** It is 208px wide and runs the full height, with labels at every supported width.
 
 - Overview, Runs, Issues, Pull requests and Insights, then a **Factory** group with Skills, MCP servers and Settings.
-- Runs shows how many runs need the person, in amber. Issues and Pull requests show their open counts in the current scope, muted. The other counts are muted tabular figures.
+- Runs shows how many runs need the person, styled like the pill. Issues and Pull requests show their open counts in the current scope, muted. The other counts are muted tabular figures.
 - The foot shows build provenance and a one-line summary, such as "3 repositories · 1 Copilot account".
 - The current page gets the violet fill and a 2px rule on its left edge. Hover uses the fill alone.
 
 **Top bar.** It is 44px tall, in the lilac header colour.
 
 - The scope picker, then search. On the right: freshness, the needs-you pill, credits this week and the account menu (account, Copilot account, sign out).
-- The needs-you pill counts runs with at least one pending item, across every repository whose access is checked. While any repository is unchecked, it reads "≥ 3" and names the unchecked repositories on hover. Selecting it opens Runs › Needs you across all repositories, clearing the scope and any other filters.
+- The needs-you pill counts runs with at least one pending item, across every repository whose access is checked. It's amber while any of those items is a decision, and takes the neutral outline when they're all actions *(designer's call)*. While any repository is unchecked, it reads "≥ 3" and names the unchecked repositories on hover. Selecting it opens Runs › Needs you across all repositories, clearing the scope and any other filters.
 - Credits this week reads "≥ 46.2" when any session hasn't reported. Selecting it opens Insights.
 
 **Repository scope.** The requester chose the picker. Its behavior is *(designer's call)*:
@@ -204,10 +204,10 @@ The Overview answers three questions in one look: what needs me, what is moving,
    - credits, marked "≥" with the number of sessions that haven't reported;
    - median credits per merged PR, with its sample size.
 2. **Needs you** lists every pending item, so one run can appear more than once. The pill and the rail count runs instead. Item types:
-   - **Decisions:** Plan approval, Question and Held CI.
-   - **Actions:** Retry planning, Retry piece, Retry review, Recheck, Reconnect and Check access, which appears once per repository whose access is unchecked.
+   - **Decisions:** Plan approval, Question, Merge needed, Checks approval and Deployment approval.
+   - **Actions:** Retry planning, Retry piece, Retry review, Recheck, Reconnect, Turn team runs on, and Check access, which appears once per repository whose access is unchecked.
 
-   Each row shows the run, what is needed and its age, plus one primary action that opens that exact item on the run page (Review plan, Answer, Recheck, and so on). A factory-managed session's question can be answered in place. A GitHub-managed session's question opens on GitHub, because the factory can't read it. Only decisions are amber; actions use the neutral outline with explicit words. When the scope hides items, a row says how many there are and links to them.
+   Decisions come first, then actions, each oldest first *(designer's call)*. Each row shows the run, what is needed and its age, plus one primary action that opens that exact item on the run page (Review plan, Answer, Review PR, Recheck, and so on). The run page says which questions can be answered in place. Only decisions are amber; actions use the neutral outline with explicit words. When the scope hides items, a row says how many there are and links to them.
 3. **Runs in flight** shows up to 8 runs, closest to done first, with stage, a pieces bar, credits and age. "All runs" opens Runs. The cap keeps the Overview from becoming the list.
 4. **Credits by day** for the period. Today is shaded as partial, with a note when totals are a lower bound.
 5. **Models used:** each model's share of measured credits, by role.
@@ -237,7 +237,7 @@ The Overview answers three questions in one look: what needs me, what is moving,
 
 Runs is the full list of the person's runs in scope. It replaces Active Sessions and #17's Active runs pane. Active Sessions' attention counts become the Needs you group and the top bar pill.
 
-- **Groups:** Needs you, Ready to merge, Working, Waiting, then Done today (collapsed). Within a group, runs closest to done come first, and their order stays stable between refreshes. A Finished filter shows the history of terminal runs.
+- **Groups:** Needs you, Ready for review, Working, Waiting, then Done today (collapsed). Within a group, runs closest to done come first, and their order stays stable between refreshes. A Finished filter shows the history of terminal runs.
 - **Columns:**
   - the run's issue number and title;
   - the repository, under All;
@@ -251,7 +251,7 @@ Runs is the full list of the person's runs in scope. It replaces Active Sessions
 - **Filters,** each with a count: state family, repository (when the scope is All), work mode, model, "has failed checks" and "used every review round". Search by title or number. Sort by age, credits or last event.
 - **Saved views** keep a name, filters, sort and column choice. They're personal, stored in the browser for now, and shareable as a URL. A view shows a "modified" marker after changes *(designer's call)*.
 - **Bulk Stop:** selecting rows (X, or the checkbox column) shows a bulk bar with Stop runs. Its confirmation repeats the count, the filter and what stopping does, for example "Stop 4 runs matching Working · web-portal?" *(designer's call)*.
-- **Rows:** a row opens the run page. Rows in Needs you also show the primary action for their oldest pending item inline (Review plan, Answer or Recheck), with "+1 more" when the run has others.
+- **Rows:** a row opens the run page. Rows in Needs you also show the primary action for their oldest pending item inline (Review plan, Answer, Review PR or Recheck), with "+1 more" when the run has others.
 - **Density:** compact rows of about 32px.
 
 Runs, the run page and the run modules on the Overview arrive after #17 merges. Today's tasks aren't shown as runs: they exist only in the developer trial, so a bridge isn't worth building *(designer's call)*.
@@ -262,7 +262,7 @@ Runs, the run page and the run modules on the Overview arrive after #17 merges. 
 
 The URL is `/runs/{runId}`, with `#piece-2`, `#session-…` and `#event-…` anchors.
 
-**Header.** A breadcrumb ("Runs / #43"), the issue number and title, and the state chip. Then the actions: Open issue, Open in GitHub (the session or the PR), and Stop run in red. The line beneath shows the repository, work mode, who started the run and when, and the implementer and reviewer models.
+**Header.** A breadcrumb ("Runs / #43"), the issue number and title, and the state chip. Then the actions: Open issue, Open in GitHub (the session or the PR), and Stop run in red. The line beneath shows the repository, work mode, who started the run and when, and the planner, implementer and reviewer models. When the account had no other model family enabled, the reviewer shares the implementer's family, and the line says so: "reviewer Claude Sonnet 5 · same family as the implementer" (#17).
 
 **Station strip.** Plan, Approve, File, Build, Review, Merge.
 
@@ -275,23 +275,27 @@ The URL is `/runs/{runId}`, with `#piece-2`, `#session-…` and `#event-…` anc
 Decisions are amber:
 
 - **Plan approval:** the plan summary and revision ("Revision 2 of 3"), with Approve plan, Request changes… (which requires a note) and Reject (red, confirmed). Approve says what comes next: "Files 3 sub-issues as you, then starts up to 3 implementers." If the plan changed after the page loaded, the decision is refused and the page says "Plan changed, review again". This is #17's `409 PLAN_REVISION_CHANGED`.
-- **Question,** for a factory-managed session: the piece and role asking, the question, its age, a reply box and Send answer. The box says "Answering resumes the session and uses credits." Open session links to GitHub. The person types the answer, so this isn't the factory answering on their behalf, which #17 rules out *(designer's call)*.
-- **Question,** for a GitHub-managed session: "Copilot is waiting for you on GitHub", with Open session. The agent tasks API returns no agent output, so the factory can't show the question.
-- **Held CI with workflow changes:** the PR and the reason, with a link to approve it on GitHub.
+- **Question,** from a session the factory created and holds: every planner and reviewer, and the implementers of factory-managed runs. The card shows who is asking (the planner, or a piece and its role), the question, its age, a reply box and Send answer. The box says "Answering resumes the session and uses credits." Open session links to GitHub. The person types the answer, so this isn't the factory answering on their behalf, which #17 rules out *(designer's call)*. A waiting planner keeps being checked, so planning carries on by itself once its turn ends (#17).
+- **Question,** from an implementer in a GitHub-managed run: "Copilot is waiting for you on GitHub", with Open session. The agent tasks API returns no agent output, so the factory can't show the question.
+- **Merge needed:** the run is `waiting_for_merge`, so no piece can move until the person merges a PR that others depend on (#17). The card names the PR and who waits for it ("Merge PR #61 to continue: piece 3 starts after it merges"), with Review PR, which opens GitHub.
+- **Checks approval:** a workflow run is held for approval at the head of the piece's PR, and the factory won't approve it. Either the PR changes files under `.github/workflows/` (#17), its changed files couldn't all be read, or GitHub refused the factory's approval (#22). The card gives the reason, for example "Workflow changes need your approval on GitHub", and links the PR's checks. It clears once nothing on the head is held for approval.
+- **Deployment approval:** a workflow run on the piece's PR waits at a deployment gate, which the factory never approves (#17). It's a decision only when GitHub's pending-deployments read says the person can approve it; the card then names the environment and links the run. Otherwise the piece is Waiting, with "Waiting for production's reviewers on GitHub" *(designer's call)*.
 
 Actions use the neutral outline. They cover every blocker in #17:
 
 - **Planning needs a retry:** the planner failed, or returned an invalid plan twice. The card shows the planner's summary and offers Retry planning, which resumes the planner or starts a new one. Revision numbering continues, and the 3-revision limit still applies. Reject and Stop run stay available.
-- **Piece needs a retry:** the implementer failed (with the error GitHub reported), or a prerequisite PR was closed without merging, so the pieces that depend on it stay blocked. Retry piece acts only once the old session is terminal.
+- **Piece needs a retry:** the implementer failed (with the error GitHub reported), or a prerequisite PR was closed without merging, so the pieces that depend on it stay blocked. Retry piece acts only once the old session is terminal, and never leaves a piece with two open PRs (#17).
 - **Review needs a retry:** the reviewer session failed. Retry review starts a new reviewer on the current head.
-- **Reconnect:** the grant that expired, with a link to Settings.
-- **Recovery:** the effect, on a piece or on the whole run, whose outcome is unknown, with Recheck.
+- **Reconnect:** the grant that expired or was revoked, with a link to Settings. When the connection now belongs to a different account, the card says "Reconnect the account that started this run".
+- **Recovery:** the change on GitHub, for a piece or for the whole run, that Software Factory couldn't confirm, with Recheck.
+- **A change GitHub refused:** the factory tries a change at most three times, and only while it's proven not to have happened (#17). The card then names the change and GitHub's error, and offers the retry that applies.
+- **Team runs are turned off:** the instance owner turned off team runs, or this run's work mode, in Settings › Factory. The run is held and resumes where it was once they're back on (#17). The card links that setting.
 
 A piece that has used every review round isn't blocked: #17 makes it "ready with open findings". It shows as "Ready · 2 open findings" in Pieces, and the findings stay listed there for the person's PR review.
 
 **Tabs.** Pieces is the default once pieces exist; Plan is the default while planning or waiting for approval.
 
-- **Pieces:** each piece's number, title and sub-issue, state, PR and checks, review state and round ("Changes requested · round 1 of 2"), credits, and one action (Open PR, Retry piece or Retry review). A blocked piece says what it waits for, such as "Starts after #62 merges". An unavailable action is disabled and gives the reason in visible text.
+- **Pieces:** each piece's number, title and sub-issue, state, PR and checks, review state and round ("Changes requested · round 1 of 2"), credits, and one action (Open PR, Retry piece or Retry review). A blocked piece says what it waits for, such as "Starts after #62 merges". Checks read "4/4 passed", "3/4 · 1 pending", "Held: changes `.github/workflows/ci.yml`" or "Waiting for deployment approval". A piece that became ready without checks says "No checks", or "Checks pending" when the bounded wait ran out, so it never looks verified when CI never ran (#17). An unavailable action is disabled and gives the reason in visible text.
 - **Plan:** every revision, with its pieces, scope, acceptance checks and dependencies, plus:
   - the plan checks: at most 6 pieces, no dependency cycles, acceptance checks on every piece;
   - who decided each revision, and when;
@@ -319,7 +323,8 @@ A piece that has used every review round isn't blocked: #17 makes it "ready with
 
 - **The list:** every issue in scope, with search and filters (assignee: anyone, me or unassigned; has a run; label). Under All there's a Repository column, and Closed is a state filter rather than a separate page.
 - **Open in place:** a row opens in place (the violet open row) to show the description, comments and the issue's run, if any. The identity's signature interaction stays here.
-- **Starting a run:** Start run uses the defaults. The gear opens Configure run (#17): work mode, implementer model and effort, a reviewer model from another family, and the run's skills. Unavailable choices are disabled, with the reason.
+- **Starting a run:** Start run uses the defaults. The gear opens Configure run (#17): work mode, a model and effort for each of the planner, the implementers and the reviewer, and the run's skills. The planner starts on the implementer's model unless a default says otherwise. The reviewer is offered models from another family; when the account has none enabled, the dialog says the reviewer will use the same family, and the run page keeps saying so. Only models valid for the work mode and account are offered. Unavailable choices are disabled, with the reason.
+- **No second run:** an issue with a run in flight, or that is a piece of one, shows "Run #43 in flight" or "Piece of run #43", linking the run, where Start run would be (#17's `RUN_ALREADY_ACTIVE` and `PIECE_OF_ACTIVE_RUN`).
 - **New issue:** repository (preselected when scoped), title, body (Markdown) and labels. Choose Create, or Create and start run. The issue is created with the person's own grant *(designer's call; needs the Issues: write permission #17 adds)*.
 - **Sync:** for one repository when scoped, otherwise for every repository in scope. Each repository's last sync time is shown.
 
@@ -331,11 +336,11 @@ A piece that has used every review round isn't blocked: #17 makes it "ready with
   - the run and piece behind it;
   - the branch;
   - checks as n of m;
-  - the review verdict at the current head commit, with the reviewer's model family;
-  - held-CI status;
+  - the review verdict at the current head commit, with the reviewer's model family, marked "same family" when it matched the implementer's;
+  - held checks: workflow runs awaiting the person's approval, or a deployment gate;
   - age, and merged or closed.
 - **Filters:** provenance, state (open, merged, closed unmerged), has failing checks and waiting on you.
-- **Workflow changes:** when a PR's workflow runs need the person because it changes workflow files, the row shows the reason and links to GitHub.
+- **Checks approval:** when a PR's held workflow runs need the person's approval, the row says why and links to GitHub.
 
 ## Insights
 
@@ -384,9 +389,9 @@ Insights replaces Statistics. Statistics' current numbers move here, labelled by
 Existing flows keep their behavior. Their routes may move under `/settings`.
 
 - **Connections:** connect, reconnect or disconnect a repository; its last sync; and the GitHub App permissions each work mode needs (#17). This replaces "Manage connections" in today's workbench.
-- **Copilot:** linked accounts, the default account, the model catalog and quota, and run defaults: work mode, implementer and reviewer models, effort and default skills.
+- **Copilot:** linked accounts, the default account, the model catalog and quota, and run defaults: work mode, a model and effort for the planner, implementers and reviewer, and default skills. Models are picked from the default account's enabled models, and the planner can stay "Same as the implementer". A saved model that the catalog no longer lists stays selectable, marked "Not in the catalog". An account that needs reauthorization says so, with Reconnect (#22).
 - **Account:** identity, keyboard shortcuts and sign out.
-- **Factory** (owner only): setup, browser pairing and the GitHub App.
+- **Factory** (owner only): setup, browser pairing, the GitHub App, and **Team runs**: off, factory-managed only, or both work modes, which is the default. Turning them off holds the runs in flight, which resume where they were once they're back on (#17, #22).
 
 ## Live updates, freshness and access
 
@@ -411,17 +416,34 @@ Existing flows keep their behavior. Their routes may move under `/settings`.
 
 | Family | Look | Run states | Piece states | Session states |
 | --- | --- | --- | --- | --- |
-| Needs your decision | Amber fill and ink, with a label | `awaiting_approval` | A piece blocked on your answer (#17's `waiting_for_user` blocker) | `waiting_for_user` |
-| Needs your action | Neutral outline with explicit words | `needs_attention` (for example "Planning needs a retry"), `needs_auth`, `needs_recovery` | `needs_recovery` | — |
+| Needs your decision | Amber fill and ink, with a label | `awaiting_approval`; `waiting_for_merge` ("Merge #61 to continue"); `needs_attention` while any of its pending items is a decision | A piece blocked on your answer (#17's `waiting_for_user` blocker), on checks you must approve, or on a deployment you can approve | `waiting_for_user` |
+| Needs your action | Neutral outline with explicit words | `needs_attention` while its pending items are all actions (for example "Planning needs a retry"); `needs_auth`; `needs_recovery` | `needs_recovery` | — |
 | Working | Blue fill and ink | `planning`, `filing`, `working` | `implementing`, `in_review`, `revising` | `queued`, `in_progress` |
-| Ready | Green fill and ink | `ready_for_review`, `waiting_for_merge` ("Merge #61 to continue") | `ready`, including "Ready · 2 open findings" | — |
+| Ready | Green fill and ink | `ready_for_review` | `ready`, including "Ready · 2 open findings", "Ready · No checks" and "Ready · Checks pending" | — |
 | Done | Green ink, no fill | `completed` | `merged` | `completed` |
-| Waiting | Slate fill and ink | `stopping` ("Stopping · 2 sessions still running on GitHub", linking each one) | `filed`, `blocked` (with the reason) | `idle` |
+| Waiting | Slate fill and ink | `stopping` ("Stopping · 2 sessions still running on GitHub", linking each one); `needs_attention` with no pending item, because only someone else can move it | `filed`, `blocked` (with the reason, such as "Starts after #62 merges" or "Waiting for production's reviewers on GitHub") | `idle` |
 | Stopped | Slate ink, no fill | `stopped`, `rejected` | `closed` | `cancelled` |
 | Failed | Red fill and ink | `failed` | `failed` | `failed`, `timed_out` |
 | Unknown | Dashed outline, muted ink | Any unverified or unrecognized state | Same | Same |
 
-Both "needs your" families appear in Needs you, but only decisions are amber. That keeps DESIGN.md's rule that amber means a person owes an answer. A held CI run with workflow changes is a decision too, so it's amber in Needs you. A PR waiting for the person to merge it is Ready, not Needs you: review and merge remain the team's job, so the factory doesn't sound the alarm for it *(designer's call)*.
+Both "needs your" families appear in Needs you, but only decisions are amber. That keeps DESIGN.md's rule that amber means a person owes an answer. Held checks the factory won't approve, and a deployment the person can approve, are decisions too. So is a merge that other pieces wait for: #17 makes `waiting_for_merge` a run that can't move until the person merges. A ready PR that blocks nothing stays Ready and out of Needs you, to be reviewed at the team's pace *(designer's call)*.
+
+**One rule for a held run's family.** A held run's family follows its pending items, so its chip, its Runs group, Needs you and the pill always agree. Any decision makes it Needs your decision; otherwise any action makes it Needs your action; with neither, it's Waiting, because only someone else can move it *(designer's call)*.
+
+**Why a run needs the person.** #17 and #22 give each held run a reason code. Each code maps to a family, one line of words and one way out, so a reason is never amber by default and never shows as a raw code. `PIECES_BLOCKED` follows the rule above:
+
+| Reason | Run state | Family | Words | Way out |
+| --- | --- | --- | --- | --- |
+| `PLANNER_WAITING` | `needs_attention` | Needs your decision | "The planner is asking you something" | Answer, or Open session until answers ship |
+| `PLAN_INVALID`, `PLANNING_FAILED` | `needs_attention` | Needs your action | "Planning needs a retry" | Retry planning |
+| `PIECES_BLOCKED` | `needs_attention` | From its pieces' items, by the rule above | "Every remaining piece needs you", or "Waiting for others on GitHub" when no item is the person's | Each piece's own item |
+| `RUNS_DISABLED` | `needs_attention` | Needs your action | "Team runs are turned off" | Open Settings › Factory |
+| `EFFECT_FAILED` | `needs_attention` | Needs your action | "GitHub refused a change", naming it | The retry that applies |
+| `EFFECT_UNCERTAIN` | `needs_recovery` | Needs your action | "Software Factory couldn't confirm a change on GitHub", naming it | Recheck |
+| `REAUTH_REQUIRED`, `ACCESS_LOST` | `needs_auth` | Needs your action | "Reconnect to continue this run" | Reconnect |
+| `ACCOUNT_CHANGED` | `needs_auth` | Needs your action | "Reconnect the account that started this run" | Reconnect |
+| `ISSUE_GONE`, `REPOSITORY_GONE` | `failed` | Failed | "The issue no longer exists" or "The repository is no longer available" | None; the run has ended |
+| Any other code | As reported | Unknown | "Needs you · reason not recognized", with the code in small mono text for support | Open issue; Stop run stays available |
 
 | Token | Fill | Ink | Mark |
 | --- | --- | --- | --- |
@@ -524,10 +546,11 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 | Every plan revision, with its decision and feedback, in the run detail (#17's `GET /api/runs/{id}` returns only the current and previous revisions) | Plan tab, revision comparison |
 | A stored run event log with stable IDs, roles, kinds and timestamps | Activity tab and its permalinks, friction counts, time waiting on the person |
 | Usage samples over time, per session | Credits by day, Insights, cost per merged PR |
-| Skills and effort on run start, with the skill version recorded; default skills and effort in run defaults | Configure run, Skills, Settings |
+| Skills on run start, with the skill version recorded; default skills in run defaults. Effort and the planner's model already come with #17 and #22. | Configure run, Skills, Settings |
 | Personal skill and MCP server stores, with MCP secrets in the credential store | Skills, MCP servers |
-| An answer effect that resumes a factory-managed session, plus Steer in the same family | Question card, Send guidance |
+| An answer effect that resumes a session the factory created (a planner, a reviewer or a factory-managed implementer), plus Steer in the same family | Question card, Send guidance |
 | Access checks while a portal tab is open, and availability per connection in cross-repository reads | Every scope-aware page |
+| GitHub's pending deployments for a held workflow run, including whether the person can approve them (Actions: read, within #17's Actions: write) | Deployment approval items |
 | An event stream endpoint | Live updates |
 
 ## Dependencies and capability gates
@@ -540,7 +563,7 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 | Overview and Insights aggregates (median per merged PR, friction counts) | The runs read model and the event log | The module shows "—" and "Not measured yet" |
 | Skills | Role instructions (#17) and the skill store | Available as instructions; native loading isn't claimed |
 | MCP servers in cloud sessions | A proof that cloud sessions accept them | The library is editable; attaching a server is disabled, with the reason |
-| Answers and Steer | The answer effect, for factory-managed sessions only | GitHub-managed sessions link to GitHub |
+| Answers and Steer | The answer effect, for sessions the factory created | Implementers in GitHub-managed runs link to GitHub |
 
 ## Delivery order
 
@@ -554,7 +577,7 @@ Building starts after #17 merges, so the two efforts never rewrite the same comp
 | 4 | The Overview. A module without data shows "Not measured yet" | Step 3, plus usage samples over time | The home view |
 | 5 | Issues and Pull requests as scope-aware lists, New issue, and Configure run without skills | Issues: write for New issue | Today's workbench and #17's launch control |
 | 6 | Insights | Usage samples over time and the friction counts | Statistics |
-| 7 | Answers and Steer for factory-managed runs | The answer effect | The links to GitHub on question cards |
+| 7 | Answers to sessions the factory created, and Steer for factory-managed runs | The answer effect | The links to GitHub on those question cards |
 | 8 | Skills and MCP servers. Skill choices join Configure run and the Settings defaults; attaching MCP servers stays gated | Personal skill and MCP stores, and skills recorded on run start | Nothing |
 | 9 | Finish: the finish review, then DESIGN.md regenerated from the built portal | Steps 1–8 | Nothing |
 
@@ -569,7 +592,11 @@ Building starts after #17 merges, so the two efforts never rewrite the same comp
 - A repository whose access lapses drops out with "Check access", while the rest of the page and its totals ("2 of 3 repositories") remain.
 - No screen shows 0 for an unmeasured value. Totals that include silent sessions show "≥".
 - A plan decision made against a stale revision is refused, and the page explains why.
-- The keyboard alone can find a run, open it, answer a factory-managed session's question and approve a plan. No single key performs a consequential action.
+- A run in `waiting_for_merge` shows Merge needed in amber in Needs you. A ready PR that blocks nothing doesn't appear there.
+- A run held only by deployment gates that other people must approve shows as Waiting, and neither Needs you nor the pill counts it.
+- Every reason code in the reason table shows in its family, with its words and way out. An unrecognized code shows as Unknown and never in amber.
+- An issue with a run in flight, or that is a piece of one, never offers Start run. Its row links the run instead.
+- The keyboard alone can find a run, open it, answer a question from a session the factory created, and approve a plan. No single key performs a consequential action.
 - A live update changes a value in place within 1 s and never moves a row that is under the focus or the pointer.
 - Contrast, focus and reduced-motion checks pass for every status family, and every meaningful mark reaches 3:1.
 - At 320 CSS px wide, no page scrolls horizontally; wide tables scroll inside their own frames.

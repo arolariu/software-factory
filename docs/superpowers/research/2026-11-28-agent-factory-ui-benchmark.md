@@ -51,7 +51,7 @@ This is research input for the [portal control room design](../specs/2026-11-28-
 | Pattern | Seen in | Use here |
 | --- | --- | --- |
 | Typed "needs you" queue | Warp ✓, Devin, Factory, Codex, Claude, Linear | **Adopt.** Plan approval, question, held CI, reconnect and recovery as typed items. Opening an item doesn't resolve it. |
-| Action-ordered groups | Claude ✓, Copilot app ✓, Factory ✓, Devin, OpenHands | **Adopt.** Needs you, Ready to merge, Working, Waiting, Done; closest to done first. |
+| Action-ordered groups | Claude ✓, Copilot app ✓, Factory ✓, Devin, OpenHands | **Adopt.** Needs you, Ready for review, Working, Waiting, Done; closest to done first. |
 | Blocked, failed, recovery and reconnect kept apart | Warp, Claude, Jules, Linear | **Adopt.** Each shows why it is stuck and one primary action. |
 | One reserved attention colour plus words | Claude ✓, Codex, Conductor | **Adopt.** Amber only for decisions owed by the person, always paired with a label. |
 | Peek and reply in place | Claude ✓, Warp ✓, Linear | **Adopt.** The question and a reply box sit at the top of the run page and in the queue. |
