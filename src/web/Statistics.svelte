@@ -72,7 +72,7 @@
   dt { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   dd { margin: 0; font-size: var(--text-figure); font-weight: 680; line-height: 1.2; }
   p { margin: 0; padding: .4rem 1rem; }
-  td, th { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  td, th { border-top: 1px solid var(--line); overflow-wrap: break-word; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; text-align: left; }
   caption, td, th { padding: 5px var(--space-4); }
   caption { text-align: left; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }

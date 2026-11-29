@@ -120,3 +120,25 @@ it('shows measured outcomes without treating unknown usage as zero', async () =>
   await page.viewport(390, 720);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
 });
+
+it('keeps column heads whole when a table is tight, without scrolling the page sideways', async () => {
+  await page.viewport(390, 720);
+  browse('/statistics', () => Response.json({
+    ...noTasks,
+    repositories: [{
+      repoId: 'r-catalog', name: 'contoso/catalog-api', activeTasks: 2, completed: 8, stopped: 1, failed: 1, draftPrs: 3,
+      credits: { measured: 10, unmeasuredTasks: 3 },
+    }],
+  }));
+  const table = page.getByRole('table', { name: 'Repository outcomes' });
+  await expect.element(table).toBeVisible();
+  const lines = (element: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+  };
+  const heads = table.getByRole('columnheader').elements().filter((head) => !head.textContent?.includes(' '));
+  expect(heads.map((head) => [head.textContent, lines(head)]))
+    .toEqual([['Repository', 1], ['Completed', 1], ['Stopped', 1], ['Failed', 1]]);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+});
