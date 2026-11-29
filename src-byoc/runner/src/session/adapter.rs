@@ -1,0 +1,597 @@
+//! The glue between the runner and copilot-sdk. It connects to the runtime in a session container,
+//! creates and resumes sessions as their [`SessionPlan`] says, answers the sessions' callbacks, keeps
+//! the tool gate's observation current, and installs refreshed tokens. Proofs 1 to 4 and 9 exercise
+//! it against a real runtime.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, RwLock, Weak},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use copilot_sdk::{
+    Client, ClientMode, ClientOptions, CreateSessionOptions, ErrorKind, GitHubToken,
+    GitHubTokenProvider, GitHubTokenProviderArgs, GitHubTokenProviderResult,
+    GitHubTokenRequestReason, IndexMap, McpHttpServerConfig, McpServerConfig, McpStdioServerConfig,
+    PermissionRequestData, PermissionRequestKind, RequestId, ResumeSessionOptions,
+    RuntimeConnection, SessionId, SystemMessageConfig, TcpRuntimeOptions, Tool, ToolInvocation,
+    ToolResult, ToolResultExpanded,
+    handler::{PermissionHandler, PermissionResult, UserInputHandler, UserInputResponse},
+    rpc::{
+        CurrentToolMetadata, SessionSetCredentialsParams, SettableAuthInfo, SettableTokenAuthInfo,
+        SettableTokenAuthInfoType,
+    },
+    session::{PreparedSession, Session},
+    session_events::SessionEventType,
+    subscription::{EventSubscription, RecvErrorKind},
+    tool::ToolHandler,
+};
+use serde_json::{Value, json};
+use thiserror::Error;
+use tokio::time::{Instant, sleep_until, timeout_at};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use super::{McpServerSpec, McpTransport, SessionPlan};
+use crate::{
+    factory_tools::{FactoryTool, Question, QuestionSink, QuestionSource, ToolForwarder, validate},
+    gate::{Blocked, LoadoutHooks, ObservedTool, ToolGate},
+    policy::{Decision, Permission, Role, decide},
+    token::{SecretToken, TokenReason, TokenSource},
+};
+
+/// How long [`connect`] waits for a new session container's runtime, unless told otherwise.
+pub const READY_WITHIN: Duration = Duration::from_secs(60);
+/// How often [`connect`] tries again.
+const RETRY_EVERY: Duration = Duration::from_millis(500);
+/// The engine publishes the runtime's port on the loopback address only.
+const RUNTIME_HOST: &str = "127.0.0.1";
+/// The host whose credentials [`install_token`] replaces.
+const GITHUB_HOST: &str = "https://github.com";
+
+/// Where a session container's runtime listens: its port on the host's loopback address, and the
+/// connection token it requires.
+#[derive(Debug, Clone)]
+pub struct RuntimeAddress {
+    pub port: u16,
+    pub connection_token: Zeroizing<String>,
+}
+
+/// What answers a session's callbacks.
+#[derive(Clone)]
+pub struct Handlers {
+    pub role: Role,
+    pub forwarder: Arc<dyn ToolForwarder>,
+    pub questions: Arc<dyn QuestionSink>,
+    pub tokens: Arc<dyn TokenSource>,
+    /// The session's tool gate, which its hooks and its permission handler read, and which
+    /// [`observe_tools`] updates.
+    pub gate: Arc<RwLock<ToolGate>>,
+}
+
+#[derive(Debug, Error)]
+pub enum AdapterError {
+    /// The runtime didn't connect and answer a ping in time. `last` says why the last attempt
+    /// failed.
+    #[error("the Copilot runtime wasn't ready within {} seconds: {last}", .within.as_secs())]
+    NotReady { within: Duration, last: String },
+    /// The runtime's tools don't match the loadout's pins, so the session was disconnected before
+    /// any prompt.
+    #[error("the session's tools don't match the loadout's pins: {}", describe(.0))]
+    ToolsRefused(Vec<Blocked>),
+    /// A writer panicked while it held the tool gate.
+    #[error("the tool gate is unavailable")]
+    GateUnavailable,
+    #[error("the Copilot runtime didn't install the new token")]
+    TokenNotInstalled,
+    #[error(transparent)]
+    Sdk(#[from] copilot_sdk::Error),
+}
+
+fn describe(blocked: &[Blocked]) -> String {
+    let described: Vec<String> = blocked.iter().map(ToString::to_string).collect();
+    described.join("; ")
+}
+
+/// Connects to the runtime at `address`, presenting its connection token, and pings it. A new
+/// container's runtime takes a while to listen, so a failed attempt is retried every 500 ms until
+/// `ready_within` has passed. The client never starts or looks for a local runtime.
+pub async fn connect(
+    address: &RuntimeAddress,
+    ready_within: Duration,
+) -> Result<Client, AdapterError> {
+    let deadline = Instant::now() + ready_within;
+    let mut last = None;
+    loop {
+        match timeout_at(deadline, start_client(address)).await {
+            Ok(Ok(client)) => return Ok(client),
+            Ok(Err(error)) => last = Some(error.to_string()),
+            // The deadline cut the attempt short, so the last error still says the most.
+            Err(_) => {}
+        }
+        if Instant::now() >= deadline {
+            return Err(AdapterError::NotReady {
+                within: ready_within,
+                last: last.unwrap_or_else(|| "the runtime didn't answer".to_owned()),
+            });
+        }
+        sleep_until(deadline.min(Instant::now() + RETRY_EVERY)).await;
+    }
+}
+
+/// One attempt: the TCP connection, the handshake, which presents the connection token, and a
+/// ping.
+async fn start_client(address: &RuntimeAddress) -> Result<Client, copilot_sdk::Error> {
+    let runtime = TcpRuntimeOptions {
+        host: RUNTIME_HOST.to_owned(),
+        port: address.port,
+        connection_token: Some(address.connection_token.as_str().to_owned()),
+    };
+    let options =
+        ClientOptions::new(ClientMode::Empty).with_runtime(RuntimeConnection::Tcp(runtime));
+    let client = Client::start(options).await?;
+    client.ping(None).await?;
+    Ok(client)
+}
+
+/// Sets what `$plan` decides, and the callbacks that `$handlers` answer, on `$options`: a
+/// `CreateSessionOptions` or a `ResumeSessionOptions`, whose builders share these names. So a
+/// resumed session gets exactly what a created one does, its hooks included.
+macro_rules! configure {
+    ($options:expr, $plan:expr, $handlers:expr) => {{
+        let plan: &SessionPlan = $plan;
+        let handlers: &Handlers = $handlers;
+        let mut options = $options
+            .with_working_directory(plan.working_directory)
+            .with_skills(|skills| {
+                skills
+                    .with_enabled(true)
+                    .with_directories(plan.skill_directories.iter().copied())
+            })
+            .with_mcp(|mcp| mcp.with_servers(mcp_servers(&plan.mcp_servers)))
+            .with_tools(|tools| {
+                tools
+                    .with_definitions(client_tools(plan, handlers))
+                    .with_available_tools(plan.available_tools.iter().cloned())
+            })
+            .with_system_message(
+                SystemMessageConfig::new()
+                    .with_mode("append")
+                    .with_content(plan.system_append.as_str()),
+            )
+            .with_enable_config_discovery(plan.config_discovery)
+            .with_instructions(|instructions| {
+                instructions.with_skip_custom_instructions(!plan.custom_instructions)
+            })
+            .with_hooks(|hooks| {
+                hooks.with_handlers(Arc::new(LoadoutHooks {
+                    gate: Arc::clone(&handlers.gate),
+                }))
+            })
+            .with_permissions(|permissions| {
+                permissions.with_on_request(Arc::new(GatePermissions {
+                    role: handlers.role,
+                    gate: Arc::clone(&handlers.gate),
+                }))
+            })
+            .with_interaction(|interaction| {
+                interaction.with_on_user_input_request(Arc::new(AskUser {
+                    session_id: plan.session_id.clone(),
+                    questions: Arc::clone(&handlers.questions),
+                }))
+            })
+            .with_github(|github| {
+                github.with_token_provider(Arc::new(SessionTokens {
+                    session_id: plan.session_id.clone(),
+                    tokens: Arc::clone(&handlers.tokens),
+                }))
+            });
+        options.model = plan.model.clone();
+        options.inference.reasoning_effort = plan.reasoning_effort.clone();
+        options
+    }};
+}
+
+/// Creates the session that `plan` describes, with `handlers` answering its callbacks. Before any
+/// prompt, it checks the runtime's tools against the loadout's pins: on a mismatch, it disconnects
+/// and fails with [`AdapterError::ToolsRefused`]. A task then observes the tools again whenever the
+/// runtime updates them.
+pub async fn create(
+    client: &Client,
+    plan: &SessionPlan,
+    handlers: &Handlers,
+) -> Result<Arc<Session>, AdapterError> {
+    let options = configure!(
+        CreateSessionOptions::default().with_session_id(plan.session_id.as_str()),
+        plan,
+        handlers
+    );
+    start_session(client.prepare_session(options)?, &handlers.gate).await
+}
+
+/// Resumes the session that `plan` describes, continuing the work that was pending when it was
+/// parked. Everything else is as in [`create`].
+pub async fn resume(
+    client: &Client,
+    plan: &SessionPlan,
+    handlers: &Handlers,
+) -> Result<Arc<Session>, AdapterError> {
+    let options = configure!(
+        ResumeSessionOptions::new(SessionId::from(plan.session_id.as_str()))
+            .with_continue_pending_work(true),
+        plan,
+        handlers
+    );
+    start_session(client.prepare_resume_session(options)?, &handlers.gate).await
+}
+
+/// Starts the session, checks its tools, and starts the task that watches them. The task subscribes
+/// before the session starts, so it misses no update. Because of that subscription, the SDK keeps
+/// no backlog of a resume's startup events for later subscriptions: they see only what follows
+/// them.
+async fn start_session(
+    prepared: PreparedSession,
+    gate: &Arc<RwLock<ToolGate>>,
+) -> Result<Arc<Session>, AdapterError> {
+    let events = prepared.subscribe();
+    let session = Arc::new(prepared.start().await?);
+    let refusal = match observe_tools(&session, gate).await {
+        Ok(mismatches) if mismatches.is_empty() => None,
+        Ok(mismatches) => Some(AdapterError::ToolsRefused(mismatches)),
+        Err(error) => Some(error),
+    };
+    if let Some(refusal) = refusal {
+        // The refusal matters more than a failure to disconnect.
+        let _ = session.disconnect().await;
+        return Err(refusal);
+    }
+    watch_tools(Arc::downgrade(&session), Arc::clone(gate), events);
+    Ok(session)
+}
+
+/// Observes the session's tools again whenever the runtime updates them, until the session ends.
+/// It holds only a weak reference, so it never keeps the session alive.
+fn watch_tools(session: Weak<Session>, gate: Arc<RwLock<ToolGate>>, mut events: EventSubscription) {
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) if event.parsed_type() == SessionEventType::SessionToolsUpdated => {}
+                Ok(_) => continue,
+                // Events were dropped, and an update may have been one of them.
+                Err(error) if matches!(error.kind(), RecvErrorKind::Lagged(_)) => {}
+                Err(_) => return,
+            }
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            // A failure leaves the gate blocking every MCP tool, which is all there is to do.
+            let _ = observe_tools(&session, &gate).await;
+        }
+    });
+}
+
+/// Replaces `gate`'s observation with the runtime's current tools, and returns the pins that they
+/// don't match. When the runtime hasn't built the session's tools yet, it's asked to build them
+/// first. When the tools can't be read, the gate forgets its observation, so it blocks every MCP
+/// tool.
+pub async fn observe_tools(
+    session: &Session,
+    gate: &RwLock<ToolGate>,
+) -> Result<Vec<Blocked>, AdapterError> {
+    let listed = current_tools(session).await;
+    let mut gate = gate.write().map_err(|_| AdapterError::GateUnavailable)?;
+    match listed {
+        Ok(tools) => {
+            gate.observe(&tools);
+            Ok(gate.mismatches())
+        }
+        Err(error) => {
+            gate.observe(&[]);
+            Err(error.into())
+        }
+    }
+}
+
+async fn current_tools(session: &Session) -> Result<Vec<ObservedTool>, copilot_sdk::Error> {
+    let tools = session.rpc().tools();
+    let mut current = tools.get_current_metadata().await?;
+    if current.tools.is_none() {
+        tools.initialize_and_validate().await?;
+        current = tools.get_current_metadata().await?;
+    }
+    Ok(current
+        .tools
+        .unwrap_or_default()
+        .into_iter()
+        .map(observed)
+        .collect())
+}
+
+fn observed(tool: CurrentToolMetadata) -> ObservedTool {
+    ObservedTool {
+        runtime_name: tool.name,
+        mcp_server: tool.mcp_server_name,
+        mcp_tool: tool.mcp_tool_name,
+        description: tool.description,
+        input_schema: tool
+            .input_schema
+            .map(|schema| Value::Object(schema.into_iter().collect())),
+    }
+}
+
+/// Installs a refreshed Copilot token in a running session, for its next requests. The runtime's
+/// method is experimental, and Proof 2 proves it.
+pub async fn install_token(session: &Session, token: &SecretToken) -> Result<(), AdapterError> {
+    let credentials = SettableAuthInfo::Token(SettableTokenAuthInfo {
+        copilot_user: None,
+        host: GITHUB_HOST.to_owned(),
+        token: token.expose().to_owned(),
+        r#type: SettableTokenAuthInfoType::Token,
+    });
+    let installed = session
+        .rpc()
+        .git_hub_auth()
+        .set_credentials(SessionSetCredentialsParams {
+            credentials: Some(credentials),
+        })
+        .await?;
+    if installed.success {
+        Ok(())
+    } else {
+        Err(AdapterError::TokenNotInstalled)
+    }
+}
+
+/// The MCP servers as the SDK takes them, each offering only its chosen tools. The secrets are
+/// exposed only into this, which goes into the SDK's request.
+fn mcp_servers(servers: &[McpServerSpec]) -> IndexMap<String, McpServerConfig> {
+    servers
+        .iter()
+        .map(|server| {
+            let tools = Some(server.tools.clone());
+            let config = match &server.transport {
+                McpTransport::Local { command, args, env } => {
+                    McpServerConfig::Stdio(McpStdioServerConfig {
+                        tools,
+                        command: command.clone(),
+                        args: args.clone(),
+                        env: exposed(env),
+                        ..McpStdioServerConfig::default()
+                    })
+                }
+                McpTransport::Http { url, headers } => McpServerConfig::Http(McpHttpServerConfig {
+                    tools,
+                    url: url.clone(),
+                    headers: exposed(headers),
+                    ..McpHttpServerConfig::default()
+                }),
+            };
+            (server.key.clone(), config)
+        })
+        .collect()
+}
+
+fn exposed(secrets: &BTreeMap<String, Zeroizing<String>>) -> HashMap<String, String> {
+    secrets
+        .iter()
+        .map(|(name, value)| (name.clone(), value.as_str().to_owned()))
+        .collect()
+}
+
+/// The session's `software-factory` tools, each with its handler.
+fn client_tools(plan: &SessionPlan, handlers: &Handlers) -> Vec<Tool> {
+    plan.client_tools
+        .iter()
+        .map(|&tool| {
+            let handler = ClientTool {
+                tool,
+                session_id: plan.session_id.clone(),
+                forwarder: Arc::clone(&handlers.forwarder),
+                questions: Arc::clone(&handlers.questions),
+            };
+            Tool::new(tool.name())
+                .with_description(tool.description())
+                .with_parameters(tool.input_schema())
+                .with_handler(Arc::new(handler))
+        })
+        .collect()
+}
+
+/// Runs a `software-factory` tool's calls. It checks each call's input, then asks the requester
+/// for `ask_requester`, or forwards the call to the factory for the other tools.
+struct ClientTool {
+    tool: FactoryTool,
+    session_id: String,
+    forwarder: Arc<dyn ToolForwarder>,
+    questions: Arc<dyn QuestionSink>,
+}
+
+#[async_trait]
+impl ToolHandler for ClientTool {
+    async fn call(&self, invocation: ToolInvocation) -> Result<ToolResult, copilot_sdk::Error> {
+        if let Err(error) = validate(self.tool, &invocation.arguments) {
+            return Ok(failure(error.to_string()));
+        }
+        let answered = match self.tool {
+            FactoryTool::AskRequester => self.ask(&invocation).await,
+            tool => self
+                .forwarder
+                .call(
+                    &self.session_id,
+                    &invocation.tool_call_id,
+                    tool,
+                    invocation.arguments,
+                )
+                .await
+                .map_err(|error| error.to_string()),
+        };
+        Ok(match answered {
+            Ok(result) => ToolResult::Text(result.to_string()),
+            Err(problem) => failure(problem),
+        })
+    }
+}
+
+impl ClientTool {
+    /// Puts an `ask_requester` call's question to the requester. The question's ID is the call's.
+    async fn ask(&self, invocation: &ToolInvocation) -> Result<Value, String> {
+        let input = &invocation.arguments;
+        let question = Question {
+            session_id: self.session_id.clone(),
+            question_id: invocation.tool_call_id.clone(),
+            text: input["question"].as_str().unwrap_or_default().to_owned(),
+            choices: input["choices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            source: QuestionSource::AskRequester,
+        };
+        let answer = self
+            .questions
+            .ask(question)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(json!({ "answer": answer }))
+    }
+}
+
+/// A failed call's result, which shows the agent `problem`. An `Err` would show it only that the
+/// call failed.
+fn failure(problem: String) -> ToolResult {
+    ToolResult::Expanded(ToolResultExpanded::new(problem.clone(), "failure").with_error(problem))
+}
+
+/// Answers permission requests with the role's policy and the session's tool gate.
+struct GatePermissions {
+    role: Role,
+    gate: Arc<RwLock<ToolGate>>,
+}
+
+#[async_trait]
+impl PermissionHandler for GatePermissions {
+    async fn handle(
+        &self,
+        _session_id: SessionId,
+        _request_id: RequestId,
+        data: PermissionRequestData,
+    ) -> PermissionResult {
+        let allowed = match self.gate.read() {
+            Ok(gate) => permissions(&data).iter().try_for_each(|permission| {
+                match decide(self.role, permission, &gate) {
+                    Decision::Allow => Ok(()),
+                    Decision::Deny(reason) => Err(reason),
+                }
+            }),
+            // A writer panicked, so the gate may be half updated.
+            Err(_) => Err("the tool gate is unavailable".to_owned()),
+        };
+        match allowed {
+            Ok(()) => PermissionResult::approve_once(),
+            Err(reason) => PermissionResult::reject(reason),
+        }
+    }
+}
+
+/// What a permission request asks for, in the policy's terms: one or more permissions, which must
+/// all be allowed. A read or a write asks for the path it names and, when the runtime resolved
+/// the path, for the file that it really is, after links.
+fn permissions(data: &PermissionRequestData) -> Vec<Permission> {
+    let request = data.extra.get("permissionRequest").unwrap_or(&data.extra);
+    let text = |key: &str| request.get(key).and_then(Value::as_str).map(str::to_owned);
+    let paths = |key: &str| [text(key), text("resolvedPath")].into_iter().flatten();
+    let asked: Vec<Permission> = match data.kind {
+        Some(PermissionRequestKind::Shell) => vec![Permission::Shell],
+        Some(PermissionRequestKind::Write) => paths("fileName")
+            .map(|path| Permission::Write { path })
+            .collect(),
+        Some(PermissionRequestKind::Read) => paths("path")
+            .map(|path| Permission::Read { path })
+            .collect(),
+        Some(PermissionRequestKind::Mcp) => text("serverName")
+            .zip(text("toolName"))
+            .map(|(server, tool)| Permission::Mcp {
+                runtime_name: format!("{server}-{tool}"),
+            })
+            .into_iter()
+            .collect(),
+        Some(PermissionRequestKind::CustomTool) => text("toolName")
+            .map(|name| Permission::ClientTool { name })
+            .into_iter()
+            .collect(),
+        Some(PermissionRequestKind::Url) => vec![Permission::Url],
+        _ => vec![],
+    };
+    if asked.is_empty() {
+        vec![Permission::Other]
+    } else {
+        asked
+    }
+}
+
+/// Answers the questions of the runtime's built-in `ask_user` tool with the requester's answers.
+struct AskUser {
+    session_id: String,
+    questions: Arc<dyn QuestionSink>,
+}
+
+#[async_trait]
+impl UserInputHandler for AskUser {
+    async fn handle(
+        &self,
+        _session_id: SessionId,
+        request_id: Option<RequestId>,
+        question: String,
+        choices: Option<Vec<String>>,
+        _allow_freeform: Option<bool>,
+    ) -> Option<UserInputResponse> {
+        let choices = choices.unwrap_or_default();
+        let question = Question {
+            session_id: self.session_id.clone(),
+            question_id: request_id.map_or_else(|| Uuid::new_v4().to_string(), String::from),
+            text: question,
+            choices: choices.clone(),
+            source: QuestionSource::AskUser,
+        };
+        // Without an answer, the runtime treats the question as unanswered.
+        let answer = self.questions.ask(question).await.ok()?;
+        Some(UserInputResponse {
+            was_freeform: !choices.contains(&answer),
+            answer,
+        })
+    }
+}
+
+/// Gets the session's Copilot tokens from the factory, when the runtime needs its first token or
+/// a refreshed one.
+struct SessionTokens {
+    session_id: String,
+    tokens: Arc<dyn TokenSource>,
+}
+
+#[async_trait]
+impl GitHubTokenProvider for SessionTokens {
+    async fn get_token(
+        &self,
+        args: GitHubTokenProviderArgs,
+    ) -> Result<GitHubTokenProviderResult, copilot_sdk::Error> {
+        let reason = match args.reason {
+            GitHubTokenRequestReason::Initial => TokenReason::Initial,
+            GitHubTokenRequestReason::Refresh => TokenReason::Refresh,
+        };
+        let token = self
+            .tokens
+            .copilot_token(&self.session_id, reason)
+            .await
+            .map_err(|error| {
+                copilot_sdk::Error::with_message(ErrorKind::GitHubTokenProvider, error.to_string())
+            })?;
+        Ok(GitHubTokenProviderResult::Token(GitHubToken::new(
+            token.expose(),
+            i64::from(token.expires_in_secs),
+        )))
+    }
+}
