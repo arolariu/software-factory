@@ -1,8 +1,8 @@
 import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import {
-  AddServerVersion, AddSkillVersion, CreateServer, CreateSkill, DefaultLoadouts, DuplicateSkill, ImportServers, McpServerSaved, SetSecret,
-  SkillFile, SkillListQuery, SkillSaved, SkillVersionFiles,
+  AddServerVersion, AddSkillVersion, CreateServer, CreateSkill, DefaultLoadouts, DuplicateSkill, ImportServers, McpServerPage,
+  McpServerSaved, SetSecret, SkillFile, SkillListQuery, SkillSaved, SkillVersionFiles,
 } from './capability-schemas.js';
 
 const at = '1970-01-01T00:00:01.000Z';
@@ -71,7 +71,8 @@ it('reads list filters as strings and returns version files with their frontmatt
 
 const serverRow = {
   id: 'id-1', name: 'sentry', origin: 'owner', archived: false, latestVersion: 1, transport: 'http', target: 'https://mcp.sentry.dev',
-  tools: { count: 1, source: 'listed' }, secrets: { total: 1, ready: 1 }, reviewPending: false, incomplete: false, updatedAt: at,
+  tools: { count: 1, source: 'listed' }, secrets: { total: 1, ready: 1 }, reviewPending: false, incomplete: false, listingNeeded: false,
+  updatedAt: at,
 };
 const serverVersion = {
   version: 1, transport: 'http', settings: { url: 'https://mcp.sentry.dev/mcp', headers: { Authorization: 'Bearer ${AUTHORIZATION}' } },
@@ -112,6 +113,17 @@ it('accepts a saved server with local, remote or built-in settings, and refuses 
   expect(Value.Check(McpServerSaved, withServerDetail({ pendingListing: { ...listing, changes: { added: [], removed: [] } } }))).toBe(false);
   expect(Value.Check(McpServerSaved, withServerDetail({ versions: [{ ...builtIn, declaredTools: [{ name: 'x', roles: ['owner'] }] }] })))
     .toBe(false);
+});
+
+it('says in every server row and detail whether the server needs its tools listed again', () => {
+  for (const listingNeeded of [false, true]) {
+    expect(Value.Check(McpServerPage, { items: [{ ...serverRow, listingNeeded }], nextCursor: null })).toBe(true);
+    expect(Value.Check(McpServerSaved, withServerDetail({ server: { ...serverRow, listingNeeded } }))).toBe(true);
+  }
+  for (const listingNeeded of [undefined, 'yes', 1]) {
+    expect(Value.Check(McpServerPage, { items: [{ ...serverRow, listingNeeded }], nextCursor: null })).toBe(false);
+    expect(Value.Check(McpServerSaved, withServerDetail({ server: { ...serverRow, listingNeeded } }))).toBe(false);
+  }
 });
 
 it('leaves server definitions to the validator, but bounds notes, imports and secret values', () => {

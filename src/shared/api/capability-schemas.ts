@@ -89,10 +89,12 @@ export const DeclaredToolDto = strictObject({
 });
 export type DeclaredToolDto = Static<typeof DeclaredToolDto>;
 
+// `listingNeeded`: an http server moved to a new target after a listing was accepted, so its tools need listing and accepting again.
 export const McpServerRow = strictObject({
   id, name: serverName, origin: Type.Enum(['builtin', 'owner']), archived: Type.Boolean(), latestVersion: version, transport,
   target: Type.String(), tools: strictObject({ count, source: Type.Enum(['listed', 'declared', 'none']) }),
-  secrets: strictObject({ total: count, ready: count }), reviewPending: Type.Boolean(), incomplete: Type.Boolean(), updatedAt: at,
+  secrets: strictObject({ total: count, ready: count }), reviewPending: Type.Boolean(), incomplete: Type.Boolean(),
+  listingNeeded: Type.Boolean(), updatedAt: at,
 });
 export type McpServerRow = Static<typeof McpServerRow>;
 

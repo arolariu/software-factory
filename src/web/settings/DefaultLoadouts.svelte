@@ -72,15 +72,13 @@
   }
 
   // A server offers the tools of its accepted listing and the tools its latest version declares, the way a save checks them: none
-  // can be added while a secret it needs isn't ready, or after it moved to a new address until a listing there is accepted.
+  // can be added while a secret it needs isn't ready, or while the server reports that it moved and needs its tools listed again.
   function serverOf({ server, versions, acceptedListing, pendingListing }: McpServerDetail): Server {
     const listed = acceptedListing?.tools ?? [];
     const declared = versions[0]!.declaredTools;
-    const moved = server.transport === 'http' && acceptedListing === null &&
-      versions.some((version) => version.target !== server.target);
     return {
       id: server.id, name: server.name,
-      reason: server.incomplete ? 'Set its secrets first' : moved ? 'List its tools again first' : undefined,
+      reason: server.incomplete ? 'Set its secrets first' : server.listingNeeded ? 'List its tools again first' : undefined,
       underReview: [...pendingListing?.changes.changed ?? [], ...pendingListing?.changes.removed ?? []],
       offers: [...new Set([...listed, ...declared].map((tool) => tool.name))].sort().map((name) => {
         const listing = listed.find((tool) => tool.name === name);

@@ -238,6 +238,30 @@ it('keeps an accepted listing only within the latest run of versions that share 
   expect(store.snapshot()[0]).toMatchObject({ acceptedTools: relisted.tools, listingNeeded: false });
 });
 
+it('tells rows and details when an http server needs its tools listed again, as loadouts see it', () => {
+  const store = createMcpServerStore(db, vault, { clock: () => 1, newId: ids() });
+  const declared = [{ name: 'search' }];
+  const id = store.create(owner, { name: 'lan-docs', ...remote('https://docs.lan/mcp'), declaredTools: declared }).detail.server.id;
+  // The row in the list, the server in its detail, and the snapshot loadouts check a save against.
+  const flags = () => [
+    store.list(owner, {}).items[0]?.listingNeeded, store.detail(owner, id).server.listingNeeded, store.snapshot()[0]?.listingNeeded,
+  ];
+  expect(flags()).toEqual([false, false, false]);
+  // A server that was never listed, such as one on a private address that declares its tools, can move without a listing.
+  store.addVersion(owner, id, { baseVersion: 1, ...remote('https://docs2.lan/mcp'), declaredTools: declared });
+  expect(flags()).toEqual([false, false, false]);
+  store.acceptListing(owner, id, store.recordListing(owner, id, [{ name: 'search' }]).id);
+  expect(flags()).toEqual([false, false, false]);
+  const moved = store.addVersion(owner, id, { baseVersion: 2, ...remote('https://docs.example/mcp'), declaredTools: declared });
+  expect(moved.detail.server.listingNeeded).toBe(true);
+  expect(flags()).toEqual([true, true, true]);
+  // A listing for the new address counts once it's accepted.
+  const relisted = store.recordListing(owner, id, [{ name: 'search' }]);
+  expect(flags()).toEqual([true, true, true]);
+  expect(store.acceptListing(owner, id, relisted.id).server.listingNeeded).toBe(false);
+  expect(flags()).toEqual([false, false, false]);
+});
+
 it('supersedes a stale pending listing when the server goes back to its accepted tools', () => {
   let now = 1;
   const store = createMcpServerStore(db, vault, { clock: () => now, newId: ids() });
@@ -340,7 +364,7 @@ it('seeds the software-factory server with role-scoped declared tools and keeps 
   expect(row).toEqual({
     id, name: 'software-factory', origin: 'builtin', archived: false, latestVersion: 1, transport: 'builtin',
     target: 'builtin:software-factory', tools: { count: 6, source: 'declared' }, secrets: { total: 0, ready: 0 },
-    reviewPending: false, incomplete: false, updatedAt: iso(1),
+    reviewPending: false, incomplete: false, listingNeeded: false, updatedAt: iso(1),
   });
   const { versions } = store.detail(owner, id);
   expect(versions).toEqual([{
@@ -466,7 +490,7 @@ it('describes each version newest first, with its settings, target, declared too
     server: {
       id, name: 'docs', origin: 'owner', archived: false, latestVersion: 2, transport: 'local', target: docsTarget,
       tools: { count: 1, source: 'declared' }, secrets: { total: 1, ready: 0 }, reviewPending: false, incomplete: true,
-      updatedAt: iso(2_000),
+      listingNeeded: false, updatedAt: iso(2_000),
     },
     versions: [
       {

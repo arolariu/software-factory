@@ -86,8 +86,8 @@ const conventions = skill('repo-conventions', { latestVersion: 4 });
 
 const row = (name: string, extra: Partial<McpServerRow> = {}): McpServerRow => ({
   id: `${name}-id`, name, origin: 'owner', archived: false, latestVersion: 1, transport: 'http', target: `https://${name}.example`,
-  tools: { count: 0, source: 'none' }, secrets: { total: 0, ready: 0 }, reviewPending: false, incomplete: false, updatedAt: at,
-  ...extra,
+  tools: { count: 0, source: 'none' }, secrets: { total: 0, ready: 0 }, reviewPending: false, incomplete: false, listingNeeded: false,
+  updatedAt: at, ...extra,
 });
 const remote = (version: number, target: string, extra: Partial<McpServerVersion> = {}): McpServerVersion => ({
   version, transport: 'http', settings: { url: `${target}/mcp`, headers: {} }, timeoutMs: 60_000, target, declaredTools: [],
@@ -523,7 +523,7 @@ it('disables the tools a save would refuse, with the reason, but lets held ones 
       id: 'pending', acceptedAt: null, changes: { added: ['create_issue'], removed: ['resolve_issue'], changed: ['search_events'] },
     }),
   });
-  const relocated = detail(row('relocated', { target: 'https://relocated.example', latestVersion: 2 }), [
+  const relocated = detail(row('relocated', { target: 'https://relocated.example', latestVersion: 2, listingNeeded: true }), [
     remote(2, 'https://relocated.example', { declaredTools: [{ name: 'lookup' }] }), remote(1, 'https://old.example'),
   ]);
   const held = withRole(initial, 'implementer', {
@@ -580,6 +580,30 @@ it('disables the tools a save would refuse, with the reason, but lets held ones 
   await vi.waitFor(() => expect(puts).toHaveLength(1));
   expect(puts[0]?.roles.implementer.tools)
     .toEqual([factoryTool('get_run_context'), { serverId: 'docs-id', name: 'search_docs' }, sentryTool('get_issue')]);
+});
+
+it('keeps the declared tools of a server that was never listed selectable after its address changes', async () => {
+  // A desktop owner can't list a server on a private address, so they declare its tools. Moving it doesn't call for a listing.
+  const lan = detail(row('lan-docs', { target: 'https://docs2.lan', latestVersion: 2, tools: { count: 1, source: 'declared' } }), [
+    remote(2, 'https://docs2.lan', { declaredTools: [{ name: 'search_docs' }] }), remote(1, 'https://docs.lan'),
+  ]);
+  const puts: DefaultLoadouts[] = [];
+  serve({
+    ...stores({ servers: [factory, lan] }),
+    [`PUT ${loadoutsUrl}`]: (body) => {
+      puts.push(body as DefaultLoadouts);
+      return json({ ...body as DefaultLoadouts, version: 4 });
+    },
+  });
+  mountSetup();
+  const searchDocs = toolChoice('Implementer', 'lan-docs', 'search_docs');
+  await expect.element(searchDocs).toBeEnabled();
+  await expect.element(searchDocs).not.toHaveAttribute('aria-describedby');
+  await expect.element(searchDocs).toHaveAccessibleName('search_docs declared');
+  await searchDocs.click();
+  await save();
+  await vi.waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]?.roles.implementer.tools).toEqual([factoryTool('get_run_context'), { serverId: 'lan-docs-id', name: 'search_docs' }]);
 });
 
 it('offers the listed and declared tools of every active server, reading every page', async () => {

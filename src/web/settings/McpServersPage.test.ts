@@ -63,7 +63,8 @@ const base = '/api/settings/mcp-servers';
 const at = '2026-11-28T09:30:00.000Z';
 const row = (name: string, extra: Partial<McpServerRow> = {}): McpServerRow => ({
   id: `${name}-id`, name, origin: 'owner', archived: false, latestVersion: 1, transport: 'http', target: `https://${name}.example`,
-  tools: { count: 0, source: 'none' }, secrets: { total: 0, ready: 0 }, reviewPending: false, incomplete: false, updatedAt: at, ...extra,
+  tools: { count: 0, source: 'none' }, secrets: { total: 0, ready: 0 }, reviewPending: false, incomplete: false, listingNeeded: false,
+  updatedAt: at, ...extra,
 });
 const factory = row('software-factory', {
   origin: 'builtin', transport: 'builtin', target: 'builtin:software-factory', tools: { count: 6, source: 'declared' },
@@ -717,7 +718,9 @@ it('clears a value the server refused, and removes a secret the server no longer
 });
 
 it('confirms a secret after the server moved to a new target', async () => {
-  const moved = row('sentry', { latestVersion: 2, target: 'https://new.example', secrets: { total: 1, ready: 0 }, incomplete: true });
+  const moved = row('sentry', {
+    latestVersion: 2, target: 'https://new.example', secrets: { total: 1, ready: 0 }, incomplete: true, listingNeeded: true,
+  });
   const versions = [
     remoteVersion(2, 'https://new.example/mcp', { Authorization: '${AUTHORIZATION}' }), remoteVersion(1, 'https://old.example/mcp'),
   ];
@@ -805,15 +808,19 @@ it('lists tools, shows what changed and accepts the listing', async () => {
 });
 
 it('tells a desktop owner to declare tools when the server is on a private address', async () => {
-  const lan = row('lan-docs', { target: 'https://docs.lan' });
+  // Its tools are declared because it can't be listed, so moving it to another address doesn't ask for a listing.
+  const lan = row('lan-docs', { latestVersion: 2, target: 'https://docs2.lan', tools: { count: 1, source: 'declared' } });
   serve({
     [`GET ${base}?archived=false`]: () => listing(lan),
-    [`GET ${base}/lan-docs-id`]: () => json(detailOf(lan, [remoteVersion(1, 'https://docs.lan/mcp')])),
+    [`GET ${base}/lan-docs-id`]: () => json(detailOf(lan, [
+      remoteVersion(2, 'https://docs2.lan/mcp', {}, { declaredTools: [{ name: 'search_docs' }] }), remoteVersion(1, 'https://docs.lan/mcp'),
+    ])),
     [`POST ${base}/lan-docs-id/tool-listing`]: () =>
       problem(502, 'PROVIDER_ERROR', { fields: [{ field: 'listing', code: 'PRIVATE_ADDRESS' }] }),
   });
   const root = mountServers();
   await open(root, 'lan-docs');
+  expect(texts(listingBlock(root, 'Declared tools'), 'code')).toEqual(['search_docs']);
   expect(root.textContent).not.toContain('This server moved');
   await page.getByRole('button', { name: 'List tools' }).click();
   await vi.waitFor(() => expect(alertText(root)).toBe('This server is on a private or local address. The factory only lists ' +
@@ -854,8 +861,9 @@ it('shows where a server moved while its tools were being listed', async () => {
   let versions = [sentryVersion];
   serve({
     [`GET ${base}?archived=false`]: () => listing(sentry),
-    [`GET ${base}/sentry-id`]: () =>
-      json(detailOf({ ...sentry, latestVersion: versions.length, target: versions[0]!.target }, versions)),
+    [`GET ${base}/sentry-id`]: () => json(detailOf({
+      ...sentry, latestVersion: versions.length, target: versions[0]!.target, listingNeeded: versions.length > 1,
+    }, versions)),
     [`POST ${base}/sentry-id/tool-listing`]: () => {
       versions = [remoteVersion(2, 'https://mcp.sentry.io/mcp', { Authorization: '${AUTHORIZATION}' }), sentryVersion];
       return problem(409, 'SERVER_CHANGED');

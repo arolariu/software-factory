@@ -337,7 +337,7 @@
       <div class="group">
         <h3>Tools</h3>
         {#if server.transport === 'http'}
-          {#if detail.acceptedListing === null && detail.versions.some((version) => version.target !== server.target)}
+          {#if server.listingNeeded}
             <p>This server moved to a new address. List its tools again and accept them.</p>
           {/if}
           <button type="button" disabled={busy} onclick={listTools}>List tools</button>

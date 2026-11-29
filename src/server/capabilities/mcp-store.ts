@@ -291,6 +291,13 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
     return { accepted: acceptedIn.get(server.id, server.run_start), pending: newest?.accepted_at === null ? newest : undefined };
   }
 
+  // An http server whose latest run has no accepted listing, although an earlier run had one, moved to a new target: its tools need
+  // listing and accepting again. A server that was never listed, such as one whose tools are declared, needs none.
+  function needsListing(server: ServerRecord, listings: Listings): boolean {
+    return server.transport === 'http' && listings.accepted === undefined &&
+      acceptedBefore.get(server.id, server.run_start) !== undefined;
+  }
+
   function rowOf(server: ServerRecord, listings: Listings, secrets: readonly SecretStatus[]): McpServerRow {
     const referenced = secrets.filter((secret) => secret.referenced);
     return {
@@ -298,7 +305,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
       transport: server.transport, target: server.target, tools: toolSummary(listings.accepted, JSON.parse(server.declared_tools_json)),
       secrets: { total: referenced.length, ready: referenced.filter((secret) => secret.state === 'set').length },
       reviewPending: listings.pending !== undefined, incomplete: referenced.some((secret) => secret.state !== 'set'),
-      updatedAt: iso(server.updated_at),
+      listingNeeded: needsListing(server, listings), updatedAt: iso(server.updated_at),
     };
   }
 
@@ -572,8 +579,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
           target: server.target, latestVersion: server.version, declaredTools: JSON.parse(server.declared_tools_json),
           acceptedTools: listings.accepted === undefined ? null : toolsOf(listings.accepted), secrets,
           incomplete: secrets.some((secret) => secret.state !== 'set'),
-          listingNeeded: server.transport === 'http' && listings.accepted === undefined &&
-            acceptedBefore.get(server.id, server.run_start) !== undefined,
+          listingNeeded: needsListing(server, listings),
           toolsUnderReview: underReview(listings),
         };
       });
