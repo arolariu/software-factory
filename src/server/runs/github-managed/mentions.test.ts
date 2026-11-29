@@ -1,0 +1,126 @@
+import SQLite from 'better-sqlite3';
+import { afterEach, expect, it } from 'vitest';
+import { migrate } from '../../persistence/migrations.js';
+import { createRunEffects } from '../../persistence/run-effects.js';
+import { createRunStore } from '../../persistence/run-store.js';
+import { createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
+import { createFakePorts, seedRun } from '../fake-ports.js';
+import { marker } from '../instructions.js';
+import type { PhaseContext, WorkModeStrategy } from '../phase.js';
+import type { Plan } from '../types.js';
+import { autoModel, mention, requestEffect, reserve, type Posted } from './mentions.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+const plan: Plan = {
+  summary: 'Stream rows, then page them.',
+  pieces: [
+    { id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] },
+    { id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.', acceptanceChecks: ['Pages hold 100 rows'], dependsOn: ['p1'] },
+  ],
+};
+const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
+const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
+const implement = (attempt: number) =>
+  ({ role: 'implementer', pieceId: 'p1', subject: `mention:implement:p1:${attempt}`, body: '@copilot Implement piece p1.' }) as const;
+const rowOf = (posted: Posted) => (posted as Exclude<Posted, { status: 'pending' }>).row;
+
+// A GitHub-managed run with the plan's pieces, whose planner opened Copilot's draft pull request #43.
+async function fixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const effects = createRunEffects(db, now);
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  store.createPieces(run.id, plan);
+  const runner = createEffectsRunner({ effects, store, now });
+  const ctx = (): PhaseContext =>
+    ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
+  ports.copilot.openPull({ closes: 42, files: { 'docs/plans/issue-42/plan.md': '# Plan' } });
+  const { number, url, headSha } = ports.state.pulls[0]!;
+  store.setPull(run.id, { number, url, headSha });
+  const pull = (await ports.github.pull(number))!;
+  ports.calls.splice(0);
+  return { clock, effects, ports, run, runner, store, ctx, pull };
+}
+
+it("posts a mention with the run's marker on the pull request from a reserved row", async () => {
+  const { ctx, effects, ports, run, store, pull } = await fixture();
+  const request = implement(1);
+  const posted = await mention(ctx(), pull, request);
+  const row = store.activeSession(run.id, 'implementer', 'p1');
+  expect(row).toMatchObject({
+    role: 'implementer', pieceId: 'p1', workMode: 'github_managed', model: 'auto', reasoningEffort: null, sessionId: null,
+    headSha: pull.headSha, pendingTurnId: request.subject, active: true,
+  });
+  expect(posted).toEqual({ status: 'sent', row });
+  expect(ports.state.comments).toEqual([
+    { id: '9001', issueNumber: 43, authorLogin: 'alice', body: `@copilot Implement piece p1.\n\n${marker(run.id, request.subject)}` },
+  ]);
+  expect(effects.find(run.id, 'post_comment', request.subject)).toMatchObject({ pieceId: 'p1', state: 'confirmed', providerRef: '9001' });
+  expect(ports.calls).toEqual(['github.createComment']);
+});
+
+it('repeats a pending mention from the same row without posting twice', async () => {
+  const { clock, ctx, ports, run, runner, store, pull } = await fixture();
+  const request = implement(1);
+  // GitHub rate-limits the first post, so the mention waits and the run polls again once the limit passes.
+  ports.fault('github.createComment', 'rate_limit');
+  expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
+  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + 5_000);
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+
+  // The next post reaches GitHub, but its response is lost.
+  clock.now += 5_000;
+  ports.fault('github.createComment', 'lose');
+  expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
+  clock.now += 1_000;
+  expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
+
+  // Reconciliation finds its marker on the pull request, and the mention is sent from the same row.
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  expect(await mention(ctx(), pull, request)).toEqual({ status: 'sent', row });
+  expect(store.sessions(run.id)).toEqual([row]);
+  expect(ports.state.comments).toEqual([expect.objectContaining({ body: expect.stringContaining(marker(run.id, request.subject)) })]);
+  expect(ports.calls.filter((call) => call === 'github.createComment')).toHaveLength(2);
+});
+
+it('retires the row and names the refusal when GitHub refuses the comment', async () => {
+  const { ctx, ports, run, store, pull } = await fixture();
+  ports.fault('github.createComment', 'refuse');
+  const posted = await mention(ctx(), pull,
+    { role: 'reviewer', pieceId: 'p1', subject: 'mention:review:p1:1', body: '@copilot Review piece p1.' });
+  expect(posted).toEqual({
+    status: 'failed', row: expect.objectContaining({ role: 'reviewer', pieceId: 'p1', pendingTurnId: 'mention:review:p1:1' }),
+    note: 'Refused: post comment for piece p1 (ACCESS_DENIED)',
+  });
+  expect(store.sessions(run.id)).toEqual([{ ...rowOf(posted), active: false, pendingTurnId: null }]);
+  expect(store.activeSession(run.id, 'reviewer', 'p1')).toBeUndefined();
+  expect(ports.state.comments).toEqual([]);
+});
+
+it('retires an older active row of the same role and piece for a new request', async () => {
+  const { clock, ctx, run, store, pull } = await fixture();
+  const first = rowOf(await mention(ctx(), pull, implement(1)));
+  const reviewer = reserve(ctx(), { role: 'reviewer', pieceId: 'p1', subject: 'mention:review:p1:1', model: autoModel, headSha: pull.headSha });
+  const other = reserve(ctx(), { role: 'implementer', pieceId: 'p2', subject: 'mention:implement:p2:1', model: autoModel, headSha: pull.headSha });
+  clock.now += 60_000;
+  const second = await mention(ctx(), pull, implement(2));
+  expect(second).toEqual({ status: 'sent', row: expect.objectContaining({ pendingTurnId: 'mention:implement:p1:2', active: true }) });
+  expect(store.sessions(run.id)).toEqual([
+    { ...first, active: false, pendingTurnId: null, updatedAt: clock.now }, reviewer, other, rowOf(second),
+  ]);
+});
+
+it('names the effect that makes a request: an assignment for an assign: subject, else a comment', () => {
+  expect(requestEffect('assign:plan:2')).toEqual({ kind: 'assign_copilot', subject: 'assign:plan:2' });
+  expect(requestEffect('mention:revise:2')).toEqual({ kind: 'post_comment', subject: 'mention:revise:2' });
+});

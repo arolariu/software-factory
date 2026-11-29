@@ -1,0 +1,92 @@
+import type { SessionPatch } from '../../persistence/run-store.js';
+import type { PhaseContext } from '../phase.js';
+import { verifiedSessionUrl } from '../session-url.js';
+import type { AgentTask, AgentTaskState, PullInfo, SessionRecord } from '../types.js';
+import { pickUsage } from '../usage.js';
+import { requestEffect } from './mentions.js';
+
+export type Progress = { kind: 'waiting' } | { kind: 'working' } | { kind: 'agent_waiting'; url: string | null }
+  | { kind: 'ended' } | { kind: 'failed'; note: string };
+
+// A request that no Copilot session takes up within this long of its confirmation gives up.
+export const takeUpMs = 600_000;
+// GitHub's clock may run behind ours, so the listing of new tasks reaches this far back before the request's row.
+const discoveryWindowMs = 300_000;
+// How many of the run's known tasks each look reads again: the most recently observed. A task that GitHub reuses for the pull
+// request's sessions is among them, and a new task is listed. Every read costs calls against the requester's hourly budget.
+const recentTasks = 3;
+const busy = new Set<AgentTaskState>(['queued', 'in_progress']);
+const failedStates = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
+const notTakenUp = "Copilot didn't start on the request within 10 minutes";
+
+// The run's recorded tasks, most recently observed first (a row never observed counts from its creation), at most recentTasks.
+function recentTaskIds(rows: readonly SessionRecord[]): string[] {
+  const seenAt = (row: SessionRecord) => row.observedAt ?? row.createdAt;
+  const recorded = rows.filter(({ workMode, sessionId }) => workMode === 'github_managed' && sessionId !== null)
+    .sort((a, b) => seenAt(b) - seenAt(a));
+  return [...new Set(recorded.map(({ sessionId }) => sessionId as string))].slice(0, recentTasks);
+}
+
+// The tasks that may hold the request's session: the run's recent tasks, read again, and the requester's tasks listed since the
+// row was reserved. Each counts once, as its latest read, and only when it is the requester's task on the run's pull request.
+async function candidates(ctx: PhaseContext, since: number, pull: PullInfo): Promise<AgentTask[]> {
+  const { run, store, ports: { tasks } } = ctx;
+  const reads: AgentTask[] = [];
+  for (const id of recentTaskIds(store.sessions(run.id))) {
+    const task = await tasks.task(id);
+    if (task !== null) reads.push(task);
+  }
+  reads.push(...await tasks.tasksSince(run.requesterGithubId, since - discoveryWindowMs));
+  const latest = new Map<string, AgentTask>();
+  for (const task of reads) {
+    const kept = latest.get(task.id);
+    if (kept === undefined || task.updatedAt > kept.updatedAt) latest.set(task.id, task);
+  }
+  return [...latest.values()]
+    .filter(({ creatorId, pullNumbers }) => creatorId === run.requesterGithubId && pullNumbers.includes(pull.number));
+}
+
+// The task that took the request up: the latest updated of those working, or updated since the row was reserved.
+function takenUp(tasks: readonly AgentTask[], since: number): AgentTask | null {
+  let taken: AgentTask | null = null;
+  for (const task of tasks) {
+    if (!busy.has(task.state) && task.updatedAt <= since) continue;
+    if (taken === null || task.updatedAt > taken.updatedAt) taken = task;
+  }
+  return taken;
+}
+
+// Follows the Copilot session that an active row's request started; the row's pending turn names the request. GitHub may run
+// the session in a task the run already knows, or report it as a new task; either way the session is the task's activity on
+// the run's pull request since the row was reserved, and the row records that task. The take-up limit counts from the
+// request's confirmation. A task that GitHub reports finished ends the session once the session was seen working or the head
+// moved. Until then the finished state may be the previous session's, so it counts only once the take-up limit has passed.
+export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<Progress> {
+  const since = row.createdAt;
+  const request = requestEffect(row.pendingTurnId as string);
+  const requestedAt = ctx.effects.confirmedAt(ctx, request.kind, request.subject) ?? since;
+  const lapsed = ctx.now() - requestedAt >= takeUpMs;
+  const task = takenUp(await candidates(ctx, since, pull), since);
+  if (task === null) return lapsed ? { kind: 'failed', note: notTakenUp } : { kind: 'waiting' };
+  const sessionUrl = verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url });
+  const measured = pickUsage(task.usage, null);
+  const record = (patch: SessionPatch) => ctx.store.updateSession(row.id, {
+    sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
+    ...(measured && { usageSource: measured.source, usage: measured.usage }), ...patch,
+  });
+  if (busy.has(task.state)) {
+    record({ readMarker: task.updatedAt });
+    return { kind: 'working' };
+  }
+  if (task.state === 'waiting_for_user') {
+    record({});
+    return { kind: 'agent_waiting', url: sessionUrl };
+  }
+  if (failedStates.has(task.state)) {
+    record({});
+    return { kind: 'failed', note: task.error ?? `Copilot's session ended as ${task.state}` };
+  }
+  const ended = row.readMarker !== null || pull.headSha !== row.headSha || lapsed;
+  record(ended ? { turnEndedAt: row.turnEndedAt ?? ctx.now() } : {});
+  return ended ? { kind: 'ended' } : { kind: 'working' };
+}

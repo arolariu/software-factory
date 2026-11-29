@@ -1,0 +1,145 @@
+import SQLite from 'better-sqlite3';
+import { afterEach, expect, it } from 'vitest';
+import { migrate } from '../../persistence/migrations.js';
+import { createRunEffects } from '../../persistence/run-effects.js';
+import { createRunStore, type RunPatch } from '../../persistence/run-store.js';
+import { createEffectsRunner } from '../effects-runner.js';
+import { createFakePorts, seedRun } from '../fake-ports.js';
+import type { PhaseContext, WorkModeStrategy } from '../phase.js';
+import type { Plan, PullInfo, RunState } from '../types.js';
+import { autoModel, reserve } from './mentions.js';
+import { githubWatch, recordHead, watchPull } from './pull.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+const plan: Plan = {
+  summary: 'Stream rows, then page them.',
+  pieces: [{ id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] }],
+};
+const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
+const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
+
+// A GitHub-managed run with the plan's pieces, still planning.
+function fixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  store.createPieces(run.id, plan);
+  const runner = createEffectsRunner({ effects: createRunEffects(db, now), store, now });
+  const ctx = (): PhaseContext =>
+    ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
+  // Copilot opens its draft pull request #43 for the planner, and the run records it. The developer acts on what this returns.
+  function open() {
+    ports.copilot.openPull({ closes: 42, files: { 'docs/plans/issue-42/plan.md': '# Plan' } });
+    const pull = ports.state.pulls[0]!;
+    store.setPull(run.id, { number: pull.number, url: pull.url, headSha: pull.headSha });
+    return pull;
+  }
+  const to = (state: RunState, patch: RunPatch = {}) => store.transition(run.id, [store.run(run.id)!.state], state, patch);
+  // The row of an implement request on the run's pull request.
+  const request = () => reserve(ctx(), {
+    role: 'implementer', pieceId: 'p1', subject: 'mention:implement:p1:1', model: autoModel, headSha: store.run(run.id)!.pull!.headSha,
+  });
+  return { clock, ports, run, store, ctx, open, to, request };
+}
+
+it('completes the run when its pull request is merged', async () => {
+  const { ctx, run, store, open, to, request } = fixture();
+  const pull = open();
+  to('working');
+  const row = request();
+  Object.assign(pull, { state: 'closed', merged: true });
+  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(store.run(run.id)).toMatchObject({ state: 'completed', resumeState: null, attentionCode: null, attentionNote: null });
+  expect(store.sessions(run.id)).toEqual([{ ...row, active: false, pendingTurnId: null }]);
+
+  // A run awaiting approval completes too, and so does one held while a piece is blocked, which loses its attention code.
+  for (const [state, attentionCode] of [['awaiting_approval', null], ['needs_attention', 'PIECES_BLOCKED']] as const) {
+    const other = fixture();
+    Object.assign(other.open(), { state: 'closed', merged: true });
+    other.to(state, { attentionCode });
+    await githubWatch(other.ctx());
+    expect(other.store.run(other.run.id)).toMatchObject({ state: 'completed', attentionCode: null, attentionNote: null });
+  }
+});
+
+it('holds the run once when its pull request is closed', async () => {
+  const { clock, ctx, run, store, open, to, request } = fixture();
+  const pull = open();
+  to('working');
+  const row = request();
+  pull.state = 'closed';
+  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  const held = store.run(run.id)!;
+  expect(held).toMatchObject({ state: 'needs_attention', resumeState: 'working', attentionCode: 'PULL_CLOSED', attentionNote: null });
+  expect(store.sessions(run.id)).toEqual([{ ...row, active: false, pendingTurnId: null }]);
+  const activity = store.activity(run.id, 50);
+  expect(activity[0]).toMatchObject({ kind: 'state', label: 'Needs attention' });
+
+  clock.now += 30_000;
+  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(store.run(run.id)).toEqual(held);
+  expect(store.activity(run.id, 50)).toEqual(activity);
+
+  // A run held for another reason is held for its closed pull request instead, without the other reason's note.
+  const other = fixture();
+  Object.assign(other.open(), { state: 'closed' });
+  other.to('needs_attention', { attentionCode: 'PLAN_INVALID', attentionNote: 'The plan has no summary.' });
+  await githubWatch(other.ctx());
+  expect(other.store.run(other.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED', attentionNote: null });
+});
+
+it('holds the run when GitHub no longer returns its pull request, but not when the read fails', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  open();
+  to('working');
+  ports.fault('github.pull', 'lose');
+  await expect(watchPull(ctx())).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(store.run(run.id)?.state).toBe('working');
+
+  ports.state.pulls.splice(0);
+  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED', attentionNote: null });
+});
+
+it('leaves a stopping run to Stop', async () => {
+  const { ctx, run, store, open, to, request } = fixture();
+  const pull = open();
+  to('working');
+  const row = request();
+  to('stopping');
+  for (const merged of [false, true]) {
+    Object.assign(pull, { state: 'closed', merged });
+    expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+    expect(store.run(run.id)?.state).toBe('stopping');
+    expect(store.sessions(run.id)).toEqual([row]);
+  }
+});
+
+it('reports no pull request before the planner opens one, and the open one after', async () => {
+  const { ctx, ports, run, store, open } = fixture();
+  expect(await watchPull(ctx())).toEqual({ status: 'none' });
+  expect(ports.calls).toEqual([]);
+
+  const first = open().headSha;
+  const pull: PullInfo = {
+    number: 43, url: 'https://github.com/org/repo/pull/43', headSha: first, headRef: 'copilot/pull-43', headRepoId: '7',
+    baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+  };
+  expect(await watchPull(ctx())).toEqual({ status: 'open', pull });
+
+  // The watch reports Copilot's later commits, and the run records a head only when a phase acts on it.
+  const head = ports.copilot.commit(43, { 'src/rows.ts': 'export const rows = [];' });
+  expect(await watchPull(ctx())).toEqual({ status: 'open', pull: { ...pull, headSha: head } });
+  expect(store.run(run.id)?.pull).toEqual({ number: 43, url: pull.url, headSha: first });
+  recordHead(ctx(), { ...pull, headSha: head });
+  expect(store.run(run.id)).toMatchObject({ state: 'planning', pull: { number: 43, url: pull.url, headSha: head } });
+});

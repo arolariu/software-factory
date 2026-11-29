@@ -1,0 +1,329 @@
+import SQLite from 'better-sqlite3';
+import { afterEach, expect, it, vi } from 'vitest';
+import { migrate } from '../../persistence/migrations.js';
+import { createRunEffects } from '../../persistence/run-effects.js';
+import { createRunStore } from '../../persistence/run-store.js';
+import { createEffectsRunner } from '../effects-runner.js';
+import { createFakePorts, seedRun } from '../fake-ports.js';
+import type { PhaseContext, WorkModeStrategy } from '../phase.js';
+import type { AgentTask, Plan, SessionRecord, SessionRole } from '../types.js';
+import { progressOf, takeUpMs } from './copilot-sessions.js';
+import { mention, reserve, retire } from './mentions.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+const plan: Plan = {
+  summary: 'Stream rows, then page them.',
+  pieces: [
+    { id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] },
+    { id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.', acceptanceChecks: ['Pages hold 100 rows'], dependsOn: ['p1'] },
+  ],
+};
+const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
+const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
+const taskUrl = (id: string) => `https://github.com/org/repo/copilot/tasks/${id}`;
+
+// A GitHub-managed run with the plan's pieces, still planning. Copilot's pull request will be #43.
+function fixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  store.createPieces(run.id, plan);
+  const runner = createEffectsRunner({ effects: createRunEffects(db, now), store, now });
+  const ctx = (): PhaseContext =>
+    ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
+  const row = (id: string) => store.sessions(run.id).find((candidate) => candidate.id === id)!;
+  const task = (id: string) => ports.state.tasks.find((candidate) => candidate.id === id)!;
+  const pull = async () => (await ports.github.pull(43))!;
+  const progress = async (id: string) => progressOf(ctx(), row(id), await pull());
+
+  // Copilot opens its draft pull request with a task in progress, and the run records the pull request.
+  function open(): string {
+    const { taskId } = ports.copilot.openPull({ closes: 42, files: { 'docs/plans/issue-42/plan.md': '# Plan' } });
+    const { number, url, headSha } = ports.state.pulls[0]!;
+    store.setPull(run.id, { number, url, headSha });
+    return taskId;
+  }
+  // The planner's request: Copilot is assigned to the parent issue.
+  async function assign(): Promise<SessionRecord> {
+    const planner = reserve(ctx(), { role: 'planner', pieceId: null, subject: 'assign:plan:1', model: 'gpt-5', headSha: null });
+    await runner.perform(ctx(), { pieceId: null, kind: 'assign_copilot', subject: 'assign:plan:1' }, async () => {
+      await ports.github.assignCopilot(42, { baseBranch: 'main', instructions: 'Plan issue #42.', model: 'gpt-5' });
+      return 'copilot';
+    });
+    return planner;
+  }
+  // The planner's session runs in the task that opened the pull request, and is followed to its end. Returns the task.
+  async function planned(): Promise<string> {
+    const planner = await assign();
+    clock.now += 60_000;
+    const taskId = open();
+    expect(await progress(planner.id)).toEqual({ kind: 'working' });
+    clock.now += 120_000;
+    ports.copilot.task(taskId, 'idle');
+    expect(await progress(planner.id)).toEqual({ kind: 'ended' });
+    retire(ctx(), row(planner.id));
+    clock.now += 60_000;
+    return taskId;
+  }
+  // Mentions Copilot on the pull request for a piece's work, and returns the request's row.
+  async function request(role: SessionRole, subject: string, pieceId = 'p1'): Promise<SessionRecord> {
+    await mention(ctx(), await pull(), { role, pieceId, subject, body: `@copilot Work on piece ${pieceId}.` });
+    return store.activeSession(run.id, role, pieceId)!;
+  }
+  return { clock, ports, run, store, runner, ctx, row, task, pull, progress, open, assign, planned, request };
+}
+
+it('waits while no task has taken the request up', async () => {
+  const { clock, ports, planned, request, progress, row } = fixture();
+  const taskId = await planned();
+  // A task last updated as the request is reserved hasn't taken it up: only activity after the reservation counts.
+  ports.copilot.task(taskId, 'completed');
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'waiting' });
+  expect(row(implementer.id)).toEqual(implementer);
+});
+
+it('fails a request that no session takes up within 10 minutes', async () => {
+  const { clock, ctx, ports, runner, planned, request, progress } = fixture();
+  await planned();
+  // The mention's response is lost, and reconciliation confirms it 5 minutes later: the limit counts from then.
+  ports.fault('github.createComment', 'lose');
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 300_000;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  clock.now += takeUpMs - 1;
+  expect(await progress(implementer.id)).toEqual({ kind: 'waiting' });
+  clock.now += 1;
+  expect(await progress(implementer.id)).toEqual({ kind: 'failed', note: "Copilot didn't start on the request within 10 minutes" });
+});
+
+it('follows the task that took the request up and records it on the row', async () => {
+  const { clock, assign, open, progress, row, task } = fixture();
+  const planner = await assign();
+  clock.now += 60_000;
+  const taskId = open();
+  const startedAt = clock.now;
+  task(taskId).usage = { aiCredits: 1.5, premiumRequests: null };
+  clock.now += 30_000;
+  expect(await progress(planner.id)).toEqual({ kind: 'working' });
+  expect(row(planner.id)).toEqual({
+    ...planner, sessionId: taskId, sessionUrl: taskUrl(taskId), providerState: 'in_progress', observedAt: clock.now,
+    readMarker: startedAt, usageSource: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: null }, updatedAt: clock.now,
+  });
+
+  // A link that isn't the task's own in the run's repository isn't kept.
+  task(taskId).url = `https://github.com/other/repo/copilot/tasks/${taskId}`;
+  clock.now += 30_000;
+  expect(await progress(planner.id)).toEqual({ kind: 'working' });
+  expect(row(planner.id)).toMatchObject({ sessionId: taskId, sessionUrl: null });
+});
+
+it('keeps the latest of two reads of the same task', async () => {
+  const { clock, ports, planned, request, progress, row } = fixture();
+  const taskId = await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  // The session starts in the planner's task between the read of that task and the listing, which reads it again.
+  const listed = ports.tasks.tasksSince;
+  vi.spyOn(ports.tasks, 'tasksSince').mockImplementationOnce(async (creatorId, since) => {
+    ports.copilot.task(taskId, 'in_progress');
+    return listed(creatorId, since);
+  });
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  expect(row(implementer.id)).toMatchObject({ sessionId: taskId, providerState: 'in_progress', readMarker: clock.now });
+});
+
+it('ends a session seen working once its task is idle', async () => {
+  const { clock, ports, planned, request, progress, row } = fixture();
+  const taskId = await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  ports.copilot.task(taskId, 'in_progress');
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  clock.now += 120_000;
+  ports.copilot.task(taskId, 'idle');
+  clock.now += 30_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
+  const endedAt = clock.now;
+  expect(row(implementer.id)).toMatchObject({ providerState: 'idle', observedAt: endedAt, turnEndedAt: endedAt });
+
+  clock.now += 30_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
+  expect(row(implementer.id)).toMatchObject({ observedAt: clock.now, turnEndedAt: endedAt });
+});
+
+it('ends a session that ran between two reads when the head moved', async () => {
+  const { clock, ports, planned, request, progress, row } = fixture();
+  await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'waiting' });
+  // Between two reads, a session starts in a new task, commits and ends.
+  clock.now += 10_000;
+  const followUp = ports.copilot.newTask(43, 'in_progress');
+  clock.now += 10_000;
+  ports.copilot.commit(43, { 'src/rows.ts': 'export const rows = [];' });
+  ports.copilot.task(followUp, 'idle');
+  clock.now += 10_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
+  expect(row(implementer.id)).toMatchObject({ sessionId: followUp, providerState: 'idle', readMarker: null, turnEndedAt: clock.now });
+});
+
+it('discounts a finished state from before the request until 10 minutes pass', async () => {
+  const { clock, ports, planned, request, progress, row } = fixture();
+  const taskId = await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  // GitHub reports the planner's ended session as completed after the mention, before any session takes the mention up.
+  clock.now += 10_000;
+  ports.copilot.task(taskId, 'completed');
+  clock.now += 20_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  expect(row(implementer.id)).toMatchObject({ sessionId: taskId, providerState: 'completed', readMarker: null, turnEndedAt: null });
+  clock.now = implementer.createdAt + takeUpMs - 1;
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  clock.now += 1;
+  expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
+  expect(row(implementer.id)).toMatchObject({ turnEndedAt: clock.now });
+});
+
+it('follows a follow-up session in the task GitHub used before', async () => {
+  const { clock, ports, run, store, planned, request, progress, row, task } = fixture();
+  const taskId = await planned();
+  // Twenty minutes on, the next request's session runs in the planner's task, which the listing of tasks created since the
+  // request no longer reaches.
+  clock.now += 20 * 60_000;
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  ports.copilot.task(taskId, 'in_progress');
+  task(taskId).usage = { aiCredits: 2.5, premiumRequests: null };
+  const listing = vi.spyOn(ports.tasks, 'tasksSince');
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  await expect(listing.mock.results[0]!.value).resolves.toEqual([]);
+  expect(row(implementer.id)).toMatchObject({
+    sessionId: taskId, providerState: 'in_progress', usageSource: 'tasks_api', usage: { aiCredits: 2.5, premiumRequests: null },
+  });
+  expect(store.sessions(run.id).map(({ role, sessionId }) => ({ role, sessionId }))).toEqual([
+    { role: 'planner', sessionId: taskId }, { role: 'implementer', sessionId: taskId },
+  ]);
+
+  clock.now += 120_000;
+  ports.copilot.task(taskId, 'idle');
+  expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
+});
+
+it('follows a follow-up session that GitHub reports as a new task', async () => {
+  const { clock, ports, run, store, planned, request, progress, row } = fixture();
+  const taskId = await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  // GitHub reports the planner's ended session as completed after the mention, then the mention's session in a new task.
+  clock.now += 10_000;
+  ports.copilot.task(taskId, 'completed');
+  clock.now += 20_000;
+  const followUp = ports.copilot.newTask(43, 'queued');
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  expect(row(implementer.id)).toMatchObject({ sessionId: followUp, sessionUrl: taskUrl(followUp), providerState: 'queued' });
+
+  clock.now += 60_000;
+  ports.copilot.task(followUp, 'in_progress');
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  clock.now += 60_000;
+  ports.copilot.task(followUp, 'completed');
+  expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
+  expect(store.sessions(run.id).map(({ role, sessionId }) => ({ role, sessionId }))).toEqual([
+    { role: 'planner', sessionId: taskId }, { role: 'implementer', sessionId: followUp },
+  ]);
+});
+
+it("finds a new task that GitHub's clock dates before the request", async () => {
+  const { clock, ports, planned, request, progress, row, task } = fixture();
+  await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  // GitHub's clock runs two minutes behind ours.
+  const followUp = ports.copilot.newTask(43, 'in_progress');
+  Object.assign(task(followUp), { createdAt: clock.now - 120_000, updatedAt: clock.now - 120_000 });
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  expect(row(implementer.id)).toMatchObject({ sessionId: followUp, providerState: 'in_progress' });
+});
+
+it('ignores tasks of other requesters and other pull requests', async () => {
+  const { clock, ports, planned, request, progress, row } = fixture();
+  await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  // Copilot works for the requester on another pull request and on a task without one, and for someone else on this one.
+  ports.copilot.openPull({ closes: 7, files: { 'src/other.ts': 'export {};' } });
+  const stranger: AgentTask = {
+    id: 'stranger-task', state: 'in_progress', createdAt: clock.now, updatedAt: clock.now, creatorId: '99', pullNumbers: [43],
+    url: taskUrl('stranger-task'), usage: null, error: null,
+  };
+  ports.state.tasks.push({ ...stranger, id: 'unlinked-task', creatorId: '14', pullNumbers: [] });
+  // The listing isn't trusted to hold only the requester's tasks.
+  const listed = ports.tasks.tasksSince;
+  vi.spyOn(ports.tasks, 'tasksSince').mockImplementation(async (creatorId, since) => [...await listed(creatorId, since), stranger]);
+  expect(await progress(implementer.id)).toEqual({ kind: 'waiting' });
+  expect(row(implementer.id)).toEqual(implementer);
+});
+
+it('reports a task waiting for the requester, and a failed task with its error', async () => {
+  const { clock, ports, planned, request, progress, row, task } = fixture();
+  await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  const followUp = ports.copilot.newTask(43, 'waiting_for_user');
+  expect(await progress(implementer.id)).toEqual({ kind: 'agent_waiting', url: taskUrl(followUp) });
+  expect(row(implementer.id)).toMatchObject({ sessionId: followUp, sessionUrl: taskUrl(followUp), providerState: 'waiting_for_user' });
+
+  clock.now += 60_000;
+  task(followUp).error = "The session couldn't push to the branch.";
+  ports.copilot.task(followUp, 'failed');
+  expect(await progress(implementer.id)).toEqual({ kind: 'failed', note: "The session couldn't push to the branch." });
+  expect(row(implementer.id)).toMatchObject({ providerState: 'failed' });
+
+  // A session that ends without an error is named by its state.
+  clock.now += 60_000;
+  const reviewer = await request('reviewer', 'mention:review:p1:1');
+  clock.now += 30_000;
+  ports.copilot.newTask(43, 'timed_out');
+  expect(await progress(reviewer.id)).toEqual({ kind: 'failed', note: "Copilot's session ended as timed_out" });
+});
+
+it("reads only the run's three most recently observed tasks again", async () => {
+  const { clock, ports, ctx, store, open, row, request, progress } = fixture();
+  // The planner's task opened the pull request and was found, but never observed.
+  const planner = reserve(ctx(), { role: 'planner', pieceId: null, subject: 'assign:plan:1', model: 'gpt-5', headSha: null });
+  const planned = open();
+  ports.copilot.task(planned, 'idle');
+  store.updateSession(planner.id, { sessionId: planned });
+  retire(ctx(), row(planner.id));
+  // Four requests on piece p1 were observed in turn. GitHub ran the first fix in the planner's task.
+  const earlier: [SessionRole, string, string | null][] = [
+    ['implementer', 'mention:implement:p1:1', null], ['reviewer', 'mention:review:p1:1', null],
+    ['implementer', 'mention:fix:p1:1', planned], ['reviewer', 'mention:review:p1:2', null],
+  ];
+  for (const [role, subject, reused] of earlier) {
+    clock.now += 60_000;
+    const earlierRow = await request(role, subject);
+    clock.now += 60_000;
+    store.updateSession(earlierRow.id, { sessionId: reused ?? ports.copilot.newTask(43, 'completed'), observedAt: clock.now });
+    retire(ctx(), row(earlierRow.id));
+  }
+  clock.now += 60_000;
+  const implementer = await request('implementer', 'mention:implement:p2:1', 'p2');
+  // GitHub no longer returns one of the tasks that are read again.
+  ports.state.tasks.splice(ports.state.tasks.findIndex(({ id }) => id === 'copilot-task-3'), 1);
+  const reads = vi.spyOn(ports.tasks, 'task');
+  clock.now += 30_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'waiting' });
+  expect(reads.mock.calls).toEqual([['copilot-task-4'], ['copilot-task-1'], ['copilot-task-3']]);
+});
