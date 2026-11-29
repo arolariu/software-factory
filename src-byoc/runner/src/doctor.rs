@@ -5,7 +5,6 @@
 
 use std::{
     env,
-    error::Error,
     fmt::Display,
     fs, io,
     path::{Path, PathBuf},
@@ -19,15 +18,13 @@ use serde::{Serialize, Serializer};
 
 use crate::{
     capacity::{GIB, Resources, capacity, probe},
-    engine::{Engine, EngineKind, TargetOs},
-    git::{GitError, host_git_version},
+    engine::{Engine, EngineKind, TargetOs, with_causes},
+    git::{GitError, OLDEST_GIT, host_git_version},
     image::image_tag,
     paths::{PathError, data_dir},
     settings::Settings,
 };
 
-/// Pushes need `GIT_CONFIG_COUNT`, from git 2.31.
-const OLDEST_GIT: (u32, u32, u32) = (2, 31, 0);
 /// What `network` sends an HTTPS `HEAD` to: the base image's registry, and GitHub's API.
 const ENDPOINTS: [&str; 2] = ["https://ghcr.io/v2/", "https://api.github.com/"];
 /// How long each of the [`ENDPOINTS`] has to answer.
@@ -440,7 +437,7 @@ async fn engine_limits(engine: &Engine) -> Check {
     match engine.client().info().await {
         Ok(info) => limits_check(
             engine.kind(),
-            this_os(),
+            TargetOs::current(),
             &limit_support(&info, delegated_controllers()),
         ),
         Err(error) => Check::new(
@@ -448,17 +445,6 @@ async fn engine_limits(engine: &Engine) -> Check {
             Status::Fail,
             format!("could not read the engine's /info: {}", with_causes(&error)),
         ),
-    }
-}
-
-/// The operating system that the runner runs on.
-fn this_os() -> TargetOs {
-    if cfg!(windows) {
-        TargetOs::Windows
-    } else if cfg!(target_os = "macos") {
-        TargetOs::MacOs
-    } else {
-        TargetOs::Linux
     }
 }
 
@@ -553,20 +539,6 @@ async fn head(client: &reqwest::Client, url: &str) -> Result<(), String> {
         )),
         Err(error) => Err(format!("{url}: {}", with_causes(&error.without_url()))),
     }
-}
-
-/// An error and its causes, leaving out a cause that the message already includes.
-fn with_causes(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(next) = cause {
-        let more = next.to_string();
-        if !text.contains(&more) {
-            text = format!("{text}: {more}");
-        }
-        cause = next.source();
-    }
-    text
 }
 
 #[cfg(test)]

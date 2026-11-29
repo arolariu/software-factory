@@ -128,22 +128,29 @@ fn renders_one_line_per_check_and_the_capacity() {
 }
 
 #[test]
-fn renders_a_capacity_of_one_in_the_singular() {
-    let report = Report {
-        checks: Vec::new(),
-        capacity: Some(1),
-        // Just under 8 GiB and 21 GiB: the line rounds down, as the capacity does.
-        resources: Some(Resources {
-            cores: 1,
-            memory_bytes: 8 * GIB - 1,
-            free_disk_bytes: 21 * GIB - 1,
-        }),
-        cpus: 1.0,
-        memory_gib: 1,
+fn renders_a_count_of_one_in_the_singular_and_others_in_the_plural() {
+    let capacity_line = |sessions, cores, cpus| {
+        Report {
+            checks: Vec::new(),
+            capacity: Some(sessions),
+            // Just under 8 GiB and 21 GiB: the line rounds down, as the capacity does.
+            resources: Some(Resources {
+                cores,
+                memory_bytes: 8 * GIB - 1,
+                free_disk_bytes: 21 * GIB - 1,
+            }),
+            cpus,
+            memory_gib: 1,
+        }
+        .render()
     };
     assert_eq!(
-        report.render(),
+        capacity_line(1, 1, 1.0),
         "Capacity: 1 session (1 core, 7 GiB memory, 20 GiB free disk; 1 CPU and 1 GiB per session)\n"
+    );
+    assert_eq!(
+        capacity_line(2, 3, 1.5),
+        "Capacity: 2 sessions (3 cores, 7 GiB memory, 20 GiB free disk; 1.5 CPUs and 1 GiB per session)\n"
     );
 }
 

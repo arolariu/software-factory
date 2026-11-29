@@ -157,6 +157,12 @@ FACTORY_TEST_ENGINE=1 bash scripts/test-byoc.sh -- --include-ignored
 
 The runner keeps its data in the per-user local data directory, or in `FACTORY_RUNNER_HOME`, which must be an absolute path. A `settings.json` file there can set `capacity` (1 to 256 sessions; without it, the capacity follows the cores, memory and free disk), `cpusPerSession` (0.5 to 64, 2 by default), `memoryGibPerSession` (1 to 256, 3 by default) and `mountPaths` (`native`, or `wsl-mnt` to mount `C:\x` as `/mnt/c/x`; by default `wsl-mnt` for Podman on Windows, and `native` for every other engine).
 
+`factory-runner doctor` checks whether this computer can host sessions, and prints one `ok`, `warn` or `fail` line for each check: the data directory and `settings.json`; the container engine, and whether it can enforce the sessions' CPU, memory and process limits; git 2.31 or later; the cores, memory and free disk; the session image; and HTTPS to `ghcr.io` and `api.github.com`. Then it shows the capacity that the runner would report. `--build` builds the session image when it's missing, after pulling the Copilot base image (about 540 MB), and `--json` prints the report as JSON. The exit code is 0 when no check failed (a missing image is only a warning), 1 when any failed, and 2 on a usage error.
+
+```bash
+cargo run --locked --manifest-path src-byoc/Cargo.toml -p factory-runner -- doctor
+```
+
 ### Proving the BYOC runner
 
 `byoc-proofs` proves the design's [platform assumptions](docs/superpowers/specs/2026-11-29-byoc-runner-design.md#proofs-before-building-the-rest) with real engines, a real Copilot runtime and a disposable repository, and records a receipt for each proof. It's for development only. It needs:

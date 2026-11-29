@@ -445,7 +445,7 @@ async fn probe(
 }
 
 /// An error and its causes, leaving out a cause that the message already includes.
-fn with_causes(error: &dyn std::error::Error) -> String {
+pub(crate) fn with_causes(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(next) = cause {

@@ -41,7 +41,7 @@ use crate::{paths::SessionPaths, token::SecretToken};
 /// The user name that goes with a token, for HTTPS.
 const TOKEN_USER: &str = "x-access-token";
 /// Pushes need `GIT_CONFIG_COUNT`, from git 2.31.
-const OLDEST_GIT: (u32, u32, u32) = (2, 31, 0);
+pub(crate) const OLDEST_GIT: (u32, u32, u32) = (2, 31, 0);
 /// The file that stands in for the user's global configuration, empty.
 const EMPTY_CONFIG: &str = "empty.gitconfig";
 /// The directory that stands in for every hook directory, empty.

@@ -36,7 +36,7 @@ pub enum TargetOs {
 }
 
 impl TargetOs {
-    pub(super) fn current() -> TargetOs {
+    pub(crate) fn current() -> TargetOs {
         if cfg!(windows) {
             TargetOs::Windows
         } else if cfg!(target_os = "macos") {
