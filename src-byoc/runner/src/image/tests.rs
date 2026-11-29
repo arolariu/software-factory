@@ -1,4 +1,4 @@
-use std::{cell::RefCell, env, fs, io::Read, path::Path};
+use std::{env, fs, io::Read, path::Path, sync::Mutex};
 
 use zeroize::Zeroizing;
 
@@ -84,8 +84,8 @@ fn build_context_holds_only_the_recipe() {
 
 #[test]
 fn build_log_reports_each_step_and_explains_a_failure() {
-    let steps = RefCell::new(Vec::new());
-    let progress = |step: &str| steps.borrow_mut().push(step.to_owned());
+    let steps = Mutex::new(Vec::new());
+    let progress = |step: &str| steps.lock().unwrap().push(step.to_owned());
     let mut log = BuildLog::new(&progress);
     // As Docker's builder streams it: each step apart from its newline, and standard error in red.
     for chunk in [
@@ -103,7 +103,7 @@ fn build_log_reports_each_step_and_explains_a_failure() {
     let error = log.failed("The command '/bin/sh -c fetch' returned a non-zero code: 6".to_owned());
 
     assert_eq!(
-        *steps.borrow(),
+        *steps.lock().unwrap(),
         ["Step 1/2 : FROM base", "Step 2/2 : RUN fetch"]
     );
     assert_eq!(
@@ -118,11 +118,11 @@ fn build_log_reports_each_step_and_explains_a_failure() {
     );
 
     // Podman builds with Buildah, which writes its steps another way.
-    let steps = RefCell::new(Vec::new());
-    let progress = |step: &str| steps.borrow_mut().push(step.to_owned());
+    let steps = Mutex::new(Vec::new());
+    let progress = |step: &str| steps.lock().unwrap().push(step.to_owned());
     BuildLog::new(&progress).take("STEP 1/2: FROM base\nSTEP 2/2: USER 10001\nCOMMIT image\n");
     assert_eq!(
-        *steps.borrow(),
+        *steps.lock().unwrap(),
         ["STEP 1/2: FROM base", "STEP 2/2: USER 10001"]
     );
 }
@@ -139,6 +139,13 @@ fn build_log_keeps_the_end_of_a_long_step() {
             output[2..].join("\n")
         )
     );
+}
+
+#[test]
+fn ensure_image_is_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    // Never called: it only has to compile, which proves that a spawned task can hold the future.
+    let _ = |engine: &Engine| assert_send(&engine.ensure_image(&|_| {}));
 }
 
 /// A session of its own runner, from `image`, with its directories under `data`.

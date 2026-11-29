@@ -55,8 +55,11 @@ pub fn build_context() -> Vec<u8> {
 impl Engine {
     /// The session image's tag, once the engine has the image. Unless it has it already, this
     /// pulls [`BASE_IMAGE`], then builds [`RECIPE`] and reports each build step through
-    /// `progress`.
-    pub async fn ensure_image(&self, progress: &dyn Fn(&str)) -> Result<String, EngineError> {
+    /// `progress`, which is `Sync` so that a spawned task can hold the future.
+    pub async fn ensure_image(
+        &self,
+        progress: &(dyn Fn(&str) + Sync),
+    ) -> Result<String, EngineError> {
         let tag = image_tag();
         match self.client().inspect_image(&tag).await {
             Ok(_) => return Ok(tag),
@@ -89,12 +92,12 @@ impl Engine {
 /// Follows a build's output: it reports each step through `progress`, and keeps the last lines of
 /// the running step's output, which tell why the step failed.
 struct BuildLog<'a> {
-    progress: &'a dyn Fn(&str),
+    progress: &'a (dyn Fn(&str) + Sync),
     tail: VecDeque<String>,
 }
 
 impl<'a> BuildLog<'a> {
-    fn new(progress: &'a dyn Fn(&str)) -> Self {
+    fn new(progress: &'a (dyn Fn(&str) + Sync)) -> Self {
         BuildLog {
             progress,
             tail: VecDeque::with_capacity(KEPT_LINES),
