@@ -3,7 +3,6 @@ import type { PhaseContext } from '../phase.js';
 import { verifiedSessionUrl } from '../session-url.js';
 import type { AgentTask, AgentTaskState, PullInfo, SessionRecord } from '../types.js';
 import { pickUsage } from '../usage.js';
-import { requestEffect } from './mentions.js';
 
 export type Progress = { kind: 'waiting' } | { kind: 'working' } | { kind: 'agent_waiting'; url: string | null }
   | { kind: 'ended' } | { kind: 'failed'; note: string };
@@ -20,6 +19,12 @@ const busy = new Set<AgentTaskState>(['queued', 'in_progress']);
 const running = new Set<AgentTaskState>([...busy, 'waiting_for_user']);
 const failedStates = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
 const notTakenUp = "Copilot didn't start on the request within 10 minutes";
+
+// The effect that makes a request: the planner's assignment to the parent issue, or a comment on the run's pull request. Its
+// confirmation starts the request's take-up limit.
+export function requestEffect(subject: string): { kind: 'assign_copilot' | 'post_comment'; subject: string } {
+  return { kind: subject.startsWith('assign:') ? 'assign_copilot' : 'post_comment', subject };
+}
 
 // The run's recorded tasks, most recently observed first (a row never observed counts from its creation), at most recentTasks.
 function recentTaskIds(rows: readonly SessionRecord[]): string[] {
@@ -93,9 +98,11 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   return ended ? { kind: 'ended' } : { kind: 'working' };
 }
 
-// Whether a Copilot session runs on the pull request, or waits there for the requester. It looks among the tasks that
-// progressOf would read for a request reserved with the run's latest row, or reserved now when the run has none.
-export async function sessionRunning(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
+// A Copilot session that runs on the pull request, or waits there for the requester; one waiting is preferred, since the
+// requester must act on it. It looks among the tasks that progressOf would read for a request reserved with the run's latest
+// row, or reserved now when the run has none.
+export async function runningSession(ctx: PhaseContext, pull: PullInfo): Promise<AgentTask | null> {
   const latest = ctx.store.sessions(ctx.run.id).findLast(({ workMode }) => workMode === 'github_managed');
-  return (await candidates(ctx, latest?.createdAt ?? ctx.now(), pull)).some(({ state }) => running.has(state));
+  const sessions = (await candidates(ctx, latest?.createdAt ?? ctx.now(), pull)).filter(({ state }) => running.has(state));
+  return sessions.find(({ state }) => state === 'waiting_for_user') ?? sessions[0] ?? null;
 }

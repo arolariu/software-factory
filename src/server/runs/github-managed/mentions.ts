@@ -1,8 +1,8 @@
 import { proceed, refusal, type EffectResult } from '../effects-runner.js';
 import { marker } from '../instructions.js';
 import type { PhaseContext } from '../phase.js';
-import type { PullInfo, SessionRecord, SessionRole } from '../types.js';
-import { sessionRunning } from './copilot-sessions.js';
+import type { AgentTask, PullInfo, SessionRecord, SessionRole } from '../types.js';
+import { runningSession } from './copilot-sessions.js';
 
 // A mention's outcome: sent from the request's row, still pending (uncertain or deferred), or refused, with the row retired.
 export type Posted = { status: 'sent'; row: SessionRecord } | { status: 'pending' }
@@ -11,14 +11,25 @@ export type Posted = { status: 'sent'; row: SessionRecord } | { status: 'pending
 // A mention takes no model: Copilot's sessions on the pull request run on the model GitHub picks, its Auto model.
 export const autoModel = 'auto';
 
+// What the run's activity says while a request waits for a Copilot session on the pull request.
+const waitNotes = {
+  forRequester: 'A Copilot session on the pull request is waiting for you on GitHub. Factory asks again once it ends.',
+  forSession: 'Waiting for the Copilot session on the pull request to finish before asking again.',
+} as const;
+// How far back the latest activity of a piece, or of the whole run, is looked for.
+const recentActivity = 50;
+
 // A request's row is retired when its request ends: it is no longer active, and waits on nothing.
 export function retire(ctx: PhaseContext, row: SessionRecord): void {
   ctx.store.updateSession(row.id, { active: false, pendingTurnId: null });
 }
 
-// The effect that makes a request: the planner's assignment to the parent issue, or a comment on the run's pull request.
-export function requestEffect(subject: string): { kind: 'assign_copilot' | 'post_comment'; subject: string } {
-  return { kind: subject.startsWith('assign:') ? 'assign_copilot' : 'post_comment', subject };
+// Notes why a request waits for a session: once, and not again while that note is the latest activity of the request's piece,
+// or of the run for a request without one.
+function noteWait(ctx: PhaseContext, pieceId: string | null, session: AgentTask): void {
+  const label = session.state === 'waiting_for_user' ? waitNotes.forRequester : waitNotes.forSession;
+  const latest = ctx.store.activity(ctx.run.id, recentActivity).find((row) => row.pieceId === pieceId)?.label;
+  if (latest !== label) ctx.store.addActivity(ctx.run.id, 'note', label, pieceId);
 }
 
 // The row of the request named by `subject`, which the row keeps as its pending turn. A request still pending finds the row
@@ -50,14 +61,18 @@ export async function postComment(ctx: PhaseContext, pullNumber: number,
 // Asks Copilot for work with an @copilot mention on the pull request, from a row reserved at its head. A pending mention is
 // repeated from the same row under the same subject, and the effect ledger never posts it twice. A mention never attempted
 // waits while a Copilot session runs on the pull request, or waits there for the requester, so it never lands mid-session or
-// reads as an answer. Its row, if reserved, is retired, so the request is reserved afresh, and its session followed from then,
-// once that session ends.
+// reads as an answer; the run's activity says so. Its row, if reserved, is retired, so the request is reserved afresh, and its
+// session followed from then, once that session ends.
 export async function mention(ctx: PhaseContext, pull: PullInfo,
   request: { role: SessionRole; pieceId: string | null; subject: string; body: string }): Promise<Posted> {
   const { role, pieceId, subject, body } = request;
-  if (!ctx.effects.attempted(ctx, 'post_comment', subject) && await sessionRunning(ctx, pull)) {
-    const reserved = ctx.store.activeSession(ctx.run.id, role, pieceId);
-    if (reserved?.pendingTurnId === subject) retire(ctx, reserved);
+  const session = ctx.effects.attempted(ctx, 'post_comment', subject) ? null : await runningSession(ctx, pull);
+  if (session !== null) {
+    ctx.store.atomic(() => {
+      const reserved = ctx.store.activeSession(ctx.run.id, role, pieceId);
+      if (reserved?.pendingTurnId === subject) retire(ctx, reserved);
+      noteWait(ctx, pieceId, session);
+    });
     return { status: 'pending' };
   }
   const row = reserve(ctx, { role, pieceId, subject, model: autoModel, headSha: pull.headSha });

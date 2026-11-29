@@ -31,6 +31,9 @@ const documents = { [planPath]: planDocument(plan), [adrPath]: adr };
 const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
 const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 const taskUrl = (id: string) => `https://github.com/org/repo/copilot/tasks/${id}`;
+// What the run's activity says while a request waits for a Copilot session on the pull request.
+const runningNote = 'Waiting for the Copilot session on the pull request to finish before asking again.';
+const waitingNote = 'A Copilot session on the pull request is waiting for you on GitHub. Factory asks again once it ends.';
 
 // A GitHub-managed run of issue #42, planning. The first pull request that Copilot opens is #43.
 function fixture(patch: Partial<NewRun> = {}) {
@@ -57,6 +60,8 @@ function fixture(patch: Partial<NewRun> = {}) {
   // The bodies of the comments posted under a subject.
   const posted = (subject: string) =>
     ports.state.comments.filter(({ body }) => body.endsWith(marker(run.id, subject))).map(({ body }) => body);
+  // The run's notes, latest first.
+  const notes = () => store.activity(run.id, 50).filter(({ kind }) => kind === 'note');
   const open = (files: Record<string, string> = documents) => ports.copilot.openPull({ closes: 42, files }).taskId;
 
   // Copilot, once assigned, opens its draft pull request #43 holding `files`, and the run finds it. Returns the task.
@@ -94,8 +99,8 @@ function fixture(patch: Partial<NewRun> = {}) {
     store.transition(run.id, ['needs_attention'], 'planning', { attentionCode: null, attentionNote: null, planCorrectionUsed: false });
   }
   return {
-    db, clock, effects, ports, run, runner, store, ctx, tick, current, planner, issue, task, head, posted, open, opened, planned,
-    work, requestChanges, retryPlanning,
+    db, clock, effects, ports, run, runner, store, ctx, tick, current, planner, issue, task, head, posted, notes, open, opened,
+    planned, work, requestChanges, retryPlanning,
   };
 }
 
@@ -441,7 +446,7 @@ it('asks Copilot on the existing pull request when planning is retried', async (
 });
 
 it('a retry after the take-up limit waits for a late session to end before asking again', async () => {
-  const { clock, ports, run, store, tick, current, planner, planned, posted, requestChanges, retryPlanning } = fixture();
+  const { clock, ports, run, store, tick, current, planner, planned, posted, notes, requestChanges, retryPlanning } = fixture();
   await planned();
   requestChanges('Leave paging for later.');
   await tick();
@@ -465,6 +470,7 @@ it('a retry after the take-up limit waits for a late session to end before askin
   expect(posted('mention:revise:3')).toEqual([]);
   expect(store.sessions(run.id)).toHaveLength(2);
   expect(current().state).toBe('planning');
+  expect(notes()).toEqual([expect.objectContaining({ pieceId: null, label: runningNote })]);
 
   // Once the late session ends, the revision is asked for again, from a new row.
   clock.now += 120_000;
@@ -535,15 +541,18 @@ async function fixWaiting() {
 }
 
 it("waits for a session on the pull request before asking to fix the plan, then names the head's problem", async () => {
-  const { clock, ports, run, store, tick, current, planner, posted, theirs } = await fixWaiting();
+  const { clock, ports, run, store, tick, current, planner, posted, notes, theirs } = await fixWaiting();
   expect(ports.state.comments).toEqual([]);
   expect(current()).toMatchObject({ state: 'planning', planCorrectionUsed: true });
-  // The developer answers, and their session works on: still nothing is posted, and no row is reserved.
+  expect(notes()).toEqual([expect.objectContaining({ pieceId: null, label: waitingNote })]);
+  // The developer answers, and their session works on: still nothing is posted, and no row is reserved. The run says it now
+  // waits for that session to finish.
   clock.now += 30_000;
   ports.copilot.task(theirs, 'in_progress');
   await tick();
   expect(ports.state.comments).toEqual([]);
   expect(store.sessions(run.id)).toEqual([expect.objectContaining({ active: false })]);
+  expect(notes().map(({ label }) => label)).toEqual([runningNote, waitingNote]);
 
   // Their session leaves a plan without its block and ends. The fix names that problem, from a new row.
   clock.now += 60_000;

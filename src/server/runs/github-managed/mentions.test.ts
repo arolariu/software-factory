@@ -8,7 +8,7 @@ import { createFakePorts, seedRun } from '../fake-ports.js';
 import { marker } from '../instructions.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import type { Plan } from '../types.js';
-import { autoModel, mention, requestEffect, reserve, type Posted } from './mentions.js';
+import { autoModel, mention, reserve, type Posted } from './mentions.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -25,6 +25,11 @@ const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: u
 const implement = (attempt: number) =>
   ({ role: 'implementer', pieceId: 'p1', subject: `mention:implement:p1:${attempt}`, body: '@copilot Implement piece p1.' }) as const;
 const rowOf = (posted: Posted) => (posted as Exclude<Posted, { status: 'pending' }>).row;
+// What the run's activity says while a request waits for a session on the pull request, by the session's state.
+const waitNotes = {
+  in_progress: 'Waiting for the Copilot session on the pull request to finish before asking again.',
+  waiting_for_user: 'A Copilot session on the pull request is waiting for you on GitHub. Factory asks again once it ends.',
+} as const;
 
 // A GitHub-managed run with the plan's pieces, whose planner's session opened Copilot's draft pull request #43 and has ended.
 async function fixture() {
@@ -74,6 +79,7 @@ it('waits to post while a Copilot session runs on the pull request', async () =>
   for (const state of ['in_progress', 'waiting_for_user'] as const) {
     const { clock, ctx, ports, run, store, pull } = await fixture();
     const request = implement(1);
+    const notes = () => store.activity(run.id, 50).filter(({ kind }) => kind === 'note');
     // The request is reserved, but GitHub rate-limits its post. Before the post is retried, a session starts on the pull
     // request, or one waits there for the requester.
     ports.fault('github.createComment', 'rate_limit');
@@ -85,6 +91,15 @@ it('waits to post while a Copilot session runs on the pull request', async () =>
     expect(ports.state.comments).toEqual([]);
     expect(store.activeSession(run.id, 'implementer', 'p1')).toBeUndefined();
     expect(store.sessions(run.id)).toEqual([expect.objectContaining({ id: reserved.id, active: false, pendingTurnId: null })]);
+    // The piece's activity says why, once: a second look while the session still runs adds nothing, even after the run's own
+    // activity moved on.
+    expect(notes()).toEqual([{
+      id: expect.any(Number), runId: run.id, pieceId: 'p1', kind: 'note', label: waitNotes[state], occurredAt: clock.now,
+    }]);
+    store.transition(run.id, ['planning'], 'working');
+    clock.now += 30_000;
+    expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
+    expect(notes()).toHaveLength(1);
 
     // Once that session ends, the mention is posted from a new row.
     clock.now += 60_000;
@@ -95,7 +110,18 @@ it('waits to post while a Copilot session runs on the pull request', async () =>
     });
     expect(rowOf(posted).id).not.toBe(reserved.id);
     expect(ports.state.comments).toEqual([expect.objectContaining({ body: expect.stringContaining(marker(run.id, request.subject)) })]);
+    expect(notes()).toHaveLength(1);
   }
+});
+
+it('says a request waits for the requester when any running session waits for them', async () => {
+  const { clock, ctx, ports, run, store, pull } = await fixture();
+  // A session waits for the requester, and a newer one works.
+  ports.copilot.newTask(43, 'waiting_for_user');
+  clock.now += 1_000;
+  ports.copilot.newTask(43, 'in_progress');
+  expect(await mention(ctx(), pull, implement(1))).toEqual({ status: 'pending' });
+  expect(store.activity(run.id, 1)).toEqual([expect.objectContaining({ kind: 'note', label: waitNotes.waiting_for_user })]);
 });
 
 it("leaves another request's row as it is while a mention waits", async () => {
@@ -174,9 +200,4 @@ it('retires an older active row of the same role and piece for a new request', a
   expect(store.sessions(run.id)).toEqual([
     { ...first, active: false, pendingTurnId: null, updatedAt: clock.now }, reviewer, other, rowOf(second),
   ]);
-});
-
-it('names the effect that makes a request: an assignment for an assign: subject, else a comment', () => {
-  expect(requestEffect('assign:plan:2')).toEqual({ kind: 'assign_copilot', subject: 'assign:plan:2' });
-  expect(requestEffect('mention:revise:2')).toEqual({ kind: 'post_comment', subject: 'mention:revise:2' });
 });

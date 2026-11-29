@@ -7,7 +7,7 @@ import { createEffectsRunner } from '../effects-runner.js';
 import { createFakePorts, seedRun } from '../fake-ports.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import type { AgentTask, Plan, SessionRecord, SessionRole } from '../types.js';
-import { progressOf, takeUpMs } from './copilot-sessions.js';
+import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
 import { mention, reserve, retire } from './mentions.js';
 
 const databases: SQLite.Database[] = [];
@@ -416,4 +416,9 @@ it("reads only the run's three most recently observed tasks again", async () => 
   clock.now += 30_000;
   expect(await progress(implementer.id)).toEqual({ kind: 'waiting' });
   expect(reads.mock.calls).toEqual([['copilot-task-4'], ['copilot-task-1'], ['copilot-task-3']]);
+});
+
+it('names the effect that makes a request: an assignment for an assign: subject, else a comment', () => {
+  expect(requestEffect('assign:plan:2')).toEqual({ kind: 'assign_copilot', subject: 'assign:plan:2' });
+  expect(requestEffect('mention:revise:2')).toEqual({ kind: 'post_comment', subject: 'mention:revise:2' });
 });

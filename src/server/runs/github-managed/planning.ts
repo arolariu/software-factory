@@ -4,9 +4,9 @@ import { planFixMention, plannerAssignment, planProblemNote, replanMention, revi
 import type { Phase, PhaseContext } from '../phase.js';
 import { verifiedSessionUrl } from '../session-url.js';
 import type { EffectKind, Plan, PullInfo, RunRecord, RunState, SessionRecord } from '../types.js';
-import { progressOf, takeUpMs } from './copilot-sessions.js';
+import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
 import { classifyChanges, documentPaths, readPlan } from './documents.js';
-import { mention, requestEffect, reserve, retire } from './mentions.js';
+import { mention, reserve, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
 
 // A planner waiting for the requester leaves its run in needs_attention, where planning still follows it.
