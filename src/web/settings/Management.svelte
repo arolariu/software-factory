@@ -347,7 +347,7 @@
                         <strong>{quotaLabels.get(quota.kind)}</strong>
                         <span>{quota.limit === null ? `${quota.used} requests used` : `${quota.used} / ${quota.limit} requests used`}</span>
                         {#if quota.unlimited}<span class="chip">Unlimited</span>{/if}
-                        {#if quota.resetsAt}<span class="muted">Resets <When at={quota.resetsAt} /></span>{/if}
+                        {#if quota.resetsAt}<span class="muted">Resets <When at={quota.resetsAt} ago /></span>{/if}
                       </li>
                     {/each}
                   </ul>
