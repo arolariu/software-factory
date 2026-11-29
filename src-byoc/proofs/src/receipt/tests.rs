@@ -1,13 +1,19 @@
 use std::{
     collections::BTreeMap,
-    env::consts::{ARCH, OS},
+    env::{
+        self,
+        consts::{ARCH, OS},
+    },
     fs,
+    path::Path,
+    process::Command,
 };
 
 use factory_runner::engine::EngineKind;
 
 use super::{
-    Evidence, ProofReceipt, ReceiptError, Secrets, describe_platform, record, utc, write_receipts,
+    Evidence, Identity, ProofReceipt, ReceiptError, Secrets, describe_platform, record, utc,
+    write_receipts,
 };
 
 fn engines_receipt(evidence: BTreeMap<String, Evidence>, problem: Option<&str>) -> ProofReceipt {
@@ -24,6 +30,14 @@ fn engines_receipt(evidence: BTreeMap<String, Evidence>, problem: Option<&str>) 
 
 fn text(key: &str, value: &str) -> BTreeMap<String, Evidence> {
     BTreeMap::from([(key.to_owned(), Evidence::Text(value.to_owned()))])
+}
+
+/// Ana's computer, `ana-devbox.corp.example.com`, as its environment names it, with Ana's home.
+fn anas_computer(home: &str) -> Identity {
+    Identity::new(
+        &["ana-devbox.corp.example.com\n", "ANA-DEVBOX"],
+        Some(Path::new(home)),
+    )
 }
 
 #[test]
@@ -149,8 +163,9 @@ fn withholds_a_receipt_that_holds_a_secret() {
     };
 
     let mut receipts = Vec::new();
-    record(&path, &mut receipts, clean.clone(), &secrets).unwrap();
-    record(&path, &mut receipts, leaky, &secrets).unwrap();
+    let nobody = Identity::new(&[], None);
+    record(&path, &mut receipts, clean.clone(), &secrets, &nobody).unwrap();
+    record(&path, &mut receipts, leaky, &secrets, &nobody).unwrap();
 
     let written = fs::read_to_string(&path).unwrap();
     assert!(!written.contains("not-a-real-access-token"));
@@ -170,6 +185,140 @@ fn withholds_a_receipt_that_holds_a_secret() {
             .is_some_and(|problem| problem != "failed"),
         "{withheld:?}"
     );
+}
+
+#[test]
+fn replaces_the_host_name_in_any_case() {
+    let identity = anas_computer("/Users/ana");
+    for (value, redacted) in [
+        ("ana-devbox", "<this computer>"),
+        ("ANA-DevBox", "<this computer>"),
+        ("lima-ana-devbox", "lima-<this computer>"),
+        (
+            "tcp://Ana-DevBox.corp.example.com:2376",
+            "tcp://<this computer>:2376",
+        ),
+    ] {
+        assert_eq!(identity.redact(value), redacted, "{value}");
+    }
+}
+
+#[test]
+fn replaces_the_home_directory_with_a_tilde() {
+    let mac = anas_computer("/Users/ana");
+    assert_eq!(
+        mac.redact("unix:///Users/ana/.docker/run/docker.sock"),
+        "unix://~/.docker/run/docker.sock"
+    );
+
+    // As Windows, Git and WSL write it.
+    let windows = anas_computer(r"C:\Users\ana\");
+    for (value, redacted) in [
+        (
+            r"C:\Users\ana\AppData\Local\software-factory",
+            r"~\AppData\Local\software-factory",
+        ),
+        (
+            "could not clone into c:/users/ana/x",
+            "could not clone into ~/x",
+        ),
+        (
+            "/mnt/c/Users/ana/AppData/Local/Temp",
+            "~/AppData/Local/Temp",
+        ),
+    ] {
+        assert_eq!(windows.redact(value), redacted, "{value}");
+    }
+}
+
+#[test]
+fn keeps_what_names_neither_the_computer_nor_its_user() {
+    let identity = anas_computer("/Users/ana");
+    for value in [
+        "npipe:////./pipe/docker_engine",
+        "unix:///var/run/docker.sock",
+        "lima-rancher-desktop",
+        "Docker Desktop",
+        "",
+    ] {
+        assert_eq!(identity.redact(value), value);
+    }
+
+    // An empty name, or a home at the root, would replace everything.
+    let nameless = Identity::new(&["", " \n"], Some(Path::new("/")));
+    assert_eq!(
+        nameless.redact("unix:///var/run/docker.sock"),
+        "unix:///var/run/docker.sock"
+    );
+}
+
+#[test]
+fn records_receipts_that_dont_tell_whose_computer_they_came_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("receipts.json");
+    let receipt = engines_receipt(
+        BTreeMap::from([
+            (
+                "engineName".to_owned(),
+                Evidence::Text("ANA-DEVBOX".to_owned()),
+            ),
+            (
+                "endpoint".to_owned(),
+                Evidence::Text("unix:///Users/ana/.rd/docker.sock".to_owned()),
+            ),
+            ("bindIoRatio".to_owned(), Evidence::Number(1.5)),
+        ]),
+        Some("could not remove /Users/ana/Library/x"),
+    );
+
+    let mut receipts = Vec::new();
+    let identity = anas_computer("/Users/ana");
+    record(
+        &path,
+        &mut receipts,
+        receipt,
+        &Secrets::default(),
+        &identity,
+    )
+    .unwrap();
+
+    let written = fs::read_to_string(&path).unwrap();
+    for named in ["ana-devbox", "/users/ana"] {
+        assert!(!written.to_ascii_lowercase().contains(named), "{written}");
+    }
+    let read: Vec<ProofReceipt> = serde_json::from_str(&written).unwrap();
+    assert_eq!(read, receipts);
+    let evidence = &read[0].evidence;
+    assert_eq!(
+        (&evidence["engineName"], &evidence["endpoint"]),
+        (
+            &Evidence::Text("<this computer>".to_owned()),
+            &Evidence::Text("unix://~/.rd/docker.sock".to_owned())
+        )
+    );
+    assert_eq!(evidence["bindIoRatio"], Evidence::Number(1.5));
+    assert_eq!(
+        read[0].problem.as_deref(),
+        Some("could not remove ~/Library/x")
+    );
+}
+
+#[test]
+fn this_computer_is_its_host_name_and_its_users_home() {
+    let identity = Identity::this_computer();
+    if let Some(home) = env::home_dir().filter(|home| home.parent().is_some()) {
+        assert_eq!(identity.redact(&home.display().to_string()), "~");
+    }
+    let hostname = Command::new("hostname")
+        .output()
+        .ok()
+        .filter(|output| output.status.success());
+    if let Some(output) = hostname {
+        let name = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .to_ascii_uppercase();
+        assert_eq!(identity.redact(&name), "<this computer>");
+    }
 }
 
 #[test]

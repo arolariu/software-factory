@@ -2,14 +2,18 @@
 
 use std::{
     collections::BTreeMap,
-    env::consts::{ARCH, OS},
+    env::{
+        self,
+        consts::{ARCH, OS},
+    },
     fs, io,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use factory_runner::engine::{Engine, EngineKind};
+use factory_runner::engine::{Engine, EngineKind, MountPathStyle, host_path};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -19,6 +23,10 @@ use zeroize::Zeroizing;
 const PAT_PREFIX: &str = "github_pat_";
 /// The fewest letters and digits after `gh?_` that make a string look like a GitHub token.
 const TOKEN_BODY: usize = 20;
+/// What a receipt says instead of this computer's host name.
+const THIS_COMPUTER: &str = "<this computer>";
+/// What a receipt says instead of the user's home directory.
+const HOME: &str = "~";
 
 /// One proof's outcome: the same shape as team runs' receipts, plus the platform.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,6 +59,121 @@ impl ProofReceipt {
             ..self
         }
     }
+
+    /// This receipt with `identity`'s names replaced in what it observed: its platform, its
+    /// evidence and its problem.
+    fn redacted(self, identity: &Identity) -> ProofReceipt {
+        let evidence = self
+            .evidence
+            .into_iter()
+            .map(|(key, value)| match value {
+                Evidence::Text(text) => (key, Evidence::Text(identity.redact(&text))),
+                other => (key, other),
+            })
+            .collect();
+        ProofReceipt {
+            platform: identity.redact(&self.platform),
+            evidence,
+            problem: self.problem.map(|problem| identity.redact(&problem)),
+            ..self
+        }
+    }
+}
+
+/// What would tell whose computer a receipt came from: its host names, and the user's home
+/// directory, which holds the user's name on every platform.
+pub struct Identity {
+    /// Each name in lowercase, longest first, with what replaces it.
+    names: Vec<(String, &'static str)>,
+}
+
+impl Identity {
+    /// The identity whose `hosts`, and the first label of each, become `<this computer>`, and whose
+    /// `home`, as Windows, Git and WSL write it, becomes `~`. Empty names, and a home at the root,
+    /// which would replace too much, are left out.
+    pub fn new(hosts: &[&str], home: Option<&Path>) -> Identity {
+        let mut names = Vec::new();
+        for host in hosts.iter().map(|host| host.trim()) {
+            let label = host.split('.').next().unwrap_or(host);
+            names.extend([host, label].map(|name| (name, THIS_COMPUTER)));
+        }
+        let home = home
+            .filter(|home| home.parent().is_some())
+            .map(|home| home.to_string_lossy());
+        let home = home
+            .as_deref()
+            .map(|home| home.trim_end_matches(['/', '\\']));
+        let mut homes: Vec<String> = Vec::new();
+        if let Some(home) = home {
+            homes.push(home.to_owned());
+            homes.push(home.replace('\\', "/"));
+            homes.extend(host_path(Path::new(home), MountPathStyle::WslMnt).ok());
+        }
+        names.extend(homes.iter().map(|home| (home.as_str(), HOME)));
+        let mut names: Vec<(String, &'static str)> = names
+            .into_iter()
+            .filter(|(name, _)| !name.is_empty())
+            .map(|(name, replacement)| (name.to_ascii_lowercase(), replacement))
+            .collect();
+        names.sort_by(|(one, _), (other, _)| other.len().cmp(&one.len()).then(one.cmp(other)));
+        names.dedup_by(|(one, _), (other, _)| one == other);
+        Identity { names }
+    }
+
+    /// This computer's names, from the `hostname` command, `COMPUTERNAME`, `HOSTNAME` and, on
+    /// Linux, the kernel, and the user's home directory.
+    pub fn this_computer() -> Identity {
+        let mut hosts: Vec<String> = ["COMPUTERNAME", "HOSTNAME"]
+            .into_iter()
+            .filter_map(|variable| env::var(variable).ok())
+            .collect();
+        hosts.extend(hostname());
+        if cfg!(target_os = "linux") {
+            hosts.extend(fs::read_to_string("/proc/sys/kernel/hostname").ok());
+        }
+        let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        Identity::new(&hosts, env::home_dir().as_deref())
+    }
+
+    /// `text` with each name replaced, ignoring ASCII case: the longest that starts at each
+    /// position, so that `ana-devbox.example.com` doesn't leave `.example.com` behind.
+    pub fn redact(&self, text: &str) -> String {
+        // ASCII lowercase keeps each character's bytes where they were.
+        let lower = text.to_ascii_lowercase();
+        let mut redacted = String::with_capacity(text.len());
+        let mut at = 0;
+        while let Some(next) = text[at..].chars().next() {
+            match self
+                .names
+                .iter()
+                .find(|(name, _)| lower[at..].starts_with(name.as_str()))
+            {
+                Some((name, replacement)) => {
+                    redacted.push_str(replacement);
+                    at += name.len();
+                }
+                None => {
+                    redacted.push(next);
+                    at += next.len_utf8();
+                }
+            }
+        }
+        redacted
+    }
+}
+
+/// What the `hostname` command prints, when it runs.
+fn hostname() -> Option<String> {
+    let output = Command::new("hostname")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).ok())
+        .flatten()
 }
 
 /// An observation. `Missing`, for one that couldn't be made, is `null`.
@@ -121,18 +244,21 @@ pub fn write_receipts(
 }
 
 /// Adds `receipt` to `receipts`, and rewrites the file. A receipt that holds a secret is withheld:
-/// it's recorded as failed, without its evidence and its problem, so that the run can go on.
+/// it's recorded as failed, without its evidence and its problem, so that the run can go on. Then
+/// [`Identity::redact`] replaces `identity`'s names in it, so that receipts can be committed.
 pub fn record(
     path: &Path,
     receipts: &mut Vec<ProofReceipt>,
     receipt: ProofReceipt,
     secrets: &Secrets,
+    identity: &Identity,
 ) -> Result<(), ReceiptError> {
-    receipts.push(if holds_secret(&receipt, secrets) {
+    let receipt = if holds_secret(&receipt, secrets) {
         receipt.withheld()
     } else {
         receipt
-    });
+    };
+    receipts.push(receipt.redacted(identity));
     write_receipts(path, receipts, secrets)
 }
 

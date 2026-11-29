@@ -29,7 +29,7 @@ use crate::{
     context::{ProofContext, github_client},
     device_flow::{TokioSleeper, authorize, is_app_client_id},
     proofs::{Proof, proof, run_proof},
-    receipt::{ProofReceipt, Secrets, record, write_receipts},
+    receipt::{Identity, ProofReceipt, Secrets, record, write_receipts},
 };
 
 /// The variable with the client ID of the GitHub App whose grants the proofs use.
@@ -108,15 +108,21 @@ fn run(args: RunArgs) -> ExitCode {
     if let Err(error) = write_receipts(&args.receipt, &[], &Secrets::default()) {
         return stop(USAGE, error);
     }
+    let identity = Identity::this_computer();
     match tokio::runtime::Runtime::new() {
-        Ok(runtime) => runtime.block_on(prove(args, &selected, client_id)),
+        Ok(runtime) => runtime.block_on(prove(args, &selected, client_id, &identity)),
         Err(error) => stop(FAILED, format!("could not start tokio: {error}")),
     }
 }
 
 /// Connects to the engine and runs the device flow when the selected proofs need them, then runs
-/// each proof and rewrites the receipt file after it.
-async fn prove(args: RunArgs, selected: &[&Proof], client_id: String) -> ExitCode {
+/// each proof and rewrites the receipt file after it, without `identity`'s names.
+async fn prove(
+    args: RunArgs,
+    selected: &[&Proof],
+    client_id: String,
+    identity: &Identity,
+) -> ExitCode {
     let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| println!("{line}"));
     let data = match paths::data_dir() {
         Ok(data) => data,
@@ -174,7 +180,13 @@ async fn prove(args: RunArgs, selected: &[&Proof], client_id: String) -> ExitCod
     for proof in selected {
         (ctx.log)(&format!("Proof {}: {}", proof.id, proof.title));
         let receipt = run_proof(proof.id, &ctx).await;
-        if let Err(error) = record(&args.receipt, &mut receipts, receipt, &ctx.secrets) {
+        if let Err(error) = record(
+            &args.receipt,
+            &mut receipts,
+            receipt,
+            &ctx.secrets,
+            identity,
+        ) {
             return stop(FAILED, error);
         }
         if let Some(receipt) = receipts.last() {
@@ -218,7 +230,8 @@ fn link(args: &LinkArgs, command: Link) -> ExitCode {
         }
     });
     let mut receipts = Vec::with_capacity(1);
-    if let Err(error) = record(&args.receipt, &mut receipts, receipt, &secrets) {
+    let identity = Identity::this_computer();
+    if let Err(error) = record(&args.receipt, &mut receipts, receipt, &secrets, &identity) {
         return stop(FAILED, error);
     }
     for receipt in &receipts {
