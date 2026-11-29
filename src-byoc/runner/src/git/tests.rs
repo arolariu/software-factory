@@ -11,8 +11,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use tempfile::TempDir;
 
 use super::{
-    Cloned, Copied, GitError, Protocol, PushLimits, check_checkout, check_checkout_within, clone,
-    copy_new_objects, git_command, parse_git_version, prepare_git_home, push, session_branch,
+    Cloned, Copied, GitError, MAX_GIT_ENTRIES, MAX_GIT_FILE_BYTES, Protocol, PushLimits,
+    check_checkout, check_checkout_within, clone, copy_new_objects, git_command, parse_git_version,
+    prepare_git_home, push, session_branch,
 };
 use crate::{
     paths::{SessionPaths, session_paths},
@@ -532,12 +533,34 @@ fn refuses_a_git_directory_past_the_entry_limit() {
     fs::write(dot_git.join("objects").join("loose"), "").unwrap();
 
     // `objects`, `HEAD` and `objects/loose`.
-    assert!(check_checkout_within(checkout.path(), 3).is_ok());
-    let refused = check_checkout_within(checkout.path(), 2);
+    assert!(check_checkout_within(checkout.path(), 3, MAX_GIT_FILE_BYTES).is_ok());
+    let refused = check_checkout_within(checkout.path(), 2, MAX_GIT_FILE_BYTES);
     assert!(
         matches!(&refused, Err(GitError::UnsafeCheckout(reason)) if reason.contains("more than 2 entries")),
         "{refused:?}"
     );
+}
+
+#[test]
+fn refuses_oversized_files_that_gitoxide_reads_whole() {
+    let checkout = TempDir::new().unwrap();
+    let dot_git = checkout.path().join(".git");
+    fs::create_dir_all(dot_git.join("objects")).unwrap();
+    fs::create_dir_all(dot_git.join("refs").join("heads")).unwrap();
+    fs::write(dot_git.join("config"), "[core]\n").unwrap();
+    // gitoxide never reads the index during a copy, so it may be larger.
+    fs::write(dot_git.join("index"), vec![0_u8; 4096]).unwrap();
+    let check = |checkout: &Path| {
+        let checkout = checkout.to_owned();
+        without_hanging(move || check_checkout_within(&checkout, MAX_GIT_ENTRIES, 1024))
+    };
+    assert!(check(checkout.path()).is_ok());
+
+    fs::write(dot_git.join("config"), "#".repeat(1025)).unwrap();
+    assert_unsafe_at(check(checkout.path()), ".git/config");
+    fs::write(dot_git.join("config"), "[core]\n").unwrap();
+    fs::write(dot_git.join("refs/heads/big"), "0".repeat(1025)).unwrap();
+    assert_unsafe_at(check(checkout.path()), ".git/refs/heads/big");
 }
 
 #[test]

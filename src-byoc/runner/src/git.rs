@@ -43,6 +43,8 @@ const EMPTY_CONFIG: &str = "empty.gitconfig";
 const NO_HOOKS: &str = "no-hooks";
 /// The most entries that [`check_checkout`] walks under a checkout's `.git`.
 const MAX_GIT_ENTRIES: usize = 200_000;
+/// The largest file under a checkout's `.git` that gitoxide may read whole during a copy.
+const MAX_GIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The only environment variables that the host's git inherits.
 #[cfg(windows)]
@@ -297,14 +299,19 @@ fn seed_push_repo(
 
 /// Refuses a checkout whose objects could come from anywhere else, or whose `.git` could hang the
 /// runner or exhaust its memory: `.git` and `.git/objects` must be real directories, there must
-/// be no `commondir`, no alternates and no multi-pack-index, and everything under `.git` must be a
-/// regular file or a real directory.
+/// be no `commondir`, no alternates and no multi-pack-index, everything under `.git` must be a
+/// regular file or a real directory, and no file that gitoxide reads whole may be over 16 MiB.
 pub fn check_checkout(checkout: &Path) -> Result<(), GitError> {
-    check_checkout_within(checkout, MAX_GIT_ENTRIES)
+    check_checkout_within(checkout, MAX_GIT_ENTRIES, MAX_GIT_FILE_BYTES)
 }
 
-/// [`check_checkout`], walking at most `max_entries` entries under `.git`.
-fn check_checkout_within(checkout: &Path, max_entries: usize) -> Result<(), GitError> {
+/// [`check_checkout`], walking at most `max_entries` entries under `.git`, and allowing files
+/// that gitoxide reads whole up to `max_file_bytes`.
+fn check_checkout_within(
+    checkout: &Path,
+    max_entries: usize,
+    max_file_bytes: u64,
+) -> Result<(), GitError> {
     let dot_git = checkout.join(".git");
     real_directory(&dot_git, ".git")?;
     real_directory(&dot_git.join("objects"), ".git/objects")?;
@@ -336,17 +343,19 @@ fn check_checkout_within(checkout: &Path, max_entries: usize) -> Result<(), GitE
             }
         }
     }
-    only_files_and_directories(checkout, &dot_git, max_entries)
+    only_files_and_directories(checkout, &dot_git, max_entries, max_file_bytes)
 }
 
 /// Refuses anything under `.git` that isn't a regular file or a real directory, without opening or
 /// following it: links and junctions could point the runner at other files, and a FIFO, socket or
-/// device could hang it. The walk loops instead of recursing, because the agent decides how deep
-/// `.git` goes, and it stops past `max_entries`.
+/// device could hang it. A file that gitoxide reads whole must fit in `max_file_bytes`, or it could
+/// exhaust the runner's memory. The walk loops instead of recursing, because the agent decides how
+/// deep `.git` goes, and it stops past `max_entries`.
 fn only_files_and_directories(
     checkout: &Path,
     dot_git: &Path,
     max_entries: usize,
+    max_file_bytes: u64,
 ) -> Result<(), GitError> {
     let mut directories = vec![dot_git.to_path_buf()];
     let mut entries = 0_usize;
@@ -377,10 +386,39 @@ fn only_files_and_directories(
                     "{} is not a regular file or directory",
                     shown(checkout, &path)
                 )));
+            } else if metadata.len() > max_file_bytes && read_whole(dot_git, &path) {
+                return Err(GitError::UnsafeCheckout(format!(
+                    "{} is larger than {max_file_bytes} bytes",
+                    shown(checkout, &path)
+                )));
             }
         }
     }
     Ok(())
+}
+
+/// Whether gitoxide reads this file under `.git` whole while it copies: the configuration, `HEAD`
+/// and every loose ref, `packed-refs`, and `shallow`. Objects and indices are mapped, not read.
+/// Names match in any case, as they do on Windows and macOS.
+fn read_whole(dot_git: &Path, path: &Path) -> bool {
+    const TOP_LEVEL: [&str; 5] = [
+        "config",
+        "config.worktree",
+        "HEAD",
+        "packed-refs",
+        "shallow",
+    ];
+    let relative = path.strip_prefix(dot_git).unwrap_or(path);
+    let mut parts = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy());
+    match (parts.next(), parts.next()) {
+        (Some(first), _) if first.eq_ignore_ascii_case("refs") => true,
+        (Some(first), None) => TOP_LEVEL
+            .iter()
+            .any(|name| first.eq_ignore_ascii_case(name)),
+        _ => false,
+    }
 }
 
 /// `path` relative to the checkout, with `/` between its parts and any control characters
