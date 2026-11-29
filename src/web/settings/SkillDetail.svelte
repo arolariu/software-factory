@@ -11,7 +11,8 @@
   const { id, onback, onopen }: { id: string; onback: () => void; onopen: (id: string) => void } = $props();
 
   interface FileChange { path: string; lines: DiffLine[] | null | 'binary' | 'endings' }
-  // A draft whose save found a newer version: the files and note it sent, and that latest version.
+  // A draft whose save found a newer version: the files and note it sent, and that latest version. While it's set the editor isn't
+  // shown, so the comparison is exactly what saving on top sends. Keep editing mounts the editor again, which reads the draft afresh.
   interface Conflict { latest: SkillVersionFiles; files: SkillFile[]; note: string }
 
   const problems: Record<string, string> = {
@@ -26,7 +27,7 @@
   let detail = $state<SkillDetail>();
   let shown = $state<SkillVersionFiles>();
   let comparison = $state<{ before: SkillVersionFiles; after: SkillVersionFiles }>();
-  let editing = $state<{ baseVersion: number; files: SkillFile[] }>();
+  let editing = $state<{ baseVersion: number; files: SkillFile[]; note: string }>();
   let conflict = $state<Conflict>();
   let confirmingDelete = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
@@ -97,11 +98,12 @@
     conflict = undefined;
     void perform(async () => {
       const { files } = await readStore<SkillVersionFiles>(`${path}/versions/${latest}`, lifetime.signal);
-      editing = { baseVersion: latest, files };
+      editing = { baseVersion: latest, files, note: '' };
     });
   }
 
-  // A save based on an older version keeps its draft and compares it with the latest version, which it can then be saved on top of.
+  // A save based on an older version keeps its draft, now based on the latest version, and compares the two. The draft can then be
+  // saved on top as it is, edited further or discarded.
   function save(baseVersion: number, files: SkillFile[], note: string) {
     conflict = undefined;
     void perform(async () => {
@@ -113,8 +115,10 @@
       } catch (error) {
         if (problemCode(error) !== 'SKILL_CHANGED') throw error;
         const { skill } = await readStore<SkillDetail>(path, lifetime.signal);
-        conflict = { latest: await readStore<SkillVersionFiles>(`${path}/versions/${skill.latestVersion}`, lifetime.signal), files, note };
-        alert = `A newer version (v${skill.latestVersion}) was saved.`;
+        const latest = await readStore<SkillVersionFiles>(`${path}/versions/${skill.latestVersion}`, lifetime.signal);
+        editing = { baseVersion: latest.version, files, note };
+        conflict = { latest, files, note };
+        alert = `A newer version (v${latest.version}) was saved.`;
         return;
       }
       editing = undefined;
@@ -228,11 +232,14 @@
             <div class="controls">
               <button class="primary" type="button" disabled={busy}
                 onclick={() => save(draft.latest.version, draft.files, draft.note)}>{`Save on top of v${draft.latest.version}`}</button>
+              <button type="button" disabled={busy} onclick={() => (conflict = undefined)}>Keep editing</button>
               <button type="button" disabled={busy} onclick={cancelEdit}>Discard draft</button>
             </div>
           </div>
+        {:else}
+          <SkillEditor files={editing.files} note={editing.note} saving={busy} onsave={(files, note) => save(base, files, note)}
+            oncancel={cancelEdit} />
         {/if}
-        <SkillEditor files={editing.files} saving={busy} onsave={(files, note) => save(base, files, note)} oncancel={cancelEdit} />
       </div>
     {:else}
       {@const versions = detail.versions}

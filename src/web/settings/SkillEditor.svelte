@@ -3,8 +3,9 @@
   import { safeMarkdown } from '../markdown.js';
   import { pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
 
-  const { files, saving, onsave, oncancel }: {
+  const { files, note: openedNote = '', saving, onsave, oncancel }: {
     files: SkillFile[];
+    note?: string;
     saving: boolean;
     onsave: (files: SkillFile[], note: string) => void;
     oncancel: () => void;
@@ -13,8 +14,8 @@
   // Frontmatter runs from an opening `---` line to the next `---` or `...` line, as the server splits SKILL.md.
   const frontmatter = /^\uFEFF?---\r?\n(?:[^\n]*\n)*?(?:---|\.\.\.)\r?(?:\n|$)/;
   const id = $props.id();
-  // The editor keeps its own draft, so it only reads the files it opens with. SKILL.md is always text: the server refuses it as
-  // base64.
+  // The editor keeps its own draft, so it only reads the files and note it opens with. SKILL.md is always text: the server refuses it
+  // as base64.
   // svelte-ignore state_referenced_locally
   const opened = files.flatMap((file) => file.path === 'SKILL.md' && 'text' in file ? [file.text] : []).join('');
   // A text area gives its text back with LF line breaks. When only the line breaks differ from the opened SKILL.md, it goes back byte
@@ -25,7 +26,8 @@
   let skillMd = $state(opened);
   // svelte-ignore state_referenced_locally
   let others = $state(files.filter((file) => file.path !== 'SKILL.md'));
-  let note = $state('');
+  // svelte-ignore state_referenced_locally
+  let note = $state(openedNote);
   let previewing = $state(false);
 
   // A file added under a path the skill already has replaces it.

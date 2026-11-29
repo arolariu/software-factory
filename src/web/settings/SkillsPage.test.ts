@@ -431,13 +431,16 @@ it('compares two versions and saves an edit against the latest version', async (
   expect(posts).toEqual([{ baseVersion: 2, files: [{ path: 'SKILL.md', text: edited }] }]);
 });
 
-// repo-conventions as the editor opens it, at v2. `saveElsewhere` adds v3, with another SKILL.md and a notes file, as another save
-// would while the draft is open.
+// repo-conventions as the editor opens it, at v2. Each `saveElsewhere` adds the next version, with another SKILL.md and a notes file,
+// as another save would while the draft is open.
 function serveConflict(posts: unknown[]) {
   let latest = 2;
+  const elsewhere = (line: string): SkillFile[] =>
+    [{ path: 'SKILL.md', text: conventionsMd(`${line}\n`) }, { path: 'notes.md', text: 'Keep it short.\n' }];
   const stored = new Map<number, SkillFile[]>([
     [2, [{ path: 'SKILL.md', text: tabs }]],
-    [3, [{ path: 'SKILL.md', text: conventionsMd('Use tabs and short functions.\n') }, { path: 'notes.md', text: 'Keep it short.\n' }]],
+    [3, elsewhere('Use tabs and short functions.')],
+    [4, elsewhere('Use tabs and short functions everywhere.')],
   ]);
   const current = () =>
     detailOf({ ...conventions, latestVersion: latest }, Array.from({ length: latest }, (_, index) => summary(latest - index)));
@@ -448,6 +451,7 @@ function serveConflict(posts: unknown[]) {
     'GET /api/settings/skills/repo-conventions-id/versions/2': version(2),
     'GET /api/settings/skills/repo-conventions-id/versions/3': version(3),
     'GET /api/settings/skills/repo-conventions-id/versions/4': version(4),
+    'GET /api/settings/skills/repo-conventions-id/versions/5': version(5),
     'POST /api/settings/skills/repo-conventions-id/versions': (body) => {
       posts.push(body);
       const { baseVersion, files } = body as { baseVersion: number; files: SkillFile[] };
@@ -460,8 +464,9 @@ function serveConflict(posts: unknown[]) {
       return json({ detail: current(), version: latest, created: true }, 201);
     },
   });
-  return { wire, saveElsewhere: () => { latest = 3; } };
+  return { wire, saveElsewhere: () => { latest += 1; } };
 }
+const baseVersions = (posts: unknown[]) => posts.map((post) => (post as { baseVersion: number }).baseVersion);
 
 it('compares a draft with the version saved meanwhile, and saves the draft on top of it', async () => {
   const posts: unknown[] = [];
@@ -479,8 +484,9 @@ it('compares a draft with the version saved meanwhile, and saves the draft on to
   expect(texts(change(root, 'SKILL.md'), 'del')).toEqual(['Use tabs and short functions.']);
   expect(texts(change(root, 'SKILL.md'), 'ins')).toEqual(['Use tabs and early returns.']);
   expect(texts(change(root, 'notes.md'), 'del')).toEqual(['Keep it short.']);
-  await expect.element(page.getByRole('button', { name: 'Discard draft' })).toBeVisible();
-  await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue(draft);
+  // Only the comparison shows, so it describes exactly what saving on top sends.
+  expect(root.querySelector('textarea')).toBeNull();
+  expect(texts(root.querySelector('.conflict'), 'button')).toEqual(['Save on top of v3', 'Keep editing', 'Discard draft']);
   await page.getByRole('button', { name: 'Save on top of v3' }).click();
   await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v4.'));
   const sent = { files: [{ path: 'SKILL.md', text: draft }], note: 'Early returns' };
@@ -488,6 +494,63 @@ it('compares a draft with the version saved meanwhile, and saves the draft on to
   await expect.element(page.getByRole('combobox', { name: 'Version' })).toHaveValue('v4');
   expect(root.querySelector('textarea')).toBeNull();
   expect(root.textContent).not.toContain('Save on top of');
+});
+
+it('keeps editing a draft after a newer version was saved, and saves the edits on top of it', async () => {
+  const posts: unknown[] = [];
+  const { saveElsewhere } = serveConflict(posts);
+  const draft = conventionsMd('Use tabs and early returns.\n');
+  const merged = conventionsMd('Use tabs, short functions and early returns.\n');
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(draft);
+  await page.getByLabelText('Add files…').upload(new File(['exit 0'], 'check.sh'));
+  await expect.element(page.getByRole('button', { name: 'Remove check.sh' })).toBeVisible();
+  await page.getByLabelText('Note').fill('Early returns');
+  saveElsewhere();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  // The editor opens on the draft: its SKILL.md, its other files and its note.
+  await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue(draft);
+  await expect.element(page.getByRole('button', { name: 'Remove check.sh' })).toBeVisible();
+  await expect.element(page.getByLabelText('Note')).toHaveValue('Early returns');
+  expect(root.querySelector('.conflict')).toBeNull();
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(merged);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v4.'));
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toEqual({
+    baseVersion: 3, files: [{ path: 'SKILL.md', text: merged }, { path: 'check.sh', text: 'exit 0' }], note: 'Early returns',
+  });
+  await expect.element(page.getByRole('combobox', { name: 'Version' })).toHaveValue('v4');
+  expect(root.querySelector('textarea')).toBeNull();
+});
+
+it('compares the draft again when another version was saved before it landed on top', async () => {
+  const posts: unknown[] = [];
+  const { saveElsewhere } = serveConflict(posts);
+  const draft = conventionsMd('Use tabs and early returns.\n');
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(draft);
+  saveElsewhere();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect.element(page.getByRole('button', { name: 'Save on top of v3' })).toBeVisible();
+  saveElsewhere();
+  await page.getByRole('button', { name: 'Save on top of v3' }).click();
+  await vi.waitFor(() => expect(alertText(root)).toBe('A newer version (v4) was saved.'));
+  expect(texts(change(root, 'SKILL.md'), 'del')).toEqual(['Use tabs and short functions everywhere.']);
+  expect(root.querySelector('textarea')).toBeNull();
+  expect(texts(root.querySelector('.conflict'), 'button')).toEqual(['Save on top of v4', 'Keep editing', 'Discard draft']);
+  // The draft is now based on v4, so editing it goes on from there; untouched, it goes back exactly as it was.
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue(draft);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v5.'));
+  expect(baseVersions(posts)).toEqual([2, 3, 4]);
+  expect(posts.at(-1)).toEqual({ baseVersion: 4, files: [{ path: 'SKILL.md', text: draft }] });
 });
 
 it('discards a draft after a newer version was saved, and sends nothing more', async () => {
@@ -516,14 +579,21 @@ it('keeps a draft in the editor when saving it on top of the newer version is re
   await open(root, 'repo-conventions');
   await page.getByRole('button', { name: 'Edit' }).click();
   await page.getByLabelText('SKILL.md', { exact: true }).fill(renamed);
+  await page.getByLabelText('Note').fill('Rename');
   saveElsewhere();
   await page.getByRole('button', { name: 'Save' }).click();
   await page.getByRole('button', { name: 'Save on top of v3' }).click();
   await vi.waitFor(() => expect(alertText(root)).toContain('The skill wasn\'t saved. Fix these problems, then try again.'));
   expect(texts(root.querySelector('[role=alert]'), 'li')).toEqual([fieldMessage({ field: 'name', code: 'NAME_MISMATCH' })]);
-  expect(posts.map((post) => (post as { baseVersion: number }).baseVersion)).toEqual([2, 3]);
+  expect(baseVersions(posts)).toEqual([2, 3]);
   expect(root.textContent).not.toContain('Save on top of');
+  // The editor holds the draft, not the version it opened, and saves on top of v3.
   await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue(renamed);
+  await expect.element(page.getByLabelText('Note')).toHaveValue('Rename');
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(tabs);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v4.'));
+  expect(posts.at(-1)).toEqual({ baseVersion: 3, files: [{ path: 'SKILL.md', text: tabs }], note: 'Rename' });
 });
 
 it('saves an edit as a new version, says when nothing changed and reloads after cancelling', async () => {
