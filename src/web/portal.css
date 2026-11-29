@@ -132,6 +132,27 @@ a:hover { text-decoration-thickness: 2px; }
   font-weight: 600;
   line-height: 1.4;
 }
+.status {
+  display: inline-flex;
+  max-inline-size: 100%;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-size: var(--text-label);
+  font-weight: 650;
+  line-height: 1.4;
+  transition: background-color var(--motion), border-color var(--motion), color var(--motion);
+}
+.status[data-family='decision'] { background: var(--amber-fill); color: var(--amber-ink); }
+.status[data-family='action'] { border-color: var(--stroke); background: var(--surface); color: var(--ink); }
+.status[data-family='working'] { background: var(--blue-fill); color: var(--blue-ink); }
+.status[data-family='ready'] { background: var(--green-fill); color: var(--green-ink); }
+.status[data-family='done'] { color: var(--green-ink); }
+.status[data-family='waiting'] { background: var(--slate-fill); color: var(--slate-ink); }
+.status[data-family='stopped'] { color: var(--slate-ink); }
+.status[data-family='failed'] { background: var(--red-fill); color: var(--red-ink); }
+.status[data-family='unknown'] { border-style: dashed; border-color: var(--stroke); color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .status { transition: none; } }
 .state-panel { display: grid; align-content: center; justify-items: start; gap: .65rem; padding: 1.5rem; min-block-size: 9rem; }
 .state-panel p { margin: 0; max-inline-size: 66ch; }
 .state-heading { margin: 0; font-weight: 650; color: var(--ink); }
