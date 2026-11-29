@@ -814,6 +814,37 @@ fn refuses_a_symbolic_session_branch() {
     assert_unsafe_at(copy_without_hanging(&fixture, &base), "symbolic reference");
 }
 
+/// Where gitoxide looks for `refs/heads/<BRANCH>` once it's deleted, relative to the checkout.
+fn guessed_names() -> [String; 4] {
+    [
+        format!(".git/tags/refs/heads/{BRANCH}"),
+        format!(".git/heads/refs/heads/{BRANCH}"),
+        format!(".git/remotes/refs/heads/{BRANCH}"),
+        format!(".git/remotes/refs/heads/{BRANCH}/HEAD"),
+    ]
+}
+
+#[test]
+fn refuses_oversized_files_where_gitoxide_guesses_at_a_deleted_session_branch() {
+    let fixture = Fixture::new();
+    fixture.clone();
+    let checkout = &fixture.paths.checkout;
+    fixture.git(
+        checkout,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
+    assert!(check_within_1024_bytes(checkout).is_ok());
+
+    for relative in guessed_names() {
+        let planted = checkout.join(&relative);
+        fs::create_dir_all(planted.parent().unwrap()).unwrap();
+        fs::write(&planted, "0".repeat(1025)).unwrap();
+        assert_unsafe_at(check_within_1024_bytes(checkout), &relative);
+        let guessed_directory = relative.split('/').nth(1).unwrap();
+        fs::remove_dir_all(checkout.join(".git").join(guessed_directory)).unwrap();
+    }
+}
+
 #[test]
 fn refuses_a_multi_pack_index_that_names_a_pack_outside_dot_git() {
     let fixture = Fixture::new();

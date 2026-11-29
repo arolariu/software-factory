@@ -302,7 +302,9 @@ fn seed_push_repo(
 /// Refuses a checkout whose objects could come from anywhere else, or whose `.git` could hang the
 /// runner or exhaust its memory: `.git` and `.git/objects` must be real directories, there must
 /// be no `commondir`, no alternates and no multi-pack-index, everything under `.git` must be a
-/// regular file or a real directory, and no file that gitoxide reads whole may be over 16 MiB.
+/// regular file or a real directory, and no file that gitoxide reads whole during a copy may be
+/// over 16 MiB: the configuration, `HEAD`, the loose refs, `packed-refs`, `shallow`, and the files
+/// where gitoxide guesses at a missing session branch.
 pub fn check_checkout(checkout: &Path) -> Result<(), GitError> {
     check_checkout_within(checkout, MAX_GIT_ENTRIES, MAX_GIT_FILE_BYTES)
 }
@@ -393,11 +395,17 @@ fn only_files_and_directories(
     Ok(())
 }
 
-/// What gitoxide reads whole under `.git` while it copies, named as gitoxide opens it; `refs`
-/// holds the loose refs, each read whole.
+/// What gitoxide reads whole under `.git` while it copies, named as gitoxide opens it. `refs`
+/// holds the loose refs, each read whole, and `tags`, `heads` and `remotes` hold the names that
+/// gitoxide guesses when the session branch is missing.
 ///
 /// - `config` and `config.worktree`: gix `config/cache/incubate.rs:48, 90`, read at `:164`.
 /// - `HEAD` and the loose refs: gix-discover `is.rs:80`, and gix-ref `store/file/find.rs:393-402`.
+/// - `tags`, `heads` and `remotes`: when `refs/heads/<branch>` is missing, gix-ref's lookup puts
+///   `tags/`, `heads/` and `remotes/` in front of it, then tries `remotes/refs/heads/<branch>/HEAD`
+///   (`store/file/find.rs:174-212`). A name that starts with `refs/` gets no `refs/` in front
+///   (`name.rs:70-92`), and a name in no category is found under `.git` (`fullname.rs:164-166`,
+///   `store/file/find.rs:318`), where it's read like any loose ref.
 /// - `packed-refs`: gix-ref `store/file/packed.rs:57`, read or mapped at
 ///   `store/packed/buffer.rs:77-90`, and copied into memory at `:24-60` unless sorted.
 /// - `shallow`: gix `repository/shallow.rs:39-45`, read at gix-shallow `lib.rs:53-56`.
@@ -405,11 +413,14 @@ fn only_files_and_directories(
 /// gix-discover reads at most 64 KiB of `commondir` and `gitdir` (`path.rs:21`), and gix-odb maps
 /// loose objects, packs and indices, checking an object's size against the allocation limit
 /// before it inflates it (`store_impls/loose/find.rs:133, 187-208`).
-const READ_WHOLE: [&str; 6] = [
+const READ_WHOLE: [&str; 9] = [
     "config",
     "config.worktree",
     "HEAD",
     "refs",
+    "tags",
+    "heads",
+    "remotes",
     "packed-refs",
     "shallow",
 ];
