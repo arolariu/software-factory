@@ -1,6 +1,6 @@
 # Portal control room
 
-**Status:** Proposed for review. Replaces the portal's information architecture and grows the Production Proof visual identity. Building starts after #17 merges. Builds on the [portal design](2026-11-26-storage-and-container-design.md), [Active Sessions](2026-11-26-active-sessions-attention-design.md) and the [GitHub team runs design](https://github.com/arolariu/software-factory/pull/17) (PR #17, open). Research input: the [UI benchmark](../research/2026-11-28-agent-factory-ui-benchmark.md).
+**Status:** Proposed for review. Replaces the portal's information architecture and grows the Production Proof visual identity. It is the portal's one source for UI, UX and look: it supersedes the screens in #19's UI/UX vision and replaces the interim screens from #17, #21 and #22 (see [Designs in flight](#designs-in-flight)). Building starts after #17 merges. Builds on the [portal design](2026-11-26-storage-and-container-design.md), [Active Sessions](2026-11-26-active-sessions-attention-design.md), and two open designs: [GitHub team runs](https://github.com/arolariu/software-factory/pull/17) (#17) and the [skill and MCP server stores](https://github.com/arolariu/software-factory/pull/21) (#21). Research input: the [UI benchmark](../research/2026-11-28-agent-factory-ui-benchmark.md).
 
 ## Intent
 
@@ -45,8 +45,9 @@ The portal was designed for one Copilot session per issue. Team runs (#17) turn 
 | Access checks | Run automatically while the portal is open. A repository whose access lapses drops out on its own; the rest of the page stays. |
 | Sequencing | #17 ships first, including its own screens. This design replaces those screens later and adds the data it needs in follow-up migrations. |
 | Skills and MCP servers | The instance's own, edited by its owner. In the proof of concept an instance has one person, who is both its owner and its only requester (#21) |
+| Precedence | This design overrides the portal design and UI in #17, #19, #21 and #22, and absorbs the behavior they decide |
 
-The requester made each decision above. Access checks and sequencing came after a builder review of the first draft, and the ownership of skills and MCP servers after reviewing #21. Points marked *(designer's call)* are proposals the requester saw and didn't correct.
+The requester made each decision above. Access checks and sequencing came after a builder review of the first draft. Precedence and the ownership of skills and MCP servers came after reviewing #17, #19, #21 and #22. Points marked *(designer's call)* are proposals the requester saw and didn't correct.
 
 ## Goals, non-goals and anti-goals
 
@@ -106,6 +107,35 @@ Measured on `main` at d690a20 with sample data, at 1080 × 720 and 1440 × 900: 
 - Records sit in ruled lists, not card grids, and evidence opens in place.
 - Figures use tabular numerals.
 - Segoe UI, light only.
+
+## Designs in flight
+
+Four open PRs also design or build portal screens. Where they differ from this design, this design wins; the behavior they decide, it absorbs.
+
+| PR | What it brings to the portal | How this design treats it |
+| --- | --- | --- |
+| #17, GitHub team runs | Start run and Configure run in Open issues; an Active runs pane whose rows expand into the run view; roles and runs in Active Sessions; run counts in Statistics | Its rules are absorbed: run and piece states, blockers and ways out, models per role, the same-family reviewer, held checks and Team runs. Its screens are interim. |
+| #22, team runs, built | #17's screens, plus run defaults and the Team runs setting in Settings | Interim. They keep working until steps 3, 5 and 6 replace them. Two fixes before it merges, below. |
+| #19, factory architecture | `docs/ux/ui-ux-vision.md` and six mockups: header tabs (Home, Repositories, Active Sessions, Statistics, Settings), a workbench per repository with an Active runs view, an all-time credits metric, amber for retries, 14px text, 34px buttons and the drifted tokens | Superseded for screens, states and the visual language. Its stage rule, piece evidence, labels, copy rules, Configure run content and budgets are adopted, and credited where they're used. |
+| #21, skill and MCP server stores | Settings pages for skills, MCP servers and default loadouts; loadouts in Configure run once BYOC exists | Its model and rules are absorbed. Its screens take this design's look, with Skills and MCP servers in the rail's Factory group. |
+
+**Where #19 differs, and why this design's choice stands:**
+
+| #19's vision | This design | Why |
+| --- | --- | --- |
+| Header tabs, and a rail for context | The rail carries navigation; the top bar carries scope, search and status | The requester chose the rail |
+| A workbench per repository, where Active runs expand in place | Runs, and a page per run, across repositories, narrowed by the scope picker | The requester chose the control room and the picker |
+| Active Sessions and Statistics stay | Runs, with each run's Sessions tab, and Insights replace them | One list of work and one place for measures |
+| Amber for retries, as well as for decisions | Amber only for decisions, so retries are neutral actions. Both make a merge amber only while other pieces wait for it, which this design takes from #19 | DESIGN.md's amber rule |
+| An all-time credits metric in the header | Credits this week, which opens Insights | Matches the Overview's default range |
+| The shipped tokens: `#583796`, 14px body text, 34px buttons | The Nov 26 tokens, 13px compact and 14px roomy text, 28px controls | The recorded system; the drift is a bug |
+
+**Two fixes for #22 before it merges** *(designer's call)*. Its screens will be live before this design is built, and two of their choices break the identity in the meantime:
+
+- **The run's attention box is amber for every reason** (`.attention` in `src/web/runs/RunView.svelte`), including reconnects, rechecks and runs that have ended. `PLANNER_WAITING` is a decision. So is `PIECES_BLOCKED` while a piece's blocker is `agent_waiting`, `workflow_approval` or `deployment_approval`. The other reasons take the neutral outline, and `ISSUE_GONE` and `REPOSITORY_GONE` take the failed red, as the reason table under Status families says.
+- **Unknown values fall back to raw codes** (`src/web/runs/labels.ts`). An unrecognized run or piece state shows its enum, and an unknown reason shows "Unavailable (CODE).". They should read "Unknown state" or "Reason not recognized", with the code kept out of the sentence.
+
+The rest of #22's look (0.86rem and 0.94rem text, UTC activity times, plain-text states) waits for step 1's tokens and step 3's run page.
 
 ## Approaches
 
@@ -239,7 +269,7 @@ The Overview answers three questions in one look: what needs me, what is moving,
 
 ## Runs
 
-Runs is the full list of the person's runs in scope. It replaces Active Sessions and #17's Active runs pane. Active Sessions' attention counts become the Needs you group and the top bar pill.
+Runs is the full list of the person's runs in scope. It replaces Active Sessions and the Active runs pane from #17 and #22. Active Sessions' attention counts become the Needs you group and the top bar pill.
 
 - **Groups:** Needs you, Ready for review, Working, Waiting, then Recently finished (collapsed): the runs that ended in the last 7 days, each with its outcome, such as "Completed · 3 PRs merged", "Stopped", "Plan rejected" or "Failed · the issue no longer exists" (#19). Within a group, runs closest to done come first, and their order stays stable between refreshes. A Finished filter shows the history of terminal runs.
 - **Stages:** above the list, one line of counts by station (Plan, Approve, File, Build, Review, Merge) doubles as a filter (#19). The run page defines which station a run is at.
@@ -577,9 +607,9 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 - **Lists:** a list showing more than 200 rows virtualizes, and live updates never shift the layout, thanks to fixed column widths.
 - **Connections:** one event stream per tab, and no polling while the tab is hidden. Returning to the tab triggers one refresh (#19).
 
-## What this design needs beyond #17
+## What this design needs beyond #17 and #21
 
-#17 ships first, as designed and with its own screens. This design then replaces those screens: its launch control, its Active runs pane, and its changes to Active Sessions and Statistics. The data below comes in follow-up migrations and routes after #17 merges, under #17's rules for reserving, confirming and recovering effects.
+#17 ships first, as designed, with the screens #22 builds. This design then replaces those screens: Start run and Configure run, the Active runs pane and its run view, and the changes to Active Sessions, Statistics and Settings. The data below comes in follow-up migrations and routes after #17 merges, under #17's rules for reserving, confirming and recovering effects.
 
 | Need | Used by |
 | --- | --- |
@@ -597,7 +627,7 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 
 | Capability | Depends on | Until it's available |
 | --- | --- | --- |
-| Runs, plans, pieces, review rounds, work modes | #17 merging, then the needs above | #17's own screens |
+| Runs, plans, pieces, review rounds, work modes | #17 merging, then the needs above | #17's screens, as #22 builds them |
 | New issue and filed sub-issues | Issues: write (in #17's permission set) | New issue is disabled, with the reason |
 | Event stream | The new endpoint | Visible pages poll the existing reads |
 | Overview and Insights aggregates (median per merged PR, friction counts) | The runs read model and the event log | The module shows "—" and "Not measured yet" |
@@ -607,16 +637,16 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 
 ## Delivery order
 
-Building starts after #17 merges, so the two efforts never rewrite the same components at once. Each step ships on its own, but only once what it needs exists. Every screen it replaces, #17's included, keeps working until then *(designer's call)*.
+Building starts after #17 merges, so the two efforts never rewrite the same components at once. Each step ships on its own, but only once what it needs exists. Every screen it replaces, including #22's, keeps working until then *(designer's call)*.
 
 | Step | Ships | Needs first | Replaces |
 | --- | --- | --- | --- |
-| 1 | Product truth and identity: refresh PRODUCT.md, write the surface brief's direction contract, add the tokens, status families, density levels and type scale, fix the Statistics repository names | Nothing | Nothing; restyles today's pages |
-| 2 | The shell: rail, top bar, scope picker, command palette and freshness. Settings moves under the rail. Today's pages and #17's screens render inside it, and the needs-you pill waits for step 3 | Access checks and availability per connection | The header tabs |
-| 3 | Runs and the run page together, with the needs-you pill. Question cards link to GitHub until step 7 | The runs read model, every plan revision in the run detail, and the stored event log | Active Sessions and #17's Active runs pane |
+| 1 | Product truth and identity: refresh PRODUCT.md, write the surface brief's direction contract, add the tokens, status families, density levels and type scale, fix the Statistics repository names, and mark #19's UI/UX vision as superseded for screens, states and look, pointing here | Nothing | Nothing; restyles today's pages |
+| 2 | The shell: rail, top bar, scope picker, command palette and freshness. Settings moves under the rail. Today's pages and #22's screens render inside it, and the needs-you pill waits for step 3 | Access checks and availability per connection | The header tabs |
+| 3 | Runs and the run page together, with the needs-you pill. Question cards link to GitHub until step 7 | The runs read model, every plan revision in the run detail, and the stored event log | Active Sessions, and #22's Active runs pane and run view |
 | 4 | The Overview. A module without data shows "Not measured yet" | Step 3, plus usage samples over time | The home view |
-| 5 | Issues and Pull requests as scope-aware lists, New issue, and Configure run | Issues: write for New issue | Today's workbench and #17's launch control |
-| 6 | Insights | Usage samples over time and the friction counts | Statistics |
+| 5 | Issues and Pull requests as scope-aware lists, New issue, and Configure run | Issues: write for New issue | Today's workbench, and #22's Start run and Configure run |
+| 6 | Insights | Usage samples over time and the friction counts | Statistics, with #22's runs figures |
 | 7 | Answers to sessions the factory created, and Steer for factory-managed runs | The answer effect | The links to GitHub on those question cards |
 | 8 | Skills, MCP servers and default loadouts, as #21 defines them, in this design's look. BYOC stays disabled in Configure run | #21's stores and their routes | #21's own Settings screens, if they shipped first |
 | 9 | Finish: the finish review, then DESIGN.md regenerated from the built portal | Steps 1–8 | Nothing |
@@ -659,3 +689,4 @@ Building starts after #17 merges, so the two efforts never rewrite the same comp
 - **Sketches:** the [Overview](2026-11-28-portal-control-room/overview.png), the [scope picker](2026-11-28-portal-control-room/scope-picker.png) and the [run page](2026-11-28-portal-control-room/run-page.png). All of their data is synthetic. The Overview sketch is the composition the build matches.
 - **Seed:** the structure round is recorded as `seed:fe8c15524e5a3bca`, for the build's direction contract.
 - **Prior art:** the patterns adopted, and where they came from, are in the [UI benchmark](../research/2026-11-28-agent-factory-ui-benchmark.md).
+- **Designs in flight:** [#17](https://github.com/arolariu/software-factory/pull/17) (GitHub team runs), [#19](https://github.com/arolariu/software-factory/pull/19) (factory architecture and the UI/UX vision), [#21](https://github.com/arolariu/software-factory/pull/21) (skill and MCP server stores, and BYOC) and [#22](https://github.com/arolariu/software-factory/pull/22) (team runs, built).
