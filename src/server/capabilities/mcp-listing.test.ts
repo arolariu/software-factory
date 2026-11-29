@@ -87,6 +87,7 @@ it.each([
   [json({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'x' } }), 'SERVER_ERROR'],
   [reply(200, 'not json'), 'MALFORMED_RESPONSE'],
   [json({ jsonrpc: '2.0', id: 7, result: { protocolVersion: '2025-11-25' } }), 'MALFORMED_RESPONSE'],
+  [json({ jsonrpc: '2.0', id: 1, method: 'roots/list' }), 'MALFORMED_RESPONSE'],
   [json({ jsonrpc: '2.0', id: 1, result: '2025-11-25' }), 'MALFORMED_RESPONSE'],
   [json([{ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-11-25' } }]), 'MALFORMED_RESPONSE'],
   [reply(200, JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-11-25' } }), { 'content-type': 'text/html' }),
@@ -168,6 +169,15 @@ it('reads an event stream whose last event ends without a blank line', async () 
   const stream = `data: ${JSON.stringify({ jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'only' }] } })}`;
   const { transport } = scripted([initialize(), accepted(), reply(200, stream, { 'content-type': 'text/event-stream' })]);
   expect(await listRemoteTools(endpoint, transport)).toEqual([{ name: 'only' }]);
+});
+
+// Ids are scoped to their sender, so a server's own request may reuse the id of the request it's answering.
+it.each([
+  { kind: 'a server request that reuses our id', first: { jsonrpc: '2.0', id: 2, method: 'roots/list' } },
+  { kind: 'a message with our id but no result or error', first: { jsonrpc: '2.0', id: 2 } },
+])('skips $kind, and takes the response that follows it', async ({ first }) => {
+  const { transport } = scripted([initialize(), accepted(), sse(first, { jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'get_issue' }] } })]);
+  expect(await listRemoteTools(endpoint, transport)).toEqual([{ name: 'get_issue' }]);
 });
 
 it('passes the listed tools through unchanged, for the store to check', async () => {

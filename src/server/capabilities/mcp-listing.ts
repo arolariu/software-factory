@@ -70,11 +70,13 @@ function eventData(stream: string): string[] {
   return events;
 }
 
-// The first JSON-RPC message in the reply whose id is the request's.
+// The first JSON-RPC response to request `id` in the reply. Ids are scoped to their sender, so a server's own requests and
+// notifications, which carry a `method`, are skipped even when their id is ours.
 function messageFor(reply: HttpReply, id: number): Record<string, unknown> {
   const mediaType = (reply.headers['content-type'] ?? '').replace(/;.*/s, '').trim().toLowerCase();
   const payloads = mediaType === 'text/event-stream' ? eventData(reply.body) : mediaType === 'application/json' ? [reply.body] : [];
-  const message = payloads.map(parseJson).find((item): item is Record<string, unknown> => isRecord(item) && item['id'] === id);
+  const message = payloads.map(parseJson).find((item): item is Record<string, unknown> =>
+    isRecord(item) && item['id'] === id && !('method' in item) && ('result' in item || 'error' in item));
   if (!message) throw new ListingFailure('MALFORMED_RESPONSE');
   return message;
 }
