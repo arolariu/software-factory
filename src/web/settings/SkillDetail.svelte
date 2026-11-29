@@ -1,0 +1,280 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { SkillDetail, SkillFile, SkillSaved, SkillVersionFiles } from '../../shared/api/capability-schemas.js';
+  import { safeMarkdown } from '../markdown.js';
+  import { problemCode, problemFields } from '../portal-read.js';
+  import { fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './capability-client.js';
+  import { lineDiff, type DiffLine } from './line-diff.js';
+  import SkillEditor from './SkillEditor.svelte';
+
+  const { id, onback, onopen }: { id: string; onback: () => void; onopen: (id: string) => void } = $props();
+
+  interface FileChange { path: string; lines: DiffLine[] | null | 'binary' }
+
+  const problems: Record<string, string> = {
+    INVALID_SKILL: 'The skill wasn\'t saved. Fix these problems, then try again.',
+    SKILL_CHANGED: 'A newer version was saved. Compare it, then edit again.',
+    SKILL_IN_USE: 'Remove it from your default loadouts first.',
+    SKILL_NAME_TAKEN: 'A skill with this name already exists. Choose another name.',
+  };
+  const lifetime = new AbortController();
+  const path = $derived(`/api/settings/skills/${encodeURIComponent(id)}`);
+  let detail = $state<SkillDetail>();
+  let shown = $state<SkillVersionFiles>();
+  let comparison = $state<{ before: SkillVersionFiles; after: SkillVersionFiles }>();
+  let editing = $state<{ baseVersion: number; files: SkillFile[] }>();
+  let copyName = $state('');
+  let busy = $state(false);
+  let status = $state('');
+  let alert = $state('');
+  let fields = $state<string[]>([]);
+  // The files of the latest save: a field problem points into them by index.
+  let sent: readonly SkillFile[] = [];
+
+  async function perform(action: () => Promise<void>) {
+    busy = true;
+    status = '';
+    alert = '';
+    fields = [];
+    try {
+      await action();
+    } catch (error) {
+      alert = problems[problemCode(error) ?? ''] ?? 'That action could not be completed. Check your session or try again.';
+      fields = problemFields(error).map((field) => fieldMessage(field, sent));
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function show(version: number) {
+    shown = await readStore<SkillVersionFiles>(`${path}/versions/${version}`, lifetime.signal);
+    comparison = undefined;
+  }
+
+  async function load() {
+    detail = await readStore<SkillDetail>(path, lifetime.signal);
+    await show(detail.skill.latestVersion);
+  }
+
+  onMount(() => {
+    void perform(load);
+    return () => lifetime.abort();
+  });
+
+  // Each path whose content differs, in path order. Text is compared line by line; a binary file only shows that it changed.
+  function fileChanges(before: SkillFile[], after: SkillFile[]): FileChange[] {
+    const byPath = (files: SkillFile[]) => new Map(files.map((file) => [file.path, file]));
+    const old = byPath(before);
+    const next = byPath(after);
+    return [...new Set([...old.keys(), ...next.keys()])].sort().flatMap((filePath) => {
+      const sides = [old.get(filePath), next.get(filePath)];
+      if (JSON.stringify(sides[0]) === JSON.stringify(sides[1])) return [];
+      const texts = sides.map((file) => file === undefined ? '' : 'text' in file ? file.text : undefined);
+      return [{ path: filePath, lines: texts.includes(undefined) ? 'binary' : lineDiff(texts[0]!, texts[1]!) }];
+    });
+  }
+
+  function compare(after: SkillVersionFiles) {
+    void perform(async () => {
+      comparison = { before: await readStore<SkillVersionFiles>(`${path}/versions/${after.version - 1}`, lifetime.signal), after };
+    });
+  }
+
+  // An edit starts from the latest version, whichever version is shown, and names it as the base of the save.
+  function edit(latest: number) {
+    void perform(async () => {
+      const { files } = await readStore<SkillVersionFiles>(`${path}/versions/${latest}`, lifetime.signal);
+      editing = { baseVersion: latest, files };
+    });
+  }
+
+  function save(baseVersion: number, files: SkillFile[], note: string) {
+    void perform(async () => {
+      sent = files;
+      const saved = (await sendStore<SkillSaved>(`${path}/versions`, 'POST', { baseVersion, files, ...(note ? { note } : {}) },
+        lifetime.signal))!;
+      editing = undefined;
+      detail = saved.detail;
+      await show(saved.version);
+      status = saved.created ? `Saved ${saved.detail.skill.name} v${saved.version}.`
+        : `Nothing changed: ${saved.detail.skill.name} v${saved.version} already has these files.`;
+    });
+  }
+
+  // Reloads, so that a version saved elsewhere meanwhile shows up and can be compared.
+  function cancelEdit() {
+    editing = undefined;
+    void perform(load);
+  }
+
+  function setArchived(action: 'archive' | 'restore') {
+    void perform(async () => {
+      detail = (await sendStore<SkillDetail>(`${path}/${action}`, 'POST', undefined, lifetime.signal))!;
+    });
+  }
+
+  function remove() {
+    void perform(async () => {
+      await sendStore(path, 'DELETE', undefined, lifetime.signal);
+      onback();
+    });
+  }
+
+  function duplicate(event: SubmitEvent) {
+    event.preventDefault();
+    void perform(async () => {
+      const saved = (await sendStore<SkillSaved>(`${path}/duplicate`, 'POST', { name: copyName }, lifetime.signal))!;
+      onopen(saved.detail.skill.id);
+    });
+  }
+</script>
+
+<section class="sheet skill" aria-labelledby="skill-heading">
+  <div class="skill-head">
+    <button type="button" class="quiet-action" onclick={onback}>Back to skills</button>
+    <div class="title">
+      <h2 class="sheet-title" id="skill-heading">{detail?.skill.name ?? 'Skill'}</h2>
+      {#if detail?.skill.origin === 'builtin'}<span class="chip">built-in</span>{/if}
+      {#if detail?.skill.archived}<span class="chip">archived</span>{/if}
+    </div>
+  </div>
+  {#if status}<p class="notice" role="status">{status}</p>{/if}
+  {#if alert}
+    <div class="notice" role="alert">
+      <p>{alert}</p>
+      {#if fields.length}<ul>{#each fields as message, index (index)}<li>{message}</li>{/each}</ul>{/if}
+    </div>
+  {/if}
+  {#if detail && shown}
+    {@const skill = detail.skill}
+    {@const version = shown}
+    {#if editing}
+      {@const base = editing.baseVersion}
+      <div class="group">
+        <h3>{`Edit ${skill.name}`}</h3>
+        <SkillEditor files={editing.files} saving={busy} onsave={(files, note) => save(base, files, note)} oncancel={cancelEdit} />
+      </div>
+    {:else}
+      {@const versions = detail.versions}
+      <div class="group toolbar">
+        <label class="version">Version
+          <select disabled={busy} onchange={(event) => {
+            const picked = versions[event.currentTarget.selectedIndex]!.version;
+            void perform(() => show(picked));
+          }}>
+            {#each versions as entry (entry.version)}
+              <option selected={entry.version === version.version}>{`v${entry.version}`}</option>
+            {/each}
+          </select>
+        </label>
+        {#if skill.origin === 'owner'}
+          <button class="primary" type="button" disabled={busy} onclick={() => edit(skill.latestVersion)}>Edit</button>
+          {#if skill.archived}
+            <button type="button" disabled={busy} onclick={() => setArchived('restore')}>Restore</button>
+          {:else}
+            <button type="button" disabled={busy} onclick={() => setArchived('archive')}>Archive</button>
+          {/if}
+          <button class="danger-action" type="button" disabled={busy} onclick={remove}>Delete</button>
+        {:else}
+          <p>Built-in skills are read-only. Duplicate one to change it.</p>
+        {/if}
+        <form onsubmit={duplicate}>
+          <label>Name for the copy <input bind:value={copyName} required maxlength="64" autocomplete="off" spellcheck="false" /></label>
+          <button type="submit" disabled={busy}>Duplicate</button>
+        </form>
+      </div>
+      <div class="group">
+        <h3>Files</h3>
+        <ul class="files">{#each version.files as file (file.path)}<li>{file.path}</li>{/each}</ul>
+      </div>
+      <div class="group">
+        <div class="history-head">
+          <h3>History</h3>
+          {#if version.version > 1}
+            <button type="button" disabled={busy} onclick={() => compare(version)}>{`Compare v${version.version - 1} → v${version.version}`}</button>
+          {/if}
+        </div>
+        <ol class="history">
+          {#each versions as entry (entry.version)}
+            <li>
+              <strong>{`v${entry.version}`}</strong>
+              <time datetime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString()}</time>
+              {#if entry.note}<span>{`“${entry.note}”`}</span>{/if}
+              {#if entry.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(entry.hiddenCharacters)}</span>{/if}
+            </li>
+          {/each}
+        </ol>
+      </div>
+      {#if comparison}
+        <div class="group comparison">
+          <h3>{`Changes from v${comparison.before.version} to v${comparison.after.version}`}</h3>
+          {#each fileChanges(comparison.before.files, comparison.after.files) as change (change.path)}
+            <div class="change">
+              <h4>{change.path}</h4>
+              {#if change.lines === 'binary'}
+                <p class="muted">Binary file changed.</p>
+              {:else if change.lines === null}
+                <p class="muted">Too large to compare</p>
+              {:else}
+                <div class="diff">
+                  {#each change.lines as line, index (index)}
+                    {#if line.kind === 'added'}<ins>{line.text}</ins>{:else if line.kind === 'removed'}<del>{line.text}</del>{:else}<span>{line.text}</span>{/if}
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <div class="group">
+        <h3>Frontmatter</h3>
+        <dl class="frontmatter">
+          <dt>Name</dt><dd>{version.frontmatter.name}</dd>
+          <dt>Description</dt><dd>{version.frontmatter.description}</dd>
+          {#if version.frontmatter.license !== undefined}<dt>License</dt><dd>{version.frontmatter.license}</dd>{/if}
+          {#if version.frontmatter.compatibility !== undefined}<dt>Compatibility</dt><dd>{version.frontmatter.compatibility}</dd>{/if}
+          {#each Object.entries(version.frontmatter.metadata ?? {}) as [key, value] (key)}<dt>{`Metadata: ${key}`}</dt><dd>{value}</dd>{/each}
+          {#if version.frontmatter.allowedTools !== undefined}
+            <dt>Allowed tools</dt>
+            <dd>{version.frontmatter.allowedTools}<span class="muted">Advisory: only a role's loadout grants tools.</span></dd>
+          {/if}
+        </dl>
+        <h3>SKILL.md</h3>
+        <div class="skill-body">{@html safeMarkdown(version.body)}</div>
+      </div>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  .skill { max-inline-size: 60rem; overflow-wrap: anywhere; }
+  .skill-head { display: grid; justify-items: start; gap: .35rem; padding: .8rem 1.25rem 1rem; background: var(--quiet); border-radius: var(--radius) var(--radius) 0 0; }
+  .skill-head .quiet-action { padding-inline: 0; }
+  .title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+  .title h2 { font-family: var(--mono); }
+  .notice p { margin: 0; }
+  .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
+  .group { padding: .8rem 1.25rem; border-top: 1px solid var(--line); }
+  h3 { margin: 0 0 .5rem; font-size: 1rem; }
+  h4 { margin: .8rem 0 .3rem; font: 650 .9rem/1.4 var(--mono); }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+  .toolbar p { flex-basis: 100%; margin: 0; color: var(--muted); }
+  .version, form label { display: grid; gap: .25rem; color: var(--muted); font-weight: 600; }
+  form { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-inline-start: auto; }
+  .files, .history { margin: 0; padding: 0; list-style: none; }
+  .files li { font-family: var(--mono); padding-block: .2rem; }
+  .history-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+  .history li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; padding-block: .35rem; border-top: 1px solid var(--line); }
+  .history time { color: var(--muted); font-size: .86rem; }
+  .flag { border-color: var(--question); color: var(--question); background: var(--question-surface); }
+  .diff { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); font: .85rem/1.5 var(--mono); }
+  .diff > * { display: block; min-block-size: 1.5em; padding-inline: .6rem; white-space: pre-wrap; }
+  .diff ins { background: var(--selection); }
+  .diff del { background: var(--danger-surface); color: var(--danger); }
+  .frontmatter { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem 1rem; margin: 0 0 1rem; }
+  .frontmatter dt { color: var(--muted); font-weight: 600; }
+  .frontmatter dd { margin: 0; }
+  .frontmatter dd span { display: block; font-size: .86rem; }
+  .skill-body { padding: .65rem .9rem; border: 1px solid var(--line); border-radius: var(--radius); }
+  @media (max-width: 480px) { .skill-head, .group { padding-inline: .85rem; } }
+</style>

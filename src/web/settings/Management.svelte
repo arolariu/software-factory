@@ -267,6 +267,11 @@
         <a href="https://github.com/arolariu/software-factory#check-copilot-access">Read about the operator access check</a>
       {/if}
     </div>
+    <div class="group">
+      <h3>Agent capabilities</h3>
+      <p>Manage the skills agents can load. Every save keeps a version, and built-in skills stay read-only.</p>
+      <a href="/settings/skills">Skills</a>
+    </div>
   {:else if setup}
     <div class="group approval">
     {#if setup.state === 'unclaimed' && !paired}

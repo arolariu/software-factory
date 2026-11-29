@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { opaqueIdSegment } from '../shared/api/opaque-id.js';
   import Management from './settings/Management.svelte';
+  import SkillsPage from './settings/SkillsPage.svelte';
   import Workbench from './Workbench.svelte';
   import ActiveSessions from './ActiveSessions.svelte';
   import Statistics from './Statistics.svelte';
@@ -10,10 +11,11 @@
   let build: { revision: string | null; builtAt: string | null; runUrl: string | null } | null = $state(null);
   const path = location.pathname;
   const management = path === '/setup' || path === '/settings/factory';
+  const settingsPage = management || path === '/settings/skills';
   const saved = sessionStorage.getItem('factory.last-workbench') ?? '';
   const savedPane = new RegExp(`^/connections/${opaqueIdSegment}/(?:issues|pull-requests)\\?state=(?:open|closed|active)$`);
   const repositoriesHref = savedPane.test(saved.replace(/%3a/gi, ':')) ? saved.replace(/:|%3a/gi, '%3A') : '/';
-  const activeSection = management ? '/setup' : ['/active-sessions', '/statistics'].includes(path) ? path : repositoriesHref;
+  const activeSection = settingsPage ? '/setup' : ['/active-sessions', '/statistics'].includes(path) ? path : repositoriesHref;
   const links = [
     { href: repositoriesHref, label: 'Repositories', icon: 'M2 5h5l2 2h13v13H2z' },
     { href: '/active-sessions', label: 'Active Sessions', icon: 'M3 12h4l3-7 4 14 3-7h4' },
@@ -74,6 +76,8 @@
   <h1>Software Factory</h1>
   {#if management}
     <Management />
+  {:else if path === '/settings/skills'}
+    <SkillsPage />
   {:else if path === '/active-sessions'}
     <ActiveSessions />
   {:else if path === '/statistics'}

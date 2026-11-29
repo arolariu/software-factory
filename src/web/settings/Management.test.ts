@@ -183,6 +183,20 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
   expect(pair?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
 });
 
+it('links the owner to the skill store', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/api/setup/status') return json({ state: 'claimed', pairingAvailable: false, signInAvailable: false });
+    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/settings/instance') return json({ version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: false });
+    if (path === '/api/connections') return json({ items: [] });
+    return json({ revision: null, builtAt: null, runUrl: null });
+  }));
+  const root = mountSetup();
+  await vi.waitFor(() => expect(root.textContent).toContain('Signed in as Owner'));
+  const section = [...root.querySelectorAll('h3')].find((heading) => heading.textContent === 'Agent capabilities')?.parentElement;
+  expect(section?.querySelector('a[href="/settings/skills"]')?.textContent).toBe('Skills');
+});
+
 it('makes an unavailable setup visible without exposing the response body', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path) => path === '/api/build'
     ? json({ revision: null, builtAt: null, runUrl: null }) : new Response('private detail', { status: 503 })));

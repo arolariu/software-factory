@@ -1,21 +1,28 @@
-import type { ApiDto } from '../shared/api/schemas.js';
+import type { ApiProblem } from '../shared/api/schemas.js';
 
-class PortalReadError extends Error {
+export class PortalReadError extends Error {
   readonly code: string;
   readonly status: number;
-  constructor(code: string, status: number) {
+  readonly fields: { field: string; code: string }[];
+  readonly existingId: string | undefined;
+  constructor(code: string, status: number, fields: { field: string; code: string }[] = [], existingId?: string) {
     super(code);
     this.code = code;
     this.status = status;
+    this.fields = fields;
+    this.existingId = existingId;
+  }
+
+  // The error for a failed response, from its problem body when it has one.
+  static async from(response: Response): Promise<PortalReadError> {
+    const body = await response.json().catch(() => undefined) as ApiProblem | undefined;
+    return new PortalReadError(body?.code ?? '', response.status, body?.fields, body?.existingId);
   }
 }
 
 export async function readPortal<T>(url: string, signal: AbortSignal, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, signal });
-  if (!response.ok) {
-    const body = await response.json().catch(() => undefined) as ApiDto<'problem'> | undefined;
-    throw new PortalReadError(body?.code ?? '', response.status);
-  }
+  if (!response.ok) throw await PortalReadError.from(response);
   return await response.json() as T;
 }
 
@@ -30,6 +37,10 @@ export function accessProblem(error: unknown) {
 
 export function problemCode(error: unknown) {
   return error instanceof PortalReadError ? error.code : undefined;
+}
+
+export function problemFields(error: unknown) {
+  return error instanceof PortalReadError ? error.fields : [];
 }
 
 export function requestVersion() {

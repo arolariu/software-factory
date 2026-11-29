@@ -163,6 +163,8 @@ src/web/**
 !src/web/IssueTaskLaunch.svelte
 !src/web/Workbench.test.ts
 !src/web/portal-read.ts
+!src/web/markdown.ts
+!src/web/markdown.test.ts
 !src/web/ActiveSessions.svelte
 !src/web/ActiveSessions.test.ts
 !src/web/Statistics.svelte
@@ -173,6 +175,14 @@ src/web/**
 src/web/settings/**
 !src/web/settings/Management.svelte
 !src/web/settings/Management.test.ts
+!src/web/settings/capability-client.ts
+!src/web/settings/capability-client.test.ts
+!src/web/settings/line-diff.ts
+!src/web/settings/line-diff.test.ts
+!src/web/settings/SkillsPage.svelte
+!src/web/settings/SkillsPage.test.ts
+!src/web/settings/SkillDetail.svelte
+!src/web/settings/SkillEditor.svelte
 !src/web/AppShell.test.ts
 !src/web/AppShell.e2e.test.ts
 !scripts/

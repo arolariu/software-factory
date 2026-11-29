@@ -1,9 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import DOMPurify from 'dompurify';
-  import { marked } from 'marked';
   import type { ApiDto } from '../shared/api/schemas.js';
+  import { safeMarkdown, sanitizeHtml } from './markdown.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from './portal-read.js';
   import IssueTaskLaunch, { type StartAttempt } from './IssueTaskLaunch.svelte';
 
@@ -176,11 +175,7 @@
   }
 
   function providerMarkup(body: ApiDto<'issue'>['description']) {
-    const html = body.format === 'markdown' ? marked.parse(body.content, { async: false }) : body.content;
-    return DOMPurify.sanitize(html, {
-      ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td'],
-      ALLOWED_ATTR: ['href', 'title'], ALLOWED_URI_REGEXP: /^https?:\/\//i, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
-    });
+    return body.format === 'markdown' ? safeMarkdown(body.content) : sanitizeHtml(body.content);
   }
 
   async function sync(repo: Connection) {
