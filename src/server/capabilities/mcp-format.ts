@@ -56,6 +56,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 // Stored text is UTF-8 without NUL.
 const storable = (text: string) => text.isWellFormed() && !text.includes('\u0000');
+// Literal values' keys and `${input:id}` ids become secret names in upper case, with `-` and `.` turned into `_`.
+const secretNameFor = (text: string) => text.toUpperCase().replace(/[-.]/g, '_');
+const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+// Node's https.request takes only tab, U+0020–U+007E and U+0080–U+00FF in a header value, so no CR, LF, other C0 control or DEL.
+const headerValuePattern = /^[\t\u0020-\u007E\u0080-\u00FF]*$/;
 
 // The names of the `${NAME}` references in `text`, or undefined when a `${` opens anything else.
 function referenceNames(text: string): string[] | undefined {
@@ -82,13 +87,13 @@ function readText(field: string, value: unknown, code: string, report: Report, v
   return typeof value === 'string' ? value : '';
 }
 
-// Arguments, environment values and header values may hold `${NAME}` references.
-function readSettingValue(field: string, value: unknown, report: Report): string {
-  if (typeof value === 'string') {
-    return readText(field, value, 'REFERENCE_UNSUPPORTED', report, (text) => referenceNames(text) !== undefined);
-  }
-  report(field, 'TEXT_INVALID');
-  return '';
+// Arguments, environment values and header values may hold `${NAME}` references. Returns undefined when it reports.
+function readSettingValue(field: string, value: unknown, header: boolean, report: Report): string | undefined {
+  if (typeof value !== 'string' || !storable(value)) report(field, 'TEXT_INVALID');
+  else if (header && !headerValuePattern.test(value)) report(field, 'HEADER_INVALID');
+  else if (referenceNames(value) === undefined) report(field, 'REFERENCE_UNSUPPORTED');
+  else return value;
+  return undefined;
 }
 
 function readArgs(args: unknown, report: Report): string[] {
@@ -96,21 +101,28 @@ function readArgs(args: unknown, report: Report): string[] {
     report('args', 'TEXT_INVALID');
     return [];
   }
-  return args.map((arg: unknown, index) => readSettingValue(`args[${index}]`, arg, report));
+  return args.map((arg: unknown, index) => readSettingValue(`args[${index}]`, arg, false, report) ?? '');
 }
 
+// Leaves out the entries it reports, so an import never takes a literal secret from an invalid entry.
 function readEntries(field: 'env' | 'headers', entries: unknown, report: Report): Record<string, string> {
   if (!isRecord(entries)) {
     report(field, 'TEXT_INVALID');
     return {};
   }
-  return Object.fromEntries(Object.entries(entries).map(([key, value]) => {
+  const header = field === 'headers';
+  const valid: [string, string][] = [];
+  for (const [key, value] of Object.entries(entries)) {
     const location = `${field}.${key}`;
     if (!storable(key)) report(location, 'TEXT_INVALID');
     else if (key.includes('${')) report(location, 'REFERENCE_UNSUPPORTED');
-    else return [key, readSettingValue(location, value, report)];
-    return [key, ''];
-  }));
+    else if (header && !headerNamePattern.test(key)) report(location, 'HEADER_INVALID');
+    else {
+      const text = readSettingValue(location, value, header, report);
+      if (text !== undefined) valid.push([key, text]);
+    }
+  }
+  return Object.fromEntries(valid);
 }
 
 function readSettings(transport: ServerDefinition['transport'], settings: unknown, report: Report): LocalSettings | RemoteSettings {
@@ -189,8 +201,7 @@ export function secretReferences(settings: LocalSettings | RemoteSettings): stri
 // VS Code writes `${env:NAME}`, which becomes `${NAME}`, and `${input:id}`, which becomes `${ID}`.
 function withSecretReferences(value: unknown): unknown {
   if (typeof value !== 'string') return value;
-  return value.replace(/\$\{(env|input):([^}]*)\}/g, (_, kind: string, id: string) =>
-    `\${${kind === 'env' ? id : id.toUpperCase().replace(/[-.]/g, '_')}}`);
+  return value.replace(/\$\{(env|input):([^}]*)\}/g, (_, kind: string, id: string) => `\${${kind === 'env' ? id : secretNameFor(id)}}`);
 }
 
 const withSecretReferenceValues = (entries: unknown) => isRecord(entries)
@@ -204,25 +215,28 @@ function declaredToolNames(tools: unknown): unknown {
 }
 
 // Moves each literal environment or header value into a secret named after its key, and leaves a reference in its place.
-function moveLiteralSecrets(definition: ServerDefinition, keepPlain: readonly KeptPlain[]): ImportedServer {
+// Equal values share a secret; the key itself stays as written.
+function moveLiteralSecrets(definition: ServerDefinition, keepPlain: readonly KeptPlain[], report: Report): ImportedServer {
   const { settings } = definition;
   const remote = 'url' in settings;
   const kind = remote ? 'header' : 'env';
   const secretValues = new Map<string, string>();
   const literalSecrets: ImportedServer['literalSecrets'] = [];
   const written = remote ? settings.headers : settings.env;
-  const entries = collect((report) => Object.fromEntries(Object.entries(written).map(([key, value]) => {
+  const entries = Object.fromEntries(Object.entries(written).map(([key, value]) => {
     if (value.includes('${') || keepPlain.some((kept) => kept.kind === kind && kept.key === key)) return [key, value];
-    const secretName = remote ? key.toUpperCase().replaceAll('-', '_') : key;
+    const location = `${remote ? 'headers' : 'env'}.${key}`;
+    const secretName = secretNameFor(key);
     const taken = secretValues.get(secretName);
-    if (!secretNamePattern.test(secretName) || (taken !== undefined && taken !== value)) {
-      report(`${remote ? 'headers' : 'env'}.${key}`, 'REFERENCE_UNSUPPORTED');
-      return [key, value];
+    if (!secretNamePattern.test(secretName)) report(location, 'SECRET_NAME_INVALID');
+    else if (taken !== undefined && taken !== value) report(location, 'SECRET_NAME_CONFLICT');
+    else {
+      secretValues.set(secretName, value);
+      literalSecrets.push({ kind, key, secretName });
+      return [key, `\${${secretName}}`];
     }
-    secretValues.set(secretName, value);
-    literalSecrets.push({ kind, key, secretName });
-    return [key, `\${${secretName}}`];
-  })));
+    return [key, value];
+  }));
   return {
     definition: { ...definition, settings: remote ? { ...settings, headers: entries } : { ...settings, env: entries } },
     secretValues: Object.fromEntries(secretValues),
@@ -230,23 +244,24 @@ function moveLiteralSecrets(definition: ServerDefinition, keepPlain: readonly Ke
   };
 }
 
-function importServer(name: string, entry: unknown, keepPlain: readonly KeptPlain[]): ImportedServer {
+// The result is meaningful only when nothing was reported.
+function importServer(key: string, entry: unknown, keepPlain: readonly KeptPlain[], report: Report): ImportedServer {
   const { type, command, args, env, url, headers, timeout, tools }: Record<string, unknown> = isRecord(entry) ? entry : {};
   const transport = type === 'stdio' ? 'local' : type ?? (url === undefined ? 'local' : 'http');
-  const definition = validateServerDefinition({
-    name,
+  const definition = readDefinition({
+    name: key,
     transport,
     settings: transport === 'local'
       ? { command, args: Array.isArray(args) ? args.map(withSecretReferences) : args, env: withSecretReferenceValues(env) }
       : { url, headers: withSecretReferenceValues(headers) },
     timeoutMs: timeout,
     declaredTools: declaredToolNames(tools),
-  });
-  return moveLiteralSecrets(definition, keepPlain.filter((kept) => kept.server === name));
+  }, report);
+  return moveLiteralSecrets(definition, keepPlain, report);
 }
 
-// Accepts the `mcpServers` shape of the Copilot CLI and SDK, and the `servers` shape of VS Code. Stops at the first
-// invalid server.
+// Accepts the `mcpServers` shape of the Copilot CLI and SDK, and the `servers` shape of VS Code. Checks every server, and
+// prefixes each server's fields with `servers.<key>.` whichever shape the input used.
 export function parseImport(json: string, keepPlain: readonly KeptPlain[] = []): ImportedServer[] {
   let config: unknown;
   try {
@@ -258,5 +273,6 @@ export function parseImport(json: string, keepPlain: readonly KeptPlain[] = []):
   if (!isRecord(servers) || Object.keys(servers).length === 0) {
     throw new ServerInvalid([{ field: 'json', code: 'SERVERS_MISSING' }]);
   }
-  return Object.entries(servers).map(([name, entry]) => importServer(name, entry, keepPlain));
+  return collect((report) => Object.entries(servers).map(([key, entry]) => importServer(key, entry,
+    keepPlain.filter((kept) => kept.server === key), (field, code) => report(`servers.${key}.${field}`, code))));
 }
