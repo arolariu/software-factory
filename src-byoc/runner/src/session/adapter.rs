@@ -518,8 +518,9 @@ fn answer(role: Role, data: &PermissionRequestData, gate: &ToolGate) -> Decision
 
 /// What a permission request asks for, in the policy's terms: one or more permissions, which must
 /// all be allowed. A read or a write asks for the path it names and, when the runtime resolved
-/// the path, for the file that it really is, after links. A request that it can't read asks for
-/// [`Permission::Other`].
+/// the path, for the file that it really is, after links. A write also asks for every path that
+/// its file edits name, so both ends of a move and every file of a patch are checked. A request
+/// that it can't read, file edits included, asks for [`Permission::Other`].
 ///
 /// `data` is what copilot-sdk gives the permission handler: the request's own fields, with the
 /// whole `permission.requested` event, which holds the request as `permissionRequest`, in `extra`.
@@ -529,9 +530,13 @@ fn permissions(data: &PermissionRequestData) -> Vec<Permission> {
     let paths = |key: &str| [text(key), text("resolvedPath")].into_iter().flatten();
     let asked: Vec<Permission> = match data.kind {
         Some(PermissionRequestKind::Shell) => vec![Permission::Shell],
-        Some(PermissionRequestKind::Write) => paths("fileName")
-            .map(|path| Permission::Write { path })
-            .collect(),
+        Some(PermissionRequestKind::Write) => match edited_paths(request) {
+            Some(edited) => paths("fileName")
+                .chain(edited)
+                .map(|path| Permission::Write { path })
+                .collect(),
+            None => vec![Permission::Other],
+        },
         Some(PermissionRequestKind::Read) => paths("path")
             .map(|path| Permission::Read { path })
             .collect(),
@@ -554,6 +559,33 @@ fn permissions(data: &PermissionRequestData) -> Vec<Permission> {
     } else {
         asked
     }
+}
+
+/// The paths that a write's file edits name: each edit's `before`, then its `after`. A new file
+/// has no `before`, and a deleted one no `after`; a move has both, with different paths. A write
+/// without file edits names none here. `None` when an edit, a side or a path is there but can't be
+/// read.
+fn edited_paths(request: &Value) -> Option<Vec<String>> {
+    let edits = match request.get("fileEdits") {
+        None | Some(Value::Null) => return Some(Vec::new()),
+        Some(edits) => edits.as_array()?,
+    };
+    let mut paths = Vec::new();
+    for edit in edits {
+        let edit = edit.as_object()?;
+        let sides: Vec<&Value> = ["before", "after"]
+            .into_iter()
+            .filter_map(|side| edit.get(side).filter(|side| !side.is_null()))
+            .collect();
+        // Every edit has at least one side.
+        if sides.is_empty() {
+            return None;
+        }
+        for side in sides {
+            paths.push(side.get("path")?.as_str()?.to_owned());
+        }
+    }
+    Some(paths)
 }
 
 /// Answers the questions of the runtime's built-in `ask_user` tool with the requester's answers.

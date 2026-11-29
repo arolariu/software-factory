@@ -10,7 +10,7 @@ use copilot_sdk::{
     session_events::{
         PermissionRequest, PermissionRequestCustomTool, PermissionRequestMcp,
         PermissionRequestRead, PermissionRequestShell, PermissionRequestUrl,
-        PermissionRequestWrite,
+        PermissionRequestWrite, PermissionWriteFileContent, PermissionWriteFileEdit,
     },
     types::SessionId,
 };
@@ -56,6 +56,18 @@ fn write_through_the_link() -> PermissionRequestData {
     }))
 }
 
+/// A file edit that a write previews. A new file has no `before`, and a deleted one no `after`.
+fn edit(before: Option<&str>, after: Option<&str>) -> PermissionWriteFileEdit {
+    let side = |path: &str| PermissionWriteFileContent {
+        content: "fn main() {}\n".to_owned(),
+        path: path.to_owned(),
+    };
+    PermissionWriteFileEdit {
+        before: before.map(side),
+        after: after.map(side),
+    }
+}
+
 fn write(path: &str) -> Permission {
     Permission::Write {
         path: path.to_owned(),
@@ -78,6 +90,26 @@ fn maps_writes_and_reads_to_their_paths_and_resolved_paths() {
     assert_eq!(
         permissions(&write_through_the_link()),
         [write(LINK), write(RUNTIME_CONFIG)]
+    );
+
+    // A move names its source only among its file edits: `fileName` is where the file goes. Every
+    // path that the request names is asked for: `fileName`, then each edit's `before` and `after`.
+    let moved = sent(PermissionRequest::Write(PermissionRequestWrite {
+        file_name: "/workspace/src/new.rs".to_owned(),
+        intention: "Move and update file".to_owned(),
+        file_edits: Some(vec![edit(
+            Some("/workspace/src/old.rs"),
+            Some("/workspace/src/new.rs"),
+        )]),
+        ..PermissionRequestWrite::default()
+    }));
+    assert_eq!(
+        permissions(&moved),
+        [
+            write("/workspace/src/new.rs"),
+            write("/workspace/src/old.rs"),
+            write("/workspace/src/new.rs")
+        ]
     );
 
     let read_through_the_link = sent(PermissionRequest::Read(PermissionRequestRead {
@@ -146,6 +178,15 @@ fn maps_what_it_cannot_read_to_other() {
         json!({"kind": "read", "intention": "Read the notes."}),
         json!({"kind": "mcp", "serverName": "docs"}),
         json!({"kind": "custom-tool", "toolDescription": "Reports progress."}),
+        // Writes with a readable `fileName` but file edits that it can't read: not a list, an
+        // edit that isn't an object, an edit with neither side, a side that isn't an object, a
+        // side without a path, and a path that isn't text.
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": "/etc/passwd"}),
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": ["/etc/passwd"]}),
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{}]}),
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{"after": "/etc/passwd"}]}),
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{"after": {"content": ""}}]}),
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{"before": {"path": 7, "content": ""}}]}),
     ] {
         assert_eq!(
             permissions(&asked(request.clone())),
@@ -170,6 +211,33 @@ fn denies_an_implementer_write_through_a_link_out_of_the_workspace() {
         ..PermissionRequestWrite::default()
     }));
     assert_eq!(answer(Role::Implementer, &direct, &gate), Decision::Allow);
+}
+
+#[test]
+fn denies_an_implementer_patch_that_edits_a_file_out_of_the_workspace() {
+    let gate = ToolGate::new(Role::Implementer, vec![], vec![]);
+    // A patch that edits `main.rs` and creates a second file.
+    let patch = |second: &str| {
+        sent(PermissionRequest::Write(PermissionRequestWrite {
+            file_name: "/workspace/src/main.rs".to_owned(),
+            file_edits: Some(vec![
+                edit(
+                    Some("/workspace/src/main.rs"),
+                    Some("/workspace/src/main.rs"),
+                ),
+                edit(None, Some(second)),
+            ]),
+            ..PermissionRequestWrite::default()
+        }))
+    };
+    assert_eq!(
+        answer(Role::Implementer, &patch(RUNTIME_CONFIG), &gate),
+        Decision::Deny(format!("{RUNTIME_CONFIG:?} is outside /workspace"))
+    );
+    assert_eq!(
+        answer(Role::Implementer, &patch("/workspace/src/lib.rs"), &gate),
+        Decision::Allow
+    );
 }
 
 /// Hooks that let every tool through, in place of a proof's failing hooks.
