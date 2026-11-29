@@ -17,11 +17,19 @@
 
   const navigation = createNavigation();
   const route = $derived(routeOf(navigation.url));
+  const address = $derived(navigation.url.href);
   const pageKey = $derived(`${route.page}:${navigation.visit}`);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
   let connections = $state.raw<readonly Connection[] | null>(null);
   let remembered = $state(sessionStorage.getItem(scopeStorageKey));
-  const resolved = $derived(resolveScope({ route, requested: requestedScope(navigation.url, route), stored: remembered, connections }));
+  // The scope this history entry showed, so Back and Forward bring it back; undefined when the shell hasn't recorded one on it.
+  const recorded = $derived.by(() => {
+    const entry = (navigation.state ?? {}) as { scope?: unknown };
+    return typeof entry.scope === 'string' || entry.scope === null ? entry.scope : undefined;
+  });
+  const resolved = $derived(resolveScope({
+    route, requested: requestedScope(navigation.url, route), stored: recorded === undefined ? remembered : recorded, connections,
+  }));
   const scope = $derived(resolved.repoId);
   const scopeName = $derived(connections?.find((connection) => connection.repoId === scope)?.name ?? null);
   const hrefs = $derived.by(() => {
@@ -53,14 +61,14 @@
 
   function setScope(repoId: string | null) {
     remember(repoId);
+    const entry = { scope: repoId };
     const { view, scoped } = route;
-    if (view) {
-      const target = connections?.find((connection) => connection.repoId === repoId);
-      if (target) navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined));
-    } else if (scoped) {
-      const canonical = canonicalUrl(navigation.url, route, repoId);
-      if (canonical) navigation.go(canonical.href, { remount: false });
-    }
+    const target = view && connections?.find((connection) => connection.repoId === repoId);
+    const canonical = scoped ? canonicalUrl(navigation.url, route, repoId) : null;
+    if (view && target) navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { state: entry });
+    else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
+    // A page that stays records the choice on its own entry, whose recorded scope would otherwise win.
+    else navigation.go(location.href, { replace: true, remount: false, state: entry });
   }
 
   function intercept(event: MouseEvent) {
@@ -90,8 +98,10 @@
     document.title = `${route.title} · Software Factory`;
   });
 
+  // A navigation closes the narrow-window rail; recording the scope on the current entry isn't one.
   $effect(() => {
-    void navigation.url;
+    void address;
+    void navigation.visit;
     railOpen = false;
   });
 
@@ -111,8 +121,11 @@
     const { repoId, unknown } = resolved;
     if (unknown) unknownRepository = true;
     if (repoId !== remembered) remember(repoId);
+    // The entry records the scope it shows. Then the next run finds it recorded, and the address canonical, so it stops.
     const canonical = canonicalUrl(navigation.url, route, repoId);
-    if (canonical) navigation.go(canonical.href, { replace: true, remount: false });
+    if (canonical || recorded !== repoId) {
+      navigation.go(canonical?.href ?? location.href, { replace: true, remount: false, state: { scope: repoId } });
+    }
   });
 
   onMount(() => {

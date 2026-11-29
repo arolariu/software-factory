@@ -434,6 +434,54 @@ it('restores the scope with Back', async () => {
   expect(scopeLabel()).toBe('All repositories');
 });
 
+it('brings All back with Back, and the repository with Forward', async () => {
+  show('/statistics', undefined, connected());
+  await expect.element(railLink('Issues')).toHaveAttribute('href', '/connections/a/issues?state=open');
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/statistics?repo=rb');
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  history.back();
+  await expect.poll(scopeLabel).toBe('All repositories');
+  expect(where()).toBe('/statistics');
+  expect(sessionStorage.getItem('factory.scope')).toBeNull();
+  history.forward();
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  expect(where()).toBe('/statistics?repo=rb');
+  expect(sessionStorage.getItem('factory.scope')).toBe('rb');
+});
+
+it('brings back All on a workbench page seen under All', async () => {
+  show('/connections/a/issues?state=open', undefined, connected());
+  const tabs = page.getByRole('navigation', { name: 'Repositories' });
+  await expect.element(tabs).toBeVisible();
+  await expect.element(railLink('Issues')).toHaveAttribute('href', '/connections/a/issues?state=open');
+  await railLink('Insights').click();
+  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/statistics?repo=rb');
+  history.back();
+  await expect.poll(where).toBe('/statistics');
+  history.back();
+  await expect.poll(where).toBe('/connections/a/issues?state=open');
+  await expect.element(tabs).toBeVisible();
+  await expect.element(page.getByText('All repositories · showing catalog-api', { exact: true })).toBeVisible();
+  expect(scopeLabel()).toBe('All repositories');
+});
+
+it('keeps the narrow-window rail open while the scope settles', async () => {
+  await page.viewport(700, 720);
+  const reply = connected();
+  let answer: (response: Response) => void = () => {};
+  show('/statistics', undefined, (url) => url === '/api/connections' ? new Promise<Response>((resolve) => { answer = resolve; }) : reply(url));
+  const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
+  const insights = page.getByRole('link', { name: 'Insights', includeHidden: true });
+  await menu.click();
+  await expect.element(insights).toBeVisible();
+  answer(Response.json({ items: [catalog, portal] }));
+  await expect.poll(() => history.state).toEqual({ scope: null });
+  await expect.element(insights).toBeVisible();
+});
+
 it('remembers a scope chosen on a page the scope does not narrow', async () => {
   show('/settings/skills', undefined, connected());
   await expect.poll(scopeLabel).toBe('All repositories');
