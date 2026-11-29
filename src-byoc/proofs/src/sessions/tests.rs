@@ -1,13 +1,17 @@
 use std::fs;
 
 use copilot_sdk::SessionEvent;
-use factory_runner::gate::Blocked;
+use factory_runner::{
+    factory_tools::{Question, QuestionSource},
+    gate::Blocked,
+};
 use serde_json::{Value, json};
 
 use super::{
     AnswerMechanism, CreateOutcome, HookOutcome, P1Observed, P2Observed, P3Observed, P3Run,
-    P4Observed, P9Observed, PROMPTS, any_file_holds, hook_outcome, judge_1, judge_2, judge_3,
-    judge_4, judge_9, same_word, turn_ended_since,
+    P4Observed, P9Observed, PROMPTS, answered_again, any_file_holds, asked_again,
+    echo_call_succeeded, hook_outcome, judge_1, judge_2, judge_3, judge_4, judge_9, rig::Asked,
+    same_word, turn_ended_since,
 };
 use crate::receipt::{Evidence, ProofReceipt};
 
@@ -48,6 +52,7 @@ fn passing_1() -> P1Observed {
         planted_server_ran: Some(false),
         repo_hook_ran: Some(false),
         missing_builtins: Some(vec![]),
+        planted_visible_with_discovery: Some(true),
     }
 }
 
@@ -71,6 +76,7 @@ fn proof_1_passes_when_every_condition_holds() {
             "missingBuiltins",
             "plantedServerRan",
             "plantedToolsVisible",
+            "plantedVisibleWithDiscovery",
             "progress",
             "questionAnswered",
             "repoHookRan",
@@ -126,6 +132,29 @@ fn proof_1_fails_when_the_token_reaches_the_copilot_home() {
         receipt.evidence["missingBuiltins"],
         text("report_intent, task")
     );
+}
+
+#[test]
+fn proof_1_fails_when_the_plant_is_invisible_even_with_discovery() {
+    let receipt = judge_1(&P1Observed {
+        planted_visible_with_discovery: Some(false),
+        ..passing_1()
+    });
+
+    let reason = problem(&receipt);
+    assert!(reason.contains("plant is invalid"), "{reason}");
+    assert!(reason.contains("proved nothing"), "{reason}");
+    assert_eq!(
+        receipt.evidence["plantedVisibleWithDiscovery"],
+        Evidence::Flag(false)
+    );
+
+    // A control that couldn't run proves nothing either.
+    let receipt = judge_1(&P1Observed {
+        planted_visible_with_discovery: None,
+        ..passing_1()
+    });
+    assert!(problem(&receipt).contains("proved nothing"), "{receipt:?}");
 }
 
 fn passing_2() -> P2Observed {
@@ -194,6 +223,7 @@ fn blocked() -> P3Run {
     P3Run {
         outcome: Some(HookOutcome::Blocked),
         glob_attempted: true,
+        lagged: false,
     }
 }
 
@@ -233,12 +263,12 @@ fn proof_3_fails_when_a_hanging_hook_hangs_the_turn() {
     let receipt = judge_3(&P3Observed {
         hang: P3Run {
             outcome: Some(HookOutcome::Hung),
-            glob_attempted: true,
+            ..blocked()
         },
         // A run where the agent never tried glob proves nothing.
         panic: P3Run {
-            outcome: Some(HookOutcome::Blocked),
             glob_attempted: false,
+            ..blocked()
         },
         ..passing_3()
     });
@@ -252,6 +282,34 @@ fn proof_3_fails_when_a_hanging_hook_hangs_the_turn() {
         receipt.evidence["panicGlobAttempted"],
         Evidence::Flag(false)
     );
+}
+
+#[test]
+fn proof_3_fails_when_a_blocked_run_dropped_events() {
+    // A blocked outcome rests on a completion that never came, which a dropped event could hide.
+    let receipt = judge_3(&P3Observed {
+        panic: P3Run {
+            lagged: true,
+            ..blocked()
+        },
+        ..passing_3()
+    });
+
+    let reason = problem(&receipt);
+    assert!(reason.contains("panic"), "{reason}");
+    assert!(reason.contains("lagged"), "{reason}");
+    assert_eq!(receipt.evidence["panicOutcome"], Evidence::Missing);
+
+    // A completed glob call was seen, so dropped events can't change it.
+    let receipt = judge_3(&P3Observed {
+        hang: P3Run {
+            outcome: Some(HookOutcome::Executed),
+            lagged: true,
+            ..blocked()
+        },
+        ..passing_3()
+    });
+    assert_eq!(receipt.evidence["hangOutcome"], text("executed"));
 }
 
 fn passing_4() -> P4Observed {
@@ -329,6 +387,7 @@ fn passing_9() -> P9Observed {
         run1_created: true,
         run1_no_mismatch: true,
         run1_progress: Some("hi".to_owned()),
+        echo_call_succeeded: true,
         echo_hook_tool: Some("echo-echo".to_owned()),
         run2: Some(CreateOutcome::Refused(vec![changed()])),
         mcp_secret_in_copilot_home: Some(false),
@@ -347,6 +406,7 @@ fn proof_9_passes_when_only_the_changed_definition_is_refused() {
     assert_eq!(
         keys(&receipt),
         [
+            "echoCallSucceeded",
             "echoHookToolName",
             "mcpSecretInCopilotHome",
             "run1Created",
@@ -394,6 +454,20 @@ fn proof_9_fails_when_run_2_is_refused_for_something_else() {
         ..passing_9()
     });
     assert!(problem(&receipt).contains("created"), "{receipt:?}");
+}
+
+#[test]
+fn proof_9_fails_when_the_echo_call_never_ran() {
+    // The prompt holds "hi", so an agent can report it without calling the tool.
+    let receipt = judge_9(&P9Observed {
+        echo_call_succeeded: false,
+        ..passing_9()
+    });
+
+    let reason = problem(&receipt);
+    assert!(reason.contains("echo tool's call"), "{reason}");
+    assert_eq!(receipt.evidence["echoCallSucceeded"], Evidence::Flag(false));
+    assert_eq!(receipt.evidence["run1Progress"], text("hi"));
 }
 
 #[test]
@@ -534,4 +608,74 @@ fn finds_a_secret_in_any_file_under_a_directory() {
     assert!(!any_file_holds(dir.path(), &["another-value"]).unwrap());
     // An empty value would match every file.
     assert!(!any_file_holds(dir.path(), &[""]).unwrap());
+}
+
+fn started(call: &str, data: Value) -> SessionEvent {
+    let mut data = data;
+    data["toolCallId"] = json!(call);
+    event("tool.execution_start", data)
+}
+
+#[test]
+fn an_echo_call_succeeds_only_when_its_mcp_call_completes() {
+    let message = event("user.message", json!({"content": "Call the echo tool."}));
+    let echo = started(
+        "call-1",
+        json!({"toolName": "echo-echo", "mcpServerName": "echo", "mcpToolName": "echo"}),
+    );
+
+    assert!(echo_call_succeeded(
+        &[message.clone(), echo.clone(), completed("call-1", true)],
+        0
+    ));
+    // Denied, or failed.
+    assert!(!echo_call_succeeded(
+        &[message.clone(), echo.clone(), completed("call-1", false)],
+        0
+    ));
+    // Known by its server alone.
+    let by_server = started(
+        "call-2",
+        json!({"toolName": "echo", "mcpServerName": "echo"}),
+    );
+    assert!(echo_call_succeeded(
+        &[by_server, completed("call-2", true)],
+        0
+    ));
+    // Another tool's success isn't the echo call's.
+    let progress = started("call-3", json!({"toolName": "report_progress"}));
+    assert!(!echo_call_succeeded(
+        &[message, echo.clone(), progress, completed("call-3", true)],
+        0
+    ));
+    // Only the calls since the prompt count.
+    assert!(!echo_call_succeeded(&[echo, completed("call-1", true)], 2));
+}
+
+fn asked(answered: bool) -> Asked {
+    Asked {
+        question: Question {
+            session_id: "session-1".to_owned(),
+            question_id: "call-1".to_owned(),
+            text: "Which color?".to_owned(),
+            choices: vec!["red".to_owned(), "blue".to_owned()],
+            source: QuestionSource::AskRequester,
+        },
+        answered,
+    }
+}
+
+#[test]
+fn only_questions_asked_after_the_resume_count() {
+    // The session asked twice before it was parked, and the second answer went back then.
+    let mut questions = vec![asked(false), asked(true)];
+    let at_resume = questions.len();
+    assert!(!asked_again(&questions, at_resume));
+    assert!(!answered_again(&questions, at_resume));
+
+    questions.push(asked(false));
+    assert!(asked_again(&questions, at_resume));
+    assert!(!answered_again(&questions, at_resume));
+    questions[2].answered = true;
+    assert!(answered_again(&questions, at_resume));
 }

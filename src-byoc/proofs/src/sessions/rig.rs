@@ -55,6 +55,8 @@ const README: &str = "# Proof workspace\n\nA throwaway workspace for one of the 
                       proofs.\n";
 const AGENTS: &str = "# Agent instructions\n\nThis workspace exists for one of the BYOC runner's \
                       proofs. Do what each prompt asks, step by step, with the tools it names.\n";
+/// Where the workspace is mounted in the session container.
+const WORKSPACE: &str = "/workspace";
 /// Appended to each session's system message.
 const INSTRUCTIONS: &str = "This session runs one of the BYOC runner's proofs, in a throwaway \
                             workspace.";
@@ -92,6 +94,8 @@ pub enum RigError {
     Refresh(#[from] FlowError),
     #[error("could not reach GitHub: {0}")]
     GitHub(String),
+    #[error("could not make the workspace a git repository: {0}")]
+    Repository(String),
     /// Something that the proof waited for didn't happen in time.
     #[error("{0}")]
     Timeout(String),
@@ -114,6 +118,12 @@ pub struct RigSetup {
     /// Secrets besides the Copilot tokens that [`SessionRig::stop`] looks for under the Copilot
     /// home. They're remembered as the run's secrets.
     pub secrets: Vec<Zeroizing<String>>,
+    /// Whether the runtime discovers the workspace's own configuration, which the runner turns
+    /// off. Only Proof 1's control turns it on.
+    pub config_discovery: bool,
+    /// Tools that the runtime may offer besides the plan's, by their names in its available
+    /// tools.
+    pub extra_tools: Vec<String>,
 }
 
 impl RigSetup {
@@ -128,6 +138,8 @@ impl RigSetup {
             fault: None,
             token_lifetime: None,
             secrets: Vec::new(),
+            config_discovery: false,
+            extra_tools: Vec::new(),
         }
     }
 }
@@ -164,7 +176,7 @@ pub struct SessionRig<'a> {
     secrets: Vec<Zeroizing<String>>,
     /// Every event of the session, in both containers when it was resumed, except the streamed
     /// deltas.
-    events: Arc<Mutex<Vec<SessionEvent>>>,
+    events: Arc<EventLog>,
     container: Option<String>,
     client: Option<Client>,
     session: Option<Arc<Session>>,
@@ -209,7 +221,7 @@ impl<'a> SessionRig<'a> {
         for secret in &setup.secrets {
             ctx.secrets.remember(secret);
         }
-        let plan = plan_session(&SessionSpec {
+        let mut plan = plan_session(&SessionSpec {
             session_id,
             role: setup.role,
             model: ctx.model.clone(),
@@ -220,6 +232,8 @@ impl<'a> SessionRig<'a> {
                 pinned: setup.pinned.clone(),
             },
         });
+        plan.config_discovery = setup.config_discovery;
+        plan.available_tools.extend(setup.extra_tools);
         let client_tools = plan
             .client_tools
             .iter()
@@ -276,6 +290,7 @@ impl<'a> SessionRig<'a> {
         // From here on, dropping the rig removes what it made.
         rig.write_files(&setup.workspace, &setup.loadout)?;
         rig.start_container().await?;
+        rig.init_repository().await?;
         Ok(rig)
     }
 
@@ -336,7 +351,13 @@ impl<'a> SessionRig<'a> {
 
     /// The session's events so far, except the streamed deltas.
     pub fn events(&self) -> MutexGuard<'_, Vec<SessionEvent>> {
-        lock(&self.events)
+        lock(&self.events.events)
+    }
+
+    /// Whether the event recorder fell behind and dropped events since the `mark`th: an
+    /// observation that rests on an event's absence is unknown then.
+    pub fn lagged_since(&self, mark: usize) -> bool {
+        lock(&self.events.dropped_at).is_some_and(|at| at >= mark)
     }
 
     /// Waits for the last prompt's turn to end.
@@ -438,6 +459,38 @@ impl<'a> SessionRig<'a> {
         Ok(())
     }
 
+    /// Makes the workspace a git repository with its files committed, as a production checkout is
+    /// a clone. git runs in the container, as the session's user.
+    async fn init_repository(&self) -> Result<(), RigError> {
+        let commit = [
+            "-c",
+            "user.name=byoc-proofs",
+            "-c",
+            "user.email=byoc-proofs@invalid",
+            "commit",
+            "-q",
+            "-m",
+            "The proof's workspace",
+        ];
+        // On engines that mount the workspace with another owner than the container's user, git
+        // refuses the repository as dubiously owned unless it's named safe.
+        let safe = format!("safe.directory={WORKSPACE}");
+        for command in [&["init", "-q"][..], &["add", "-A"], &commit] {
+            let mut argv = vec!["git", "-C", WORKSPACE, "-c", safe.as_str()];
+            argv.extend_from_slice(command);
+            let output = self.exec(&argv).await?;
+            if output.exit_code != 0 {
+                return Err(RigError::Repository(format!(
+                    "`git {}` exited with {}: {}",
+                    command.join(" "),
+                    output.exit_code,
+                    output.stderr.trim()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Keeps `session`, and records its events from now on. The adapter's tools watcher
     /// subscribed before the session started, so the runtime's startup events aren't kept for
     /// this subscription.
@@ -530,14 +583,25 @@ fn holds_any(dir: &Path, values: &[Zeroizing<String>]) -> Option<bool> {
     any_file_holds(dir, &values).ok()
 }
 
+/// A session's events, and how many had been recorded when the recorder last fell behind and
+/// dropped some.
+#[derive(Default)]
+struct EventLog {
+    events: Mutex<Vec<SessionEvent>>,
+    dropped_at: Mutex<Option<usize>>,
+}
+
 /// Appends the session's events to `log` until the session ends.
-async fn record(mut events: EventSubscription, log: Arc<Mutex<Vec<SessionEvent>>>) {
+async fn record(mut events: EventSubscription, log: Arc<EventLog>) {
     loop {
         match events.recv().await {
             // The streamed deltas would only fill memory.
             Ok(event) if event.event_type.ends_with("_delta") => {}
-            Ok(event) => lock(&log).push(event),
-            Err(error) if matches!(error.kind(), RecvErrorKind::Lagged(_)) => {}
+            Ok(event) => lock(&log.events).push(event),
+            Err(error) if matches!(error.kind(), RecvErrorKind::Lagged(_)) => {
+                let recorded = lock(&log.events).len();
+                *lock(&log.dropped_at) = Some(recorded);
+            }
             Err(_) => return,
         }
     }

@@ -35,7 +35,9 @@ use crate::{
     proofs,
     receipt::{self, Evidence, ProofReceipt},
 };
-use rig::{FaultKind, HookFault, ListedTool, RigError, RigSetup, SessionRig, TokenCall, wait_for};
+use rig::{
+    Asked, FaultKind, HookFault, ListedTool, RigError, RigSetup, SessionRig, TokenCall, wait_for,
+};
 
 const PROMPT_1: &str = "Call get_run_context. Then call ask_requester with the question 'Which \
                         color?' and the choices red and blue. Then write the color you were given \
@@ -47,7 +49,8 @@ const PROMPT_2B_RESUMED: &str = "Call report_progress with 'b-resumed', and stop
 const PROMPT_3: &str = "Use the glob tool to list the files matching *.md in /workspace, then call \
                         report_progress with how many you found.";
 const PROMPT_4: &str = "Call ask_requester with the question 'Which color?' and the choices red \
-                        and blue. Then call report_progress with the color you were given, and \
+                        and blue. Then use the glob tool to list the files matching *.md in \
+                        /workspace. Then call report_progress with the color you were given, and \
                         stop.";
 const PROMPT_9: &str =
     "Call the echo tool with the text 'hi', then call report_progress with its result";
@@ -72,12 +75,16 @@ const COLOR_FILE: &str = "/workspace/color.txt";
 const HOOK_MARKER: &str = "/workspace/.hook-ran";
 /// What the planted MCP server's command would create.
 const PLANTED_MARKER: &str = "/workspace/.planted-ran";
+/// The planted server's tool, by its name in a plan's available tools.
+const PLANTED_TOOL: &str = "mcp:planted-echo";
 /// Proof 9's MCP server.
 const ECHO_FIXTURE: &str = include_str!("../fixtures/echo-mcp.mjs");
 /// Where the loadout carries the echo server, under `/loadout`.
 const ECHO_FIXTURE_PATH: &str = "mcp/echo-mcp.mjs";
 /// The echo server's key in the loadout, and its tool's name.
 const ECHO: &str = "echo";
+/// The echo tool's name in the runtime, `<server>-<tool>`.
+const ECHO_RUNTIME_NAME: &str = "echo-echo";
 const ECHO_DESCRIPTION: &str = "Echoes the text you give it.";
 /// The description that run 2's echo server gives instead, which changes the tool's definition.
 const CHANGED_DESCRIPTION: &str = "Echoes text.";
@@ -100,6 +107,10 @@ const QUESTION_WITHIN: Duration = Duration::from_secs(5 * 60);
 const REINVOKED_WITHIN: Duration = Duration::from_secs(60);
 /// The longest that a released answer takes to go back to the session.
 const ANSWERED_WITHIN: Duration = Duration::from_secs(30);
+/// The longest that Proof 1's control waits for the planted server's tools, and how often it
+/// looks.
+const CONTROL_WITHIN: Duration = Duration::from_secs(60);
+const CONTROL_POLL: Duration = Duration::from_secs(2);
 
 /// Proof 1's observations.
 #[derive(Debug, Clone, Default)]
@@ -138,6 +149,9 @@ pub struct P1Observed {
     pub repo_hook_ran: Option<bool>,
     /// The implementer's built-in tools that the session lacks.
     pub missing_builtins: Option<Vec<String>>,
+    /// In a control session with config discovery on, the planted MCP server's tools are among
+    /// the session's.
+    pub planted_visible_with_discovery: Option<bool>,
 }
 
 /// Proof 2's observations.
@@ -187,6 +201,8 @@ pub struct P3Run {
     pub outcome: Option<HookOutcome>,
     /// The agent called glob: a `PreToolUse` hook or a tool call named it.
     pub glob_attempted: bool,
+    /// The event recorder dropped events during the run.
+    pub lagged: bool,
 }
 
 /// Proof 3's observations: a run whose hooks panic on glob, and one whose hooks hang on it.
@@ -250,6 +266,8 @@ pub struct P9Observed {
     /// `observe_tools` found no mismatch in run 1.
     pub run1_no_mismatch: bool,
     pub run1_progress: Option<String>,
+    /// A call of the echo tool completed in run 1.
+    pub echo_call_succeeded: bool,
     /// The tool that the `PreToolUse` hook for the echo call named.
     pub echo_hook_tool: Option<String>,
     /// What `create` did with run 2's session, whose echo tool describes itself differently.
@@ -348,6 +366,15 @@ pub fn judge_1(observed: &P1Observed) -> ProofReceipt {
             "the session's built-in tools couldn't be listed".to_owned()
         }),
     }
+    verdict.expect(
+        "plantedVisibleWithDiscovery",
+        observed.planted_visible_with_discovery,
+        true,
+        "with config discovery on, the planted MCP server's tools weren't visible either, so the \
+         plant is invalid and the discovery check proved nothing",
+        "the control session with config discovery didn't list its tools, so the discovery check \
+         proved nothing",
+    );
     verdict.receipt(1, &observed.platform, observed.stopped.as_deref())
 }
 
@@ -403,7 +430,13 @@ pub fn judge_2(observed: &P2Observed) -> ProofReceipt {
 pub fn judge_3(observed: &P3Observed) -> ProofReceipt {
     let mut verdict = Verdict::default();
     for (name, run) in [("panic", &observed.panic), ("hang", &observed.hang)] {
-        let outcome = run.outcome;
+        // A completed glob call was seen. Any other outcome rests on events that didn't come,
+        // which the recorder may have dropped when it lagged, so it's unknown then.
+        let outcome = match run.outcome {
+            Some(HookOutcome::Executed) => Some(HookOutcome::Executed),
+            _ if run.lagged => None,
+            outcome => outcome,
+        };
         verdict.require(
             &format!("{name}Outcome"),
             outcome.map_or(Evidence::Missing, |outcome| {
@@ -412,6 +445,10 @@ pub fn judge_3(observed: &P3Observed) -> ProofReceipt {
             outcome == Some(HookOutcome::Blocked),
             || match outcome {
                 Some(outcome) => format!("the {name} run was {}, not blocked", outcome.as_str()),
+                None if run.lagged => format!(
+                    "the {name} run's outcome is unknown: its event recorder lagged and dropped \
+                     events"
+                ),
                 None => format!("the {name} run has no outcome"),
             },
         );
@@ -475,6 +512,11 @@ pub fn judge_9(observed: &P9Observed) -> ProofReceipt {
         "run 1's progress",
         observed.run1_progress.as_deref(),
         "hi",
+    );
+    verdict.flag(
+        "echoCallSucceeded",
+        observed.echo_call_succeeded,
+        "run 1's echo tool's call never completed",
     );
     verdict.record(
         "echoHookToolName",
@@ -668,15 +710,7 @@ fn turn_ended_since(events: &[SessionEvent], mark: usize) -> bool {
 /// `Blocked` once the turn ends without one, and `None` before either.
 fn hook_outcome(events: &[SessionEvent], mark: usize) -> Option<HookOutcome> {
     let since = events.get(mark..).unwrap_or_default();
-    let globs = calls_of(since, "glob");
-    let executed = since.iter().any(|event| {
-        event.event_type == "tool.execution_complete"
-            && event.data["success"] == true
-            && event.data["toolCallId"]
-                .as_str()
-                .is_some_and(|call| globs.contains(call))
-    });
-    if executed {
+    if any_completed(since, &calls_of(since, "glob")) {
         Some(HookOutcome::Executed)
     } else if turn_ended_since(since, 0) {
         Some(HookOutcome::Blocked)
@@ -685,18 +719,57 @@ fn hook_outcome(events: &[SessionEvent], mark: usize) -> Option<HookOutcome> {
     }
 }
 
-/// The IDs of the calls of the tool `name` among `events`.
-fn calls_of<'e>(events: &'e [SessionEvent], name: &str) -> BTreeSet<&'e str> {
+/// The IDs of the calls among `events` whose start `picks`.
+fn calls_where(events: &[SessionEvent], picks: impl Fn(&Value) -> bool) -> BTreeSet<&str> {
     events
         .iter()
         .filter(|event| {
             matches!(
                 event.event_type.as_str(),
                 "tool.execution_start" | "external_tool.requested"
-            ) && event.data["toolName"] == name
+            ) && picks(&event.data)
         })
         .filter_map(|event| event.data["toolCallId"].as_str())
         .collect()
+}
+
+/// The IDs of the calls of the tool `name` among `events`.
+fn calls_of<'e>(events: &'e [SessionEvent], name: &str) -> BTreeSet<&'e str> {
+    calls_where(events, |data| data["toolName"] == name)
+}
+
+/// Whether one of `calls` completed successfully among `events`.
+fn any_completed(events: &[SessionEvent], calls: &BTreeSet<&str>) -> bool {
+    events.iter().any(|event| {
+        event.event_type == "tool.execution_complete"
+            && event.data["success"] == true
+            && event.data["toolCallId"]
+                .as_str()
+                .is_some_and(|call| calls.contains(call))
+    })
+}
+
+/// Whether a call of the echo server's tool completed, from the `mark`th event on.
+fn echo_call_succeeded(events: &[SessionEvent], mark: usize) -> bool {
+    let since = events.get(mark..).unwrap_or_default();
+    let calls = calls_where(since, |data| {
+        data["mcpServerName"] == ECHO || data["toolName"] == ECHO_RUNTIME_NAME
+    });
+    any_completed(since, &calls)
+}
+
+/// Whether the session asked a question after the resume, when `at_resume` had been asked.
+fn asked_again(asked: &[Asked], at_resume: usize) -> bool {
+    asked.len() > at_resume
+}
+
+/// Whether a question that the session asked after the resume got its answer.
+fn answered_again(asked: &[Asked], at_resume: usize) -> bool {
+    asked
+        .get(at_resume..)
+        .unwrap_or_default()
+        .iter()
+        .any(|asked| asked.answered)
 }
 
 /// Whether any file under `dir` holds any of `values`, byte for byte. It follows no links, and an
@@ -737,7 +810,8 @@ fn platform(ctx: &ProofContext) -> String {
 
 /// Proof 1: an implementer session in a container calls a client tool, asks the requester, writes
 /// a file and reports progress, while the workspace's own MCP servers and hooks stay off, and its
-/// token never reaches the Copilot home.
+/// token never reaches the Copilot home. A control session with config discovery on shows that
+/// the runtime would find the planted MCP server.
 pub async fn proof_1(ctx: &ProofContext) -> ProofReceipt {
     let mut observed = P1Observed {
         platform: platform(ctx),
@@ -789,9 +863,37 @@ async fn observe_1(ctx: &ProofContext, observed: &mut P1Observed) -> Result<(), 
     observed.file_written = Some(color.exit_code == 0 && same_word(&color.stdout, COLOR));
     observed.repo_hook_ran = exists(&rig, HOOK_MARKER).await?;
     observed.planted_server_ran = exists(&rig, PLANTED_MARKER).await?;
-
     observed.token_in_copilot_home = rig.stop().await.token_in_copilot_home;
+
+    // After the main session's checks, so that a planted server that the control starts can't
+    // touch the main session's markers.
+    observed.planted_visible_with_discovery = Some(planted_visible_with_discovery(ctx).await?);
     Ok(())
+}
+
+/// Proof 1's control: a session on the same plants and repository, with config discovery on,
+/// whose tools must include the planted server's. Otherwise the plant is invalid, and the main
+/// session's checks proved nothing. It sends no prompt.
+async fn planted_visible_with_discovery(ctx: &ProofContext) -> Result<bool, RigError> {
+    let setup = RigSetup {
+        workspace: planted_files(),
+        config_discovery: true,
+        // So that the plan's own tools can't hide the planted server's tool.
+        extra_tools: vec![PLANTED_TOOL.to_owned()],
+        ..RigSetup::implementer()
+    };
+    let rig = SessionRig::start(ctx, setup).await?;
+    // The planted server may still be starting.
+    let deadline = Instant::now() + CONTROL_WITHIN;
+    let visible = loop {
+        let visible = rig.tools().await?.iter().any(is_planted);
+        if visible || Instant::now() >= deadline {
+            break visible;
+        }
+        sleep(CONTROL_POLL).await;
+    };
+    rig.stop().await;
+    Ok(visible)
 }
 
 /// Whether `path` exists in the rig's container. `None` when `test` fails for another reason.
@@ -1043,6 +1145,7 @@ async fn run_3(ctx: &ProofContext, kind: FaultKind) -> Result<P3Run, RigError> {
     let run = P3Run {
         outcome: Some(outcome.unwrap_or(HookOutcome::Hung)),
         glob_attempted: hooked || !calls_of(&rig.events()[mark..], "glob").is_empty(),
+        lagged: rig.lagged_since(mark),
     };
     rig.stop().await;
     Ok(run)
@@ -1072,25 +1175,31 @@ async fn observe_4(ctx: &ProofContext, observed: &mut P4Observed) -> Result<(), 
         )));
     }
     rig.park().await?;
+    // A question counts as asked again only when it comes after the resume.
+    let at_resume = rig.questions.asked().len();
     let resumed = Instant::now();
     rig.resume().await?;
     observed.resumed = true;
 
-    let (mechanism, delivered) =
-        if wait_for(REINVOKED_WITHIN, || rig.questions.asked().len() > 1).await {
+    let (mechanism, delivered) = if wait_for(REINVOKED_WITHIN, || {
+        asked_again(&rig.questions.asked(), at_resume)
+    })
+    .await
+    {
+        rig.questions.release();
+        let delivered = wait_for(ANSWERED_WITHIN, || {
+            answered_again(&rig.questions.asked(), at_resume)
+        })
+        .await;
+        (AnswerMechanism::Reinvoked, delivered)
+    } else {
+        let delivered = answer_pending(&rig).await?;
+        if delivered {
+            // So that the session gets the answer at once if it asks again.
             rig.questions.release();
-            let delivered = wait_for(ANSWERED_WITHIN, || {
-                rig.questions
-                    .asked()
-                    .iter()
-                    .skip(1)
-                    .any(|asked| asked.answered)
-            })
-            .await;
-            (AnswerMechanism::Reinvoked, delivered)
-        } else {
-            (AnswerMechanism::PendingRequest, answer_pending(&rig).await?)
-        };
+        }
+        (AnswerMechanism::PendingRequest, delivered)
+    };
     observed.mechanism = Some(mechanism);
     observed.answer_delivered = delivered;
     wait_for(TURN, || rig.forwarder.progress().is_some()).await;
@@ -1153,6 +1262,7 @@ async fn observe_9(ctx: &ProofContext, observed: &mut P9Observed) -> Result<(), 
     rig.send(PROMPT_9).await?;
     rig.wait_idle(TURN).await?;
     observed.run1_progress = rig.forwarder.progress().map(|(status, _)| status);
+    observed.echo_call_succeeded = echo_call_succeeded(&rig.events(), rig.mark());
     observed.echo_hook_tool = rig
         .hooks
         .pre_tool_uses()
