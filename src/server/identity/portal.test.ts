@@ -11,6 +11,12 @@ import type { StartClaim } from '../persistence/task-start.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { openCredentialVault } from './credentials.js';
 import { createRegistry } from './github-hosts.js';
+import { openManagementRuntime } from '../management/runtime.js';
+import type { TeamRunSettings } from '../management/settings.js';
+import { createRunEffects } from '../persistence/run-effects.js';
+import { createRunStore } from '../persistence/run-store.js';
+import type { Plan } from '../runs/types.js';
+import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
 
 const origin = 'https://factory.example';
 
@@ -401,5 +407,180 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     await auth.close();
     data.close();
     rmSync(root, { recursive: true });
+  }
+});
+
+const teamRunPlan: Plan = {
+  summary: 'Document startup.',
+  pieces: [{ id: 'p1', title: 'Startup docs', scope: 'README', acceptanceChecks: ['Docs build'], dependsOn: [] }],
+};
+
+// A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
+// open and #19 closed; every other GitHub read answers 404.
+async function teamRunPortal(settings: () => TeamRunSettings) {
+  const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
+  const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true }]);
+  const transport = vi.fn<typeof fetch>(async (url) => {
+    const path = new URL(String(url)).pathname;
+    const [, number, comments] = /^\/repositories\/91\/issues\/(17|19)(\/comments)?$/.exec(path) ?? [];
+    if (number === undefined) return new Response('', { status: 404 });
+    if (comments) return Response.json([]);
+    return Response.json({
+      number: Number(number), state: number === '17' ? 'open' : 'closed', title: 'Update docs', user: null, body: '', assignees: [],
+      created_at: '2026-11-26T22:00:00.000Z', updated_at: '2026-11-26T22:00:00.000Z',
+    });
+  });
+  const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+    randomBytes(32), transport, undefined, undefined, { settings });
+  const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
+  const { identity } = auth;
+  const pre = identity.csrf(undefined).sessionId!;
+  const person = (purpose: string) => ({
+    subject: '42', label: 'me', avatarUrl: null, tokens: { accessToken: `ghu_${purpose}`, refreshToken: null, expiresAt: null },
+  });
+  const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+  const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person('portal')).sessionId!;
+  const principal = identity.resolveRequester(signed)!;
+  const repositoryUrl = 'https://github.com/me/disposable';
+  const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl }, signed, principal);
+  identity.persistAuthorization(signed, connect.pending, connect.registration, {
+    ...person('repository'), repo: { id: '91', scope: '42', name: 'disposable', host: 'github.com', url: repositoryUrl },
+  });
+  const link = identity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed, principal);
+  identity.persistAuthorization(signed, link.pending, link.registration, person('copilot'));
+  const account = identity.copilotAccounts(principal).items[0]!;
+  const connection = identity.repositoryContext(identity.connections(principal).items[0]!.id, principal)!;
+  const store = createRunStore(data);
+  return {
+    data, transport, auth, server, connection, store,
+    headers: { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken },
+    // A run the requester started on the issue, bound to their connection and Copilot account.
+    seed: (issue: number) => store.createRun({
+      requesterId: principal.id, connectionId: connection.id, repoId: connection.repoId, identityId: connection.identityId,
+      connectionGeneration: connection.generation, copilotAccountId: account.id, repoOwner: 'me', repoName: 'disposable',
+      providerRepoId: '91', defaultBranch: 'main', requesterLogin: 'me', requesterGithubId: '42', workItemKey: String(issue),
+      parentIssueNumber: issue, title: 'Update docs', issueUrl: `${repositoryUrl}/issues/${issue}`, workMode: 'factory_managed',
+      implementer: { model: 'm1', reasoningEffort: null }, reviewer: { model: 'm2', reasoningEffort: null, sameFamily: false },
+    }),
+    async close() {
+      await server.close();
+      await auth.close();
+      data.close();
+      rmSync(root, { recursive: true });
+    },
+  };
+}
+
+it('adds runId to open GitHub issues when runs are offered', async () => {
+  let settings: TeamRunSettings = { mode: 'off', repositories: new Set() };
+  const world = await teamRunPortal(() => settings);
+  try {
+    const { server, headers, connection, seed, store, data } = world;
+    const runs = `/api/connections/${connection.id}/runs?state=active`;
+    const issue = async (number = 17) =>
+      (await server.inject({ url: `/api/connections/${connection.id}/issues/${number}`, headers })).json().issue;
+    expect(await issue()).not.toHaveProperty('runId');
+    const refused = await server.inject({ url: runs, headers });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    settings = { mode: 'all', repositories: new Set(['91']) };
+    expect(await issue()).toMatchObject({ key: '17', state: 'open', runId: null });
+    expect(await issue(19)).not.toHaveProperty('runId');
+    expect((await server.inject({ url: runs, headers })).json()).toEqual({ items: [], nextCursor: null });
+    const runId = seed(17);
+    expect(await issue()).toMatchObject({ runId });
+    store.appendRevision(runId, teamRunPlan);
+    store.transition(runId, ['planning'], 'awaiting_approval');
+    const planApproval = {
+      taskId: runId, runId, connectionId: connection.id, repoId: connection.repoId, workItemKey: '17', title: 'Update docs',
+      issueUrl: 'https://github.com/me/disposable/issues/17', state: 'waiting_input', blocker: 'plan_approval', role: 'planner',
+    };
+    const repository = { id: connection.repoId, name: 'disposable', provider: 'github' };
+    expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toEqual({
+      repositories: [repository], sessions: [planApproval],
+    });
+    expect((await server.inject({ url: '/api/statistics', headers })).json()).toMatchObject({
+      activeTasks: 0, runs: { active: 1, completed: 0, deliveredPrs: 0, usage: { aiCredits: null, premiumRequests: null, unmeasuredSessions: 0 } },
+    });
+    settings = { mode: 'off', repositories: new Set() };
+    expect(await issue()).not.toHaveProperty('runId');
+    expect((await server.inject({ url: runs, headers })).json()).toMatchObject({ items: [{ runId, state: 'awaiting_approval' }] });
+    // Task summaries leave out a connection being removed; its runs still show, so Active Sessions names their repository.
+    data.prepare('UPDATE repo_connections SET removal_requested_at=? WHERE id=?').run(Date.now(), connection.id);
+    expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toEqual({
+      repositories: [repository], sessions: [planApproval],
+    });
+  } finally {
+    await world.close();
+  }
+});
+
+it('advances team runs on the worker loop', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all', repositories: new Set(['91']) }));
+  try {
+    const { server, headers, connection, seed, store, data, transport, auth } = world;
+    const stopping = seed(17);
+    const gone = seed(18);
+    const stop = await server.inject({ method: 'POST', url: `/api/runs/${stopping}/stop`, headers, payload: { confirmed: true } });
+    expect(stop.statusCode).toBe(202);
+    expect(stop.headers.location).toBe(`/api/runs/${stopping}`);
+    const effects = createRunEffects(data);
+    const interrupted = effects.reserve({
+      runId: stopping, pieceId: null, kind: 'create_session', subject: 'session:planner', generation: connection.generation,
+    });
+    effects.begin(interrupted.id);
+    auth.start();
+    expect(effects.find(stopping, 'create_session', 'session:planner')?.state).toBe('uncertain');
+    await vi.waitFor(() => {
+      expect(store.run(stopping)).toMatchObject({ state: 'stopped' });
+      expect(store.run(gone)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
+    }, { timeout: 3000 });
+    expect((await server.inject({ url: `/api/runs/${gone}`, headers })).json().run.state).toBe('failed');
+    const reads = transport.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/repos/me/disposable/issues/18');
+    expect(reads.map(([, init]) => new Headers(init?.headers).get('authorization'))).toEqual(['Bearer ghu_repository']);
+    const signal = reads[0]?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    data.close();
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('Team run worker failed.'), { timeout: 3000 });
+    expect(errors.mock.calls.every((call) => call.length === 1)).toBe(true);
+    auth.stop();
+    // The worker's abort signal reached the run's GitHub read.
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    vi.restoreAllMocks();
+    await world.close();
+  }
+});
+
+it('serves team runs with the owner setting in management mode, and not in the cloud trial', async () => {
+  const roots = [mkdtempSync(join(tmpdir(), 'factory-team-runs-managed-')), mkdtempSync(join(tmpdir(), 'factory-team-runs-trial-'))];
+  const [managedData, trialData] = roots.map((root) => {
+    const data = openDatabase(join(root, 'factory.sqlite'));
+    migrate(data);
+    return data;
+  }) as [ReturnType<typeof openDatabase>, ReturnType<typeof openDatabase>];
+  const managed = openManagementRuntime(managedData, roots[0]!, { publicOrigin: origin, githubClientId: 'factory-client' });
+  const trial = openManagementRuntime(trialData, roots[1]!, {
+    publicOrigin: cloudTrialOrigin, githubClientId: 'factory-client', inspectCopilot: async () => ({ models: [], quota: [] }),
+  }, fetch, { repoId: '63', ownerId: '42' });
+  try {
+    const runs = managed.portal?.modules.runs;
+    if (!runs) throw new Error('Management mode serves no team runs.');
+    const someone = { id: 'someone' };
+    expect((await runs.options(someone, 'unknown', {})).start).toEqual({ available: false, reasonCode: 'RUNS_DISABLED' });
+    managedData.prepare("INSERT INTO management_settings (singleton,version,repository_enabled,team_runs) VALUES (1,1,1,'all')").run();
+    await expect(Promise.resolve().then(() => runs.options(someone, 'unknown', {}))).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(trial.portal?.modules.runs).toBeUndefined();
+  } finally {
+    await managed.close();
+    await trial.close();
+    managedData.close();
+    trialData.close();
+    for (const root of roots) rmSync(root, { recursive: true });
   }
 });
