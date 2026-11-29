@@ -241,8 +241,9 @@ export function createRunReads(deps: {
     },
     // Plans awaiting approval lead. A piece waiting for workflow or deployment approval then stands in for its implementer, as a
     // plan awaiting approval does for its planner, and every other session shows while its task is queued, running or waiting for
-    // the requester. A planner's row names the parent issue. A row without a session of its own is named after its run and
-    // piece: `<run>:plan` and `<run>:<piece>:checks`.
+    // the requester. A planner's row names the parent issue, and shows only while planning goes on or the planner waits for the
+    // requester: once a run needs the requester for anything else, its planner's last read state is stale. A row without a
+    // session of its own is named after its run and piece: `<run>:plan` and `<run>:<piece>:checks`.
     activeSessions(requester: Requester): Session[] {
       const approvals: Session[] = [];
       const working: Session[] = [];
@@ -250,6 +251,7 @@ export function createRunReads(deps: {
         const ofRun = { repoId: run.repoId, connectionId: run.connectionId };
         const owner = (pieceId: string | null, role: SessionRole) => ({ kind: 'run' as const, runId: run.id, pieceId, role });
         const awaiting = run.state === 'awaiting_approval';
+        const plannerShown = !awaiting && (run.state !== 'needs_attention' || run.attentionCode === 'PLANNER_WAITING');
         if (awaiting) {
           approvals.push({
             sessionId: `${run.id}:plan`, owner: owner(null, 'planner'), ...ofRun, ...issueOf(run, undefined), state: 'waiting_input',
@@ -270,7 +272,7 @@ export function createRunReads(deps: {
           });
         }
         for (const session of sessions) {
-          const shown = session.active && !replaced.has(session.id) && !(awaiting && session.role === 'planner');
+          const shown = session.active && !replaced.has(session.id) && (session.role !== 'planner' || plannerShown);
           const state = shown && session.providerState !== null ? sessionStates.get(session.providerState) : undefined;
           if (state === undefined) continue;
           const piece = pieces.find(({ pieceId }) => pieceId === session.pieceId);

@@ -68,11 +68,19 @@ export function createRunCommands(deps: {
   }
 
   function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[]): void {
+    const closed = piece.state === 'closed';
     // A closed pull request stays in the piece's history once the piece starts over on a replacement.
-    if (piece.state === 'closed' && piece.prNumber !== null && piece.prUrl !== null) {
+    if (closed && piece.prNumber !== null && piece.prUrl !== null) {
       store.appendClosedPr(run.id, piece.pieceId, { number: piece.prNumber, url: piece.prUrl });
     }
-    store.updatePiece(run.id, piece.pieceId, { state: 'filed', blocker: null, ...(piece.state === 'closed' && reopened(piece)) });
+    // Whatever the previous attempt left in flight or uncertain served the closed pull request, so its outcome no longer
+    // matters. Left unsettled, it would be looked up on a pull request the piece no longer has, and block the replacement.
+    if (closed) {
+      for (const effect of effects.unsettled(run.id)) {
+        if (effect.pieceId === piece.pieceId && effect.state !== 'failed') effects.abandon(effect.id, 'PROVIDER_ERROR');
+      }
+    }
+    store.updatePiece(run.id, piece.pieceId, { state: 'filed', blocker: null, ...(closed && reopened(piece)) });
     for (const dependent of pieces) {
       if (dependent.blocker === 'prerequisite_closed' && dependent.dependsOn.includes(piece.pieceId)) {
         store.updatePiece(run.id, dependent.pieceId, { blocker: null });

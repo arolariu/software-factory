@@ -240,6 +240,38 @@ it('keeps the pull request and the attempt of a failed piece it retries', () => 
   expect(store.closedPrs(runId)).toEqual(new Map());
 });
 
+it("concludes a reopened piece's unsettled effects, which aimed at its closed pull request, and no others", () => {
+  const { store, effects, commands } = fixture();
+  const runId = working(store);
+  const begun = (pieceId: string | null, kind: 'post_comment' | 'approve_workflow_run' | 'create_issue', subject: string) => {
+    const effect = effects.reserve({ runId, pieceId, kind, subject, generation: 1 });
+    effects.begin(effect.id);
+    return effect.id;
+  };
+  for (const subject of ['findings:p1:1', 'mention:p1:retry-1', 'findings:p2:1']) {
+    effects.uncertain(begun(subject.split(':')[1] ?? null, 'post_comment', subject), 'PROVIDER_ERROR');
+  }
+  begun('p1', 'approve_workflow_run', 'approve:9001:abc123');
+  effects.uncertain(begun(null, 'create_issue', 'issue:p1'), 'PROVIDER_ERROR');
+  const state = (kind: 'post_comment' | 'approve_workflow_run' | 'create_issue', subject: string) =>
+    effects.find(runId, kind, subject)?.state;
+
+  // A failed piece keeps its pull request, so a retry leaves its effects to settle.
+  store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed', prNumber: 61, headSha: 'abc123' });
+  commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
+  expect([state('post_comment', 'findings:p1:1'), state('approve_workflow_run', 'approve:9001:abc123')]).toEqual(['uncertain', 'in_flight']);
+
+  store.updatePiece(runId, 'p1', { state: 'closed', blocker: null, prUrl: 'https://github.com/org/repo/pull/61' });
+  commands.act(alice, runId, { requestId: 'action-2', action: 'retry_piece', pieceId: 'p1' });
+  for (const [kind, subject] of [
+    ['post_comment', 'findings:p1:1'], ['post_comment', 'mention:p1:retry-1'], ['approve_workflow_run', 'approve:9001:abc123'],
+  ] as const) {
+    expect(effects.find(runId, kind, subject), subject).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+  }
+  // Another piece's effects, and the run's own, are none of the reopened piece's.
+  expect([state('post_comment', 'findings:p2:1'), state('create_issue', 'issue:p1')]).toEqual(['uncertain', 'uncertain']);
+});
+
 it('retries planning from scratch', () => {
   const { store, commands } = fixture();
   const runId = store.createRun(newRun(42));

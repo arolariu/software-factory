@@ -7,6 +7,7 @@ import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import type { RunConnection } from './capabilities.js';
+import { reconcileDelayMs } from './effects-runner.js';
 import { pollMs } from './engine.js';
 import { createFakePorts } from './fake-ports.js';
 import { marker } from './instructions.js';
@@ -268,6 +269,29 @@ it('reviews with the same family when the account enables no other, and says so 
     startRequestId: 'start-2', workItemKey: '43', reviewer: { model: 'gpt-5-mini' },
   }));
   expect((await runs.port.detail(alice, chosen.runId)).reviewer).toEqual({ model: 'gpt-5-mini', reasoningEffort: null, sameFamily: true });
+});
+
+it('starts a reopened piece on the next tick, whatever its closed pull request left uncertain', async () => {
+  const world = fixture();
+  const { runs, db, clock } = world;
+  const runId = await awaitingApproval(world);
+  await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
+  await runs.runNext();
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  // The first piece's pull request was closed while the outcome of its findings comment was unknown.
+  store.updatePiece(runId, 'p1', { state: 'closed', prNumber: 61, prUrl: 'https://github.com/org/repo/pull/61', headSha: 'sha-61' });
+  const findings = effects.reserve({ runId, pieceId: 'p1', kind: 'post_comment', subject: 'findings:p1:1', generation: 1 });
+  effects.begin(findings.id);
+  effects.uncertain(findings.id, 'PROVIDER_ERROR');
+  await runs.port.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
+  // Late enough that the tick would reconcile the comment if it were still uncertain.
+  clock.now += reconcileDelayMs;
+  await runs.runNext();
+  const [piece] = (await runs.port.detail(alice, runId)).pieces;
+  expect(piece).toMatchObject({ id: 'p1', state: 'implementing', blocker: null, pr: null, previousPrs: [{ number: 61 }] });
+  expect(effects.find(runId, 'post_comment', 'findings:p1:1')).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+  expect(world.ports.state.sessions).toHaveLength(2);
 });
 
 // Acceptance: a start on an issue that is a piece of an active run.

@@ -388,8 +388,9 @@ it('starts a new session for a factory-managed piece reopened after its pull req
   expect(piece('p1')).toMatchObject({ state: 'filed', prNumber: null, attempts: 2 });
   expect(store.closedPrs(run.id)).toEqual(new Map([['p1', [{ number: 50, url: 'https://github.com/org/repo/pull/50' }]]]));
   await tick();
-  // The replacement is a new attempt, so the continuation the previous attempt left uncertain doesn't hold it to the old session.
-  expect(effects.find(run.id, 'resume_session', continuation)?.state).toBe('uncertain');
+  // The replacement is a new attempt: Retry piece concluded the continuation the previous attempt left uncertain, so it doesn't
+  // hold the replacement to the old session.
+  expect(effects.find(run.id, 'resume_session', continuation)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
   expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1', 'id-3']);
   expect(rows().map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', false], ['id-3', true]]);
   expect(piece('p1')).toMatchObject({ state: 'implementing', attempts: 3 });

@@ -573,6 +573,25 @@ it('lists a planner waiting for the requester as attention, but never beside its
   }
 });
 
+it('hides a planner whose run gave up on planning, and keeps one that waits for the requester', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  const planner = store.addSession(session(runId, null, 'planner', 'planner-1'));
+  const rows = () => reads.activeSessions(alice).map(({ owner, state, blocker }) => [owner.kind === 'run' && owner.role, state, blocker]);
+  for (const providerState of ['in_progress', 'waiting_for_user'] as const) {
+    store.updateSession(planner.id, { providerState });
+    expect(rows(), providerState).toHaveLength(1);
+    // The planner's last read state goes stale once the run needs the requester for anything but its waiting planner.
+    for (const code of ['PLAN_INVALID', 'PLANNING_FAILED', 'RUNS_DISABLED']) {
+      store.block(runId, 'needs_attention', code);
+      expect(rows(), `${providerState} ${code}`).toEqual([]);
+      store.resume(runId);
+    }
+  }
+  store.block(runId, 'needs_attention', 'PLANNER_WAITING');
+  expect(rows()).toEqual([['planner', 'waiting_input', 'agent_waiting']]);
+});
+
 it('shows one approval row for each piece waiting on workflow or deployment approval, each with its own blocker', () => {
   const { store, reads, create } = fixture();
   const runId = create(42, 1_000, { workMode: 'github_managed' });
