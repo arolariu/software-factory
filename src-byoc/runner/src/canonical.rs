@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// The lower-case SHA-256 hex of the RFC 8785 serialization of
-/// `{"name", "description", "inputSchema"}`. The factory's `canonicalJson`, which sorts keys
-/// recursively before `JSON.stringify`, gives the same bytes, except that JavaScript puts
-/// array-index keys such as `"10"` first, in numeric order.
+/// `{"name", "description", "inputSchema"}`. RFC 8785 is the contract with the factory: its
+/// `canonicalJson` must write the entries, sorted by UTF-16 code units, the same way. Calling
+/// `JSON.stringify` on a rebuilt object isn't enough, since JavaScript puts integer-like keys such
+/// as `"10"` first, in numeric order.
 pub fn tool_definition_hash(name: &str, description: &str, input_schema: &Value) -> String {
     let definition = json!({
         "name": name,
