@@ -168,6 +168,20 @@ it("records the run's pull request", () => {
   expect(() => db.prepare('UPDATE runs SET pull_url=NULL WHERE id=?').run(runId)).toThrow(/CHECK/);
 });
 
+it("lists the pull requests recorded on a repository's runs", () => {
+  const { store } = fixture();
+  const pull = (number: number) => ({ number, url: `https://github.com/org/repo/pull/${number}`, headSha: 'abc' });
+  const stopped = store.createRun(newRun(41));
+  store.setPull(stopped, pull(45));
+  store.transition(stopped, ['planning'], 'stopped');
+  store.createRun(newRun(42));
+  store.setPull(store.createRun(newRun(43)), pull(44));
+  store.setPull(store.createRun(newRun(42, { connectionId: 'conn-other', repoId: 'other' })), pull(46));
+  expect(store.recordedPulls('repo')).toEqual([44, 45]);
+  expect(store.recordedPulls('other')).toEqual([46]);
+  expect(store.recordedPulls('missing')).toEqual([]);
+});
+
 it('lists runs in every state unless only active runs are asked for', () => {
   const { store, clock } = fixture();
   const create = (issue: number, at: number, patch: Partial<NewRun> = {}) => {

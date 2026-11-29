@@ -94,8 +94,8 @@ function fixture(patch: Partial<NewRun> = {}) {
     store.transition(run.id, ['needs_attention'], 'planning', { attentionCode: null, attentionNote: null, planCorrectionUsed: false });
   }
   return {
-    clock, effects, ports, run, runner, store, ctx, tick, current, planner, issue, task, head, posted, open, opened, planned, work,
-    requestChanges, retryPlanning,
+    db, clock, effects, ports, run, runner, store, ctx, tick, current, planner, issue, task, head, posted, open, opened, planned,
+    work, requestChanges, retryPlanning,
   };
 }
 
@@ -226,6 +226,29 @@ it("takes the newest task's pull request when several close the parent issue", a
   await tick();
   expect(current().pull).toMatchObject({ number: 44 });
   expect(planner()).toMatchObject({ sessionId: taskId });
+});
+
+it('never adopts a pull request that an earlier run recorded', async () => {
+  const { db, clock, ctx, ports, run, store, opened } = fixture();
+  // An earlier run of the issue recorded Copilot's pull request #43 and was stopped. The pull request stays open.
+  await opened();
+  store.transition(run.id, ['planning'], 'stopped');
+  // A minute later the developer starts a new run of the issue. Its discovery lists the earlier run's task, two minutes old.
+  clock.now += 60_000;
+  const next = seedRun(db, store, { workMode: 'github_managed' });
+  const tick = () => githubPlanning({ ...ctx(), run: store.run(next.id)! });
+  await tick();
+  clock.now += 60_000;
+  await tick();
+  expect(store.run(next.id)?.pull).toBeNull();
+
+  // Copilot opens pull request #44 for the new assignment, and the new run records that one.
+  clock.now += 60_000;
+  const taskId = ports.copilot.openPull({ closes: 42, files: documents }).taskId;
+  await tick();
+  expect(store.run(next.id)?.pull).toMatchObject({ number: 44 });
+  expect(store.activeSession(next.id, 'planner', null)).toMatchObject({ sessionId: taskId });
+  expect(store.run(run.id)?.pull).toMatchObject({ number: 43 });
 });
 
 it('holds the run when no pull request appears within 10 minutes, and assigns Copilot again on retry', async () => {

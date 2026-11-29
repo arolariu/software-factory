@@ -101,15 +101,17 @@ async function ask(ctx: PhaseContext, row: SessionRecord, pull: PullInfo, subjec
 }
 
 // The pull request that Copilot opened for the assignment: among the requester's tasks listed since the request's row that the
-// run doesn't know yet, newest first, the first open pull request that is evidence for the parent issue. It is recorded on the
-// run, and its task on the row.
+// run doesn't know yet, newest first, the first open pull request that is evidence for the parent issue. A pull request that
+// any run of the repository recorded is never adopted: an earlier run's stays open for the developer, and its task may still
+// be listed. The pull request is recorded on the run, and its task on the row.
 async function discover(ctx: PhaseContext, row: SessionRecord): Promise<{ row: SessionRecord; pull: PullInfo } | null> {
   const { run, store, ports: { github, tasks } } = ctx;
   const known = new Set(store.sessions(run.id).map(({ sessionId }) => sessionId));
+  const recorded = new Set(store.recordedPulls(run.repoId));
   const listed = await tasks.tasksSince(run.requesterGithubId, row.createdAt - discoveryWindowMs);
   const expected = { issueNumber: run.parentIssueNumber, repoId: run.providerRepoId, requesterId: run.requesterGithubId };
   for (const task of listed.filter(({ id }) => !known.has(id)).sort((a, b) => b.createdAt - a.createdAt)) {
-    for (const number of task.pullNumbers) {
+    for (const number of task.pullNumbers.filter((candidate) => !recorded.has(candidate))) {
       const pull = await github.pull(number);
       if (pull === null || pull.state === 'closed') continue;
       if (!linkEvidence({ task, pull, closing: await github.closingIssueNumbers(number), expected }).linked) continue;

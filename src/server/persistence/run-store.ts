@@ -191,6 +191,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const repositoryRuns = db.prepare<[string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND ${nonterminal} ORDER BY created_at,id`);
   const repositoryPieces = db.prepare<[string], PieceRow>(`SELECT p.* FROM run_pieces p JOIN runs r ON r.id=p.run_id
     WHERE r.repo_id=? AND r.${nonterminal} ORDER BY r.created_at,r.id,p.ordinal`);
+  const repositoryPulls = db.prepare<[string], { pull_number: number }>(
+    'SELECT pull_number FROM runs WHERE repo_id=? AND pull_number IS NOT NULL ORDER BY pull_number');
   const requestByOperation = db.prepare<[string], { requester_id: string; kind: RequestKind; run_id: string }>(
     'SELECT requester_id,kind,run_id FROM run_requests WHERE operation_id=?');
   const appendClosed = db.prepare(`UPDATE run_pieces SET closed_prs=json_insert(closed_prs,'$[#]',json(?)),updated_at=?
@@ -362,6 +364,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     // The nonterminal runs in a repository and their pieces, whoever started them, oldest run first.
     activeRunsIn(repoId: string): RunRecord[] { return repositoryRuns.all(repoId).map(toRun); },
     activePiecesIn(repoId: string): PieceRecord[] { return repositoryPieces.all(repoId).map(toPiece); },
+    // The numbers of the pull requests recorded on a repository's runs, in any state.
+    recordedPulls(repoId: string): number[] { return repositoryPulls.all(repoId).map(({ pull_number }) => pull_number); },
     // The request a run command's operation ID was issued for.
     operation(operationId: string): { requesterId: string; kind: RequestKind; runId: string } | undefined {
       const row = requestByOperation.get(operationId);
