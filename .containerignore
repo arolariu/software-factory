@@ -97,6 +97,8 @@ src/server/capabilities/**
 !src/server/capabilities/hidden-characters.test.ts
 !src/server/capabilities/mcp-format.ts
 !src/server/capabilities/mcp-format.test.ts
+!src/server/capabilities/mcp-store.ts
+!src/server/capabilities/mcp-store.test.ts
 !src/server/capabilities/skill-format.ts
 !src/server/capabilities/skill-format.test.ts
 !src/server/capabilities/skill-store.ts

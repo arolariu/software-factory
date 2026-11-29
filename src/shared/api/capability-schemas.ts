@@ -4,7 +4,10 @@ import { at, id, page, pagination, strictObject } from './schemas.js';
 const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null()]);
 const count = Type.Integer({ minimum: 0 });
 const version = Type.Integer({ minimum: 1 });
+const sha256 = Type.String({ pattern: '^[0-9a-f]{64}$' });
 const skillName = Type.String({ pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', maxLength: 64 });
+// Server names follow the skill-name rule.
+const serverName = skillName;
 const note = Type.String({ maxLength: 500, pattern: '^[^\\u0000]*$' });
 // Path lengths, file counts and sizes are left to the skill parser, which reports them as field codes.
 const path = Type.String({ minLength: 1 });
@@ -36,7 +39,7 @@ export const SkillListQuery = strictObject({ archived: Type.Optional(Type.Enum([
 export type SkillListQuery = Static<typeof SkillListQuery>;
 
 export const SkillVersionSummary = strictObject({
-  version, contentHash: Type.String({ pattern: '^[0-9a-f]{64}$' }), author: Type.Enum(['release', 'owner']),
+  version, contentHash: sha256, author: Type.Enum(['release', 'owner']),
   note: nullable(Type.String()), createdAt: at, sourceRelease: nullable(Type.String()), hiddenCharacters: count,
   files: Type.Array(strictObject({ path: Type.String(), encoding: Type.Enum(['text', 'base64']), bytes: count })),
 });
@@ -63,3 +66,105 @@ export type DuplicateSkill = Static<typeof DuplicateSkill>;
 
 export const SkillSaved = strictObject({ detail: SkillDetail, version, created: Type.Boolean() });
 export type SkillSaved = Static<typeof SkillSaved>;
+
+const transport = Type.Enum(['local', 'http', 'sse', 'builtin']);
+const ownTransport = Type.Enum(['local', 'http', 'sse']);
+const role = Type.Enum(['planner', 'implementer', 'reviewer']);
+const secretName = Type.String({ pattern: '^[A-Z_][A-Z0-9_]{0,63}$' });
+const secretKind = Type.Enum(['env', 'header']);
+const strings = Type.Record(Type.String(), Type.String());
+const toolNames = Type.Array(Type.String());
+const timeoutMs = Type.Optional(Type.Integer());
+
+// Local, remote (http and sse) or built-in settings.
+export const McpSettings = Type.Union([
+  strictObject({ command: Type.String(), args: Type.Array(Type.String()), env: strings }),
+  strictObject({ url: Type.String(), headers: strings }),
+  strictObject({}),
+]);
+export type McpSettings = Static<typeof McpSettings>;
+
+export const DeclaredToolDto = strictObject({
+  name: Type.String(), description: Type.Optional(Type.String()), roles: Type.Optional(Type.Array(role)),
+});
+export type DeclaredToolDto = Static<typeof DeclaredToolDto>;
+
+export const McpServerRow = strictObject({
+  id, name: serverName, origin: Type.Enum(['builtin', 'owner']), archived: Type.Boolean(), latestVersion: version, transport,
+  target: Type.String(), tools: strictObject({ count, source: Type.Enum(['listed', 'declared', 'none']) }),
+  secrets: strictObject({ total: count, ready: count }), reviewPending: Type.Boolean(), incomplete: Type.Boolean(), updatedAt: at,
+});
+export type McpServerRow = Static<typeof McpServerRow>;
+
+export const McpServerPage = page(McpServerRow);
+export type McpServerPage = Static<typeof McpServerPage>;
+
+export const McpServerListQuery = SkillListQuery;
+export type McpServerListQuery = Static<typeof McpServerListQuery>;
+
+export const McpServerVersion = strictObject({
+  version, transport, settings: McpSettings, timeoutMs: Type.Integer({ minimum: 1_000, maximum: 600_000 }), target: Type.String(),
+  declaredTools: Type.Array(DeclaredToolDto), author: Type.Enum(['release', 'owner']), note: nullable(Type.String()), createdAt: at,
+  sourceRelease: nullable(Type.String()),
+});
+export type McpServerVersion = Static<typeof McpServerVersion>;
+
+export const SecretStatus = strictObject({
+  name: secretName, state: Type.Enum(['set', 'unset', 'unconfirmed']), referenced: Type.Boolean(),
+  confirmedTarget: nullable(Type.String()), changedAt: nullable(at),
+});
+export type SecretStatus = Static<typeof SecretStatus>;
+
+export const ToolDto = strictObject({
+  name: Type.String(), description: Type.String(), inputSchema: Type.Unknown(), readOnly: nullable(Type.Boolean()),
+  definitionHash: sha256, hiddenCharacters: count,
+});
+export type ToolDto = Static<typeof ToolDto>;
+
+export const ToolListing = strictObject({
+  id, listedAt: at, acceptedAt: nullable(at), target: Type.String(), source: Type.Enum(['listed', 'runner']), tools: Type.Array(ToolDto),
+  changes: strictObject({ added: toolNames, removed: toolNames, changed: toolNames }),
+});
+export type ToolListing = Static<typeof ToolListing>;
+
+export const McpServerDetail = strictObject({
+  server: McpServerRow, versions: Type.Array(McpServerVersion), secrets: Type.Array(SecretStatus),
+  acceptedListing: nullable(ToolListing), pendingListing: nullable(ToolListing), references: strictObject({ defaultLoadouts: count }),
+});
+export type McpServerDetail = Static<typeof McpServerDetail>;
+
+export const McpServerSaved = strictObject({ detail: McpServerDetail, version, created: Type.Boolean() });
+export type McpServerSaved = Static<typeof McpServerSaved>;
+
+// Server writes are checked only for shape here. The definition validator reports bad names, settings, timeouts and tools as
+// field codes.
+export const CreateServer = strictObject({
+  name: Type.String(), transport: ownTransport, settings: McpSettings, timeoutMs, declaredTools: Type.Optional(Type.Array(DeclaredToolDto)),
+  note: Type.Optional(note),
+});
+export type CreateServer = Static<typeof CreateServer>;
+
+export const AddServerVersion = strictObject({
+  baseVersion: version, transport: ownTransport, settings: McpSettings, timeoutMs,
+  declaredTools: Type.Optional(Type.Array(DeclaredToolDto)), note: Type.Optional(note),
+});
+export type AddServerVersion = Static<typeof AddServerVersion>;
+
+export const ImportServers = strictObject({
+  json: Type.String({ maxLength: 1_048_576 }), dryRun: Type.Boolean(),
+  keepPlain: Type.Optional(Type.Array(strictObject({ server: Type.String(), kind: secretKind, key: Type.String() }))),
+});
+export type ImportServers = Static<typeof ImportServers>;
+
+export const ImportResult = strictObject({
+  servers: Type.Array(strictObject({
+    name: serverName, transport: ownTransport, target: Type.String(), references: Type.Array(secretName),
+    literalSecrets: Type.Array(strictObject({ kind: secretKind, key: Type.String(), secretName })), declaredTools: toolNames,
+    conflict: Type.Boolean(),
+  })),
+  created: Type.Array(id),
+});
+export type ImportResult = Static<typeof ImportResult>;
+
+export const SetSecret = strictObject({ value: Type.String({ minLength: 1, maxLength: 16_384 }) });
+export type SetSecret = Static<typeof SetSecret>;

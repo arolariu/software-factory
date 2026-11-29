@@ -1,7 +1,8 @@
 import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import {
-  AddSkillVersion, CreateSkill, DuplicateSkill, SkillFile, SkillListQuery, SkillSaved, SkillVersionFiles,
+  AddServerVersion, AddSkillVersion, CreateServer, CreateSkill, DuplicateSkill, ImportServers, McpServerSaved, SetSecret, SkillFile,
+  SkillListQuery, SkillSaved, SkillVersionFiles,
 } from './capability-schemas.js';
 
 const at = '1970-01-01T00:00:01.000Z';
@@ -66,4 +67,66 @@ it('reads list filters as strings and returns version files with their frontmatt
   expect(Value.Check(SkillVersionFiles, version)).toBe(true);
   expect(Value.Check(SkillVersionFiles, { ...version, frontmatter: { ...version.frontmatter, metadata: { author: 1 } } })).toBe(false);
   expect(Value.Check(SkillVersionFiles, { ...version, frontmatter: { ...version.frontmatter, extra: 'x' } })).toBe(false);
+});
+
+const serverRow = {
+  id: 'id-1', name: 'sentry', origin: 'owner', archived: false, latestVersion: 1, transport: 'http', target: 'https://mcp.sentry.dev',
+  tools: { count: 1, source: 'listed' }, secrets: { total: 1, ready: 1 }, reviewPending: false, incomplete: false, updatedAt: at,
+};
+const serverVersion = {
+  version: 1, transport: 'http', settings: { url: 'https://mcp.sentry.dev/mcp', headers: { Authorization: 'Bearer ${AUTHORIZATION}' } },
+  timeoutMs: 60_000, target: 'https://mcp.sentry.dev', declaredTools: [], author: 'owner', note: null, createdAt: at, sourceRelease: null,
+};
+const tool = { name: 'get_issue', description: '', inputSchema: {}, readOnly: null, definitionHash: 'b'.repeat(64), hiddenCharacters: 0 };
+const listing = {
+  id: 'id-2', listedAt: at, acceptedAt: at, target: 'https://mcp.sentry.dev', source: 'listed', tools: [tool],
+  changes: { added: [], removed: [], changed: [] },
+};
+const secret = { name: 'AUTHORIZATION', state: 'set', referenced: true, confirmedTarget: 'https://mcp.sentry.dev', changedAt: at };
+const serverSaved = {
+  detail: {
+    server: serverRow, versions: [serverVersion], secrets: [secret], acceptedListing: listing, pendingListing: null,
+    references: { defaultLoadouts: 0 },
+  },
+  version: 1, created: true,
+};
+const withServerDetail = (detail: object) => ({ ...serverSaved, detail: { ...serverSaved.detail, ...detail } });
+
+it('accepts a saved server with local, remote or built-in settings, and refuses any extra property', () => {
+  expect(Value.Check(McpServerSaved, serverSaved)).toBe(true);
+  const builtIn = {
+    ...serverVersion, transport: 'builtin', settings: {},
+    declaredTools: [{ name: 'submit_plan', description: 'Submits a plan.', roles: ['planner'] }],
+  };
+  const local = { ...serverVersion, transport: 'local', settings: { command: 'npx', args: ['-y', 'docs'], env: { TOKEN: '${TOKEN}' } } };
+  expect(Value.Check(McpServerSaved, withServerDetail({ versions: [builtIn, local] }))).toBe(true);
+  for (const settings of [{ url: 'https://x.example', headers: {}, command: 'x' }, { command: 'npx', args: [] }, { headers: {} }]) {
+    expect(Value.Check(McpServerSaved, withServerDetail({ versions: [{ ...serverVersion, settings }] }))).toBe(false);
+  }
+  expect(Value.Check(McpServerSaved, { ...serverSaved, extra: true })).toBe(false);
+  expect(Value.Check(McpServerSaved, withServerDetail({ server: { ...serverRow, tools: { count: 1, source: 'listed', extra: 1 } } })))
+    .toBe(false);
+  expect(Value.Check(McpServerSaved, withServerDetail({ secrets: [{ ...secret, name: 'lower' }] }))).toBe(false);
+  expect(Value.Check(McpServerSaved, withServerDetail({ acceptedListing: { ...listing, tools: [{ ...tool, definitionHash: 'x' }] } })))
+    .toBe(false);
+  expect(Value.Check(McpServerSaved, withServerDetail({ pendingListing: { ...listing, changes: { added: [], removed: [] } } }))).toBe(false);
+  expect(Value.Check(McpServerSaved, withServerDetail({ versions: [{ ...builtIn, declaredTools: [{ name: 'x', roles: ['owner'] }] }] })))
+    .toBe(false);
+});
+
+it('leaves server definitions to the validator, but bounds notes, imports and secret values', () => {
+  const settings = { command: 'npx', args: [], env: {} };
+  expect(Value.Check(CreateServer, { name: 'Not A Name', transport: 'local', settings, timeoutMs: 1 })).toBe(true);
+  expect(Value.Check(CreateServer, { name: 'docs', transport: 'builtin', settings: {} })).toBe(false);
+  expect(Value.Check(CreateServer, { name: 'docs', transport: 'local', settings, note: 'a\u0000b' })).toBe(false);
+  expect(Value.Check(AddServerVersion, { baseVersion: 1, transport: 'local', settings, note: 'n'.repeat(500) })).toBe(true);
+  expect(Value.Check(AddServerVersion, { baseVersion: 1, transport: 'local', settings, note: 'n'.repeat(501) })).toBe(false);
+  expect(Value.Check(AddServerVersion, { baseVersion: 0, transport: 'local', settings })).toBe(false);
+  const keepPlain = [{ server: 'docs', kind: 'env', key: 'LOG_LEVEL' }];
+  expect(Value.Check(ImportServers, { json: 'x'.repeat(1_048_576), dryRun: true, keepPlain })).toBe(true);
+  expect(Value.Check(ImportServers, { json: 'x'.repeat(1_048_577), dryRun: true })).toBe(false);
+  expect(Value.Check(ImportServers, { json: '{}', dryRun: true, keepPlain: [{ ...keepPlain[0], kind: 'arg' }] })).toBe(false);
+  expect(Value.Check(SetSecret, { value: 'x'.repeat(16_384) })).toBe(true);
+  expect(Value.Check(SetSecret, { value: '' })).toBe(false);
+  expect(Value.Check(SetSecret, { value: 'x'.repeat(16_385) })).toBe(false);
 });

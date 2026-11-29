@@ -64,7 +64,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const secretNameFor = (text: string) => text.toUpperCase().replace(/[-.]/g, '_');
 const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 // Node's https.request takes only tab, U+0020–U+007E and U+0080–U+00FF in a header value, so no CR, LF, other C0 control or DEL.
-const headerValuePattern = /^[\t\u0020-\u007E\u0080-\u00FF]*$/;
+export const headerValuePattern = /^[\t\u0020-\u007E\u0080-\u00FF]*$/;
 
 // The names of the `${NAME}` references in `text`, or undefined when a `${` opens anything else.
 function referenceNames(text: string): string[] | undefined {
