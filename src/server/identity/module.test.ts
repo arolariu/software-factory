@@ -128,9 +128,11 @@ it('keeps Copilot grants separate and expires repository access at exactly 15 mi
   await complete(begin({ intent: 'connect', repositoryUrl: repo.url }));
   const connection = identity.connections(requester).items[0];
   if (!connection) throw new Error('Missing repo connection');
+  expect(connection.access).toBe('checked');
   expect(identity.readGrant(connection.id, requester, now + 899_999)).toBe('valid');
   expect(identity.readGrant(connection.id, requester, now + 900_000)).toBe('unverified');
   now += 900_000;
+  expect(identity.connections(requester).items[0]).toMatchObject({ state: 'connected', access: 'unchecked' });
   const changed = await complete(begin({ intent: 'link_copilot', hostId: 'github.com' }));
   expect(changed.sessionId).toBeUndefined();
   const copilot = identity.copilotAccounts(requester).items[0];
@@ -142,6 +144,7 @@ it('keeps Copilot grants separate and expires repository access at exactly 15 mi
   expect((await complete(begin({ intent: 'reconnect', connectionId: connection.id }), null)).redirectTo).toBe('/settings/repository');
   expect(identity.readGrant(connection.id, requester, now)).toBe('unverified');
   expect(identity.markConnectionDenied(connection.id, requester, 1)).toBe(true);
+  expect(identity.connections(requester).items[0]).toMatchObject({ state: 'needs_auth', access: 'denied' });
   expect(identity.readGrant(connection.id, requester, now)).toBe('denied');
   expect(identity.readGrant(connection.id, { id: 'other' }, now)).toBe('denied');
   expect(readFileSync(join(directory, 'factory.sqlite-wal')).includes('test-access-token')).toBe(false);

@@ -47,6 +47,7 @@ it('projects only owned, authorized, mapped nonterminal sessions and separates o
     const summary = reads.activeSessions(requester);
     expect(Value.Check(ApiSchemas.activeSessions, summary)).toBe(true);
     expect(summary.repositories).toEqual([{ id: 'r', name: 'Published', provider: 'github' }]);
+    expect(summary.unchecked).toEqual([]);
     expect(summary.sessions.map(({ sessionId, owner, state }) => [sessionId, owner, state])).toEqual([
       ['unknown', { kind: 'task', taskId: 'unknown' }, 'unverified'], ['ask', { kind: 'task', taskId: 'ask' }, 'waiting_input'],
     ]);
@@ -86,13 +87,18 @@ it('omits stale questions and does not let stale or absent observations hide loc
   } finally { db.close(); }
 });
 
-it('fails closed for an unverified eligible connection even if it has no tasks', () => {
+it('drops an unchecked connection out of cross-repository reads alone, and names it', () => {
   const { db, grants, reads } = fixture();
   try {
-    db.exec("DELETE FROM tasks WHERE id='hidden'");
     grants.set('alice-h', 'unverified');
-    expect(() => reads.activeSessions(requester)).toThrow('ACCESS_UNVERIFIED');
-    expect(() => reads.statistics(requester)).toThrow('ACCESS_UNVERIFIED');
+    const summary = reads.activeSessions(requester);
+    expect(Value.Check(ApiSchemas.activeSessions, summary)).toBe(true);
+    expect(summary.repositories).toEqual([{ id: 'r', name: 'Published', provider: 'github' }]);
+    expect(summary.unchecked).toEqual([{ id: 'h', connectionId: 'alice-h', name: 'Hidden', provider: 'github' }]);
+    expect(summary.sessions.map(({ sessionId }) => sessionId)).toEqual(['unknown', 'ask']);
+    const stats = reads.statistics(requester);
+    expect(Value.Check(ApiSchemas.statistics, stats)).toBe(true);
+    expect(stats).toMatchObject({ activeTasks: 3, repositories: [{ repoId: 'r' }], unchecked: [{ id: 'h', connectionId: 'alice-h' }] });
     grants.set('alice-r', 'unverified');
     expect(() => reads.task(requester, 'ask')).toThrow('ACCESS_UNVERIFIED');
     expect(() => reads.tasks(requester, 'alice-r', { state: 'active' })).toThrow('ACCESS_UNVERIFIED');

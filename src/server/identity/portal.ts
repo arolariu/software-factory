@@ -195,7 +195,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const missing = identity.connections(requester).items
       .filter(({ repoId }) => !known.has(repoId) && sessions.some((session) => session.repoId === repoId))
       .map(({ repoId: id, name, provider }) => ({ id, name, provider }));
-    return { repositories: [...summary.repositories, ...missing], sessions: [...summary.sessions, ...sessions] };
+    return { ...summary, repositories: [...summary.repositories, ...missing], sessions: [...summary.sessions, ...sessions] };
   }
   function statistics(requester: Requester): ApiDto<'statistics'> {
     const tasks = taskReads.statistics(requester);

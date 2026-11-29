@@ -13,7 +13,7 @@ const origin = 'https://factory.example';
 const cookie = 'factory_session=session-one';
 const headers = { cookie, origin, 'x-csrf-token': 'test-token' };
 const requester = { id: 'user-one' };
-const empty = { repositories: [], sessions: [] };
+const empty = { repositories: [], unchecked: [], sessions: [] };
 const issue = {
   key: '42', title: 'Sample', url: 'https://github.com/org/repo/issues/42', state: 'open' as 'open' | 'closed',
   author: null, createdAt: '2026-11-26T21:32:00Z', assignees: [], revision: 'head-1', taskId: null,
@@ -80,7 +80,7 @@ function fixtures() {
     })),
     statistics: vi.fn(() => ({
       activeTasks: 0, completed: 0, stopped: 0, failed: 0, draftPrs: 0,
-      credits: { measured: null, unmeasuredTasks: 0 }, repositories: [], weekly: [],
+      credits: { measured: null, unmeasuredTasks: 0 }, repositories: [], unchecked: [], weekly: [],
     })),
   };
   const operations = {

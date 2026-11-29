@@ -524,7 +524,7 @@ it('names the run on issue rows and details where runs are offered, and reads ru
     };
     const repository = { id: connection.repoId, name: 'disposable', provider: 'github' };
     expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toEqual({
-      repositories: [repository], sessions: [planApproval],
+      repositories: [repository], unchecked: [], sessions: [planApproval],
     });
     expect((await server.inject({ url: '/api/statistics', headers })).json()).toMatchObject({
       activeTasks: 0, runs: { active: 1, completed: 0, deliveredPrs: 0, usage: { aiCredits: null, premiumRequests: null, unmeasuredSessions: 0 } },
@@ -537,7 +537,7 @@ it('names the run on issue rows and details where runs are offered, and reads ru
     // Task summaries leave out a connection being removed; its runs still show, so Active Sessions names their repository.
     data.prepare('UPDATE repo_connections SET removal_requested_at=? WHERE id=?').run(Date.now(), connection.id);
     expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toEqual({
-      repositories: [repository], sessions: [planApproval],
+      repositories: [repository], unchecked: [], sessions: [planApproval],
     });
     const decided = await server.inject({
       method: 'POST', url: `/api/runs/${runId}/plan-decisions`, headers, payload: { requestId: 'decision-1', revision: 1, decision: 'reject' },

@@ -143,8 +143,9 @@ export function createRunReads(deps: {
   // A run is visible only to its requester, and only while their access to its connection isn't denied.
   const visible = (requester: Requester, run: RunRecord | undefined): run is RunRecord =>
     run !== undefined && run.requesterId === requester.id && deps.access(run.connectionId, requester) !== 'denied';
+  // Cross-repository reads count only repositories whose access is checked.
   const visibleRuns = (requester: Requester, active: boolean) =>
-    store.runs(requester.id, { active }, null, everyRun).filter((run) => visible(requester, run));
+    store.runs(requester.id, { active }, null, everyRun).filter((run) => deps.access(run.connectionId, requester) === 'valid');
 
   function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[]): Row {
     const pieceCounts: Row['pieceCounts'] = {};
