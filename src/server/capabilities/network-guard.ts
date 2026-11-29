@@ -3,15 +3,18 @@ import * as https from 'node:https';
 import { BlockList, isIP, type IPVersion, type LookupFunction } from 'node:net';
 import { ListingFailure, type HttpReply, type HttpTransport } from './mcp-listing.js';
 
-// Unspecified, private, shared, loopback, link-local, documentation, benchmarking, NAT64, discard, unique-local, multicast and
-// reserved ranges.
+// Unspecified, private, shared, loopback, link-local, site-local, documentation, benchmarking, NAT64, discard, Teredo, 6to4,
+// unique-local, multicast and reserved ranges, and the IPv4-compatible and IPv4-translated forms, which embed IPv4 addresses.
 const blockedSubnets: Record<IPVersion, [string, number][]> = {
   ipv4: [
     ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24],
     ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4],
     ['240.0.0.0', 4],
   ],
-  ipv6: [['::', 128], ['::1', 128], ['64:ff9b::', 96], ['100::', 64], ['2001:db8::', 32], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]],
+  ipv6: [
+    ['::', 128], ['::1', 128], ['::', 96], ['::ffff:0:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2001::', 32],
+    ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+  ],
 };
 // A BlockList checks an IPv4-mapped IPv6 address, such as ::ffff:10.0.0.1 or ::ffff:a00:1, against the IPv4 ranges.
 const blocked = new BlockList();
@@ -19,9 +22,12 @@ for (const family of ['ipv4', 'ipv6'] as const) {
   for (const [network, prefix] of blockedSubnets[family]) blocked.addSubnet(network, prefix, family);
 }
 
+// BlockList takes an address it can't parse as unblocked, and libuv cuts a long IPv6 address short at a zone index (`%eth0`). So
+// only an address Node parses, zone included, can be public, and it's checked without its zone.
 export function isPublicAddress(address: string): boolean {
-  const version = isIP(address);
-  return version !== 0 && !blocked.check(address, version === 4 ? 'ipv4' : 'ipv6');
+  const bare = address.replace(/%.*/s, '');
+  const version = isIP(bare);
+  return version !== 0 && isIP(address) === version && !blocked.check(bare, version === 4 ? 'ipv4' : 'ipv6');
 }
 
 export function createGuardedTransport(deps: {

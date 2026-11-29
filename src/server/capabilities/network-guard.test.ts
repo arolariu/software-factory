@@ -46,29 +46,37 @@ async function serve(handler: http.RequestListener): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-it.each(['10.0.0.1', '127.0.0.1', '169.254.169.254', '::1', 'fe80::1', '::ffff:192.168.1.1', '100.64.0.1', 'fd00::1'])(
-  'blocks %s', (address) => expect(isPublicAddress(address)).toBe(false));
-it.each(['8.8.8.8', '2606:4700:4700::1111'])('allows %s', (address) => expect(isPublicAddress(address)).toBe(true));
+it.each([
+  '10.0.0.1', '127.0.0.1', '169.254.169.254', '::1', 'fe80::1', '::ffff:192.168.1.1', '100.64.0.1', 'fd00::1',
+  '::7f00:1', '::10.0.0.5', '::169.254.169.254', '::ffff:0:7f00:1', '64:ff9b:1::a00:5', '2002:a00:5::1', '2001::1', 'fec0::1',
+  // libuv cuts the first address short at its zone index, and BlockList took what it couldn't parse as unblocked.
+  '0000:0000:0000:0000:0000:ffff:192.168.100.100%1', '0000:0000:0000:0000:0000:0000:127.0.0.1%1',
+])('blocks %s', (address) => expect(isPublicAddress(address)).toBe(false));
+it.each(['8.8.8.8', '::ffff:8.8.8.8', '2606:4700:4700::1111'])('allows %s', (address) => expect(isPublicAddress(address)).toBe(true));
 
 it.each([
   '0.0.0.0', '0.255.255.255', '10.0.0.0', '10.255.255.255', '100.64.0.0', '100.127.255.255', '127.0.0.0', '127.255.255.255',
   '169.254.0.0', '169.254.255.255', '172.16.0.0', '172.31.255.255', '192.0.0.0', '192.0.0.255', '192.0.2.0', '192.0.2.255',
   '192.168.0.0', '192.168.255.255', '198.18.0.0', '198.19.255.255', '198.51.100.0', '198.51.100.255', '203.0.113.0', '203.0.113.255',
   '224.0.0.0', '239.255.255.255', '240.0.0.0', '255.255.255.255',
-  '::', '64:ff9b::', '64:ff9b::ffff:ffff', '100::', '100::ffff:ffff:ffff:ffff', '2001:db8::', '2001:db8:ffff:ffff:ffff:ffff:ffff:ffff',
-  'fc00::', 'fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fe80::', 'febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'ff00::',
-  'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fe80::1%eth0', '::ffff:7f00:1', '::FFFF:10.0.0.1', '0:0:0:0:0:ffff:a9fe:a9fe',
+  '::', '::ffff:ffff', '::ffff:0:0:0', '::ffff:0:ffff:ffff', '64:ff9b::', '64:ff9b::ffff:ffff', '64:ff9b:1::',
+  '64:ff9b:1:ffff:ffff:ffff:ffff:ffff', '100::', '100::ffff:ffff:ffff:ffff', '2001::', '2001:0:ffff:ffff:ffff:ffff:ffff:ffff',
+  '2001:db8::', '2001:db8:ffff:ffff:ffff:ffff:ffff:ffff', '2002::', '2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fc00::',
+  'fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fe80::', 'febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fec0::',
+  'feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'ff00::', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'fe80::1%eth0', '::ffff:7f00:1',
+  '::FFFF:10.0.0.1', '0:0:0:0:0:ffff:a9fe:a9fe',
 ])('blocks %s, at the edge of a blocked range or written another way', (address) => expect(isPublicAddress(address)).toBe(false));
 
 it.each([
   '1.0.0.1', '9.255.255.255', '11.0.0.0', '100.63.255.255', '100.128.0.0', '126.255.255.255', '128.0.0.0', '169.253.255.255',
   '169.255.0.0', '172.15.255.255', '172.32.0.0', '191.255.255.255', '192.0.1.0', '192.0.3.0', '192.167.255.255', '192.169.0.0',
   '198.17.255.255', '198.20.0.0', '198.51.99.255', '198.51.101.0', '203.0.112.255', '203.0.114.0', '223.255.255.255',
-  '2001:db7:ffff:ffff:ffff:ffff:ffff:ffff', '2001:db9::', '::ffff:8.8.8.8', '::ffff:808:808',
+  '2001:db7:ffff:ffff:ffff:ffff:ffff:ffff', '2001:db9::', '2003::1', '::ffff:808:808', '2606:4700:4700::1111%eth0',
 ])('allows %s, just outside the blocked ranges', (address) => expect(isPublicAddress(address)).toBe(true));
 
-it.each(['mcp.example', '', '[::1]', '127.1', '1.2.3.4.5'])('does not take %j, which is not an IP address, as public', (address) =>
-  expect(isPublicAddress(address)).toBe(false));
+// A zone index only follows an IPv6 address, and is never empty.
+it.each(['mcp.example', '', '[::1]', '127.1', '1.2.3.4.5', '8.8.8.8%eth0', '2606:4700:4700::1111%', '%eth0'])(
+  'does not take %j, which is not an IP address, as public', (address) => expect(isPublicAddress(address)).toBe(false));
 
 it('refuses private resolutions, IP literals and plain HTTP before connecting', async () => {
   const lookup = fakeLookup({ 'mcp.example': ['93.184.216.34', '10.0.0.5'] });
@@ -83,6 +91,7 @@ it.each([
   ['https://127.0.0.1/mcp', 'PRIVATE_ADDRESS'], ['https://[::1]:8443/mcp', 'PRIVATE_ADDRESS'],
   ['https://[::ffff:127.0.0.1]/mcp', 'PRIVATE_ADDRESS'], ['https://2130706433/mcp', 'PRIVATE_ADDRESS'],
   ['https://169.254.169.254/latest/meta-data/', 'PRIVATE_ADDRESS'], ['https://[fd12:3456::1]/mcp', 'PRIVATE_ADDRESS'],
+  ['https://[::127.0.0.1]/mcp', 'PRIVATE_ADDRESS'],
   ['http://mcp.example/mcp', 'UNSUPPORTED_PROTOCOL'], ['ftp://mcp.example/mcp', 'UNSUPPORTED_PROTOCOL'],
   ['not a URL', 'UNSUPPORTED_PROTOCOL'],
 ])('refuses %s with %s, even with an injected request, which it never calls', async (url, reason) => {
@@ -100,6 +109,12 @@ it('refuses a server on localhost or the local network, as a desktop instance wo
   await expect(transport(request('https://localhost:8443/mcp'))).rejects.toMatchObject({ reason: 'PRIVATE_ADDRESS' });
   await expect(transport(request('https://nas.local/mcp'))).rejects.toMatchObject({ reason: 'PRIVATE_ADDRESS' });
   expect(lookup).toHaveBeenCalledTimes(2);
+});
+
+it('refuses a name that resolves to an IPv4-compatible form of a loopback address', async () => {
+  const lookup = fakeLookup({ 'compat.example': ['::7f00:1'] });
+  await expect(createGuardedTransport({ lookup })(request('https://compat.example/mcp'))).rejects.toMatchObject({ reason: 'PRIVATE_ADDRESS' });
+  expect(lookup).toHaveBeenCalledOnce();
 });
 
 it('posts through the injected request, never follows redirects and caps the response size', async () => {
