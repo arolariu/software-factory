@@ -602,6 +602,21 @@ it('summarises sessions and the latest activity', async () => {
   expect([time.fontFamily.split(',')[0], time.color]).toEqual(['Consolas', 'rgb(83, 91, 118)']);
 });
 
+it('lines up activity labels after times of different lengths', async () => {
+  vi.setSystemTime(Date.parse('2026-11-28T12:00:00.000Z'));
+  show([runDetail({ activity: [
+    { at: '2026-11-28T11:59:15.000Z', kind: 'tool', label: 'Edited files', pieceId: null },
+    { at: '2026-11-28T11:48:00.000Z', kind: 'tool', label: 'Ran a command', pieceId: null },
+    { at: '2026-11-28T10:48:00.000Z', kind: 'state', label: 'Working', pieceId: null },
+  ] })]);
+  const list = page.getByRole('list', { name: 'Activity' });
+  await expect.element(list).toBeVisible();
+  const entries = list.getByRole('listitem').elements();
+  expect(entries.map((entry) => entry.querySelector('time')?.textContent)).toEqual(['45 s', '12 m', '1 h 12 m']);
+  const starts = entries.map((entry) => entry.querySelector('span')!.getBoundingClientRect().left);
+  expect(starts).toEqual([starts[0], starts[0], starts[0]]);
+});
+
 it('explains a run that cannot be loaded and keeps retrying it', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   visible();

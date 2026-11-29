@@ -444,7 +444,9 @@
   .facts { display: inline-flex; flex-wrap: wrap; gap: .25rem; color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .facts > * + *::before { content: '·' / ''; margin-inline-end: .25rem; }
   .footer { justify-content: space-between; padding-block-start: .55rem; border-block-start: 1px solid var(--line); }
-  .activity li { display: flex; flex-wrap: wrap; gap: .1rem .65rem; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  /* One column of times, so every label starts at the same place whatever its time's length. */
+  .activity { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: .65rem; }
+  .activity li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .activity :global(time) { color: var(--muted); font: var(--text-label)/1.4 var(--mono); }
   @media (prefers-reduced-motion: reduce) { .attention { transition: none; } }
 </style>
