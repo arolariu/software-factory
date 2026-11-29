@@ -9,6 +9,7 @@ const labels: Record<Family, string> = {
   waiting: 'Waiting for others on GitHub', stopped: 'Stopped', failed: 'Failed', unknown: 'Unknown state',
 };
 const stroke = 'rgb(131, 135, 168)';
+const muted = 'rgb(83, 91, 118)';
 const noFill = 'rgba(0, 0, 0, 0)';
 
 let target: HTMLDivElement;
@@ -56,10 +57,10 @@ it('outlines an action in the stroke on the surface, never in amber', () => {
     .toEqual(['solid', stroke, 'rgb(255, 255, 255)', 'rgb(36, 41, 73)']);
 });
 
-it('dashes an unknown state in the stroke, with muted ink and no fill', () => {
+it('dashes an unknown state in its muted ink, with no fill', () => {
   const style = look('unknown');
   expect([style.borderTopStyle, style.borderTopColor, style.backgroundColor, style.color])
-    .toEqual(['dashed', stroke, noFill, 'rgb(83, 91, 118)']);
+    .toEqual(['dashed', muted, noFill, muted]);
 });
 
 it.each([

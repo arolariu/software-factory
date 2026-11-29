@@ -151,7 +151,7 @@ a:hover { text-decoration-thickness: 2px; }
 .status[data-family='waiting'] { background: var(--slate-fill); color: var(--slate-ink); }
 .status[data-family='stopped'] { color: var(--slate-ink); }
 .status[data-family='failed'] { background: var(--red-fill); color: var(--red-ink); }
-.status[data-family='unknown'] { border-style: dashed; border-color: var(--stroke); color: var(--muted); }
+.status[data-family='unknown'] { border-style: dashed; border-color: currentColor; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .status { transition: none; } }
 .state-panel { display: grid; align-content: center; justify-items: start; gap: .65rem; padding: 1.5rem; min-block-size: 9rem; }
 .state-panel p { margin: 0; max-inline-size: 66ch; }
