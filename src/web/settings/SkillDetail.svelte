@@ -9,7 +9,7 @@
 
   const { id, onback, onopen }: { id: string; onback: () => void; onopen: (id: string) => void } = $props();
 
-  interface FileChange { path: string; lines: DiffLine[] | null | 'binary' }
+  interface FileChange { path: string; lines: DiffLine[] | null | 'binary' | 'endings' }
 
   const problems: Record<string, string> = {
     INVALID_SKILL: 'The skill wasn\'t saved. Fix these problems, then try again.',
@@ -18,11 +18,14 @@
     SKILL_NAME_TAKEN: 'A skill with this name already exists. Choose another name.',
   };
   const lifetime = new AbortController();
+  const uid = $props.id();
   const path = $derived(`/api/settings/skills/${encodeURIComponent(id)}`);
   let detail = $state<SkillDetail>();
   let shown = $state<SkillVersionFiles>();
   let comparison = $state<{ before: SkillVersionFiles; after: SkillVersionFiles }>();
   let editing = $state<{ baseVersion: number; files: SkillFile[] }>();
+  let confirmingDelete = $state(false);
+  let deleteButton = $state<HTMLButtonElement>();
   let copyName = $state('');
   let busy = $state(false);
   let status = $state('');
@@ -61,16 +64,20 @@
     return () => lifetime.abort();
   });
 
-  // Each path whose content differs, in path order. Text is compared line by line; a binary file only shows that it changed.
+  // Each path whose content differs, in path order. Text is compared line by line; a binary file only shows that it changed. When
+  // both versions hold the file and every line matches, only its line endings changed.
   function fileChanges(before: SkillFile[], after: SkillFile[]): FileChange[] {
     const byPath = (files: SkillFile[]) => new Map(files.map((file) => [file.path, file]));
     const old = byPath(before);
     const next = byPath(after);
-    return [...new Set([...old.keys(), ...next.keys()])].sort().flatMap((filePath) => {
+    return [...new Set([...old.keys(), ...next.keys()])].sort().flatMap((filePath): FileChange[] => {
       const sides = [old.get(filePath), next.get(filePath)];
       if (JSON.stringify(sides[0]) === JSON.stringify(sides[1])) return [];
       const texts = sides.map((file) => file === undefined ? '' : 'text' in file ? file.text : undefined);
-      return [{ path: filePath, lines: texts.includes(undefined) ? 'binary' : lineDiff(texts[0]!, texts[1]!) }];
+      if (texts.includes(undefined)) return [{ path: filePath, lines: 'binary' }];
+      const lines = lineDiff(texts[0]!, texts[1]!);
+      const endings = !sides.includes(undefined) && lines?.every((line) => line.kind === 'same');
+      return [{ path: filePath, lines: endings ? 'endings' : lines }];
     });
   }
 
@@ -114,10 +121,17 @@
   }
 
   function remove() {
+    confirmingDelete = false;
     void perform(async () => {
       await sendStore(path, 'DELETE', undefined, lifetime.signal);
       onback();
     });
+  }
+
+  // Delete stays in place while the confirmation shows, so focus returns to it.
+  function cancelDelete() {
+    confirmingDelete = false;
+    deleteButton!.focus();
   }
 
   function duplicate(event: SubmitEvent) {
@@ -174,7 +188,19 @@
           {:else}
             <button type="button" disabled={busy} onclick={() => setArchived('archive')}>Archive</button>
           {/if}
-          <button class="danger-action" type="button" disabled={busy} onclick={remove}>Delete</button>
+          {#if detail.references.defaultLoadouts > 0}
+            <p>It's in a default loadout. Remove it there before deleting.</p>
+          {:else}
+            <button class="danger-action" type="button" disabled={busy} aria-expanded={confirmingDelete} bind:this={deleteButton}
+              onclick={() => (confirmingDelete = !confirmingDelete)}>Delete</button>
+            {#if confirmingDelete}
+              <div class="confirm" role="group" aria-labelledby={`${uid}-delete`}>
+                <p id={`${uid}-delete`}>{`Delete ${skill.name} and all its versions? This can't be undone.`}</p>
+                <button class="danger-action" type="button" disabled={busy} onclick={remove}>Delete permanently</button>
+                <button type="button" onclick={cancelDelete}>Cancel</button>
+              </div>
+            {/if}
+          {/if}
         {:else}
           <p>Built-in skills are read-only. Duplicate one to change it.</p>
         {/if}
@@ -213,6 +239,8 @@
               <h4>{change.path}</h4>
               {#if change.lines === 'binary'}
                 <p class="muted">Binary file changed.</p>
+              {:else if change.lines === 'endings'}
+                <p class="muted">Line endings changed.</p>
               {:else if change.lines === null}
                 <p class="muted">Too large to compare</p>
               {:else}
@@ -259,6 +287,8 @@
   h4 { margin: .8rem 0 .3rem; font: 650 .9rem/1.4 var(--mono); }
   .toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
   .toolbar p { flex-basis: 100%; margin: 0; color: var(--muted); }
+  .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; flex-basis: 100%; padding: .6rem .8rem; border: 1px solid var(--danger); border-radius: var(--radius); background: var(--danger-surface); }
+  .confirm p { color: var(--danger); font-weight: 600; }
   .version, form label { display: grid; gap: .25rem; color: var(--muted); font-weight: 600; }
   form { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-inline-start: auto; }
   .files, .history { margin: 0; padding: 0; list-style: none; }

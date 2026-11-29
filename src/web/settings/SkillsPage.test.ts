@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type {
   SkillDetail, SkillFile, SkillFrontmatter, SkillRow, SkillVersionFiles, SkillVersionSummary,
 } from '../../shared/api/capability-schemas.js';
@@ -411,8 +411,8 @@ it('compares added, removed, binary and oversized files', async () => {
     'GET /api/settings/skills?archived=false': () => listing(conventions),
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
     'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [
-      { path: 'SKILL.md', text: tabs }, { path: 'big.txt', text: lines('y') }, { path: 'logo.png', base64: 'AAAB' },
-      { path: 'same.txt', text: 'same' }, { path: 'scripts/new.sh', text: 'echo new' },
+      { path: 'SKILL.md', text: tabs }, { path: 'big.txt', text: lines('y') }, { path: 'empty.txt', text: '' },
+      { path: 'logo.png', base64: 'AAAB' }, { path: 'same.txt', text: 'same' }, { path: 'scripts/new.sh', text: 'echo new' },
     ], 'Use tabs.\n')),
     'GET /api/settings/skills/repo-conventions-id/versions/1': () => json(versionOf(1, [
       { path: 'SKILL.md', text: spaces }, { path: 'big.txt', text: lines('x') }, { path: 'logo.png', base64: 'AAAA' },
@@ -423,13 +423,94 @@ it('compares added, removed, binary and oversized files', async () => {
   await open(root, 'repo-conventions');
   await page.getByRole('button', { name: 'Compare v1 → v2' }).click();
   await vi.waitFor(() => expect(change(root, 'scripts/old.sh')).toBeDefined());
-  expect(texts(root.querySelector('.comparison'), 'h4')).toEqual(['SKILL.md', 'big.txt', 'logo.png', 'scripts/new.sh', 'scripts/old.sh']);
+  expect(texts(root.querySelector('.comparison'), 'h4'))
+    .toEqual(['SKILL.md', 'big.txt', 'empty.txt', 'logo.png', 'scripts/new.sh', 'scripts/old.sh']);
   expect(change(root, 'big.txt')?.textContent).toContain('Too large to compare');
   expect(change(root, 'logo.png')?.textContent).toContain('Binary file changed.');
   expect(texts(change(root, 'scripts/new.sh'), 'ins')).toEqual(['echo new']);
   expect(texts(change(root, 'scripts/new.sh'), 'del')).toEqual([]);
   expect(texts(change(root, 'scripts/old.sh'), 'del')).toEqual(['echo old']);
   expect(texts(change(root, 'scripts/old.sh'), 'ins')).toEqual([]);
+  // An added empty file has no lines, but its line endings didn't change either.
+  expect(change(root, 'empty.txt')?.textContent).not.toContain('Line endings changed.');
+});
+
+const crlf = (text: string) => text.replaceAll('\n', '\r\n');
+
+it('keeps CRLF line endings through an edit and compares only the changed line', async () => {
+  const stored = new Map([[1, crlf(spaces)]]);
+  const posts: unknown[] = [];
+  const latest = () => ({ ...conventions, latestVersion: stored.size });
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(latest()),
+    'GET /api/settings/skills/repo-conventions-id': () =>
+      json(detailOf(latest(), [...stored.keys()].reverse().map((version) => summary(version)))),
+    'GET /api/settings/skills/repo-conventions-id/versions/1': () => json(versionOf(1, [{ path: 'SKILL.md', text: stored.get(1)! }], 'Use spaces.\n')),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: stored.get(2)! }], 'Use tabs.\n')),
+    'POST /api/settings/skills/repo-conventions-id/versions': (body) => {
+      posts.push(body);
+      stored.set(2, (body as { files: { text: string }[] }).files[0]!.text);
+      return json({ detail: detailOf(latest(), [summary(2), summary(1)]), version: 2, created: true }, 201);
+    },
+  });
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  // The text area gives its text back with LF line breaks, whatever the file had.
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(tabs);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v2.'));
+  expect(posts).toEqual([{ baseVersion: 1, files: [{ path: 'SKILL.md', text: crlf(tabs) }] }]);
+  await page.getByRole('button', { name: 'Compare v1 → v2' }).click();
+  await vi.waitFor(() => expect(texts(change(root, 'SKILL.md'), 'del')).toEqual(['Use spaces.']));
+  expect(texts(change(root, 'SKILL.md'), 'ins')).toEqual(['Use tabs.']);
+  expect(root.textContent).not.toContain('Line endings changed.');
+});
+
+it('posts a CRLF SKILL.md unchanged after a character is typed and deleted', async () => {
+  const opened = crlf(tabs);
+  const posts: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: opened }], 'Use tabs.\n')),
+    'POST /api/settings/skills/repo-conventions-id/versions': (body) => {
+      posts.push(body);
+      return saved(conventions, 2, false);
+    },
+  });
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const editor = page.getByLabelText('SKILL.md', { exact: true });
+  const value = () => (editor.element() as HTMLTextAreaElement).value;
+  await editor.click();
+  await userEvent.keyboard('Z');
+  await vi.waitFor(() => expect(value()).toContain('Z'));
+  await userEvent.keyboard('{Backspace}');
+  await vi.waitFor(() => expect(value()).not.toContain('Z'));
+  await page.getByRole('button', { name: 'Save' }).click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Nothing changed: repo-conventions v2 already has these files.'));
+  expect(posts).toEqual([{ baseVersion: 2, files: [{ path: 'SKILL.md', text: opened }] }]);
+});
+
+it('says when two versions differ only in line endings', async () => {
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [
+      { path: 'SKILL.md', text: tabs }, { path: 'notes.md', text: 'Keep it short.\n' },
+    ], 'Use tabs.\n')),
+    'GET /api/settings/skills/repo-conventions-id/versions/1': () => json(versionOf(1, [
+      { path: 'SKILL.md', text: crlf(tabs) }, { path: 'notes.md', text: 'Keep it short.' },
+    ], 'Use tabs.\n')),
+  });
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Compare v1 → v2' }).click();
+  await vi.waitFor(() => expect(change(root, 'SKILL.md')?.textContent).toContain('Line endings changed.'));
+  expect(change(root, 'notes.md')?.textContent).toContain('Line endings changed.');
+  expect(root.querySelector('.comparison .diff')).toBeNull();
 });
 
 it('keeps built-ins read-only and explains why a skill in use cannot be deleted', async () => {
@@ -469,7 +550,9 @@ it('keeps built-ins read-only and explains why a skill in use cannot be deleted'
 
   await page.getByRole('button', { name: 'Back to skills' }).click();
   await open(root, 'repo-conventions');
-  await page.getByRole('button', { name: 'Delete' }).click();
+  // A default loadout can pick the skill up after the page read it, so the server can still refuse the delete.
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete permanently' }).click();
   await vi.waitFor(() => expect(alertText(root)).toBe('Remove it from your default loadouts first.'));
   expect(root.querySelector('h2')?.textContent).toBe('repo-conventions');
 });
@@ -501,12 +584,55 @@ it('archives, restores and deletes an owner skill', async () => {
   await vi.waitFor(() => expect(chips(root.querySelector('.skill-head')!)).toContain('archived'));
   await page.getByRole('button', { name: 'Restore' }).click();
   await vi.waitFor(() => expect(chips(root.querySelector('.skill-head')!)).not.toContain('archived'));
-  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete permanently' }).click();
   await vi.waitFor(() => {
     expect(rowOf(root, 'factory-planner')).toBeDefined();
     expect(rowOf(root, 'repo-conventions')).toBeUndefined();
   });
   expect(writes).toEqual([['archive', undefined], ['restore', undefined], ['delete', undefined]]);
+});
+
+it('offers delete only for a skill no default loadout uses, and only after a confirmation', async () => {
+  const notes = skill('team-notes');
+  const notesMd = '---\nname: team-notes\ndescription: About team-notes\n---\nNotes.\n';
+  const deletes: string[] = [];
+  let listed = [conventions, notes];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(...listed),
+    'GET /api/settings/skills/team-notes-id': () => json({ ...detailOf(notes, [summary(1)]), references: { defaultLoadouts: 2 } }),
+    'GET /api/settings/skills/team-notes-id/versions/1': () => json(versionOf(1, [{ path: 'SKILL.md', text: notesMd }], 'Notes.\n',
+      { name: 'team-notes', description: 'About team-notes' })),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.\n')),
+    'DELETE /api/settings/skills/repo-conventions-id': () => {
+      deletes.push('repo-conventions');
+      listed = [notes];
+      return new Response(null, { status: 204 });
+    },
+  });
+  const root = mountSkills();
+  await open(root, 'team-notes');
+  await expect.element(page.getByText('It\'s in a default loadout. Remove it there before deleting.')).toBeVisible();
+  expect([...root.querySelectorAll('main button')].map((button) => button.textContent)).not.toContain('Delete');
+
+  await page.getByRole('button', { name: 'Back to skills' }).click();
+  await open(root, 'repo-conventions');
+  expect(root.textContent).not.toContain('It\'s in a default loadout.');
+  const prompt = 'Delete repo-conventions and all its versions? This can\'t be undone.';
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect.element(page.getByText(prompt)).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(page.getByText(prompt)).not.toBeInTheDocument();
+  expect(document.activeElement?.textContent).toBe('Delete');
+  expect(deletes).toEqual([]);
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete permanently' }).click();
+  await vi.waitFor(() => {
+    expect(rowOf(root, 'team-notes')).toBeDefined();
+    expect(rowOf(root, 'repo-conventions')).toBeUndefined();
+  });
+  expect(deletes).toEqual(['repo-conventions']);
 });
 
 it('explains why a copy could not be made', async () => {

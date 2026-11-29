@@ -16,7 +16,10 @@
   // The editor keeps its own draft, so it only reads the files it opens with. SKILL.md is always text: the server refuses it as
   // base64.
   // svelte-ignore state_referenced_locally
-  let skillMd = $state(files.flatMap((file) => file.path === 'SKILL.md' && 'text' in file ? [file.text] : []).join(''));
+  const opened = files.flatMap((file) => file.path === 'SKILL.md' && 'text' in file ? [file.text] : []).join('');
+  // A text area gives its text back with LF line breaks, so a SKILL.md that came with CRLF gets them back when it's saved.
+  const crlf = opened.includes('\r\n');
+  let skillMd = $state(opened);
   // svelte-ignore state_referenced_locally
   let others = $state(files.filter((file) => file.path !== 'SKILL.md'));
   let note = $state('');
@@ -32,7 +35,7 @@
 
 <form class="editor" onsubmit={(event) => {
   event.preventDefault();
-  onsave([{ path: 'SKILL.md', text: skillMd }, ...others], note);
+  onsave([{ path: 'SKILL.md', text: crlf ? skillMd.replace(/\r?\n/g, '\r\n') : skillMd }, ...others], note);
 }}>
   <label for={`${id}-skill-md`}>SKILL.md</label>
   <textarea id={`${id}-skill-md`} bind:value={skillMd} rows="16" spellcheck="false"></textarea>

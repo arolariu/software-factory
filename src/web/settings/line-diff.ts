@@ -3,7 +3,12 @@ export interface DiffLine {
   text: string;
 }
 
-const linesOf = (text: string) => text === '' ? [] : text.split('\n');
+// Lines without their line breaks, so CRLF and LF lines compare equal. A final line break ends the last line rather than starting
+// an empty one, and an empty text has no lines.
+function linesOf(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  return lines.at(-1) === '' ? lines.slice(0, -1) : lines;
+}
 
 // A longest-common-subsequence diff over lines. Its table grows with the product of the two line counts, so a side longer than
 // `maxLines` gives up with null.

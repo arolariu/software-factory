@@ -24,8 +24,18 @@ it('treats an empty text as having no lines', () => {
   expect(lineDiff('', '')).toEqual([]);
 });
 
+it('compares lines without their line endings', () => {
+  expect(lineDiff('a\r\nb\r\n', 'a\nc\n')).toEqual([{ kind: 'same', text: 'a' }, { kind: 'removed', text: 'b' }, { kind: 'added', text: 'c' }]);
+  expect(lineDiff('a\r\nb', 'a\nb\n')).toEqual([{ kind: 'same', text: 'a' }, { kind: 'same', text: 'b' }]);
+});
+
+it('does not count a final line break as an empty last line', () => {
+  expect(lineDiff('a\n', 'a\nb\n')).toEqual([{ kind: 'same', text: 'a' }, { kind: 'added', text: 'b' }]);
+  expect(lineDiff('a\n\n', 'a\n')).toEqual([{ kind: 'same', text: 'a' }, { kind: 'removed', text: '' }]);
+});
+
 it('compares up to 2000 lines on each side by default', () => {
-  expect(lineDiff('x\n'.repeat(1999), '')).toHaveLength(2000);
-  expect(lineDiff('x\n'.repeat(2000), '')).toBeNull();
-  expect(lineDiff('', 'x\n'.repeat(2000))).toBeNull();
+  expect(lineDiff('x\n'.repeat(2000), '')).toHaveLength(2000);
+  expect(lineDiff('x\n'.repeat(2001), '')).toBeNull();
+  expect(lineDiff('', 'x\n'.repeat(2001))).toBeNull();
 });
