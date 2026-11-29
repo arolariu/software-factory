@@ -7,6 +7,7 @@ use std::{
 };
 
 use factory_runner::engine::Engine;
+use tokio::sync::OnceCell;
 
 use crate::{
     cli::RepoRef,
@@ -15,14 +16,14 @@ use crate::{
 };
 
 /// What the run set up before the proofs, from the command line, the device flow and the engine.
-#[allow(dead_code, reason = "Tasks 11 and 12's proofs read them")]
 pub struct ProofContext {
     /// The engine, when a selected proof needs one: the one `--engine` selected, or else the
     /// first that answered.
     pub engine: Option<Engine>,
     /// The run's grant from the device flow, when a selected proof needs one. Proof 2 replaces it
-    /// with [`Self::refresh_grant`], so a proof reads it with [`Self::grant`] when it uses it.
-    pub grant: RwLock<Option<Grant>>,
+    /// with [`Self::refresh_grant`], so a proof reads it with [`Self::grant`] when it uses it. It's
+    /// shared, so that a session's token provider can read it at each call.
+    pub grant: Arc<RwLock<Option<Grant>>>,
     /// The GitHub App's client ID, for refreshes and further device flows. It's empty when no
     /// selected proof needs a grant.
     pub client_id: String,
@@ -33,6 +34,7 @@ pub struct ProofContext {
     /// The model for the proofs' sessions, instead of the runtime's default.
     pub model: Option<String>,
     /// Proof 7's numbers of sessions at once.
+    #[allow(dead_code, reason = "Task 12's Proof 7 reads it")]
     pub parallel: Vec<u32>,
     /// The runner's data directory, with its settings and the sessions' directories.
     pub data: PathBuf,
@@ -43,6 +45,9 @@ pub struct ProofContext {
     pub deadline: Duration,
     /// Shows the operator a line of progress.
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
+    /// The session image's tag, once the run's first session has made sure that the engine has
+    /// the image.
+    pub session_image: OnceCell<String>,
 }
 
 impl ProofContext {
@@ -56,7 +61,6 @@ impl ProofContext {
 
     /// Refreshes the run's grant, which ends both of its old tokens, and keeps the new grant for
     /// the proofs that follow. The new tokens are remembered as secrets before anything else.
-    #[allow(dead_code, reason = "Proof 2 refreshes the run's grant")]
     pub async fn refresh_grant(&self, http: &dyn FormPost) -> Result<Grant, FlowError> {
         let current = self.grant().ok_or(FlowError::NoGrant)?;
         let new = refresh(http, &self.client_id, &current).await?;

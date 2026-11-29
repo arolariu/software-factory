@@ -334,6 +334,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "clap",
+ "copilot-sdk",
  "factory-link",
  "factory-runner",
  "futures-util",

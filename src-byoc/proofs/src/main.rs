@@ -22,6 +22,7 @@ use std::{
 };
 
 use factory_runner::{engine::Engine, paths, settings::Settings};
+use tokio::sync::OnceCell;
 
 use crate::{
     cli::{Command, RepoRef, RunArgs},
@@ -158,7 +159,7 @@ async fn prove(args: RunArgs, selected: &[&Proof], client_id: String) -> ExitCod
     }
     let ctx = ProofContext {
         engine,
-        grant: RwLock::new(grant),
+        grant: Arc::new(RwLock::new(grant)),
         client_id,
         http,
         repo: args.repo,
@@ -168,6 +169,7 @@ async fn prove(args: RunArgs, selected: &[&Proof], client_id: String) -> ExitCod
         secrets,
         deadline: DEADLINE,
         log,
+        session_image: OnceCell::new(),
     };
 
     let mut receipts = Vec::with_capacity(selected.len());

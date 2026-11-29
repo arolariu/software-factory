@@ -138,7 +138,6 @@ pub async fn authorize(
 
 /// Refreshes `grant`, which ends both of its tokens. It sends no client secret: GitHub refreshes
 /// tokens from the device flow without one.
-#[allow(dead_code, reason = "Proofs 2 and 10 refresh grants")]
 pub async fn refresh(
     http: &dyn FormPost,
     client_id: &str,

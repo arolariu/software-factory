@@ -8,6 +8,7 @@ use futures_util::FutureExt;
 use crate::{
     context::ProofContext,
     receipt::{self, ProofReceipt},
+    sessions,
 };
 
 /// One of the design's proofs, and what it needs from the run.
@@ -133,9 +134,17 @@ fn unmet_need(proof: &Proof, ctx: &ProofContext) -> Option<&'static str> {
     }
 }
 
-async fn dispatch(proof: &Proof, _ctx: &ProofContext) -> ProofReceipt {
-    // Tasks 11 and 12 dispatch their proofs here.
-    failed(proof.id, proof.title, None, "not implemented yet")
+async fn dispatch(proof: &Proof, ctx: &ProofContext) -> ProofReceipt {
+    // A session proof's future holds a whole session, so it's kept on the heap.
+    match proof.id {
+        1 => Box::pin(sessions::proof_1(ctx)).await,
+        2 => Box::pin(sessions::proof_2(ctx)).await,
+        3 => Box::pin(sessions::proof_3(ctx)).await,
+        4 => Box::pin(sessions::proof_4(ctx)).await,
+        9 => Box::pin(sessions::proof_9(ctx)).await,
+        // Task 12 dispatches the platform proofs here.
+        _ => failed(proof.id, proof.title, None, "not implemented yet"),
+    }
 }
 
 /// A failed receipt, observed now.

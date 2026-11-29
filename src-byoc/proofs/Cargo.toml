@@ -13,6 +13,7 @@ path = "src/main.rs"
 async-trait.workspace = true
 base64.workspace = true
 clap.workspace = true
+copilot-sdk.workspace = true
 factory-link.workspace = true
 factory-runner.workspace = true
 futures-util.workspace = true

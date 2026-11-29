@@ -7,6 +7,7 @@ use std::{
 
 use factory_runner::token::SecretToken;
 use serde_json::Value;
+use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
 use super::{ProofContext, github_client};
@@ -21,7 +22,7 @@ use crate::{
 fn context(grant: Option<Grant>) -> ProofContext {
     ProofContext {
         engine: None,
-        grant: RwLock::new(grant),
+        grant: Arc::new(RwLock::new(grant)),
         client_id: "Iv23liExample0001".to_owned(),
         http: github_client().unwrap(),
         repo: None,
@@ -31,6 +32,7 @@ fn context(grant: Option<Grant>) -> ProofContext {
         secrets: Secrets::default(),
         deadline: Duration::from_secs(75 * 60),
         log: Arc::new(|_: &str| {}),
+        session_image: OnceCell::new(),
     }
 }
 
