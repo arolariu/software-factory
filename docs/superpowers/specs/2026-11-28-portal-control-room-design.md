@@ -70,6 +70,7 @@ The requester made each decision above. Access checks and sequencing came after 
 - Agent transcripts. GitHub keeps the full log; the portal shows event summaries.
 - Enforced budgets.
 - Azure DevOps runs, which #17 defers. Azure DevOps repositories still appear in Issues and Pull requests. BYOC (#21) is how they'll run later.
+- Editing a plan directly, scheduled or label-triggered runs, and runs across repositories (#19).
 
 **Anti-goals.** The redesign has failed, however polished it looks, if it does any of these:
 
@@ -80,7 +81,10 @@ The requester made each decision above. Access checks and sequencing came after 
 - turns the Overview into a second copy of the Runs list;
 - offers an action without saying what it will do, or hides why an action is unavailable;
 - reorders a list under the person's cursor during a live update;
-- ships a second look, such as stray purple, shadows on records or card grids for lists.
+- ships a second look, such as stray purple, shadows on records or card grids for lists;
+- offers a merge button, or merges anything on the person's behalf (#19);
+- uses internal names, such as receipts, effects or generations, as words on screen (#19);
+- puts one setting in two places, with two behaviors (#19).
 
 ## Where the portal stands
 
@@ -208,7 +212,7 @@ The Overview answers three questions in one look: what needs me, what is moving,
    - **Decisions:** Plan approval, Question, Merge needed, Checks approval and Deployment approval.
    - **Actions:** Retry planning, Retry piece, Retry review, Recheck, Reconnect, Turn team runs on, and Check access, which appears once per repository whose access is unchecked.
 
-   Decisions come first, then actions, each oldest first *(designer's call)*. Each row shows the run, what is needed and its age, plus one primary action that opens that exact item on the run page (Review plan, Answer, Review PR, Recheck, and so on). The run page says which questions can be answered in place. Only decisions are amber; actions use the neutral outline with explicit words. When the scope hides items, a row says how many there are and links to them.
+   Decisions come first, then actions, each oldest first *(designer's call)*. Each row shows the run, what is needed and its age, plus one primary action that opens that exact item on the run page (Review plan, Answer, Review PR, Recheck, and so on). The run page says which questions can be answered in place. Only decisions are amber; actions use the neutral outline with explicit words. When the scope hides items, a row says how many there are and links to them. When nothing needs the person, the module shrinks to one line, "Nothing needs you right now", shown only after a successful read (#19).
 3. **Runs in flight** shows up to 8 runs, closest to done first, with stage, a pieces bar, credits and age. "All runs" opens Runs. The cap keeps the Overview from becoming the list.
 4. **Credits by day** for the period. Today is shaded as partial, with a note when totals are a lower bound.
 5. **Models used:** each model's share of measured credits, by role.
@@ -229,8 +233,7 @@ The Overview answers three questions in one look: what needs me, what is moving,
 - On first load the module frames appear with skeleton rows.
 - A failed first read shows Retry, never zeros.
 - Stale data keeps the last good values, marked "Stale since 12:52".
-- With no connections, the page says "Connect a repository" and links to Settings.
-- With no runs, it says "Start a run from an open issue" and links to Issues.
+- On a new instance, a short checklist leads the page until each step is done: connect a repository, link Copilot, Sync, and start a first run (#19). Each step links to where it's done.
 
 **Narrow windows:** below a 1280px window the two columns stack. The summary strip comes first, then Needs you and Runs in flight, then the three insight modules side by side. At 1080 × 720 the summary strip and Needs you stay above the fold.
 
@@ -238,7 +241,8 @@ The Overview answers three questions in one look: what needs me, what is moving,
 
 Runs is the full list of the person's runs in scope. It replaces Active Sessions and #17's Active runs pane. Active Sessions' attention counts become the Needs you group and the top bar pill.
 
-- **Groups:** Needs you, Ready for review, Working, Waiting, then Done today (collapsed). Within a group, runs closest to done come first, and their order stays stable between refreshes. A Finished filter shows the history of terminal runs.
+- **Groups:** Needs you, Ready for review, Working, Waiting, then Recently finished (collapsed): the runs that ended in the last 7 days, each with its outcome, such as "Completed · 3 PRs merged", "Stopped", "Plan rejected" or "Failed · the issue no longer exists" (#19). Within a group, runs closest to done come first, and their order stays stable between refreshes. A Finished filter shows the history of terminal runs.
+- **Stages:** above the list, one line of counts by station (Plan, Approve, File, Build, Review, Merge) doubles as a filter (#19). The run page defines which station a run is at.
 - **Columns:**
   - the run's issue number and title;
   - the repository, under All;
@@ -263,10 +267,11 @@ Runs, the run page and the run modules on the Overview arrive after #17 merges. 
 
 The URL is `/runs/{runId}`, with `#piece-2`, `#session-…` and `#event-…` anchors.
 
-**Header.** A breadcrumb ("Runs / #43"), the issue number and title, and the state chip. Then the actions: Open issue, Open in GitHub (the session or the PR), and Stop run in red. The line beneath shows the repository, work mode, who started the run and when, and the planner, implementer and reviewer models. When the account had no other model family enabled, the reviewer shares the implementer's family, and the line says so: "reviewer Claude Sonnet 5 · same family as the implementer" (#17).
+**Header.** A breadcrumb ("Runs / #43"), the issue number and title, and the state chip. Then the actions: Open issue, Open in GitHub (the session or the PR), and Stop run in red. GitHub-managed runs add Check GitHub status, which asks the factory to poll the run now, within the same rate budget (#19). The line beneath shows the repository, work mode, who started the run and when, and the planner, implementer and reviewer models. When the account had no other model family enabled, the reviewer shares the implementer's family, and the line says so: "reviewer Claude Sonnet 5 · same family as the implementer" (#17).
 
 **Station strip.** Plan, Approve, File, Build, Review, Merge.
 
+- **Where a run is:** `planning` is at Plan, `awaiting_approval` at Approve and `filing` at File. A `working` run is at Review while at least one piece is in review and none is filed, implementing or revising; otherwise it's at Build. `ready_for_review` and `waiting_for_merge` are at Merge (#19's stage rule). A run that is held, stopping or finished shows its state instead.
 - Finished stations are green, with a short fact: "v2 approved", "by you · 1 h 4 m ago", "3 sub-issues".
 - The current station is blue. A station waiting on the person is amber. Future stations are hollow.
 - Build, Review and Merge also show how many pieces are at that station.
@@ -275,7 +280,7 @@ The URL is `/runs/{runId}`, with `#piece-2`, `#session-…` and `#event-…` anc
 
 Decisions are amber:
 
-- **Plan approval:** the plan summary and revision ("Revision 2 of 3"), with Approve plan, Request changes… (which requires a note) and Reject (red, confirmed). Approve says what comes next: "Files 3 sub-issues as you, then starts up to 3 implementers." If the plan changed after the page loaded, the decision is refused and the page says "Plan changed, review again". This is #17's `409 PLAN_REVISION_CHANGED`.
+- **Plan approval:** the plan summary and revision ("Revision 2 of 3"), with Approve plan, Request changes… (which opens a note field in place, and requires a note) and Reject (red, confirmed). After the third revision, only Approve plan and Reject remain (#17, #19). Approve says what comes next: "Files 3 sub-issues as you, then starts up to 3 implementers." If the plan changed after the page loaded, the decision is refused and the page says "Plan changed, review again". This is #17's `409 PLAN_REVISION_CHANGED`.
 - **Question,** from a session the factory created and holds: every planner and reviewer, and the implementers of factory-managed runs. The card shows who is asking (the planner, or a piece and its role), the question, its age, a reply box and Send answer. The box says "Answering resumes the session and uses credits." Open session links to GitHub. The person types the answer, so this isn't the factory answering on their behalf, which #17 rules out *(designer's call)*. A waiting planner keeps being checked, so planning carries on by itself once its turn ends (#17).
 - **Question,** from an implementer in a GitHub-managed run: "Copilot is waiting for you on GitHub", with Open session. The agent tasks API returns no agent output, so the factory can't show the question.
 - **Merge needed:** the run is `waiting_for_merge`, so no piece can move until the person merges a PR that others depend on (#17). The card names the PR and who waits for it ("Merge PR #61 to continue: piece 3 starts after it merges"), with Review PR, which opens GitHub.
@@ -297,13 +302,15 @@ A piece that has used every review round isn't blocked: #17 makes it "ready with
 **Tabs.** Pieces is the default once pieces exist; Plan is the default while planning or waiting for approval.
 
 - **Pieces:** each piece's number, title and sub-issue, state, PR and checks, review state and round ("Changes requested · round 1 of 2"), credits, and one action (Open PR, Retry piece or Retry review). A blocked piece says what it waits for, such as "Starts after #62 merges". Checks read "4/4 passed", "3/4 · 1 pending", "Held: changes `.github/workflows/ci.yml`" or "Waiting for deployment approval". A piece that became ready without checks says "No checks", or "Checks pending" when the bounded wait ran out, so it never looks verified when CI never ran (#17). An unavailable action is disabled and gives the reason in visible text.
+  - **States in words:** Filed; Assigned, waiting for GitHub (GitHub-managed runs, until the PR is proven); Waiting for #62 to merge; Implementing; In review (round 1 of 2); Revising; Ready; Ready · 2 open findings; Merged; Closed; Failed; Needs recovery (#19).
+  - **Evidence in place:** a piece row opens in place, as the violet open row, to show its chain of evidence: the sub-issue, the implementer session, the PR and any closed PRs it replaced, the checks, each review round with its findings (severity, path and summary), and the follow-ups that were sent (#19).
 - **Plan:** every revision, with its pieces, scope, acceptance checks and dependencies, plus:
   - the plan checks: at most 6 pieces, no dependency cycles, acceptance checks on every piece;
   - who decided each revision, and when;
   - the feedback that led to the next revision.
 
   Plan text is model output, labelled as the planner's proposal. Comparing two revisions shows added, removed and changed pieces *(designer's call)*.
-- **Sessions:** role, model and effort, state, start time, last event, credits (or "—") and a link to GitHub.
+- **Sessions:** role, model and effort, state, start time, last event, credits and a link to GitHub. States read Queued, Working, Idle, Waiting for you, Done, Failed, Timed out, Cancelled or Unverified (#19). Sessions that need the person, or are working, come first; the rest follow, newest first.
 - **Activity:** event summaries, newest first, each with a permalink. Events include turns starting and ending, tool categories, state changes, verdicts, checks, merges and your own actions. Filter by piece, role or kind. There are no transcripts or prompts. GitHub-managed runs show "Status from GitHub, 12 s ago" instead of a live feed.
 - **Cost:** credits by role, session and model, with premium requests listed separately. Each value names its source: GitHub's report, the SDK sample, or not reported.
 
@@ -324,11 +331,32 @@ A piece that has used every review round isn't blocked: #17 makes it "ready with
 
 - **The list:** every issue in scope, with search and filters (assignee: anyone, me or unassigned; has a run; label). Under All there's a Repository column, and Closed is a state filter rather than a separate page.
 - **Open in place:** a row opens in place (the violet open row) to show the description, comments and the issue's run, if any. The identity's signature interaction stays here.
-- **Starting a run:** Start run uses the defaults. The gear opens Configure run (#17): work mode, then a model and effort for each of the planner, the implementers and the reviewer. The planner starts on the implementer's model unless a default says otherwise. The reviewer is offered models from another family; when the account has none enabled, the dialog says the reviewer will use the same family, and the run page keeps saying so. Only models valid for the work mode and account are offered. Unavailable choices are disabled, with the reason.
-- **BYOC** is the third work mode. Until a runner exists, it's shown disabled with "Needs a runner, which isn't available yet" (#21). Once it's available, choosing it shows each role's loadout, filled in from the defaults and editable for this run only. GitHub-managed and factory-managed runs show no loadouts (#21).
+- **Starting a run:** Start run uses the defaults, and the gear opens Configure run, below (#17).
 - **No second run:** an issue with a run in flight, or that is a piece of one, shows "Run #43 in flight" or "Piece of run #43", linking the run, where Start run would be (#17's `RUN_ALREADY_ACTIVE` and `PIECE_OF_ACTIVE_RUN`).
 - **New issue:** repository (preselected when scoped), title, body (Markdown) and labels. Choose Create, or Create and start run. The issue is created with the person's own grant *(designer's call; needs the Issues: write permission #17 adds)*.
 - **Sync:** for one repository when scoped, otherwise for every repository in scope. Each repository's last sync time is shown.
+
+**Configure run** is a dialog. #17 and #19 fix its content and order; the layout follows the identity:
+
+```text
+Configure run · #42 Fix pagination on large imports
+  Work mode    (•) Factory-managed   The factory starts, streams and resumes each session; they run on GitHub.
+               ( ) GitHub-managed    GitHub starts sessions from assigned sub-issues; follow-ups are @copilot mentions.
+               ( ) BYOC              Needs a runner, which isn't available yet.
+  Planner      [Same as the implementer ▾]  [Medium ▾]
+  Implementer  [Claude Sonnet 5 ▾]          [High ▾]
+  Reviewer     [GPT-6 ▾]                    [Medium ▾]   another family
+  Limits       Up to 6 pieces, 3 at once, 3 plan revisions, 2 review rounds per piece
+  Usage        Uses your Copilot quota. Usage appears as it's measured.
+                                                                    [Cancel]  [Start run]
+```
+
+- **Work modes:** each carries its one-line trade-off. A disabled one says why in words, such as "Copilot can't be assigned in this repository" or "Turned off in Settings › Factory" (#19).
+- **Models:** a model and effort for each of the planner, the implementers and the reviewer. The planner starts on the implementer's model unless a default says otherwise. Only models valid for the work mode and account are offered, and everything is checked again at start (#17).
+- **Reviewer:** offered models from another family. When the account has none enabled, the dialog says the reviewer will use the same family, and the run page keeps saying so (#17).
+- **BYOC:** the third work mode, disabled with "Needs a runner, which isn't available yet" until a runner exists (#21). Once it's available, choosing it shows each role's loadout, filled in from the defaults and editable for this run only. GitHub-managed and factory-managed runs show no loadouts (#21).
+- **Limits** come from #17's run options, and they're enforced.
+- **Leaving:** Cancel or Escape discards the choices and returns focus to the gear (#19).
 
 ## Pull requests
 
@@ -407,7 +435,7 @@ Existing flows keep their behavior. Their routes may move under `/settings`.
 - **Transport:** the factory pushes changes to open pages over one same-origin event stream (server-sent events, *designer's call*). Without the stream, a visible page polls the existing read endpoints.
 - **In-place updates:** events update values in place. Rows keep their positions while the person's focus or pointer is in the list, so a live reorder can't move a different run under a click. A "3 updates" chip re-sorts the list on request.
 - **Highlight:** a changed value is highlighted briefly, for at most 600ms, and not at all under reduced motion.
-- **Freshness** shows on every live surface and in the top bar: "Live · 3 s ago", "Polled · 12 s ago", "Stale since 12:52" or "Unavailable".
+- **Freshness** shows on every live surface and in the top bar: "Live · 3 s ago", "Polled · 12 s ago", "Stale since 12:52" or "Unavailable". When the stream drops, the page keeps what it has and, after a short pause, says "Reconnecting… live updates are paused" until it catches up (#19).
 - **No state from events alone:** a state change still waits for evidence from the provider, as #17 requires. An event only tells the page to read again.
 - **Access checks:** while the person has a portal tab open, the factory checks each connected repository's access about every 10 minutes. That keeps the [internal API's](2026-11-26-internal-api-design.md) 15-minute rule intact without blanking the page. A successful #17 run poll counts as a check. Reading a page never renews access by itself.
 - **One repository at a time:** a repository whose access lapses drops out of lists and totals, and shows "Check access" in the scope picker and on affected pages, with a button that runs the check. Everything else stays. Totals name their coverage, for example "2 of 3 repositories". This replaces the internal API rule that one unverified connection fails the whole cross-repository summary.
@@ -515,11 +543,13 @@ DESIGN.md will be regenerated from the built portal once the build finishes, so 
 
 ## Honest data
 
-- **Unknown is never zero.** Unreported usage shows "—". A total that includes silent sessions reads "≥ 46.2 · 3 not reporting".
+- **Unknown is never zero.** Unreported usage shows "—", named "Not yet measured" on hover and to screen readers. A total that includes silent sessions reads "≥ 46.2 · 3 not reporting". A queued session has no usage yet, so it isn't counted as not reporting (#19).
 - **One source per session.** Each session's usage comes from GitHub's report when GitHub has one, otherwise from the SDK sample, and never from both, as #17 requires. Totals add sessions' values in the same unit and keep each value's source. Premium requests and AI credits remain separate units.
-- **Gaps stay visible.** Partial periods are shaded, and empty, stale and unavailable remain distinct. A total that leaves out a repository says so, for example "2 of 3 repositories".
+- **No estimates.** The portal never converts usage into money and never fills a gap (#19).
+- **Gaps stay visible.** Partial periods are shaded, and empty, stale and unavailable remain distinct. "No open issues" appears only after a successful empty read; a failed read says what failed and offers Retry (#19). A total that leaves out a repository says so, for example "2 of 3 repositories".
 - **Times:** relative under a day ("12 m", "1 h 12 m"), then "Nov 28, 12:52" in local time. Hovering shows the exact UTC time from the `time` element.
 - **Model output says so.** Plans, findings and questions are labelled, for example "Planner's proposal" or "Reviewer findings".
+- **Errors say what happened and what to do next,** for example "Repository access was denied. Reconnect it in Settings." or "The plan changed while you were reading. Review v3." (#19).
 - **Limits** state whether they're enforced or advisory.
 
 ## Accessibility
@@ -532,18 +562,20 @@ DESIGN.md will be regenerated from the built portal once the build finishes, so 
 - **Not colour alone:** every status chip carries words, pieces bars differ by shape as well as colour, and every icon has a name.
 - **Announcements:** changes to the needs-you count and to the pinned items are announced politely. Routine value changes aren't.
 - **Charts and keyboard:** every chart has a table. The keyboard reaches every control, and the command palette works with screen readers.
+- **Structure:** landmarks for the rail, the top bar and the work area, and a skip link to the work area (#19).
 - **Reflow:** at 320 CSS px wide, for example a 1280px window at 400% zoom, content reflows to one column with no horizontal page scrolling. Below 768 CSS px the rail collapses behind a menu button in the top bar, and wide tables scroll inside their own frames. This is a zoom requirement, not a designed mobile layout.
 
 ## Performance
 
-These budgets are *designer's calls*, measured on a mid-range laptop over a local network.
+These budgets are *designer's calls*, measured on a mid-range laptop over a local network. The bundle and data budgets are #19's.
 
 - **Overview:** first meaningful render in under 1 s.
 - **Route changes:** under 300 ms with cached data.
 - **Interaction:** feedback within 100 ms, and a pushed event on screen within 1 s.
-- **Bundle:** keep the initial JavaScript within 1.5× today's 173 KB minified bundle by loading Insights, Skills and MCP servers on demand.
-- **Lists:** lists over 200 rows virtualize, and live updates never shift the layout, thanks to fixed column widths.
-- **Connections:** one event stream per tab, and no polling while the tab is hidden.
+- **Bundle:** the shell and the Overview load at most 80 KB of gzipped JavaScript; the whole portal is 57.7 KB today. The run page is its own chunk of at most 60 KB gzipped, loaded on demand, as are Insights, Skills and MCP servers. CSS stays within 10 KB gzipped.
+- **Data:** lists page at 50 rows by default, summary reads stay under 20 KB, and no read returns a whole repository.
+- **Lists:** a list showing more than 200 rows virtualizes, and live updates never shift the layout, thanks to fixed column widths.
+- **Connections:** one event stream per tab, and no polling while the tab is hidden. Returning to the tab triggers one refresh (#19).
 
 ## What this design needs beyond #17
 
