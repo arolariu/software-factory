@@ -460,7 +460,8 @@ impl<'a> SessionRig<'a> {
     }
 
     /// Makes the workspace a git repository with its files committed, as a production checkout is
-    /// a clone. git runs in the container, as the session's user.
+    /// a clone. git runs in the container, as the session's user, with the session image's own
+    /// configuration, which trusts the workspace whoever owns its mount.
     async fn init_repository(&self) -> Result<(), RigError> {
         let commit = [
             "-c",
@@ -472,11 +473,8 @@ impl<'a> SessionRig<'a> {
             "-m",
             "The proof's workspace",
         ];
-        // On engines that mount the workspace with another owner than the container's user, git
-        // refuses the repository as dubiously owned unless it's named safe.
-        let safe = format!("safe.directory={WORKSPACE}");
         for command in [&["init", "-q"][..], &["add", "-A"], &commit] {
-            let mut argv = vec!["git", "-C", WORKSPACE, "-c", safe.as_str()];
+            let mut argv = vec!["git", "-C", WORKSPACE];
             argv.extend_from_slice(command);
             let output = self.exec(&argv).await?;
             if output.exit_code != 0 {

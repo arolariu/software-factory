@@ -13,4 +13,5 @@ RUN set -eu; \
     echo "${sum}  /tmp/node.tar.xz" | sha256sum -c -; \
     tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner; \
     rm /tmp/node.tar.xz
+RUN git config --system --add safe.directory /workspace
 USER 10001

@@ -182,12 +182,13 @@ async fn live_image_has_the_toolchain() {
             &["cc", "--version"],
             &["node", "--version"],
             &["id", "-u"],
+            &["git", "config", "--system", "--get-all", "safe.directory"],
         ],
     )
     .await;
     engine.stop_and_remove(&started.id).await.unwrap();
 
-    let [git, python, cc, node, uid] = <[ExecOutput; 5]>::try_from(ran.unwrap()).unwrap();
+    let [git, python, cc, node, uid, safe] = <[ExecOutput; 6]>::try_from(ran.unwrap()).unwrap();
     for tool in [&git, &python, &cc] {
         assert_eq!(tool.exit_code, 0, "{tool:?}");
     }
@@ -202,4 +203,10 @@ async fn live_image_has_the_toolchain() {
         |user| user.split(':').next().unwrap_or_default().to_owned(),
     );
     assert_eq!(uid.stdout.trim(), expected, "{uid:?}");
+    // The workspace is a bind mount that the session's user may not own, so git trusts it.
+    assert_eq!(
+        (safe.exit_code, safe.stdout.trim()),
+        (0, "/workspace"),
+        "{safe:?}"
+    );
 }
