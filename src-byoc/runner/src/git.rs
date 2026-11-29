@@ -405,7 +405,8 @@ fn only_files_and_directories(
 ///   `tags/`, `heads/` and `remotes/` in front of it, then tries `remotes/refs/heads/<branch>/HEAD`
 ///   (`store/file/find.rs:174-212`). A name that starts with `refs/` gets no `refs/` in front
 ///   (`name.rs:70-92`), and a name in no category is found under `.git` (`fullname.rs:164-166`,
-///   `store/file/find.rs:318`), where it's read like any loose ref.
+///   `store/file/find.rs:318`), where it's read like any loose ref. [`session_head`] refuses
+///   whatever such a guess finds, but only after gitoxide has read it.
 /// - `packed-refs`: gix-ref `store/file/packed.rs:57`, read or mapped at
 ///   `store/packed/buffer.rs:77-90`, and copied into memory at `:24-60` unless sorted.
 /// - `shallow`: gix `repository/shallow.rs:39-45`, read at gix-shallow `lib.rs:53-56`.
@@ -577,9 +578,10 @@ pub fn copy_new_objects(
     })
 }
 
-/// The commit that the session branch names itself. A symbolic branch is refused: even gitoxide's
-/// bounded chain of names can name any file under `.git`, which it reads whole. So is anything
-/// but a commit: gitoxide peels tags without a limit, and checks no object against its ID.
+/// The commit that the session branch names itself. A missing branch is an error, whatever the
+/// agent left where gitoxide guesses at it. A symbolic branch is refused: even gitoxide's bounded
+/// chain of names can name any file under `.git`, which it reads whole. So is anything but a
+/// commit: gitoxide peels tags without a limit, and checks no object against its ID.
 fn session_head(checkout: &gix::Repository, branch: &FullName) -> Result<ObjectId, GitError> {
     let failed = |err: gix::Error| {
         GitError::Gitoxide(format!(
@@ -587,7 +589,19 @@ fn session_head(checkout: &gix::Repository, branch: &FullName) -> Result<ObjectI
             describe(&err)
         ))
     };
-    let reference = checkout.find_reference(branch.as_bstr()).map_err(failed)?;
+    // gitoxide has no lookup of one exact loose ref: every lookup tries the exact name, loose then
+    // packed, and guesses at others only when it's missing (gix-ref `store/file/find.rs:146-212`),
+    // so the reference it returns is the branch only if the name matches.
+    let reference = checkout
+        .try_find_reference(branch.as_bstr())
+        .map_err(failed)?
+        .filter(|reference| reference.name().as_bstr() == branch.as_bstr())
+        .ok_or_else(|| {
+            GitError::Gitoxide(format!(
+                "the session branch {} doesn't exist",
+                branch.as_bstr()
+            ))
+        })?;
     let head = match reference.target() {
         TargetRef::Object(id) => id.to_owned(),
         TargetRef::Symbolic(_) => {

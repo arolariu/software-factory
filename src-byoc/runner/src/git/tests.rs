@@ -12,8 +12,8 @@ use tempfile::TempDir;
 
 use super::{
     Cloned, Copied, GitError, MAX_GIT_ENTRIES, MAX_GIT_FILE_BYTES, Protocol, PushLimits,
-    check_checkout, check_checkout_within, clone, copy_new_objects, git_command, parse_git_version,
-    prepare_git_home, push, session_branch,
+    check_checkout, check_checkout_within, clone, copy_new_objects, git_command, object_id,
+    parse_git_version, prepare_git_home, push, session_branch,
 };
 use crate::{
     paths::{SessionPaths, session_paths},
@@ -843,6 +843,37 @@ fn refuses_oversized_files_where_gitoxide_guesses_at_a_deleted_session_branch() 
         let guessed_directory = relative.split('/').nth(1).unwrap();
         fs::remove_dir_all(checkout.join(".git").join(guessed_directory)).unwrap();
     }
+}
+
+#[test]
+fn reports_a_deleted_session_branch_instead_of_a_look_alike() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let checkout = &fixture.paths.checkout;
+    let head = fixture.commit(&[("work.txt", "work\n")], "work");
+    fixture.git(
+        checkout,
+        &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+    );
+    let look_alike = checkout.join(format!(".git/heads/refs/heads/{BRANCH}"));
+    fs::create_dir_all(look_alike.parent().unwrap()).unwrap();
+    fs::write(&look_alike, format!("{head}\n")).unwrap();
+    let deleted = |result: &Result<Copied, GitError>| {
+        matches!(result, Err(GitError::Gitoxide(reason))
+            if reason.contains(&format!("refs/heads/{BRANCH} doesn't exist")))
+    };
+
+    let result = fixture.copy(&base);
+
+    assert!(deleted(&result), "{result:?}");
+    assert_eq!(fixture.session_refs_in_push_repo(), "");
+    let push_repo = gix::open::Options::isolated()
+        .open(&fixture.paths.push_repo)
+        .unwrap();
+    assert!(!push_repo.has_object(object_id(&head).unwrap()));
+    fs::remove_file(&look_alike).unwrap();
+    let result = fixture.copy(&base);
+    assert!(deleted(&result), "{result:?}");
 }
 
 #[test]
