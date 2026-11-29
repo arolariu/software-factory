@@ -1,5 +1,10 @@
 ---
 status: proposed
+date: 2026-11-29
+supersedes: []
+superseded_by: []
+amends: ["0005"]
+amended_by: ["0016", "0017"]
 ---
 
 # Runners reach the factory over one runner link, made with iroh
@@ -80,3 +85,12 @@ flowchart LR
 ```
 
 See the [design](../superpowers/specs/2026-11-29-byoc-runner-design.md#the-runner-link) and the [diagrams](../architecture/byoc-runner/README.md).
+
+## Amendments
+
+Proposed with Wave 2. They take effect when the ADRs they cite are accepted.
+
+- 2026-11-29, proposed with [ADR 0016](0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md): The link also carries plugin content, addressed by content hash: the runner fetches each session's loadout manifest with `loadout.get` and the files it lacks with `blob.get`. Leases carry the run's pinned loadouts.
+- 2026-11-29, proposed with [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md): Every MCP tool call travels over the link as `tool.call`, with tool names namespaced as `<server>__<tool>`, to the factory MCP gateway. Leases carry no MCP secrets, and `tools.list` and `tools.listed` are retired, because the factory lists local servers itself.
+- 2026-11-29, proposed in Wave 2 with [D1](../architecture/diagrams/d1-deployment-and-runner-topologies.md) and [S7](../architecture/diagrams/s7-pair-a-runner.md): On the same host as a factory that runs in a container, the container publishes the gateway's QUIC (UDP) port on the host's loopback address only, and the pairing ticket carries `127.0.0.1:<port>`. A runner on that host dials it directly, without a relay.
+- 2026-11-29, following [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): "requester" in this record means the owner.

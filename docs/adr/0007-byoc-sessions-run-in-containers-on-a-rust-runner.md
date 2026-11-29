@@ -1,5 +1,10 @@
 ---
 status: proposed
+date: 2026-11-29
+supersedes: []
+superseded_by: []
+amends: ["0006"]
+amended_by: ["0015", "0016", "0017"]
 ---
 
 # BYOC sessions run in containers, on a cross-platform Rust runner that owns them
@@ -74,3 +79,13 @@ flowchart LR
 ```
 
 See the [design](../superpowers/specs/2026-11-29-byoc-runner-design.md) and the [diagrams](../architecture/byoc-runner/README.md).
+
+## Amendments
+
+Proposed with Wave 2. They take effect when the ADRs they cite are accepted.
+
+- 2026-11-29, proposed with [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md): BYOC serves Azure DevOps repositories too. The runner clones and pushes them with short-lived Microsoft Entra access tokens that the factory issues for a live lease, a fresh one before each clone and each push, and the factory opens their pull requests, as it does on GitHub.
+- 2026-11-29, proposed with [ADR 0016](0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md): The `/loadout` mount holds one generated loadout plugin, which the runner builds from the run's pinned loadout and checks by hash, and which the session's Copilot home registers. Hooks and language servers are not delivered.
+- 2026-11-29, proposed with [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md): MCP servers no longer start in or for the session container. The session's MCP tools reach it through the runner's MCP shim, which forwards each call over the runner link to the factory MCP gateway.
+- 2026-11-29, correction: on Linux the container engine is Docker Engine or Podman, as the [BYOC runner design](../superpowers/specs/2026-11-29-byoc-runner-design.md) says; the Consequences above name only the engines for Windows and macOS.
+- 2026-11-29, following [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): "requester" in this record means the owner. The per-account session limit is a value the owner can tune (default 3), not a switch.
