@@ -85,14 +85,35 @@ pub fn session_paths(data: &Path, session_id: &str) -> Result<SessionPaths, Path
     })
 }
 
-/// `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`: one plain path component, never `.` or `..`.
+/// `^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$`, and not a Windows device name, so the ID is
+/// one plain directory name on every platform: never `.` or `..`, and never a name that Windows
+/// trims or maps to a device.
 fn is_session_id(id: &str) -> bool {
-    let mut chars = id.chars();
-    id.len() <= 128
-        && chars
-            .next()
-            .is_some_and(|first| first.is_ascii_alphanumeric())
-        && chars.all(|next| next.is_ascii_alphanumeric() || matches!(next, '.' | '_' | '-'))
+    let bytes = id.as_bytes();
+    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+        return false;
+    };
+    bytes.len() <= 128
+        && first.is_ascii_alphanumeric()
+        && last.is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && !is_device_name(id)
+}
+
+/// CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, in any case, with or without an extension.
+fn is_device_name(id: &str) -> bool {
+    let stem = id.split_once('.').map_or(id, |(stem, _)| stem);
+    matches!(
+        stem.to_ascii_uppercase().as_bytes(),
+        b"CON"
+            | b"PRN"
+            | b"AUX"
+            | b"NUL"
+            | [b'C', b'O', b'M', b'1'..=b'9']
+            | [b'L', b'P', b'T', b'1'..=b'9']
+    )
 }
 
 #[cfg(test)]
