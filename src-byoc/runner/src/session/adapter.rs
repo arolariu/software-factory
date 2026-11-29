@@ -18,6 +18,7 @@ use copilot_sdk::{
     RuntimeConnection, SessionId, SystemMessageConfig, TcpRuntimeOptions, Tool, ToolInvocation,
     ToolResult, ToolResultExpanded,
     handler::{PermissionHandler, PermissionResult, UserInputHandler, UserInputResponse},
+    hooks::SessionHooks,
     rpc::{
         CurrentToolMetadata, SessionSetCredentialsParams, SettableAuthInfo, SettableTokenAuthInfo,
         SettableTokenAuthInfoType,
@@ -68,6 +69,10 @@ pub struct Handlers {
     /// The session's tool gate, which its hooks and its permission handler read, and which
     /// [`observe_tools`] updates.
     pub gate: Arc<RwLock<ToolGate>>,
+    /// The proofs' seam for replacing the session's hooks: Proof 3 installs hooks that wrap
+    /// [`LoadoutHooks`] and fail. `None`, as in production, installs [`LoadoutHooks`] on
+    /// [`gate`](Self::gate).
+    pub hooks: Option<Arc<dyn SessionHooks>>,
 }
 
 #[derive(Debug, Error)]
@@ -165,8 +170,10 @@ macro_rules! configure {
                 instructions.with_skip_custom_instructions(!plan.custom_instructions)
             })
             .with_hooks(|hooks| {
-                hooks.with_handlers(Arc::new(LoadoutHooks {
-                    gate: Arc::clone(&handlers.gate),
+                hooks.with_handlers(handlers.hooks.clone().unwrap_or_else(|| {
+                    Arc::new(LoadoutHooks {
+                        gate: Arc::clone(&handlers.gate),
+                    })
                 }))
             })
             .with_permissions(|permissions| {
@@ -202,12 +209,8 @@ pub async fn create(
     plan: &SessionPlan,
     handlers: &Handlers,
 ) -> Result<Arc<Session>, AdapterError> {
-    let options = configure!(
-        CreateSessionOptions::default().with_session_id(plan.session_id.as_str()),
-        plan,
-        handlers
-    );
-    start_session(client.prepare_session(options)?, &handlers.gate).await
+    let prepared = client.prepare_session(create_options(plan, handlers))?;
+    start_session(prepared, &handlers.gate).await
 }
 
 /// Resumes the session that `plan` describes, continuing the work that was pending when it was
@@ -217,13 +220,25 @@ pub async fn resume(
     plan: &SessionPlan,
     handlers: &Handlers,
 ) -> Result<Arc<Session>, AdapterError> {
-    let options = configure!(
+    let prepared = client.prepare_resume_session(resume_options(plan, handlers))?;
+    start_session(prepared, &handlers.gate).await
+}
+
+fn create_options(plan: &SessionPlan, handlers: &Handlers) -> CreateSessionOptions {
+    configure!(
+        CreateSessionOptions::default().with_session_id(plan.session_id.as_str()),
+        plan,
+        handlers
+    )
+}
+
+fn resume_options(plan: &SessionPlan, handlers: &Handlers) -> ResumeSessionOptions {
+    configure!(
         ResumeSessionOptions::new(SessionId::from(plan.session_id.as_str()))
             .with_continue_pending_work(true),
         plan,
         handlers
-    );
-    start_session(client.prepare_resume_session(options)?, &handlers.gate).await
+    )
 }
 
 /// Starts the session, checks its tools, and starts the task that watches them. The task subscribes
@@ -479,26 +494,35 @@ impl PermissionHandler for GatePermissions {
         _request_id: RequestId,
         data: PermissionRequestData,
     ) -> PermissionResult {
-        let allowed = match self.gate.read() {
-            Ok(gate) => permissions(&data).iter().try_for_each(|permission| {
-                match decide(self.role, permission, &gate) {
-                    Decision::Allow => Ok(()),
-                    Decision::Deny(reason) => Err(reason),
-                }
-            }),
+        let decision = match self.gate.read() {
+            Ok(gate) => answer(self.role, &data, &gate),
             // A writer panicked, so the gate may be half updated.
-            Err(_) => Err("the tool gate is unavailable".to_owned()),
+            Err(_) => Decision::Deny("the tool gate is unavailable".to_owned()),
         };
-        match allowed {
-            Ok(()) => PermissionResult::approve_once(),
-            Err(reason) => PermissionResult::reject(reason),
+        match decision {
+            Decision::Allow => PermissionResult::approve_once(),
+            Decision::Deny(reason) => PermissionResult::reject(reason),
         }
     }
 }
 
+/// The runner's answer to a permission request from a session of `role`: the first denial among
+/// the permissions that it asks for, or else allowed.
+fn answer(role: Role, data: &PermissionRequestData, gate: &ToolGate) -> Decision {
+    permissions(data)
+        .iter()
+        .map(|permission| decide(role, permission, gate))
+        .find(|decision| *decision != Decision::Allow)
+        .unwrap_or(Decision::Allow)
+}
+
 /// What a permission request asks for, in the policy's terms: one or more permissions, which must
 /// all be allowed. A read or a write asks for the path it names and, when the runtime resolved
-/// the path, for the file that it really is, after links.
+/// the path, for the file that it really is, after links. A request that it can't read asks for
+/// [`Permission::Other`].
+///
+/// `data` is what copilot-sdk gives the permission handler: the request's own fields, with the
+/// whole `permission.requested` event, which holds the request as `permissionRequest`, in `extra`.
 fn permissions(data: &PermissionRequestData) -> Vec<Permission> {
     let request = data.extra.get("permissionRequest").unwrap_or(&data.extra);
     let text = |key: &str| request.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -595,3 +619,6 @@ impl GitHubTokenProvider for SessionTokens {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests;
