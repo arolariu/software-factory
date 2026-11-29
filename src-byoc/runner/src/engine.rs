@@ -64,6 +64,10 @@ pub enum EngineError {
     NotLoopback(Vec<String>),
     #[error("the engine didn't report the command's exit code")]
     NoExitCode,
+    /// The engine's reason, then the last lines of the failing build step's output, which the
+    /// reason leaves out.
+    #[error("the session image didn't build: {0}")]
+    Build(String),
     #[error(transparent)]
     Api(#[from] ApiError),
 }
@@ -178,6 +182,11 @@ impl Engine {
 
     pub fn mount_style(&self) -> MountPathStyle {
         self.mount_style
+    }
+
+    /// The engine's API client, for the crate's other modules.
+    pub(crate) fn client(&self) -> &Docker {
+        &self.docker
     }
 
     /// Pulls `image`, and returns once the engine has all of it.
