@@ -106,6 +106,9 @@ it('sets each metadata term apart from its value, as a column head, once the hea
   expect(getComputedStyle(target.querySelector('.register-head')!).display).toBe('none');
   expect(weight('.metadata-term')).toBe(weight('.register-head'));
   expect(weight('.meta')).not.toBe(weight('.metadata-term'));
+  const facts = [...target.querySelectorAll('.row .meta')].map((meta) => meta.textContent);
+  expect([facts[0], facts[2]]).toEqual(['Author: Issue author', 'Assigned to: Unassigned']);
+  expect(facts[1]).toMatch(/^Opened: \S/);
 });
 
 it('says how long ago the list synced and each issue opened, with the exact UTC time in the title', async () => {

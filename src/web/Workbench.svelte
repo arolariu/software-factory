@@ -341,9 +341,9 @@
                   <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
                   <span id={`${uid}-issue-${row.key}`}>{row.title}</span>
                 </button>
-                <span class="meta"><span class="metadata-term">Author: </span>{row.author?.displayName ?? 'Unknown author'}</span>
-                <span class="meta"><span class="metadata-term">Opened: </span><When at={row.createdAt} ago /></span>
-                <span class="meta"><span class="metadata-term">Assigned to: </span>{row.assignees.map((person) => person.displayName).join(', ') || 'Unassigned'}</span>
+                <span class="meta"><span class="metadata-term">{'Author: '}</span>{row.author?.displayName ?? 'Unknown author'}</span>
+                <span class="meta"><span class="metadata-term">{'Opened: '}</span><When at={row.createdAt} ago /></span>
+                <span class="meta"><span class="metadata-term">{'Assigned to: '}</span>{row.assignees.map((person) => person.displayName).join(', ') || 'Unassigned'}</span>
                 {#if block}
                   <p class="row-run">
                     {reasonText(block.code)}
