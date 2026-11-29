@@ -98,6 +98,16 @@ it('keeps issue rows compact and wraps a long title without sideways scroll', as
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
 });
 
+it('sets each metadata term apart from its value, as a column head, once the heads hide', async () => {
+  await page.viewport(900, 720);
+  browse('/', (url) => url === '/api/connections' ? Response.json({ items: [repo] }) : Response.json(snapshot([issue])));
+  await vi.waitFor(() => expect(target.querySelector('.metadata-term')).not.toBeNull());
+  const weight = (selector: string) => getComputedStyle(target.querySelector(selector)!).fontWeight;
+  expect(getComputedStyle(target.querySelector('.register-head')!).display).toBe('none');
+  expect(weight('.metadata-term')).toBe(weight('.register-head'));
+  expect(weight('.meta')).not.toBe(weight('.metadata-term'));
+});
+
 it('says how long ago the list synced and each issue opened, with the exact UTC time in the title', async () => {
   vi.setSystemTime(Date.parse(builtAt) + 72 * 60_000);
   browse('/', (url) => url === '/api/connections' ? Response.json({ items: [repo] }) : Response.json(snapshot([issue])));

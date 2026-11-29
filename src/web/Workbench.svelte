@@ -450,7 +450,7 @@
     .row { display: flex; flex-wrap: wrap; }
     .title, .pr-title { flex: 1 0 calc(100% - 5rem); }
     .row-run { flex-basis: 100%; }
-    .metadata-term { position: static; width: auto; height: auto; clip-path: none; font-weight: 600; }
+    .metadata-term { position: static; width: auto; height: auto; clip-path: none; font-weight: 650; }
   }
   @media (prefers-reduced-motion: reduce) { .title svg { transition: none; } }
 </style>
