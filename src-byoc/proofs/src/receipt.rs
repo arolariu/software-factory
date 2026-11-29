@@ -83,40 +83,107 @@ impl ProofReceipt {
 /// What would tell whose computer a receipt came from: its host names, and the user's home
 /// directory, which holds the user's name on every platform.
 pub struct Identity {
-    /// Each name in lowercase, longest first, with what replaces it.
-    names: Vec<(String, &'static str)>,
+    /// Longest first, so that the longest name that stands alone at a position wins.
+    names: Vec<Name>,
+}
+
+/// A host name, or a form of the home directory, as [`Identity::redact`] looks for it.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Name {
+    /// In lowercase when case doesn't matter.
+    text: String,
+    ignore_case: bool,
+    kind: NameKind,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum NameKind {
+    /// Replaced as a whole token: with no ASCII letter, digit, `-` or `_` on either side.
+    Host,
+    /// Replaced where a path starts with it: followed by `/`, `\` or the end.
+    Home,
+}
+
+impl Name {
+    fn new(text: &str, ignore_case: bool, kind: NameKind) -> Name {
+        let text = if ignore_case {
+            text.to_ascii_lowercase()
+        } else {
+            text.to_owned()
+        };
+        Name {
+            text,
+            ignore_case,
+            kind,
+        }
+    }
+
+    /// Whether this name stands alone at `at` in `text`, whose ASCII lowercase is `lower`.
+    fn stands_at(&self, text: &str, lower: &str, at: usize) -> bool {
+        let searched = if self.ignore_case { lower } else { text };
+        if !searched[at..].starts_with(&self.text) {
+            return false;
+        }
+        let after = text[at + self.text.len()..].chars().next();
+        match self.kind {
+            NameKind::Host => {
+                let before = text[..at].chars().next_back();
+                !before.is_some_and(in_token) && !after.is_some_and(in_token)
+            }
+            NameKind::Home => after.is_none_or(|after| matches!(after, '/' | '\\')),
+        }
+    }
+
+    fn replacement(&self) -> &'static str {
+        match self.kind {
+            NameKind::Host => THIS_COMPUTER,
+            NameKind::Home => HOME,
+        }
+    }
+}
+
+/// Whether `character` can be part of the token that holds a host name.
+fn in_token(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
 }
 
 impl Identity {
-    /// The identity whose `hosts`, and the first label of each, become `<this computer>`, and whose
-    /// `home`, as Windows, Git and WSL write it, becomes `~`. Empty names, and a home at the root,
-    /// which would replace too much, are left out.
+    /// The identity whose `hosts`, and the first label of each, become `<this computer>`, in any
+    /// case, and whose `home`, as Windows, Git and WSL write it, becomes `~`. A Windows home, with
+    /// a drive letter or as a UNC path, ignores case, as Windows does; other homes don't. Empty
+    /// names, and a home at the root, which would replace too much, are left out.
     pub fn new(hosts: &[&str], home: Option<&Path>) -> Identity {
         let mut names = Vec::new();
         for host in hosts.iter().map(|host| host.trim()) {
             let label = host.split('.').next().unwrap_or(host);
-            names.extend([host, label].map(|name| (name, THIS_COMPUTER)));
+            names.extend([host, label].map(|name| Name::new(name, true, NameKind::Host)));
         }
         let home = home
             .filter(|home| home.parent().is_some())
             .map(|home| home.to_string_lossy());
-        let home = home
+        if let Some(home) = home
             .as_deref()
-            .map(|home| home.trim_end_matches(['/', '\\']));
-        let mut homes: Vec<String> = Vec::new();
-        if let Some(home) = home {
-            homes.push(home.to_owned());
-            homes.push(home.replace('\\', "/"));
-            homes.extend(host_path(Path::new(home), MountPathStyle::WslMnt).ok());
+            .map(|home| home.trim_end_matches(['/', '\\']))
+        {
+            let wsl = host_path(Path::new(home), MountPathStyle::WslMnt).ok();
+            let windows = wsl.is_some() || home.starts_with(r"\\");
+            let forms = [Some(home.to_owned()), Some(home.replace('\\', "/")), wsl];
+            names.extend(
+                forms
+                    .into_iter()
+                    .flatten()
+                    .map(|form| Name::new(&form, windows, NameKind::Home)),
+            );
         }
-        names.extend(homes.iter().map(|home| (home.as_str(), HOME)));
-        let mut names: Vec<(String, &'static str)> = names
-            .into_iter()
-            .filter(|(name, _)| !name.is_empty())
-            .map(|(name, replacement)| (name.to_ascii_lowercase(), replacement))
-            .collect();
-        names.sort_by(|(one, _), (other, _)| other.len().cmp(&one.len()).then(one.cmp(other)));
-        names.dedup_by(|(one, _), (other, _)| one == other);
+        names.retain(|name| !name.text.is_empty());
+        names.sort_by(|one, other| {
+            other
+                .text
+                .len()
+                .cmp(&one.text.len())
+                .then_with(|| one.cmp(other))
+        });
+        names.dedup();
         Identity { names }
     }
 
@@ -135,8 +202,9 @@ impl Identity {
         Identity::new(&hosts, env::home_dir().as_deref())
     }
 
-    /// `text` with each name replaced, ignoring ASCII case: the longest that starts at each
-    /// position, so that `ana-devbox.example.com` doesn't leave `.example.com` behind.
+    /// `text` with each name replaced where it stands alone: a host name as a whole token, and the
+    /// home where a path starts with it. At each position the longest such name wins, so that
+    /// `ana-devbox.example.com` doesn't leave `.example.com` behind.
     pub fn redact(&self, text: &str) -> String {
         // ASCII lowercase keeps each character's bytes where they were.
         let lower = text.to_ascii_lowercase();
@@ -146,11 +214,11 @@ impl Identity {
             match self
                 .names
                 .iter()
-                .find(|(name, _)| lower[at..].starts_with(name.as_str()))
+                .find(|name| name.stands_at(text, &lower, at))
             {
-                Some((name, replacement)) => {
-                    redacted.push_str(replacement);
-                    at += name.len();
+                Some(name) => {
+                    redacted.push_str(name.replacement());
+                    at += name.text.len();
                 }
                 None => {
                     redacted.push(next);

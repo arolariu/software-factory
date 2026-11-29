@@ -188,12 +188,14 @@ fn withholds_a_receipt_that_holds_a_secret() {
 }
 
 #[test]
-fn replaces_the_host_name_in_any_case() {
+fn replaces_the_host_name_as_a_whole_token_in_any_case() {
     let identity = anas_computer("/Users/ana");
     for (value, redacted) in [
         ("ana-devbox", "<this computer>"),
         ("ANA-DevBox", "<this computer>"),
-        ("lima-ana-devbox", "lima-<this computer>"),
+        ("//ana-devbox/share", "//<this computer>/share"),
+        ("www.ana-devbox.local", "www.<this computer>.local"),
+        ("ssh:ana-devbox:22", "ssh:<this computer>:22"),
         (
             "tcp://Ana-DevBox.corp.example.com:2376",
             "tcp://<this computer>:2376",
@@ -201,15 +203,34 @@ fn replaces_the_host_name_in_any_case() {
     ] {
         assert_eq!(identity.redact(value), redacted, "{value}");
     }
+
+    // Inside a longer token, it's another name.
+    for value in [
+        "lima-ana-devbox",
+        "ana-devbox2",
+        "ana-devbox_old",
+        "x_ana-devbox.local",
+    ] {
+        assert_eq!(identity.redact(value), value);
+    }
 }
 
 #[test]
-fn replaces_the_home_directory_with_a_tilde() {
+fn replaces_the_home_directory_where_a_path_starts_with_it() {
     let mac = anas_computer("/Users/ana");
-    assert_eq!(
-        mac.redact("unix:///Users/ana/.docker/run/docker.sock"),
-        "unix://~/.docker/run/docker.sock"
-    );
+    for (value, redacted) in [
+        (
+            "unix:///Users/ana/.docker/run/docker.sock",
+            "unix://~/.docker/run/docker.sock",
+        ),
+        ("/Users/ana", "~"),
+        // Another user's home.
+        ("/Users/anabel/x", "/Users/anabel/x"),
+        // Only Windows ignores the case of paths.
+        ("/users/ana/x", "/users/ana/x"),
+    ] {
+        assert_eq!(mac.redact(value), redacted, "{value}");
+    }
 
     // As Windows, Git and WSL write it.
     let windows = anas_computer(r"C:\Users\ana\");
@@ -226,6 +247,8 @@ fn replaces_the_home_directory_with_a_tilde() {
             "/mnt/c/Users/ana/AppData/Local/Temp",
             "~/AppData/Local/Temp",
         ),
+        (r"C:\Users\ana", "~"),
+        (r"C:\Users\Anabel\x", r"C:\Users\Anabel\x"),
     ] {
         assert_eq!(windows.redact(value), redacted, "{value}");
     }
