@@ -1,0 +1,503 @@
+import SQLite from 'better-sqlite3';
+import { afterEach, expect, it, vi } from 'vitest';
+import { migrate } from '../../persistence/migrations.js';
+import { createRunEffects } from '../../persistence/run-effects.js';
+import { createRunStore, type NewRun } from '../../persistence/run-store.js';
+import { createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
+import { createFakePorts, seedRun } from '../fake-ports.js';
+import { marker, planFixMention, plannerAssignment, planProblemNote, replanMention, reviseMention } from '../instructions.js';
+import type { PhaseContext, WorkModeStrategy } from '../phase.js';
+import type { Plan } from '../types.js';
+import { takeUpMs } from './copilot-sessions.js';
+import { githubPlanning } from './planning.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+const fence = '```';
+const plan: Plan = {
+  summary: 'Stream rows, then page them.',
+  pieces: [
+    { id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] },
+    { id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.', acceptanceChecks: ['Pages hold 100 rows'], dependsOn: ['p1'] },
+  ],
+};
+const revised: Plan = { summary: 'Stream rows; leave paging for later.', pieces: plan.pieces.slice(0, 1) };
+const planPath = 'docs/plans/issue-42/plan.md';
+const adrPath = 'docs/plans/issue-42/adr.md';
+const planDocument = (block: unknown) => `# Specification\n\nThe approach.\n\n${fence}json\n${JSON.stringify(block)}\n${fence}\n`;
+const adr = '# Decision\n\nStream the rows, then page them.';
+const documents = { [planPath]: planDocument(plan), [adrPath]: adr };
+const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
+const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
+const taskUrl = (id: string) => `https://github.com/org/repo/copilot/tasks/${id}`;
+
+// A GitHub-managed run of issue #42, planning. The first pull request that Copilot opens is #43.
+function fixture(patch: Partial<NewRun> = {}) {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const effects = createRunEffects(db, now);
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const run = seedRun(db, store, { workMode: 'github_managed', ...patch });
+  const runner = createEffectsRunner({ effects, store, now });
+  const ctx = (): PhaseContext =>
+    ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
+  const tick = () => githubPlanning(ctx());
+  const current = () => store.run(run.id)!;
+  const planner = () => store.activeSession(run.id, 'planner', null);
+  const issue = () => ports.state.issues.find(({ number }) => number === 42)!;
+  const task = (id: string) => ports.state.tasks.find((candidate) => candidate.id === id)!;
+  const head = () => ports.state.pulls.find(({ number }) => number === 43)!.headSha;
+  // The bodies of the comments posted under a subject.
+  const posted = (subject: string) =>
+    ports.state.comments.filter(({ body }) => body.endsWith(marker(run.id, subject))).map(({ body }) => body);
+  const open = (files: Record<string, string> = documents) => ports.copilot.openPull({ closes: 42, files }).taskId;
+
+  // Copilot, once assigned, opens its draft pull request #43 holding `files`, and the run finds it. Returns the task.
+  async function opened(files: Record<string, string> = documents): Promise<string> {
+    await tick();
+    clock.now += 60_000;
+    const taskId = open(files);
+    await tick();
+    return taskId;
+  }
+  // The planner's session then ends, and the run reads the plan.
+  async function planned(files: Record<string, string> = documents): Promise<string> {
+    const taskId = await opened(files);
+    clock.now += 120_000;
+    ports.copilot.task(taskId, 'idle');
+    await tick();
+    return taskId;
+  }
+  // A session for the latest request works in the task, commits any `changes` (null deletes a file), and ends.
+  async function work(taskId: string, changes?: Record<string, string | null>): Promise<void> {
+    clock.now += 30_000;
+    ports.copilot.task(taskId, 'in_progress');
+    await tick();
+    clock.now += 60_000;
+    if (changes !== undefined) ports.copilot.commit(43, changes);
+    ports.copilot.task(taskId, 'idle');
+    await tick();
+  }
+  // What the run commands record for the developer's Request changes and Retry planning.
+  function requestChanges(feedback: string) {
+    store.decideRevision(run.id, store.revisions(run.id).length, 'request_changes', feedback);
+    store.transition(run.id, ['awaiting_approval'], 'planning', { pendingFeedback: feedback });
+  }
+  function retryPlanning() {
+    store.transition(run.id, ['needs_attention'], 'planning', { attentionCode: null, attentionNote: null, planCorrectionUsed: false });
+  }
+  return {
+    clock, effects, ports, run, runner, store, ctx, tick, current, planner, issue, task, head, posted, open, opened, planned, work,
+    requestChanges, retryPlanning,
+  };
+}
+
+it("assigns Copilot to the parent issue with the planner's instructions and model", async () => {
+  const { effects, ports, run, tick, planner, issue } = fixture({ planner: { model: 'claude-sonnet-4', reasoningEffort: null } });
+  await tick();
+  expect(issue().assignment).toEqual({
+    baseBranch: 'main', instructions: plannerAssignment({ issueNumber: 42 }), model: 'claude-sonnet-4',
+  });
+  expect(effects.find(run.id, 'assign_copilot', 'assign:plan:1')).toMatchObject({
+    pieceId: null, state: 'confirmed', providerRef: 'copilot',
+  });
+  expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:1')).toBeUndefined();
+  expect(ports.calls).toEqual(['github.issue', 'github.assignCopilot']);
+  expect(planner()).toMatchObject({
+    role: 'planner', pieceId: null, workMode: 'github_managed', model: 'claude-sonnet-4', sessionId: null, headSha: null,
+    pendingTurnId: 'assign:plan:1',
+  });
+});
+
+it('unassigns Copilot first when it is already assigned', async () => {
+  const { effects, ports, run, tick, issue } = fixture();
+  issue().assigneeLogins = ['alice', 'copilot-swe-agent[bot]'];
+  await tick();
+  expect(ports.calls).toEqual(['github.issue', 'github.unassignCopilot', 'github.assignCopilot']);
+  expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:1')).toMatchObject({
+    pieceId: null, state: 'confirmed', providerRef: 'unassigned',
+  });
+  expect(effects.find(run.id, 'assign_copilot', 'assign:plan:1')).toMatchObject({ state: 'confirmed' });
+  expect(issue().assigneeLogins).toEqual(['alice', 'Copilot']);
+});
+
+it('assigns Copilot only once its unassignment is confirmed', async () => {
+  const { clock, ctx, effects, ports, run, runner, tick, issue } = fixture();
+  issue().assigneeLogins = ['Copilot'];
+  // The unassignment lands, but its response is lost: the run waits, though Copilot is no longer assigned.
+  ports.fault('github.unassignCopilot', 'lose');
+  await tick();
+  clock.now += 1_000;
+  await tick();
+  expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:1')).toMatchObject({ state: 'uncertain' });
+  // Reconciliation confirms it, and the next tick assigns Copilot.
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  await tick();
+  expect(ports.calls).toEqual(['github.issue', 'github.unassignCopilot', 'github.issue', 'github.assignCopilot']);
+  expect(effects.find(run.id, 'assign_copilot', 'assign:plan:1')).toMatchObject({ state: 'confirmed' });
+  expect(issue().assigneeLogins).toEqual(['Copilot']);
+});
+
+it("never unassigns Copilot from the run's own assignment", async () => {
+  const { clock, ctx, effects, ports, run, runner, tick, issue } = fixture();
+  // The assignment lands, but its response is lost: Copilot is among the assignees while the assignment is uncertain.
+  ports.fault('github.assignCopilot', 'lose');
+  await tick();
+  clock.now += 1_000;
+  await tick();
+  expect(effects.find(run.id, 'assign_copilot', 'assign:plan:1')).toMatchObject({ state: 'uncertain' });
+  // Reconciliation confirms it, and later ticks look for Copilot's pull request.
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  await tick();
+  clock.now += 30_000;
+  await tick();
+  expect(ports.calls).toEqual(['github.issue', 'github.assignCopilot', 'github.issue', 'tasks.tasksSince', 'tasks.tasksSince']);
+  expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:1')).toBeUndefined();
+  expect(issue().assignment).toEqual({ baseBranch: 'main', instructions: plannerAssignment({ issueNumber: 42 }), model: 'gpt-5' });
+});
+
+it("finds Copilot's pull request and records it on the run", async () => {
+  const { clock, ports, tick, current, planner, open, task, head } = fixture();
+  await tick();
+  clock.now += 60_000;
+  const taskId = open();
+  // GitHub's clock runs behind ours, so it dates the task before the assignment.
+  task(taskId).createdAt -= 120_000;
+  // Reading the session then fails, but the pull request and its task are already recorded.
+  ports.fault('tasks.task', 'lose');
+  await expect(tick()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(current()).toMatchObject({
+    state: 'planning', pull: { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: head() },
+  });
+  expect(planner()).toMatchObject({
+    pendingTurnId: 'assign:plan:1', sessionId: taskId, sessionUrl: taskUrl(taskId), providerState: null,
+  });
+  // The next tick follows the task's session.
+  clock.now += 30_000;
+  await tick();
+  expect(planner()).toMatchObject({ sessionId: taskId, providerState: 'in_progress', observedAt: clock.now });
+});
+
+it("ignores pull requests that don't close the parent issue or belong to another requester", async () => {
+  const { clock, ports, tick, current, planner, open, task } = fixture();
+  await tick();
+  clock.now += 60_000;
+  // Copilot works for the requester on another issue (#43) and for someone else on this one (#44). This issue's other pull
+  // requests come from another repository (#45) or were closed (#46), and one that GitHub no longer returns (#99).
+  ports.copilot.openPull({ closes: 7, files: { 'src/other.ts': 'export {};' } });
+  const stranger = open();
+  task(stranger).creatorId = '99';
+  open();
+  ports.state.pulls[2]!.headRepoId = '8';
+  task(open()).pullNumbers.unshift(99);
+  ports.state.pulls[3]!.state = 'closed';
+  // The listing isn't trusted to hold only the requester's tasks.
+  const listed = ports.tasks.tasksSince;
+  vi.spyOn(ports.tasks, 'tasksSince')
+    .mockImplementation(async (creatorId, since) => [...await listed(creatorId, since), task(stranger)]);
+  await tick();
+  expect(current().pull).toBeNull();
+  expect(planner()).toMatchObject({ sessionId: null });
+
+  clock.now += 60_000;
+  const taskId = open();
+  await tick();
+  expect(current().pull).toMatchObject({ number: 47 });
+  expect(planner()).toMatchObject({ sessionId: taskId });
+});
+
+it("takes the newest task's pull request when several close the parent issue", async () => {
+  const { clock, tick, current, planner, open } = fixture();
+  // One of the requester's tasks opened a pull request for the issue a minute before the assignment; Copilot's follows it.
+  open();
+  clock.now += 60_000;
+  await tick();
+  clock.now += 60_000;
+  const taskId = open();
+  await tick();
+  expect(current().pull).toMatchObject({ number: 44 });
+  expect(planner()).toMatchObject({ sessionId: taskId });
+});
+
+it('holds the run when no pull request appears within 10 minutes, and assigns Copilot again on retry', async () => {
+  const { clock, effects, ports, run, store, tick, current, planner, retryPlanning } = fixture();
+  await tick();
+  const assigned = planner()!;
+  clock.now += takeUpMs - 1;
+  await tick();
+  expect(current().state).toBe('planning');
+  clock.now += 1;
+  await tick();
+  expect(current()).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: "Copilot's pull request wasn't found.",
+  });
+  expect(store.sessions(run.id)).toEqual([{ ...assigned, active: false, pendingTurnId: null, updatedAt: clock.now }]);
+
+  // Retry planning asks under the next attempt's subjects. Copilot is still assigned, so it is unassigned first.
+  retryPlanning();
+  ports.calls.splice(0);
+  await tick();
+  expect(ports.calls).toEqual(['github.issue', 'github.unassignCopilot', 'github.assignCopilot']);
+  expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:2')).toMatchObject({ state: 'confirmed' });
+  expect(effects.find(run.id, 'assign_copilot', 'assign:plan:2')).toMatchObject({ state: 'confirmed' });
+  expect(planner()).toMatchObject({ pendingTurnId: 'assign:plan:2' });
+});
+
+it('reads a valid plan as the next revision at its head', async () => {
+  const { clock, ports, run, store, tick, current, planner, opened } = fixture();
+  // Copilot opens its pull request with the ADR, then commits the plan.
+  const taskId = await opened({ [adrPath]: adr });
+  clock.now += 60_000;
+  const headSha = ports.copilot.commit(43, { [planPath]: planDocument(plan) });
+  ports.copilot.task(taskId, 'idle');
+  await tick();
+  expect(store.revisions(run.id)).toEqual([{
+    runId: run.id, revision: 1, plan, headSha, outsideFiles: 0, decision: null, feedback: null, decidedAt: null,
+    createdAt: clock.now,
+  }]);
+  expect(current()).toMatchObject({ state: 'awaiting_approval', attentionCode: null, pull: { number: 43, headSha } });
+  expect(planner()).toBeUndefined();
+});
+
+it('counts the files the pull request changes outside the plan documents', async () => {
+  const { run, store, current, planned } = fixture();
+  await planned({ ...documents, 'src/rows.ts': 'export const rows = [];' });
+  expect(store.revisions(run.id)).toEqual([expect.objectContaining({ revision: 1, plan, outsideFiles: 1 })]);
+  expect(current().state).toBe('awaiting_approval');
+});
+
+it('asks Copilot once to fix a missing or invalid plan, then holds it', async () => {
+  const { ports, run, store, current, planner, planned, posted, work, head } = fixture();
+  const taskId = await planned({ [adrPath]: adr });
+  const subject = 'mention:plan-fix:2';
+  expect(posted(subject)).toEqual([
+    `${planFixMention({ issueNumber: 42, problem: 'PLAN_FILE_MISSING' })}\n\n${marker(run.id, subject)}`,
+  ]);
+  expect(current()).toMatchObject({ state: 'planning', planCorrectionUsed: true });
+  expect(store.sessions(run.id)).toEqual([
+    expect.objectContaining({ pendingTurnId: null, active: false }),
+    expect.objectContaining({ pendingTurnId: subject, model: 'auto', headSha: head(), active: true }),
+  ]);
+
+  // The fix's session writes a plan without pieces.
+  await work(taskId, { [planPath]: planDocument({ summary: plan.summary, pieces: [] }) });
+  expect(current()).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INVALID', attentionNote: planProblemNote('PLAN_PIECE_COUNT'),
+  });
+  expect(store.revisions(run.id)).toEqual([]);
+  expect(ports.state.comments).toHaveLength(1);
+  expect(planner()).toBeUndefined();
+});
+
+it('holds a failed planner session, and one waiting for the requester until it works again', async () => {
+  const { clock, ports, run, store, tick, current, planner, opened, task } = fixture();
+  const taskId = await opened();
+  // The session asks the requester a question.
+  clock.now += 60_000;
+  ports.copilot.task(taskId, 'waiting_for_user');
+  await tick();
+  const held = current();
+  expect(held).toMatchObject({
+    state: 'needs_attention', resumeState: 'planning', attentionCode: 'PLANNER_WAITING', attentionNote: null,
+  });
+  expect(planner()).toMatchObject({ sessionId: taskId, providerState: 'waiting_for_user' });
+  const activity = store.activity(run.id, 50);
+  clock.now += 60_000;
+  await tick();
+  expect(current()).toEqual(held);
+  expect(store.activity(run.id, 50)).toEqual(activity);
+
+  // The requester answers on GitHub, and the session works again.
+  clock.now += 60_000;
+  ports.copilot.task(taskId, 'in_progress');
+  await tick();
+  expect(current()).toMatchObject({ state: 'planning', resumeState: null, attentionCode: null, attentionNote: null });
+
+  // The session then fails.
+  clock.now += 60_000;
+  task(taskId).error = "The session couldn't push to the branch.";
+  ports.copilot.task(taskId, 'failed');
+  await tick();
+  expect(current()).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: "The session couldn't push to the branch.",
+  });
+  expect(planner()).toBeUndefined();
+});
+
+it('revises the plan on the same pull request', async () => {
+  const { run, store, tick, current, planner, planned, posted, work, head, requestChanges, retryPlanning } = fixture();
+  const taskId = await planned();
+  requestChanges('Leave paging for later.');
+  await tick();
+  expect(posted('mention:revise:2')).toEqual([
+    `${reviseMention({ issueNumber: 42, feedback: 'Leave paging for later.' })}\n\n${marker(run.id, 'mention:revise:2')}`,
+  ]);
+  // The session revises plan.md, which becomes revision 2 at the new head.
+  await work(taskId, { [planPath]: planDocument(revised) });
+  expect(store.revisions(run.id)).toEqual([
+    expect.objectContaining({ revision: 1, plan }),
+    expect.objectContaining({ revision: 2, plan: revised, headSha: head(), outsideFiles: 0 }),
+  ]);
+  expect(current()).toMatchObject({ state: 'awaiting_approval', pendingFeedback: null, pull: { headSha: head() } });
+
+  // A session that leaves plan.md as it is gives no revision, and the feedback stays for Retry planning.
+  requestChanges('Name the cursor format.');
+  await tick();
+  await work(taskId, { [adrPath]: '# Decision\n\nAn opaque cursor.' });
+  expect(current()).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_UNCHANGED', attentionNote: null, pendingFeedback: 'Name the cursor format.',
+  });
+  expect(store.revisions(run.id)).toHaveLength(2);
+  expect(planner()).toBeUndefined();
+  retryPlanning();
+  await tick();
+  expect(posted('mention:revise:4')).toEqual([
+    `${reviseMention({ issueNumber: 42, feedback: 'Name the cursor format.' })}\n\n${marker(run.id, 'mention:revise:4')}`,
+  ]);
+});
+
+it("reads a revision when GitHub can't list what its session changed", async () => {
+  const { ports, run, store, tick, current, planned, work, requestChanges } = fixture();
+  const taskId = await planned();
+  requestChanges('Name the cursor format.');
+  await tick();
+  vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: false });
+  await work(taskId, { [adrPath]: '# Decision\n\nAn opaque cursor.' });
+  expect(store.revisions(run.id)).toEqual([
+    expect.objectContaining({ revision: 1, plan }), expect.objectContaining({ revision: 2, plan }),
+  ]);
+  expect(current().state).toBe('awaiting_approval');
+});
+
+it('counts a revision that moved plan.md away as a change to the plan', async () => {
+  const { ports, run, tick, current, planned, posted, work, requestChanges } = fixture();
+  const taskId = await planned();
+  requestChanges('Keep each version of the plan.');
+  await tick();
+  // GitHub reports the move as a rename, so the plan changed, and the head has no plan.md to read.
+  const moved = 'docs/plans/issue-42/plan-v1.md';
+  vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ files: [{ path: moved, previousPath: planPath }], complete: true });
+  await work(taskId, { [planPath]: null, [moved]: planDocument(plan) });
+  expect(posted('mention:plan-fix:3')).toEqual([
+    `${planFixMention({ issueNumber: 42, problem: 'PLAN_FILE_MISSING' })}\n\n${marker(run.id, 'mention:plan-fix:3')}`,
+  ]);
+  expect(current()).toMatchObject({ state: 'planning', planCorrectionUsed: true, pendingFeedback: 'Keep each version of the plan.' });
+});
+
+it('asks Copilot on the existing pull request when planning is retried', async () => {
+  const { clock, effects, ports, run, store, tick, current, planner, opened, posted, work, head, retryPlanning } = fixture();
+  const taskId = await opened();
+  clock.now += 60_000;
+  ports.copilot.task(taskId, 'cancelled');
+  await tick();
+  expect(current()).toMatchObject({ attentionCode: 'PLANNING_FAILED', attentionNote: "Copilot's session ended as cancelled" });
+
+  retryPlanning();
+  ports.calls.splice(0);
+  await tick();
+  const subject = 'mention:replan:2';
+  expect(posted(subject)).toEqual([`${replanMention({ issueNumber: 42 })}\n\n${marker(run.id, subject)}`]);
+  expect(ports.calls).toEqual(['github.pull', 'github.createComment']);
+  expect(planner()).toMatchObject({ pendingTurnId: subject, model: 'auto', headSha: head() });
+  expect(effects.find(run.id, 'assign_copilot', 'assign:plan:2')).toBeUndefined();
+
+  // The session only completes the ADR. Unlike a revision, it needn't change plan.md, which becomes revision 1.
+  await work(taskId, { [adrPath]: `${adr}\n\nPaging first was considered.` });
+  expect(store.revisions(run.id)).toEqual([expect.objectContaining({ revision: 1, plan, headSha: head() })]);
+  expect(current().state).toBe('awaiting_approval');
+});
+
+it('accepts a plan fixed by hand before Copilot was asked to fix it', async () => {
+  const { clock, effects, ports, run, store, tick, current, planner, planned } = fixture();
+  // GitHub rate-limits the request to fix the missing plan, so it waits to be posted.
+  ports.fault('github.createComment', 'rate_limit');
+  await planned({ [adrPath]: adr });
+  expect(effects.find(run.id, 'post_comment', 'mention:plan-fix:2')).toMatchObject({ state: 'reserved' });
+  // Meanwhile the developer pushes a valid plan, so no fix is needed.
+  clock.now += 5_000;
+  const headSha = ports.copilot.commit(43, { [planPath]: planDocument(plan) });
+  await tick();
+  expect(ports.state.comments).toEqual([]);
+  expect(store.revisions(run.id)).toEqual([expect.objectContaining({ revision: 1, plan, headSha, outsideFiles: 0 })]);
+  expect(current()).toMatchObject({ state: 'awaiting_approval', planCorrectionUsed: false, pull: { headSha } });
+  expect(planner()).toBeUndefined();
+});
+
+it('names the problem at the head in a pending plan fix, and never withdraws one that may have been posted', async () => {
+  const { clock, ctx, ports, run, runner, store, tick, current, planner, planned, posted, work, head } = fixture();
+  ports.fault('github.createComment', 'rate_limit');
+  const taskId = await planned({ [adrPath]: adr });
+  // The developer pushes a plan without its block, so the request names that problem. It's posted, but the response is lost.
+  clock.now += 5_000;
+  ports.copilot.commit(43, { [planPath]: '# Plan\n\nThe pieces follow.' });
+  ports.fault('github.createComment', 'lose');
+  await tick();
+  const subject = 'mention:plan-fix:2';
+  expect(posted(subject)).toEqual([`${planFixMention({ issueNumber: 42, problem: 'NO_PLAN_BLOCK' })}\n\n${marker(run.id, subject)}`]);
+
+  // A valid plan pushed now doesn't withdraw the request, which Copilot may be acting on.
+  clock.now += 1_000;
+  ports.copilot.commit(43, { [planPath]: planDocument(plan) });
+  await tick();
+  expect(store.revisions(run.id)).toEqual([]);
+  expect(planner()).toMatchObject({ pendingTurnId: subject });
+
+  // Reconciliation finds the request on the pull request, and the plan is read once its session ends.
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  await work(taskId);
+  expect(posted(subject)).toHaveLength(1);
+  expect(store.revisions(run.id)).toEqual([expect.objectContaining({ revision: 1, plan, headSha: head() })]);
+  expect(current().state).toBe('awaiting_approval');
+});
+
+it('holds the run when GitHub refuses a request', async () => {
+  const assigning = fixture();
+  assigning.ports.fault('github.assignCopilot', 'refuse');
+  await assigning.tick();
+  expect(assigning.current()).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: assign Copilot (ACCESS_DENIED)',
+  });
+  expect(assigning.store.sessions(assigning.run.id)).toEqual([expect.objectContaining({ active: false, pendingTurnId: null })]);
+
+  const unassigning = fixture();
+  unassigning.issue().assigneeLogins = ['Copilot'];
+  unassigning.ports.fault('github.unassignCopilot', 'refuse');
+  await unassigning.tick();
+  expect(unassigning.current()).toMatchObject({
+    attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: unassign Copilot (ACCESS_DENIED)',
+  });
+  expect(unassigning.ports.calls).toEqual(['github.issue', 'github.unassignCopilot']);
+  expect(unassigning.planner()).toBeUndefined();
+
+  const revising = fixture();
+  await revising.planned();
+  revising.requestChanges('Leave paging for later.');
+  revising.ports.fault('github.createComment', 'refuse');
+  await revising.tick();
+  expect(revising.current()).toMatchObject({
+    attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: post comment (ACCESS_DENIED)',
+    pendingFeedback: 'Leave paging for later.',
+  });
+  expect(revising.planner()).toBeUndefined();
+});
+
+it('stops planning once the pull request is closed', async () => {
+  const { ports, tick, current, planner, opened } = fixture();
+  await opened();
+  ports.state.pulls[0]!.state = 'closed';
+  ports.calls.splice(0);
+  await tick();
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED' });
+  expect(ports.calls).toEqual(['github.pull']);
+  expect(planner()).toBeUndefined();
+});
