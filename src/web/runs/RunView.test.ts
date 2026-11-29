@@ -518,7 +518,10 @@ it('keeps the newest state when an older read finishes late', async () => {
   late.resolve(response);
   await parsed.promise;
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  await expectState('Factory-managed', 'Stopping', 'waiting');
+  // Read once: a polling check advances the fake clock to the next read, which would hide a late read that applied.
+  const chip = target.querySelector('.summary .status');
+  expect([chip?.textContent, chip?.getAttribute('data-family')]).toEqual(['Stopping', 'waiting']);
+  expect(reads()).toBe(4);
 });
 
 it('shows the effect named by needs_recovery', async () => {
@@ -546,6 +549,14 @@ it('retries planning that needs attention', async () => {
   await expect.element(page.getByText('Retrying planning.')).toBeVisible();
   expect(posts).toEqual([{ url: '/api/runs/run-1/actions', body: { requestId: expect.stringMatching(uuid), action: 'retry_planning' } }]);
   expect(target.textContent).not.toContain('Recheck');
+});
+
+it.each([
+  ['RUNS_DISABLED', 'Team runs are turned off.', '/settings/factory'], ['PLAN_INVALID', 'Planning needs a retry.', undefined],
+] as const)('links Settings only when team runs are off (%s)', async (code, words, href) => {
+  show([runDetail({ attention: { code, note: null } }, { state: 'needs_attention' })]);
+  await expect.element(page.getByText(words, { exact: true })).toBeVisible();
+  expect(page.getByRole('link', { name: 'Open Settings' }).query()?.getAttribute('href')).toBe(href);
 });
 
 it.each([
