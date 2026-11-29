@@ -91,6 +91,20 @@ async function linked(github: ReturnType<typeof fixture>, patch: Partial<AgentTa
   return { task, observation: await github.observe() };
 }
 
+// A factory-managed piece whose session `id-1` opened draft PR #61, which doesn't close the sub-issue. Once the wait for its
+// link was over, the phase failed the piece and retired its row, and Retry piece then refiled it.
+async function unlinkedPull(f: ReturnType<typeof fixture>) {
+  await f.start();
+  f.ports.state.pulls.push(pull(61, { closingIssueNumbers: [] }));
+  f.ports.state.tasks[0]!.pullNumbers = [61];
+  f.ports.state.sessions[0]!.turns.set('id-2', ended());
+  await f.observe();
+  f.clock.now += linkWaitMs;
+  expect(await f.observe()).toEqual({ kind: 'failed', error: "Opened PR #61, which doesn't close #43" });
+  f.store.updateSession(f.rows()[0]!.id, { active: false });
+  f.patch({ state: 'filed', blocker: null });
+}
+
 it('factory-managed start reserves the session and sends implementer instructions', async () => {
   const { start, rows, piece, ports, effects, run } = fixture();
   await start();
@@ -222,6 +236,43 @@ it('names a pull request that never closes the sub-issue, and a retry fixes it i
   ports.state.pulls[0]!.closingIssueNumbers = [43];
   ports.state.sessions[0]!.turns.set('mention-p1-retry-2', ended());
   expect(await observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 61 } });
+});
+
+it('keeps a retry in the session it may have asked to link its pull request, even once that pull request closes', async () => {
+  const f = fixture();
+  const { retry, piece, rows, ports, effects, runner, ctx, run, clock } = f;
+  await unlinkedPull(f);
+  // The resume reaches the session, but its response is lost; then the requester closes the pull request.
+  ports.fault('sessions.send', 'lose');
+  await retry();
+  expect(effects.find(run.id, 'resume_session', `turn:${rows()[0]!.id}:mention-p1-retry-2`)?.state).toBe('uncertain');
+  ports.state.pulls[0]!.state = 'closed';
+  await retry();
+  expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1']);
+  expect(piece()).toMatchObject({ state: 'filed', attempts: 1 });
+
+  // Reconciliation finds the resume delivered, so the attempt goes on in that session.
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  await retry();
+  expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1']);
+  expect(piece()).toMatchObject({ state: 'implementing', attempts: 2 });
+  expect(rows().map(({ pendingTurnId, active }) => [pendingTurnId, active])).toEqual([['mention-p1-retry-2', true]]);
+});
+
+it('starts a new session on retry once the link request is proven unsent and its pull request closes', async () => {
+  const f = fixture();
+  const { retry, piece, ports, runner, ctx, clock } = f;
+  await unlinkedPull(f);
+  ports.fault('sessions.send', 'refuse', 'PROVIDER_ERROR');
+  await retry();
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  ports.state.pulls[0]!.state = 'closed';
+  await retry();
+  expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1', 'id-3']);
+  expect(ports.state.sessions[0]?.prompts.map(({ turnId }) => turnId)).toEqual(['id-2']);
+  expect(piece()).toMatchObject({ state: 'implementing', attempts: 2 });
 });
 
 it('fails a first turn that ends without a pull request once the wait is over', async () => {

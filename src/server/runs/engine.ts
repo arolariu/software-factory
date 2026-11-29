@@ -12,8 +12,8 @@ import { planning } from './phases/planning.js';
 import { reviewing } from './phases/reviewing.js';
 import { deriveWorkingState, isTerminal } from './states.js';
 import {
-  RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type RunAccess, type RunPorts, type RunRecord,
-  type RunState, type WorkMode,
+  RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type EffectRecord, type RunAccess,
+  type RunPorts, type RunRecord, type RunState, type WorkMode,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
 
@@ -27,17 +27,23 @@ const liveStates = runStates.filter((state) => !isTerminal(state));
 // A stop always wins: a stopping run is never blocked on the requester again.
 const blockableStates: readonly RunState[] = liveStates.filter((state) => state !== 'stopping');
 const busyTasks = new Set<AgentTaskState>(['queued', 'in_progress']);
-// Planner sessions are the only session effects without a piece; planning bounds their wait itself.
+// Planner sessions are the only session effects without a piece. Like a filing write, each is an effect on the whole run,
+// but a planner's wait is bounded: one still unknown this long after its reservation is abandoned, and planning then takes
+// its refused path.
 const plannerEffects = new Set<EffectKind>(['create_session', 'resume_session']);
+const plannerWaitMs = 600_000;
 // A run parked while every remaining piece waits on the requester. Those blockers clear on GitHub, so it keeps polling.
 const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
 // A planner waiting for the requester, who answers on GitHub. Planning keeps reading it.
 const plannerWaiting = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PLANNER_WAITING';
 // A run held while team runs aren't offered for its repository and work mode.
 const disabled = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'RUNS_DISABLED';
+// A run in needs_recovery while planning, where only a planner session's effect can hold it: planning makes no other effect
+// on the whole run. It keeps polling until the effect settles or is abandoned.
+const plannerHeld = ({ state, resumeState }: RunRecord) => state === 'needs_recovery' && resumeState === 'planning';
 // Runs that wait on the requester, or only on merges and reviews, poll at the slower rate.
 const cadence = (run: RunRecord) => run.state === 'ready_for_review' || run.state === 'waiting_for_merge' || parked(run) ||
-  plannerWaiting(run) || disabled(run) ? pollMs.parked : pollMs.active;
+  plannerWaiting(run) || disabled(run) || plannerHeld(run) ? pollMs.parked : pollMs.active;
 
 // Advances one due run per call, never overlapping. Every provider call runs with the requester's own grants, as opened by
 // `access` for the run's connection generation, and every external effect goes through the effect ledger. `offered` says
@@ -77,6 +83,14 @@ export function createRunEngine(deps: {
     return store.transition(runId, blockableStates, to, { attentionCode: code, attentionNote: note });
   }
 
+  // Holds the run in needs_recovery on an effect whose outcome can't be confirmed, naming it. A run already held on that
+  // effect stays as it is, with no transition and no activity row.
+  function unconfirmed(run: RunRecord, effect: EffectRecord) {
+    const note = `Couldn't confirm: ${describeEffect(effect)}`;
+    const held = run.state === 'needs_recovery' && run.attentionCode === 'EFFECT_UNCERTAIN' && run.attentionNote === note;
+    if (!held) hold(run.id, 'needs_recovery', 'EFFECT_UNCERTAIN', note);
+  }
+
   function accessLost(runId: string, code: AccessLostCode) {
     // Removing the connection stops the run; its issues and pull requests stay as they are.
     if (code === 'CONNECTION_REMOVED') return end(runId, 'stopped', 'CONNECTION_REMOVED');
@@ -86,27 +100,39 @@ export function createRunEngine(deps: {
     if (hold(runId, 'needs_auth', code)) store.schedule(runId, now() + pollMs.auth);
   }
 
-  // Settles the run's uncertain effects. One that stays unknown blocks its piece, or, for a filing effect, the whole run.
-  // Planner session effects are left to planning, and a stopping run is never blocked: it makes no new effects. The
-  // decisions are made against the run's current state. Returns false once the run is blocked.
+  // Settles the run's uncertain effects. One that stays unknown blocks its piece, or, for an effect on the whole run (a filing
+  // write or a planner session), the whole run, naming it. A planner effect still unknown 10 minutes after its reservation is
+  // abandoned instead, and a run held on its planner resumes once nothing unknown holds it. A stopping run is never blocked or
+  // resumed: it makes no new effects. The decisions are made against the run's current state. Returns false while the run is
+  // blocked.
   async function settled(ctx: PhaseContext): Promise<boolean> {
     const unknown = await runner.settle(ctx);
-    const filing = unknown.find(({ pieceId, kind }) => pieceId === null && !plannerEffects.has(kind));
     return store.atomic(() => {
-      if (!blockableStates.includes((store.run(ctx.run.id) as RunRecord).state)) return true;
+      const run = store.run(ctx.run.id) as RunRecord;
+      if (!blockableStates.includes(run.state)) return true;
       for (const { pieceId } of unknown) {
-        if (pieceId !== null) store.updatePiece(ctx.run.id, pieceId, { blocker: 'effect_uncertain' });
+        if (pieceId !== null) store.updatePiece(run.id, pieceId, { blocker: 'effect_uncertain' });
       }
-      if (!filing) return true;
-      hold(ctx.run.id, 'needs_recovery', 'EFFECT_UNCERTAIN', `Couldn't confirm: ${describeEffect(filing)}`);
-      return false;
+      const runWide = unknown.filter(({ pieceId }) => pieceId === null);
+      const lapsed = runWide.filter(({ kind, reservedAt }) => plannerEffects.has(kind) && now() - reservedAt >= plannerWaitMs);
+      for (const effect of lapsed) runner.abandon(effect);
+      const blocking = runWide.find((effect) => !lapsed.includes(effect));
+      if (blocking) {
+        unconfirmed(run, blocking);
+        return false;
+      }
+      if (plannerHeld(run)) {
+        store.resume(run.id);
+        store.schedule(run.id, now() + cadence(store.run(run.id) as RunRecord));
+      }
+      return true;
     });
   }
 
   // After a verified reconnect, the effects made under the old generation are reconciled with the new grants first, and
   // the run is then reported as settled. It moves to the new generation once every one of them was looked up: an unknown
-  // filing effect blocks the run, an unknown piece effect its piece, and planning bounds a planner effect's wait. A
-  // stopping run makes no new effects, so it moves on at once.
+  // effect on the whole run blocks the run, and an unknown piece effect its piece. A stopping run makes no new effects, so it
+  // moves on at once.
   async function open(run: RunRecord, signal: AbortSignal | undefined): Promise<Opened | undefined> {
     try {
       return { ctx: context(run, await access.open(run, signal), signal), settled: false };

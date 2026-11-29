@@ -92,6 +92,19 @@ function runningPlanner(store: RunStore, ports: FakePorts, runId: string, sessio
   ports.state.tasks.push(task(sessionId, 'in_progress'));
 }
 
+// The planner's start fails before it acts, and so does the next tick's lookup of it: the run is held on the start, which was
+// reserved at the fixture's first tick.
+async function heldOnPlannerStart({ engine, ports, clock }: ReturnType<typeof fixture>) {
+  ports.fault('sessions.start', 'refuse', 'PROVIDER_ERROR');
+  await engine.runNext();
+  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
+  clock.now += pollMs.active;
+  await engine.runNext();
+}
+
+const stateRows = (store: RunStore, runId: string) =>
+  store.activity(runId, 20).filter(({ kind }) => kind === 'state').map(({ label }) => label);
+
 it('advances one due run per call and never overlaps', async () => {
   const gate = Promise.withResolvers<void>();
   const seen: string[] = [];
@@ -516,7 +529,88 @@ it('resumes a run that was awaiting approval without running a phase', async () 
   for (const phase of Object.values(phases)) expect(phase).not.toHaveBeenCalled();
 });
 
-it('falls back to a new planner when a feedback resume stays unconfirmed, without needing recovery', async () => {
+it('holds a run in needs_recovery on a planner start it cannot confirm, naming the start', async () => {
+  const f = fixture({ planning });
+  const { store, effects, ports, run } = f;
+  await heldOnPlannerStart(f);
+  const planner = store.activeSession(run.id, 'planner', null)!;
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_recovery', resumeState: 'planning', attentionCode: 'EFFECT_UNCERTAIN', attentionNote: "Couldn't confirm: create session",
+  });
+  expect(effects.find(run.id, 'create_session', `session:${planner.id}`)?.state).toBe('uncertain');
+  expect(ports.state.sessions).toEqual([]);
+  expect(stateRows(store, run.id)).toEqual(['Needs recovery']);
+});
+
+it('leaves a run held on its planner as it is, polling it every minute, while the effect stays unknown', async () => {
+  const f = fixture({ planning });
+  const { engine, store, ports, clock, run } = f;
+  await heldOnPlannerStart(f);
+  const held = store.run(run.id)!;
+  const rows = store.activity(run.id, 20);
+  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
+  ports.calls.length = 0;
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(ports.calls).toEqual(['tasks.task']);
+  expect(store.run(run.id)).toEqual({ ...held, nextPollAt: clock.now + pollMs.parked });
+  expect(store.activity(run.id, 20)).toEqual(rows);
+});
+
+it('resumes a held run once its planner start is confirmed, and planning goes on', async () => {
+  const { engine, store, effects, ports, clock, run } = fixture({ planning });
+  ports.fault('sessions.start', 'lose');
+  await engine.runNext();
+  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('needs_recovery');
+
+  ports.calls.length = 0;
+  clock.now += pollMs.active;
+  await engine.runNext();
+  const planner = store.activeSession(run.id, 'planner', null)!;
+  expect(effects.find(run.id, 'create_session', `session:${planner.id}`)).toMatchObject({ state: 'confirmed', providerRef: 'id-1' });
+  expect(store.run(run.id)).toMatchObject({
+    state: 'planning', resumeState: null, attentionCode: null, attentionNote: null, nextPollAt: clock.now + pollMs.active,
+  });
+  expect(ports.calls).toEqual(['tasks.task', 'github.issue', 'tasks.task', 'sessions.readTurn']);
+  expect(stateRows(store, run.id)).toEqual(['Planning', 'Needs recovery']);
+
+  ports.state.sessions[0]!.turns.set('id-2', { status: 'ended', text: reply(plan), activity: [], usage: null });
+  ports.state.tasks[0]!.updatedAt += 1;
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('awaiting_approval');
+  expect(ports.state.sessions).toHaveLength(1);
+});
+
+it('abandons a planner start still unknown 10 minutes after its reservation, and fails planning', async () => {
+  const f = fixture({ planning });
+  const { engine, store, effects, ports, clock, run } = f;
+  const reservedAt = clock.now;
+  await heldOnPlannerStart(f);
+  const subject = `session:${store.activeSession(run.id, 'planner', null)!.id}`;
+  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
+  clock.now = reservedAt + 599_999;
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('needs_recovery');
+  expect(effects.find(run.id, 'create_session', subject)?.state).toBe('uncertain');
+
+  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
+  clock.now = reservedAt + 600_000;
+  store.schedule(run.id, clock.now);
+  await engine.runNext();
+  expect(effects.find(run.id, 'create_session', subject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: create session (PROVIDER_ERROR)',
+  });
+  expect(store.sessions(run.id).map(({ active }) => active)).toEqual([false]);
+  expect(ports.calls.filter((call) => call === 'sessions.start')).toHaveLength(1);
+  expect(stateRows(store, run.id)).toEqual(['Needs attention', 'Planning', 'Needs recovery']);
+});
+
+it('starts a new planner when a feedback resume is still unknown 10 minutes after its reservation', async () => {
   const { engine, store, effects, ports, clock, run } = fixture({ planning });
   await engine.runNext();
   ports.state.sessions[0]!.turns.set('id-2', { status: 'ended', text: reply(plan), activity: [], usage: null });
@@ -530,25 +624,87 @@ it('falls back to a new planner when a feedback resume stays unconfirmed, withou
   store.transition(run.id, ['awaiting_approval'], 'planning', { pendingFeedback: feedback });
   store.schedule(run.id, clock.now);
   ports.fault('sessions.send', 'refuse', 'PROVIDER_ERROR');
-  ports.fault('sessions.readTurn', 'refuse', 'PROVIDER_ERROR');
-  ports.fault('sessions.readTurn', 'refuse', 'PROVIDER_ERROR');
   await engine.runNext();
+  const reservedAt = clock.now;
   const resume = `turn:${store.sessions(run.id)[0]!.id}:revision-2`;
   expect(effects.find(run.id, 'resume_session', resume)?.state).toBe('uncertain');
+  ports.fault('sessions.readTurn', 'refuse', 'PROVIDER_ERROR');
   clock.now += pollMs.active;
   await engine.runNext();
-  expect(store.run(run.id)?.state).toBe('planning');
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN', attentionNote: "Couldn't confirm: resume session",
+  });
 
-  clock.now += 590_000;
+  ports.fault('sessions.readTurn', 'refuse', 'PROVIDER_ERROR');
+  clock.now = reservedAt + 600_000;
   await engine.runNext();
   expect(effects.find(run.id, 'resume_session', resume)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
   expect(store.sessions(run.id).map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', false], ['id-3', true]]);
   expect(ports.state.sessions[1]?.prompts).toEqual([
     { turnId: 'id-4', prompt: `${firstPrompt}\n\n${plannerRevisionPrompt({ feedback, previous: plan })}` },
   ]);
-  expect(store.run(run.id)).toMatchObject({ state: 'planning', pendingFeedback: feedback });
-  expect(store.activity(run.id, 20).filter(({ kind }) => kind === 'state').map(({ label }) => label))
-    .toEqual(['Planning', 'Awaiting approval']);
+  expect(store.run(run.id)).toMatchObject({ state: 'planning', pendingFeedback: feedback, attentionCode: null });
+  expect(stateRows(store, run.id)).toEqual(['Planning', 'Needs recovery', 'Planning', 'Awaiting approval']);
+
+  // The new planner's plan is the next revision.
+  ports.state.sessions[1]!.turns.set('id-4', { status: 'ended', text: reply(plan), activity: [], usage: null });
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.revisions(run.id).map(({ revision }) => revision)).toEqual([1, 2]);
+});
+
+it('never polls a run held on a filing write, nor abandons the write', async () => {
+  const { engine, store, effects, ports, open, clock, run } = fixture();
+  approve(store, run.id);
+  uncertain(effects, run.id, null, 'create_issue', 'issue:p1');
+  clock.now += reconcileDelayMs;
+  ports.fault('github.findIssueByMarker', 'refuse', 'PROVIDER_ERROR');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_recovery', resumeState: 'filing', attentionCode: 'EFFECT_UNCERTAIN' });
+
+  open.mockClear();
+  clock.now += 24 * 60 * 60_000;
+  await engine.runNext();
+  expect(open).not.toHaveBeenCalled();
+
+  // As Recheck does: the run resumes at once and, while the write's outcome stays unknown, is held on it again.
+  store.resume(run.id);
+  store.schedule(run.id, clock.now);
+  ports.fault('github.findIssueByMarker', 'refuse', 'PROVIDER_ERROR');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN', attentionNote: "Couldn't confirm: create issue for piece p1",
+  });
+  expect(effects.find(run.id, 'create_issue', 'issue:p1')?.state).toBe('uncertain');
+});
+
+it("never abandons a piece's session effect, however long it stays unknown", async () => {
+  const { engine, store, effects, ports, clock, run } = fixture();
+  work(store, run.id, ['implementing', 'blocked']);
+  const row = store.addSession({
+    runId: run.id, pieceId: 'p1', role: 'implementer', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: 'high',
+    sessionId: 'session-1', headSha: null, pendingTurnId: 'turn-1',
+  });
+  uncertain(effects, run.id, 'p1', 'create_session', `session:${row.id}`);
+  clock.now += 600_000;
+  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
+  await engine.runNext();
+  expect(effects.find(run.id, 'create_session', `session:${row.id}`)?.state).toBe('uncertain');
+  expect(store.pieces(run.id).map(({ blocker }) => blocker)).toEqual(['effect_uncertain', null]);
+});
+
+it('lets a stop that lands while a run held on its planner is settled win', async () => {
+  const f = fixture({ planning });
+  const { engine, store, ports, clock, run } = f;
+  await heldOnPlannerStart(f);
+  vi.spyOn(ports.tasks, 'task').mockImplementationOnce(async () => {
+    store.transition(run.id, ['needs_recovery'], 'stopping');
+    throw new ApiFailure('PROVIDER_ERROR');
+  });
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', attentionCode: null, attentionNote: null });
+  expect(stateRows(store, run.id)).toEqual(['Stopped', 'Stopping', 'Needs recovery']);
 });
 
 it('never blocks a run that was stopped while a lookup hung', async () => {

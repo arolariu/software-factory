@@ -342,20 +342,22 @@ it('starts a new planner when planning is retried after a refused start', async 
   expect(store.run(run.id)?.state).toBe('planning');
 });
 
-it('fails planning when the planner start stays unconfirmed for 10 minutes', async () => {
-  const { tick, ports, store, effects, run, clock } = fixture();
+it('waits on an unconfirmed planner start however long, and fails planning once the start is abandoned', async () => {
+  const { tick, ports, store, effects, runner, run, clock } = fixture();
   ports.fault('sessions.start', 'refuse', 'PROVIDER_ERROR');
   await tick();
   const subject = `session:${store.sessions(run.id)[0]!.id}`;
-  clock.now += 599_999;
+  clock.now += 3_600_000;
   await tick();
   expect(store.run(run.id)?.state).toBe('planning');
-  clock.now += 1;
+  expect(effects.find(run.id, 'create_session', subject)?.state).toBe('uncertain');
+
+  // The engine abandons a planner effect that stays unknown; planning then takes the refused path.
+  runner.abandon(effects.find(run.id, 'create_session', subject)!);
   await tick();
   expect(store.run(run.id)).toMatchObject({
-    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: "Couldn't confirm: create session",
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: create session (PROVIDER_ERROR)',
   });
-  expect(effects.find(run.id, 'create_session', subject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
   expect(store.sessions(run.id).map(({ active }) => active)).toEqual([false]);
   expect(ports.calls.filter((call) => call === 'sessions.start')).toHaveLength(1);
 });

@@ -185,6 +185,7 @@ it('nextDue skips runs waiting on the requester', () => {
   const attention = create();
   store.block(attention, 'needs_attention', 'PLANNING_FAILED');
   const recovery = create();
+  store.transition(recovery, ['planning'], 'filing');
   store.block(recovery, 'needs_recovery', 'EFFECT_UNCERTAIN');
   const stopped = create();
   store.transition(stopped, ['planning'], 'stopped');
@@ -231,6 +232,20 @@ it('nextDue polls a run whose planner waits for the requester, and one held whil
   expect(store.nextDue(500)).toMatchObject({ id: waiting, attentionCode: 'PLANNER_WAITING' });
   store.schedule(waiting, 2_000);
   expect(store.nextDue(600)).toMatchObject({ id: held, attentionCode: 'RUNS_DISABLED' });
+});
+
+it('nextDue polls a run held on an uncertain effect while planning, but not one held while filing', () => {
+  const { store } = fixture();
+  const planner = store.createRun(newRun(1));
+  store.block(planner, 'needs_recovery', 'EFFECT_UNCERTAIN', "Couldn't confirm: create session");
+  const filing = store.createRun(newRun(2));
+  store.transition(filing, ['planning'], 'filing');
+  store.block(filing, 'needs_recovery', 'EFFECT_UNCERTAIN', "Couldn't confirm: create issue for piece p1");
+  store.schedule(filing, 0);
+  store.schedule(planner, 500);
+
+  expect(store.nextDue(499)).toBeUndefined();
+  expect(store.nextDue(500)).toMatchObject({ id: planner, state: 'needs_recovery', resumeState: 'planning' });
 });
 
 it('appends at most three revisions and clears feedback', () => {

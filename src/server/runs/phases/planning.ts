@@ -1,14 +1,12 @@
 import { ApiFailure } from '../../http/problems.js';
-import { describeEffect, proceed, refusal } from '../effects-runner.js';
+import { proceed, refusal } from '../effects-runner.js';
 import { plannerCorrectionPrompt, plannerPrompt, plannerRevisionPrompt } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { parsePlan, type PlanProblem } from '../plan.js';
 import { readSessionTurn, turnStopped } from '../turns.js';
-import type { AgentTaskState, EffectKind, EffectRecord, Plan, RevisionRecord, RunState, SessionRecord } from '../types.js';
+import type { AgentTaskState, EffectKind, Plan, RevisionRecord, RunState, SessionRecord } from '../types.js';
 import { pickUsage } from '../usage.js';
 
-// How long planning waits for a planner effect's outcome to become known.
-const plannerWaitMs = 600_000;
 const maxNoteLength = 4_000;
 const failedTasks = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
 // A planner waiting for the requester leaves its run in needs_attention, where planning still reads it. A stop always wins.
@@ -25,12 +23,10 @@ function attention(ctx: PhaseContext, code: string, note: string | null) {
   ctx.store.transition(run.id, planningStates, 'needs_attention', { attentionCode: code, attentionNote: note });
 }
 
-// Ends this planner: its row is deactivated, and an abandoned effect concluded, in the same step. Then planning fails, or, for
-// a request-changes revision, a new planner takes over.
-async function giveUp(ctx: PhaseContext, planner: SessionRecord, note: string, otherwise: 'fail' | 'replace',
-  abandoned: EffectRecord | null = null): Promise<void> {
+// Ends this planner: its row is deactivated, in the same step as planning fails or, for a request-changes revision, as the run
+// goes back to planning for a new planner to take over.
+async function giveUp(ctx: PhaseContext, planner: SessionRecord, note: string, otherwise: 'fail' | 'replace'): Promise<void> {
   ctx.store.atomic(() => {
-    if (abandoned) ctx.effects.abandon(abandoned);
     ctx.store.updateSession(planner.id, { active: false });
     if (otherwise === 'fail') attention(ctx, 'PLANNING_FAILED', note);
     else ctx.store.transition(ctx.run.id, planningStates, 'planning', cleared);
@@ -38,17 +34,13 @@ async function giveUp(ctx: PhaseContext, planner: SessionRecord, note: string, o
   if (otherwise === 'replace') await startPlanner(ctx);
 }
 
-// Performs a planner effect and reports whether it confirmed. A refused effect, or one whose outcome is still unknown 10
-// minutes after it was reserved, ends this planner.
+// Performs a planner effect and reports whether it confirmed. A refused effect ends this planner, and so does one that the
+// engine abandoned because its outcome stayed unknown for too long. An uncertain one waits for the engine to settle it.
 async function confirmed(ctx: PhaseContext, planner: SessionRecord, kind: EffectKind, subject: string,
   act: () => Promise<string>, otherwise: 'fail' | 'replace'): Promise<boolean> {
   const result = await ctx.effects.perform(ctx, { pieceId: null, kind, subject }, act);
-  const named = { kind, subject, pieceId: null };
-  const unresolved = result.status === 'uncertain' && ctx.now() - result.effect.reservedAt >= plannerWaitMs ? result.effect : null;
-  const note = result.status === 'failed' ? refusal(named, result.code)
-    : unresolved ? `Couldn't confirm: ${describeEffect(named)}` : null;
-  if (note === null) return proceed(ctx, result) !== null;
-  await giveUp(ctx, planner, note, otherwise, unresolved);
+  if (result.status !== 'failed') return proceed(ctx, result) !== null;
+  await giveUp(ctx, planner, refusal({ kind, subject, pieceId: null }, result.code), otherwise);
   return false;
 }
 

@@ -6,6 +6,8 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import { createEffectsRunner, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
 import { createFakePorts, seedRun } from './fake-ports.js';
+import { createGitHubPort } from './github/github-port.js';
+import { createGitHubRest } from './github/rest.js';
 import { marker } from './instructions.js';
 import type { PhaseContext, WorkModeStrategy } from './phase.js';
 import { RunAccessLost, type EffectKind, type Plan } from './types.js';
@@ -214,6 +216,26 @@ it("reconciles an uncertain issue by its marker among the requester's recent iss
   expect(lookup).toHaveBeenCalledExactlyOnceWith(tag, 700_000, 'alice');
   expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'confirmed', providerRef: '100045#45' });
   expect(store.activity(run.id, 1)).toMatchObject([{ kind: 'effect', label: 'Created an issue', pieceId: 'p1' }]);
+});
+
+it('leaves an uncertain issue unresolved until a complete search settles it', async () => {
+  const { ctx, runner, ports, clock, find, createIssue } = fixture();
+  ports.fault('github.createIssue', 'refuse', 'PROVIDER_ERROR');
+  await runner.perform(ctx, issueInput, createIssue());
+  // GitHub lists more of the requester's recent issues than one search reads, and none of those it reads has the marker.
+  const fetcher = vi.fn<typeof fetch>(async () =>
+    Response.json([], { headers: { link: '<https://api.github.com/repositories/7/issues?page=next>; rel="next"' } }));
+  const github = createGitHubPort({ rest: createGitHubRest({ token: 'ghu_search', fetcher }), owner: 'org', name: 'repo', repoId: '7' });
+  const searching = { ...ctx, ports: { ...ports, github } };
+
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(searching)).resolves.toEqual([expect.objectContaining({ subject: 'issue:p1', state: 'uncertain' })]);
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'uncertain', attempts: 1 });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+
+  fetcher.mockImplementation(async () => Response.json([]));
+  await expect(runner.settle(searching)).resolves.toEqual([]);
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'reserved', attempts: 1 });
 });
 
 it('releases an absent comment for a retry', async () => {

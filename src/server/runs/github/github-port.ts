@@ -110,12 +110,16 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     async createIssue({ title, body }) {
       return refOf(await post(issueRef, `${base}/issues`, { title, body }));
     },
+    // A search cut off before the end of the listing proves nothing by missing the marker: only a complete search reports the
+    // issue absent, and an incomplete one leaves the outcome unknown.
     async findIssueByMarker(marker, createdSince, creatorLogin) {
-      const { items } = await list(listedIssue, `${base}/issues`, 3, { query: {
+      const { items, complete } = await list(listedIssue, `${base}/issues`, 3, { query: {
         creator: creatorLogin, state: 'all', since: new Date(createdSince).toISOString(), sort: 'created', direction: 'desc',
       } });
       const found = items.find((item) => !item.pull_request && item.body?.includes(marker));
-      return found ? refOf(found) : null;
+      if (found) return refOf(found);
+      if (!complete) throw new ApiFailure('PROVIDER_ERROR');
+      return null;
     },
     async addSubIssue(parentNumber, childId) {
       await rest.request('POST', `${base}/issues/${parentNumber}/sub_issues`, { body: { sub_issue_id: numeric(childId) } });

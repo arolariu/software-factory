@@ -27,6 +27,8 @@ interface Mode {
   // The open pull request that the piece's latest session opened without linking it, or null. A retry asks that session to
   // make it close the sub-issue, so the piece never gets a second pull request.
   unlinked(ctx: PhaseContext, piece: PieceRecord): Promise<number | null>;
+  // Whether a follow-up under `subject` resumed the piece's latest session, or may have.
+  resumed(ctx: PhaseContext, piece: PieceRecord, subject: string): boolean;
 }
 
 const discoveryWindowMs = 300_000;
@@ -51,6 +53,15 @@ const note = (ctx: PhaseContext, piece: PieceRecord, label: string) =>
 function latestImplementer(ctx: PhaseContext, piece: PieceRecord): SessionRecord {
   return ctx.store.sessions(ctx.run.id).findLast(({ role, pieceId }) => role === 'implementer' && pieceId === piece.pieceId) as
     SessionRecord;
+}
+
+// A factory-managed follow-up resumes the piece's latest session in a turn named after the follow-up's subject, so repeating an
+// uncertain send reuses its effect and never sends twice.
+function resumption(ctx: PhaseContext, piece: PieceRecord, subject: string):
+  { row: SessionRecord; turnId: string; effect: Effect } {
+  const row = latestImplementer(ctx, piece);
+  const turnId = subject.replaceAll(':', '-');
+  return { row, turnId, effect: { kind: 'resume_session', subject: `turn:${row.id}:${turnId}` } };
 }
 
 function instructions(ctx: PhaseContext, piece: PieceRecord, workMode: WorkMode): string {
@@ -213,10 +224,7 @@ const factoryManaged: Mode = {
     return awaitLink(ctx, piece, row, task);
   },
   async deliver(ctx, piece, { text, subject }) {
-    const row = latestImplementer(ctx, piece);
-    // The turn is named after the follow-up's subject, so repeating an uncertain send reuses its effect and never sends twice.
-    const turnId = subject.replaceAll(':', '-');
-    const effect: Effect = { kind: 'resume_session', subject: `turn:${row.id}:${turnId}` };
+    const { row, turnId, effect } = resumption(ctx, piece, subject);
     const result = await perform(ctx, piece, effect, async () => {
       await ctx.ports.sessions.send({ sessionId: row.sessionId as string, prompt: text, turnId }, ctx.signal);
       return turnId;
@@ -234,6 +242,10 @@ const factoryManaged: Mode = {
       if ((await ctx.ports.github.pull(number))?.state === 'open') return number;
     }
     return null;
+  },
+  resumed(ctx, piece, subject) {
+    const { effect } = resumption(ctx, piece, subject);
+    return ctx.effects.attempted(ctx, effect.kind, effect.subject);
   },
 };
 
@@ -368,6 +380,8 @@ const githubManaged: Mode = {
   continuation: (ctx, subject) => `@copilot Please continue this piece.\n\n${marker(ctx.run.id, subject)}`,
   // Discovery links only a pull request that closes the sub-issue, so a retry without one assigns Copilot again.
   unlinked: async () => null,
+  // Follow-ups are mentions on the pull request; no session is ever resumed.
+  resumed: () => false,
 };
 
 // Every effect of an attempt is numbered `attempts + 1`, and the update that concludes the attempt stores that number. A
@@ -386,9 +400,13 @@ export function createWorkMode(mode: WorkMode): WorkModeStrategy {
         return;
       }
       const opened = await parts.unlinked(ctx, piece);
-      if (opened === null) return parts.restart(ctx, piece);
+      // Once a retry has asked the session to link its pull request, or may have, the attempt stays with that session even if
+      // the pull request is closed or a read misses it: a new session could open a second pull request.
+      if (opened === null && !parts.resumed(ctx, piece, subject)) return parts.restart(ctx, piece);
+      // A follow-up already under way is never sent again, so only a first send needs the pull request's number.
       const issue = `#${piece.issueNumber}`;
-      const text = `Make pull request #${opened} close ${issue}: add "Closes ${issue}" to its description.`;
+      const pullRequest = opened === null ? 'your pull request' : `pull request #${opened}`;
+      const text = `Make ${pullRequest} close ${issue}: add "Closes ${issue}" to its description.`;
       await followUp(ctx, piece, { text, subject }, parts, attempt);
     },
   };

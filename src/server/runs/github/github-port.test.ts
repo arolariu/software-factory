@@ -110,6 +110,32 @@ it("finds an issue marker among the requester's recent issues", async () => {
   });
 });
 
+it('reports a marker search cut off before the end of the listing as a provider error', async () => {
+  const { fetcher, port } = github();
+  fetcher.mockImplementation(async () => Response.json([{ ...issue, body: 'No marker' }], linked('/repositories/81/issues?page=next')));
+  await expect(port.findIssueByMarker(marker, 0, 'requester')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+it('finds a marker in a listing it could not read to the end', async () => {
+  const found = { ...issue, number: 28, id: 9028, html_url: 'https://github.com/octo-org/widgets/issues/28', body: marker };
+  const { port } = github(
+    Response.json([{ ...issue, body: 'No marker' }], linked('/repositories/81/issues?page=2')),
+    Response.json([found], linked('/repositories/81/issues?page=3')),
+    Response.json([{ ...issue, body: 'No marker' }], linked('/repositories/81/issues?page=4')),
+  );
+  expect(await port.findIssueByMarker(marker, 0, 'requester')).toEqual({ number: 28, id: '9028', url: found.html_url });
+});
+
+it('reports no issue once a complete search finds no marker', async () => {
+  const { fetcher, port } = github(
+    Response.json([{ ...issue, body: 'No marker' }], linked('/repositories/81/issues?page=2')),
+    Response.json([{ ...issue, number: 13, id: 9013, body: null }]),
+  );
+  expect(await port.findIssueByMarker(marker, 0, 'requester')).toBeNull();
+  expect(sent(fetcher)[1]).toEqual({ method: 'GET', url: `${api}/repositories/81/issues?page=2` });
+});
+
 it('links a sub-issue by its database ID', async () => {
   const { fetcher, port } = github(Response.json(issue, { status: 201 }));
   await port.addSubIssue(12, '9030');
@@ -327,7 +353,6 @@ it('returns null permissions when no installation includes the repository', asyn
 
 const caps: [string, number, unknown, (port: GitHubPort) => Promise<unknown>][] = [
   ['requesterComments', 5, [], (port) => port.requesterComments(12, 'requester')],
-  ['findIssueByMarker', 3, [], (port) => port.findIssueByMarker(marker, 0, 'requester')],
   ['subIssueIds', 3, [], (port) => port.subIssueIds(12)],
   ['blockedByIds', 2, [], (port) => port.blockedByIds(12)],
   ['findCommentByMarker', 10, [], (port) => port.findCommentByMarker(12, marker)],
