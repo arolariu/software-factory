@@ -53,6 +53,7 @@ fn passing_1() -> P1Observed {
         repo_hook_ran: Some(false),
         missing_builtins: Some(vec![]),
         planted_visible_with_discovery: Some(true),
+        planted_ran_with_discovery: Some(true),
     }
 }
 
@@ -74,6 +75,7 @@ fn proof_1_passes_when_every_condition_holds() {
             "fileWritten",
             "hookSeen",
             "missingBuiltins",
+            "plantedRanWithDiscovery",
             "plantedServerRan",
             "plantedToolsVisible",
             "plantedVisibleWithDiscovery",
@@ -136,8 +138,10 @@ fn proof_1_fails_when_the_token_reaches_the_copilot_home() {
 
 #[test]
 fn proof_1_fails_when_the_plant_is_invisible_even_with_discovery() {
+    // Neither the control's tools nor its own marker shows the planted server.
     let receipt = judge_1(&P1Observed {
         planted_visible_with_discovery: Some(false),
+        planted_ran_with_discovery: Some(false),
         ..passing_1()
     });
 
@@ -148,13 +152,36 @@ fn proof_1_fails_when_the_plant_is_invisible_even_with_discovery() {
         receipt.evidence["plantedVisibleWithDiscovery"],
         Evidence::Flag(false)
     );
+    assert_eq!(
+        receipt.evidence["plantedRanWithDiscovery"],
+        Evidence::Flag(false)
+    );
 
     // A control that couldn't run proves nothing either.
     let receipt = judge_1(&P1Observed {
         planted_visible_with_discovery: None,
+        planted_ran_with_discovery: None,
         ..passing_1()
     });
     assert!(problem(&receipt).contains("proved nothing"), "{receipt:?}");
+}
+
+#[test]
+fn proof_1_takes_either_sign_that_the_control_loaded_the_plant() {
+    // The planted server ran, though its tools weren't listed, as when a tool filter hides them.
+    let ran = judge_1(&P1Observed {
+        planted_visible_with_discovery: Some(false),
+        planted_ran_with_discovery: Some(true),
+        ..passing_1()
+    });
+    assert!(ran.passed, "{:?}", ran.problem);
+
+    let listed = judge_1(&P1Observed {
+        planted_visible_with_discovery: Some(true),
+        planted_ran_with_discovery: Some(false),
+        ..passing_1()
+    });
+    assert!(listed.passed, "{:?}", listed.problem);
 }
 
 fn passing_2() -> P2Observed {

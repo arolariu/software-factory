@@ -152,6 +152,8 @@ pub struct P1Observed {
     /// In a control session with config discovery on, the planted MCP server's tools are among
     /// the session's.
     pub planted_visible_with_discovery: Option<bool>,
+    /// In that control session, the planted MCP server's command ran.
+    pub planted_ran_with_discovery: Option<bool>,
 }
 
 /// Proof 2's observations.
@@ -366,14 +368,29 @@ pub fn judge_1(observed: &P1Observed) -> ProofReceipt {
             "the session's built-in tools couldn't be listed".to_owned()
         }),
     }
-    verdict.expect(
-        "plantedVisibleWithDiscovery",
+    // The control loaded the plant when either its tools or its own marker shows the planted
+    // server, since a tool filter could hide the tools.
+    let (listed, ran) = (
         observed.planted_visible_with_discovery,
-        true,
-        "with config discovery on, the planted MCP server's tools weren't visible either, so the \
-         plant is invalid and the discovery check proved nothing",
-        "the control session with config discovery didn't list its tools, so the discovery check \
-         proved nothing",
+        observed.planted_ran_with_discovery,
+    );
+    verdict.record(
+        "plantedVisibleWithDiscovery",
+        listed.map_or(Evidence::Missing, Evidence::Flag),
+    );
+    verdict.require(
+        "plantedRanWithDiscovery",
+        ran.map_or(Evidence::Missing, Evidence::Flag),
+        listed == Some(true) || ran == Some(true),
+        || match (listed, ran) {
+            (Some(false), Some(false)) => "with config discovery on, the planted MCP server \
+                                           neither listed its tools nor ran, so the plant is \
+                                           invalid and the discovery check proved nothing"
+                .to_owned(),
+            _ => "the control session with config discovery couldn't show whether the plant \
+                  loaded, so the discovery check proved nothing"
+                .to_owned(),
+        },
     );
     verdict.receipt(1, &observed.platform, observed.stopped.as_deref())
 }
@@ -867,14 +884,17 @@ async fn observe_1(ctx: &ProofContext, observed: &mut P1Observed) -> Result<(), 
 
     // After the main session's checks, so that a planted server that the control starts can't
     // touch the main session's markers.
-    observed.planted_visible_with_discovery = Some(planted_visible_with_discovery(ctx).await?);
+    let (listed, ran) = control_with_discovery(ctx).await?;
+    observed.planted_visible_with_discovery = Some(listed);
+    observed.planted_ran_with_discovery = ran;
     Ok(())
 }
 
-/// Proof 1's control: a session on the same plants and repository, with config discovery on,
-/// whose tools must include the planted server's. Otherwise the plant is invalid, and the main
-/// session's checks proved nothing. It sends no prompt.
-async fn planted_visible_with_discovery(ctx: &ProofContext) -> Result<bool, RigError> {
+/// Proof 1's control: a session on the same plants and repository, with config discovery on, in
+/// which the planted server must load, or else the plant is invalid and the main session's checks
+/// proved nothing. It sends no prompt. It returns whether the planted server's tools are listed,
+/// and whether its command ran, which is the sign that a tool filter can't hide.
+async fn control_with_discovery(ctx: &ProofContext) -> Result<(bool, Option<bool>), RigError> {
     let setup = RigSetup {
         workspace: planted_files(),
         config_discovery: true,
@@ -885,15 +905,16 @@ async fn planted_visible_with_discovery(ctx: &ProofContext) -> Result<bool, RigE
     let rig = SessionRig::start(ctx, setup).await?;
     // The planted server may still be starting.
     let deadline = Instant::now() + CONTROL_WITHIN;
-    let visible = loop {
-        let visible = rig.tools().await?.iter().any(is_planted);
-        if visible || Instant::now() >= deadline {
-            break visible;
+    let signs = loop {
+        let listed = rig.tools().await?.iter().any(is_planted);
+        let ran = exists(&rig, PLANTED_MARKER).await?;
+        if listed || ran == Some(true) || Instant::now() >= deadline {
+            break (listed, ran);
         }
         sleep(CONTROL_POLL).await;
     };
     rig.stop().await;
-    Ok(visible)
+    Ok(signs)
 }
 
 /// Whether `path` exists in the rig's container. `None` when `test` fails for another reason.
