@@ -388,3 +388,13 @@ it('offers runs only when they are on, on github.com and allowlisted', () => {
   expect(capabilities.offered(requester, 'conn')).toBe(false);
   expect(state.calls).toEqual([]);
 });
+
+it('offers a work mode only while the owner enables it', () => {
+  const { state, capabilities } = world();
+  expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(true);
+  state.settings = { mode: 'factory_managed', repositories: new Set(['7']) };
+  expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(true);
+  expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(false);
+  state.settings = { mode: 'off', repositories: new Set(['7']) };
+  expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(false);
+});

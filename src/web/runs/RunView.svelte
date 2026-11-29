@@ -8,6 +8,7 @@
   type Detail = ApiDto<'runDetail'>;
   type Availability = Detail['actions']['stop'];
   type Plan = NonNullable<Detail['plan']>;
+  type Piece = Detail['pieces'][number];
   type Session = Detail['sessions'][number];
   type Confirmation = 'reject' | 'stop';
 
@@ -174,6 +175,20 @@
   const dependencies = (plan: Plan, ids: readonly string[]) =>
     ids.map((id) => plan.pieces.findIndex((piece) => piece.id === id) + 1).join(', ');
   const latest = (activity: Detail['activity']) => activity.toSorted((left, right) => Date.parse(right.at) - Date.parse(left.at)).slice(0, 10);
+
+  // How many checks passed, once GitHub has run any; checks held for approval say so instead.
+  function checksText({ checks, checkCounts }: Piece) {
+    if (checkCounts && checkCounts.total > 0 && checks !== 'awaiting_approval') {
+      return `Checks ${checkCounts.passed}/${checkCounts.total} passed`;
+    }
+    return checkTexts.get(checks ?? '');
+  }
+
+  const reviewText = ({ review }: Piece) => review && (review.verdict === 'approve' ? 'Review approved' : 'Changes requested');
+  const findingText = ({ severity, path, line, summary }: NonNullable<Piece['review']>['findings'][number]) =>
+    `${severity} · ${line === undefined ? path : `${path}:${line}`} · ${summary}`;
+  // A piece that ran out of review rounds is ready with its findings still open.
+  const unresolved = (piece: Piece) => piece.state === 'ready' && piece.openFindings ? piece.review?.findings ?? [] : [];
 </script>
 
 {#snippet control(name: string, label: string, availability: Availability, onclick: () => void, style = '')}
@@ -270,13 +285,16 @@
         <ul class="pieces" aria-labelledby={`${uid}-pieces`}>
           {#each detail.pieces as piece (piece.id)}
             {@const state = piece.label ?? pieceStateLabel(piece.state)}
-            {@const checks = checkTexts.get(piece.checks ?? '')}
+            {@const checks = checksText(piece)}
+            {@const review = reviewText(piece)}
+            {@const open = unresolved(piece)}
             <li>
               <span class="piece-title" id={`${uid}-piece-${piece.id}`}>
                 {#if piece.issue}<a href={piece.issue.url} target="_blank" rel="noreferrer">{`#${piece.issue.number}`}</a>{/if}
                 <span>{piece.title}</span>
               </span>
               <span class="chip">{state}</span>
+              {#if piece.blockerNote}<span class="note">{piece.blockerNote}</span>{/if}
               {#if piece.blocker === 'agent_waiting'}
                 {@const url = latestSession(detail.sessions, (session) => session.role === 'implementer' && session.pieceId === piece.id)?.url}
                 {#if url}
@@ -288,6 +306,7 @@
               <span class="facts">
                 {#if piece.pr}<a href={piece.pr.url} target="_blank" rel="noreferrer">{`PR #${piece.pr.number}`}</a>{/if}
                 {#if piece.round}<span>{`round ${piece.round} of ${maxReviewRounds}`}</span>{/if}
+                {#if review}<span>{review}</span>{/if}
                 {#if checks && checks !== state}<span>{checks}</span>{/if}
                 {#if piece.openFindings}<span>{`${piece.openFindings} open ${piece.openFindings === 1 ? 'finding' : 'findings'}`}</span>{/if}
               </span>
@@ -298,6 +317,11 @@
               {#if piece.actions.retryReview.available}
                 <button type="button" disabled={busy} aria-describedby={`${uid}-piece-${piece.id}`}
                   onclick={() => actOnPiece('retry_review', piece.id)}>Retry review</button>
+              {/if}
+              {#if open.length}
+                <ul class="findings" aria-label={`Unresolved in ${piece.title}`}>
+                  {#each open as finding}<li>{findingText(finding)}</li>{/each}
+                </ul>
               {/if}
             </li>
           {/each}
@@ -369,8 +393,10 @@
   label { font-weight: 600; }
   textarea { min-block-size: 6rem; padding: .45rem .65rem; border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit; resize: vertical; }
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
-  .pieces, .activity, .live { margin: 0; padding: 0; list-style: none; }
+  .pieces, .activity, .live, .findings { margin: 0; padding: 0; list-style: none; }
   .pieces li { padding-block: .4rem; border-block-start: 1px solid var(--line); }
+  .pieces .findings { flex-basis: 100%; display: grid; gap: .15rem; padding-inline-start: 1rem; color: var(--muted); font-size: .86rem; }
+  .pieces .findings li { padding-block: 0; border: 0; }
   .piece-title { flex: 1 1 14rem; font-weight: 600; }
   .waiting { color: var(--question); font-weight: 600; }
   .live li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .65rem; }

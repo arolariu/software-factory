@@ -176,6 +176,34 @@ it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
   expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
 });
 
+it('holds active runs while team runs are off for them, and resumes them once they are back on', async () => {
+  const world = fixture();
+  const { runs, state, ports, clock } = world;
+  const factory = await runs.port.start(alice, 'conn', startRun());
+  state.settings = { mode: 'off', repositories: new Set(['7']) };
+  await runs.runNext();
+  const held = await runs.port.detail(alice, factory.runId);
+  expect(held).toMatchObject({ run: { state: 'needs_attention' }, attention: { code: 'RUNS_DISABLED', note: null } });
+  expect(held.actions.stop).toEqual({ available: true });
+  expect(ports.state.sessions).toEqual([]);
+
+  state.settings = offered;
+  clock.now += pollMs.parked;
+  await runs.runNext();
+  expect((await runs.port.detail(alice, factory.runId)).run.state).toBe('planning');
+  expect(ports.state.sessions).toHaveLength(1);
+
+  // Only factory-managed work is enabled now, so a GitHub-managed run is held too.
+  await runs.port.stop(alice, factory.runId);
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43' });
+  const github = await runs.port.start(alice, 'conn', startRun({ startRequestId: 'start-2', workItemKey: '43', workMode: 'github_managed' }));
+  state.settings = { mode: 'factory_managed', repositories: new Set(['7']) };
+  await runs.runNext();
+  await runs.runNext();
+  expect((await runs.port.detail(alice, factory.runId)).run.state).toBe('stopping');
+  expect(await runs.port.detail(alice, github.runId)).toMatchObject({ run: { state: 'needs_attention' }, attention: { code: 'RUNS_DISABLED' } });
+});
+
 it('offers no runId when the setting is off', async () => {
   const world = fixture({ mode: 'off', repositories: new Set(['7']) });
   const { runs, state } = world;

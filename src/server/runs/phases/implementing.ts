@@ -92,7 +92,11 @@ function act(ctx: PhaseContext, piece: PieceRecord, observation: ImplementerObse
     update({ state: 'ready', blocker, openFindings: (round.verdict as Verdict).findings.length });
     return;
   }
-  update({ state: 'in_review', blocker, prNumber: pull.number, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+  // A turn that ends on the pull request starts its review afresh, so a checks wait left from an earlier head is over.
+  update({
+    state: 'in_review', blocker, prNumber: pull.number, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef,
+    checksWaitStartedAt: null,
+  });
 }
 
 // 4. Acts on what each implementer is doing. A piece started in this tick is observed from the next one.

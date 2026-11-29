@@ -118,6 +118,23 @@ it('releases an effect proven absent', () => {
   expect(current()).toMatchObject({ state: 'confirmed', providerRef: 'I_1#57', attempts: 3 });
 });
 
+it('defers an attempt in flight without counting it', () => {
+  const { effects, runId, reserve, clock } = fixture();
+  const id = reserve('issue:p1', 'create_issue');
+  const current = () => effects.find(runId, 'create_issue', 'issue:p1');
+  effects.begin(id);
+  clock.now = 2_000;
+  effects.defer(id);
+  expect(current()).toMatchObject({ state: 'reserved', problemCode: null, attempts: 0, updatedAt: 2_000 });
+  effects.defer(id);
+  expect(current()).toMatchObject({ state: 'reserved', attempts: 0 });
+
+  effects.begin(id);
+  effects.uncertain(id, 'PROVIDER_ERROR');
+  effects.defer(id);
+  expect(current()).toMatchObject({ state: 'uncertain', attempts: 1 });
+});
+
 it('abandons only an effect whose outcome is still unknown', () => {
   const { effects, runId, reserve, clock } = fixture();
   const current = (subject: string) => effects.find(runId, 'post_comment', subject);

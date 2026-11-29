@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore } from '../../persistence/run-store.js';
-import { createEffectsRunner } from '../effects-runner.js';
+import { createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
 import { createFakePorts, seedRun } from '../fake-ports.js';
 import { plannerCorrectionPrompt, plannerPrompt, plannerRevisionPrompt } from '../instructions.js';
 import type { WorkModeStrategy } from '../phase.js';
@@ -47,12 +47,17 @@ function fixture() {
   const tick = () => planning(ctx());
   const planner = () => store.activeSession(run.id, 'planner', null)!;
   const session = (id = planner().sessionId) => ports.state.sessions.find((candidate) => candidate.id === id)!;
-  const answer = (text: string) => session().turns.set(planner().pendingTurnId!, { status: 'ended', text, activity: [], usage: null });
+  const task = (id = planner().sessionId) => ports.state.tasks.find((candidate) => candidate.id === id)!;
+  // The planner ends its turn with this reply, and GitHub updates its task.
+  function answer(text: string) {
+    session().turns.set(planner().pendingTurnId!, { status: 'ended', text, activity: [], usage: null });
+    task().updatedAt += 1;
+  }
   function requestChanges(feedback: string) {
     store.decideRevision(run.id, store.revisions(run.id).length, 'request_changes', feedback);
     store.transition(run.id, ['awaiting_approval'], 'planning', { pendingFeedback: feedback });
   }
-  return { clock, effects, ports, run, store, runner, ctx, tick, planner, session, answer, requestChanges };
+  return { clock, effects, ports, run, store, runner, ctx, tick, planner, session, task, answer, requestChanges };
 }
 
 it('starts the planner on the default branch with a reserved session ID', async () => {
@@ -185,7 +190,122 @@ it('needs attention when the planner task fails', async () => {
   await tick();
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNER_WAITING', attentionNote: null });
   expect(planner().providerState).toBe('waiting_for_user');
-  expect(ports.calls.filter((call) => call === 'sessions.readTurn')).toEqual([]);
+});
+
+it('stores the plan of a planner that waited for the requester once its turn ends', async () => {
+  const { tick, answer, task, store, run } = fixture();
+  await tick();
+  Object.assign(task(), { state: 'waiting_for_user', updatedAt: task().updatedAt + 1 });
+  await tick();
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', resumeState: 'planning', attentionCode: 'PLANNER_WAITING' });
+
+  // While the planner still waits, a tick changes nothing.
+  const waiting = store.run(run.id);
+  const rows = store.activity(run.id, 20);
+  await tick();
+  expect(store.run(run.id)).toEqual(waiting);
+  expect(store.activity(run.id, 20)).toEqual(rows);
+
+  // The requester answers on GitHub, and the planner ends its turn while its task still reads waiting.
+  answer(reply(plan));
+  await tick();
+  expect(store.run(run.id)).toMatchObject({ state: 'awaiting_approval', resumeState: null, attentionCode: null, attentionNote: null });
+  expect(store.revisions(run.id).map(({ revision }) => revision)).toEqual([1]);
+});
+
+it('corrects the plan of a planner that waited for the requester', async () => {
+  const { tick, answer, task, store, run } = fixture();
+  await tick();
+  Object.assign(task(), { state: 'waiting_for_user', updatedAt: task().updatedAt + 1 });
+  await tick();
+  answer('I need more detail before I can plan this.');
+  await tick();
+  expect(store.run(run.id)).toMatchObject({ state: 'planning', attentionCode: null, planCorrectionUsed: true });
+});
+
+it("sends the planner's first prompt once more when a start confirmed by reconciliation never delivered it", async () => {
+  const { tick, answer, session, ports, runner, ctx, store, run, clock } = fixture();
+  ports.fault('sessions.start', 'lose');
+  await tick();
+  Object.assign(session('id-1'), { prompts: [], turns: new Map() });
+  clock.now += reconcileDelayMs;
+  await runner.settle(ctx());
+  await tick();
+  expect(session('id-1').prompts).toEqual([{ turnId: 'id-2', prompt: firstPrompt() }]);
+
+  answer(reply(plan));
+  await tick();
+  expect(store.run(run.id)?.state).toBe('awaiting_approval');
+  expect(ports.calls.filter((call) => call === 'sessions.send')).toHaveLength(1);
+});
+
+it("fails planning when the planner's first prompt is refused when sent again", async () => {
+  const { tick, session, ports, store, run } = fixture();
+  await tick();
+  session().turns.clear();
+  ports.fault('sessions.send', 'refuse', 'NOT_FOUND');
+  await tick();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: resume session (NOT_FOUND)',
+  });
+  expect(store.activeSession(run.id, 'planner', null)).toBeUndefined();
+});
+
+it('fails planning when the planner stops without finishing its turn for 10 minutes', async () => {
+  const { tick, task, store, run, clock } = fixture();
+  await tick();
+  task().state = 'idle';
+  clock.now += 599_999;
+  await tick();
+  expect(store.run(run.id)?.state).toBe('planning');
+  clock.now += 1;
+  await tick();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'The session stopped without finishing its turn',
+  });
+  expect(store.activeSession(run.id, 'planner', null)).toBeUndefined();
+});
+
+it('keeps waiting on a planner whose task is still at work after 10 minutes', async () => {
+  const { tick, task, store, run, clock } = fixture();
+  await tick();
+  for (const state of ['queued', 'in_progress'] as const) {
+    task().state = state;
+    clock.now += 600_000;
+    await tick();
+  }
+  expect(store.run(run.id)?.state).toBe('planning');
+});
+
+it('starts a new planner when a revision turn stops unfinished for 10 minutes', async () => {
+  const { tick, answer, task, requestChanges, ports, store, run, clock } = fixture();
+  await tick();
+  answer(reply(plan));
+  await tick();
+  requestChanges('Leave the docs for later.');
+  await tick();
+  task().state = 'idle';
+  clock.now += 600_000;
+  await tick();
+  expect(store.sessions(run.id).map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', false], ['id-3', true]]);
+  const revision = plannerRevisionPrompt({ feedback: 'Leave the docs for later.', previous: plan });
+  expect(ports.state.sessions[1]?.prompts).toEqual([{ turnId: 'id-4', prompt: `${firstPrompt()}\n\n${revision}` }]);
+  expect(store.run(run.id)).toMatchObject({ state: 'planning', pendingFeedback: 'Leave the docs for later.' });
+});
+
+it('fails planning when the planner start keeps failing with PROVIDER_ERROR', async () => {
+  const { tick, ports, runner, ctx, store, run, clock } = fixture();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    ports.fault('sessions.start', 'refuse', 'PROVIDER_ERROR');
+    await tick();
+    clock.now += reconcileDelayMs;
+    await runner.settle(ctx());
+  }
+  await tick();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: create session (PROVIDER_ERROR)',
+  });
+  expect(ports.calls.filter((call) => call === 'sessions.start')).toHaveLength(3);
 });
 
 it("passes only the requester's own comments", async () => {
@@ -257,23 +377,29 @@ it('waits on an uncertain start until it is reconciled', async () => {
   await tick();
   await tick();
   expect(ports.calls).toEqual(['github.issue', 'github.requesterComments', 'sessions.start']);
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   await runner.settle(ctx());
   await tick();
   expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1']);
 });
 
-it('fails planning when the planner turn never appears', async () => {
+it('fails planning when the planner turn never appears, even once its first prompt is sent again', async () => {
   const { tick, session, ports, store, run, clock } = fixture();
   await tick();
   session().turns.clear();
   ports.state.tasks = [];
+  clock.now += 60_000;
+  await tick();
+  expect(session().prompts.map(({ turnId }) => turnId)).toEqual(['id-2', 'id-2']);
+  session().turns.clear();
   clock.now += 599_999;
   await tick();
   expect(store.run(run.id)?.state).toBe('planning');
   clock.now += 1;
   await tick();
-  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: null });
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'The session stopped without finishing its turn',
+  });
 });
 
 it('needs attention when the parent issue disappears before the planner starts', async () => {

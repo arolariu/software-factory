@@ -84,6 +84,17 @@ it('starts with the reserved session ID and expected login', async () => {
   expect(session.send).toHaveBeenCalledExactlyOnceWith({ prompt: 'Plan the issue.', clientTurnId: 'turn-1' });
 });
 
+it('reports any other failed start as PROVIDER_ERROR, without its message', async () => {
+  const { client, create, port } = fixture();
+  client.getAuthStatus.mockResolvedValueOnce({ isAuthenticated: false, authType: 'token', login: 'Requester' });
+  await expect(port.start(start)).rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
+  client.createSession.mockRejectedValueOnce(new Error('private policy detail'));
+  await expect(port.start(start)).rejects.toMatchObject({ code: 'PROVIDER_ERROR', message: 'PROVIDER_ERROR' });
+  create.mockRejectedValueOnce(new Error('private runtime detail'));
+  await expect(port.start(start)).rejects.toMatchObject({ code: 'PROVIDER_ERROR', message: 'PROVIDER_ERROR' });
+  await expect(port.start(start, AbortSignal.abort())).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
 it('omits an unset reasoning effort and reports no unverified session URL', async () => {
   const { client, emit, port, session } = fixture();
   session.getEvents.mockResolvedValueOnce([{ type: 'session.start', data: { producer: 'copilot-agent' } }]);

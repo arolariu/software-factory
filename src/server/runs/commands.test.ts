@@ -204,7 +204,8 @@ it('restarts a closed piece and unblocks the pieces that depend on it', () => {
   const runId = working(store);
   store.updatePiece(runId, 'p1', {
     state: 'closed', prNumber: 61, prUrl: 'https://github.com/org/repo/pull/61', headSha: 'abc123', headRef: 'copilot/p1',
-    roundsUsed: 2, openFindings: 3, checks: 'failed', checksWaitStartedAt: 1_500, assignedAt: 1_200, attempts: 2,
+    roundsUsed: 2, openFindings: 3, checks: 'failed', checksPassed: 3, checksTotal: 4, checksWaitStartedAt: 1_500, assignedAt: 1_200,
+    attempts: 2,
   });
   store.updatePiece(runId, 'p2', { blocker: 'prerequisite_closed' });
   clock.now = 3_000;
@@ -212,7 +213,8 @@ it('restarts a closed piece and unblocks the pieces that depend on it', () => {
   expect(store.pieces(runId)).toMatchObject([
     {
       pieceId: 'p1', state: 'filed', blocker: null, issueNumber: 57, prNumber: null, prUrl: null, headSha: null, headRef: null,
-      roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: 1_200, attempts: 2,
+      roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
+      assignedAt: 1_200, attempts: 2,
     },
     { pieceId: 'p2', state: 'blocked', blocker: null },
   ]);
@@ -247,6 +249,22 @@ it('retries planning from scratch', () => {
   store.block(runId, 'needs_attention', 'PLANNING_FAILED');
   commands.act(alice, runId, { ...retry, requestId: 'action-3' });
   expect(store.run(runId)?.state).toBe('planning');
+});
+
+it('keeps the planner when planning is retried while it waits for the requester', () => {
+  const { store, commands } = fixture();
+  const runId = store.createRun(newRun(42));
+  const planner = store.addSession({
+    runId, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: 'high',
+    sessionId: 'planner-1', headSha: null, pendingTurnId: 'turn-1',
+  });
+  store.transition(runId, ['planning'], 'planning', { planCorrectionUsed: true });
+  store.block(runId, 'needs_attention', 'PLANNER_WAITING');
+  commands.act(alice, runId, { requestId: 'action-1', action: 'retry_planning' });
+  expect(store.run(runId)).toMatchObject({
+    state: 'planning', attentionCode: null, attentionNote: null, planCorrectionUsed: true, resumeState: null,
+  });
+  expect(store.sessions(runId)).toMatchObject([{ id: planner.id, active: true, pendingTurnId: 'turn-1' }]);
 });
 
 it('recheck releases failed effects and resumes the run', () => {

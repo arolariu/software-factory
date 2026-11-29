@@ -4,7 +4,7 @@ import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
-import { createEffectsRunner, describeEffect, RunStopping } from './effects-runner.js';
+import { createEffectsRunner, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
 import { createFakePorts, seedRun } from './fake-ports.js';
 import { marker } from './instructions.js';
 import type { PhaseContext, WorkModeStrategy } from './phase.js';
@@ -50,7 +50,7 @@ function fixture() {
     await expect(runner.perform(ctx, input, act)).resolves.toMatchObject({ status: 'uncertain' });
   }
   async function settleLater() {
-    clock.now += 10_000;
+    clock.now += reconcileDelayMs;
     await expect(runner.settle(ctx)).resolves.toEqual([]);
   }
   // Files the plan's pieces as issues #43 and #44.
@@ -127,7 +127,8 @@ it('defers on RATE_LIMITED', async () => {
   ports.fault('github.createIssue', 'rate_limit');
   const act = vi.fn(createIssue());
   await expect(runner.perform(ctx, issueInput, act)).resolves.toEqual({ status: 'deferred', retryAfter: 5 });
-  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'reserved', problemCode: null, attempts: 1 });
+  // A deferral isn't an attempt whose outcome went uncertain, so it doesn't count toward the retry cap.
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'reserved', problemCode: null, attempts: 0 });
   await expect(runner.perform(ctx, issueInput, act)).resolves.toEqual({ status: 'confirmed', ref: '100043#43' });
   expect(act).toHaveBeenCalledTimes(2);
 
@@ -142,7 +143,7 @@ it('throws REAUTH_REQUIRED when the token is rejected', async () => {
   const rejected = runner.perform(ctx, issueInput, createIssue());
   await expect(rejected).rejects.toBeInstanceOf(RunAccessLost);
   await expect(rejected).rejects.toMatchObject({ code: 'REAUTH_REQUIRED', generation: null });
-  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'reserved', attempts: 1 });
+  expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'reserved', attempts: 0 });
 
   const session = { pieceId: null, kind: 'create_session', subject: 'session:planner' } as const;
   await expect(runner.perform(ctx, session, async () => { throw new ApiFailure('COPILOT_REAUTH_REQUIRED'); }))
@@ -208,7 +209,7 @@ it("reconciles an uncertain issue by its marker among the requester's recent iss
   await runner.perform(ctx, issueInput, createIssue());
   const lookup = vi.spyOn(ports.github, 'findIssueByMarker');
 
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   await expect(runner.settle(ctx)).resolves.toEqual([]);
   expect(lookup).toHaveBeenCalledExactlyOnceWith(tag, 700_000, 'alice');
   expect(find('create_issue', 'issue:p1')).toMatchObject({ state: 'confirmed', providerRef: '100045#45' });
@@ -227,6 +228,49 @@ it('releases an absent comment for a retry', async () => {
   await expect(runner.perform(ctx, input, act)).resolves.toEqual({ status: 'confirmed', ref: '9001' });
   expect(ports.state.comments).toEqual([expect.objectContaining({ id: '9001', issueNumber: 42 })]);
   expect(ports.calls).toEqual(['github.createComment', 'github.findCommentByMarker', 'github.createComment']);
+});
+
+it('fails an effect proven absent after its third uncertain attempt', async () => {
+  const { ctx, runner, ports, store, run, find, settleLater, filePieces } = fixture();
+  await filePieces();
+  store.updatePiece(run.id, 'p1', { blocker: 'effect_uncertain' });
+  const input = { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1' } as const;
+  const act = vi.fn(async () => {
+    await ports.github.assignCopilot(43, { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' });
+    return 'copilot';
+  });
+  for (const attempt of [1, 2]) {
+    ports.fault('github.assignCopilot', 'refuse', 'PROVIDER_ERROR');
+    await expect(runner.perform(ctx, input, act)).resolves.toMatchObject({ status: 'uncertain' });
+    await settleLater();
+    expect(find('assign_copilot', input.subject)).toMatchObject({ state: 'reserved', attempts: attempt });
+    // A rate-limited attempt never went uncertain, so it doesn't count.
+    ports.fault('github.assignCopilot', 'rate_limit');
+    await expect(runner.perform(ctx, input, act)).resolves.toMatchObject({ status: 'deferred' });
+  }
+  ports.fault('github.assignCopilot', 'refuse', 'PROVIDER_ERROR');
+  await expect(runner.perform(ctx, input, act)).resolves.toMatchObject({ status: 'uncertain' });
+  await settleLater();
+  expect(find('assign_copilot', input.subject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR', attempts: 3 });
+  // The piece's own refused path takes over, so it is no longer blocked on the effect's outcome.
+  expect(store.pieces(run.id)[0]?.blocker).toBeNull();
+  await expect(runner.perform(ctx, input, act)).resolves.toEqual({ status: 'failed', code: 'PROVIDER_ERROR' });
+  expect(act).toHaveBeenCalledTimes(5);
+  expect(ports.state.issues.find(({ number }) => number === 43)?.assigneeLogins).toEqual([]);
+});
+
+it('leaves a lookup that the worker aborted to the engine', async () => {
+  const { ctx, runner, ports, clock, find, createIssue } = fixture();
+  ports.fault('github.createIssue', 'lose');
+  await runner.perform(ctx, issueInput, createIssue());
+  clock.now += reconcileDelayMs;
+  const worker = new AbortController();
+  ports.state.signal = worker.signal;
+  ports.fault('github.findIssueByMarker', 'hang');
+  const settling = runner.settle({ ...ctx, signal: worker.signal });
+  worker.abort();
+  await expect(settling).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(find('create_issue', 'issue:p1')?.state).toBe('uncertain');
 });
 
 it("looks for a findings comment on the piece's pull request", async () => {
@@ -254,7 +298,7 @@ it('reports unknown when the lookup fails', async () => {
   effects.begin(orphan.id);
   effects.uncertain(orphan.id, 'PROVIDER_ERROR');
 
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   ports.fault('github.findIssueByMarker', 'refuse', 'TEMPORARILY_UNAVAILABLE');
   await expect(runner.settle(ctx)).resolves.toEqual([
     expect.objectContaining({ subject: 'issue:p1', state: 'uncertain' }), expect.objectContaining({ id: orphan.id }),
@@ -268,7 +312,7 @@ it('keeps an effect uncertain while its lookup is rate limited or its grants no 
   const { ctx, runner, ports, clock, find, createIssue } = fixture();
   ports.fault('github.createIssue', 'lose');
   await runner.perform(ctx, issueInput, createIssue());
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   ports.fault('github.findIssueByMarker', 'rate_limit');
   await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 5 });
   ports.fault('github.findIssueByMarker', 'reauth');
@@ -297,7 +341,7 @@ it('stops a resume when another Copilot account answers, but not a start that ma
   const rejected = runner.perform(ctx, turn, send);
   await expect(rejected).rejects.toBeInstanceOf(RunAccessLost);
   await expect(rejected).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
-  expect(find('resume_session', turn.subject)).toMatchObject({ state: 'reserved', attempts: 1 });
+  expect(find('resume_session', turn.subject)).toMatchObject({ state: 'reserved', attempts: 0 });
 
   const start = { pieceId: null, kind: 'create_session', subject: `session:${planner.id}` } as const;
   await expect(runner.perform(ctx, start, async () => { throw new ApiFailure('ACCESS_UNVERIFIED'); }))
@@ -329,7 +373,7 @@ it("clears a piece's effect_uncertain blocker once none of its effects is unreso
   store.updatePiece(run.id, 'p2', { blocker: 'reviewer_failed' });
 
   // p1's second effect is confirmed, but its first stays unknown, so p1 stays blocked; p2 keeps its other blocker.
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
   await expect(runner.settle(ctx)).resolves.toEqual([expect.objectContaining({ subject: 'assign:p1:1' })]);
   expect([find('assign_copilot', 'assign:p1:2')?.state, find('assign_copilot', 'assign:p2:1')?.state]).toEqual(['confirmed', 'confirmed']);

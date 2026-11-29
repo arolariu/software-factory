@@ -5,7 +5,7 @@ import type { TeamRunSettings } from '../management/settings.js';
 import type { NewRun, RunDefaults } from '../persistence/run-store.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import { modelFamily, pickReviewer } from './models.js';
-import { RunAccessLost, runLimits, workModes, type GitHubPort, type RunPorts } from './types.js';
+import { RunAccessLost, runLimits, workModes, type GitHubPort, type RunPorts, type WorkMode } from './types.js';
 
 export interface CatalogModel { id: string; name: string; supportedEfforts: string[]; enabled: boolean }
 // A run binds to the identity behind the connection, which the identity module's repository context carries.
@@ -193,9 +193,11 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         },
       };
     },
-    offered(requester: Requester, connectionId: string): boolean {
+    // Runs are offered on the connection while team runs are on and its repository is allowlisted; a work mode, only while the
+    // owner enables it too. The engine holds a run that is no longer offered.
+    offered(requester: Requester, connectionId: string, workMode?: WorkMode): boolean {
       const { mode, repositories } = deps.settings();
-      if (mode === 'off') return false;
+      if (mode === 'off' || (workMode === 'github_managed' && mode !== 'all')) return false;
       const connection = deps.connection(requester, connectionId);
       return connection !== undefined && onGitHubCom(connection) && repositories.has(connection.repositoryId);
     },

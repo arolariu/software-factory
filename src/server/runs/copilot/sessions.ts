@@ -138,11 +138,13 @@ export function createSessionPort(input: { token: string; repository: { owner: s
       return work(session, cancelled);
     }), timeoutMs));
   return {
+    // The SDK's own errors can quote provider text, so a start that fails other than on the account check is only a
+    // PROVIDER_ERROR.
     async start({ sessionId, branch, model, reasoningEffort, prompt, turnId }, signal) {
-      const { sessionUrl } = await withCopilotRuntime(token, create, (client) => startCloudSession(client, {
+      const { sessionUrl } = await providerCall(withCopilotRuntime(token, create, (client) => startCloudSession(client, {
         requestedSessionId: sessionId, repository: { owner: repository.owner, name: repository.name, branch }, expectedLogin,
         turnId, prompt, model, ...(reasoningEffort !== null && { reasoningEffort }),
-      }, signal), 65_000);
+      }, signal), 65_000));
       return { sessionUrl: sessionUrl ?? null };
     },
     send: ({ sessionId, prompt, turnId }, signal) =>

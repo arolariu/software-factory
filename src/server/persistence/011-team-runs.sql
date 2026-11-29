@@ -81,7 +81,7 @@ CREATE TABLE run_pieces (
   state TEXT NOT NULL CHECK (state IN ('pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising',
     'ready', 'merged', 'closed', 'failed', 'needs_recovery')),
   blocker TEXT CHECK (blocker IS NULL OR blocker IN ('implementer_failed', 'agent_waiting', 'reviewer_failed',
-    'effect_uncertain', 'prerequisite_closed', 'workflow_approval')),
+    'effect_uncertain', 'prerequisite_closed', 'workflow_approval', 'deployment_approval')),
   issue_number INTEGER CHECK (issue_number IS NULL OR issue_number > 0),
   issue_id TEXT,
   issue_url TEXT,
@@ -92,6 +92,8 @@ CREATE TABLE run_pieces (
   rounds_used INTEGER NOT NULL DEFAULT 0 CHECK (rounds_used BETWEEN 0 AND 2),
   open_findings INTEGER CHECK (open_findings IS NULL OR open_findings >= 0),
   checks TEXT CHECK (checks IS NULL OR checks IN ('awaiting_approval', 'none', 'pending', 'passed', 'failed')),
+  checks_passed INTEGER CHECK (checks_passed IS NULL OR checks_passed >= 0),
+  checks_total INTEGER CHECK (checks_total IS NULL OR checks_total >= 0),
   checks_wait_started_at INTEGER,
   assigned_at INTEGER,
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
@@ -99,7 +101,8 @@ CREATE TABLE run_pieces (
   PRIMARY KEY (run_id, piece_id),
   UNIQUE (run_id, ordinal),
   CHECK ((issue_number IS NULL) = (issue_id IS NULL)),
-  CHECK ((pr_number IS NULL) = (head_sha IS NULL))
+  CHECK ((pr_number IS NULL) = (head_sha IS NULL)),
+  CHECK ((checks_passed IS NULL) = (checks_total IS NULL))
 ) STRICT;
 
 CREATE TABLE run_sessions (
@@ -117,6 +120,8 @@ CREATE TABLE run_sessions (
   provider_state TEXT CHECK (provider_state IS NULL OR provider_state IN ('queued', 'in_progress', 'completed',
     'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled')),
   observed_at INTEGER,
+  read_marker INTEGER,
+  turn_ended_at INTEGER,
   active INTEGER NOT NULL CHECK (active IN (0, 1)),
   usage_source TEXT CHECK (usage_source IS NULL OR usage_source IN ('tasks_api', 'sdk')),
   ai_credits REAL CHECK (ai_credits IS NULL OR ai_credits >= 0),

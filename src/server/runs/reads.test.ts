@@ -211,14 +211,14 @@ it('describes the pieces with their labels, review rounds and actions', () => {
     {
       id: 'p1', ordinal: 1, title: 'Page cursor encoding', state: 'in_review', blocker: null, dependsOn: [], label: null,
       issue: { number: 57, url: 'https://github.com/org/repo/issues/57' },
-      pr: { number: 61, url: 'https://github.com/org/repo/pull/61', headSha: 'abc123' }, checks: 'pending', round: 1,
-      openFindings: null,
+      pr: { number: 61, url: 'https://github.com/org/repo/pull/61', headSha: 'abc123' }, checks: 'pending', checkCounts: null,
+      round: 1, openFindings: null, review: null, blockerNote: null,
       actions: { retryPiece: { available: false, reasonCode: 'NOT_NEEDED' }, retryReview: { available: false, reasonCode: 'SESSION_ACTIVE' } },
     },
     {
       id: 'p2', ordinal: 2, title: 'Docs for large imports', state: 'blocked', blocker: null, dependsOn: ['p1'],
       label: 'Waiting · blocked by #57 (merge PR #61)', issue: { number: 58, url: 'https://github.com/org/repo/issues/58' },
-      pr: null, checks: null, round: 0, openFindings: null,
+      pr: null, checks: null, checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null,
       actions: { retryPiece: { available: false, reasonCode: 'NOT_NEEDED' }, retryReview: { available: false, reasonCode: 'NOT_NEEDED' } },
     },
   ]);
@@ -239,6 +239,48 @@ it('describes the pieces with their labels, review rounds and actions', () => {
   store.addSession(session(runId, 'p2', 'implementer', 'implementer-2'));
   store.updatePiece(runId, 'p2', { state: 'failed', blocker: 'implementer_failed' });
   expect(pieces()[1]?.actions.retryPiece).toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
+});
+
+it("shows a piece's check counts, its latest verdict with up to 20 findings, and why it failed", () => {
+  const { store, reads, create, clock } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  store.updatePiece(runId, 'p1', { checks: 'failed', checksPassed: 3, checksTotal: 4 });
+  const reviewer = store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
+  store.addRound({ runId, pieceId: 'p1', headSha: 'abc123', reviewerSession: reviewer.id });
+  const findings = Array.from({ length: 21 }, (_, index) => ({
+    severity: 'low' as const, path: `src/file-${index}.ts`, ...(index === 0 && { line: 7 }), summary: `Finding ${index}`,
+    suggestion: 'Fix it.',
+  }));
+  store.updateRound(runId, 'p1', 1, { state: 'concluded', verdict: { verdict: 'changes_requested', findings } });
+  // A later round that hasn't reached a verdict yet leaves the latest one in place.
+  store.addRound({ runId, pieceId: 'p1', headSha: 'def456', reviewerSession: reviewer.id });
+  const pieces = () => reads.detail(alice, runId).pieces;
+  expect(Value.Check(ApiSchemas.runDetail, reads.detail(alice, runId))).toBe(true);
+  expect(pieces()[0]).toMatchObject({ checkCounts: { passed: 3, total: 4 }, review: { verdict: 'changes_requested' }, blockerNote: null });
+  expect(pieces()[0]?.review?.findings).toHaveLength(20);
+  expect(pieces()[0]?.review?.findings.slice(0, 2)).toEqual([
+    { severity: 'low', path: 'src/file-0.ts', line: 7, summary: 'Finding 0' }, { severity: 'low', path: 'src/file-1.ts', summary: 'Finding 1' },
+  ]);
+  expect(pieces()[1]).toMatchObject({ checkCounts: null, review: null, blockerNote: null });
+
+  // A note from an earlier attempt doesn't explain the current failure; one from this attempt does.
+  clock.now = 2_000;
+  store.addActivity(runId, 'note', 'Ended without a pull request', 'p2');
+  clock.now = 3_000;
+  store.addSession(session(runId, 'p2', 'implementer', 'implementer-2'));
+  store.updatePiece(runId, 'p2', { state: 'failed', blocker: 'implementer_failed' });
+  expect(pieces()[1]).toMatchObject({ label: 'The implementer failed', blockerNote: null });
+  clock.now = 4_000;
+  store.addActivity(runId, 'note', 'The session timed out.', 'p2');
+  expect(pieces()[1]?.blockerNote).toBe('The session timed out.');
+  store.addActivity(runId, 'note', 'Refused: create session for piece p1 (PROVIDER_ERROR)', 'p1');
+  store.updatePiece(runId, 'p1', { blocker: 'reviewer_failed' });
+  expect(pieces()[0]).toMatchObject({
+    label: 'The reviewer failed', blockerNote: 'Refused: create session for piece p1 (PROVIDER_ERROR)',
+  });
+  store.updatePiece(runId, 'p1', { blocker: 'workflow_approval' });
+  expect(pieces()[0]?.blockerNote).toBeNull();
 });
 
 it("shows a session URL only once it is verified for the run's repository", () => {
@@ -379,14 +421,14 @@ it('maps active implementer and reviewer sessions to Active Sessions rows', () =
   expect(reads.activeSessions(alice)).toEqual([]);
 });
 
-it('shows one checks approval row for each piece waiting on workflow approval', () => {
+it('shows one checks approval row for each piece waiting on workflow or deployment approval', () => {
   const { store, reads, create } = fixture();
   const runId = create(42, 1_000, { workMode: 'github_managed' });
   working(store, runId);
   store.updatePiece(runId, 'p1', { blocker: 'workflow_approval' });
   const implementer = store.addSession({ ...session(runId, 'p1', 'implementer', 'task-1'), workMode: 'github_managed' });
   store.updateSession(implementer.id, { providerState: 'idle' });
-  store.updatePiece(runId, 'p2', { state: 'in_review', blocker: 'workflow_approval', prNumber: 62, headSha: 'def456' });
+  store.updatePiece(runId, 'p2', { state: 'in_review', blocker: 'deployment_approval', prNumber: 62, headSha: 'def456' });
   const rows = reads.activeSessions(alice);
   expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions: rows })).toBe(true);
   const checks = { repoId: 'repo', connectionId: 'conn', state: 'waiting_input', blocker: 'checks_approval', runId, role: 'implementer' };

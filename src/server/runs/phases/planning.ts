@@ -3,23 +3,43 @@ import { describeEffect, proceed, refusal } from '../effects-runner.js';
 import { plannerCorrectionPrompt, plannerPrompt, plannerRevisionPrompt } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { parsePlan, type PlanProblem } from '../plan.js';
-import type { AgentTaskState, EffectKind, Plan, RevisionRecord, SessionRecord } from '../types.js';
+import { readSessionTurn, turnStopped } from '../turns.js';
+import type { AgentTaskState, EffectKind, EffectRecord, Plan, RevisionRecord, RunState, SessionRecord } from '../types.js';
 import { pickUsage } from '../usage.js';
 
-// How long planning waits for a planner's turn to appear, or for a planner effect's outcome to become known.
+// How long planning waits for a planner effect's outcome to become known.
 const plannerWaitMs = 600_000;
 const maxNoteLength = 4_000;
 const failedTasks = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
+// A planner waiting for the requester leaves its run in needs_attention, where planning still reads it. A stop always wins.
+const planningStates: readonly RunState[] = ['planning', 'needs_attention'];
+const cleared = { attentionCode: null, attentionNote: null } as const;
+const stoppedTurn = 'The session stopped without finishing its turn';
 
 const clip = (text: string, length: number) => Array.from(text).slice(0, length).join('');
 
+// Blocks the run on the requester. A planner still waiting for the requester changes nothing.
 function attention(ctx: PhaseContext, code: string, note: string | null) {
-  ctx.store.transition(ctx.run.id, ['planning'], 'needs_attention', { attentionCode: code, attentionNote: note });
+  const { run } = ctx;
+  if (run.state === 'needs_attention' && run.attentionCode === code && run.attentionNote === note) return;
+  ctx.store.transition(run.id, planningStates, 'needs_attention', { attentionCode: code, attentionNote: note });
+}
+
+// Ends this planner: its row is deactivated, and an abandoned effect concluded, in the same step. Then planning fails, or, for
+// a request-changes revision, a new planner takes over.
+async function giveUp(ctx: PhaseContext, planner: SessionRecord, note: string, otherwise: 'fail' | 'replace',
+  abandoned: EffectRecord | null = null): Promise<void> {
+  ctx.store.atomic(() => {
+    if (abandoned) ctx.effects.abandon(abandoned);
+    ctx.store.updateSession(planner.id, { active: false });
+    if (otherwise === 'fail') attention(ctx, 'PLANNING_FAILED', note);
+    else ctx.store.transition(ctx.run.id, planningStates, 'planning', cleared);
+  });
+  if (otherwise === 'replace') await startPlanner(ctx);
 }
 
 // Performs a planner effect and reports whether it confirmed. A refused effect, or one whose outcome is still unknown 10
-// minutes after it was reserved, ends this planner: the row is deactivated in the same step, and the effect concluded.
-// Then planning fails, or, for a request-changes resume, a new planner takes over.
+// minutes after it was reserved, ends this planner.
 async function confirmed(ctx: PhaseContext, planner: SessionRecord, kind: EffectKind, subject: string,
   act: () => Promise<string>, otherwise: 'fail' | 'replace'): Promise<boolean> {
   const result = await ctx.effects.perform(ctx, { pieceId: null, kind, subject }, act);
@@ -28,12 +48,7 @@ async function confirmed(ctx: PhaseContext, planner: SessionRecord, kind: Effect
   const note = result.status === 'failed' ? refusal(named, result.code)
     : unresolved ? `Couldn't confirm: ${describeEffect(named)}` : null;
   if (note === null) return proceed(ctx, result) !== null;
-  ctx.store.atomic(() => {
-    if (unresolved) ctx.effects.abandon(unresolved);
-    ctx.store.updateSession(planner.id, { active: false });
-    if (otherwise === 'fail') attention(ctx, 'PLANNING_FAILED', note);
-  });
-  if (otherwise === 'replace') await startPlanner(ctx);
+  await giveUp(ctx, planner, note, otherwise, unresolved);
   return false;
 }
 
@@ -91,7 +106,7 @@ const nextRevision = (ctx: PhaseContext) => ctx.store.revisions(ctx.run.id).leng
 async function revise(ctx: PhaseContext, planner: SessionRecord, feedback: string): Promise<void> {
   const turnId = `revision-${nextRevision(ctx)}`;
   if (await sendTurn(ctx, planner, turnId, plannerRevisionPrompt({ feedback, previous: null }), 'replace')) {
-    ctx.store.updateSession(planner.id, { pendingTurnId: turnId });
+    ctx.store.updateSession(planner.id, { pendingTurnId: turnId, readMarker: null });
   }
 }
 
@@ -99,8 +114,8 @@ async function correct(ctx: PhaseContext, planner: SessionRecord, problem: PlanP
   const turnId = `revision-${nextRevision(ctx)}-correction`;
   if (!(await sendTurn(ctx, planner, turnId, plannerCorrectionPrompt(problem), 'fail'))) return;
   ctx.store.atomic(() => {
-    ctx.store.updateSession(planner.id, { pendingTurnId: turnId });
-    ctx.store.transition(ctx.run.id, ['planning'], 'planning', { planCorrectionUsed: true });
+    ctx.store.updateSession(planner.id, { pendingTurnId: turnId, readMarker: null });
+    ctx.store.transition(ctx.run.id, planningStates, 'planning', { planCorrectionUsed: true, ...cleared });
   });
 }
 
@@ -108,33 +123,37 @@ function accept(ctx: PhaseContext, planner: SessionRecord, plan: Plan) {
   const { run, store } = ctx;
   store.atomic(() => {
     store.appendRevision(run.id, plan);
-    store.transition(run.id, ['planning'], 'awaiting_approval');
+    store.transition(run.id, planningStates, 'awaiting_approval', cleared);
     store.updateSession(planner.id, { pendingTurnId: null });
   });
 }
 
+function conclude(ctx: PhaseContext, planner: SessionRecord, text: string): Promise<void> | void {
+  const parsed = parsePlan(text);
+  if (parsed.ok) return accept(ctx, planner, parsed.plan);
+  if (!ctx.run.planCorrectionUsed) return correct(ctx, planner, parsed.reason);
+  attention(ctx, 'PLAN_INVALID', clip(parsed.summary, maxNoteLength));
+}
+
+// The turn decides before the task's state: a planner that the requester answered on GitHub can end its turn while its task
+// still reads waiting. A turn that stops unfinished ends the planner like a refused effect.
 async function readTurn(ctx: PhaseContext, planner: SessionRecord, turnId: string): Promise<void> {
   const { run, store, ports } = ctx;
-  const sessionId = planner.sessionId as string;
-  const task = await ports.tasks.task(sessionId);
+  const task = await ports.tasks.task(planner.sessionId as string);
   if (task) {
     const measured = pickUsage(task.usage, null);
     store.updateSession(planner.id, {
       providerState: task.state, observedAt: ctx.now(), ...(measured && { usageSource: measured.source, usage: measured.usage }),
     });
-    if (failedTasks.has(task.state)) return attention(ctx, 'PLANNING_FAILED', task.error);
-    if (task.state === 'waiting_for_user') return attention(ctx, 'PLANNER_WAITING', null);
   }
-  const turn = await ports.sessions.readTurn({ sessionId, turnId }, ctx.signal);
-  if (turn.status === 'missing') {
-    if (ctx.now() - planner.createdAt >= plannerWaitMs) attention(ctx, 'PLANNING_FAILED', null);
-    return;
-  }
-  if (turn.status === 'pending') return;
-  const parsed = parsePlan(turn.text);
-  if (parsed.ok) return accept(ctx, planner, parsed.plan);
-  if (!run.planCorrectionUsed) return correct(ctx, planner, parsed.reason);
-  attention(ctx, 'PLAN_INVALID', clip(parsed.summary, maxNoteLength));
+  const { turn, refused } = await readSessionTurn(ctx, planner, task, () => initialPrompt(ctx));
+  if (refused !== null) return giveUp(ctx, planner, refused, 'fail');
+  if (turn.status === 'ended') return conclude(ctx, planner, turn.text);
+  if (task && failedTasks.has(task.state)) return attention(ctx, 'PLANNING_FAILED', task.error);
+  if (task?.state === 'waiting_for_user') return attention(ctx, 'PLANNER_WAITING', null);
+  if (!turnStopped(ctx, planner, task, turn)) return;
+  const revising = run.pendingFeedback !== null && turnId === `revision-${nextRevision(ctx)}`;
+  await giveUp(ctx, planner, stoppedTurn, revising ? 'replace' : 'fail');
 }
 
 // The planner is a factory-managed cloud session on the default branch, using the implementer's model and effort. A valid

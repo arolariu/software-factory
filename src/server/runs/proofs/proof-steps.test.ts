@@ -1,9 +1,16 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../http/problems.js';
 import type { CloudEvent } from '../../tasks/cloud-launch.js';
+import { classifyChecks } from '../checks.js';
 import { createFakePorts, type FakePull, type FakeSession, type FakeState } from '../fake-ports.js';
 import type { AgentTask, SessionUsage } from '../types.js';
 import { proofs, type ProofContext, type ProofReceipt } from './proof-steps.js';
+
+// The real checks reader, which a test can make disagree once.
+vi.mock('../checks.js', async (importOriginal) => {
+  const checks = await importOriginal<typeof import('../checks.js')>();
+  return { ...checks, classifyChecks: vi.fn(checks.classifyChecks) };
+});
 
 const t0 = Date.parse('2026-11-28T10:00:00.000Z');
 const minute = 60_000;
@@ -23,15 +30,17 @@ interface World {
   opens: 'draft' | 'ready' | 'branch' | 'nothing'; closesIssues: boolean;
   branchSessions: 'push' | 'unlisted' | 'open' | 'pushAndOpen'; reviewerPushes: boolean;
   followUps: 'push' | 'stall' | 'open'; reportedModels: 'assigned' | readonly string[]; holdsRuns: boolean;
-  heldBy: 'conclusion' | 'status'; checksWhileQueued: boolean; agentRun: boolean; ciConclusion: string; taskClockSkewMs: number;
+  heldBy: 'conclusion' | 'status' | 'waiting'; deployment: boolean; followUpTask: boolean; checksWhileQueued: boolean;
+  agentRun: boolean; ciConclusion: string; taskClockSkewMs: number;
   resumeEvents: number; continuesAfterEnd: false | 'started' | 'replied'; laterTurn: boolean; messyEvents: boolean;
   abortStops: boolean; onTick: (state: FakeState) => void;
 }
 const calm: World = {
   plannerReply: validPlan, reviewerReply: validVerdict, sdkUsage: credits, taskUsage: credits, opens: 'draft',
   closesIssues: true, branchSessions: 'push', reviewerPushes: false, followUps: 'push', reportedModels: 'assigned',
-  holdsRuns: true, heldBy: 'conclusion', checksWhileQueued: true, agentRun: false, ciConclusion: 'success', taskClockSkewMs: 0,
-  resumeEvents: 0, continuesAfterEnd: false, laterTurn: false, messyEvents: false, abortStops: true, onTick: () => {},
+  holdsRuns: true, heldBy: 'conclusion', deployment: false, followUpTask: false, checksWhileQueued: true, agentRun: false,
+  ciConclusion: 'success', taskClockSkewMs: 0, resumeEvents: 0, continuesAfterEnd: false, laterTurn: false, messyEvents: false,
+  abortStops: true, onTick: () => {},
 };
 
 const passed = (proof: number, evidence: ProofReceipt['evidence']): ProofReceipt =>
@@ -62,11 +71,17 @@ function setup(overrides: Partial<World> = {}) {
   function hold(pull: FakePull) {
     if (!world.holdsRuns) return;
     const id = String(900 + state.workflowRuns.length);
-    const byStatus = world.heldBy === 'status';
+    const status = { conclusion: 'completed', status: 'action_required', waiting: 'waiting' }[world.heldBy];
     state.workflowRuns.push({
-      id, status: byStatus ? 'action_required' : 'completed', conclusion: byStatus ? null : 'action_required',
+      id, status, conclusion: world.heldBy === 'conclusion' ? 'action_required' : null,
       event: 'pull_request', headSha: pull.headSha, pullNumbers: [pull.number], url: `https://github.com/org/repo/actions/runs/${id}`,
     });
+    if (world.deployment) {
+      state.workflowRuns.push({
+        id: String(900 + state.workflowRuns.length), status: 'waiting', conclusion: null, event: 'push', headSha: pull.headSha,
+        pullNumbers: [pull.number], url: null,
+      });
+    }
     if (world.checksWhileQueued) state.checkRuns.set(pull.headSha, [{ name: 'ci', status: 'queued', conclusion: null, url: null }]);
     if (world.agentRun) {
       state.workflowRuns.push({
@@ -146,6 +161,12 @@ function setup(overrides: Partial<World> = {}) {
       if (!pull || !comment.body.startsWith('@copilot ') || handled.has(`comment:${comment.id}`)) continue;
       handled.add(`comment:${comment.id}`);
       push(pull);
+      if (world.followUpTask) {
+        state.tasks.push({
+          id: `copilot-${pull.number}-follow-up`, state: 'in_progress', createdAt: clock, updatedAt: clock, creatorId: '14',
+          pullNumbers: [pull.number], url: null, usage: null, error: null,
+        });
+      }
     }
     for (const run of state.workflowRuns) {
       if (run.event === 'dynamic' || (run.status !== 'queued' && run.status !== 'in_progress')) continue;
@@ -395,6 +416,7 @@ it('passes Proof 5 when GitHub-managed work is assigned, linked on evidence and 
     requestedModel: 'gpt-5', copilotAssigned: true, taskId: 'copilot-44',
     taskUrl: 'https://github.com/org/repo/copilot/tasks/copilot-44', prNumber: 46, prUrl: 'https://github.com/org/repo/pull/46',
     taskState: 'idle', observedModels: 'gpt-5', modelObservable: true, headBefore: 'sha-1', commentId: '9001', headAfter: 'sha-2',
+    sameTask: true,
   } });
   const [, , sub, dependent] = state.issues;
   expect(sub?.assignment).toMatchObject({ baseBranch: 'main', model: 'gpt-5' });
@@ -433,6 +455,12 @@ it.each<[string, Partial<World>, (harness: Harness) => void, string]>([
 it("finds Copilot's task when GitHub's clock runs up to 5 minutes behind the assignment", async () => {
   const { run } = setup({ taskClockSkewMs: 4 * minute });
   expect(await run(5)).toMatchObject({ proof: 5, passed: true, evidence: { taskId: 'copilot-44', prNumber: 46 } });
+});
+
+it('records, without failing, that GitHub took the @copilot follow-up up in a new task', async () => {
+  expect(await setup({ followUpTask: true }).run(5)).toMatchObject({
+    proof: 5, passed: true, evidence: { taskId: 'copilot-44', headAfter: 'sha-2', sameTask: false },
+  });
 });
 
 it.each<[string, readonly string[], Partial<ProofReceipt>]>([
@@ -479,6 +507,17 @@ it.each<[string, SessionUsage | null, string, ProofReceipt['evidence']]>([
   const { run, state } = setup();
   state.tasks.push(...usages(planner));
   expect(await run(6, sessionReceipts)).toMatchObject({ proof: 6, passed: false, problem, evidence });
+});
+
+it('fails Proof 6 when no session reported usage from both sources', async () => {
+  const { run, state } = setup();
+  state.tasks.push(...usages(credits));
+  const unsampled = sessionReceipts.map((receipt) => receipt.proof === 5 ? receipt
+    : { ...receipt, evidence: { ...receipt.evidence, sdkCredits: null } });
+  expect(await run(6, unsampled)).toMatchObject({
+    proof: 6, passed: false, problem: "No session reported usage from both sources, so the credit units weren't compared",
+    evidence: { 'planner.aiCredits': 1.5, 'github.aiCredits': 3, unitsCompared: 0 },
+  });
 });
 
 it.each<[string, ProofReceipt[], string]>([
@@ -600,6 +639,35 @@ it('reads a queued run with no check runs yet as pending, not none', async () =>
   expect(await harness.run(10, [await proofTwo(harness)])).toMatchObject({ proof: 10, passed: true, evidence: {
     checksBeforeApproval: 'awaiting_approval', checksStates: 'awaiting_approval,pending,passed', checksAfterRuns: 'passed',
   } });
+});
+
+it('reads the checks as awaiting approval while a deployment still waits on the head', async () => {
+  const harness = setup({ deployment: true });
+  expect(await harness.run(10, [await proofTwo(harness)])).toMatchObject({ proof: 10, passed: true, evidence: {
+    heldRuns: 1, gatedRuns: 1, heldBy: 'conclusion', approvedRuns: 1, checksStates: 'awaiting_approval',
+    checksAfterRuns: 'awaiting_approval',
+  } });
+  expect(harness.state.workflowRuns.map(({ id, status }) => [id, status])).toEqual([['900', 'completed'], ['901', 'waiting']]);
+});
+
+it('records a run held only as a waiting deployment, and approves nothing', async () => {
+  const harness = setup({ heldBy: 'waiting' });
+  expect(await harness.run(10, [await proofTwo(harness)])).toMatchObject({
+    proof: 10, passed: false, evidence: { heldRuns: 0, gatedRuns: 1, heldBy: 'waiting', status: 'waiting', conclusion: null },
+    problem: "Pull request #44's runs only wait as deployments, which Software Factory never approves",
+  });
+  expect(harness.fakes.calls).not.toContain('github.approveWorkflowRun');
+});
+
+it('fails Proof 10, and approves nothing, when the checks miss the held run', async () => {
+  const harness = setup();
+  const second = await proofTwo(harness);
+  vi.mocked(classifyChecks).mockReturnValueOnce({ state: 'pending', passed: 0, total: 1, failing: [] });
+  expect(await harness.run(10, [second])).toMatchObject({
+    proof: 10, passed: false, evidence: { checksBeforeApproval: 'pending' },
+    problem: 'The checks read pending while the runs were held',
+  });
+  expect(harness.fakes.calls).not.toContain('github.approveWorkflowRun');
 });
 
 it("approves the held run on Proof 5's GitHub-managed pull request when both earlier proofs ran", async () => {

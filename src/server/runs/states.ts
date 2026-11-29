@@ -1,6 +1,7 @@
 import { linkWaitMs } from './review-policy.js';
 import {
-  runLimits, terminalRunStates, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord, type RunState, type WorkMode,
+  runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
+  type RunState, type WorkMode,
 } from './types.js';
 
 export type Availability = { available: true } | { available: false; reasonCode: string };
@@ -76,11 +77,20 @@ function waitingLabel(piece: PieceRecord, pieces: readonly PieceRecord[]): strin
   return `Waiting · blocked by #${prerequisite.issueNumber}${merge}`;
 }
 
+// Why a blocked piece waits. A piece whose Copilot session waits for the requester links that session instead.
+const blockerLabels: Partial<Record<PieceBlocker, string>> = {
+  implementer_failed: 'The implementer failed', reviewer_failed: 'The reviewer failed',
+  effect_uncertain: "A change on GitHub couldn't be confirmed", prerequisite_closed: 'A prerequisite PR was closed without merging',
+  workflow_approval: 'Workflow changes need your approval on GitHub',
+  deployment_approval: 'A deployment is waiting for approval on GitHub',
+};
+
 export function pieceLabel(piece: PieceRecord, pieces: readonly PieceRecord[], workMode: WorkMode): string | null {
+  const blocked = piece.blocker === null ? undefined : blockerLabels[piece.blocker];
+  if (blocked !== undefined) return blocked;
   if (workMode === 'github_managed' && piece.state === 'implementing' && piece.prNumber === null) return 'Assigned; waiting for GitHub';
   if (piece.state === 'blocked') return waitingLabel(piece, pieces);
   if (piece.state === 'ready' && piece.checks === 'none') return 'No checks';
   if (piece.state === 'ready' && piece.checks === 'pending') return 'Checks pending';
-  if (piece.blocker === 'workflow_approval') return 'Workflow changes need your approval on GitHub';
   return null;
 }

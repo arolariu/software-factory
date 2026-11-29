@@ -17,7 +17,7 @@ import {
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
 
-export const pollMs = { active: 10_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
+export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
 type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing';
 // An opened run's context, and whether opening it already settled its effects (after a reconnect).
@@ -31,14 +31,22 @@ const busyTasks = new Set<AgentTaskState>(['queued', 'in_progress']);
 const plannerEffects = new Set<EffectKind>(['create_session', 'resume_session']);
 // A run parked while every remaining piece waits on the requester. Those blockers clear on GitHub, so it keeps polling.
 const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
+// A planner waiting for the requester, who answers on GitHub. Planning keeps reading it.
+const plannerWaiting = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PLANNER_WAITING';
+// A run held while team runs aren't offered for its repository and work mode.
+const disabled = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'RUNS_DISABLED';
+// Runs that wait on the requester, or only on merges and reviews, poll at the slower rate.
+const cadence = (run: RunRecord) => run.state === 'ready_for_review' || run.state === 'waiting_for_merge' || parked(run) ||
+  plannerWaiting(run) || disabled(run) ? pollMs.parked : pollMs.active;
 
 // Advances one due run per call, never overlapping. Every provider call runs with the requester's own grants, as opened by
-// `access` for the run's connection generation, and every external effect goes through the effect ledger.
+// `access` for the run's connection generation, and every external effect goes through the effect ledger. `offered` says
+// whether team runs are still offered for the run's repository and work mode.
 export function createRunEngine(deps: {
   store: RunStore; effects: RunEffects; access: RunAccess; workModes?: (mode: WorkMode) => WorkModeStrategy;
-  now?: () => number; newId?: () => string; phases?: Partial<Record<PhaseName, Phase>>;
+  offered?: (run: RunRecord) => boolean; now?: () => number; newId?: () => string; phases?: Partial<Record<PhaseName, Phase>>;
 }): { runNext(signal?: AbortSignal): Promise<void>; recoverInterrupted(): void } {
-  const { store, effects, access, workModes = createWorkMode, now = Date.now, newId = randomUUID } = deps;
+  const { store, effects, access, workModes = createWorkMode, offered = () => true, now = Date.now, newId = randomUUID } = deps;
   const phases = { planning, filing, implementing, reviewing, ...deps.phases };
   const runner = createEffectsRunner({ effects, store, now });
   const phaseFor: Partial<Record<RunState, Phase>> = {
@@ -165,10 +173,26 @@ export function createRunEngine(deps: {
   async function dispatch(ctx: PhaseContext) {
     const { run, ports } = ctx;
     if (run.state === 'stopping') return stop(ctx);
-    const phase = parked(run) ? work : phaseFor[run.state];
+    const phase = parked(run) ? work : plannerWaiting(run) ? phases.planning : phaseFor[run.state];
     if (!phase) return;
     if (!(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
     await phase(ctx);
+  }
+
+  // A run whose team runs the owner no longer offers is held quietly in needs_attention, with one transition, until they are
+  // offered again; it then resumes where it was. A stopping run is never held. Returns false while the run is held.
+  function offer(runId: string): boolean {
+    const run = store.run(runId) as RunRecord;
+    if (run.state === 'stopping') return true;
+    if (offered(run)) {
+      if (!disabled(run)) return true;
+      store.resume(runId);
+      store.schedule(runId, now() + cadence(store.run(runId) as RunRecord));
+      return true;
+    }
+    if (!disabled(run)) store.transition(runId, blockableStates, 'needs_attention', { attentionCode: 'RUNS_DISABLED', attentionNote: null });
+    store.schedule(runId, now() + pollMs.parked);
+    return false;
   }
 
   function recover(runId: string, error: unknown, signal: AbortSignal | undefined) {
@@ -189,11 +213,12 @@ export function createRunEngine(deps: {
     const at = now();
     const due = store.nextDue(at);
     if (!due) return;
-    store.schedule(due.id, at + (parked(due) ? pollMs.parked : pollMs.active));
+    store.schedule(due.id, at + cadence(due));
     try {
       const opened = await open(due, signal);
       if (!opened) return;
       if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
+      if (!offer(due.id)) return;
       // The run as it is now: a stop may have landed while the tick awaited the provider.
       const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
       if (opened.settled || await settled(current())) await dispatch(current());

@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore } from '../../persistence/run-store.js';
-import { createEffectsRunner } from '../effects-runner.js';
+import { createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
 import { createFakePorts, seedRun } from '../fake-ports.js';
 import { findingsComment, followUp, marker, reviewerPrompt } from '../instructions.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
@@ -91,11 +91,13 @@ function fixture(options: { workMode?: WorkMode } = {}) {
   const reviewers = () => store.sessions(run.id).filter(({ role }) => role === 'reviewer');
   const approvals = () => ports.calls.filter((call) => call === 'github.approveWorkflowRun').length;
   const notes = () => store.activity(run.id, 100).filter(({ kind }) => kind === 'note').map(({ label, pieceId }) => [label, pieceId]);
-  // The latest reviewer ends its turn with this reply.
+  // The latest reviewer ends its turn with this reply, and GitHub updates its task.
   function answer(text: string) {
     const reviewer = reviewers().at(-1)!;
     ports.state.sessions.find(({ id }) => id === reviewer.sessionId)!.turns
       .set(reviewer.pendingTurnId!, { status: 'ended', text, activity: [], usage: null });
+    const task = ports.state.tasks.find(({ id }) => id === reviewer.sessionId);
+    if (task) task.updatedAt += 1;
   }
   // Starts a reviewer on the current head, which answers with this verdict, and reads it.
   async function review(verdict: Verdict) {
@@ -121,7 +123,7 @@ function fixture(options: { workMode?: WorkMode } = {}) {
     reviewerActive: store.activeSession(run.id, 'reviewer', 'p1') !== undefined, now: now(),
   }).retryReview.available;
   async function settleLater() {
-    clock.now += 10_000;
+    clock.now += reconcileDelayMs;
     await expect(runner.settle(ctx())).resolves.toEqual([]);
   }
   return {
@@ -231,7 +233,7 @@ it('does not approve waiting or dynamic runs', async () => {
   expect(approvals()).toBe(0);
   expect(ports.calls).not.toContain('github.pullFiles');
   // The waiting run is a deployment that only the requester can approve.
-  expect(piece()).toMatchObject({ blocker: 'workflow_approval', checks: 'awaiting_approval' });
+  expect(piece()).toMatchObject({ blocker: 'deployment_approval', checks: 'awaiting_approval' });
 });
 
 it('waits for the requester while a deployment on the head awaits approval', async () => {
@@ -241,8 +243,26 @@ it('waits for the requester while a deployment on the head awaits approval', asy
   await tick();
   expect(approvals()).toBe(1);
   expect(ports.state.workflowRuns.map(({ id, status }) => [id, status])).toEqual([['901', 'queued'], ['902', 'waiting']]);
-  expect(piece()).toMatchObject({ blocker: 'workflow_approval', checks: 'awaiting_approval' });
+  expect(piece()).toMatchObject({ blocker: 'deployment_approval', checks: 'awaiting_approval' });
   expect(notes()).toEqual([['A deployment is waiting for approval on GitHub', 'p1']]);
+});
+
+it('notes each change between waiting for workflow changes and for a deployment', async () => {
+  const { tick, ports, piece, notes, approvals } = fixture();
+  ports.state.pulls[0]!.files.push(workflowFile);
+  ports.state.workflowRuns.push(held('901', 'sha-1'), held('902', 'sha-1', { status: 'waiting', conclusion: null }));
+  await tick();
+  await tick();
+  expect(piece().blocker).toBe('workflow_approval');
+  expect(notes()).toEqual([workflowWait]);
+
+  // The requester approves the held run on GitHub, and the deployment still waits.
+  Object.assign(ports.state.workflowRuns[0]!, { status: 'queued', conclusion: null });
+  await tick();
+  await tick();
+  expect(piece().blocker).toBe('deployment_approval');
+  expect(notes()).toEqual([['A deployment is waiting for approval on GitHub', 'p1'], workflowWait]);
+  expect(approvals()).toBe(0);
 });
 
 it('keeps a piece from being ready until its waiting deployment completes', async () => {
@@ -253,7 +273,7 @@ it('keeps a piece from being ready until its waiting deployment completes', asyn
   clock.now += 7_200_000;
   await tick();
   expect(piece()).toMatchObject({
-    state: 'in_review', blocker: 'workflow_approval', checks: 'awaiting_approval', checksWaitStartedAt: null,
+    state: 'in_review', blocker: 'deployment_approval', checks: 'awaiting_approval', checksWaitStartedAt: null,
   });
 
   // The requester approves the deployment on GitHub, and it completes.
@@ -570,13 +590,23 @@ it('marks the piece ready when the reviewer approves and the checks pass', async
   ports.state.checkRuns.set('sha-1', [{ name: 'test', status: 'completed', conclusion: 'success', url: null }]);
   const nit: Verdict = { verdict: 'approve', findings: [findings[1]!] };
   await review(nit);
-  expect(piece()).toMatchObject({ state: 'ready', checks: 'passed', openFindings: 0, roundsUsed: 0, blocker: null });
+  expect(piece()).toMatchObject({
+    state: 'ready', checks: 'passed', checksPassed: 1, checksTotal: 1, openFindings: 0, roundsUsed: 0, blocker: null,
+  });
   expect(rounds()).toEqual([expect.objectContaining({ state: 'concluded', counted: false, verdict: nit, commentId: '9001' })]);
   const body = findingsComment({
     attempt: 1, headSha: 'sha-1', verdict: nit, reviewerModel: 'claude-sonnet-4', marker: marker(run.id, 'findings:p1:1'),
   });
   expect(ports.state.comments.map(({ issueNumber, body: posted }) => [issueNumber, posted])).toEqual([[61, body]]);
   expect(followUps).toEqual([]);
+});
+
+it('saves how many checks passed with the checks state', async () => {
+  const { tick, ports, piece } = fixture();
+  ports.state.checkRuns.set('sha-1', [lint, testing, { name: 'build', status: 'completed', conclusion: 'success', url: null }]);
+  ports.state.statuses.set('sha-1', [{ context: 'deploy', state: 'success', url: null }]);
+  await tick();
+  expect(piece()).toMatchObject({ checks: 'failed', checksPassed: 2, checksTotal: 4 });
 });
 
 it("reads the verdict while the reviewer's task isn't listed yet", async () => {
@@ -645,6 +675,17 @@ it('blocks with implementer_failed when the follow-up fails', async () => {
   const calls = ports.calls.length;
   await tick();
   expect(ports.calls).toHaveLength(calls);
+});
+
+it('ends the checks wait when the follow-up fails', async () => {
+  const { tick, ports, piece, outcomes, review } = fixture();
+  ports.state.checkRuns.set('sha-1', [testing]);
+  await review(approved);
+  expect(piece().checksWaitStartedAt).not.toBeNull();
+  ports.state.checkRuns.set('sha-1', [{ ...testing, status: 'completed', conclusion: 'failure' }]);
+  outcomes.push('failed');
+  await tick();
+  expect(piece()).toMatchObject({ state: 'in_review', blocker: 'implementer_failed', checksWaitStartedAt: null });
 });
 
 it('reviews the head afresh once a piece whose follow-up failed is back in review', async () => {
@@ -738,12 +779,44 @@ it('fails a review whose turn is still missing after 10 minutes', async () => {
   await tick();
   expect(rounds()[0]!.state).toBe('reviewing');
 
+  // The first prompt, sent once more, never shows up either.
+  ports.state.sessions[0]!.turns.clear();
   clock.now = started + tenMinutes;
   await tick();
   expect(rounds()).toEqual([expect.objectContaining({ state: 'failed' })]);
   expect(reviewers()[0]).toMatchObject({ active: false, providerState: 'in_progress' });
   expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
   expect(retryReviewOffered()).toBe(true);
+  expect(ports.calls.filter((call) => call === 'sessions.send')).toHaveLength(1);
+});
+
+it("sends the reviewer's first prompt once more when a start confirmed by reconciliation never delivered it", async () => {
+  const { tick, answer, ports, piece, rounds, settleLater } = fixture();
+  ports.fault('sessions.start', 'lose');
+  await tick();
+  Object.assign(ports.state.sessions[0]!, { prompts: [], turns: new Map() });
+  await settleLater();
+  await tick();
+  expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'reviewing' })]);
+  await tick();
+  const prompt = reviewerPrompt({ piece: plan.pieces[0]!, planSummary: plan.summary, pullNumber: 61, headSha: 'sha-1' });
+  expect(ports.state.sessions[0]?.prompts).toEqual([{ turnId: 'id-2', prompt }]);
+
+  answer(reply(approved));
+  await tick();
+  expect(piece()).toMatchObject({ state: 'ready', checks: 'none' });
+  expect(ports.calls.filter((call) => call === 'sessions.send')).toHaveLength(1);
+});
+
+it("blocks with reviewer_failed when the reviewer's first prompt is refused when sent again", async () => {
+  const { tick, ports, piece, rounds, notes } = fixture();
+  await tick();
+  ports.state.sessions[0]!.turns.clear();
+  ports.fault('sessions.send', 'refuse', 'NOT_FOUND');
+  await tick();
+  expect(rounds()).toEqual([expect.objectContaining({ state: 'failed' })]);
+  expect(piece().blocker).toBe('reviewer_failed');
+  expect(notes()).toEqual([['Refused: resume session for piece p1 (NOT_FOUND)', 'p1']]);
 });
 
 it('fails a review whose reviewer stopped without ending its turn after 10 minutes', async () => {
@@ -784,12 +857,13 @@ it('keeps waiting for a reviewer still at work after 10 minutes', async () => {
 });
 
 it("blocks with reviewer_failed when the reviewer can't start", async () => {
-  const { tick, ports, piece, rounds, reviewers, retryReview, retryReviewOffered } = fixture();
+  const { tick, ports, piece, rounds, reviewers, notes, retryReview, retryReviewOffered } = fixture();
   ports.fault('sessions.start', 'refuse');
   await tick();
   expect(piece().blocker).toBe('reviewer_failed');
   expect(reviewers().map(({ active }) => active)).toEqual([false]);
   expect(rounds()).toEqual([]);
+  expect(notes()).toEqual([['Refused: create session for piece p1 (ACCESS_DENIED)', 'p1']]);
   expect(retryReviewOffered()).toBe(true);
 
   retryReview();
@@ -798,12 +872,30 @@ it("blocks with reviewer_failed when the reviewer can't start", async () => {
   expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'reviewing' })]);
 });
 
+it('blocks with reviewer_failed when the reviewer start keeps failing with PROVIDER_ERROR', async () => {
+  const { tick, ports, piece, rounds, reviewers, notes, settleLater, retryReviewOffered } = fixture();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    ports.fault('sessions.start', 'refuse', 'PROVIDER_ERROR');
+    await tick();
+    expect(piece().blocker).toBeNull();
+    await settleLater();
+  }
+  await tick();
+  expect(piece().blocker).toBe('reviewer_failed');
+  expect(reviewers().map(({ active }) => active)).toEqual([false]);
+  expect(rounds()).toEqual([]);
+  expect(notes()).toEqual([['Refused: create session for piece p1 (PROVIDER_ERROR)', 'p1']]);
+  expect(retryReviewOffered()).toBe(true);
+  expect(ports.calls.filter((call) => call === 'sessions.start')).toHaveLength(3);
+});
+
 it("blocks with reviewer_failed when the findings can't be posted", async () => {
-  const { ports, piece, rounds, followUps, review } = fixture();
+  const { ports, piece, rounds, followUps, notes, review } = fixture();
   ports.fault('github.createComment', 'refuse');
   await review(changes);
   expect(rounds()).toEqual([expect.objectContaining({ state: 'failed', verdict: changes, commentId: null })]);
   expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+  expect(notes()).toEqual([['Refused: post comment for piece p1 (ACCESS_DENIED)', 'p1']]);
   expect(followUps).toEqual([]);
 });
 

@@ -9,7 +9,7 @@ export const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_r
   'closed', 'failed', 'needs_recovery'] as const;
 export type PieceState = (typeof pieceStates)[number];
 export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
-  'prerequisite_closed', 'workflow_approval'] as const;
+  'prerequisite_closed', 'workflow_approval', 'deployment_approval'] as const;
 export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
@@ -43,14 +43,17 @@ export interface PieceRecord {
   runId: string; pieceId: string; ordinal: number; title: string; scope: string; acceptanceChecks: string[];
   dependsOn: string[]; state: PieceState; blocker: PieceBlocker | null; issueNumber: number | null; issueId: string | null;
   issueUrl: string | null; prNumber: number | null; prUrl: string | null; headSha: string | null; headRef: string | null;
-  roundsUsed: number; openFindings: number | null; checks: ChecksState | null; checksWaitStartedAt: number | null;
-  assignedAt: number | null; attempts: number; updatedAt: number;
+  roundsUsed: number; openFindings: number | null; checks: ChecksState | null; checksPassed: number | null;
+  checksTotal: number | null; checksWaitStartedAt: number | null; assignedAt: number | null; attempts: number; updatedAt: number;
 }
+// readMarker is the session task's updatedAt when a read last found its pending turn pending; turnEndedAt is when the factory
+// first saw that turn end. Both belong to the pending turn and are cleared when the session is sent a new one.
 export interface SessionRecord {
   id: string; runId: string; pieceId: string | null; role: SessionRole; workMode: WorkMode; model: string;
   reasoningEffort: string | null; sessionId: string | null; sessionUrl: string | null; headSha: string | null;
-  pendingTurnId: string | null; providerState: AgentTaskState | null; observedAt: number | null; active: boolean;
-  usageSource: 'tasks_api' | 'sdk' | null; usage: SessionUsage | null; createdAt: number; updatedAt: number;
+  pendingTurnId: string | null; providerState: AgentTaskState | null; observedAt: number | null; readMarker: number | null;
+  turnEndedAt: number | null; active: boolean; usageSource: 'tasks_api' | 'sdk' | null; usage: SessionUsage | null;
+  createdAt: number; updatedAt: number;
 }
 export interface RoundRecord {
   runId: string; pieceId: string; attempt: number; headSha: string; reviewerSession: string;

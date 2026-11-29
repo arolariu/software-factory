@@ -3,7 +3,8 @@ import { afterEach, expect, it } from 'vitest';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type PiecePatch } from '../persistence/run-store.js';
-import { createEffectsRunner } from './effects-runner.js';
+import { createEffectsRunner, reconcileDelayMs } from './effects-runner.js';
+import { pollMs } from './engine.js';
 import { createFakePorts, seedRun, type FakePull } from './fake-ports.js';
 import { implementerInstructions, marker } from './instructions.js';
 import type { PhaseContext } from './phase.js';
@@ -122,6 +123,41 @@ it('fails a refused factory-managed start and starts a new session on retry', as
   expect(piece()).toMatchObject({ state: 'implementing', blocker: null, attempts: 2 });
 });
 
+// A session call fails with PROVIDER_ERROR before it acts, as the adapter reports any SDK failure.
+async function failThreeTimes(f: ReturnType<typeof fixture>, target: string, call: () => Promise<unknown>) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    f.ports.fault(target, 'refuse', 'PROVIDER_ERROR');
+    await call();
+    f.clock.now += reconcileDelayMs;
+    await expect(f.runner.settle(f.ctx())).resolves.toEqual([]);
+  }
+  await call();
+}
+
+it('fails a factory-managed start that keeps failing with PROVIDER_ERROR after 3 attempts', async () => {
+  const f = fixture();
+  const { start, piece, rows, notes, ports } = f;
+  await failThreeTimes(f, 'sessions.start', start);
+  expect(piece()).toMatchObject({ state: 'failed', blocker: 'implementer_failed', attempts: 1 });
+  expect(rows().map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', false]]);
+  expect(notes()).toEqual([['p1', 'Refused: create session for piece p1 (PROVIDER_ERROR)']]);
+  expect(ports.calls.filter((call) => call === 'sessions.start')).toHaveLength(3);
+  expect(ports.state.sessions).toEqual([]);
+});
+
+it('blocks a piece on its PR when the resume keeps failing with PROVIDER_ERROR', async () => {
+  const f = fixture();
+  const { start, retry, patch, piece, rows, notes, store, ports } = f;
+  await start();
+  patch({ state: 'filed', prNumber: 50, prUrl: 'https://github.com/org/repo/pull/50', headSha: 'head-50', headRef: 'copilot/pull-50' });
+  store.updateSession(rows()[0]!.id, { active: false });
+  await failThreeTimes(f, 'sessions.send', retry);
+  expect(piece()).toMatchObject({ state: 'filed', blocker: 'implementer_failed', prNumber: 50, attempts: 2 });
+  expect(rows().map(({ active }) => active)).toEqual([false]);
+  expect(notes()).toEqual([['p1', 'Refused: resume session for piece p1 (PROVIDER_ERROR)']]);
+  expect(ports.calls.filter((call) => call === 'sessions.send')).toHaveLength(3);
+});
+
 it('links a factory-managed PR only on full evidence', async () => {
   const { start, observe, ports } = fixture();
   await start();
@@ -136,34 +172,105 @@ it('links a factory-managed PR only on full evidence', async () => {
     'github.closingIssueNumbers', 'github.pull', 'github.closingIssueNumbers',
   ]);
 
+  // A first turn that ends without a link waits for one, for a bounded time.
   task.pullNumbers = [50, 51];
-  expect(await observe()).toEqual({ kind: 'turn_ended', pull: null });
+  expect(await observe()).toEqual(working);
   task.pullNumbers = [52];
   task.creatorId = '15';
-  expect(await observe()).toEqual({ kind: 'turn_ended', pull: null });
+  expect(await observe()).toEqual(working);
   ports.state.tasks = [];
-  expect(await observe()).toEqual({ kind: 'turn_ended', pull: null });
+  expect(await observe()).toEqual(working);
+});
+
+it('waits for a pull request that GitHub lists after the first turn ends', async () => {
+  const { start, observe, rows, ports, clock } = fixture();
+  await start();
+  ports.state.sessions[0]!.turns.set('id-2', ended());
+  expect(await observe()).toEqual(working);
+  expect(rows()[0]?.turnEndedAt).toBe(clock.now);
+
+  clock.now += linkWaitMs - 1;
+  ports.state.pulls.push(pull(50));
+  ports.state.tasks[0]!.pullNumbers = [50];
+  expect(await observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50, headSha: 'head-50' } });
+  // The ended turn isn't read again while the piece waits for its link.
+  expect(ports.calls.filter((call) => call === 'sessions.readTurn')).toHaveLength(1);
+});
+
+it('names a pull request that never closes the sub-issue, and a retry fixes it in the same session', async () => {
+  const { start, observe, retry, patch, piece, rows, store, ports, clock } = fixture();
+  await start();
+  ports.state.pulls.push(pull(61, { closingIssueNumbers: [] }));
+  ports.state.tasks[0]!.pullNumbers = [61];
+  ports.state.sessions[0]!.turns.set('id-2', ended());
+  expect(await observe()).toEqual(working);
+  clock.now += linkWaitMs;
+  expect(await observe()).toEqual({ kind: 'failed', error: "Opened PR #61, which doesn't close #43" });
+
+  // The phase failed the piece and retired its row; Retry piece then refiled it.
+  store.updateSession(rows()[0]!.id, { active: false });
+  patch({ state: 'filed', blocker: null });
+  await retry();
+  expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1']);
+  expect(ports.state.sessions[0]?.prompts.at(-1)).toEqual({
+    turnId: 'mention-p1-retry-2', prompt: 'Make pull request #61 close #43: add "Closes #43" to its description.',
+  });
+  expect(rows().map(({ pendingTurnId, turnEndedAt, active }) => [pendingTurnId, turnEndedAt, active]))
+    .toEqual([['mention-p1-retry-2', null, true]]);
+  expect(piece()).toMatchObject({ state: 'implementing', prNumber: null, attempts: 2 });
+
+  ports.state.pulls[0]!.closingIssueNumbers = [43];
+  ports.state.sessions[0]!.turns.set('mention-p1-retry-2', ended());
+  expect(await observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 61 } });
+});
+
+it('fails a first turn that ends without a pull request once the wait is over', async () => {
+  const { start, observe, retry, patch, rows, store, ports, clock } = fixture();
+  await start();
+  ports.state.pulls.push(pull(61, { state: 'closed', closingIssueNumbers: [] }));
+  ports.state.tasks[0]!.pullNumbers = [61];
+  ports.state.sessions[0]!.turns.set('id-2', ended());
+  await observe();
+  ports.state.tasks[0]!.pullNumbers = [];
+  clock.now += linkWaitMs;
+  expect(await observe()).toEqual({ kind: 'failed', error: 'Ended without a pull request' });
+
+  // Without an open pull request to fix, a retry starts a new session.
+  store.updateSession(rows()[0]!.id, { active: false });
+  patch({ state: 'filed', blocker: null });
+  ports.state.tasks[0]!.pullNumbers = [61];
+  await retry();
+  expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1', 'id-3']);
 });
 
 it('observes a factory-managed session through its task and its pending turn', async () => {
   const { start, observe, patch, rows, store, run, ports, clock } = fixture();
   await start();
   const task = ports.state.tasks[0]!;
-  const turn = (activity: { label: string }[]) =>
+  // GitHub updates the session's task as the session works.
+  const turn = (activity: { label: string }[]) => {
     ports.state.sessions[0]!.turns.set('id-2', { status: 'pending', activity: activity.map(({ label }) => ({ kind: 'tool', label, at: 1 })) });
+    task.updatedAt += 1;
+  };
   const tools = () => store.activity(run.id, 100).filter(({ kind }) => kind === 'tool').map(({ label }) => label);
-  clock.now += 10_000;
+  clock.now += pollMs.active;
   expect(await observe()).toEqual(working);
-  expect(rows()[0]).toMatchObject({ providerState: 'in_progress', observedAt: clock.now });
+  expect(rows()[0]).toMatchObject({ providerState: 'in_progress', observedAt: clock.now, readMarker: task.updatedAt });
 
   turn([{ label: 'Searched' }, { label: 'Edited files' }]);
   expect(await observe()).toEqual(working);
+  // A task that hasn't changed since the last read leaves its pending turn unread.
+  expect(await observe()).toEqual(working);
+  // A read that finds the same latest tool records it once.
+  task.updatedAt += 1;
   expect(await observe()).toEqual(working);
   turn([{ label: 'Ran a command' }]);
   expect(await observe()).toEqual(working);
   expect(tools()).toEqual(['Ran a command', 'Edited files']);
+  expect(ports.calls.filter((call) => call === 'sessions.readTurn')).toHaveLength(4);
 
   ports.state.sessions[0]!.turns.clear();
+  task.updatedAt += 1;
   expect(await observe()).toEqual(working);
   task.state = 'waiting_for_user';
   expect(await observe()).toEqual({ kind: 'agent_waiting', url: 'https://github.com/copilot/tasks/id-1' });
@@ -176,6 +283,55 @@ it('observes a factory-managed session through its task and its pending turn', a
   store.updateSession(rows()[0]!.id, { active: false });
   patch({ state: 'implementing' });
   expect(await observe()).toEqual({ kind: 'failed', error: null });
+});
+
+it('sends the first prompt once more when a start confirmed by reconciliation never delivered it', async () => {
+  const { start, observe, piece, rows, effects, run, ports, runner, ctx, clock } = fixture();
+  // The start times out after GitHub created the session, but before its first prompt arrived.
+  ports.fault('sessions.start', 'lose');
+  await start();
+  Object.assign(ports.state.sessions[0]!, { prompts: [], turns: new Map() });
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  await start();
+  expect(piece()).toMatchObject({ state: 'implementing', attempts: 1 });
+
+  expect(await observe()).toEqual(working);
+  expect(ports.state.sessions[0]?.prompts).toEqual([{ turnId: 'id-2', prompt: instructions('factory_managed') }]);
+  expect(effects.find(run.id, 'resume_session', `turn:${rows()[0]!.id}:id-2`)).toMatchObject({ state: 'confirmed' });
+  ports.state.sessions[0]!.turns.delete('id-2');
+  expect(await observe()).toEqual(working);
+  expect(ports.calls.filter((call) => call === 'sessions.send')).toHaveLength(1);
+});
+
+it('blocks a piece whose first prompt is refused when sent again', async () => {
+  const { start, observe, ports } = fixture();
+  await start();
+  ports.state.sessions[0]!.turns.clear();
+  ports.fault('sessions.send', 'refuse', 'NOT_FOUND');
+  expect(await observe()).toEqual({ kind: 'failed', error: 'Refused: resume session for piece p1 (NOT_FOUND)' });
+});
+
+it('fails an implementer whose turn stops unfinished 10 minutes after it was sent', async () => {
+  const { start, observe, ports, clock } = fixture();
+  await start();
+  const task = ports.state.tasks[0]!;
+  expect(await observe()).toEqual(working);
+  task.state = 'idle';
+  clock.now += 599_999;
+  expect(await observe()).toEqual(working);
+  clock.now += 1;
+  expect(await observe()).toEqual({ kind: 'failed', error: 'The session stopped without finishing its turn' });
+  // A queued or in-progress task keeps waiting, and so does a pending turn whose task isn't listed.
+  for (const state of ['queued', 'in_progress'] as const) {
+    task.state = state;
+    expect(await observe()).toEqual(working);
+  }
+  ports.state.tasks = [];
+  expect(await observe()).toEqual(working);
+  ports.state.sessions[0]!.turns.clear();
+  ports.fault('sessions.send', 'lose');
+  expect(await observe()).toEqual({ kind: 'failed', error: 'The session stopped without finishing its turn' });
 });
 
 it('prefers the tasks API usage over the SDK sample', async () => {
@@ -297,9 +453,6 @@ it("does not treat the previous session's end as the follow-up's end", async () 
   patch({ state: 'revising' });
   task.updatedAt = followedUpAt;
   expect(await github.observe()).toEqual(working);
-  // Only failures stop being discounted after 10 minutes; an earlier end never counts as the follow-up's.
-  clock.now += 600_000;
-  expect(await github.observe()).toEqual(working);
   task.updatedAt = followedUpAt + 1;
   expect(await github.observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50 } });
 
@@ -312,7 +465,68 @@ it("does not treat the previous session's end as the follow-up's end", async () 
   expect(factory.rows()[0]?.pendingTurnId).toBe('mention-p1-1');
   expect(await factory.observe()).toEqual(working);
   factory.ports.state.sessions[0]!.turns.set('mention-p1-1', ended());
+  factory.ports.state.tasks[0]!.updatedAt += 1;
   expect(await factory.observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50, headSha: 'head-50' } });
+});
+
+// A GitHub-managed piece in review whose @copilot follow-up was sent at `followedUpAt`, while its task still reads `idle`.
+async function followedUp(github: ReturnType<typeof fixture>) {
+  const { task } = await linked(github, { state: 'idle' });
+  const { store, run, clock, patch } = github;
+  const reviewer = store.addSession({
+    runId: run.id, pieceId: 'p1', role: 'reviewer', workMode: 'factory_managed', model: 'claude-sonnet-4', reasoningEffort: null,
+    sessionId: 'review-1', headSha: 'head-50', pendingTurnId: 'turn-1',
+  });
+  store.addRound({ runId: run.id, pieceId: 'p1', headSha: 'head-50', reviewerSession: reviewer.id });
+  clock.now += 60_000;
+  store.updateRound(run.id, 'p1', 1, { state: 'followed_up', counted: true });
+  patch({ state: 'revising' });
+  return { task, followedUpAt: clock.now };
+}
+
+it('treats an end from before the follow-up as the turn ending once 10 minutes pass with no newer task', async () => {
+  const github = fixture('github_managed');
+  const { followedUpAt } = await followedUp(github);
+  const { observe, ports, clock, rows } = github;
+  ports.state.tasks.push(agentTask('elsewhere', { createdAt: followedUpAt, state: 'in_progress', pullNumbers: [51] }));
+  clock.now = followedUpAt + 599_999;
+  expect(await observe()).toEqual(working);
+  clock.now = followedUpAt + 600_000;
+  expect(await observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50 } });
+  expect(rows().map(({ sessionId, active }) => [sessionId, active])).toEqual([['task-1', true]]);
+});
+
+it('follows a follow-up that GitHub took up in a new task on the same pull request', async () => {
+  const github = fixture('github_managed');
+  const { followedUpAt } = await followedUp(github);
+  const { observe, ports, clock, rows, piece } = github;
+  ports.state.tasks.push(agentTask('task-2', {
+    createdAt: followedUpAt + 1_000, updatedAt: followedUpAt + 1_000, state: 'in_progress', pullNumbers: [50],
+    usage: { aiCredits: 3, premiumRequests: null },
+  }));
+  clock.now = followedUpAt + 600_000;
+  expect(await observe()).toEqual(working);
+  expect(rows().map(({ sessionId, active, providerState, usage }) => [sessionId, active, providerState, usage])).toEqual([
+    ['task-1', false, 'idle', null], ['task-2', true, 'in_progress', { aiCredits: 3, premiumRequests: null }],
+  ]);
+  expect(piece()).toMatchObject({ state: 'revising', prNumber: 50, headSha: 'head-50' });
+
+  Object.assign(ports.state.tasks[1]!, { state: 'completed', updatedAt: clock.now });
+  expect(await observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50 } });
+});
+
+it('fails a GitHub-managed piece whose linked task has been gone for 10 minutes', async () => {
+  const github = fixture('github_managed');
+  await linked(github);
+  const { observe, ports, clock, store, rows } = github;
+  ports.state.tasks = [];
+  clock.now += 599_999;
+  expect(await observe()).toEqual(working);
+  clock.now += 1;
+  expect(await observe()).toEqual({ kind: 'failed', error: null });
+  // A row whose task was never observed counts from when it was added.
+  store.updateSession(rows()[0]!.id, { observedAt: null });
+  expect(await observe()).toEqual({ kind: 'failed', error: null });
 });
 
 it('sends a factory-managed follow-up once after an uncertain send', async () => {
@@ -323,7 +537,7 @@ it('sends a factory-managed follow-up once after an uncertain send', async () =>
   expect(await followUp('mention:p1:1')).toBe('pending');
   expect(rows()[0]?.pendingTurnId).toBe('id-2');
 
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   await expect(runner.settle(ctx())).resolves.toEqual([]);
   expect(await followUp('mention:p1:1')).toBe('sent');
   expect(rows()[0]?.pendingTurnId).toBe('mention-p1-1');
@@ -384,7 +598,7 @@ it('retries with a PR by mentioning @copilot', async () => {
   expect(rows().map(({ active }) => active)).toEqual([true]);
 
   // Until the task changes after the mention, its earlier failure is not this attempt's.
-  clock.now += 10_000;
+  clock.now += pollMs.active;
   expect(await observe()).toEqual(working);
   task.updatedAt = clock.now;
   expect(await observe()).toEqual({ kind: 'failed', error: 'The agent stopped.' });

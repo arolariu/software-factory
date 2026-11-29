@@ -78,7 +78,9 @@ it('run schemas accept the documented shapes', () => {
       id: 'api', ordinal: 1, title: 'Search API', state: 'in_review', blocker: null, dependsOn: [], label: 'Reviewing',
       issue: { number: 43, url: 'https://github.com/org/repo/issues/43' },
       pr: { number: 44, url: 'https://github.com/org/repo/pull/44', headSha: 'a1b2c3' },
-      checks: 'passed', round: 1, openFindings: null,
+      checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: null,
+      review: { verdict: 'approve', findings: [{ severity: 'low', path: 'src/search.ts', line: 3, summary: 'Rename the route.' }] },
+      blockerNote: null,
       actions: { retryPiece: { available: false, reasonCode: 'PIECE_BUSY' }, retryReview: available },
     }],
     sessions: [{
@@ -97,6 +99,12 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.runOptions, runOptions)).toBe(true);
   expect(Value.Check(s.startRun, startRun)).toBe(true);
   expect(Value.Check(s.runDetail, runDetail)).toBe(true);
+  const [piece] = runDetail.pieces;
+  const finding = { severity: 'low', path: 'src/search.ts', summary: 'Rename the route.' };
+  const reviewed = (findings: unknown[]) => ({ ...runDetail, pieces: [{ ...piece, review: { verdict: 'approve', findings } }] });
+  expect(Value.Check(s.runDetail, reviewed(Array.from({ length: 20 }, () => finding)))).toBe(true);
+  expect(Value.Check(s.runDetail, reviewed(Array.from({ length: 21 }, () => finding)))).toBe(false);
+  expect(Value.Check(s.runDetail, reviewed([{ ...finding, suggestion: 'Rename it.' }]))).toBe(false);
   expect(Value.Check(s.planDecision, changes)).toBe(true);
   expect(Value.Check(s.runAction, retryPiece)).toBe(true);
   expect(Value.Check(s.runDefaults, { workMode: null, implementerModel: 'gpt-5', reviewerModel: null })).toBe(true);

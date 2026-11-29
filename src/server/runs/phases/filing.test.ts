@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore } from '../../persistence/run-store.js';
-import { createEffectsRunner } from '../effects-runner.js';
+import { createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
 import { createFakePorts, seedRun } from '../fake-ports.js';
 import { marker, pieceIssueBody, planComment } from '../instructions.js';
 import type { WorkModeStrategy } from '../phase.js';
@@ -46,7 +46,7 @@ function fixture() {
   const ctx = () => ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
   const tick = () => filing(ctx());
   async function settleLater() {
-    clock.now += 10_000;
+    clock.now += reconcileDelayMs;
     await expect(runner.settle(ctx())).resolves.toEqual([]);
   }
   return { clock, effects, ports, run, store, tick, settleLater };

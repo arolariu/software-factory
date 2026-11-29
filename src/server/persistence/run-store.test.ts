@@ -218,6 +218,21 @@ it('nextDue polls a run parked on its pieces, but not one that needs attention f
   expect(store.nextDue(1_999)).toBeUndefined();
 });
 
+it('nextDue polls a run whose planner waits for the requester, and one held while team runs are off', () => {
+  const { store } = fixture();
+  const waiting = store.createRun(newRun(1));
+  store.block(waiting, 'needs_attention', 'PLANNER_WAITING');
+  const held = store.createRun(newRun(2));
+  store.transition(held, ['planning'], 'working');
+  store.block(held, 'needs_attention', 'RUNS_DISABLED');
+  store.schedule(waiting, 500);
+  store.schedule(held, 600);
+
+  expect(store.nextDue(500)).toMatchObject({ id: waiting, attentionCode: 'PLANNER_WAITING' });
+  store.schedule(waiting, 2_000);
+  expect(store.nextDue(600)).toMatchObject({ id: held, attentionCode: 'RUNS_DISABLED' });
+});
+
 it('appends at most three revisions and clears feedback', () => {
   const { store, clock } = fixture();
   const runId = store.createRun(newRun());
@@ -258,8 +273,8 @@ it('updates a piece only from the expected states', () => {
   store.createPieces(runId, plan);
   const pending = {
     state: 'pending', blocker: null, issueNumber: null, issueId: null, issueUrl: null, prNumber: null, prUrl: null, headSha: null,
-    headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: null, attempts: 0,
-    updatedAt: 1_000,
+    headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
+    assignedAt: null, attempts: 0, updatedAt: 1_000,
   };
   expect(store.pieces(runId)).toEqual(plan.pieces.map(({ id, ...piece }, index) => ({
     runId, pieceId: id, ordinal: index + 1, ...piece, ...pending,
@@ -276,13 +291,14 @@ it('updates a piece only from the expected states', () => {
   ]);
 });
 
-it('round-trips the attempt counter of a piece', () => {
+it('round-trips the attempt counter and the check counts of a piece', () => {
   const { store } = fixture();
   const runId = store.createRun(newRun());
   store.createPieces(runId, plan);
   expect(store.updatePiece(runId, 'p1', { state: 'implementing', attempts: 3 })).toBe(true);
-  expect(store.updatePiece(runId, 'p1', { blocker: 'agent_waiting' })).toBe(true);
-  expect(store.pieces(runId).map(({ pieceId, attempts }) => [pieceId, attempts])).toEqual([['p1', 3], ['p2', 0]]);
+  expect(store.updatePiece(runId, 'p1', { blocker: 'agent_waiting', checksPassed: 3, checksTotal: 4 })).toBe(true);
+  expect(store.pieces(runId).map(({ pieceId, attempts, checksPassed, checksTotal }) => [pieceId, attempts, checksPassed, checksTotal]))
+    .toEqual([['p1', 3, 3, 4], ['p2', 0, null, null]]);
 });
 
 it('keeps one active implementer per piece', () => {
@@ -292,15 +308,16 @@ it('keeps one active implementer per piece', () => {
   const first = store.addSession(implementer(runId, 'p1', 'session-1'));
   expect(first).toEqual({
     ...implementer(runId, 'p1', 'session-1'), id: expect.stringMatching(uuid), sessionUrl: null, providerState: null,
-    observedAt: null, active: true, usageSource: null, usage: null, createdAt: 1_000, updatedAt: 1_000,
+    observedAt: null, readMarker: null, turnEndedAt: null, active: true, usageSource: null, usage: null, createdAt: 1_000,
+    updatedAt: 1_000,
   });
   expect(() => store.addSession(implementer(runId, 'p1', 'session-2'))).toThrow('PIECE_BUSY');
   const neighbour = store.addSession(implementer(runId, 'p2', 'session-3'));
 
   clock.now = 2_000;
   const ended = {
-    active: false, providerState: 'failed', observedAt: 1_500, sessionUrl: 'https://github.com/org/repo/tasks/1',
-    usageSource: 'tasks_api', usage: { aiCredits: 2.5, premiumRequests: null },
+    active: false, providerState: 'failed', observedAt: 1_500, readMarker: 1_400, turnEndedAt: 1_450,
+    sessionUrl: 'https://github.com/org/repo/tasks/1', usageSource: 'tasks_api', usage: { aiCredits: 2.5, premiumRequests: null },
   } as const;
   store.updateSession(first.id, ended);
   const retry = store.addSession(implementer(runId, 'p1', 'session-2'));

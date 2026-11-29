@@ -47,6 +47,7 @@ it('says what a run needs and appends its note', () => {
     ACCOUNT_CHANGED: 'Reconnect the account that started this run.',
     ISSUE_GONE: 'The issue no longer exists.',
     REPOSITORY_GONE: 'The repository is no longer available.',
+    RUNS_DISABLED: 'Team runs are turned off for this repository. Turn them on in Settings to continue.',
   };
   expect(Object.fromEntries(Object.keys(attention).map((code) => [code, attentionText(code, null)]))).toEqual(attention);
   expect(attentionText('PLAN_INVALID', 'The plan named piece p9.')).toBe("The planner couldn't produce a valid plan. The plan named piece p9.");

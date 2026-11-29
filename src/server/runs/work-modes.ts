@@ -3,7 +3,9 @@ import { proceed, refusal, type EffectResult } from './effects-runner.js';
 import { linkEvidence } from './evidence.js';
 import { implementerInstructions, marker } from './instructions.js';
 import type { ImplementerObservation, PhaseContext, WorkModeStrategy } from './phase.js';
+import { linkWaitMs } from './review-policy.js';
 import { verifiedSessionUrl } from './session-url.js';
+import { readSessionTurn, turnStopped } from './turns.js';
 import type {
   ActivityEvent, AgentTask, AgentTaskState, EffectKind, PieceRecord, PullInfo, RevisionRecord, SessionRecord, WorkMode,
 } from './types.js';
@@ -22,13 +24,19 @@ interface Mode {
   restart(ctx: PhaseContext, piece: PieceRecord): Promise<void>;
   // What a retry tells the implementer of a piece that has a pull request.
   continuation(ctx: PhaseContext, subject: string): string;
+  // The open pull request that the piece's latest session opened without linking it, or null. A retry asks that session to
+  // make it close the sub-issue, so the piece never gets a second pull request.
+  unlinked(ctx: PhaseContext, piece: PieceRecord): Promise<number | null>;
 }
 
 const discoveryWindowMs = 300_000;
-// How long a follow-up discounts a failure that the task reported before it. A session that never takes the follow-up up
-// must not hold its piece for longer.
-const staleFailureMs = 600_000;
+// How long a follow-up discounts a finished state that the task reported before it. A session that never takes the follow-up
+// up must not hold its piece for longer.
+const staleStateMs = 600_000;
+// How long a linked task may go unlisted before its implementer counts as lost.
+const lostTaskMs = 600_000;
 const recentActivity = 50;
+const stoppedTurn = 'The session stopped without finishing its turn';
 const working = { kind: 'working' } as const;
 const busy = new Set<AgentTaskState>(['queued', 'in_progress']);
 const failedStates = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
@@ -78,17 +86,27 @@ async function linkedPull(ctx: PhaseContext, piece: PieceRecord, task: AgentTask
   return null;
 }
 
-// A finished state that the task reported before the latest follow-up on its session belongs to the turn before it. It counts
-// only once the task has changed since that follow-up: a retry's (the attempt's assignedAt, once the session row existed), or
-// the review follow-up that a revising piece waits on. A failure counts anyway once the follow-up is 10 minutes old.
-function current(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord, task: AgentTask): boolean {
+// When the session was last asked to go on, if it was since the row was created: a retry's follow-up (the attempt's assignedAt),
+// or the review follow-up that a revising piece waits on. A finished state that the task reported before then belongs to the
+// turn before it.
+function followedUpAt(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord): number | null {
   const retried = piece.assignedAt !== null && piece.assignedAt > row.createdAt ? piece.assignedAt : null;
   const followedUp = piece.state === 'revising'
     ? ctx.store.rounds(ctx.run.id, piece.pieceId).findLast(({ state }) => state === 'followed_up')?.updatedAt ?? null
     : null;
-  const failure = failedStates.has(task.state);
-  return [retried, followedUp].every((since) =>
-    since === null || task.updatedAt > since || (failure && ctx.now() - since >= staleFailureMs));
+  return retried === null && followedUp === null ? null : Math.max(retried ?? 0, followedUp ?? 0);
+}
+
+// Whether a finished state that the task reported answers the session's latest follow-up (the task changed since it), and
+// whether that follow-up's discount has expired: after 10 minutes, a session that never takes it up no longer holds its piece.
+function followUpState(ctx: PhaseContext, task: AgentTask, since: number | null): { answered: boolean; expired: boolean } {
+  return { answered: since === null || task.updatedAt > since, expired: since !== null && ctx.now() - since >= staleStateMs };
+}
+
+// Whether a failure that the task reported counts for the current turn.
+function failedNow(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord, task: AgentTask): boolean {
+  const { answered, expired } = followUpState(ctx, task, followedUpAt(ctx, piece, row));
+  return failedStates.has(task.state) && (answered || expired);
 }
 
 // Records the turn's latest tool category when it differs from the piece's latest activity.
@@ -169,30 +187,30 @@ const factoryManaged: Mode = {
     const row = store.activeSession(ctx.run.id, 'implementer', piece.pieceId);
     // A piece is implemented only through its session, so without one there is nothing left to wait for.
     if (!row) return { kind: 'failed', error: null };
-    const sessionId = row.sessionId as string;
-    const task = await ports.tasks.task(sessionId);
+    const task = await ports.tasks.task(row.sessionId as string);
     if (task) {
       observed(ctx, row, task);
-      if (failedStates.has(task.state) && current(ctx, piece, row, task)) return { kind: 'failed', error: task.error };
+      if (failedNow(ctx, piece, row, task)) return { kind: 'failed', error: task.error };
       if (task.state === 'waiting_for_user') return { kind: 'agent_waiting', url: row.sessionUrl };
     }
-    const turn = await ports.sessions.readTurn({ sessionId, turnId: row.pendingTurnId as string }, ctx.signal);
-    if (turn.status === 'missing') return working;
-    if (turn.status === 'pending') {
-      recordTool(ctx, piece, turn.activity);
-      return working;
+    // A turn seen to end isn't read again while its piece waits for the link to its pull request.
+    if (row.turnEndedAt === null) {
+      const read = await readSessionTurn(ctx, row, task, async () => instructions(ctx, piece, 'factory_managed'));
+      if (read.refused !== null) return { kind: 'failed', error: read.refused };
+      const { turn } = read;
+      if (turn.status !== 'ended') {
+        if (turn.status === 'pending') recordTool(ctx, piece, turn.activity);
+        return turnStopped(ctx, row, task, turn) ? { kind: 'failed', error: stoppedTurn } : working;
+      }
+      // The tasks API's usage wins; the SDK's sample stands in only while the session has none from it.
+      const sample = pickUsage(task?.usage ?? null, turn.usage);
+      if (sample?.source === 'sdk' && row.usageSource !== 'tasks_api') {
+        store.updateSession(row.id, { usageSource: 'sdk', usage: sample.usage });
+      }
     }
-    // The tasks API's usage wins; the SDK's sample stands in only while the session has none from it.
-    const sample = pickUsage(task?.usage ?? null, turn.usage);
-    if (sample?.source === 'sdk' && row.usageSource !== 'tasks_api') {
-      store.updateSession(row.id, { usageSource: 'sdk', usage: sample.usage });
-    }
-    // A piece links at most one pull request: once it has one, every later turn (a revision or a retry) continues it. Only a
-    // first turn links one, and only on full evidence.
-    const pull = piece.prNumber !== null
-      ? await ports.github.pull(piece.prNumber)
-      : task && await linkedPull(ctx, piece, task);
-    return { kind: 'turn_ended', pull };
+    // A piece links at most one pull request: once it has one, every later turn (a revision or a retry) continues it.
+    if (piece.prNumber !== null) return { kind: 'turn_ended', pull: await ports.github.pull(piece.prNumber) };
+    return awaitLink(ctx, piece, row, task);
   },
   async deliver(ctx, piece, { text, subject }) {
     const row = latestImplementer(ctx, piece);
@@ -203,50 +221,105 @@ const factoryManaged: Mode = {
       await ctx.ports.sessions.send({ sessionId: row.sessionId as string, prompt: text, turnId }, ctx.signal);
       return turnId;
     });
-    return { result, row, effect, sent: { pendingTurnId: turnId } };
+    return { result, row, effect, sent: { pendingTurnId: turnId, readMarker: null, turnEndedAt: null } };
   },
   // A new session. The row of the session that ended was retired when it ended, so an active row here is this retry's own
   // pending start, which `start` repeats.
   restart: (ctx, piece) => factoryManaged.start(ctx, piece),
   continuation: () => 'Continue this piece on its pull request.',
+  async unlinked(ctx, piece) {
+    const row = ctx.store.sessions(ctx.run.id).findLast(({ role, pieceId }) => role === 'implementer' && pieceId === piece.pieceId);
+    const task = row && await ctx.ports.tasks.task(row.sessionId as string);
+    for (const number of task?.pullNumbers ?? []) {
+      if ((await ctx.ports.github.pull(number))?.state === 'open') return number;
+    }
+    return null;
+  },
 };
 
-// What a linked task's state says about its implementer.
+// Only a first turn links a pull request, and only on full evidence. GitHub may list the task or its pull request a while after
+// the turn ends, so the piece waits for the link for a bounded time from when the factory saw the turn end. A pull request the
+// session opened without closing the sub-issue is named when the wait ends.
+async function awaitLink(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord, task: AgentTask | null):
+  Promise<ImplementerObservation> {
+  const pull = task && await linkedPull(ctx, piece, task);
+  if (pull) return { kind: 'turn_ended', pull };
+  const endedAt = row.turnEndedAt ?? ctx.now();
+  if (row.turnEndedAt === null) ctx.store.updateSession(row.id, { turnEndedAt: endedAt });
+  if (ctx.now() - endedAt < linkWaitMs) return working;
+  const opened = task?.pullNumbers[0];
+  return {
+    kind: 'failed',
+    error: opened === undefined ? 'Ended without a pull request' : `Opened PR #${opened}, which doesn't close #${piece.issueNumber}`,
+  };
+}
+
+// What a linked task's state says about its implementer. A finished state from before the latest follow-up belongs to the turn
+// before it until the follow-up's discount expires. By then GitHub may have taken the follow-up up in a new task on the
+// piece's pull request, which the piece then follows; otherwise the turn counts as ended.
 async function taskState(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord, task: AgentTask):
   Promise<ImplementerObservation> {
   if (task.state === 'waiting_for_user') {
     return { kind: 'agent_waiting', url: verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url }) };
   }
-  if (busy.has(task.state) || !current(ctx, piece, row, task)) return working;
+  if (busy.has(task.state)) return working;
+  const since = followedUpAt(ctx, piece, row);
+  const { answered, expired } = followUpState(ctx, task, since);
+  if (!answered && !expired) return working;
   if (failedStates.has(task.state)) return { kind: 'failed', error: task.error };
+  const found = answered ? null : await newTask(ctx, piece, since as number, (pull) => pull.number === piece.prNumber);
+  if (found !== null) return follow(ctx, piece, row, found.task);
   return { kind: 'turn_ended', pull: await ctx.ports.github.pull(piece.prNumber as number) };
 }
 
-// Looks for the task that GitHub created for the assignment among the requester's tasks, newest first, and links the first one
-// whose pull request is full evidence for the piece. GitHub's clock may run behind the recorded assignment, so the search
-// reaches 5 minutes before it. A task that the run already knows is never adopted again.
-async function discover(ctx: PhaseContext, piece: PieceRecord): Promise<ImplementerObservation> {
+// The piece's implementer goes on in a new task, so its row takes over from the row of the task it leaves.
+function follow(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord, task: AgentTask): Promise<ImplementerObservation> {
+  const next = ctx.store.atomic(() => {
+    ctx.store.updateSession(row.id, { active: false });
+    return addTaskRow(ctx, piece, task);
+  });
+  observed(ctx, next, task);
+  return taskState(ctx, piece, next, task);
+}
+
+// The newest task the run doesn't know yet among the requester's tasks created since `since`, whose pull request is full
+// evidence for the piece and passes `accepts`. GitHub's clock may run behind ours, so the search reaches 5 minutes further back.
+async function newTask(ctx: PhaseContext, piece: PieceRecord, since: number, accepts: (pull: PullInfo) => boolean):
+  Promise<{ task: AgentTask; pull: PullInfo } | null> {
   const { run, store, ports } = ctx;
   const known = new Set(store.sessions(run.id).map(({ sessionId }) => sessionId));
-  const listed = await ports.tasks.tasksSince(run.requesterGithubId, (piece.assignedAt as number) - discoveryWindowMs);
+  const listed = await ports.tasks.tasksSince(run.requesterGithubId, since - discoveryWindowMs);
   for (const task of listed.filter(({ id }) => !known.has(id)).sort((a, b) => b.createdAt - a.createdAt)) {
     const pull = await linkedPull(ctx, piece, task);
-    if (pull === null) continue;
-    const row = store.atomic(() => {
-      const added = store.addSession({
-        runId: run.id, pieceId: piece.pieceId, role: 'implementer', workMode: 'github_managed', model: run.implementer.model,
-        reasoningEffort: null, sessionId: task.id, headSha: null, pendingTurnId: null,
-      });
-      store.updateSession(added.id, { sessionUrl: verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url }) });
-      store.updatePiece(run.id, piece.pieceId, {
-        prNumber: pull.number, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef,
-      });
-      return added;
-    });
-    observed(ctx, row, task);
-    return taskState(ctx, { ...piece, prNumber: pull.number }, row, task);
+    if (pull !== null && accepts(pull)) return { task, pull };
   }
-  return { kind: 'waiting', label: 'Assigned; waiting for GitHub' };
+  return null;
+}
+
+// The row of a task that GitHub created for the piece.
+function addTaskRow(ctx: PhaseContext, piece: PieceRecord, task: AgentTask): SessionRecord {
+  const { run, store } = ctx;
+  const added = store.addSession({
+    runId: run.id, pieceId: piece.pieceId, role: 'implementer', workMode: 'github_managed', model: run.implementer.model,
+    reasoningEffort: null, sessionId: task.id, headSha: null, pendingTurnId: null,
+  });
+  store.updateSession(added.id, { sessionUrl: verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url }) });
+  return added;
+}
+
+// Looks for the task that GitHub created for the assignment and links its pull request. A task that the run already knows is
+// never adopted again.
+async function discover(ctx: PhaseContext, piece: PieceRecord): Promise<ImplementerObservation> {
+  const { run, store } = ctx;
+  const found = await newTask(ctx, piece, piece.assignedAt as number, () => true);
+  if (found === null) return { kind: 'waiting', label: 'Assigned; waiting for GitHub' };
+  const { task, pull } = found;
+  const row = store.atomic(() => {
+    store.updatePiece(run.id, piece.pieceId, { prNumber: pull.number, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+    return addTaskRow(ctx, piece, task);
+  });
+  observed(ctx, row, task);
+  return taskState(ctx, { ...piece, prNumber: pull.number }, row, task);
 }
 
 const githubManaged: Mode = {
@@ -269,7 +342,8 @@ const githubManaged: Mode = {
     const row = ctx.store.activeSession(ctx.run.id, 'implementer', piece.pieceId);
     if (!row) return discover(ctx, piece);
     const task = await ctx.ports.tasks.task(row.sessionId as string);
-    if (!task) return working;
+    // A linked task that GitHub stops listing leaves nothing to follow once it has been gone for a while.
+    if (!task) return ctx.now() - (row.observedAt ?? row.createdAt) >= lostTaskMs ? { kind: 'failed', error: null } : working;
     observed(ctx, row, task);
     return taskState(ctx, piece, row, task);
   },
@@ -292,6 +366,8 @@ const githubManaged: Mode = {
     if (proceed(ctx, result) !== null) await githubManaged.start(ctx, piece);
   },
   continuation: (ctx, subject) => `@copilot Please continue this piece.\n\n${marker(ctx.run.id, subject)}`,
+  // Discovery links only a pull request that closes the sub-issue, so a retry without one assigns Copilot again.
+  unlinked: async () => null,
 };
 
 // Every effect of an attempt is numbered `attempts + 1`, and the update that concludes the attempt stores that number. A
@@ -303,10 +379,17 @@ export function createWorkMode(mode: WorkMode): WorkModeStrategy {
     observe: parts.observe,
     followUp: (ctx, piece, input) => followUp(ctx, piece, input, parts),
     async retry(ctx, piece) {
-      if (piece.prNumber === null) return parts.restart(ctx, piece);
       const attempt = piece.attempts + 1;
       const subject = `mention:${piece.pieceId}:retry-${attempt}`;
-      await followUp(ctx, piece, { text: parts.continuation(ctx, subject), subject }, parts, attempt);
+      if (piece.prNumber !== null) {
+        await followUp(ctx, piece, { text: parts.continuation(ctx, subject), subject }, parts, attempt);
+        return;
+      }
+      const opened = await parts.unlinked(ctx, piece);
+      if (opened === null) return parts.restart(ctx, piece);
+      const issue = `#${piece.issueNumber}`;
+      const text = `Make pull request #${opened} close ${issue}: add "Closes ${issue}" to its description.`;
+      await followUp(ctx, piece, { text, subject }, parts, attempt);
     },
   };
 }

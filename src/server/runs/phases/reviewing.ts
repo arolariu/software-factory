@@ -1,11 +1,12 @@
 import { ApiFailure } from '../../http/problems.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor, touchesWorkflows } from '../checks.js';
-import { proceed } from '../effects-runner.js';
+import { proceed, refusal } from '../effects-runner.js';
 import { findingsComment, followUp, marker, reviewerPrompt } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { nextReviewStep } from '../review-policy.js';
+import { readSessionTurn } from '../turns.js';
 import type {
-  AgentTaskState, EffectKind, PieceRecord, PullFile, PullInfo, RevisionRecord, RoundRecord, SessionRecord, Verdict,
+  AgentTaskState, EffectKind, PieceBlocker, PieceRecord, PullFile, PullInfo, RevisionRecord, RoundRecord, SessionRecord, Verdict,
   WorkflowRunInfo,
 } from '../types.js';
 import { pickUsage } from '../usage.js';
@@ -23,22 +24,28 @@ const stalledAfterMs = 600_000;
 const headRounds = new Set<RoundRecord['state']>(['reviewing', 'posted', 'followed_up', 'concluded']);
 // Rate limits and lost grants are the engine's to handle.
 const engineFailures = new Set<string>(['RATE_LIMITED', 'AUTH_REQUIRED', 'ACCESS_DENIED']);
-const workflowWait = 'Workflow changes need your approval on GitHub';
-const deploymentWait = 'A deployment is waiting for approval on GitHub';
+// What a piece in review may wait on the requester for on GitHub, and the note that says so.
+type Gate = 'workflow_approval' | 'deployment_approval';
+const gateNotes: Record<Gate, string> = {
+  workflow_approval: 'Workflow changes need your approval on GitHub',
+  deployment_approval: 'A deployment is waiting for approval on GitHub',
+};
+const gates = new Set<PieceBlocker | null>(['workflow_approval', 'deployment_approval']);
 
-// A piece's pull request and head are saved together. Pieces waiting for workflow approval are still reviewed; any other
-// blocker waits for the requester.
+// A piece's pull request and head are saved together. Pieces waiting for workflow or deployment approval are still reviewed;
+// any other blocker waits for the requester.
 const reviewable = (piece: PieceRecord): piece is Piece => piece.state === 'in_review' && piece.prNumber !== null &&
-  (piece.blocker === null || piece.blocker === 'workflow_approval');
+  (piece.blocker === null || gates.has(piece.blocker));
 const hasVerdict = (round: RoundRecord): round is Reviewed => round.verdict !== null;
 const activeReviewers = (ctx: PhaseContext, piece: Piece) => ctx.store.sessions(ctx.run.id)
   .filter(({ role, pieceId, active }) => role === 'reviewer' && pieceId === piece.pieceId && active);
 
-// Performs a piece effect and returns its ref, or null while the piece waits. A refused effect goes to `refused`.
+// Performs a piece effect and returns its ref, or null while the piece waits. A refused effect goes to `refused`, with a note
+// that names the effect and the provider's code.
 async function effect(ctx: PhaseContext, piece: Piece, kind: EffectKind, subject: string, act: () => Promise<string>,
-  refused: () => void): Promise<string | null> {
+  refused: (note: string) => void): Promise<string | null> {
   const result = await ctx.effects.perform(ctx, { pieceId: piece.pieceId, kind, subject }, act);
-  if (result.status === 'failed') refused();
+  if (result.status === 'failed') refused(refusal({ kind, subject, pieceId: piece.pieceId }, result.code));
   return proceed(ctx, result);
 }
 
@@ -67,46 +74,59 @@ async function changedFiles(ctx: PhaseContext, piece: Piece): Promise<{ files: P
 }
 
 // Approves the workflow runs that GitHub holds on the current head, as the requester, each at most once. A pull request that
-// changes workflows, or whose files can't all be read, leaves them to the requester instead. So does a deployment waiting on
-// the head, which only the requester ever approves.
+// changes workflows, or whose files can't all be read, leaves them to the requester instead: an approved run executes the pull
+// request's own workflows. So does a refused approval. A deployment waiting on the head is only ever the requester's to approve.
 async function approveHeldRuns(ctx: PhaseContext, piece: Piece, held: readonly WorkflowRunInfo[],
   gated: readonly WorkflowRunInfo[]): Promise<void> {
   const { run, store, ports: { github } } = ctx;
-  // The piece waits for the requester, and a note says why when the wait begins.
-  const waitForRequester = (note?: string) => store.atomic(() => {
-    store.updatePiece(run.id, piece.pieceId, { blocker: 'workflow_approval' });
-    if (note !== undefined && piece.blocker !== 'workflow_approval') store.addActivity(run.id, 'note', note, piece.pieceId);
-  });
-  if (held.length === 0 && gated.length === 0) {
-    if (piece.blocker === 'workflow_approval') store.updatePiece(run.id, piece.pieceId, { blocker: null });
-    return;
-  }
-  if (gated.length > 0) waitForRequester(deploymentWait);
-  if (held.length === 0) return;
-  if (touchesWorkflows(await changedFiles(ctx, piece))) return waitForRequester(workflowWait);
+  // The piece waits for the requester on GitHub, or no longer does, and a note says why whenever the reason changes. A refused
+  // approval's wait has no note.
+  const waitFor = (gate: Gate | null, noted = true) => {
+    if (gate === piece.blocker || (gate === null && !gates.has(piece.blocker))) return;
+    store.atomic(() => {
+      store.updatePiece(run.id, piece.pieceId, { blocker: gate });
+      if (gate !== null && noted) store.addActivity(run.id, 'note', gateNotes[gate], piece.pieceId);
+    });
+  };
+  const deployment = gated.length > 0 ? 'deployment_approval' : null;
+  if (held.length === 0) return waitFor(deployment);
+  if (touchesWorkflows(await changedFiles(ctx, piece))) return waitFor('workflow_approval');
   // GitHub lists the files of whatever head is current as it serves them, so the listing clears this head's runs only if
   // this is still the head. Otherwise the next tick checks the new one.
   if ((await github.pull(piece.prNumber))?.headSha !== piece.headSha) return;
+  let refused = false;
   for (const { id } of held) {
     await effect(ctx, piece, 'approve_workflow_run', `approve:${id}:${piece.headSha}`, async () => {
       await github.approveWorkflowRun(id);
       return id;
-    }, () => waitForRequester());
+    }, () => { refused = true; });
   }
+  if (refused) waitFor('workflow_approval', false);
+  else waitFor(deployment);
 }
 
 // The reviewer failed or couldn't start. Retry review needs the reviewer inactive.
-function failReview(ctx: PhaseContext, piece: Piece, reviewerId: string, attempt?: number): void {
+function failReview(ctx: PhaseContext, piece: Piece, reviewerId: string, attempt?: number, note?: string | null): void {
   const { run, store } = ctx;
   store.atomic(() => {
     if (attempt !== undefined) store.updateRound(run.id, piece.pieceId, attempt, { state: 'failed' });
     store.updateSession(reviewerId, { active: false });
     store.updatePiece(run.id, piece.pieceId, { blocker: 'reviewer_failed' });
+    if (note) store.addActivity(run.id, 'note', note, piece.pieceId);
   });
 }
 
 function discard(ctx: PhaseContext, piece: Piece, round: RoundRecord): void {
   ctx.store.updateRound(ctx.run.id, piece.pieceId, round.attempt, { state: 'discarded' });
+}
+
+// The reviewer's instructions for the head it reviews. A run reaches review only once the requester approved a revision.
+function promptFor(ctx: PhaseContext, piece: Piece, headSha: string): string {
+  const approved = ctx.store.revisions(ctx.run.id).find(({ decision }) => decision === 'approve') as RevisionRecord;
+  const { pieceId: id, title, scope, acceptanceChecks, dependsOn } = piece;
+  return reviewerPrompt({
+    piece: { id, title, scope, acceptanceChecks, dependsOn }, planSummary: approved.plan.summary, pullNumber: piece.prNumber, headSha,
+  });
 }
 
 // Starts a reviewer on the pull request's head branch, or confirms that it started, then opens its round. The session and
@@ -119,20 +139,13 @@ async function startRound(ctx: PhaseContext, piece: Piece, pull: PullInfo): Prom
   });
   const sessionId = reviewer.sessionId as string;
   const started = await effect(ctx, piece, 'create_session', `session:${reviewer.id}`, async () => {
-    // A run reaches review only once the requester approved a revision.
-    const approved = store.revisions(run.id).find(({ decision }) => decision === 'approve') as RevisionRecord;
-    const { pieceId: id, title, scope, acceptanceChecks, dependsOn } = piece;
     const { sessionUrl } = await ctx.ports.sessions.start({
       sessionId, branch: pull.headRef, model: reviewer.model, reasoningEffort: reviewer.reasoningEffort,
-      prompt: reviewerPrompt({
-        piece: { id, title, scope, acceptanceChecks, dependsOn }, planSummary: approved.plan.summary, pullNumber: piece.prNumber,
-        headSha: piece.headSha,
-      }),
-      turnId: reviewer.pendingTurnId as string,
+      prompt: promptFor(ctx, piece, piece.headSha), turnId: reviewer.pendingTurnId as string,
     }, ctx.signal);
     store.updateSession(reviewer.id, { sessionUrl });
     return sessionId;
-  }, () => failReview(ctx, piece, reviewer.id));
+  }, (note) => failReview(ctx, piece, reviewer.id, undefined, note));
   if (started === null) return;
   store.addRound({ runId: run.id, pieceId: piece.pieceId, headSha: piece.headSha, reviewerSession: reviewer.id });
 }
@@ -142,19 +155,23 @@ async function startRound(ctx: PhaseContext, piece: Piece, pull: PullInfo): Prom
 async function readVerdict(ctx: PhaseContext, piece: Piece, round: RoundRecord): Promise<Reviewed | null> {
   const { run, store, ports } = ctx;
   const reviewer = store.sessions(run.id).find(({ id }) => id === round.reviewerSession) as SessionRecord;
-  const sessionId = reviewer.sessionId as string;
-  const task = await ports.tasks.task(sessionId);
+  const task = await ports.tasks.task(reviewer.sessionId as string);
   if (task) {
     const measured = pickUsage(task.usage, null);
     store.updateSession(reviewer.id, {
       providerState: task.state, observedAt: ctx.now(), ...(measured && { usageSource: measured.source, usage: measured.usage }),
     });
     if (failedTasks.has(task.state)) {
-      failReview(ctx, piece, reviewer.id, round.attempt);
+      failReview(ctx, piece, reviewer.id, round.attempt, task.error);
       return null;
     }
   }
-  const turn = await ports.sessions.readTurn({ sessionId, turnId: reviewer.pendingTurnId as string }, ctx.signal);
+  const read = await readSessionTurn(ctx, reviewer, task, async () => promptFor(ctx, piece, round.headSha));
+  if (read.refused !== null) {
+    failReview(ctx, piece, reviewer.id, round.attempt, read.refused);
+    return null;
+  }
+  const { turn } = read;
   if (turn.status !== 'ended') {
     const stalled = turn.status === 'missing' || (task !== null && !busyTasks.has(task.state));
     if (stalled && ctx.now() - round.createdAt >= stalledAfterMs) failReview(ctx, piece, reviewer.id, round.attempt);
@@ -188,7 +205,7 @@ async function postFindings(ctx: PhaseContext, piece: Piece, round: RoundRecord)
   });
   const act = async () => (await github.createComment(piece.prNumber, body)).id;
   const commentId = await effect(ctx, piece, 'post_comment', subject, act,
-    () => failReview(ctx, piece, reviewed.reviewerSession, reviewed.attempt));
+    (note) => failReview(ctx, piece, reviewed.reviewerSession, reviewed.attempt, note));
   if (commentId === null) return null;
   store.updateRound(run.id, piece.pieceId, reviewed.attempt, { state: 'posted', commentId });
   return { ...reviewed, state: 'posted', commentId };
@@ -223,10 +240,11 @@ async function actOnVerdict(ctx: PhaseContext, piece: Piece, round: Reviewed, ch
   const text = followUp({ workMode: run.workMode, findings, failingChecks: checks.failing, marker: marker(run.id, subject) });
   const outcome = await ctx.workMode.followUp(ctx, piece, { text, subject });
   if (outcome === 'failed') {
-    // The round ends with its refused follow-up, so the piece is reviewed afresh once it is back in review.
+    // The round ends with its refused follow-up, so the piece is reviewed afresh, with a wait of its own for the checks, once
+    // it is back in review.
     store.atomic(() => {
       store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'failed' });
-      store.updatePiece(run.id, piece.pieceId, { blocker: 'implementer_failed' });
+      store.updatePiece(run.id, piece.pieceId, { blocker: 'implementer_failed', checksWaitStartedAt: null });
     });
   }
   if (outcome !== 'sent') return;
@@ -252,7 +270,7 @@ async function review(ctx: PhaseContext, stored: Piece): Promise<void> {
     checkRuns: await github.checkRuns(piece.headSha), statuses: await github.statuses(piece.headSha), heldRuns: held.length,
     gatedRuns: gated.length, runningRuns: runningRunsFor(runs, piece.headSha).length,
   });
-  store.updatePiece(run.id, piece.pieceId, { checks: checks.state });
+  store.updatePiece(run.id, piece.pieceId, { checks: checks.state, checksPassed: checks.passed, checksTotal: checks.total });
   const round = store.rounds(run.id, piece.pieceId)
     .find(({ headSha, state }) => headSha === piece.headSha && headRounds.has(state));
   if (!round) return startRound(ctx, piece, pull);

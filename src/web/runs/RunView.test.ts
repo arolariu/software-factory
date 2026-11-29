@@ -76,7 +76,8 @@ function awaiting(revision: number, requestChanges: Availability = available): D
 function piece(id: string, title: string, patch: Partial<Piece> = {}): Piece {
   return {
     id, ordinal: 1, title, state: 'filed', blocker: null, dependsOn: [], label: null, issue: null, pr: null, checks: null,
-    round: 0, openFindings: null, actions: { retryPiece: unavailable('NOT_NEEDED'), retryReview: unavailable('NOT_NEEDED') }, ...patch,
+    checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null,
+    actions: { retryPiece: unavailable('NOT_NEEDED'), retryReview: unavailable('NOT_NEEDED') }, ...patch,
   };
 }
 
@@ -241,6 +242,46 @@ it('retries a piece and a review', async () => {
     { url: '/api/runs/run-1/actions', body: { requestId: expect.stringMatching(uuid), action: 'retry_review', pieceId: 'p2' } },
   ]);
   expect(target.textContent).not.toContain('Plan v');
+});
+
+it('shows check counts, the latest verdict, what stays unresolved and why a piece is blocked', async () => {
+  const finding = (path: string, summary: string, line?: number) =>
+    ({ severity: 'medium' as const, path, ...(line !== undefined && { line }), summary });
+  show([runDetail({ pieces: [
+    piece('p1', 'Page cursor encoding', {
+      state: 'ready', issue: issue(57), pr: pr(61), checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0,
+      review: { verdict: 'approve', findings: [] },
+    }),
+    piece('p2', 'Import batching', {
+      ordinal: 2, state: 'ready', issue: issue(58), pr: pr(62), checks: 'failed', checkCounts: { passed: 3, total: 4 }, round: 2,
+      openFindings: 3, review: { verdict: 'changes_requested', findings: [
+        finding('src/batch.ts', 'Writes batches of 501 <b>rows</b>.', 12), finding('docs/import.md', 'The guide names no batch size.'),
+      ] },
+    }),
+    piece('p3', 'Docs for large imports', {
+      ordinal: 3, state: 'failed', blocker: 'implementer_failed', label: 'The implementer failed', issue: issue(59),
+      blockerNote: 'The session timed out.', actions: { retryPiece: available, retryReview: unavailable('NOT_NEEDED') },
+    }),
+    piece('p4', 'Cache warmup', {
+      ordinal: 4, state: 'in_review', issue: issue(60), pr: pr(64), checks: 'awaiting_approval', checkCounts: { passed: 0, total: 0 },
+      review: { verdict: 'changes_requested', findings: [finding('src/cache.ts', 'The cache never expires.')] },
+    }),
+  ] })]);
+  const pieces = page.getByRole('list', { name: 'Pieces' });
+  await expect.element(pieces).toBeVisible();
+  const rows = pieces.getByRole('listitem').elements().filter((item) => item.parentElement?.getAttribute('aria-labelledby'));
+  expect(lines(rows)).toEqual([
+    '#57 Page cursor encoding Ready PR #61 round 1 of 2 Review approved Checks 4/4 passed',
+    expect.stringMatching(/^#58 Import batching Ready PR #62 round 2 of 2 Changes requested Checks 3\/4 passed 3 open findings medium/),
+    '#59 Docs for large imports The implementer failed The session timed out. Retry piece',
+    '#60 Cache warmup In review PR #64 Changes requested Checks awaiting approval',
+  ]);
+  const unresolved = page.getByRole('list', { name: 'Unresolved in Import batching' });
+  expect(lines(unresolved.getByRole('listitem').elements())).toEqual([
+    'medium · src/batch.ts:12 · Writes batches of 501 <b>rows</b>.', 'medium · docs/import.md · The guide names no batch size.',
+  ]);
+  expect(target.querySelector('b')).toBeNull();
+  expect(target.textContent).not.toContain('The cache never expires.');
 });
 
 it('confirms before stopping', async () => {

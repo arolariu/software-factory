@@ -7,8 +7,8 @@ import type { RunStore } from '../persistence/run-store.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
 import {
-  runLimits, type AgentTaskState, type PieceRecord, type RevisionRecord, type RunRecord, type RunState, type SessionRecord,
-  type SessionRole,
+  runLimits, type ActivityRecord, type AgentTaskState, type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
+  type RunRecord, type RunState, type SessionRecord, type SessionRole,
 } from './types.js';
 import { totalUsage } from './usage.js';
 
@@ -19,18 +19,40 @@ type Cursor = { createdAt: number; id: string };
 
 const defaultLimit = 50;
 const activityLimit = 30;
+const maxFindings = 20;
 const everyRun = Number.MAX_SAFE_INTEGER;
 const needsRequester = new Set<RunState>(['needs_attention', 'needs_auth', 'needs_recovery']);
 const openRounds = new Set(['reviewing', 'posted']);
 const sessionStates = new Map<AgentTaskState, Session['state']>([
   ['queued', 'queued'], ['in_progress', 'running'], ['waiting_for_user', 'waiting_input'],
 ]);
+// The session whose failure a blocker reports.
+const failedRoles: Partial<Record<PieceBlocker, SessionRole>> = { implementer_failed: 'implementer', reviewer_failed: 'reviewer' };
 const iso = (at: number) => new Date(at).toISOString();
 
 function planView({ revision, plan, decision, feedback }: RevisionRecord): NonNullable<Detail['plan']> {
   const pieces = plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
     ({ id, title, scope, acceptanceChecks, dependsOn }));
   return { revision, summary: plan.summary, pieces, decision, feedback };
+}
+
+// The latest verdict on the piece, with its findings but not their suggestions.
+function reviewView(rounds: readonly RoundRecord[]): Detail['pieces'][number]['review'] {
+  const verdict = rounds.findLast((round) => round.verdict !== null)?.verdict;
+  if (!verdict) return null;
+  const findings = verdict.findings.slice(0, maxFindings)
+    .map(({ severity, path, line, summary }) => ({ severity, path, ...(line !== undefined && { line }), summary }));
+  return { verdict: verdict.verdict, findings };
+}
+
+// What the factory noted about why the piece's implementer or reviewer failed, such as the error GitHub reported. A note counts
+// only for the current attempt: recorded since its session was created, or since the retry that resumed it.
+function blockerNote(piece: PieceRecord, sessions: readonly SessionRecord[], note: ActivityRecord | undefined): string | null {
+  const role = piece.blocker === null ? undefined : failedRoles[piece.blocker];
+  if (role === undefined || note === undefined) return null;
+  const started = Math.max(role === 'implementer' ? piece.assignedAt ?? 0 : 0,
+    ...sessions.filter((session) => session.role === role && session.pieceId === piece.pieceId).map(({ createdAt }) => createdAt));
+  return note.occurredAt >= started ? note.label : null;
 }
 
 function sessionView(run: RunRecord, session: SessionRecord): Detail['sessions'][number] {
@@ -91,11 +113,13 @@ export function createRunReads(deps: {
     };
   }
 
-  function pieceView(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[]):
-    Detail['pieces'][number] {
+  function pieceView(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[],
+    notes: ReadonlyMap<string, ActivityRecord>): Detail['pieces'][number] {
     const active = (role: SessionRole) =>
       sessions.some((session) => session.active && session.role === role && session.pieceId === piece.pieceId);
-    const reviewing = store.rounds(run.id, piece.pieceId).some(({ state }) => openRounds.has(state));
+    const rounds = store.rounds(run.id, piece.pieceId);
+    const reviewing = rounds.some(({ state }) => openRounds.has(state));
+    const { checksPassed: passed, checksTotal: total } = piece;
     return {
       id: piece.pieceId, ordinal: piece.ordinal, title: piece.title, state: piece.state, blocker: piece.blocker,
       dependsOn: piece.dependsOn, label: pieceLabel(piece, pieces, run.workMode),
@@ -103,8 +127,11 @@ export function createRunReads(deps: {
       pr: piece.prNumber === null || piece.prUrl === null || piece.headSha === null ? null
         : { number: piece.prNumber, url: piece.prUrl, headSha: piece.headSha },
       checks: piece.checks,
+      checkCounts: passed === null || total === null ? null : { passed, total },
       round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
       openFindings: piece.openFindings,
+      review: reviewView(rounds),
+      blockerNote: blockerNote(piece, sessions, notes.get(piece.pieceId)),
       actions: pieceActions({ run, piece, implementerActive: active('implementer'), reviewerActive: active('reviewer'), now: now() }),
     };
   }
@@ -127,6 +154,7 @@ export function createRunReads(deps: {
       const revisions = store.revisions(runId);
       const pieces = store.pieces(runId);
       const sessions = store.sessions(runId);
+      const notes = store.latestNotes(runId);
       const latest = revisions.at(-1);
       const previous = revisions.at(-2);
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
@@ -139,7 +167,7 @@ export function createRunReads(deps: {
         plan: latest ? planView(latest) : null,
         previousPlan: previous ? planView(previous) : null,
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
-        pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions)),
+        pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes)),
         sessions: sessions.map((session) => sessionView(run, session)),
         actions: runActions({ run, revisions, pieces }),
         activity: store.activity(runId, activityLimit)
@@ -151,8 +179,8 @@ export function createRunReads(deps: {
       const run = store.activeRunForIssue(repoId, workItemKey);
       return visible(requester, run) ? run.id : null;
     },
-    // Plans awaiting approval lead. A piece waiting for workflow approval then stands in for its implementer, and every other
-    // session shows while its task is queued, running or waiting for the requester.
+    // Plans awaiting approval lead. A piece waiting for workflow or deployment approval then stands in for its implementer, and
+    // every other session shows while its task is queued, running or waiting for the requester.
     activeSessions(requester: Requester): Session[] {
       const approvals: Session[] = [];
       const working: Session[] = [];
@@ -166,7 +194,7 @@ export function createRunReads(deps: {
         const pieces = store.pieces(run.id);
         const sessions = store.sessions(run.id);
         const replaced = new Set<string>();
-        for (const piece of pieces.filter(({ blocker }) => blocker === 'workflow_approval')) {
+        for (const piece of pieces.filter(({ blocker }) => blocker === 'workflow_approval' || blocker === 'deployment_approval')) {
           const implementer = sessions.findLast((session) => session.role === 'implementer' && session.pieceId === piece.pieceId);
           const taskId = implementer?.id ?? `${run.id}:${piece.pieceId}`;
           replaced.add(taskId);

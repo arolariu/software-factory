@@ -28,6 +28,8 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
   const markOutcome = db.prepare("UPDATE run_effects SET state=?,problem_code=?,updated_at=? WHERE id=? AND state='in_flight'");
   const markReserved = db.prepare(`UPDATE run_effects SET state='reserved',problem_code=NULL,updated_at=?
     WHERE id=? AND state IN ('in_flight','uncertain','failed')`);
+  const markDeferred = db.prepare(`UPDATE run_effects SET state='reserved',problem_code=NULL,attempts=attempts-1,updated_at=?
+    WHERE id=? AND state='in_flight'`);
   const markAbandoned = db.prepare(`UPDATE run_effects SET state='failed',problem_code=?,updated_at=?
     WHERE id=? AND state IN ('in_flight','uncertain')`);
   const unsettled = db.prepare<[string], EffectRow>(`SELECT * FROM run_effects
@@ -53,6 +55,9 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
     uncertain(id: string, problemCode: string): void { markOutcome.run('uncertain', problemCode, now(), id); },
     fail(id: string, problemCode: string): void { markOutcome.run('failed', problemCode, now(), id); },
     release(id: string): void { markReserved.run(now(), id); },
+    // Returns an attempt that the provider turned away before acting (a rate limit, or grants that no longer act for the
+    // requester) to its reservation without counting it: only attempts whose outcome went uncertain count.
+    defer(id: string): void { markDeferred.run(now(), id); },
     // Concludes an effect whose outcome stayed unknown too long, as if it had failed; only a release acts on it again.
     abandon(id: string, problemCode: string): void { markAbandoned.run(problemCode, now(), id); },
     find,

@@ -14,7 +14,8 @@ export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attention
   | 'planCorrectionUsed' | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
-export type SessionPatch = Partial<Pick<SessionRecord, 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt' | 'active' | 'usageSource' | 'usage'>>;
+export type SessionPatch = Partial<Pick<SessionRecord, 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
+  | 'readMarker' | 'turnEndedAt' | 'active' | 'usageSource' | 'usage'>>;
 export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId'>;
 export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'>>;
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
@@ -37,13 +38,14 @@ type PieceRow = {
   run_id: string; piece_id: string; ordinal: number; title: string; scope: string; acceptance_checks: string; depends_on: string;
   state: PieceState; blocker: PieceRecord['blocker']; issue_number: number | null; issue_id: string | null; issue_url: string | null;
   pr_number: number | null; pr_url: string | null; head_sha: string | null; head_ref: string | null; rounds_used: number;
-  open_findings: number | null; checks: PieceRecord['checks']; checks_wait_started_at: number | null; assigned_at: number | null;
-  attempts: number; updated_at: number;
+  open_findings: number | null; checks: PieceRecord['checks']; checks_passed: number | null; checks_total: number | null;
+  checks_wait_started_at: number | null; assigned_at: number | null; attempts: number; updated_at: number;
 };
 type SessionRow = {
   id: string; run_id: string; piece_id: string | null; role: SessionRole; work_mode: WorkMode; model: string;
   reasoning_effort: string | null; session_id: string | null; session_url: string | null; head_sha: string | null;
-  pending_turn_id: string | null; provider_state: SessionRecord['providerState']; observed_at: number | null; active: number;
+  pending_turn_id: string | null; provider_state: SessionRecord['providerState']; observed_at: number | null;
+  read_marker: number | null; turn_ended_at: number | null; active: number;
   usage_source: SessionRecord['usageSource']; ai_credits: number | null; premium_requests: number | null;
   created_at: number; updated_at: number;
 };
@@ -82,14 +84,14 @@ const toPiece = (row: PieceRow): PieceRecord => ({
   acceptanceChecks: JSON.parse(row.acceptance_checks) as string[], dependsOn: JSON.parse(row.depends_on) as string[],
   state: row.state, blocker: row.blocker, issueNumber: row.issue_number, issueId: row.issue_id, issueUrl: row.issue_url,
   prNumber: row.pr_number, prUrl: row.pr_url, headSha: row.head_sha, headRef: row.head_ref, roundsUsed: row.rounds_used,
-  openFindings: row.open_findings, checks: row.checks, checksWaitStartedAt: row.checks_wait_started_at,
-  assignedAt: row.assigned_at, attempts: row.attempts, updatedAt: row.updated_at,
+  openFindings: row.open_findings, checks: row.checks, checksPassed: row.checks_passed, checksTotal: row.checks_total,
+  checksWaitStartedAt: row.checks_wait_started_at, assignedAt: row.assigned_at, attempts: row.attempts, updatedAt: row.updated_at,
 });
 const toSession = (row: SessionRow): SessionRecord => ({
   id: row.id, runId: row.run_id, pieceId: row.piece_id, role: row.role, workMode: row.work_mode, model: row.model,
   reasoningEffort: row.reasoning_effort, sessionId: row.session_id, sessionUrl: row.session_url, headSha: row.head_sha,
-  pendingTurnId: row.pending_turn_id, providerState: row.provider_state, observedAt: row.observed_at, active: row.active === 1,
-  usageSource: row.usage_source,
+  pendingTurnId: row.pending_turn_id, providerState: row.provider_state, observedAt: row.observed_at,
+  readMarker: row.read_marker, turnEndedAt: row.turn_ended_at, active: row.active === 1, usageSource: row.usage_source,
   usage: row.usage_source === null ? null : { aiCredits: row.ai_credits, premiumRequests: row.premium_requests },
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
@@ -125,7 +127,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       AND (@createdAt IS NULL OR created_at<@createdAt OR (created_at=@createdAt AND id>@id))
     ORDER BY created_at DESC,id LIMIT @limit`);
   const due = db.prepare<[number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
-      AND state NOT IN ('awaiting_approval','needs_recovery') AND (state<>'needs_attention' OR attention_code='PIECES_BLOCKED')
+      AND state NOT IN ('awaiting_approval','needs_recovery')
+      AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
       AND next_poll_at<=?
     ORDER BY next_poll_at,created_at,id LIMIT 1`);
   const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
@@ -144,8 +147,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const pieceRows = db.prepare<[string], PieceRow>('SELECT * FROM run_pieces WHERE run_id=? ORDER BY ordinal');
   const pieceRow = db.prepare<[string, string], PieceRow>('SELECT * FROM run_pieces WHERE run_id=? AND piece_id=?');
   const writePiece = db.prepare(`UPDATE run_pieces SET state=?,blocker=?,issue_number=?,issue_id=?,issue_url=?,pr_number=?,pr_url=?,
-    head_sha=?,head_ref=?,rounds_used=?,open_findings=?,checks=?,checks_wait_started_at=?,assigned_at=?,attempts=?,updated_at=?
-    WHERE run_id=? AND piece_id=?`);
+    head_sha=?,head_ref=?,rounds_used=?,open_findings=?,checks=?,checks_passed=?,checks_total=?,checks_wait_started_at=?,
+    assigned_at=?,attempts=?,updated_at=? WHERE run_id=? AND piece_id=?`);
   const sessionRows = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,rowid');
   const sessionRow = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE id=?');
   const activeSessionRow = db.prepare<[string, SessionRole, string | null], SessionRow>(`SELECT * FROM run_sessions
@@ -154,7 +157,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     reasoning_effort,session_id,head_sha,pending_turn_id,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)
     ON CONFLICT DO NOTHING RETURNING *`);
   const writeSession = db.prepare(`UPDATE run_sessions SET session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
-    observed_at=?,active=?,usage_source=?,ai_credits=?,premium_requests=?,updated_at=? WHERE id=?`);
+    observed_at=?,read_marker=?,turn_ended_at=?,active=?,usage_source=?,ai_credits=?,premium_requests=?,updated_at=? WHERE id=?`);
   const roundRows = db.prepare<[string, string], RoundRow>('SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt');
   const roundRow = db.prepare<[string, string, number], RoundRow>(
     'SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? AND attempt=?');
@@ -167,6 +170,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     WHERE run_id=? AND piece_id=? AND attempt=?`);
   const insertActivity = db.prepare('INSERT INTO run_activity (run_id,piece_id,kind,label,occurred_at) VALUES (?,?,?,?,?)');
   const activityRows = db.prepare<[string, number], ActivityRow>('SELECT * FROM run_activity WHERE run_id=? ORDER BY id DESC LIMIT ?');
+  const latestNoteRows = db.prepare<[string, string], ActivityRow>(`SELECT * FROM run_activity WHERE run_id=? AND id IN
+    (SELECT max(id) FROM run_activity WHERE run_id=? AND kind='note' AND piece_id IS NOT NULL GROUP BY piece_id)`);
   const defaultsRow = db.prepare<[string], { work_mode: WorkMode | null; implementer_model: string | null; reviewer_model: string | null }>(
     'SELECT work_mode,implementer_model,reviewer_model FROM run_defaults WHERE user_id=?');
   const upsertDefaults = db.prepare(`INSERT INTO run_defaults (user_id,work_mode,implementer_model,reviewer_model,updated_at)
@@ -224,8 +229,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (!row || (expected && !expected.includes(row.state))) return false;
     const next = { ...toPiece(row), ...patch };
     writePiece.run(next.state, next.blocker, next.issueNumber, next.issueId, next.issueUrl, next.prNumber, next.prUrl, next.headSha,
-      next.headRef, next.roundsUsed, next.openFindings, next.checks, next.checksWaitStartedAt, next.assignedAt, next.attempts, now(),
-      runId, pieceId);
+      next.headRef, next.roundsUsed, next.openFindings, next.checks, next.checksPassed, next.checksTotal, next.checksWaitStartedAt,
+      next.assignedAt, next.attempts, now(), runId, pieceId);
     return true;
   });
   const updateSession = db.transaction((id: string, patch: SessionPatch) => {
@@ -233,8 +238,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (!row) return;
     const next = { ...toSession(row), ...patch };
     const usage = next.usage ?? { aiCredits: null, premiumRequests: null };
-    writeSession.run(next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, Number(next.active),
-      next.usageSource, usage.aiCredits, usage.premiumRequests, now(), id);
+    writeSession.run(next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
+      next.turnEndedAt, Number(next.active), next.usageSource, usage.aiCredits, usage.premiumRequests, now(), id);
   });
   const updateRound = db.transaction((runId: string, pieceId: string, attempt: number, patch: RoundPatch) => {
     const row = roundRow.get(runId, pieceId, attempt);
@@ -319,6 +324,10 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     updateRound: updateRound.immediate,
     addActivity,
     activity(runId: string, limit: number): ActivityRecord[] { return activityRows.all(runId, limit).map(toActivity); },
+    // The latest note recorded for each of the run's pieces, by piece ID.
+    latestNotes(runId: string): Map<string, ActivityRecord> {
+      return new Map(latestNoteRows.all(runId, runId).map((row) => [row.piece_id as string, toActivity(row)]));
+    },
     runDefaults(userId: string): RunDefaults | undefined {
       const row = defaultsRow.get(userId);
       return row && { workMode: row.work_mode, implementerModel: row.implementer_model, reviewerModel: row.reviewer_model };

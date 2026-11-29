@@ -44,7 +44,10 @@ export function createRuns(deps: {
   });
   const commands = createRunCommands({ store, effects, capabilities, access: identity.readGrant, requestKey, now });
   const reads = createRunReads({ store, effects, access: identity.readGrant, cursorKey, now });
-  const engine = createRunEngine({ store, effects, access, workModes: createWorkMode, now });
+  const engine = createRunEngine({
+    store, effects, access, workModes: createWorkMode, now,
+    offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
+  });
 
   const port: NonNullable<PortalModules['runs']> = {
     options: capabilities.options,

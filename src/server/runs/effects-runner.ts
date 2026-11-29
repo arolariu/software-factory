@@ -20,6 +20,8 @@ export interface EffectsRunner {
   settle(ctx: PhaseContext): Promise<EffectRecord[]>;   // returns uncertain effects whose reconciliation was 'unknown'
   // Concludes an effect whose outcome stayed unknown too long as failed (PROVIDER_ERROR), so nothing waits on it any more.
   abandon(effect: EffectRecord): void;
+  // When the effect was confirmed, or null while it isn't. A confirmed effect never changes again.
+  confirmedAt(ctx: PhaseContext, kind: EffectKind, subject: string): number | null;
 }
 type Named = Pick<EffectRecord, 'kind' | 'subject' | 'pieceId'>;
 
@@ -32,6 +34,8 @@ export class RunStopping extends Error {
 
 // An unresolved effect waits this long after its last update before reconciliation looks it up.
 export const reconcileDelayMs = 10_000;
+// An effect proven absent after this many attempts whose outcome went uncertain fails instead of being retried.
+export const maxUncertainAttempts = 3;
 const haltedStates = new Set<RunState>([...terminalRunStates, 'stopping']);
 const markerWindowMs = 300_000;
 const refusals = new Set<string>(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'CAPABILITY_UNAVAILABLE']);
@@ -150,16 +154,16 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       return { status: 'failed', code: failure.code };
     }
     if (failure.code === 'RATE_LIMITED') {
-      effects.release(effect.id);
+      effects.defer(effect.id);
       return { status: 'deferred', retryAfter: retryAfterSeconds(failure) };
     }
     if (rejectedGrants.has(failure.code)) {
-      effects.release(effect.id);
+      effects.defer(effect.id);
       throw new RunAccessLost('REAUTH_REQUIRED');
     }
     // A resume checks the Copilot login before it sends anything; a start may also refuse after creating its session.
     if (failure.code === 'ACCESS_UNVERIFIED' && effect.kind === 'resume_session') {
-      effects.release(effect.id);
+      effects.defer(effect.id);
       throw new RunAccessLost('ACCOUNT_CHANGED');
     }
     // Aborts, timeouts and lost responses leave the outcome unknown.
@@ -167,19 +171,24 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     return { status: 'uncertain', effect: effects.find(effect.runId, effect.kind, effect.subject) as EffectRecord };
   }
 
+  // An effect proven absent is released for another attempt, until its uncertain attempts reach the cap: it then fails, as
+  // an abandoned effect does, and its phase takes the refused path.
   async function reconcile(ctx: PhaseContext, effect: EffectRecord): Promise<'confirmed' | 'absent' | 'unknown'> {
     let ref: string | null;
     try {
       ref = await lookup(ctx, effect);
     } catch (error) {
+      // The worker is shutting down, so the lookup proves nothing: the engine ends the tick quietly.
+      if (ctx.signal?.aborted) throw error;
       const lost = lostAccess(error);
       if (lost) throw new RunAccessLost(lost);
       if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') throw error;
       return 'unknown';
     }
     store.atomic(() => {
-      if (ref === null) effects.release(effect.id);
-      else confirmed(ctx, effect, ref);
+      if (ref !== null) confirmed(ctx, effect, ref);
+      else if (effect.attempts >= maxUncertainAttempts) effects.abandon(effect.id, 'PROVIDER_ERROR');
+      else effects.release(effect.id);
       if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
     });
     return ref === null ? 'absent' : 'confirmed';
@@ -213,6 +222,10 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     },
     abandon(effect) {
       effects.abandon(effect.id, 'PROVIDER_ERROR');
+    },
+    confirmedAt(ctx, kind, subject) {
+      const effect = effects.find(ctx.run.id, kind, subject);
+      return effect?.state === 'confirmed' ? effect.updatedAt : null;
     },
   };
 }

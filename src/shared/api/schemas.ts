@@ -74,7 +74,7 @@ const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'wa
 const pieceState = names('pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged',
   'closed', 'failed', 'needs_recovery');
 const pieceBlocker = names('implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
-  'prerequisite_closed', 'workflow_approval');
+  'prerequisite_closed', 'workflow_approval', 'deployment_approval');
 const agentState = names('queued', 'in_progress', 'completed', 'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled');
 const modelName = Type.String({ minLength: 1, maxLength: 128 });
 const modelChoice = object({ model: modelName, reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 32 })) });
@@ -259,7 +259,17 @@ export const ApiSchemas = {
       label: nullable(text), issue: nullable(object({ number: count, url })),
       pr: nullable(object({ number: count, url, headSha: nonempty })),
       checks: nullable(names('awaiting_approval', 'none', 'pending', 'passed', 'failed')),
+      checkCounts: nullable(object({ passed: count, total: count })),
       round: count, openFindings: nullable(count),
+      // The latest round's verdict, and what it found.
+      review: nullable(object({
+        verdict: names('approve', 'changes_requested'),
+        findings: Type.Array(object({
+          severity: names('high', 'medium', 'low'), path: text, line: Type.Optional(Type.Integer({ minimum: 1 })), summary: text,
+        }), { maxItems: 20 }),
+      })),
+      // What the factory noted about why the implementer or the reviewer failed, such as the error GitHub reported.
+      blockerNote: nullable(text),
       actions: object({ retryPiece: availability, retryReview: availability }),
     })),
     sessions: Type.Array(object({

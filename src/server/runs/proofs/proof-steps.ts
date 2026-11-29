@@ -1,6 +1,6 @@
 import { ApiFailure } from '../../http/problems.js';
 import type { CloudEvent } from '../../tasks/cloud-launch.js';
-import { classifyChecks, heldRunsFor, isHeldRun, runningRunsFor, touchesWorkflows } from '../checks.js';
+import { classifyChecks, gatedRunsFor, heldRunsFor, isHeldRun, runningRunsFor, touchesWorkflows } from '../checks.js';
 import { isCopilotLogin, linkEvidence } from '../evidence.js';
 import { followUp, implementerInstructions, marker, pieceIssueBody, plannerPrompt, reviewerPrompt } from '../instructions.js';
 import { parsePlan } from '../plan.js';
@@ -154,9 +154,15 @@ async function checksState(github: GitHubPort, headSha: string, runs: readonly W
   const checkRuns = await github.checkRuns(headSha);
   const statuses = await github.statuses(headSha);
   return classifyChecks({
-    checkRuns, statuses, heldRuns: heldRunsFor(runs, headSha).length, runningRuns: runningRunsFor(runs, headSha).length,
+    checkRuns, statuses, heldRuns: heldRunsFor(runs, headSha).length, gatedRuns: gatedRunsFor(runs, headSha).length,
+    runningRuns: runningRunsFor(runs, headSha).length,
   }).state;
 }
+
+// Which signal holds a run: an action_required conclusion or status, which the factory may approve, or a waiting deployment,
+// which it never approves.
+const holdSignal = (run: WorkflowRunInfo) =>
+  run.conclusion === 'action_required' ? 'conclusion' : run.status === 'action_required' ? 'status' : 'waiting';
 
 // The shape of one turn in a session's events: types, counts and order only, never content.
 function turnShape(events: readonly CloudEvent[], turnId: string, text: string) {
@@ -405,12 +411,19 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
     const before = await readOpenPull(probe, found.pull.number);
     probe.note({ headBefore: before.headSha });
     probe.step(`mentioning @copilot on pull request #${found.pull.number}`);
+    const followedUpAt = ctx.now();
     const comment = await github.createComment(found.pull.number, followUp({
       workMode: 'github_managed', findings: [addLine('proof-5', 'Revised after a comment.')], failingChecks: [],
       marker: marker(probe.runId, 'mention:proof-5:1'),
     }));
     probe.note({ commentId: comment.id });
     await headMoved(probe, found.pull.number, before.headSha);
+    // Evidence only: GitHub may take the follow-up up in the task it created for the assignment, or in a new task on the pull
+    // request, which the engine then has to find.
+    const newer = await probe.until('the tasks created since the @copilot comment', async () =>
+      (await tasks.tasksSince(ctx.viewer.id, followedUpAt - assignmentSkewMs))
+        .filter(({ id, pullNumbers }) => id !== found.task.id && pullNumbers.includes(found.pull.number)));
+    probe.note({ sameTask: newer.length === 0 });
     // Checked last, so a run also learns whether the @copilot follow-up works.
     check(!modelObservable || observedModels.includes(ctx.model),
       `Copilot's task ran ${observedModels.join(', ')}, not the requested ${ctx.model}`);
@@ -452,6 +465,8 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
         ? [{ role, ratio: Math.max(sdk, credits) / Math.min(sdk, credits) }] : [];
     });
     probe.note({ unitsCompared: compared.length });
+    // The comparison is the only check of the SDK's conversion to credits, so a run without one proves nothing about it.
+    check(compared.length > 0, "No session reported usage from both sources, so the credit units weren't compared");
     const differing = compared.filter(({ ratio }) => ratio > maxCreditRatio).map(({ role }) => role);
     check(differing.length === 0, `The tasks API and SDK credits differ more than ${maxCreditRatio}-fold for: ${differing.join(', ')}`);
   }),
@@ -550,21 +565,24 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
     const prNumber = priorNumber(prior, 5, 'prNumber') ?? priorNumber(prior, 2, 'prNumber');
     check(prNumber !== null, 'Proof 10 needs the Copilot pull request of Proof 5 or Proof 2; run one of them first');
     probe.note({ prNumber });
-    const { headSha, runs, held } = await probe.until(`a held workflow run on pull request #${prNumber}`, async () => {
+    const { headSha, runs, held, gated } = await probe.until(`a held workflow run on pull request #${prNumber}`, async () => {
       const pull = await github.pull(prNumber);
       check(pull !== null && pull.state === 'open', `Pull request #${prNumber} is gone or closed`);
       const current = await github.workflowRuns(pull.headSha);
       const heldNow = heldRunsFor(current, pull.headSha);
-      return heldNow.length > 0 ? { headSha: pull.headSha, runs: current, held: heldNow } : null;
+      const gatedNow = gatedRunsFor(current, pull.headSha);
+      return heldNow.length + gatedNow.length > 0 ? { headSha: pull.headSha, runs: current, held: heldNow, gated: gatedNow } : null;
     });
-    const [run] = held as [WorkflowRunInfo, ...WorkflowRunInfo[]];
+    const [run] = [...held, ...gated] as [WorkflowRunInfo, ...WorkflowRunInfo[]];
     probe.note({
-      headSha, heldRuns: held.length, workflowRunId: run.id, runUrl: run.url, status: run.status, conclusion: run.conclusion,
-      event: run.event, heldBy: run.conclusion === 'action_required' ? 'conclusion' : 'status',
+      headSha, heldRuns: held.length, gatedRuns: gated.length, workflowRunId: run.id, runUrl: run.url, status: run.status,
+      conclusion: run.conclusion, event: run.event, heldBy: holdSignal(run),
     });
+    check(held.length > 0, `Pull request #${prNumber}'s runs only wait as deployments, which Software Factory never approves`);
     probe.step('reading the checks on the held head');
     const before = await checksState(github, headSha, runs);
     probe.note({ checksBeforeApproval: before });
+    check(before === 'awaiting_approval', `The checks read ${before} while the runs were held`);
     probe.step(`reading the files of pull request #${prNumber}`);
     const touches = touchesWorkflows(await github.pullFiles(prNumber));
     probe.note({ touchesWorkflows: touches });
@@ -589,9 +607,10 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
       probe.note({ checksStates: seen.join(',') });
       return runningRunsFor(current, headSha).length === 0 ? { runs: current, state } : null;
     });
-    // Copilot's own agent runs (event "dynamic") aren't CI.
+    // Copilot's own agent runs (event "dynamic") aren't CI, and a deployment still waiting holds the checks for the requester.
     const ci = settled.runs.filter(({ event }) => event !== 'dynamic');
-    const expected = ci.every(({ conclusion }) => succeeded.includes(conclusion)) ? 'passed' : 'failed';
+    const expected = gatedRunsFor(settled.runs, headSha).length > 0 ? 'awaiting_approval'
+      : ci.every(({ conclusion }) => succeeded.includes(conclusion)) ? 'passed' : 'failed';
     probe.note({ checksAfterRuns: settled.state });
     check(settled.state === expected, `The checks read ${settled.state} after the runs concluded ${expected}`);
   }),

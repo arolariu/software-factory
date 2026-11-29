@@ -4,13 +4,14 @@ import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects, type RunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type RunStore } from '../persistence/run-store.js';
+import { reconcileDelayMs } from './effects-runner.js';
 import { createRunEngine, pollMs } from './engine.js';
 import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
 import { marker, plannerPrompt, plannerRevisionPrompt } from './instructions.js';
 import type { Phase, WorkModeStrategy } from './phase.js';
 import { planning } from './phases/planning.js';
 import {
-  RunAccessLost, type AgentTask, type EffectKind, type PieceState, type Plan, type RunAccess, type WorkMode,
+  RunAccessLost, type AgentTask, type EffectKind, type PieceState, type Plan, type RunAccess, type RunRecord, type WorkMode,
 } from './types.js';
 
 const databases: SQLite.Database[] = [];
@@ -50,6 +51,7 @@ function fixture(phases: Partial<Record<PhaseName, Phase>> = {}) {
   const ports = createFakePorts();
   ports.state.now = now;
   const open = vi.fn<RunAccess['open']>(async () => ports);
+  const offered = vi.fn((_run: RunRecord) => true);
   const workModes = vi.fn((_mode: WorkMode) => strategy);
   const injected = {
     planning: vi.fn<Phase>(async () => {}), filing: vi.fn<Phase>(async () => {}),
@@ -57,9 +59,9 @@ function fixture(phases: Partial<Record<PhaseName, Phase>> = {}) {
   };
   let ids = 0;
   const engine = createRunEngine({
-    store, effects, access: { open }, workModes, now, newId: () => `id-${++ids}`, phases: injected,
+    store, effects, access: { open }, offered, workModes, now, newId: () => `id-${++ids}`, phases: injected,
   });
-  return { db, clock, store, effects, ports, open, workModes, phases: injected, engine, run: seedRun(db, store) };
+  return { db, clock, store, effects, ports, open, offered, workModes, phases: injected, engine, run: seedRun(db, store) };
 }
 
 function approve(store: RunStore, runId: string) {
@@ -349,7 +351,7 @@ it('blocks needs_recovery naming an effect that cannot be reconciled', async () 
   const { engine, store, effects, ports, clock, phases, run } = fixture();
   approve(store, run.id);
   uncertain(effects, run.id, null, 'create_issue', 'issue:p2');
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   ports.fault('github.findIssueByMarker', 'refuse', 'PROVIDER_ERROR');
 
   await engine.runNext();
@@ -365,7 +367,7 @@ it('keeps the old generation while an effect made under it cannot be reconciled'
   const { engine, store, effects, ports, open, clock, phases, run } = fixture();
   approve(store, run.id);
   uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   open.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
   ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
 
@@ -386,7 +388,7 @@ it('blocks only the piece whose effect cannot be reconciled', async () => {
   work(store, run.id, ['implementing', 'blocked']);
   store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
   uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
 
   await engine.runNext();
@@ -413,7 +415,7 @@ it('moves a working run to the state its pieces imply', async () => {
     states.forEach((state, index) => store.updatePiece(run.id, `p${index + 1}`, { state }));
     await engine.runNext();
     expect(store.run(run.id)?.state).toBe(expected);
-    clock.now += pollMs.active;
+    clock.now = store.run(run.id)!.nextPollAt;
   }
   expect(order).toEqual(steps.flatMap(() => ['implementing', 'reviewing']));
   expect(store.activity(run.id, 4).map(({ label }) => label)).toEqual(['Completed', 'Ready for review', 'Waiting for merge', 'Working']);
@@ -485,6 +487,25 @@ it('stays quiet when the worker stops mid-read', async () => {
   expect(store.run(run.id)).toMatchObject({ state: 'planning', nextPollAt: clock.now + pollMs.active });
 });
 
+it('leaves a filing run as it was when the worker stops during a lookup', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { engine, store, effects, ports, clock, phases, run } = fixture();
+  approve(store, run.id);
+  uncertain(effects, run.id, null, 'create_issue', 'issue:p1');
+  clock.now += reconcileDelayMs;
+  const worker = new AbortController();
+  ports.state.signal = worker.signal;
+  ports.fault('github.findIssueByMarker', 'hang');
+  const running = engine.runNext(worker.signal);
+  await vi.waitFor(() => expect(ports.calls).toContain('github.findIssueByMarker'));
+  worker.abort();
+  await running;
+  expect(log).not.toHaveBeenCalled();
+  expect(store.run(run.id)).toMatchObject({ state: 'filing', attentionCode: null });
+  expect(effects.find(run.id, 'create_issue', 'issue:p1')?.state).toBe('uncertain');
+  expect(phases.filing).not.toHaveBeenCalled();
+});
+
 it('resumes a run that was awaiting approval without running a phase', async () => {
   const { engine, store, ports, phases, run } = fixture();
   store.transition(run.id, ['planning'], 'awaiting_approval');
@@ -537,7 +558,7 @@ it('never blocks a run that was stopped while a lookup hung', async () => {
   runningPlanner(store, ports, run.id, 'session-1');
   uncertain(effects, run.id, null, 'create_issue', 'issue:p2');
   uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   const lookup = new AbortController();
   ports.state.signal = lookup.signal;
   ports.fault('github.findIssueByMarker', 'hang');
@@ -567,7 +588,7 @@ it('advances the generation past an unknown piece effect, blocking only that pie
   work(store, run.id, ['implementing', 'filed']);
   store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
   uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   open.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
   ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
 
@@ -587,7 +608,7 @@ it('unblocks a piece once a later tick confirms its effect', async () => {
   store.updatePiece(run.id, 'p1', { issueNumber: issue.number, issueId: issue.id, issueUrl: issue.url });
   await ports.github.assignCopilot(issue.number, { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' });
   uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
 
   await engine.runNext();
@@ -740,6 +761,72 @@ it('never polls a run that needs attention for its planning', async () => {
   expect(open).not.toHaveBeenCalled();
   expect(phases.planning).not.toHaveBeenCalled();
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+});
+
+it('polls a planner waiting for the requester every minute, through planning', async () => {
+  const { engine, store, clock, phases, run } = fixture();
+  store.block(run.id, 'needs_attention', 'PLANNER_WAITING');
+  await engine.runNext();
+  expect(phases.planning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    run: expect.objectContaining({ state: 'needs_attention', attentionCode: 'PLANNER_WAITING' }),
+  }));
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNER_WAITING', nextPollAt: clock.now + pollMs.parked,
+  });
+});
+
+it('polls an active run every 30 seconds, and one that waits on merges or reviews every minute', async () => {
+  const { engine, store, clock, run } = fixture();
+  work(store, run.id, ['ready', 'blocked']);
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'waiting_for_merge', nextPollAt: clock.now + 30_000 });
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + 60_000);
+  store.updatePiece(run.id, 'p2', { state: 'ready' });
+  clock.now += pollMs.parked;
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  clock.now += pollMs.parked;
+  await engine.runNext();
+  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + pollMs.parked);
+});
+
+it('holds a run quietly while team runs are no longer offered, and resumes it once they are', async () => {
+  const { engine, store, effects, ports, clock, offered, phases, run } = fixture();
+  work(store, run.id, ['implementing', 'blocked']);
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
+  offered.mockReturnValue(false);
+  clock.now += reconcileDelayMs;
+  await engine.runNext();
+  expect(offered).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: run.id, workMode: 'factory_managed' }));
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', resumeState: 'working', attentionCode: 'RUNS_DISABLED', attentionNote: null,
+    nextPollAt: clock.now + pollMs.parked,
+  });
+  expect(phases.implementing).not.toHaveBeenCalled();
+  expect(ports.calls).toEqual([]);
+
+  const held = store.run(run.id);
+  const rows = store.activity(run.id, 20);
+  clock.now += pollMs.parked;
+  await engine.runNext();
+  expect(store.run(run.id)).toEqual({ ...held, nextPollAt: clock.now + pollMs.parked });
+  expect(store.activity(run.id, 20)).toEqual(rows);
+
+  offered.mockReturnValue(true);
+  clock.now += pollMs.parked;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'working', resumeState: null, attentionCode: null });
+  expect(phases.implementing).toHaveBeenCalledOnce();
+});
+
+it('never holds a stopping run while team runs are off', async () => {
+  const { engine, store, offered, run } = fixture();
+  store.transition(run.id, ['planning'], 'stopping');
+  offered.mockReturnValue(false);
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', attentionCode: null });
 });
 
 it('makes no new effect once a stop lands mid-tick, and ends the tick quietly', async () => {

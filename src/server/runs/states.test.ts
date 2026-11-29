@@ -6,8 +6,8 @@ const thirtyMinutes = 30 * 60_000;
 const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord => ({
   runId: 'run-1', pieceId, ordinal: 1, title: `Piece ${pieceId}`, scope: 'Scope', acceptanceChecks: ['Tests pass'], dependsOn: [],
   state: 'filed', blocker: null, issueNumber: null, issueId: null, issueUrl: null, prNumber: null, prUrl: null, headSha: null,
-  headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null, assignedAt: null, attempts: 0, updatedAt: 0,
-  ...patch,
+  headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
+  assignedAt: null, attempts: 0, updatedAt: 0, ...patch,
 });
 const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   id: 'run-1', requesterId: 'user-1', connectionId: 'conn-1', repoId: 'repo-1', identityId: 'identity-1', connectionGeneration: 1,
@@ -213,4 +213,22 @@ it('labels a piece whose workflow changes need the requester on GitHub', () => {
   expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61, blocker: 'workflow_approval' }), [], 'factory_managed'))
     .toBe('Workflow changes need your approval on GitHub');
   expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61 }), [], 'factory_managed')).toBeNull();
+});
+
+it('labels a piece whose deployment waits for the requester on GitHub', () => {
+  expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61, blocker: 'deployment_approval' }), [], 'factory_managed'))
+    .toBe('A deployment is waiting for approval on GitHub');
+});
+
+it.each([
+  ['implementer_failed', 'The implementer failed'], ['reviewer_failed', 'The reviewer failed'],
+  ['effect_uncertain', "A change on GitHub couldn't be confirmed"], ['agent_waiting', null],
+] as const)('says why a piece blocked on %s waits', (blocker, label) => {
+  expect(pieceLabel(piece('p1', { state: 'implementing', blocker }), [], 'factory_managed')).toBe(label);
+});
+
+it('says when a prerequisite PR was closed without merging', () => {
+  const dependent = piece('p2', { state: 'blocked', dependsOn: ['p1'], blocker: 'prerequisite_closed' });
+  expect(pieceLabel(dependent, [piece('p1', { state: 'closed', issueNumber: 57, prNumber: 61 }), dependent], 'factory_managed'))
+    .toBe('A prerequisite PR was closed without merging');
 });

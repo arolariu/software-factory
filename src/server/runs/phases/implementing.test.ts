@@ -3,8 +3,8 @@ import { afterEach, expect, it } from 'vitest';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore, type PiecePatch } from '../../persistence/run-store.js';
-import { createEffectsRunner } from '../effects-runner.js';
-import { createRunEngine } from '../engine.js';
+import { createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
+import { createRunEngine, pollMs } from '../engine.js';
 import { createFakePorts, seedRun, type FakePull } from '../fake-ports.js';
 import type { PhaseContext } from '../phase.js';
 import { linkWaitMs } from '../review-policy.js';
@@ -159,10 +159,13 @@ it('settles a failed or implementing piece whose PR the requester merged or clos
   expect(store.sessions(run.id).filter(({ active }) => active)).toEqual([]);
 });
 
-it('fails a piece whose turn ends without a PR', async () => {
-  const { tick, states, rows, notes, session } = fixture([planPiece('p1')]);
+it('fails a piece whose turn ends without a PR once the link wait is over', async () => {
+  const { tick, states, rows, notes, session, clock } = fixture([planPiece('p1')]);
   await tick();
   session('id-1').turns.set('id-2', ended);
+  await tick();
+  expect(states()).toEqual([['p1', 'implementing', null]]);
+  clock.now += linkWaitMs;
   await tick();
   expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
   expect(notes()).toEqual([['p1', 'Ended without a pull request']]);
@@ -205,7 +208,7 @@ it('does not create a second session after an ambiguous start', async () => {
   expect(states()).toEqual([['p1', 'filed', null]]);
   expect(ports.calls).toEqual(['sessions.start']);
 
-  clock.now += 10_000;
+  clock.now += reconcileDelayMs;
   await expect(runner.settle(ctx())).resolves.toEqual([]);
   await tick();
   expect(states()).toEqual([['p1', 'implementing', null]]);
@@ -255,19 +258,19 @@ it('ignores the failure a piece was retried from for 10 minutes', async () => {
   const { tick, states, piece, patch, notes, session, task, clock, withPull } = fixture([planPiece('p1')]);
   await tick();
   withPull('p1', 50, 'revising');
-  clock.now += 10_000;
+  clock.now += pollMs.active;
   Object.assign(task('id-1'), { state: 'failed', error: 'The session crashed.', updatedAt: clock.now });
   await tick();
   expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
 
   patch('p1', { state: 'filed', blocker: null });
-  clock.now += 10_000;
+  clock.now += pollMs.active;
   await tick();
   const retriedAt = clock.now;
   expect(piece('p1')).toMatchObject({ state: 'implementing', blocker: null, prNumber: 50, assignedAt: retriedAt, attempts: 2 });
   expect(session('id-1').prompts.at(-1)).toEqual({ turnId: 'mention-p1-retry-2', prompt: 'Continue this piece on its pull request.' });
 
-  clock.now += 10_000;
+  clock.now += pollMs.active;
   await tick();
   clock.now = retriedAt + 599_999;
   await tick();
@@ -284,18 +287,18 @@ it("ends a retried piece's turn on its own PR", async () => {
   await tick();
   withPull('p1', 50, 'revising');
   withPull('p2', 52, 'revising');
-  clock.now += 10_000;
+  clock.now += pollMs.active;
   for (const id of ['id-1', 'id-3']) Object.assign(task(id), { state: 'failed', updatedAt: clock.now });
   await tick();
   expect(states()).toEqual([['p1', 'failed', 'implementer_failed'], ['p2', 'failed', 'implementer_failed']]);
   for (const id of ['p1', 'p2']) patch(id, { state: 'filed', blocker: null });
-  clock.now += 10_000;
+  clock.now += pollMs.active;
   await tick();
   expect(states()).toEqual([['p1', 'implementing', null], ['p2', 'implementing', null]]);
 
   // The first session also lists another PR that closes the sub-issue; the second session's task is gone.
   addPull('p1', 51);
-  clock.now += 10_000;
+  clock.now += pollMs.active;
   Object.assign(task('id-1'), { state: 'idle', updatedAt: clock.now, pullNumbers: [51, 50] });
   ports.state.tasks = ports.state.tasks.filter(({ id }) => id !== 'id-3');
   session('id-1').turns.set('mention-p1-retry-2', ended);
@@ -304,6 +307,29 @@ it("ends a retried piece's turn on its own PR", async () => {
   expect(states()).toEqual([['p1', 'in_review', null], ['p2', 'in_review', null]]);
   expect(piece('p1')).toMatchObject({ prNumber: 50, prUrl: 'https://github.com/org/repo/pull/50', headSha: 'head-50' });
   expect(piece('p2')).toMatchObject({ prNumber: 52, prUrl: 'https://github.com/org/repo/pull/52', headSha: 'head-52' });
+});
+
+it('ends a stale checks wait when a turn puts the piece back in review on a new head', async () => {
+  const { tick, piece, patch, withPull, session, ports, clock } = fixture([planPiece('p1')]);
+  await tick();
+  withPull('p1', 50, 'implementing');
+  patch('p1', { checksWaitStartedAt: clock.now });
+  ports.state.pulls[0]!.headSha = 'head-50-retried';
+  session('id-1').turns.set('id-2', ended);
+  clock.now += 60_000;
+  await tick();
+  expect(piece('p1')).toMatchObject({ state: 'in_review', headSha: 'head-50-retried', checksWaitStartedAt: null });
+});
+
+it('fails a piece whose pull request is gone when its turn ends', async () => {
+  const { tick, states, notes, withPull, session, ports } = fixture([planPiece('p1')]);
+  await tick();
+  withPull('p1', 50, 'implementing');
+  ports.state.pulls = [];
+  session('id-1').turns.set('id-2', ended);
+  await tick();
+  expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
+  expect(notes()).toEqual([['p1', 'Ended without a pull request']]);
 });
 
 it('assigns an unlinked GitHub-managed piece again on retry', async () => {

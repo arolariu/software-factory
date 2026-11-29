@@ -49,6 +49,7 @@ const attention = new Map(Object.entries({
   ACCOUNT_CHANGED: 'Reconnect the account that started this run.',
   ISSUE_GONE: 'The issue no longer exists.',
   REPOSITORY_GONE: 'The repository is no longer available.',
+  RUNS_DISABLED: 'Team runs are turned off for this repository. Turn them on in Settings to continue.',
 }));
 
 const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });

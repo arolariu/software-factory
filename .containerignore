@@ -157,6 +157,7 @@ src/server/runs/**
 !src/server/runs/fake-ports.test.ts
 !src/server/runs/work-modes.ts
 !src/server/runs/work-modes.test.ts
+!src/server/runs/turns.ts
 !src/server/runs/capabilities.ts
 !src/server/runs/capabilities.test.ts
 !src/server/runs/commands.ts

@@ -11,7 +11,8 @@ import { runStates, type PieceRecord, type RunRecord } from './types.js';
 const nonterminal = runStates.filter((state) => !isTerminal(state));
 // A closed piece starts over: its pull request, review rounds and checks no longer apply.
 const reopened = {
-  prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksWaitStartedAt: null,
+  prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null,
+  checksTotal: null, checksWaitStartedAt: null,
 } as const;
 const accepted = ({ runId }: Receipt): ApiDto<'runAccepted'> => ({ runId, state: 'planning' });
 // The engine parks a run once every remaining piece needs the requester. Acting on a piece lets the engine look again, and the
@@ -115,6 +116,11 @@ export function createRunCommands(deps: {
             return;
           }
           ensure(actions.retryPlanning);
+          // A planner waiting for the requester still accepts input, so it goes on; any other planner is replaced.
+          if (run.attentionCode === 'PLANNER_WAITING') {
+            store.transition(runId, ['needs_attention'], 'planning', { attentionCode: null, attentionNote: null });
+            return;
+          }
           deactivatePlanner(runId);
           store.transition(runId, ['needs_attention'], 'planning', { attentionCode: null, attentionNote: null, planCorrectionUsed: false });
           return;
