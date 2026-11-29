@@ -97,8 +97,12 @@ src/server/capabilities/**
 !src/server/capabilities/hidden-characters.test.ts
 !src/server/capabilities/mcp-format.ts
 !src/server/capabilities/mcp-format.test.ts
+!src/server/capabilities/mcp-listing.ts
+!src/server/capabilities/mcp-listing.test.ts
 !src/server/capabilities/mcp-store.ts
 !src/server/capabilities/mcp-store.test.ts
+!src/server/capabilities/network-guard.ts
+!src/server/capabilities/network-guard.test.ts
 !src/server/capabilities/skill-format.ts
 !src/server/capabilities/skill-format.test.ts
 !src/server/capabilities/skill-store.ts
