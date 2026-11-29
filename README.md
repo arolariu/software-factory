@@ -156,3 +156,53 @@ FACTORY_TEST_ENGINE=1 bash scripts/test-byoc.sh -- --include-ignored
 ```
 
 The runner keeps its data in the per-user local data directory, or in `FACTORY_RUNNER_HOME`, which must be an absolute path. A `settings.json` file there can set `capacity` (1 to 256 sessions; without it, the capacity follows the cores, memory and free disk), `cpusPerSession` (0.5 to 64, 2 by default), `memoryGibPerSession` (1 to 256, 3 by default) and `mountPaths` (`native`, or `wsl-mnt` to mount `C:\x` as `/mnt/c/x`; by default `wsl-mnt` for Podman on Windows, and `native` for every other engine).
+
+### Proving the BYOC runner
+
+`byoc-proofs` proves the design's [platform assumptions](docs/superpowers/specs/2026-11-29-byoc-runner-design.md#proofs-before-building-the-rest) with real engines, a real Copilot runtime and a disposable repository, and records a receipt for each proof. It's for development only. It needs:
+
+- `FACTORY_GITHUB_CLIENT_ID`, the client ID (`Iv…`) of a GitHub App with the device flow enabled, the Copilot Requests permission, and Contents: write on a disposable repository;
+- on Windows, Podman and Rancher Desktop; on a Mac, Podman or Rancher Desktop; and a Linux computer or WSL distribution with Docker Engine or Podman;
+- for Proof 5, a second network, such as a phone hotspot, and for its self-hosted relay scenario, `iroh-relay --dev` from `cargo install iroh-relay --version 1.5.0 --locked`, reachable from both computers on TCP 3340.
+
+Run it from an interactive terminal. The script runs from the repository's root, so relative paths are relative to the root:
+
+```bash
+bash scripts/prove-byoc.sh run --proofs all --repo https://github.com/OWNER/DISPOSABLE \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-windows-podman.json
+bash scripts/prove-byoc.sh run --proofs 6 --engine npipe:////./pipe/docker_engine \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-windows-rancher-desktop.json
+```
+
+- `--proofs` takes `all`, or numbers such as `1,4,9`, which run in that order.
+- `--engine` takes an engine's endpoint. Without it, the proofs use the first engine that answers: `DOCKER_HOST`, `CONTAINER_HOST`, then the platform's defaults. They use the runner's data directory and its `settings.json`.
+- `--model` sets the sessions' model, and `--parallel` the numbers of sessions that Proof 7 runs at once (`3,6,9` by default).
+- Proof 8 needs `--repo`. Before anything runs, you type `run proofs on OWNER/NAME` to let it push a branch there and delete it again.
+- Every proof but 5 and 6 needs a Copilot grant, so before the first proof, the program shows a verification URL and a code: approve it with the account to test. Proof 10 asks for a second approval.
+
+Proof 5 runs between two computers, or on one for its `same-computer` scenario. Its other scenarios are `lan`, `internet`, `relay-n0` and `relay-self-hosted`. The `relay-*` scenarios take `--relay-only`, and `relay-self-hosted` takes `--relay` with the relay's URL. The listener writes its address beside its receipt, in `<receipt>.addr.json`, for the dialer's `--to`:
+
+```bash
+bash scripts/prove-byoc.sh link-listen --scenario lan --key-file listener.key \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-lan-listen.json
+bash scripts/prove-byoc.sh link-dial --scenario lan --firewall-prompt no \
+  --to src-byoc/proofs/receipts/YYYY-MM-DD-lan-listen.json.addr.json \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-lan-dial.json
+```
+
+The receipt file is a JSON array, rewritten after each proof. Each receipt has the proof's number and title, whether it passed, when it was observed, the platform, the evidence and the problem. A receipt never holds a token: one that holds a secret that the run has seen, or a string shaped like a GitHub token, is recorded as failed, without its evidence. Still, search the receipts before committing them: `grep -REn 'gh[opusr]_[A-Za-z0-9]{20,}|github_pat_' src-byoc/proofs/receipts` should print nothing. The exit code is 0 when every selected proof passed, 1 when any failed, and 2 on a usage error.
+
+Each prompt uses Copilot premium requests at the model's rate. Roughly:
+
+| Proof | Takes about | Copilot use |
+| --- | --- | --- |
+| 1. The Rust SDK in a container | 5 minutes, plus the image's first pull | 1 session, 1 prompt |
+| 2. Token refresh | 60 to 80 minutes: it waits up to 75 minutes for the runtime to refresh its token | 2 sessions, 3 prompts |
+| 3. Hooks fail closed | 10 minutes | 2 sessions, 2 prompts |
+| 4. Resuming in a new container | 5 minutes | 1 session, 1 prompt |
+| 5. iroh paths | 10 minutes for each scenario | None |
+| 6. Engines | 15 minutes, most of it bind-mount I/O | None |
+| 7. One account in parallel | Up to 10 minutes for each number of sessions | 1 prompt for each session: 18 with `3,6,9` |
+| 8. Safe git | 5 minutes | None: git makes the commit in the container |
+| 9. Pinned MCP tools | 5 minutes | 1 session, 1 prompt |
+| 10. A runner's Copilot grant | 10 minutes, and a second approval | 2 sessions, 2 prompts |
