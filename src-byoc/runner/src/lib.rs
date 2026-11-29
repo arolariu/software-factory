@@ -14,3 +14,6 @@ pub mod policy;
 pub mod session;
 pub mod settings;
 pub mod token;
+
+#[cfg(test)]
+mod test_support;

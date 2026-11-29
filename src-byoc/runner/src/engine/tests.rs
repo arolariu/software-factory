@@ -18,12 +18,16 @@ use zeroize::Zeroizing;
 use super::{
     Candidate, ContainerSpec, Engine, EngineError, EngineKind, EnvValue, Labeled, MountPathStyle,
     TargetOs, candidates, classify, connect_to, create_plan, default_style,
-    discovery::endpoint_uri, host_path, host_user, loopback_port, to_bollard,
+    discovery::endpoint_uri, host_path, loopback_port, to_bollard,
 };
-use crate::{capacity::GIB, paths::session_paths, settings::Settings};
+use crate::{
+    capacity::GIB,
+    image::BASE_IMAGE,
+    paths::session_paths,
+    test_support::{live_engine, live_spec},
+};
 
 const TOKEN: &str = "c0ffee0123456789c0ffee0123456789";
-const BASE_IMAGE: &str = "ghcr.io/github/copilot-cli:1.0.117@sha256:b0c9fef096b841c0ed1ad121b8d389b09eaf1f7995b40b0383668f523cc09146";
 
 fn env_of(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
@@ -490,49 +494,6 @@ async fn connect_negotiates_with_an_older_engine() {
     server.abort();
 }
 
-/// The engine that `Engine::connect` finds, with the base image pulled and the network in place,
-/// when `FACTORY_TEST_ENGINE=1`.
-async fn live_engine() -> Option<Engine> {
-    if env::var("FACTORY_TEST_ENGINE").as_deref() != Ok("1") {
-        eprintln!("skipped: set FACTORY_TEST_ENGINE=1 to run against a container engine");
-        return None;
-    }
-    let home = directories::BaseDirs::new()
-        .unwrap()
-        .home_dir()
-        .to_path_buf();
-    let engine = Engine::connect(&Settings::default(), &home).await.unwrap();
-    engine.pull(BASE_IMAGE).await.unwrap();
-    engine.ensure_network().await.unwrap();
-    Some(engine)
-}
-
-/// A session of its own runner, with its directories under `data` and a random connection token.
-fn live_spec(engine: &Engine, data: &Path) -> ContainerSpec {
-    let session_id = uuid::Uuid::new_v4().to_string();
-    let paths = session_paths(data, &session_id).unwrap();
-    for dir in [&paths.checkout, &paths.loadout, &paths.copilot_home] {
-        fs::create_dir_all(dir).unwrap();
-    }
-    let mut token = [0; 32];
-    getrandom::fill(&mut token).unwrap();
-    let settings = Settings::default();
-    let user = host_user();
-    ContainerSpec {
-        runner_id: format!("test-{}", uuid::Uuid::new_v4()),
-        lease_id: uuid::Uuid::new_v4().to_string(),
-        epoch: 3,
-        image: BASE_IMAGE.to_owned(),
-        paths,
-        cpus: settings.cpus(),
-        memory_bytes: u64::from(settings.memory_gib()) * GIB,
-        connection_token: Zeroizing::new(hex::encode(token)),
-        keep_id: user.is_some() && engine.kind() == EngineKind::Podman,
-        user,
-        session_id,
-    }
-}
-
 /// Runs `checks`, then removes the container even when a check failed.
 async fn removing_after(engine: &Engine, container: &str, checks: impl Future<Output = ()>) {
     let outcome = AssertUnwindSafe(checks).catch_unwind().await;
@@ -563,7 +524,7 @@ async fn live_starts_a_labeled_container_on_loopback() {
         return;
     };
     let data = tempfile::tempdir().unwrap();
-    let spec = live_spec(&engine, data.path());
+    let spec = live_spec(&engine, data.path(), BASE_IMAGE);
     let started = engine.start(&spec).await.unwrap();
 
     removing_after(&engine, &started.id, async {
@@ -603,7 +564,7 @@ async fn live_starts_a_labeled_container_on_loopback() {
                 id: started.id.clone(),
                 session_id: spec.session_id.clone(),
                 lease_id: spec.lease_id.clone(),
-                epoch: 3,
+                epoch: spec.epoch,
                 running: true,
             }]
         );
@@ -625,7 +586,7 @@ async fn live_container_writes_are_deletable() {
         return;
     };
     let data = tempfile::tempdir().unwrap();
-    let spec = live_spec(&engine, data.path());
+    let spec = live_spec(&engine, data.path(), BASE_IMAGE);
     let started = engine.start(&spec).await.unwrap();
 
     removing_after(&engine, &started.id, async {
