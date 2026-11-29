@@ -10,7 +10,7 @@ it('mounts the initial portal only where the static entry provides a root', asyn
   const app = mountPortal(target);
   try {
     await tick();
-    expect(target.querySelector('h1')?.textContent).toBe('Software Factory');
+    expect(target.querySelector('nav[aria-label="Factory"]')).not.toBeNull();
   } finally {
     if (app) await unmount(app);
     vi.unstubAllGlobals();

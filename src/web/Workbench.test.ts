@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import Workbench from './Workbench.svelte';
+import { shellContext } from './shell/context.js';
 import './portal.css';
 
 let target: HTMLDivElement;
@@ -929,6 +930,21 @@ it('drops an old repository list after back navigation and handles a failed Sync
   expect(target.textContent).not.toContain('Previous repository result');
   await press('Sync');
   await vi.waitFor(() => expect(target.textContent).toContain('Sync could not be checked'));
+});
+
+it('tells the shell about each view it moves to', async () => {
+  const seen: string[] = [];
+  history.replaceState(null, '', '/connections/r.1/issues?state=open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (/^\/api\/connections\/r\.1\/runs\?/.test(url)) return runsUnavailable();
+    return Response.json(snapshot([]));
+  }));
+  app = mount(Workbench, { target, context: shellContext({ locationChanged: () => seen.push(`${location.pathname}${location.search}`) }) });
+  const pulls = page.getByRole('link', { name: 'Active PRs' });
+  await pulls.click();
+  await expect.element(pulls).toHaveAttribute('aria-current', 'page');
+  expect(seen).toEqual(['/connections/r.1/pull-requests?state=active']);
 });
 
 it('does not show an empty repo when access cannot be verified', async () => {

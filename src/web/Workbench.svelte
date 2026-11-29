@@ -11,6 +11,7 @@
   import { reasonText } from './runs/labels.js';
   import RunLaunch from './runs/RunLaunch.svelte';
   import { readRuns } from './runs/run-api.js';
+  import { useShell } from './shell/context.js';
 
   type Connection = ApiDto<'connections'>['items'][number];
   type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;
@@ -48,8 +49,9 @@
   const viewVersion = requestVersion();
   const origins: Record<string, string> = { mine: 'Mine', other: 'Others', factory: 'Factory', unknown: 'Unknown origin' };
   const lifetime = new AbortController();
+  const shell = useShell();
   const problems: Record<string, string> = {
-    AUTH_REQUIRED: 'Signed out. Use Setup and settings to sign in.',
+    AUTH_REQUIRED: 'Signed out. Use Settings to sign in.',
     ACCESS_DENIED: 'Repository access was denied. Reconnect it in Settings.',
     ACCESS_UNVERIFIED: 'Repository access could not be verified. Try Sync to check it again.',
     SNAPSHOT_CHANGED: 'The snapshot changed. Refresh the list to continue.',
@@ -172,6 +174,7 @@
     const link = event.currentTarget as HTMLAnchorElement;
     const url = new URL(link.href);
     history.pushState(null, '', url);
+    shell.locationChanged();
     rememberView(url);
     view = readLocation(url);
     selectView();
