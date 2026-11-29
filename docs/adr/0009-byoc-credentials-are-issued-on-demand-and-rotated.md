@@ -67,7 +67,7 @@ flowchart LR
     B -->|Copilot token, for a current lease| R[Runner<br/>memory only]
     B -->|repository token, for a current lease| R
     R -->|SDK token provider, and setCredentials after a refresh| C[Copilot runtime<br/>in the session container]
-    R -->|gitoxide on the host| G[(Git remote)]
+    R -->|git on the host| G[(Git remote)]
     B -.->|rotates when the work ends| V
 ```
 

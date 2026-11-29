@@ -89,6 +89,7 @@ These were checked on 2026-11-29.
 | **The Copilot CLI license** allows redistributing unmodified copies only as part of a larger application, together with the license text. | The runner pulls GitHub's image on the requester's computer instead of shipping the runtime itself. |
 | **iroh** 1.x connects two endpoints by their Ed25519 keys over QUIC, encrypted end to end. It uses direct paths when it can, hole-punches through most routers, and otherwise falls back to a relay over HTTPS on port 443. Relays forward only encrypted packets. `iroh-relay` can be self-hosted and limited to known keys. n0's public relays are for development and have no SLA. The Node binding trails the Rust crate. | The runner link uses iroh. The factory's end of it is a small Rust program, not Node. |
 | **Docker-compatible engines** expose the Docker Engine API on every platform: Docker Desktop, Rancher Desktop with moby, and Podman's compatible API, including its machine on Windows and macOS. The Rust client is `bollard`. This project's own tooling uses Podman and Rancher Desktop, without the Docker CLI. | One container driver covers every platform. Proofs and acceptance use Podman and Rancher Desktop, and Docker Desktop where it's licensed. |
+| **gitoxide** clones and fetches over HTTPS without running hooks or filters, but it can't push yet: its crate status lists push as unsupported. | The runner clones with gitoxide, and pushes with the host's git from a repository of its own (see [Workspaces and git](#workspaces-and-git)). |
 | **One Copilot account in parallel:** team runs plan to prove 3 parallel sessions, and the real ceiling is unknown. | The factory sets a per-account limit of 3 by default, until [Proof 7](#proofs-before-building-the-rest) measures more. |
 
 ## Approaches
@@ -130,7 +131,7 @@ Requester's browser ──HTTPS──▶ Factory: portal + server ──loopback
                                                                          ▼
 Requester's computer:  Runner (Rust) ──Docker Engine API──▶ engine ──▶ one container per session
                         ├─ Copilot Rust SDK ──TCP 127.0.0.1, token──▶ Copilot runtime in the container
-                        ├─ gitoxide on the host: clone, push ──HTTPS──▶ GitHub or any git remote
+                        ├─ git on the host: clone with gitoxide, push with git ──HTTPS──▶ GitHub or any git remote
                         └─ local state: key, leases, outbox, loadout cache, checkouts
 Session container ──HTTPS──▶ Copilot API, remote MCP servers, package registries
 ```
@@ -159,7 +160,7 @@ Session container ──HTTPS──▶ Copilot API, remote MCP servers, package 
   - a small SQLite file with leases, containers, the event outbox and pending questions;
   - the loadout cache, by content hash;
   - one checkout and one Copilot home per active session.
-- **Requirements on the computer:** a running Docker-compatible engine and outbound TCP 443. Outbound UDP is recommended, for direct connections.
+- **Requirements on the computer:** a running Docker-compatible engine, git 2.31 or later for pushes, and outbound TCP 443. Outbound UDP is recommended, for direct connections.
 - **Where it lives.** In this repository, beside the desktop app's Rust code. The runner and the gateway share one crate for the runner link's messages. *(Designer's call: the protocol changes in one place.)*
 - **Releases** follow the desktop app's rule that unsigned development artifacts aren't public releases ([desktop management plane](2026-11-27-desktop-management-plane-design.md)). CI builds every platform, and a trusted `runner-v<version>` tag promotes the exact bytes it tested to a draft GitHub Release:
   - Windows binaries, signed with the desktop app's protected signing credentials;
@@ -228,14 +229,17 @@ Then the runner sends the role's first prompt from the lease. Text from the issu
 
 ### Workspaces and git
 
-- **Clone on the host.** The runner clones the repository into the session's checkout with **gitoxide**, using the requester's repository token. It asks for the token over the link just before each clone or push, and once more if a rotation ends it mid-operation. The token never enters a container. *(Designer's call: gitoxide needs no git on the host, and never runs hooks or filters.)*
+- **Clone on the host.** The runner clones the repository into the session's checkout with **gitoxide**, using the requester's repository token. It asks for the token over the link just before each clone or push, and once more if a rotation ends it mid-operation. The token never enters a container. *(Designer's call: gitoxide never runs hooks or filters.)*
+- **A push repository of the runner's own.** Right after the clone, the runner seeds a bare repository outside the checkout with the clone's objects. The agent never sees it.
 - **Branches.** An implementer works on `factory/<run>/<piece>` from the default branch, or from the pull request's head for a follow-up. From the second attempt on, the branch gains `-<attempt>`. A reviewer checks out the pull request's head. *(Designer's call.)*
 - **Commits.** The agent commits inside the container, with the image's git.
-- **Push.** When an implementer's turn ends with new commits, the runner pushes them with gitoxide over HTTPS:
-  - only to the session's branch: never another ref, and never a force-push;
-  - reading the commits as objects, without obeying anything the agent may have written into the checkout's configuration.
+- **Push.** When an implementer's turn ends with new commits, the runner:
+  1. refuses a checkout whose `.git` is a file or a link, or that has alternates;
+  2. copies the session branch's new commits and their objects into its push repository with gitoxide, which reads objects without obeying anything the agent may have written into the checkout's configuration;
+  3. pushes from the push repository with the host's git, over HTTPS only, with the system and global configuration, hooks, credential helpers and redirects turned off, and the token in the child's environment, never its arguments;
+  4. pushes only to the session's branch: never another ref, and never a force-push.
 
-  Then it reports `git.pushed` with the branch and the head commit.
+  Then it reports `git.pushed` with the branch and the head commit. *(Designer's call: gitoxide can't push yet, and git never reads the agent's configuration this way.)*
 - **The pull request** is opened or updated by the factory, through its provider adapter, as the requester. That's a reserved effect, as in team runs. Its description closes the piece's sub-issue.
 - **Any git remote, later.** The runner's git code needs only an HTTPS remote and a token. This delivery runs GitHub repositories only (see [Non-goals](#goals-non-goals-and-anti-goals)).
 - **Cleanup.** A checkout is deleted when its session ends. Anything worth keeping has been pushed.
@@ -451,7 +455,7 @@ sequenceDiagram
         Fac-->>Run: events.ack n
     end
     Ctr-->>Run: Turn ended with new commits
-    Run->>GH: Push the session's branch with gitoxide
+    Run->>GH: Push the session's branch from the push repository
     Run->>Fac: git.pushed: branch, head commit
     Fac->>GH: Open the draft pull request as the requester
 ```
@@ -618,7 +622,7 @@ As with team runs, each proof runs from a development build against a disposable
 5. **iroh paths.** A runner reaches the gateway on one computer, on a LAN, and across the internet: hole-punched, and with direct paths turned off, through n0's relays and through a self-hosted relay. Then it reconnects and resumes. Record latency, throughput and Windows firewall prompts.
 6. **Engines.** The container driver works with Podman and Rancher Desktop on Windows and macOS, Docker Engine and Podman on Linux, and Docker Desktop where it's licensed: mounts, limits, loopback publishing, labels, and finding containers after a runner restart. Measure checkout I/O through a bind mount on Windows and macOS. If it's too slow, checkouts move into an engine volume that the runner reaches through a helper container running its own git code.
 7. **One account in parallel.** Measure how many sessions one Copilot account runs at once before it's throttled, to set the account limit.
-8. **Safe git.** gitoxide clones, and pushes from an agent-written checkout, without running anything planted in it: hooks, `core.fsmonitor`, filters or `include.path`.
+8. **Safe git.** gitoxide clones, and copies an agent-written checkout's new objects into the push repository, and git pushes them, without running or obeying anything planted in the checkout: hooks, `core.fsmonitor`, filters, `include.path`, `url.*.insteadOf`, a `.git` file or alternates.
 9. **Pinned MCP tools.** At session start, read each MCP tool's definition as the runtime sees it, and compare it with the pinned hash.
 10. **A runner's Copilot grant.** A second device-flow grant of the same App drives the runtime, and refreshing it leaves the factory's other grants working.
 
