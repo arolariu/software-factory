@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ImportResult, McpServerDetail, McpServerPage, McpServerSaved, ToolListing } from '../../shared/api/capability-schemas.js';
+import {
+  type CreateServer, ImportResult, McpServerDetail, McpServerPage, McpServerSaved, ToolListing,
+} from '../../shared/api/capability-schemas.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { builtInServer, requiredTools } from './builtins.js';
@@ -211,6 +213,21 @@ it('records listings for review and accepts only the newest for the current targ
     ['SERVER_CREATED', 1_000], ['LISTING_RECORDED', 1_000], ['LISTING_ACCEPTED', 2_000], ['LISTING_RECORDED', 3_000],
     ['LISTING_ACCEPTED', 3_000], ['LISTING_RECORDED', 3_000], ['LISTING_ACCEPTED', 4_000],
   ]);
+});
+
+it('puts a tool under review when a listing changes only its read-only hint', () => {
+  const store = createMcpServerStore(db, vault, { clock: () => 1, newId: ids() });
+  const id = store.create(owner, { name: 'sentry', ...remote('https://mcp.sentry.dev/mcp') }).detail.server.id;
+  const deleteIssue = { name: 'delete_issue', description: 'Deletes an issue.' };
+  const first = store.recordListing(owner, id, [deleteIssue, { name: 'search' }]);
+  store.acceptListing(owner, id, first.id);
+  const flipped = store.recordListing(owner, id, [{ ...deleteIssue, annotations: { readOnlyHint: true } }, { name: 'search' }]);
+  expect(flipped.tools.map(({ definitionHash }) => definitionHash)).toEqual(first.tools.map(({ definitionHash }) => definitionHash));
+  expect(flipped).toMatchObject({ acceptedAt: null, changes: { added: [], removed: [], changed: ['delete_issue'] },
+    tools: [{ name: 'delete_issue', readOnly: true }, { name: 'search', readOnly: null }] });
+  expect(store.detail(owner, id)).toMatchObject({ server: { reviewPending: true }, acceptedListing: { id: first.id },
+    pendingListing: { id: flipped.id, changes: { changed: ['delete_issue'] } } });
+  expect(store.snapshot()[0]?.toolsUnderReview).toEqual(['delete_issue']);
 });
 
 it('keeps an accepted listing only within the latest run of versions that share a target', () => {
@@ -534,7 +551,7 @@ it('sets, replaces, confirms and deletes secrets, and removes each old value fro
   expect(store.detail(owner, id).secrets)
     .toEqual([{ name: 'DOCS_TOKEN', state: 'unset', referenced: true, confirmedTarget: null, changedAt: null }]);
   expect(() => store.setSecret(owner, id, 'OTHER', 'x')).toThrow(invalidServer([{ field: 'name', code: 'SECRET_NOT_REFERENCED' }]));
-  for (const value of ['a\nb', 'a\rb', 'a\u0000b', 'a\u001Bb', 'a\u007Fb', '\uD800']) {
+  for (const value of ['a\u0000b', 'a\u0008b', 'a\u000Bb', 'a\u000Cb', 'a\u001Bb', 'a\u007Fb', '\uD800']) {
     expect(() => store.setSecret(owner, id, 'DOCS_TOKEN', value)).toThrow(invalidServer([{ field: 'value', code: 'TEXT_INVALID' }]));
   }
   expect([count('mcp_server_secrets'), vaultEntries()]).toEqual([0, 0]);
@@ -566,6 +583,34 @@ it('sets, replaces, confirms and deletes secrets, and removes each old value fro
   expect(JSON.stringify(rows)).not.toMatch(/alpha|beta/);
 });
 
+it('checks a secret value against where the latest version uses it, so an environment value or argument can hold a PEM key', () => {
+  const store = createMcpServerStore(db, vault, { clock: () => 1, newId: ids() });
+  const pem = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\r\n-----END PRIVATE KEY-----\n';
+  const stored = (id: string) => vault.get(db.prepare<[string], { vault_ref: string }>(
+    'SELECT vault_ref FROM mcp_server_secrets WHERE server_id = ?').get(id)!.vault_ref, `mcp-secret:${id}:API_KEY`);
+  const create = (name: string, version: Omit<CreateServer, 'name'>) => store.create(owner, { name, ...version }).detail.server.id;
+  const inEnv = create('docs', { transport: 'local', settings: { command: 'npx', args: [], env: { API_KEY: '${API_KEY}' } } });
+  const inArgs = create('notes', { transport: 'local', settings: { command: 'notes-mcp', args: ['--key=${API_KEY}'], env: {} } });
+  const inHeader = create('sentry', remote('https://mcp.sentry.dev/mcp', { 'X-Api-Key': '${API_KEY}' }));
+  const inSseHeader = create('legacy', { transport: 'sse', settings: { url: 'https://legacy.example/sse',
+    headers: { Authorization: 'Bearer ${API_KEY}' } } });
+  for (const id of [inEnv, inArgs]) {
+    store.setSecret(owner, id, 'API_KEY', pem);
+    expect(stored(id)).toBe(pem);
+  }
+  for (const id of [inHeader, inSseHeader]) {
+    for (const value of [pem, 'a\rb', 'sk-☃']) {
+      expect(() => store.setSecret(owner, id, 'API_KEY', value)).toThrow(invalidServer([{ field: 'value', code: 'HEADER_INVALID' }]));
+    }
+    store.setSecret(owner, id, 'API_KEY', 'sk-é\t1');
+    expect(stored(id)).toBe('sk-é\t1');
+  }
+  for (const id of [inEnv, inArgs, inHeader, inSseHeader]) {
+    expect(() => store.setSecret(owner, id, 'API_KEY', 'a\u0000b')).toThrow(invalidServer([{ field: 'value', code: 'TEXT_INVALID' }]));
+  }
+  expect([stored(inEnv), stored(inArgs), stored(inHeader), stored(inSseHeader)]).toEqual([pem, pem, 'sk-é\t1', 'sk-é\t1']);
+});
+
 it('hands out the listing endpoint only for http servers whose secrets are ready and fit in headers', () => {
   const store = createMcpServerStore(db, vault, { clock: () => 1, newId: ids() });
   const unsupported = expect.objectContaining({ code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'transport', code: 'LISTING_UNSUPPORTED' }] });
@@ -573,11 +618,16 @@ it('hands out the listing endpoint only for http servers whose secrets are ready
   const legacy = store.create(owner, { name: 'legacy', transport: 'sse', settings: { url: 'https://legacy.example/sse', headers: {} } });
   expect(() => store.listingEndpoint(owner, legacy.detail.server.id)).toThrow(unsupported);
   const headers = { Authorization: 'Bearer ${AUTHORIZATION}', 'X-Team': '${TEAM}/${AUTHORIZATION}', Accept: 'application/json' };
-  const id = store.create(owner, { name: 'sentry', ...remote('https://mcp.sentry.dev/mcp', headers), timeoutMs: 30_000 }).detail.server.id;
-  expect(() => store.listingEndpoint(owner, id)).toThrow(expect.objectContaining({ code: 'SECRET_NOT_READY',
+  const sentry = store.create(owner, { name: 'sentry', ...remote('https://mcp.sentry.dev/mcp', headers), timeoutMs: 30_000 }).detail.server.id;
+  expect(() => store.listingEndpoint(owner, sentry)).toThrow(expect.objectContaining({ code: 'SECRET_NOT_READY',
     fields: [{ field: 'AUTHORIZATION', code: 'UNSET' }, { field: 'TEAM', code: 'UNSET' }] }));
+  // Values set while only environment values used them can hold what a header can't, so the listing checks them again.
+  const id = store.create(owner, { name: 'tracker', transport: 'local',
+    settings: { command: 'tracker-mcp', args: [], env: { AUTHORIZATION: '${AUTHORIZATION}', TEAM: '${TEAM}' } } }).detail.server.id;
   store.setSecret(owner, id, 'AUTHORIZATION', 'sk-☃');
   store.setSecret(owner, id, 'TEAM', 'é-$&-team');
+  store.addVersion(owner, id, { baseVersion: 1, ...remote('https://mcp.tracker.example/mcp', headers), timeoutMs: 30_000 });
+  for (const name of ['AUTHORIZATION', 'TEAM']) store.confirmSecret(owner, id, name);
   let failure: unknown;
   try {
     store.listingEndpoint(owner, id);
@@ -588,9 +638,46 @@ it('hands out the listing endpoint only for http servers whose secrets are ready
     fields: [{ field: 'headers.Authorization', code: 'HEADER_INVALID' }, { field: 'headers.X-Team', code: 'HEADER_INVALID' }] });
   expect(`${(failure as Error).stack} ${JSON.stringify(failure)}`).not.toContain('sk-');
   store.setSecret(owner, id, 'AUTHORIZATION', 'sk-1');
-  expect(store.listingEndpoint(owner, id)).toEqual({ url: 'https://mcp.sentry.dev/mcp', timeoutMs: 30_000, version: 1,
+  expect(store.listingEndpoint(owner, id)).toEqual({ url: 'https://mcp.tracker.example/mcp', timeoutMs: 30_000, version: 2,
     headers: { Authorization: 'Bearer sk-1', 'X-Team': 'é-$&-team/sk-1', Accept: 'application/json' } });
   expect(() => store.listingEndpoint(owner, 'missing')).toThrow('NOT_FOUND');
+});
+
+it('reads a secret whose vault entry can\'t be decrypted as unset, and every other secret as before', () => {
+  const store = createMcpServerStore(db, vault, { clock: () => 1, newId: ids() });
+  const headers = { Authorization: 'Bearer ${AUTHORIZATION}', 'X-Team': '${TEAM}' };
+  const id = store.create(owner, { name: 'sentry', ...remote('https://mcp.sentry.dev/mcp', headers) }).detail.server.id;
+  store.setSecret(owner, id, 'AUTHORIZATION', 'sk-1');
+  store.setSecret(owner, id, 'TEAM', 'platform');
+  const docsId = store.create(owner, docs).detail.server.id;
+  store.setSecret(owner, docsId, 'DOCS_TOKEN', 'tok-1');
+  // A wrong authentication tag, as after restoring a mismatched backup, makes decryption throw.
+  const ref = db.prepare<[string], { vault_ref: string }>(
+    "SELECT vault_ref FROM mcp_server_secrets WHERE server_id = ? AND name = 'AUTHORIZATION'").get(id)!.vault_ref;
+  const raw = new SQLite(join(directory, 'credentials.sqlite'));
+  try {
+    raw.prepare('UPDATE credential_entries SET tag = zeroblob(16) WHERE id = ?').run(ref);
+  } finally {
+    raw.close();
+  }
+  expect(() => vault.get(ref, `mcp-secret:${id}:AUTHORIZATION`)).toThrow();
+  expect(store.list(owner, {}).items.map(({ name, incomplete, secrets }) => [name, incomplete, secrets])).toEqual([
+    ['docs', false, { total: 1, ready: 1 }], ['sentry', true, { total: 2, ready: 1 }],
+  ]);
+  expect(store.detail(owner, id).secrets).toEqual([
+    { name: 'AUTHORIZATION', state: 'unset', referenced: true, confirmedTarget: null, changedAt: null },
+    { name: 'TEAM', state: 'set', referenced: true, confirmedTarget: 'https://mcp.sentry.dev', changedAt: iso(1) },
+  ]);
+  expect(store.snapshot().map(({ name, secrets, incomplete }) => [name, secrets, incomplete])).toEqual([
+    ['docs', [{ name: 'DOCS_TOKEN', state: 'set' }], false],
+    ['sentry', [{ name: 'AUTHORIZATION', state: 'unset' }, { name: 'TEAM', state: 'set' }], true],
+  ]);
+  expect(() => store.listingEndpoint(owner, id))
+    .toThrow(expect.objectContaining({ code: 'SECRET_NOT_READY', fields: [{ field: 'AUTHORIZATION', code: 'UNSET' }] }));
+  // Setting the secret again replaces the entry that can't be read.
+  store.setSecret(owner, id, 'AUTHORIZATION', 'sk-2');
+  expect(store.listingEndpoint(owner, id).headers).toEqual({ Authorization: 'Bearer sk-2', 'X-Team': 'platform' });
+  expect(vaultEntries()).toBe(3);
 });
 
 it('snapshots every server with what loadouts need to resolve and choose its tools', () => {

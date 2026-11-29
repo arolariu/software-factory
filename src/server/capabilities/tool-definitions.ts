@@ -74,15 +74,18 @@ export function toToolDefinition(input: ListedToolInput): ToolDefinition {
   };
 }
 
+// The read-only hint isn't hashed, yet a client may run a read-only tool without asking, so a change to it alone is a change too.
 export function diffTools(
   previous: readonly ToolDefinition[],
   next: readonly ToolDefinition[],
 ): { added: string[]; removed: string[]; changed: string[] } {
-  const before = new Map(previous.map((tool) => [tool.name, tool.definitionHash]));
-  const after = new Map(next.map((tool) => [tool.name, tool.definitionHash]));
+  const before = new Map(previous.map((tool) => [tool.name, tool]));
+  const after = new Map(next.map((tool) => [tool.name, tool]));
+  const differs = (tool: ToolDefinition, old: ToolDefinition | undefined) =>
+    old !== undefined && (old.definitionHash !== tool.definitionHash || old.readOnly !== tool.readOnly);
   return {
     added: [...after.keys()].filter((name) => !before.has(name)).sort(),
     removed: [...before.keys()].filter((name) => !after.has(name)).sort(),
-    changed: [...after].filter(([name, hash]) => before.has(name) && before.get(name) !== hash).map(([name]) => name).sort(),
+    changed: [...after.values()].filter((tool) => differs(tool, before.get(tool.name))).map(({ name }) => name).sort(),
   };
 }

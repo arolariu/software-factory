@@ -372,9 +372,13 @@ it('imports, sets and confirms secrets without ever echoing a value', async () =
   expect(detail.json().secrets).toMatchObject([{ name: 'AUTHORIZATION', state: 'set' }]);
   expect(detail.body).not.toContain('sk-');
   expect((await put(`${detailUrl}/secrets/lower`, { value: 'x' })).statusCode).toBe(400);
-  const control = await put(secret, { value: 'a\nb' });
+  const control = await put(secret, { value: 'a\u0000b' });
   expect(control.statusCode).toBe(422);
   expect(control.json()).toMatchObject({ code: 'INVALID_SERVER', fields: [{ field: 'value', code: 'TEXT_INVALID' }] });
+  // The secret goes into a header, which can't hold a line break.
+  const multiline = await put(secret, { value: 'a\nb' });
+  expect(multiline.statusCode).toBe(422);
+  expect(multiline.json()).toMatchObject({ code: 'INVALID_SERVER', fields: [{ field: 'value', code: 'HEADER_INVALID' }] });
   const unreferenced = await put(`${detailUrl}/secrets/TOKEN`, { value: 'x' });
   expect(unreferenced.json()).toMatchObject({ code: 'INVALID_SERVER', fields: [{ field: 'name', code: 'SECRET_NOT_REFERENCED' }] });
 

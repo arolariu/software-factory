@@ -79,7 +79,7 @@ CREATE TABLE mcp_tool_listings (
   accepted_at INTEGER,
   FOREIGN KEY (server_id, listed_version) REFERENCES mcp_server_versions(server_id, version) ON DELETE CASCADE
 );
-CREATE INDEX mcp_tool_listings_by_target ON mcp_tool_listings (server_id, target, listed_at);
+CREATE INDEX mcp_tool_listings_by_version ON mcp_tool_listings (server_id, listed_version);
 
 CREATE TABLE default_loadout_settings (
   user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(id),
@@ -91,6 +91,7 @@ CREATE TABLE default_loadout_skills (
   skill_id TEXT NOT NULL REFERENCES skills(id),
   PRIMARY KEY (user_id, role, skill_id)
 );
+CREATE INDEX default_loadout_skills_by_skill ON default_loadout_skills (skill_id);
 CREATE TABLE default_loadout_tools (
   user_id TEXT NOT NULL REFERENCES default_loadout_settings(user_id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('planner', 'implementer', 'reviewer')),
@@ -98,3 +99,4 @@ CREATE TABLE default_loadout_tools (
   tool TEXT NOT NULL CHECK (length(tool) BETWEEN 1 AND 128),
   PRIMARY KEY (user_id, role, server_id, tool)
 );
+CREATE INDEX default_loadout_tools_by_server ON default_loadout_tools (server_id);

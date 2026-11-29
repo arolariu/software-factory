@@ -111,7 +111,15 @@ it('diffs listings by name and definition hash, in name order', () => {
   const tool = (name: string, description = '') => toToolDefinition({ name, description });
   expect(diffTools([tool('b'), tool('a'), tool('keep'), tool('z')], [tool('keep'), tool('z', 'Changed'), tool('d'), tool('c')]))
     .toEqual({ added: ['c', 'd'], removed: ['a', 'b'], changed: ['z'] });
-  expect(diffTools([tool('x')], [toToolDefinition({ name: 'x', annotations: { readOnlyHint: true } })]))
-    .toEqual({ added: [], removed: [], changed: [] });
   expect(diffTools([], [])).toEqual({ added: [], removed: [], changed: [] });
+});
+
+it('counts a change to the read-only hint alone as a change, though the hash leaves the hint out', () => {
+  const hinted = (name: string, readOnlyHint?: boolean) =>
+    toToolDefinition({ name, ...(readOnlyHint === undefined ? {} : { annotations: { readOnlyHint } }) });
+  expect(hinted('x', true).definitionHash).toBe(hinted('x').definitionHash);
+  expect(diffTools([hinted('x')], [hinted('x', true)])).toEqual({ added: [], removed: [], changed: ['x'] });
+  expect(diffTools([hinted('a', false), hinted('b', true), hinted('c', true)], [hinted('a', true), hinted('b', false), hinted('c', true)]))
+    .toEqual({ added: [], removed: [], changed: ['a', 'b'] });
+  expect(diffTools([hinted('x', true)], [hinted('x')])).toEqual({ added: [], removed: [], changed: ['x'] });
 });

@@ -107,8 +107,8 @@ const builtInContent: VersionContent = {
   declaredTools: builtInServer.declaredTools,
 };
 const maxListedTools = 500;
-// A secret can end up in a header value, which can't hold a C0 control other than tab, or DEL.
-const controlCharacter = /[\u0000-\u0008\u000A-\u001F\u007F]/;
+// A secret value can't hold a C0 control other than tab, LF and CR, or DEL. Line breaks are allowed, so a PEM key fits.
+const controlCharacter = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const reference = /\$\{([A-Z_][A-Z0-9_]*)\}/g;
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -118,6 +118,11 @@ const toolsOf = (listing: ListingRecord): ToolDefinition[] => JSON.parse(listing
 // The built-in's settings are `{}`, which `secretReferences` can't read.
 const referencesOf = (server: ServerRecord): string[] =>
   server.transport === 'builtin' ? [] : secretReferences(JSON.parse(server.settings_json));
+// Only a remote server has headers, and it references secrets nowhere else.
+function headerReferencesOf(server: ServerRecord): string[] {
+  const settings: LocalSettings | RemoteSettings = JSON.parse(server.settings_json);
+  return 'url' in settings ? secretReferences(settings) : [];
+}
 const listingFailure = (code: string) => new ApiFailure('PROVIDER_ERROR', undefined, [{ field: 'listing', code }]);
 
 const contentOf = (definition: ServerDefinition): VersionContent => ({
@@ -261,10 +266,16 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
   }
 
   // A secret is set only when its vault entry exists and it's confirmed for the latest target. An entry missing from the vault,
-  // for example after restoring a mismatched backup, leaves it unset.
+  // for example after restoring a mismatched backup, leaves it unset, and so does one the vault can't decrypt: a read fails closed,
+  // and every other secret still reads.
   function readSecret(server: ServerRecord, row: SecretRecord | undefined): Secret {
     if (row === undefined) return { state: 'unset' };
-    const value = vault.get<string>(row.vault_ref, binding(server.id, row.name));
+    let value: string | null;
+    try {
+      value = vault.get<string>(row.vault_ref, binding(server.id, row.name));
+    } catch {
+      return { state: 'unset' };
+    }
     if (value === null) return { state: 'unset' };
     return row.confirmed_target === server.target ? { state: 'set', row, value } : { state: 'unconfirmed', row };
   }
@@ -440,6 +451,10 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
         }
         if (!isStorableText(value) || controlCharacter.test(value)) {
           throw new ApiFailure('INVALID_SERVER', undefined, [{ field: 'value', code: 'TEXT_INVALID' }]);
+        }
+        // A secret the latest version sends in a header must fit in one: a single line of Latin-1.
+        if (headerReferencesOf(server).includes(name) && !headerValuePattern.test(value)) {
+          throw new ApiFailure('INVALID_SERVER', undefined, [{ field: 'value', code: 'HEADER_INVALID' }]);
         }
         const previous = secretNamed.get(id, name);
         const at = clock();

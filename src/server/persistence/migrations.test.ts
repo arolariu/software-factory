@@ -89,6 +89,23 @@ it('creates the capability store tables and keeps versions immutable', () => {
   }
 });
 
+it('indexes tool listings by version, and default loadouts by the skill or server they reference', () => {
+  const db = migrated();
+  try {
+    const indexes = db.prepare<[], { name: string; tbl_name: string }>(`SELECT name, tbl_name FROM sqlite_schema WHERE type = 'index'
+      AND sql IS NOT NULL AND tbl_name IN ('mcp_tool_listings', 'default_loadout_skills', 'default_loadout_tools') ORDER BY name`).all();
+    const columns = (index: string) =>
+      db.prepare<[string], { name: string }>('SELECT name FROM pragma_index_info(?) ORDER BY seqno').all(index).map(({ name }) => name);
+    expect(indexes.map(({ name, tbl_name }) => [name, tbl_name, columns(name)])).toEqual([
+      ['default_loadout_skills_by_skill', 'default_loadout_skills', ['skill_id']],
+      ['default_loadout_tools_by_server', 'default_loadout_tools', ['server_id']],
+      ['mcp_tool_listings_by_version', 'mcp_tool_listings', ['server_id', 'listed_version']],
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
 it('refuses to delete a skill a default loadout still references', () => {
   const db = migrated();
   try {
