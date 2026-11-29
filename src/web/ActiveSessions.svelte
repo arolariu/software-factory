@@ -3,18 +3,12 @@
   import { readPortal, requestVersion } from './portal-read.js';
   import { readReport } from './report-read.svelte.js';
   import ReportFrame from './ReportFrame.svelte';
+  import { agentStatus, taskStatus } from './status/families.js';
+  import StatusChip from './status/StatusChip.svelte';
 
   type Session = ApiDto<'activeSessions'>['sessions'][number];
   const attention = ['waiting_input', 'needs_auth', 'needs_recovery'] as const;
-  const labels: Record<Session['state'], string> = {
-    waiting_input: 'Needs your answer', needs_auth: 'Reconnect required', needs_recovery: 'Needs recovery',
-    queued: 'Queued', starting: 'Starting', running: 'Running', publishing: 'Publishing',
-    stopping: 'Stopping', unverified: 'Unverified',
-  };
-  const cloudLabels = new Map([
-    ['queued', 'Queued'], ['in_progress', 'In progress'], ['completed', 'Completed'], ['failed', 'Failed'],
-    ['idle', 'Idle'], ['waiting_for_user', 'Waiting for you'], ['timed_out', 'Timed out'], ['cancelled', 'Cancelled'],
-  ]);
+  const states: readonly Session['state'][] = [...attention, 'queued', 'starting', 'running', 'publishing', 'stopping', 'unverified'];
   const cloudUnavailable = 'GitHub status unavailable.';
   const usageLabels = new Map([['ai_credits', 'AI credits'], ['premium_requests', 'premium requests']]);
   const roles = new Map([['planner', 'Planner'], ['implementer', 'Implementer'], ['reviewer', 'Reviewer']]);
@@ -38,7 +32,7 @@
   const results = $derived(report.data);
   const repositories = $derived(new Map(results?.repositories.map((repo) => [repo.id, repo.name])));
   const effectiveRepository = $derived(repositories.has(repository) ? repository : '');
-  const effectiveStatus = $derived(Object.hasOwn(labels, status) ? status : '');
+  const effectiveStatus = $derived(states.some((state) => state === status) ? status : '');
   const scoped = $derived((results?.sessions ?? []).filter((session) => !effectiveRepository || session.repoId === effectiveRepository));
   const planApproval = (session: Session) => session.blocker === 'plan_approval';
   // Plans awaiting approval lead the attention group; other rows keep the server's order.
@@ -99,8 +93,7 @@
       const { state, usage, recordableOutcome: outcome } = await readPortal<ApiDto<'cloudTaskStatus'>>(
         `/api/tasks/${encodeURIComponent(id)}/cloud-status`, report.signal);
       if (!detailVersion.current(version)) return;
-      const label = cloudLabels.get(state ?? '');
-      cloudNote = label ? `GitHub status: ${label}` : cloudUnavailable;
+      cloudNote = state === null ? cloudUnavailable : `GitHub status: ${agentStatus(state).label}`;
       cloudUsage = usage;
       recordableOutcome = outcome;
     } catch (error) {
@@ -139,7 +132,7 @@
     <div class="attention" role="group" aria-label="Attention filters">
       {#each counts as { state, count } (state)}
         <button type="button" aria-pressed={effectiveStatus === state} class:question={state === 'waiting_input' && count > 0}
-          onclick={() => { status = state; updateFilters(); }}>{`${labels[state]} ${count}`}</button>
+          onclick={() => { status = state; updateFilters(); }}>{`${taskStatus(state).label} ${count}`}</button>
       {/each}
     </div>
     <div class="filters">
@@ -156,8 +149,8 @@
         <label for="report-status">Status</label>
         <select id="report-status" bind:value={() => effectiveStatus, (value) => { status = value; updateFilters(); }}>
           <option value="">All statuses</option>
-          {#each Object.entries(labels) as [state, label] (state)}
-            <option value={state}>{label}</option>
+          {#each states as state (state)}
+            <option value={state}>{taskStatus(state).label}</option>
           {/each}
         </select>
       </div>
@@ -181,8 +174,8 @@
                 <span class="muted">{repositories.get(session.repoId)}</span>
                 <strong>{`#${session.workItemKey} ${session.title ?? 'Untitled task'}`}</strong>
                 {#if role}<span class="chip">{role}</span>{/if}
-                <span class="chip">{labels[session.state]}</span>
-                {#if blocker}<span class="chip blocker">{blocker}</span>{/if}
+                <StatusChip status={taskStatus(session.state)} />
+                {#if blocker}<StatusChip status={{ family: 'decision', label: blocker }} />{/if}
                 {#if session.issueUrl}<a href={session.issueUrl}>View issue</a>{/if}
                 {#if task !== undefined}
                   <button type="button" aria-expanded={taskId === task} onclick={() => void viewTask(task)}>View task</button>
@@ -193,7 +186,7 @@
               {#if task !== undefined && taskId === task}
                 <div class="inset">
                   {#if detail}
-                    <p>{`Task state: ${detail.task.state}`}</p>
+                    <p>State <StatusChip status={taskStatus(detail.task.state)} /></p>
                     {#if detail.pendingQuestion}<p>{detail.pendingQuestion.text}</p>{/if}
                     {#if detail.sessionUrl}
                       <p><a href={detail.sessionUrl} target="_blank" rel="noreferrer">Open in GitHub Copilot</a></p>
@@ -241,7 +234,6 @@
   .result-count { margin-inline-start: auto; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   h3 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; padding: .55rem 1rem; background: var(--rail); }
   button.question { color: var(--question); background: var(--question-surface); }
-  .blocker { color: var(--question); background: var(--question-surface); }
   button[aria-pressed="true"] { color: var(--action-hover); background: var(--selection); border-color: var(--action); }
   .inset p { margin: 0; padding: .55rem .8rem; }
   .cloud-status { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; padding: .2rem .8rem .55rem; }
