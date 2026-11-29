@@ -963,6 +963,24 @@ it('titles the page by its view', async () => {
   await expect.element(title).toHaveTextContent('Active runs');
 });
 
+it('hides the repository tabs and opens the scoped repository', async () => {
+  const connections = [{ ...repo, id: 'a', repoId: 'ra', name: 'catalog-api' }, { ...repo, id: 'b:1', repoId: 'rb', name: 'web-portal' }];
+  const reads: string[] = [];
+  history.replaceState(null, '', '/');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    reads.push(url);
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (/^\/api\/connections\/[^/]+\/runs\?/.test(url)) return runsUnavailable();
+    return Response.json(snapshot([issue]));
+  }));
+  app = mount(Workbench, { target, context: shellContext({ scope: 'rb', scopeName: 'web-portal' }) });
+  await expect.element(page.getByText('Document startup')).toBeVisible();
+  expect(reads).toContain('/api/connections/b%3A1/issues?state=open');
+  expect(reads).not.toContain('/api/connections/a/issues?state=open');
+  expect(target.querySelector('nav[aria-label="Repositories"]')).toBeNull();
+  await expect.element(page.getByText('web-portal only', { exact: true })).toBeVisible();
+});
+
 it('does not show an empty repo when access cannot be verified', async () => {
   browse('/', (path) => path === '/api/connections' ? Response.json({ items: [repo] })
     : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 }));

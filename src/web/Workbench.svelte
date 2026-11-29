@@ -52,6 +52,8 @@
   const origins: Record<string, string> = { mine: 'Mine', other: 'Others', factory: 'Factory', unknown: 'Unknown origin' };
   const lifetime = new AbortController();
   const shell = useShell();
+  // The scoped repository's name; null under All, or while the shell can't name the scope.
+  const scopeName = $derived(shell.scope === null ? null : shell.scopeName);
   const problems: Record<string, string> = {
     AUTH_REQUIRED: 'Signed out. Use Settings to sign in.',
     ACCESS_DENIED: 'Repository access was denied. Reconnect it in Settings.',
@@ -142,7 +144,8 @@
   }
 
   function selectView() {
-    selected = view.id ? repos.find((repo) => encodeURIComponent(repo.id) === view.id) : repos[0];
+    selected = view.id ? repos.find((repo) => encodeURIComponent(repo.id) === view.id)
+      : repos.find((repo) => repo.repoId === shell.scope) ?? repos[0];
     viewVersion.next();
     listVersion.next();
     closeDetail();
@@ -268,9 +271,10 @@
   {:else}<div class="description">{@html providerMarkup(body)}</div>{/if}
 {/snippet}
 
-<PageHeader title={viewTitles[kind]} context={selected ? `All repositories · showing ${selected.name}` : 'All repositories'} />
+<PageHeader title={viewTitles[kind]}
+  context={scopeName !== null ? `${scopeName} only` : selected ? `All repositories · showing ${selected.name}` : 'All repositories'} />
 <section class="workbench sheet">
-  {#if repos.length}
+  {#if repos.length && scopeName === null}
     <nav aria-label="Repositories" class="repos">
       {#each repos as repo (repo.id)}
         <a onclick={navigate} href={`${repoPath(repo.id)}/issues?state=open`} aria-current={repo.id === selected?.id ? 'page' : undefined}>

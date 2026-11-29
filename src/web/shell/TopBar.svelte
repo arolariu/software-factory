@@ -2,11 +2,13 @@
   import type { Snippet } from 'svelte';
   import { icons } from './icons.js';
 
-  const { railOpen, onMenu, start, end }: { railOpen: boolean; onMenu: () => void; start?: Snippet; end?: Snippet } = $props();
+  let { railOpen, onMenu, start, end, menu = $bindable() }: {
+    railOpen: boolean; onMenu: () => void; start?: Snippet; end?: Snippet; menu?: HTMLButtonElement | undefined;
+  } = $props();
 </script>
 
 <header>
-  <button class="menu" type="button" aria-label="Menu" aria-expanded={railOpen} aria-controls="rail" onclick={onMenu}>
+  <button class="menu" type="button" aria-label="Menu" aria-expanded={railOpen} aria-controls="rail" onclick={onMenu} bind:this={menu}>
     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.menu} vector-effect="non-scaling-stroke" /></svg>
   </button>
   <div class="start">{@render start?.()}</div>

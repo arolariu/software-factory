@@ -1,0 +1,147 @@
+<script lang="ts">
+  import { icons } from './icons.js';
+  import { repositoryLabel, type Connection } from './scope.js';
+
+  let { connections, scope, open = $bindable(false), onChoose }: {
+    connections: readonly Connection[] | null; scope: string | null; open?: boolean; onChoose: (repoId: string | null) => void;
+  } = $props();
+  const uid = $props.id();
+  const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps' };
+  // A scope the connections don't list, while they're unknown or after it's gone, shows as All repositories.
+  const current = $derived(connections?.find((connection) => connection.repoId === scope) ?? null);
+  let root: HTMLDivElement;
+  let trigger: HTMLButtonElement;
+  let popover: HTMLDivElement;
+
+  $effect(() => {
+    if (open) popover.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  });
+
+  function close() {
+    open = false;
+    trigger.focus();
+  }
+
+  function choose(repoId: string | null) {
+    onChoose(repoId);
+    close();
+  }
+
+  function keys(event: KeyboardEvent) {
+    if (!open) return;
+    if (event.key === 'Escape') close();
+    else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && popover.contains(event.target as Node)) {
+      event.preventDefault();
+      const options = [...popover.querySelectorAll<HTMLElement>('.option')];
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const at = options.indexOf(event.target as HTMLElement);
+      const from = at < 0 && step < 0 ? options.length : at;
+      options[(from + step + options.length) % options.length]?.focus();
+    }
+  }
+
+  function clickOutside(event: MouseEvent) {
+    if (open && !root.contains(event.target as Node)) close();
+  }
+
+  // Focus that moves on to a control outside, by Tab or a click, closes it and stays there.
+  function focusOutside(event: FocusEvent) {
+    const next = event.target as HTMLElement;
+    if (open && next.tabIndex >= 0 && !root.contains(next)) open = false;
+  }
+</script>
+
+<svelte:window onkeydown={keys} />
+<svelte:document onclick={clickOutside} onfocusin={focusOutside} />
+
+{#snippet option(connection: Connection | null)}
+  <button class="option" type="button" aria-current={connection === current ? 'true' : undefined}
+    onclick={() => choose(connection?.repoId ?? null)}>
+    <span class="check">
+      {#if connection === current}
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.check} vector-effect="non-scaling-stroke" /></svg>
+      {/if}
+    </span>
+    {#if connection}
+      <span class="mark" class:square={connection.provider === 'azure_devops'} aria-hidden="true"></span>
+      <span class="name">{repositoryLabel(connection)}<span class="provider">{` · ${providers[connection.provider]}`}</span></span>
+    {:else}
+      <span class="name">All repositories</span>
+    {/if}
+  </button>
+{/snippet}
+
+<div class="picker" bind:this={root}>
+  <button class="trigger" class:narrowed={current !== null} type="button" bind:this={trigger}
+    aria-haspopup="dialog" aria-expanded={open} aria-controls={`${uid}-scope`} onclick={() => { open = !open; }}>
+    <span class="label">{current ? repositoryLabel(current) : 'All repositories'}</span>
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.chevron} vector-effect="non-scaling-stroke" /></svg>
+  </button>
+  <div class="popover" id={`${uid}-scope`} role="dialog" aria-label="Repository scope" tabindex="-1" hidden={!open} bind:this={popover}>
+    <p class="heading">Show work from</p>
+    <ul>
+      <li>{@render option(null)}</li>
+      {#each connections ?? [] as connection (connection.id)}
+        <li>
+          {@render option(connection)}
+          {#if connection.state === 'needs_auth'}
+            <a class="state" href="/settings">Reconnect</a>
+          {:else if connection.state === 'removing'}
+            <span class="state removing">Removing</span>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+    <div class="foot">
+      <a class="connect" href="/settings">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.plus} vector-effect="non-scaling-stroke" /></svg>
+        Connect a repository
+      </a>
+    </div>
+  </div>
+</div>
+
+<style>
+  .picker { min-inline-size: 0; max-inline-size: 240px; }
+  .trigger { display: flex; align-items: center; gap: var(--space-2); max-inline-size: 100%; transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
+  .trigger.narrowed { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
+  .label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  svg { flex: none; inline-size: 16px; block-size: 16px; }
+  /* Below 768 CSS px the picker isn't positioned, so the popover spans the window, under the trigger. */
+  .popover {
+    position: absolute;
+    z-index: 3;
+    inset-inline: var(--space-3);
+    max-inline-size: 340px;
+    max-block-size: 70vh;
+    margin-block-start: var(--space-1);
+    overflow-y: auto;
+    padding: var(--space-2);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent);
+  }
+  .heading { margin: 0; padding: var(--space-1) var(--space-3); color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
+  ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+  li { display: flex; align-items: center; gap: var(--space-2); border-radius: var(--radius); transition: background-color var(--motion); }
+  li:hover, li:has(> [aria-current='true']) { background: var(--selection); }
+  .option { display: flex; flex: 1; align-items: center; gap: var(--space-3); min-inline-size: 0; padding: var(--space-1) var(--space-3); border: 0; background: transparent; color: var(--ink); font-weight: 400; text-align: start; }
+  .option[aria-current='true'] { color: var(--action-hover); font-weight: 600; }
+  .check { display: grid; flex: none; place-items: center; inline-size: 16px; block-size: 16px; }
+  .mark { flex: none; inline-size: 10px; block-size: 10px; border-radius: 50%; background: var(--ink); }
+  .mark.square { border-radius: 2px; background: var(--blue-mark); }
+  .name { min-inline-size: 0; overflow-wrap: anywhere; }
+  .provider { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .state { display: inline-flex; flex: none; align-items: center; min-block-size: var(--target); padding-inline-end: var(--space-3); }
+  .removing { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .foot { margin-block-start: var(--space-2); padding-block-start: var(--space-2); border-block-start: 1px solid var(--line); }
+  .connect { display: flex; align-items: center; gap: var(--space-3); min-block-size: var(--control); padding-inline: var(--space-3); border-radius: var(--radius); color: var(--ink); text-decoration: none; transition: background-color var(--motion); }
+  .connect:hover { background: var(--selection); }
+  .connect svg { color: var(--muted); }
+  @media (min-width: 768px) {
+    .picker { position: relative; }
+    .popover { inset-inline: 0 auto; inline-size: 340px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .trigger, li, .connect { transition: none; } }
+</style>

@@ -1,0 +1,195 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import ScopePicker from './ScopePicker.svelte';
+import type { Connection } from './scope.js';
+import '../portal.css';
+
+let target: HTMLDivElement;
+let app: ReturnType<typeof mount> | undefined;
+
+beforeEach(async () => {
+  await page.viewport(1080, 720);
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  target.remove();
+});
+
+const github = (id: string, repoId: string, path: string, more: Partial<Connection> = {}): Connection => ({
+  id, repoId, name: path.split('/')[1] ?? path, provider: 'github', host: 'github.com', repositoryUrl: `https://github.com/${path}`,
+  accountLabel: 'me', state: 'connected', access: 'checked', ...more,
+});
+const catalog = github('a', 'ra', 'contoso/catalog-api');
+const portal = github('b:1', 'rb', 'contoso/web-portal');
+const imports: Connection = {
+  ...github('c', 'rc', 'contoso/import-service'), provider: 'azure_devops', host: 'dev.azure.com',
+  repositoryUrl: 'https://dev.azure.com/contoso/imports/_git/import-service',
+};
+
+function show(props: { connections?: readonly Connection[] | null; scope?: string | null; open?: boolean } = {}) {
+  const onChoose = vi.fn();
+  app = mount(ScopePicker, { target, props: { connections: [catalog, portal, imports], scope: null, onChoose, ...props } });
+  return onChoose;
+}
+
+// A token's colour, as getComputedStyle reports it.
+function colour(token: string) {
+  const probe = document.createElement('span');
+  probe.style.color = `var(${token})`;
+  document.body.append(probe);
+  const value = getComputedStyle(probe).color;
+  probe.remove();
+  return value;
+}
+
+const trigger = () => target.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+const dialog = () => page.getByRole('dialog', { name: 'Repository scope' });
+const option = (name: string) => dialog().getByRole('button', { name, exact: true });
+const names = (role: 'button' | 'link') => dialog().getByRole(role).elements().map((element) => element.textContent?.replace(/\s+/g, ' ').trim());
+const current = () => dialog().getByRole('button').elements()
+  .filter((element) => element.getAttribute('aria-current') === 'true').map((element) => element.textContent?.replace(/\s+/g, ' ').trim());
+const mark = (name: string) => getComputedStyle(option(name).element().querySelector('.mark')!);
+
+async function open() {
+  await page.elementLocator(trigger()).click();
+  await expect.element(dialog()).toBeVisible();
+}
+
+it('lists All, each connection with its mark and label, and Connect a repository', async () => {
+  show();
+  expect(trigger().textContent?.trim()).toBe('All repositories');
+  expect(trigger().querySelector('svg')).not.toBeNull();
+  expect(trigger().getAttribute('aria-expanded')).toBe('false');
+  await open();
+  expect(trigger().getAttribute('aria-expanded')).toBe('true');
+  expect(trigger().getAttribute('aria-controls')).toBe(dialog().element().id);
+  await expect.element(dialog().getByText('Show work from', { exact: true })).toBeVisible();
+  expect(names('button'))
+    .toEqual(['All repositories', 'contoso/catalog-api · GitHub', 'contoso/web-portal · GitHub', 'imports/import-service · Azure DevOps']);
+  await expect.element(option('contoso/catalog-api · GitHub')).toBeVisible();
+  await expect.element(option('imports/import-service · Azure DevOps')).toBeVisible();
+  expect([mark('contoso/catalog-api · GitHub'), mark('contoso/web-portal · GitHub'), mark('imports/import-service · Azure DevOps')]
+    .map(({ backgroundColor, borderRadius }) => [backgroundColor, borderRadius === '50%']))
+    .toEqual([[colour('--ink'), true], [colour('--ink'), true], [colour('--blue-mark'), false]]);
+  const providers = [...dialog().element().querySelectorAll('span')].filter((span) => /^ · (GitHub|Azure DevOps)$/.test(span.textContent ?? ''));
+  expect(providers).toHaveLength(3);
+  for (const span of providers) expect(span.getBoundingClientRect().width).toBeLessThanOrEqual(1);
+  const connect = dialog().getByRole('link', { name: 'Connect a repository' });
+  await expect.element(connect).toHaveAttribute('href', '/settings');
+  expect(connect.element().querySelector('svg')).not.toBeNull();
+  expect(names('link')).toEqual(['Connect a repository']);
+});
+
+it('marks the current scope', async () => {
+  show({ scope: 'rb' });
+  expect(trigger().textContent?.trim()).toBe('contoso/web-portal');
+  const narrowed = getComputedStyle(trigger());
+  expect([narrowed.backgroundColor, narrowed.color, narrowed.borderColor]).toEqual([colour('--selection'), colour('--action-hover'), colour('--action')]);
+  await open();
+  expect(current()).toEqual(['contoso/web-portal · GitHub']);
+  expect(option('contoso/web-portal · GitHub').element().querySelectorAll('svg')).toHaveLength(1);
+  expect(option('All repositories').element().querySelector('svg')).toBeNull();
+  await expect.element(option('contoso/web-portal · GitHub')).toHaveFocus();
+  await unmount(app!);
+  show();
+  const all = getComputedStyle(trigger());
+  expect([all.color, all.borderColor]).toEqual([colour('--ink'), colour('--stroke')]);
+  await open();
+  expect(current()).toEqual(['All repositories']);
+  expect(option('All repositories').element().querySelector('svg')).not.toBeNull();
+  await expect.element(option('All repositories')).toHaveFocus();
+});
+
+it('chooses a repository, or All', async () => {
+  const onChoose = show({ scope: 'ra' });
+  await open();
+  await option('contoso/web-portal · GitHub').click();
+  expect(onChoose).toHaveBeenLastCalledWith('rb');
+  await expect.element(dialog()).not.toBeInTheDocument();
+  expect(trigger().getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(trigger());
+  await open();
+  await option('All repositories').click();
+  expect(onChoose).toHaveBeenLastCalledWith(null);
+  await expect.element(dialog()).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(trigger());
+  expect(onChoose).toHaveBeenCalledTimes(2);
+});
+
+it('moves with the arrow keys, and closes on Escape or a click outside', async () => {
+  const outside = document.createElement('p');
+  outside.textContent = 'Elsewhere';
+  const next = document.createElement('button');
+  next.textContent = 'Next control';
+  document.body.append(outside, next);
+  const connect = () => dialog().getByRole('link', { name: 'Connect a repository' }).element() as HTMLElement;
+  try {
+    show({ scope: 'rb' });
+    await open();
+    await expect.element(option('contoso/web-portal · GitHub')).toHaveFocus();
+    await userEvent.keyboard('{ArrowDown}');
+    await expect.element(option('imports/import-service · Azure DevOps')).toHaveFocus();
+    await userEvent.keyboard('{ArrowDown}');
+    await expect.element(option('All repositories')).toHaveFocus();
+    await userEvent.keyboard('{ArrowUp}');
+    await expect.element(option('imports/import-service · Azure DevOps')).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(dialog()).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger());
+
+    await open();
+    connect().focus();
+    await userEvent.keyboard('{ArrowUp}');
+    await expect.element(option('imports/import-service · Azure DevOps')).toHaveFocus();
+    connect().focus();
+    await userEvent.keyboard('{ArrowDown}');
+    await expect.element(option('All repositories')).toHaveFocus();
+    await page.elementLocator(outside).click();
+    await expect.element(dialog()).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger());
+
+    // Focus that moves on to another control closes it, and stays where it went.
+    await open();
+    connect().focus();
+    await userEvent.tab();
+    await expect.element(dialog()).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(next);
+  } finally {
+    outside.remove();
+    next.remove();
+  }
+});
+
+it('offers Reconnect for a connection that needs authorization, and shows Removing', async () => {
+  show({ connections: [{ ...catalog, state: 'needs_auth' }, { ...portal, state: 'removing' }, imports] });
+  await open();
+  const reconnect = dialog().getByRole('link', { name: 'Reconnect', exact: true });
+  await expect.element(reconnect).toHaveAttribute('href', '/settings');
+  expect(reconnect.element().closest('li')?.textContent).toContain('contoso/catalog-api');
+  expect(names('link')).toEqual(['Reconnect', 'Connect a repository']);
+  const removing = dialog().getByText('Removing', { exact: true });
+  await expect.element(removing).toBeVisible();
+  expect(removing.element().closest('li')?.textContent).toContain('contoso/web-portal');
+  expect(getComputedStyle(removing.element()).color).toBe(colour('--muted'));
+});
+
+it('offers only All and Connect a repository while connections are unknown', async () => {
+  show({ connections: null, scope: 'rb' });
+  expect(trigger().textContent?.trim()).toBe('All repositories');
+  await open();
+  expect(names('button')).toEqual(['All repositories']);
+  expect(names('link')).toEqual(['Connect a repository']);
+  expect(current()).toEqual(['All repositories']);
+  await expect.element(option('All repositories')).toHaveFocus();
+});
+
+it('opens when its owner sets open, on the current option', async () => {
+  show({ scope: 'ra', open: true });
+  await expect.element(dialog()).toBeVisible();
+  await expect.element(option('contoso/catalog-api · GitHub')).toHaveFocus();
+});
