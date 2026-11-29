@@ -47,6 +47,7 @@ function runDetail(patch: Partial<Detail> = {}, run: Partial<Detail['run']> = {}
       state: 'working', workMode: 'factory_managed', pieceCounts: {}, liveSessions: 0, usage: { measured: 41.2, unmeasuredSessions: 0 },
       updatedAt: at, ...run,
     },
+    planner: { model: 'gpt-5', reasoningEffort: null },
     implementer: { model: 'gpt-5', reasoningEffort: null },
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
     attention: null, plan: null, previousPlan: null, revisionsLeft: 3, pieces: [], sessions: [], actions: settled,

@@ -98,11 +98,15 @@ The portal's Active Sessions and Statistics screens distinguish an unavailable b
 
 ## Team runs
 
-A team run hands one open GitHub issue to a team of Copilot cloud agents. A planner proposes pieces, you approve the plan, implementers open one draft pull request per piece, and a reviewer from another model family checks each one. Runs are available in the normal hosted and desktop startup, not in the developer trials. The [design](docs/superpowers/specs/2026-11-28-github-team-runs-design.md) describes them in full.
+A team run hands one open GitHub issue to a team of Copilot cloud agents. A planner proposes pieces, you approve the plan, implementers open one draft pull request per piece, and a reviewer from another model family checks each one. Each role runs on the model you choose. Runs are available in the normal hosted and desktop startup, not in the developer trials. The [design](docs/superpowers/specs/2026-11-28-github-team-runs-design.md) describes them in full.
 
-### Enable team runs
+### Turn team runs off or limit them
 
-In Settings, the Factory owner sets **Team runs** to **Factory-managed only** or **GitHub-managed and factory-managed**, and lists the numeric GitHub IDs of the repositories allowed for team runs (`gh api repos/OWNER/REPO --jq .id`). Turning team runs off, removing a repository from the list, or turning off GitHub-managed work holds each affected active run in Needs attention. A held run resumes where it was once runs are offered again, and **Stop run** stays available.
+Team runs are on for every connected GitHub.com repository, in both work modes. In Settings, the Factory owner can set **Team runs** to **Off** or to **Factory-managed only**. Turning team runs off, or turning off GitHub-managed work, holds each affected active run in Needs attention. A held run resumes where it was once runs are offered again, and **Stop run** stays available.
+
+### Choose models
+
+In Settings, under Copilot access, **Run defaults** sets the default work mode and the planner, implementer and reviewer models. Each model is picked from the models your default Copilot account can use. **Configure run**, the gear next to **Start run**, overrides them for one run. Without a planner default, the planner uses the implementer's model. Without a reviewer default, the reviewer comes from another model family when one is enabled.
 
 ### GitHub App permissions
 
@@ -119,7 +123,7 @@ Add these repository permissions to the GitHub App, then accept them on each ins
 
 ### Run the proofs
 
-Team runs rely on GitHub and Copilot behavior that only a live repository can confirm. Run the ten proofs described in [Proving team runs](#proving-team-runs) before you enable a work mode.
+Team runs rely on GitHub and Copilot behavior that only a live repository can confirm. Run the ten proofs described in [Proving team runs](#proving-team-runs) to confirm it on a disposable repository.
 
 ### Known limits
 

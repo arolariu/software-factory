@@ -31,16 +31,14 @@ export type FlowStatus = Static<typeof FlowStatus>;
 
 const version = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const teamRunsMode = Type.Enum(['off', 'factory_managed', 'all']);
-const repoIdText = Type.String({ pattern: '^[1-9][0-9]{0,19}$' });
 export const InstanceSettings = Type.Object({
   version, repositoryEnabled: Type.Boolean(), githubClientId: Type.String(),
   copilotEnabled: Type.Optional(Type.Literal(true)),
-  teamRuns: teamRunsMode, teamRunRepositories: Type.Array(repoIdText, { maxItems: 50 }),
+  teamRuns: teamRunsMode,
 }, { additionalProperties: false });
 export type InstanceSettings = Static<typeof InstanceSettings>;
 export const UpdateInstanceSettings = Type.Object({
   version, repositoryEnabled: Type.Boolean(),
   teamRuns: Type.Optional(teamRunsMode),
-  teamRunRepositories: Type.Optional(Type.Array(repoIdText, { maxItems: 50, uniqueItems: true })),
 }, { additionalProperties: false });
 export type UpdateInstanceSettings = Static<typeof UpdateInstanceSettings>;

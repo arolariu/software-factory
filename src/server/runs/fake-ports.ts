@@ -232,7 +232,8 @@ export function seedRun(db: SQLite.Database, store: RunStore, patch: Partial<New
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
     requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issueNumber), parentIssueNumber: issueNumber,
     title: 'Fix pagination on large imports', issueUrl: `https://github.com/org/repo/issues/${issueNumber}`,
-    workMode: 'factory_managed', implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'high' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
     ...patch,
   };

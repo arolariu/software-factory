@@ -31,7 +31,7 @@ export interface RunRecord {
   id: string; requesterId: string; connectionId: string; repoId: string; identityId: string; connectionGeneration: number;
   copilotAccountId: string; repoOwner: string; repoName: string; providerRepoId: string; defaultBranch: string;
   requesterLogin: string; requesterGithubId: string; workItemKey: string; parentIssueNumber: number; title: string;
-  issueUrl: string; workMode: WorkMode; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean };
+  issueUrl: string; workMode: WorkMode; planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean };
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;
   pendingFeedback: string | null; planCorrectionUsed: boolean; nextPollAt: number; createdAt: number; updatedAt: number;
 }

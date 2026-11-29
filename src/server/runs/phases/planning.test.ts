@@ -2,7 +2,7 @@ import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
-import { createRunStore } from '../../persistence/run-store.js';
+import { createRunStore, type NewRun } from '../../persistence/run-store.js';
 import { createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
 import { createFakePorts, seedRun } from '../fake-ports.js';
 import { plannerCorrectionPrompt, plannerPrompt, plannerRevisionPrompt } from '../instructions.js';
@@ -27,7 +27,7 @@ const firstPrompt = (requesterComments: string[] = []) => plannerPrompt({ reposi
 const unused = () => Promise.reject(new Error('Planning never uses the work mode.'));
 const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 
-function fixture() {
+function fixture(patch: Partial<NewRun> = {}) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -38,7 +38,7 @@ function fixture() {
   const effects = createRunEffects(db, now);
   const ports = createFakePorts();
   ports.state.now = now;
-  const run = seedRun(db, store);
+  const run = seedRun(db, store, patch);
   const runner = createEffectsRunner({ effects, store, now });
   let ids = 0;
   const ctx = () => ({
@@ -78,6 +78,13 @@ it('starts the planner on the default branch with a reserved session ID', async 
   expect(ports.state.sessions).toHaveLength(1);
   expect(ports.calls.slice(3)).toEqual(['tasks.task', 'sessions.readTurn']);
   expect(store.run(run.id)?.state).toBe('planning');
+});
+
+it("starts the planner with the run's planner model and effort, not the implementer's", async () => {
+  const { tick, planner, ports } = fixture({ planner: { model: 'claude-sonnet-4', reasoningEffort: 'medium' } });
+  await tick();
+  expect(planner()).toMatchObject({ role: 'planner', model: 'claude-sonnet-4', reasoningEffort: 'medium' });
+  expect(ports.state.sessions).toEqual([expect.objectContaining({ id: 'id-1', model: 'claude-sonnet-4', reasoningEffort: 'medium' })]);
 });
 
 it('stores a valid plan as revision 1 and awaits approval', async () => {

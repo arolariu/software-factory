@@ -29,7 +29,7 @@ const requiredTables = [
   'management_owner', 'management_pairing', 'management_claims', 'management_pair_attempts',
   'management_flows', 'management_flow_admission', 'management_settings', 'management_audit',
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
-  'team_run_repositories', 'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
+  'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
   'run_review_rounds', 'run_effects', 'run_requests', 'run_activity',
 ];
 const requiredIndexes = [

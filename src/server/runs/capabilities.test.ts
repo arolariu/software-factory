@@ -37,7 +37,7 @@ const start = (patch: Partial<ApiDto<'startRun'>> = {}): ApiDto<'startRun'> => (
 
 function world() {
   const state = {
-    settings: { mode: 'all', repositories: new Set(['7']) } as TeamRunSettings,
+    settings: { mode: 'all' } as TeamRunSettings,
     connection: connection as RunConnection | undefined,
     access: 'valid' as 'valid' | 'denied' | 'unverified',
     accounts: { items: [account], defaultAccountId: 'copilot' } as ApiDto<'copilotAccounts'>,
@@ -116,7 +116,9 @@ it('offers both work modes with the enabled models and defaults', async () => {
     copilotAccountId: 'copilot', start: { available: true },
     workModes: { github_managed: { available: true }, factory_managed: { available: true } },
     models: { availability: { available: true }, items: listed },
-    defaults: { workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' } },
+    defaults: {
+      workMode: 'factory_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+    },
     limits,
   });
   expect(state.calls).toEqual(['portsFor:conn:copilot', 'installationPermissions', 'repository', 'copilotAssignable', 'models']);
@@ -124,7 +126,7 @@ it('offers both work modes with the enabled models and defaults', async () => {
 
 it.each<[string, (state: State) => void, string, string | null]>([
   ['team runs are off', (state) => {
-    state.settings = { mode: 'off', repositories: new Set(['7']) };
+    state.settings = { mode: 'off' };
     state.connection = undefined;
   }, 'RUNS_DISABLED', null],
   ['the repository is not on github.com', (state) => {
@@ -134,9 +136,6 @@ it.each<[string, (state: State) => void, string, string | null]>([
   ['the repository is on Azure DevOps', (state) => {
     state.connection = { ...connection, provider: 'azure_devops' };
   }, 'NOT_GITHUB_COM', null],
-  ['the repository is not allowlisted', (state) => {
-    state.settings = { mode: 'all', repositories: new Set(['8']) };
-  }, 'REPOSITORY_NOT_ALLOWED', null],
   ['no Copilot account is linked', (state) => {
     state.accounts = { items: [], defaultAccountId: null };
   }, 'COPILOT_ACCOUNT_REQUIRED', null],
@@ -171,9 +170,8 @@ it('offers runs to an account whose cloud agent entitlement is unverified', asyn
   await expect(capabilities.admit(requester, 'conn', start())).resolves.toMatchObject({ copilotAccountId: 'copilot' });
 });
 
-it('checks the connection and its access before the allowlist', async () => {
+it('checks the connection and its access before probing the repository', async () => {
   const { state, capabilities } = world();
-  state.settings = { mode: 'all', repositories: new Set() };
   await expect(capabilities.options(requester, 'other', {})).rejects.toThrow('NOT_FOUND');
   state.access = 'denied';
   await expect(capabilities.options(requester, 'conn', {})).rejects.toThrow('ACCESS_DENIED');
@@ -209,7 +207,7 @@ it('requires the run permissions, where write satisfies read', async () => {
 it('keeps factory-managed available when only GitHub-managed lacks Contents write', async () => {
   const { state, capabilities } = world();
   state.permissions = { ...granted, contents: 'read' };
-  state.defaults = { workMode: 'github_managed', implementerModel: null, reviewerModel: null };
+  state.defaults = { workMode: 'github_managed', plannerModel: null, implementerModel: null, reviewerModel: null };
   const options = await capabilities.options(requester, 'conn', {});
   expect(options).toMatchObject({
     start: { available: true },
@@ -233,7 +231,7 @@ it('disables GitHub-managed when Copilot is not assignable', async () => {
 
 it('disables GitHub-managed until the owner enables every work mode', async () => {
   const { state, capabilities } = world();
-  state.settings = { mode: 'factory_managed', repositories: new Set(['7']) };
+  state.settings = { mode: 'factory_managed' };
   expect((await capabilities.options(requester, 'conn', {})).workModes).toEqual({
     github_managed: { available: false, reasonCode: 'MODE_DISABLED' }, factory_managed: { available: true },
   });
@@ -271,24 +269,41 @@ it('prefers a reviewer from another family in the defaults', async () => {
   const { state, capabilities } = world();
   state.catalog = [gpt5Mini, gpt5, sonnet];
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
-    workMode: 'factory_managed', implementer: { model: 'gpt-5-mini' }, reviewer: { model: 'claude-sonnet-4' },
+    workMode: 'factory_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'gpt-5-mini' },
+    reviewer: { model: 'claude-sonnet-4' },
   });
   state.catalog = [gpt5, gpt5Mini];
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
-    workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+    workMode: 'factory_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
   });
 });
 
 it('uses the saved defaults while they are available', async () => {
   const { state, capabilities } = world();
-  state.defaults = { workMode: 'github_managed', implementerModel: 'claude-sonnet-4', reviewerModel: 'gpt-5-mini' };
+  state.defaults = {
+    workMode: 'github_managed', plannerModel: 'gpt-5-mini', implementerModel: 'claude-sonnet-4', reviewerModel: 'gpt-5-mini',
+  };
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
-    workMode: 'github_managed', implementer: { model: 'claude-sonnet-4' }, reviewer: { model: 'gpt-5-mini' },
+    workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'claude-sonnet-4' },
+    reviewer: { model: 'gpt-5-mini' },
   });
-  state.defaults = { workMode: 'nonsense', implementerModel: 'gemini-2.5-pro', reviewerModel: 'retired-model' };
+  state.defaults = {
+    workMode: 'nonsense', plannerModel: 'gemini-2.5-pro', implementerModel: 'gemini-2.5-pro', reviewerModel: 'retired-model',
+  };
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
-    workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+    workMode: 'factory_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
   });
+});
+
+it("defaults the planner to the implementer's model unless a saved planner is enabled", async () => {
+  const { state, capabilities } = world();
+  const planner = async () => (await capabilities.options(requester, 'conn', {})).defaults?.planner;
+  state.defaults = { workMode: null, plannerModel: null, implementerModel: 'claude-sonnet-4', reviewerModel: null };
+  expect(await planner()).toEqual({ model: 'claude-sonnet-4' });
+  state.defaults = { workMode: null, plannerModel: 'retired-model', implementerModel: 'claude-sonnet-4', reviewerModel: null };
+  expect(await planner()).toEqual({ model: 'claude-sonnet-4' });
+  state.defaults = { workMode: null, plannerModel: 'gpt-5-mini', implementerModel: 'claude-sonnet-4', reviewerModel: null };
+  expect(await planner()).toEqual({ model: 'gpt-5-mini' });
 });
 
 it('caches the probe for 60 seconds', async () => {
@@ -316,20 +331,33 @@ it('admits a run bound to the connection, the requester and the issue', async ()
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
     requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
     title: 'Fix pagination on large imports', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+    planner: { model: 'claude-sonnet-4', reasoningEffort: null },
     implementer: { model: 'claude-sonnet-4', reasoningEffort: 'high' }, reviewer: { model: 'gpt-5', reasoningEffort: null, sameFamily: false },
   });
   expect(state.calls).toContain('issue:42');
 
   expect(await capabilities.admit(requester, 'conn', start())).toMatchObject({
-    workMode: 'factory_managed', implementer: { model: 'gpt-5', reasoningEffort: null },
+    workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
   });
-  state.defaults = { workMode: null, implementerModel: null, reviewerModel: 'gpt-5-mini' };
+  state.defaults = { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: 'gpt-5-mini' };
   expect(await capabilities.admit(requester, 'conn', start({ implementer: { model: 'gpt-5', reasoningEffort: 'low' } }))).toMatchObject({
     implementer: { model: 'gpt-5', reasoningEffort: 'low' }, reviewer: { model: 'gpt-5-mini', reasoningEffort: null, sameFamily: true },
   });
   expect(await capabilities.admit(requester, 'conn', start({ reviewer: { model: 'claude-sonnet-4', reasoningEffort: 'high' } })))
     .toMatchObject({ reviewer: { model: 'claude-sonnet-4', reasoningEffort: 'high', sameFamily: false } });
+});
+
+it('admits the requested planner, or else the default one', async () => {
+  const { state, capabilities } = world();
+  const planner = async (input: Partial<ApiDto<'startRun'>>) => (await capabilities.admit(requester, 'conn', start(input))).planner;
+  expect(await planner({ planner: { model: 'claude-sonnet-4', reasoningEffort: 'high' } }))
+    .toEqual({ model: 'claude-sonnet-4', reasoningEffort: 'high' });
+  expect(await planner({ planner: { model: 'gpt-5-mini' } })).toEqual({ model: 'gpt-5-mini', reasoningEffort: null });
+  expect(await planner({ implementer: { model: 'claude-sonnet-4', reasoningEffort: 'high' } }))
+    .toEqual({ model: 'claude-sonnet-4', reasoningEffort: null });
+  state.defaults = { workMode: null, plannerModel: 'gpt-5-mini', implementerModel: null, reviewerModel: null };
+  expect(await planner({ implementer: { model: 'claude-sonnet-4' } })).toEqual({ model: 'gpt-5-mini', reasoningEffort: null });
 });
 
 it('refuses an unknown work mode with CAPABILITY_UNAVAILABLE', async () => {
@@ -350,8 +378,11 @@ it('rejects an effort the model does not support', async () => {
     start({ implementer: { model: 'gpt-5', reasoningEffort: 'medium' } }),
     start({ implementer: { model: 'gpt-5-mini', reasoningEffort: 'low' } }),
     start({ reviewer: { model: 'claude-sonnet-4', reasoningEffort: 'low' } }),
+    start({ planner: { model: 'gpt-5', reasoningEffort: 'medium' } }),
     start({ implementer: { model: 'gemini-2.5-pro' } }),
     start({ reviewer: { model: 'retired-model' } }),
+    start({ planner: { model: 'gemini-2.5-pro' } }),
+    start({ planner: { model: 'retired-model' } }),
   ]) {
     await expect(capabilities.admit(requester, 'conn', input)).rejects.toThrow('INVALID_REQUEST');
   }
@@ -393,16 +424,18 @@ it("refuses an issue that is a piece of an active run, by the run's records or b
   }
 });
 
-it('offers runs only when they are on, on github.com and allowlisted', () => {
+it('offers runs on any github.com connection while they are on', () => {
   const { state, capabilities } = world();
   expect(capabilities.offered(requester, 'conn')).toBe(true);
   expect(capabilities.offered(requester, 'other')).toBe(false);
   state.connection = { ...connection, target: { ...connection.target, host: 'github.example.com' } };
   expect(capabilities.offered(requester, 'conn')).toBe(false);
-  state.connection = connection;
-  state.settings = { mode: 'factory_managed', repositories: new Set(['8']) };
+  state.connection = { ...connection, provider: 'azure_devops' };
   expect(capabilities.offered(requester, 'conn')).toBe(false);
-  state.settings = { mode: 'off', repositories: new Set(['7']) };
+  state.connection = connection;
+  state.settings = { mode: 'factory_managed' };
+  expect(capabilities.offered(requester, 'conn')).toBe(true);
+  state.settings = { mode: 'off' };
   expect(capabilities.offered(requester, 'conn')).toBe(false);
   expect(state.calls).toEqual([]);
 });
@@ -410,9 +443,9 @@ it('offers runs only when they are on, on github.com and allowlisted', () => {
 it('offers a work mode only while the owner enables it', () => {
   const { state, capabilities } = world();
   expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(true);
-  state.settings = { mode: 'factory_managed', repositories: new Set(['7']) };
+  state.settings = { mode: 'factory_managed' };
   expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(true);
   expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(false);
-  state.settings = { mode: 'off', repositories: new Set(['7']) };
+  state.settings = { mode: 'off' };
   expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(false);
 });

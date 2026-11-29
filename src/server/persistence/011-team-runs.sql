@@ -1,14 +1,10 @@
-ALTER TABLE management_settings ADD COLUMN team_runs TEXT NOT NULL DEFAULT 'off'
+ALTER TABLE management_settings ADD COLUMN team_runs TEXT NOT NULL DEFAULT 'all'
   CHECK (team_runs IN ('off', 'factory_managed', 'all'));
-
-CREATE TABLE team_run_repositories (
-  provider_repo_id TEXT NOT NULL PRIMARY KEY CHECK (length(provider_repo_id) BETWEEN 1 AND 20
-    AND provider_repo_id NOT GLOB '*[^0-9]*' AND provider_repo_id NOT GLOB '0*')
-) STRICT;
 
 CREATE TABLE run_defaults (
   user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(id),
   work_mode TEXT CHECK (work_mode IS NULL OR work_mode IN ('github_managed', 'factory_managed')),
+  planner_model TEXT CHECK (planner_model IS NULL OR length(planner_model) BETWEEN 1 AND 128),
   implementer_model TEXT CHECK (implementer_model IS NULL OR length(implementer_model) BETWEEN 1 AND 128),
   reviewer_model TEXT CHECK (reviewer_model IS NULL OR length(reviewer_model) BETWEEN 1 AND 128),
   updated_at INTEGER NOT NULL
@@ -33,6 +29,8 @@ CREATE TABLE runs (
   title TEXT NOT NULL CHECK (length(title) <= 1024),
   issue_url TEXT NOT NULL,
   work_mode TEXT NOT NULL CHECK (work_mode IN ('github_managed', 'factory_managed')),
+  planner_model TEXT NOT NULL CHECK (length(planner_model) BETWEEN 1 AND 128),
+  planner_effort TEXT CHECK (planner_effort IS NULL OR length(planner_effort) BETWEEN 1 AND 32),
   implementer_model TEXT NOT NULL CHECK (length(implementer_model) BETWEEN 1 AND 128),
   implementer_effort TEXT CHECK (implementer_effort IS NULL OR length(implementer_effort) BETWEEN 1 AND 32),
   reviewer_model TEXT NOT NULL CHECK (length(reviewer_model) BETWEEN 1 AND 128),

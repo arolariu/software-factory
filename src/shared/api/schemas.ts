@@ -102,7 +102,9 @@ const sessionOwner = Type.Union([
   object({ kind: Type.Literal('task'), taskId: id }),
   object({ kind: Type.Literal('run'), runId: id, pieceId: nullable(id), role: sessionRole }),
 ]);
-const runDefaultsBody = object({ workMode: nullable(workMode), implementerModel: nullable(modelName), reviewerModel: nullable(modelName) });
+const runDefaultsBody = object({
+  workMode: nullable(workMode), plannerModel: nullable(modelName), implementerModel: nullable(modelName), reviewerModel: nullable(modelName),
+});
 
 export const ApiSchemas = {
   empty: object({}),
@@ -256,16 +258,17 @@ export const ApiSchemas = {
     models: object({ availability, items: Type.Array(object({
       id: modelName, name: text, family: nonempty, supportedEfforts: Type.Array(nonempty), workModes: Type.Array(workMode),
     })) }),
-    defaults: nullable(object({ workMode, implementer: modelChoice, reviewer: modelChoice })),
+    defaults: nullable(object({ workMode, planner: modelChoice, implementer: modelChoice, reviewer: modelChoice })),
     limits: object({ maxPieces: count, maxParallel: count, maxPlanRevisions: count, maxReviewRounds: count }),
   }),
   startRun: object({ startRequestId: id, workItemKey: id, copilotAccountId: id, workMode,
-    implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice) }),
+    planner: Type.Optional(modelChoice), implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice) }),
   runAccepted: object({ runId: id, state: Type.Literal('planning') }),
   runQuery: object({ state: Type.Literal('active'), ...pagination }),
   runs: page(runRow),
   runDetail: object({
     run: runRow,
+    planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     implementer: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     reviewer: object({ model: modelName, reasoningEffort: nullable(nonempty), sameFamily: Type.Boolean() }),
     attention: nullable(object({ code: reasonCode, note: nullable(text) })),

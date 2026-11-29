@@ -47,14 +47,14 @@ it('run schemas accept the documented shapes', () => {
       }],
     },
     defaults: {
-      workMode: 'factory_managed', implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+      workMode: 'factory_managed', planner: { model: 'claude-opus-4.5' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
       reviewer: { model: 'claude-sonnet-4.5' },
     },
     limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
   };
   const startRun = {
     startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed',
-    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    planner: { model: 'claude-opus-4.5' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
   };
   const plan = {
     revision: 2, summary: 'Split search into an API and a UI piece.',
@@ -70,6 +70,7 @@ it('run schemas accept the documented shapes', () => {
       workMode: 'factory_managed', pieceCounts: { in_review: 1, ready: 1 }, liveSessions: 1,
       usage: { measured: 1.5, unmeasuredSessions: 1 }, updatedAt: '2026-11-28T10:05:00Z',
     },
+    planner: { model: 'claude-opus-4.5', reasoningEffort: null },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
     attention: null,
@@ -109,7 +110,7 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.runDetail, reviewed([{ ...finding, suggestion: 'Rename it.' }]))).toBe(false);
   expect(Value.Check(s.planDecision, changes)).toBe(true);
   expect(Value.Check(s.runAction, retryPiece)).toBe(true);
-  expect(Value.Check(s.runDefaults, { workMode: null, implementerModel: 'gpt-5', reviewerModel: null })).toBe(true);
+  expect(Value.Check(s.runDefaults, { workMode: null, plannerModel: null, implementerModel: 'gpt-5', reviewerModel: null })).toBe(true);
   expect(Value.Check(s.planDecision, { requestId: 'decision-1', revision: 2, decision: 'request_changes' })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, workMode: 'hybrid' })).toBe(false);
   expect(Value.Check(s.runAction, { requestId: 'action-1', action: 'retry_piece' })).toBe(false);

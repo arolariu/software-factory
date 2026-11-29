@@ -19,7 +19,7 @@ afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 const alice = { id: 'alice' };
 const active = { state: 'active' } as const;
-const offered: TeamRunSettings = { mode: 'all', repositories: new Set(['7']) };
+const offered: TeamRunSettings = { mode: 'all' };
 const plan: Plan = {
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
@@ -31,7 +31,7 @@ const catalogModel = (id: string, policy: 'enabled' | 'disabled', reasoning: str
   ({ id, name: id.toUpperCase(), policy, reasoning, defaultReasoning: null });
 const startRun = (patch: Partial<ApiDto<'startRun'>> = {}): ApiDto<'startRun'> => ({
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot', workMode: 'factory_managed',
-  implementer: { model: 'gpt-5', reasoningEffort: 'high' }, ...patch,
+  planner: { model: 'gpt-5', reasoningEffort: 'low' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' }, ...patch,
 });
 const reply = ({ summary, pieces }: Plan) => `${summary}\n\n\`\`\`json\n${JSON.stringify({ pieces })}\n\`\`\``;
 const connection: RunConnection = {
@@ -111,10 +111,11 @@ it('takes a factory-managed run from start to awaiting approval', async () => {
   const world = fixture();
   const { runs, ports } = world;
   const runId = await awaitingApproval(world);
-  expect(ports.state.sessions).toEqual([expect.objectContaining({ branch: 'main', model: 'gpt-5', reasoningEffort: 'high' })]);
+  expect(ports.state.sessions).toEqual([expect.objectContaining({ branch: 'main', model: 'gpt-5', reasoningEffort: 'low' })]);
   const detail = await runs.port.detail(alice, runId);
   expect(detail).toMatchObject({
     run: { runId, workItemKey: '42', state: 'awaiting_approval', workMode: 'factory_managed' },
+    planner: { model: 'gpt-5', reasoningEffort: 'low' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
     plan: { revision: 1, summary: plan.summary, pieces: plan.pieces, decision: null },
@@ -163,17 +164,15 @@ it('files pieces after approval', async () => {
 });
 
 it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
-  const world = fixture({ mode: 'off', repositories: new Set(['7']) });
+  const world = fixture({ mode: 'off' });
   const { runs, state } = world;
   expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
-  state.settings = { mode: 'all', repositories: new Set(['8']) };
-  expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
-  expect(problem(() => runs.port.list(alice, 'gone', active))).toBe('CAPABILITY_UNAVAILABLE');
   state.settings = offered;
+  expect(problem(() => runs.port.list(alice, 'gone', active))).toBe('CAPABILITY_UNAVAILABLE');
   expect(await runs.port.list(alice, 'conn', active)).toEqual({ items: [], nextCursor: null });
   const runId = await awaitingApproval(world);
   // The requester's own runs stay listed, so they can still be stopped once runs are turned off.
-  state.settings = { mode: 'off', repositories: new Set() };
+  state.settings = { mode: 'off' };
   expect(await runs.port.list(alice, 'conn', active)).toMatchObject({ items: [{ runId }] });
   await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'reject' });
   expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
@@ -183,7 +182,7 @@ it('holds active runs while team runs are off for them, and resumes them once th
   const world = fixture();
   const { runs, state, ports, clock } = world;
   const factory = await runs.port.start(alice, 'conn', startRun());
-  state.settings = { mode: 'off', repositories: new Set(['7']) };
+  state.settings = { mode: 'off' };
   await runs.runNext();
   const held = await runs.port.detail(alice, factory.runId);
   expect(held).toMatchObject({ run: { state: 'needs_attention' }, attention: { code: 'RUNS_DISABLED', note: null } });
@@ -200,7 +199,7 @@ it('holds active runs while team runs are off for them, and resumes them once th
   await runs.port.stop(alice, factory.runId);
   ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43' });
   const github = await runs.port.start(alice, 'conn', startRun({ startRequestId: 'start-2', workItemKey: '43', workMode: 'github_managed' }));
-  state.settings = { mode: 'factory_managed', repositories: new Set(['7']) };
+  state.settings = { mode: 'factory_managed' };
   await runs.runNext();
   await runs.runNext();
   expect((await runs.port.detail(alice, factory.runId)).run.state).toBe('stopping');
@@ -208,7 +207,7 @@ it('holds active runs while team runs are off for them, and resumes them once th
 });
 
 it("names an issue's run and closes Start run on it, and leaves issues alone where runs aren't offered", async () => {
-  const world = fixture({ mode: 'off', repositories: new Set(['7']) });
+  const world = fixture({ mode: 'off' });
   const { runs, state } = world;
   const row = (key: string) => ({
     key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const, author: null,
@@ -217,7 +216,7 @@ it("names an issue's run and closes Start run on it, and leaves issues alone whe
   });
   expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual(row('42'));
   expect(runs.issueRows(alice, 'gone')(row('42'))).toEqual(row('42'));
-  state.settings = { mode: 'factory_managed', repositories: new Set(['7']) };
+  state.settings = { mode: 'factory_managed' };
   expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual({ ...row('42'), run: null });
   const runId = await awaitingApproval(world);
   await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
@@ -231,7 +230,7 @@ it("names an issue's run and closes Start run on it, and leaves issues alone whe
   });
   expect(relate(row('45'))).toEqual({ ...row('45'), run: null });
   // Turning runs off still names the requester's run on its issues.
-  state.settings = { mode: 'off', repositories: new Set(['7']) };
+  state.settings = { mode: 'off' };
   expect(runs.issueRows(alice, 'conn')(row('43'))).toMatchObject({ run: { runId, relation: 'piece' } });
   expect(runs.issueRows(alice, 'conn')(row('45'))).toEqual(row('45'));
 });
@@ -261,7 +260,9 @@ it('reviews with the same family when the account enables no other, and says so 
   } as ApiDto<'copilotCatalog'>;
   const options = await runs.port.options(alice, 'conn', {});
   expect(options.models.items.map(({ id, family }) => [id, family])).toEqual([['gpt-5', 'openai'], ['gpt-5-mini', 'openai']]);
-  expect(options.defaults).toEqual({ workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' } });
+  expect(options.defaults).toEqual({
+    workMode: 'factory_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+  });
   const { runId } = await runs.port.start(alice, 'conn', startRun());
   expect((await runs.port.detail(alice, runId)).reviewer).toEqual({ model: 'gpt-5', reasoningEffort: null, sameFamily: true });
   world.ports.state.issues.push({ ...world.ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43' });
@@ -334,13 +335,15 @@ it('offers only the enabled catalog models, and saves run defaults', async () =>
     ],
   });
   expect(catalog).toHaveBeenCalledWith(alice, 'copilot');
-  expect(options.defaults).toEqual({ workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' } });
-  expect(await runs.port.defaults(alice)).toEqual({ workMode: null, implementerModel: null, reviewerModel: null });
-  const saved = { workMode: 'github_managed', implementerModel: 'claude-sonnet-4', reviewerModel: 'gpt-5' } as const;
+  expect(options.defaults).toEqual({
+    workMode: 'factory_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+  });
+  expect(await runs.port.defaults(alice)).toEqual({ workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null });
+  const saved = { workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'claude-sonnet-4', reviewerModel: 'gpt-5' } as const;
   expect(await runs.port.saveDefaults(alice, saved)).toEqual(saved);
   expect(await runs.port.defaults(alice)).toEqual(saved);
   expect((await runs.port.options(alice, 'conn', {})).defaults).toEqual({
-    workMode: 'github_managed', implementer: { model: 'claude-sonnet-4' }, reviewer: { model: 'gpt-5' },
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'claude-sonnet-4' }, reviewer: { model: 'gpt-5' },
   });
   state.catalog = { models: null, quota: null };
   expect((await runs.port.options(alice, 'conn', {})).models).toEqual({
@@ -362,8 +365,8 @@ it('opens runs with the requester grants when no access is given', async () => {
     requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main', requesterLogin: 'alice',
     requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42, title: 'Fix pagination on large imports',
-    issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'factory_managed', implementer: { model: 'gpt-5', reasoningEffort: null },
-    reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null },
+    implementer: { model: 'gpt-5', reasoningEffort: null }, reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
   });
   const effects = createRunEffects(db, () => clock.now);
   const effect = effects.reserve({ runId, pieceId: null, kind: 'create_issue', subject: 'issue:p1', generation: 1 });

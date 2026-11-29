@@ -2,10 +2,13 @@
   import { onMount } from 'svelte';
   import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
+  import { requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
 
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
   type RunDefaults = ApiDto<'runDefaults'>;
+  type CatalogModel = NonNullable<ApiDto<'copilotCatalog'>['models']>[number];
+  type RunModelsState = 'loading' | 'unlinked' | 'reauth' | 'failed' | 'ready';
   let setup = $state<SetupStatus>();
   let settings = $state<InstanceSettings>();
   let me = $state<ApiDto<'me'>>();
@@ -15,8 +18,22 @@
   let catalog = $state<{ accountId: string; data: ApiDto<'copilotCatalog'> }>();
   let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
   let runWorkMode = $state('');
+  let plannerModel = $state('');
   let implementerModel = $state('');
   let reviewerModel = $state('');
+  let runModels = $state<CatalogModel[]>([]);
+  let runModelsState = $state<RunModelsState>('loading');
+  const runModelsHelp: Partial<Record<RunModelsState, string>> = {
+    loading: 'Loading models...',
+    unlinked: 'Link GitHub Copilot to list models.',
+    reauth: 'Reconnect GitHub Copilot to list models.',
+    failed: "Models couldn't be loaded. Reload this page to try again.",
+  };
+  const runModelsNote = $derived(runModelsHelp[runModelsState]);
+  const runModelLoads = requestVersion();
+  // Run defaults list the models of the default Copilot account, or else of the first account that doesn't need reauthorization.
+  const runModelsAccount = $derived(copilotAccounts.find((account) => account.id === defaultCopilotAccount)
+    ?? copilotAccounts.find((account) => account.state !== 'needs_auth') ?? copilotAccounts[0]);
   const quotaLabels = new Map([['chat', 'Chat'], ['completions', 'Completions'], ['premium_interactions', 'Premium interactions']]);
   let flow = $state<Flow>();
   let flowState = $state<FlowStatus['state']>('pending');
@@ -29,11 +46,7 @@
   const recovery = $derived(flowHelp[flowState]);
   let code = $state('');
   let repo = $state('');
-  let teamRunsMode = $state<InstanceSettings['teamRuns']>('off');
-  let teamRunRepositoryText = $state('');
-  const repositoryId = /^[1-9][0-9]{0,19}$/;
-  const teamRunRepositories = $derived([...new Set(teamRunRepositoryText.split('\n').map((line) => line.trim()).filter(Boolean))]);
-  const teamRunRepositoriesValid = $derived(teamRunRepositories.every((id) => repositoryId.test(id)));
+  let teamRunsMode = $state<InstanceSettings['teamRuns']>('all');
   let paired = $state(false);
   let busy = $state(false);
   let message = $state('');
@@ -143,14 +156,12 @@
 
   function showTeamRuns(current: InstanceSettings) {
     teamRunsMode = current.teamRuns;
-    teamRunRepositoryText = current.teamRunRepositories.join('\n');
   }
 
   function saveTeamRuns(previous: InstanceSettings) {
     void perform(async () => {
       settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
-        version: previous.version, repositoryEnabled: previous.repositoryEnabled,
-        teamRuns: teamRunsMode, teamRunRepositories,
+        version: previous.version, repositoryEnabled: previous.repositoryEnabled, teamRuns: teamRunsMode,
       });
       showTeamRuns(settings);
     });
@@ -185,6 +196,7 @@
 
   function showRunDefaults(defaults: RunDefaults) {
     runWorkMode = defaults.workMode ?? '';
+    plannerModel = defaults.plannerModel ?? '';
     implementerModel = defaults.implementerModel ?? '';
     reviewerModel = defaults.reviewerModel ?? '';
     runDefaultsStatus = 'ready';
@@ -193,11 +205,38 @@
   function saveRunDefaults() {
     void perform(async () => {
       showRunDefaults(await mutate<RunDefaults>('/api/copilot/run-defaults', 'PUT', {
-        workMode: runWorkMode || null, implementerModel: implementerModel.trim() || null, reviewerModel: reviewerModel.trim() || null,
+        workMode: runWorkMode || null, plannerModel: plannerModel || null, implementerModel: implementerModel || null,
+        reviewerModel: reviewerModel || null,
       }));
     });
   }
+
+  // Not through perform: the catalog takes a few seconds, and the rest of Settings stays usable meanwhile.
+  async function loadRunModels(account: ApiDto<'copilotAccounts'>['items'][number] | undefined) {
+    const ticket = runModelLoads.next();
+    runModels = [];
+    runModelsState = !account ? 'unlinked' : account.state === 'needs_auth' ? 'reauth' : 'loading';
+    if (!account || account.state === 'needs_auth') return;
+    const models = await mutate<ApiDto<'copilotCatalog'>>(`/api/copilot/accounts/${encodeURIComponent(account.id)}/catalog`, 'POST')
+      .then((data) => data.models, () => null);
+    if (!runModelLoads.current(ticket)) return;
+    runModels = models?.filter((model) => model.policy === 'enabled') ?? [];
+    runModelsState = models ? 'ready' : 'failed';
+  }
+
+  $effect(() => {
+    if (runDefaultsStatus === 'ready') void loadRunModels(runModelsAccount);
+  });
 </script>
+
+{#snippet runModelOptions(value: string)}
+  <option value="">No default</option>
+  {#each runModels as model}<option value={model.id}>{model.name}</option>{/each}
+  <!-- A saved model the account doesn't list stays selectable, so saving keeps it. -->
+  {#if value && !runModels.some((model) => model.id === value)}
+    <option {value}>{runModelsState === 'ready' ? `${value} (not available)` : value}</option>
+  {/if}
+{/snippet}
 
 <section class="sheet settings" aria-labelledby="management-heading">
   <div class="settings-head">
@@ -331,10 +370,19 @@
                   <option value="github_managed">{workModeLabel.github_managed}</option>
                   <option value="factory_managed">{workModeLabel.factory_managed}</option>
                 </select>
+                {#if runModelsNote}<p class="muted" id="run-models-note" role="status">{runModelsNote}</p>{/if}
+                <label for="run-planner-model">Planner model</label>
+                <select id="run-planner-model" bind:value={plannerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
+                  {@render runModelOptions(plannerModel)}
+                </select>
                 <label for="run-implementer-model">Implementer model</label>
-                <input id="run-implementer-model" bind:value={implementerModel} maxlength={128} placeholder="No default" autocomplete="off" spellcheck="false" />
+                <select id="run-implementer-model" bind:value={implementerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
+                  {@render runModelOptions(implementerModel)}
+                </select>
                 <label for="run-reviewer-model">Reviewer model</label>
-                <input id="run-reviewer-model" bind:value={reviewerModel} maxlength={128} placeholder="No default" autocomplete="off" spellcheck="false" />
+                <select id="run-reviewer-model" bind:value={reviewerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
+                  {@render runModelOptions(reviewerModel)}
+                </select>
                 <button class="primary" type="submit" disabled={busy}>Save</button>
               </form>
             {/if}
@@ -347,7 +395,7 @@
     </div>
     <div class="group">
       <h3>Team runs</h3>
-      <p>Choose whether teams of Copilot cloud agents can work on GitHub issues, and in which repositories.</p>
+      <p>Choose whether teams of Copilot cloud agents can work on issues in the connected GitHub repositories.</p>
       <form class="team-runs" onsubmit={(event) => { event.preventDefault(); saveTeamRuns(currentSettings); }}>
         <label for="team-runs-mode">Team runs</label>
         <select id="team-runs-mode" bind:value={teamRunsMode}>
@@ -355,15 +403,7 @@
           <option value="factory_managed">Factory-managed only</option>
           <option value="all">GitHub-managed and factory-managed</option>
         </select>
-        <label for="team-run-repositories">Repositories allowed for team runs</label>
-        <textarea id="team-run-repositories" rows="4" spellcheck="false" bind:value={teamRunRepositoryText}
-          aria-invalid={!teamRunRepositoriesValid}
-          aria-describedby={teamRunRepositoriesValid ? 'team-run-repositories-help' : 'team-run-repositories-help team-run-repositories-error'}></textarea>
-        <p class="muted" id="team-run-repositories-help">Find an ID with <code>gh api repos/OWNER/REPO --jq .id</code>.</p>
-        {#if !teamRunRepositoriesValid}
-          <p class="field-error" id="team-run-repositories-error" role="alert">Use numeric GitHub repository IDs, one per line.</p>
-        {/if}
-        <button class="primary" type="submit" disabled={busy || !teamRunRepositoriesValid}>Save team runs</button>
+        <button class="primary" type="submit" disabled={busy}>Save team runs</button>
       </form>
     </div>
   {:else if setup}
@@ -412,11 +452,7 @@
   h4 { margin: .75rem 0 .25rem; }
   .team-runs, .run-defaults form { display: grid; gap: .35rem; max-inline-size: 34rem; }
   .team-runs select, .team-runs button, .run-defaults select, .run-defaults button { justify-self: start; }
-  .team-runs p { margin: 0; }
+  .run-defaults form p { margin: 0; }
   .team-runs button, .run-defaults button { margin-block-start: .35rem; }
-  textarea { min-block-size: 6rem; padding: .45rem .65rem; border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: .95rem/1.45 var(--mono); resize: vertical; }
-  textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
-  textarea[aria-invalid='true'] { border-color: var(--danger); }
-  .field-error { color: var(--danger); font-weight: 600; }
   @media (max-width: 480px) { .settings-head, .group { padding-inline: .85rem; } }
 </style>

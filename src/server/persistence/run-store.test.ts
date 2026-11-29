@@ -20,7 +20,8 @@ const newRun = (issue = 42, patch: Partial<NewRun> = {}): NewRun => ({
   copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
   requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issue), parentIssueNumber: issue,
   title: 'Fix pagination on large imports', issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'factory_managed',
-  implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+  planner: { model: 'claude-opus-4', reasoningEffort: 'medium' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+  reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
   ...patch,
 });
 const bob = { requesterId: 'bob', connectionId: 'bob-conn', identityId: 'bob-identity', requesterLogin: 'bob', requesterGithubId: '15' };
@@ -62,7 +63,8 @@ it('creates a run and replays its receipt', () => {
   expect(store.activeRunForIssue('repo', '42')).toEqual(store.run(receipt.runId));
 
   const managed = newRun(43, {
-    workMode: 'github_managed', implementer: { model: 'claude-opus-4', reasoningEffort: null },
+    workMode: 'github_managed', planner: { model: 'gpt-5-mini', reasoningEffort: null },
+    implementer: { model: 'claude-opus-4', reasoningEffort: null },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: 'low', sameFamily: true },
   });
   expect(store.run(store.createRun(managed))).toMatchObject(managed);
@@ -442,9 +444,13 @@ it('clips activity labels to 200 characters', () => {
 it('saves run defaults per user', () => {
   const { store } = fixture();
   expect(store.runDefaults('alice')).toBeUndefined();
-  store.saveRunDefaults('alice', { workMode: 'github_managed', implementerModel: 'gpt-5', reviewerModel: null });
-  store.saveRunDefaults('bob', { workMode: null, implementerModel: null, reviewerModel: 'claude-sonnet-4' });
-  store.saveRunDefaults('alice', { workMode: 'factory_managed', implementerModel: null, reviewerModel: 'claude-sonnet-4' });
-  expect(store.runDefaults('alice')).toEqual({ workMode: 'factory_managed', implementerModel: null, reviewerModel: 'claude-sonnet-4' });
-  expect(store.runDefaults('bob')).toEqual({ workMode: null, implementerModel: null, reviewerModel: 'claude-sonnet-4' });
+  store.saveRunDefaults('alice', { workMode: 'github_managed', plannerModel: 'claude-opus-4', implementerModel: 'gpt-5', reviewerModel: null });
+  store.saveRunDefaults('bob', { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: 'claude-sonnet-4' });
+  store.saveRunDefaults('alice', {
+    workMode: 'factory_managed', plannerModel: 'gpt-5-mini', implementerModel: null, reviewerModel: 'claude-sonnet-4',
+  });
+  expect(store.runDefaults('alice')).toEqual({
+    workMode: 'factory_managed', plannerModel: 'gpt-5-mini', implementerModel: null, reviewerModel: 'claude-sonnet-4',
+  });
+  expect(store.runDefaults('bob')).toEqual({ workMode: null, plannerModel: null, implementerModel: null, reviewerModel: 'claude-sonnet-4' });
 });

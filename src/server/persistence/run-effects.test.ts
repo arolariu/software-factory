@@ -12,7 +12,7 @@ const newRun = (issue: number): NewRun => ({
   requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
   copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
   requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issue), parentIssueNumber: issue, title: 'Fix pagination',
-  issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'factory_managed',
+  issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null },
   implementer: { model: 'gpt-5', reasoningEffort: null }, reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
 });
 

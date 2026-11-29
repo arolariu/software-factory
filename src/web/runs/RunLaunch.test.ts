@@ -43,7 +43,8 @@ function runOptions(patch: Partial<Options> = {}): Options {
     workModes: { github_managed: available, factory_managed: available },
     models: { availability: available, items: models },
     defaults: {
-      workMode: 'factory_managed', implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
+      workMode: 'factory_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+      reviewer: { model: 'claude-sonnet-4.5' },
     },
     limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
     ...patch,
@@ -70,7 +71,7 @@ const optionNames = (select: Element) => [...select.querySelectorAll('option')].
 const startButton = () => page.getByRole('button', { name: 'Start run', exact: true });
 const configureButton = () => page.getByRole('button', { name: 'Configure run' });
 
-it('starts a run with the defaults', async () => {
+it('starts a run with the defaults, planner included', async () => {
   const requests: RequestInit[] = [];
   const { onStarted } = launch(runOptions(), (init) => {
     requests.push(init);
@@ -82,15 +83,15 @@ it('starts a run with the defaults', async () => {
   expect(requests[0]?.headers).toMatchObject({ 'X-CSRF-Token': 'token' });
   expect(JSON.parse(String(requests[0]?.body))).toEqual({
     startRequestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
-    workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+    workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed', planner: { model: 'gpt-5-mini' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
   });
 });
 
 it('disables Start run with the reason runs cannot start', async () => {
-  launch(runOptions({ start: unavailable('REPOSITORY_NOT_ALLOWED') }));
+  launch(runOptions({ start: unavailable('RUNS_DISABLED') }));
   await expect.element(startButton()).toBeDisabled();
-  await expect.element(startButton()).toHaveAccessibleDescription("This repository isn't allowed for team runs.");
+  await expect.element(startButton()).toHaveAccessibleDescription('Team runs are turned off for this Factory.');
 });
 
 it('asks for models in Configure run when there are no defaults', async () => {
@@ -129,10 +130,36 @@ it('cancels Configure run back to the defaults', async () => {
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/connections/r.1/run-options']);
 });
 
-it('starts a configured factory-managed run with the chosen models and effort', async () => {
+it('seeds the planner from the defaults and offers only factory-managed planners', async () => {
+  launch(runOptions({
+    defaults: {
+      workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' }, implementer: { model: 'claude-sonnet-4.5' },
+      reviewer: { model: 'gpt-5-mini' },
+    },
+  }));
+  await configureButton().click();
+  const planner = page.getByLabelText('Planner model');
+  const plannerEffort = page.getByLabelText('Planner effort');
+  await vi.waitFor(() => expect(optionNames(planner.element())).toEqual(['Choose a model', 'GPT-5', 'GPT-5 mini', 'Claude Sonnet 4.5']));
+  await expect.element(planner).toHaveValue('gpt-5');
+  await expect.element(plannerEffort).toHaveValue('low');
+  // A new planner model starts at its default effort.
+  await planner.selectOptions('claude-sonnet-4.5');
+  await vi.waitFor(() => expect(optionNames(plannerEffort.element())).toEqual(['Default']));
+  await planner.selectOptions('gpt-5');
+  await vi.waitFor(() => expect(optionNames(plannerEffort.element())).toEqual(['Default', 'low', 'high']));
+  await expect.element(plannerEffort).toHaveValue('');
+  await expect.element(startButton()).toBeEnabled();
+  await planner.selectOptions('Choose a model');
+  await expect.element(startButton()).toBeDisabled();
+});
+
+it('starts a configured factory-managed run with the chosen models and efforts', async () => {
   const bodies: unknown[] = [];
   const { onStarted } = launch(runOptions({
-    defaults: { workMode: 'github_managed', implementer: { model: 'assign-only' }, reviewer: { model: 'gpt-5' } },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'assign-only' }, reviewer: { model: 'gpt-5' },
+    },
   }), (init) => {
     bodies.push(JSON.parse(String(init.body)));
     return Response.json({ runId: 'run-2', state: 'planning' }, { status: 202 });
@@ -140,10 +167,14 @@ it('starts a configured factory-managed run with the chosen models and effort', 
   await configureButton().click();
   await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
   await page.getByRole('radio', { name: 'Factory-managed (live sessions)' }).click();
+  await page.getByLabelText('Planner model').selectOptions('gpt-5');
+  const plannerEffort = page.getByLabelText('Planner effort');
+  await vi.waitFor(() => expect(optionNames(plannerEffort.element())).toEqual(['Default', 'low', 'high']));
+  await plannerEffort.selectOptions('high');
   const implementer = page.getByLabelText('Implementer model');
   await vi.waitFor(() => expect(optionNames(implementer.element())).toEqual(['Choose a model', 'GPT-5', 'GPT-5 mini', 'Claude Sonnet 4.5']));
   await implementer.selectOptions('gpt-5');
-  const effort = page.getByLabelText('Effort');
+  const effort = page.getByLabelText('Implementer effort');
   await vi.waitFor(() => expect(optionNames(effort.element())).toEqual(['Default', 'low', 'high']));
   await effort.selectOptions('low');
   await page.getByLabelText('Reviewer model').selectOptions('claude-sonnet-4.5');
@@ -151,7 +182,8 @@ it('starts a configured factory-managed run with the chosen models and effort', 
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-2'));
   expect(bodies).toEqual([{
     startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
-    implementer: { model: 'gpt-5', reasoningEffort: 'low' }, reviewer: { model: 'claude-sonnet-4.5' },
+    planner: { model: 'gpt-5', reasoningEffort: 'high' }, implementer: { model: 'gpt-5', reasoningEffort: 'low' },
+    reviewer: { model: 'claude-sonnet-4.5' },
   }]);
 });
 

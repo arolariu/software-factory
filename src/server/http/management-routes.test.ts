@@ -190,8 +190,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     });
     const info = await app.inject({ url: '/api/settings/instance', headers: signed });
     expect(info.json()).toEqual({
-      version: 0, repositoryEnabled: true, githubClientId: 'factory-client', copilotEnabled: true,
-      teamRuns: 'off', teamRunRepositories: [],
+      version: 0, repositoryEnabled: true, githubClientId: 'factory-client', copilotEnabled: true, teamRuns: 'all',
     });
     expect(info.body).not.toContain('ghu_');
     expect((await app.inject({ url: '/api/connections', headers: signed })).json()).toEqual({ items: [] });
@@ -386,13 +385,10 @@ it('polls a durable flow in its worker and does not poll after it stops', async 
 it('accepts team runs settings', async () => {
   const owner = await signedInOwner();
   try {
-    const saved = await owner.save({
-      version: 0, repositoryEnabled: true, teamRuns: 'factory_managed', teamRunRepositories: ['123456789', '42'],
-    });
+    const saved = await owner.save({ version: 0, repositoryEnabled: true, teamRuns: 'factory_managed' });
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toEqual({
-      version: 1, repositoryEnabled: true, githubClientId: 'factory-client',
-      teamRuns: 'factory_managed', teamRunRepositories: ['123456789', '42'],
+      version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed',
     });
     expect((await owner.read()).json()).toEqual(saved.json());
   } finally {
@@ -400,15 +396,13 @@ it('accepts team runs settings', async () => {
   }
 });
 
-it('rejects a non-numeric repository ID with 400', async () => {
+it('rejects a save that still names team run repositories with 400', async () => {
   const owner = await signedInOwner();
   try {
-    for (const id of ['octo/repo', '12a']) {
-      const rejected = await owner.save({ version: 0, repositoryEnabled: true, teamRuns: 'all', teamRunRepositories: [id] });
-      expect(rejected.statusCode, id).toBe(400);
-      expect(rejected.json().code).toBe('INVALID_REQUEST');
-    }
-    expect((await owner.read()).json()).toMatchObject({ version: 0, teamRuns: 'off', teamRunRepositories: [] });
+    const rejected = await owner.save({ version: 0, repositoryEnabled: true, teamRuns: 'off', teamRunRepositories: ['42'] });
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json().code).toBe('INVALID_REQUEST');
+    expect((await owner.read()).json()).toMatchObject({ version: 0, teamRuns: 'all' });
   } finally {
     await owner.close();
   }

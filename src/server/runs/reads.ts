@@ -199,6 +199,7 @@ export function createRunReads(deps: {
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
       return {
         run: row(run, pieces, sessions),
+        planner: run.planner,
         implementer: run.implementer,
         reviewer: run.reviewer,
         attention: needsRequester.has(run.state) && run.attentionCode !== null

@@ -69,6 +69,7 @@ it('migration 11 adds team runs', () => {
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(11);
     expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='team_run_repositories'").all()).toEqual([]);
     db.exec(`
       INSERT INTO users VALUES ('u1');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
@@ -78,11 +79,13 @@ it('migration 11 adds team runs', () => {
     `);
     const insertRun = db.prepare<[string, string]>(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,
       connection_generation,copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,
-      requester_github_id,work_item_key,parent_issue_number,title,issue_url,work_mode,implementer_model,reviewer_model,
-      reviewer_same_family,state,next_poll_at,created_at,updated_at)
+      requester_github_id,work_item_key,parent_issue_number,title,issue_url,work_mode,planner_model,planner_effort,
+      implementer_model,reviewer_model,reviewer_same_family,state,next_poll_at,created_at,updated_at)
       VALUES (?,'u1','c1','r1','i1',1,'copilot-1','org','repo','2','main','octocat','42','7',7,'Add search',
-        'https://github.com/org/repo/issues/7','factory_managed','gpt-5','claude-sonnet-4.5',0,?,1,1,1)`);
+        'https://github.com/org/repo/issues/7','factory_managed','claude-opus-4.5','high','gpt-5','claude-sonnet-4.5',0,?,1,1,1)`);
     insertRun.run('run-1', 'working');
+    expect(db.prepare("SELECT planner_model,planner_effort FROM runs WHERE id='run-1'").get())
+      .toEqual({ planner_model: 'claude-opus-4.5', planner_effort: 'high' });
     const terminal = new Set<string>(terminalRunStates);
     for (const state of runStates.filter((candidate) => !terminal.has(candidate))) {
       expect(() => insertRun.run(`active-${state}`, state)).toThrow('UNIQUE');
@@ -96,13 +99,27 @@ it('migration 11 adds team runs', () => {
     );
     insertRevision.run(3);
     expect(() => insertRevision.run(4)).toThrow('CHECK');
+    db.exec("INSERT INTO run_defaults (user_id,work_mode,planner_model,updated_at) VALUES ('u1','factory_managed','gpt-5',1)");
+    expect(db.prepare('SELECT planner_model,implementer_model,reviewer_model FROM run_defaults').get())
+      .toEqual({ planner_model: 'gpt-5', implementer_model: null, reviewer_model: null });
     db.exec('INSERT INTO management_settings (singleton,version,repository_enabled) VALUES (1,1,1)');
-    expect(db.prepare('SELECT team_runs FROM management_settings').get()).toEqual({ team_runs: 'off' });
-    const allowRepository = db.prepare<[string]>('INSERT INTO team_run_repositories (provider_repo_id) VALUES (?)');
-    expect(() => allowRepository.run('012')).toThrow('CHECK');
-    expect(() => allowRepository.run('abc')).toThrow('CHECK');
-    allowRepository.run('12');
-    expect(db.prepare('SELECT provider_repo_id FROM team_run_repositories').all()).toEqual([{ provider_repo_id: '12' }]);
+    expect(db.prepare('SELECT team_runs FROM management_settings').get()).toEqual({ team_runs: 'all' });
+  } finally {
+    db.close();
+  }
+});
+
+it('migration 11 turns team runs on for an instance that already saved its settings', () => {
+  const db = new SQLite(':memory:');
+  try {
+    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options'];
+    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
+    db.exec('INSERT INTO management_settings VALUES (1,4,0)');
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(11);
+    expect(db.prepare('SELECT version,repository_enabled,team_runs FROM management_settings').get())
+      .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all' });
   } finally {
     db.close();
   }

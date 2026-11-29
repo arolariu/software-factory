@@ -65,6 +65,10 @@ function reviewerFor(implementer: string, enabled: readonly string[], saved: Run
   return enabled.find((id) => id === saved?.reviewerModel) ?? pickReviewer(implementer, enabled).model;
 }
 
+function plannerFor(implementer: string, enabled: readonly string[], saved: RunDefaults | undefined): string {
+  return enabled.find((id) => id === saved?.plannerModel) ?? implementer;
+}
+
 function supports(items: readonly Model[], choice: Choice): boolean {
   const model = items.find(({ id }) => id === choice.model);
   return model !== undefined && (choice.reasoningEffort === undefined || model.supportedEfforts.includes(choice.reasoningEffort));
@@ -125,7 +129,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
 
   // The first failing check names the reason. A missing connection or a failed access check is an error instead.
   async function check(requester: Requester, connectionId: string, query: ApiDto<'runOptionsQuery'>): Promise<Offer | Refusal> {
-    const { mode, repositories } = deps.settings();
+    const { mode } = deps.settings();
     if (mode === 'off') return { accountId: null, reason: 'RUNS_DISABLED' };
     const connection = deps.connection(requester, connectionId);
     if (!connection) throw new ApiFailure('NOT_FOUND');
@@ -133,7 +137,6 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     const access = deps.access(connectionId, requester);
     if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
     if (access === 'unverified') throw new ApiFailure('ACCESS_UNVERIFIED');
-    if (!repositories.has(connection.repositoryId)) return { accountId: null, reason: 'REPOSITORY_NOT_ALLOWED' };
     const accounts = deps.copilotAccounts(requester);
     const account = accounts.items.find(({ id }) => id === (query.copilotAccountId ?? accounts.defaultAccountId));
     if (!account) return { accountId: null, reason: 'COPILOT_ACCOUNT_REQUIRED' };
@@ -161,8 +164,10 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     return {
       copilotAccountId: accountId, start: available, workModes: modes,
       models: { availability: models ? available : unavailable('MODELS_UNAVAILABLE'), items },
-      defaults: implementer === undefined ? null
-        : { workMode, implementer: { model: implementer }, reviewer: { model: reviewerFor(implementer, enabled, saved) } },
+      defaults: implementer === undefined ? null : {
+        workMode, planner: { model: plannerFor(implementer, enabled, saved) }, implementer: { model: implementer },
+        reviewer: { model: reviewerFor(implementer, enabled, saved) },
+      },
       limits: { ...runLimits },
     };
   }
@@ -179,9 +184,12 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       const workMode = workModes.find((mode) => mode === input.workMode && options.workModes[mode].available);
       if (workMode === undefined || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const { items } = options.models;
+      const enabled = items.map(({ id }) => id);
       const implementer = input.implementer ?? options.defaults?.implementer;
       if (!implementer || !supports(items, implementer)) throw new ApiFailure('INVALID_REQUEST');
-      const reviewer = input.reviewer ?? { model: reviewerFor(implementer.model, items.map(({ id }) => id), offer.saved) };
+      const planner = input.planner ?? { model: plannerFor(implementer.model, enabled, offer.saved) };
+      if (!supports(items, planner)) throw new ApiFailure('INVALID_REQUEST');
+      const reviewer = input.reviewer ?? { model: reviewerFor(implementer.model, enabled, offer.saved) };
       if (!supports(items, reviewer)) throw new ApiFailure('INVALID_REQUEST');
       const parentIssueNumber = Number(input.workItemKey);
       if (!issueNumber.test(input.workItemKey) || !Number.isSafeInteger(parentIssueNumber)) throw new ApiFailure('INVALID_REQUEST');
@@ -192,7 +200,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       if (!issue) throw new ApiFailure('NOT_FOUND');
       if (issue.state !== 'open') throw new ApiFailure('ISSUE_CHANGED');
       const { connection } = offer;
-      // The allowlist holds immutable repository IDs, so the repository found by name must still be the connected one.
+      // The repository is found by name, so it must still be the connected one by its immutable ID.
       if (repository.id !== connection.repositoryId) throw new ApiFailure('ACCESS_DENIED');
       // An issue that already has a nonterminal run is refused as the run is created, by the one active run per issue.
       if (pieceOfActiveRun(deps.activePieces(connection.repoId), issue.number, issue.body)) throw new ApiFailure('PIECE_OF_ACTIVE_RUN');
@@ -202,6 +210,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         repoName: connection.target.name, providerRepoId: repository.id, defaultBranch: repository.defaultBranch,
         requesterLogin: viewer.login, requesterGithubId: viewer.id, workItemKey: input.workItemKey, parentIssueNumber: issue.number,
         title: issue.title, issueUrl: issue.url, workMode,
+        planner: { model: planner.model, reasoningEffort: planner.reasoningEffort ?? null },
         implementer: { model: implementer.model, reasoningEffort: implementer.reasoningEffort ?? null },
         reviewer: {
           model: reviewer.model, reasoningEffort: reviewer.reasoningEffort ?? null,
@@ -209,13 +218,13 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         },
       };
     },
-    // Runs are offered on the connection while team runs are on and its repository is allowlisted; a work mode, only while the
-    // owner enables it too. The engine holds a run that is no longer offered.
+    // Runs are offered on a connection to a GitHub.com repository while team runs are on; a work mode, only while the owner
+    // enables it too. The engine holds a run that is no longer offered.
     offered(requester: Requester, connectionId: string, workMode?: WorkMode): boolean {
-      const { mode, repositories } = deps.settings();
+      const { mode } = deps.settings();
       if (mode === 'off' || (workMode === 'github_managed' && mode !== 'all')) return false;
       const connection = deps.connection(requester, connectionId);
-      return connection !== undefined && onGitHubCom(connection) && repositories.has(connection.repositoryId);
+      return connection !== undefined && onGitHubCom(connection);
     },
   };
 }

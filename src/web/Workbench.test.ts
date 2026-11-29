@@ -460,7 +460,9 @@ const runOptions = {
     { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
     { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
   ] },
-  defaults: { workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4.5' } },
+  defaults: {
+    workMode: 'factory_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4.5' },
+  },
   limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
 };
 const runIssue = (key: string, run: { runId: string; relation: 'parent' | 'piece' } | null, reasonCode?: string) => {
@@ -622,7 +624,7 @@ const runRow = {
 };
 const decided = { available: false, reasonCode: 'NOT_NEEDED' };
 const runDetail = {
-  run: runRow, implementer: { model: 'gpt-5', reasoningEffort: null },
+  run: runRow, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, attention: null,
   plan: {
     revision: 1, summary: 'Document the startup path.', decision: null, feedback: null,

@@ -17,7 +17,6 @@ const pieceStates = new Map(Object.entries({
 
 const reasons = new Map(Object.entries({
   RUNS_DISABLED: 'Team runs are turned off for this Factory.',
-  REPOSITORY_NOT_ALLOWED: "This repository isn't allowed for team runs.",
   NOT_GITHUB_COM: 'Team runs need a repository on github.com.',
   APP_NOT_INSTALLED: "The GitHub App isn't installed on this repository.",
   PERMISSIONS_MISSING: 'The GitHub App needs more permissions on this repository.',
@@ -50,7 +49,7 @@ const attention = new Map(Object.entries({
   ACCOUNT_CHANGED: 'Reconnect the account that started this run.',
   ISSUE_GONE: 'The issue no longer exists.',
   REPOSITORY_GONE: 'The repository is no longer available.',
-  RUNS_DISABLED: 'Team runs are turned off for this repository. Turn them on in Settings to continue.',
+  RUNS_DISABLED: "Team runs, or this run's work mode, are turned off. Turn them on in Settings to continue.",
 }));
 
 const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });

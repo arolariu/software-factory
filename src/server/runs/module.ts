@@ -16,7 +16,7 @@ import { createWorkMode } from './work-modes.js';
 export interface RunsOptions { settings(): TeamRunSettings }
 type IssueRow = ApiDto<'issue'>['issue'];
 
-const noDefaults: ApiDto<'runDefaults'> = { workMode: null, implementerModel: null, reviewerModel: null };
+const noDefaults: ApiDto<'runDefaults'> = { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null };
 
 // Team runs for the portal: their routes, the engine the worker loop advances, and what other views read from runs.
 export function createRuns(deps: {

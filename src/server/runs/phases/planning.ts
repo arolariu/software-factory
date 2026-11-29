@@ -77,8 +77,8 @@ async function startPlanner(ctx: PhaseContext): Promise<void> {
   const sessionId = ctx.newId();
   const turnId = ctx.newId();
   const planner = ctx.store.addSession({
-    runId: run.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: run.implementer.model,
-    reasoningEffort: run.implementer.reasoningEffort, sessionId, headSha: null, pendingTurnId: turnId,
+    runId: run.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: run.planner.model,
+    reasoningEffort: run.planner.reasoningEffort, sessionId, headSha: null, pendingTurnId: turnId,
   });
   await startSession(ctx, planner, turnId);
 }
@@ -148,7 +148,7 @@ async function readTurn(ctx: PhaseContext, planner: SessionRecord, turnId: strin
   await giveUp(ctx, planner, stoppedTurn, revising ? 'replace' : 'fail');
 }
 
-// The planner is a factory-managed cloud session on the default branch, using the implementer's model and effort. A valid
+// The planner is a factory-managed cloud session on the default branch, using the run's planner model and effort. A valid
 // plan becomes the next revision; an invalid one gets a single correction turn.
 export const planning: Phase = async (ctx) => {
   const planner = ctx.store.activeSession(ctx.run.id, 'planner', null);

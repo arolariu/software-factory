@@ -466,7 +466,8 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
       connectionGeneration: connection.generation, copilotAccountId: account.id, repoOwner: 'me', repoName: 'disposable',
       providerRepoId: '91', defaultBranch: 'main', requesterLogin: 'me', requesterGithubId: '42', workItemKey: String(issue),
       parentIssueNumber: issue, title: 'Update docs', issueUrl: `${repositoryUrl}/issues/${issue}`, workMode: 'factory_managed',
-      implementer: { model: 'm1', reasoningEffort: null }, reviewer: { model: 'm2', reasoningEffort: null, sameFamily: false },
+      planner: { model: 'm1', reasoningEffort: null }, implementer: { model: 'm1', reasoningEffort: null },
+      reviewer: { model: 'm2', reasoningEffort: null, sameFamily: false },
     }),
     async close() {
       await server.close();
@@ -478,7 +479,7 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
 }
 
 it('names the run on issue rows and details where runs are offered, and reads run commands as operations', async () => {
-  let settings: TeamRunSettings = { mode: 'off', repositories: new Set() };
+  let settings: TeamRunSettings = { mode: 'off' };
   const world = await teamRunPortal(() => settings);
   try {
     const { server, headers, connection, seed, store, data } = world;
@@ -500,7 +501,7 @@ it('names the run on issue rows and details where runs are offered, and reads ru
     const refused = await server.inject({ url: runs, headers });
     expect(refused.statusCode).toBe(409);
     expect(refused.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
-    settings = { mode: 'all', repositories: new Set(['91']) };
+    settings = { mode: 'all' };
     expect(await issue()).toMatchObject({ key: '17', state: 'open', run: null });
     expect(await issue(19)).toMatchObject({ key: '19', state: 'closed', run: null });
     expect((await server.inject({ url: runs, headers })).json()).toEqual({ items: [], nextCursor: null });
@@ -529,7 +530,7 @@ it('names the run on issue rows and details where runs are offered, and reads ru
       activeTasks: 0, runs: { active: 1, completed: 0, deliveredPrs: 0, usage: { aiCredits: null, premiumRequests: null, unmeasuredSessions: 0 } },
     });
     // Turned off, runs still name the requester's own run on its issues, and nothing else.
-    settings = { mode: 'off', repositories: new Set() };
+    settings = { mode: 'off' };
     expect(await issue()).toMatchObject(parent);
     expect((await rows())[2]).toEqual(free);
     expect((await server.inject({ url: runs, headers })).json()).toMatchObject({ items: [{ runId, state: 'awaiting_approval' }] });
@@ -552,7 +553,7 @@ it('names the run on issue rows and details where runs are offered, and reads ru
 });
 
 it('advances team runs on the worker loop', async () => {
-  const world = await teamRunPortal(() => ({ mode: 'all', repositories: new Set(['91']) }));
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
   try {
     const { server, headers, connection, seed, store, data, transport, auth } = world;
     const stopping = seed(17);
@@ -606,9 +607,10 @@ it('serves team runs with the owner setting in management mode, and not in the c
     const runs = managed.portal?.modules.runs;
     if (!runs) throw new Error('Management mode serves no team runs.');
     const someone = { id: 'someone' };
-    expect((await runs.options(someone, 'unknown', {})).start).toEqual({ available: false, reasonCode: 'RUNS_DISABLED' });
-    managedData.prepare("INSERT INTO management_settings (singleton,version,repository_enabled,team_runs) VALUES (1,1,1,'all')").run();
+    // Team runs are on until the owner turns them off, so the unknown connection is what refuses.
     await expect(Promise.resolve().then(() => runs.options(someone, 'unknown', {}))).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    managedData.prepare("INSERT INTO management_settings (singleton,version,repository_enabled,team_runs) VALUES (1,1,1,'off')").run();
+    expect((await runs.options(someone, 'unknown', {})).start).toEqual({ available: false, reasonCode: 'RUNS_DISABLED' });
     expect(trial.portal?.modules.runs).toBeUndefined();
   } finally {
     await managed.close();

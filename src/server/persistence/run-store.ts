@@ -26,10 +26,10 @@ type RunRow = {
   id: string; requester_id: string; connection_id: string; repo_id: string; identity_id: string; connection_generation: number;
   copilot_account_id: string; repo_owner: string; repo_name: string; provider_repo_id: string; default_branch: string;
   requester_login: string; requester_github_id: string; work_item_key: string; parent_issue_number: number; title: string;
-  issue_url: string; work_mode: WorkMode; implementer_model: string; implementer_effort: string | null; reviewer_model: string;
-  reviewer_effort: string | null; reviewer_same_family: number; state: RunState; resume_state: RunState | null;
-  attention_code: string | null; attention_note: string | null; pending_feedback: string | null; plan_correction_used: number;
-  next_poll_at: number; created_at: number; updated_at: number;
+  issue_url: string; work_mode: WorkMode; planner_model: string; planner_effort: string | null; implementer_model: string;
+  implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
+  state: RunState; resume_state: RunState | null; attention_code: string | null; attention_note: string | null;
+  pending_feedback: string | null; plan_correction_used: number; next_poll_at: number; created_at: number; updated_at: number;
 };
 type RevisionRow = {
   run_id: string; revision: number; plan_json: string; decision: RevisionRecord['decision']; feedback: string | null;
@@ -70,6 +70,7 @@ const toRun = (row: RunRow): RunRecord => ({
   repoName: row.repo_name, providerRepoId: row.provider_repo_id, defaultBranch: row.default_branch,
   requesterLogin: row.requester_login, requesterGithubId: row.requester_github_id, workItemKey: row.work_item_key,
   parentIssueNumber: row.parent_issue_number, title: row.title, issueUrl: row.issue_url, workMode: row.work_mode,
+  planner: { model: row.planner_model, reasoningEffort: row.planner_effort },
   implementer: { model: row.implementer_model, reasoningEffort: row.implementer_effort },
   reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },
   state: row.state, resumeState: row.resume_state, attentionCode: row.attention_code, attentionNote: row.attention_note,
@@ -115,11 +116,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     VALUES (?,?,?,?,?,?,?) ON CONFLICT(requester_id,request_id) DO NOTHING`);
   const insertRun = db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,
       copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
-      parent_issue_number,title,issue_url,work_mode,implementer_model,implementer_effort,reviewer_model,reviewer_effort,
-      reviewer_same_family,state,next_poll_at,created_at,updated_at)
+      parent_issue_number,title,issue_url,work_mode,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
+      reviewer_effort,reviewer_same_family,state,next_poll_at,created_at,updated_at)
     VALUES (@id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,@repoOwner,@repoName,
       @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,
-      @implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,'planning',@at,@at,@at)
+      @plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,'planning',@at,@at,@at)
     ON CONFLICT DO NOTHING`);
   const runById = db.prepare<[string], RunRow>('SELECT * FROM runs WHERE id=?');
   const activeForIssue = db.prepare<[string, string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND work_item_key=? AND ${nonterminal}`);
@@ -176,10 +177,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const activityRows = db.prepare<[string, number], ActivityRow>('SELECT * FROM run_activity WHERE run_id=? ORDER BY id DESC LIMIT ?');
   const latestNoteRows = db.prepare<[string, string], ActivityRow>(`SELECT * FROM run_activity WHERE run_id=? AND id IN
     (SELECT max(id) FROM run_activity WHERE run_id=? AND kind='note' AND piece_id IS NOT NULL GROUP BY piece_id)`);
-  const defaultsRow = db.prepare<[string], { work_mode: WorkMode | null; implementer_model: string | null; reviewer_model: string | null }>(
-    'SELECT work_mode,implementer_model,reviewer_model FROM run_defaults WHERE user_id=?');
-  const upsertDefaults = db.prepare(`INSERT INTO run_defaults (user_id,work_mode,implementer_model,reviewer_model,updated_at)
-    VALUES (?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET work_mode=excluded.work_mode,
+  const defaultsRow = db.prepare<[string], {
+    work_mode: WorkMode | null; planner_model: string | null; implementer_model: string | null; reviewer_model: string | null;
+  }>('SELECT work_mode,planner_model,implementer_model,reviewer_model FROM run_defaults WHERE user_id=?');
+  const upsertDefaults = db.prepare(`INSERT INTO run_defaults (user_id,work_mode,planner_model,implementer_model,reviewer_model,updated_at)
+    VALUES (?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET work_mode=excluded.work_mode,planner_model=excluded.planner_model,
       implementer_model=excluded.implementer_model,reviewer_model=excluded.reviewer_model,updated_at=excluded.updated_at`);
   const repositoryRuns = db.prepare<[string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND ${nonterminal} ORDER BY created_at,id`);
   const repositoryPieces = db.prepare<[string], PieceRow>(`SELECT p.* FROM run_pieces p JOIN runs r ON r.id=p.run_id
@@ -279,10 +281,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     createRun(run: NewRun): string {
       const id = randomUUID();
-      const { implementer, reviewer } = run;
+      const { planner, implementer, reviewer } = run;
       const inserted = insertRun.run({
-        ...run, id, implementerModel: implementer.model, implementerEffort: implementer.reasoningEffort, reviewerModel: reviewer.model,
-        reviewerEffort: reviewer.reasoningEffort, reviewerSameFamily: Number(reviewer.sameFamily), at: now(),
+        ...run, id, plannerModel: planner.model, plannerEffort: planner.reasoningEffort, implementerModel: implementer.model,
+        implementerEffort: implementer.reasoningEffort, reviewerModel: reviewer.model, reviewerEffort: reviewer.reasoningEffort,
+        reviewerSameFamily: Number(reviewer.sameFamily), at: now(),
       });
       if (inserted.changes === 0) throw new ApiFailure('RUN_ALREADY_ACTIVE');
       return id;
@@ -343,10 +346,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     runDefaults(userId: string): RunDefaults | undefined {
       const row = defaultsRow.get(userId);
-      return row && { workMode: row.work_mode, implementerModel: row.implementer_model, reviewerModel: row.reviewer_model };
+      return row && {
+        workMode: row.work_mode, plannerModel: row.planner_model, implementerModel: row.implementer_model, reviewerModel: row.reviewer_model,
+      };
     },
     saveRunDefaults(userId: string, defaults: RunDefaults): void {
-      upsertDefaults.run(userId, defaults.workMode, defaults.implementerModel, defaults.reviewerModel, now());
+      upsertDefaults.run(userId, defaults.workMode, defaults.plannerModel, defaults.implementerModel, defaults.reviewerModel, now());
     },
     // The nonterminal runs in a repository and their pieces, whoever started them, oldest run first.
     activeRunsIn(repoId: string): RunRecord[] { return repositoryRuns.all(repoId).map(toRun); },

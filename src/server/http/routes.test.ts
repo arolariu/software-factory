@@ -405,7 +405,7 @@ it('never leaks invalid output, invalid receipts, or upstream error strings', as
   expect(prototype.json().code).toBe('INVALID_REQUEST');
 });
 
-const noRunDefaults = { workMode: null, implementerModel: null, reviewerModel: null };
+const noRunDefaults = { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null };
 const runRow = {
   runId: 'run:1', workItemKey: '42', title: 'Sample', issueUrl: issue.url, state: 'planning' as const, workMode: 'factory_managed' as const,
   pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 }, updatedAt: '2026-11-26T21:32:00Z',
@@ -433,7 +433,7 @@ function runFixtures() {
     start: vi.fn((): ApiDto<'runAccepted'> => ({ runId: 'run:1', state: 'planning' })),
     list: vi.fn(() => ({ items: [runRow], nextCursor: null })),
     detail: vi.fn(() => ({
-      run: runRow, implementer: { model: 'gpt-5', reasoningEffort: null },
+      run: runRow, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
       reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, attention: null, plan: null,
       previousPlan: null, revisionsLeft: 3, pieces: [], sessions: [], activity: [], observedAt: null,
       actions: { approve: closed, requestChanges: closed, reject: closed, retryPlanning: closed, recheck: closed, stop: ready },
@@ -569,7 +569,7 @@ it('reads and saves run defaults', async () => {
   expect(read.statusCode).toBe(200);
   expect(read.json()).toEqual(noRunDefaults);
   expect(runs.defaults).toHaveBeenCalledExactlyOnceWith(requester);
-  const saved = { workMode: 'github_managed', implementerModel: 'gpt-5', reviewerModel: 'claude-sonnet-4' };
+  const saved = { workMode: 'github_managed', plannerModel: 'claude-opus-4', implementerModel: 'gpt-5', reviewerModel: 'claude-sonnet-4' };
   const save = (payload: object) => app.inject({ method: 'PUT', url: '/api/copilot/run-defaults', headers, payload });
   const updated = await save(saved);
   expect(updated.statusCode).toBe(200);
@@ -577,8 +577,8 @@ it('reads and saves run defaults', async () => {
   expect(updated.json()).toEqual(saved);
   expect(runs.saveDefaults).toHaveBeenCalledExactlyOnceWith(requester, saved);
   for (const invalid of [
-    { ...saved, implementerModel: '' }, { ...saved, reviewerModel: 'x'.repeat(129) }, { ...saved, workMode: 'pairing' },
-    { workMode: null }, { ...saved, requesterId: 'user-two' },
+    { ...saved, implementerModel: '' }, { ...saved, reviewerModel: 'x'.repeat(129) }, { ...saved, plannerModel: '' },
+    { ...saved, workMode: 'pairing' }, { workMode: null }, { ...saved, requesterId: 'user-two' },
   ]) {
     expect((await save(invalid)).statusCode).toBe(400);
   }

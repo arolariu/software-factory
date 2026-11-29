@@ -30,30 +30,33 @@
   let configuring = $state(false);
   let gear = $state<HTMLButtonElement>();
   let workMode = $state<WorkMode>('factory_managed');
+  let plannerId = $state('');
+  let plannerEffort = $state('');
   let implementerId = $state('');
-  let effort = $state('');
+  let implementerEffort = $state('');
   let reviewerId = $state('');
   let attempt = $state<{ input: StartRun; state: 'starting' | 'retry' }>();
   let problem = $state('');
 
   const account = $derived(options?.start.available ? options.copilotAccountId : null);
+  // The planner and the reviewer always run as factory-managed sessions.
+  const factoryModels = $derived(models.filter((model) => model.workModes.includes('factory_managed')));
+  const planner = $derived(factoryModels.find((model) => model.id === plannerId));
   const implementers = $derived(models.filter((model) => model.workModes.includes(workMode)));
   const implementer = $derived(implementers.find((model) => model.id === implementerId));
-  // Reviewers always run as factory-managed sessions; another family is offered first.
-  const reviewers = $derived.by(() => {
-    const candidates = models.filter((model) => model.workModes.includes('factory_managed'));
-    return [
-      ...candidates.filter((model) => model.family !== implementer?.family),
-      ...candidates.filter((model) => model.family === implementer?.family),
-    ];
-  });
+  // A reviewer from another family is offered first.
+  const reviewers = $derived([
+    ...factoryModels.filter((model) => model.family !== implementer?.family),
+    ...factoryModels.filter((model) => model.family === implementer?.family),
+  ]);
   const reviewer = $derived(reviewers.find((model) => model.id === reviewerId));
   const sameFamily = $derived(!!implementer && implementer.family === reviewer?.family);
   const defaultLaunch = $derived<Launch | undefined>(account && options?.defaults
     ? { copilotAccountId: account, ...options.defaults } : undefined);
-  const configuredLaunch = $derived<Launch | undefined>(account && implementer && reviewer && options?.workModes[workMode].available ? {
+  const configuredLaunch = $derived<Launch | undefined>(account && planner && implementer && reviewer && options?.workModes[workMode].available ? {
     copilotAccountId: account, workMode,
-    implementer: { model: implementer.id, ...(effort && { reasoningEffort: effort }) },
+    planner: { model: planner.id, ...(plannerEffort && { reasoningEffort: plannerEffort }) },
+    implementer: { model: implementer.id, ...(implementerEffort && { reasoningEffort: implementerEffort }) },
     reviewer: { model: reviewer.id },
   } : undefined);
 
@@ -80,8 +83,10 @@
     if (!configuring) return;
     const defaults = options?.defaults;
     workMode = defaults?.workMode === 'github_managed' ? 'github_managed' : 'factory_managed';
+    plannerId = defaults?.planner.model ?? '';
+    plannerEffort = defaults?.planner.reasoningEffort ?? '';
     implementerId = defaults?.implementer.model ?? '';
-    effort = defaults?.implementer.reasoningEffort ?? '';
+    implementerEffort = defaults?.implementer.reasoningEffort ?? '';
     reviewerId = defaults?.reviewer.model ?? '';
   }
 
@@ -116,6 +121,11 @@
 {#snippet modelOptions(choices: Options['models']['items'])}
   <option value="">Choose a model</option>
   {#each choices as model (model.id)}<option value={model.id}>{model.name}</option>{/each}
+{/snippet}
+
+{#snippet effortOptions(model: Options['models']['items'][number] | undefined)}
+  <option value="">Default</option>
+  {#each model?.supportedEfforts ?? [] as choice (choice)}<option>{choice}</option>{/each}
 {/snippet}
 
 <div class="run-launch">
@@ -163,16 +173,27 @@
         {#if !options.models.availability.available}<p class="note">{reasonText(options.models.availability.reasonCode)}</p>{/if}
         <div class="fields">
           <div class="field">
+            <label for={`${fieldId}-planner`}>Planner model</label>
+            <select id={`${fieldId}-planner`} bind:value={plannerId} onchange={() => { plannerEffort = ''; }}>
+              {@render modelOptions(factoryModels)}
+            </select>
+          </div>
+          <div class="field">
+            <label for={`${fieldId}-planner-effort`}>Planner effort</label>
+            <select id={`${fieldId}-planner-effort`} bind:value={plannerEffort}>
+              {@render effortOptions(planner)}
+            </select>
+          </div>
+          <div class="field">
             <label for={`${fieldId}-implementer`}>Implementer model</label>
-            <select id={`${fieldId}-implementer`} bind:value={implementerId} onchange={() => { effort = ''; }}>
+            <select id={`${fieldId}-implementer`} bind:value={implementerId} onchange={() => { implementerEffort = ''; }}>
               {@render modelOptions(implementers)}
             </select>
           </div>
           <div class="field">
-            <label for={`${fieldId}-effort`}>Effort</label>
-            <select id={`${fieldId}-effort`} bind:value={effort}>
-              <option value="">Default</option>
-              {#each implementer?.supportedEfforts ?? [] as choice (choice)}<option>{choice}</option>{/each}
+            <label for={`${fieldId}-implementer-effort`}>Implementer effort</label>
+            <select id={`${fieldId}-implementer-effort`} bind:value={implementerEffort}>
+              {@render effortOptions(implementer)}
             </select>
           </div>
           <div class="field">

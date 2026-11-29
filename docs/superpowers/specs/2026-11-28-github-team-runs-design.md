@@ -115,6 +115,14 @@ Earlier in the same conversation the requester also decided two things: GitHub r
 | Session | One Copilot cloud agent task with a role: `planner`, `implementer` or `reviewer`. Every planner and reviewer, and every factory-managed implementer, is a cloud session that the factory creates. GitHub-managed implementers are tasks that GitHub creates when a sub-issue is assigned to Copilot. |
 | Review round | A reviewer session's verdict on one head revision of a PR, plus the follow-up that verdict triggers. |
 
+Each role runs on its own model, which the requester picks when the run starts:
+
+```text
+Start ─> Plan (planner) ─> Implement (implementers) <─loop─> Review (reviewer) ─> End
+```
+
+The run moves through these states:
+
 ```text
 Start run ─> planning ─> awaiting approval ──approve──> filing pieces ─> working ─> ready for review ─> completed
                  ^              │ request changes (up to 3 revisions)           │
@@ -124,7 +132,7 @@ Any state ─> stopping ─> stopped · needs attention · needs auth · needs r
 
 ### Planning and approval
 
-The planner session receives:
+The planner session runs on the run's planner model and effort, and receives:
 
 - the factory's planner instructions;
 - the parent issue's title and body, and the requester's own comments on it, marked off as untrusted data;
@@ -227,7 +235,7 @@ A blocker belongs either to one piece or to the whole run. A piece's blocker sto
 - **Piece blockers:** the implementer failed; Copilot is waiting for the requester (`waiting_for_user`); the reviewer failed; a piece effect is uncertain; a prerequisite PR was closed without merging.
 - **Run blockers:** planning failed, or the plan was invalid twice; a grant expired or was revoked; an effect on the whole run (a planner session, or a write while filing pieces) is uncertain.
 
-The run moves to `needs_attention` only when planning needs a retry, when every remaining piece is blocked on the requester, or when team runs are turned off for it. Turning team runs off for a run's repository or work mode holds the active run until they are on again, when it resumes where it was.
+The run moves to `needs_attention` only when planning needs a retry, when every remaining piece is blocked on the requester, or when team runs are turned off for it. Turning team runs off, or turning off the run's work mode, holds the active run until they are on again, when it resumes where it was.
 
 The requester has these ways out, offered only where they apply:
 
@@ -289,11 +297,12 @@ Anything that can't be proven moves the effect's piece to `needs_recovery`, so t
 
 ## Portal
 
-Each row in Open issues keeps two controls: **Start run**, which uses the defaults, and the gear, which opens **Configure run**. The defaults come from Copilot settings, which gain a default work mode and default models. **Start run** is unavailable on an issue that has a nonterminal run or is a piece of one; the row says why and links that run.
+Each row in Open issues keeps two controls: **Start run**, which uses the defaults, and the gear, which opens **Configure run**. The defaults come from Copilot settings, which gain a default work mode and a default planner, implementer and reviewer model, each picked from a list of the models the default Copilot account can use. Without a planner default, the planner uses the implementer's model. **Start run** is unavailable on an issue that has a nonterminal run or is a piece of one; the row says why and links that run.
 
 ```text
 Configure run · #42 Fix pagination on large imports
   Work mode      ( ) GitHub-managed (@copilot)   (•) Factory-managed (live sessions)
+  Planner        [model ▾]  [effort ▾]
   Implementer    [model ▾]  [effort ▾]
   Reviewer       [model from another family ▾]
                                           [Cancel]  [Start run]
@@ -328,11 +337,11 @@ The visual design follows the existing design system and review process; the ske
 
 ## HTTP contract additions
 
-Every route follows the [shared HTTP rules](2026-11-26-internal-api-design.md#shared-http-rules), and each stays gated until its proofs pass.
+Every route follows the [shared HTTP rules](2026-11-26-internal-api-design.md#shared-http-rules). The owner's Team runs setting can turn the routes off, or hold GitHub-managed work back until its proofs pass.
 
 | Method and path | Contract |
 | --- | --- |
-| `GET /api/connections/{id}/run-options` | Optional `copilotAccountId`. Returns `200 {copilotAccountId, start: Availability, workModes: {github_managed: Availability, factory_managed: Availability}, models: {availability, items: {id, name, family, supportedEfforts, workModes}[]}, limits: {maxPieces, maxParallel, maxPlanRevisions, maxReviewRounds}}`. |
+| `GET /api/connections/{id}/run-options` | Optional `copilotAccountId`. Returns `200 {copilotAccountId, start: Availability, workModes: {github_managed: Availability, factory_managed: Availability}, models: {availability, items: {id, name, family, supportedEfforts, workModes}[]}, defaults: {workMode, planner, implementer, reviewer} \| null, limits: {maxPieces, maxParallel, maxPlanRevisions, maxReviewRounds}}`. |
 | `POST /api/connections/{id}/runs` | Takes `StartRun` and returns `202 {runId, state: "planning"}` with `Location: /api/runs/{id}`. Replays return the same receipt. A different request reusing the same ID returns `409 REQUEST_ID_REUSED`. An issue that already has a nonterminal run returns `409 RUN_ALREADY_ACTIVE`, and an issue that is a piece of one returns `409 PIECE_OF_ACTIVE_RUN`. |
 | `GET /api/connections/{id}/runs` | `state=active`, with cursor and limit. Returns `Page<RunRow>`. |
 | `GET /api/runs/{id}` | Returns `RunDetail`: the state, work mode and models, marking a same-family reviewer; the current and previous plan revisions; the pieces with their sub-issue, PR, checks and review rounds; the sessions with their role, state, observation time and link; usage; and the actions available now. |
@@ -342,7 +351,7 @@ Every route follows the [shared HTTP rules](2026-11-26-internal-api-design.md#sh
 
 The shared schemas gain these shapes, so the server and the portal keep one wire contract:
 
-- `StartRun` is `{startRequestId, workItemKey, copilotAccountId, workMode: "github_managed" | "factory_managed", implementer?: {model, reasoningEffort?}, reviewer?: {model, reasoningEffort?}}`. The start fingerprint covers every field.
+- `StartRun` is `{startRequestId, workItemKey, copilotAccountId, workMode: "github_managed" | "factory_managed", planner?: {model, reasoningEffort?}, implementer?: {model, reasoningEffort?}, reviewer?: {model, reasoningEffort?}}`. The start fingerprint covers every field.
 - `RunRow` is `{runId, workItemKey, title, issueUrl, state, workMode, pieceCounts, liveSessions, usage: {measured, unmeasuredSessions}, updatedAt}`, where `pieceCounts` counts the run's pieces by piece state.
 - `OperationView.kind` gains `plan_decision`, `run_action` and `stop_run`, one for each command route. The run view shows what an operation changed.
 - Each `ActiveSessionSummary` session row gets its own `sessionId` and an `owner`, which replaces the required `taskId`:
@@ -368,21 +377,17 @@ The builder chooses the tables and migrations, but these must hold:
 
 ## Where the PoC runs
 
-Runs are available in the normal hosted and desktop startup, not in the single-repository developer trial. The trial discards its database on exit, so it can't prove restart safety. Two operator settings gate runs:
-
-- a feature flag, which can enable factory-managed work alone until GitHub-managed work passes its proofs;
-- an allowlist of repositories by immutable GitHub repository ID, holding the PoC's disposable repositories.
+Runs are available in the normal hosted and desktop startup, not in the single-repository developer trial. The trial discards its database on exit, so it can't prove restart safety. Runs are on by default for every connected GitHub.com repository, in both work modes. The owner's Team runs setting can turn them off, or limit them to factory-managed work until GitHub-managed work passes its proofs.
 
 Data persists in the normal data directory. The existing developer trial stays in place for the proofs.
 
 Admission keeps the existing identity rule: the repository grant and the Copilot grant must belong to the same verified GitHub user on the same host. It drops the trial's rule that the requester must own the repository. An organization repository works when all of these hold:
 
-- it is on the allowlist;
 - the App is installed on it;
 - the requester can write to it;
 - the Copilot policy allows cloud sessions.
 
-Proofs produce receipts that are kept with the release notes. Enabling runs, or a single mode, is an operator decision made through that configuration. The capability checker still evaluates the per-request facts (permissions, whether Copilot can be assigned, entitlement) on every start.
+Proofs produce receipts that are kept with the release notes. Turning runs off, or limiting them to one work mode, is an operator decision made through that setting. The capability checker still evaluates the per-request facts (permissions, whether Copilot can be assigned, entitlement) on every start.
 
 ## Proofs before building the rest
 
