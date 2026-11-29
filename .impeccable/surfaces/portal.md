@@ -7,7 +7,7 @@ related_targets: []
 
 # Software Factory portal canvases
 
-Mode: operate. Covers the Svelte portal. Developers triaging their own work and team leads monitoring authorized sessions have equal importance. Preserve the approved repo shell and interactions.
+Mode: operate. Covers the Svelte portal. One person per instance, its owner and only requester, supervises their own runs. Keep today's workbench shell until step 2 brings the rail and top bar.
 
 ## Direction contract
 
