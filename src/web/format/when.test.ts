@@ -8,7 +8,7 @@ const now = Date.parse('2026-11-28T12:52:00Z');
 const date = /^[A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}$/;
 
 let target: HTMLDivElement;
-let app: ReturnType<typeof mount> | undefined;
+let apps: ReturnType<typeof mount>[] = [];
 
 beforeEach(() => {
   target = document.createElement('div');
@@ -16,16 +16,19 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (app) await unmount(app);
-  app = undefined;
+  await unmountAll();
   vi.useRealTimers();
   target.remove();
 });
 
 function show(props: { at: string; now?: number; ago?: boolean }) {
-  app = mount(When, { target, props });
-  const time = target.querySelector('time')!;
+  apps.push(mount(When, { target, props }));
+  const time = [...target.querySelectorAll('time')].at(-1)!;
   return [time.getAttribute('datetime'), time.getAttribute('title'), time.textContent];
+}
+
+async function unmountAll() {
+  await Promise.all(apps.splice(0).map((app) => unmount(app)));
 }
 
 it('reads a time under a day old relative to now', () => {
@@ -45,6 +48,11 @@ it('dates a time a day or more old, or further ahead, in local time', () => {
   for (const iso of ['2026-11-26T09:05:00Z', '2026-11-27T12:52:00Z', '2026-11-28T12:53:01Z', '2026-12-01T00:00:00Z']) {
     expect(formatWhen(iso, now)).toEqual({ text: expect.stringMatching(date), relative: false });
   }
+});
+
+it('names the year of a date in another year, before or after now', () => {
+  expect(formatWhen('2024-06-15T12:00:00Z', now)).toEqual({ text: expect.stringMatching(/^[A-Z][a-z]{2} \d{1,2}, 2024, \d{2}:\d{2}$/), relative: false });
+  expect(formatWhen('2027-06-15T12:00:00Z', now)).toEqual({ text: expect.stringMatching(/^[A-Z][a-z]{2} \d{1,2}, 2027, \d{2}:\d{2}$/), relative: false });
 });
 
 it('gives the exact UTC time to the second', () => {
@@ -76,4 +84,23 @@ it('shows a value that is not a time as Unknown time, in its text and its title'
 it('reads the clock when it is not given now', () => {
   vi.setSystemTime(now);
   expect(show({ at: '2026-11-28T12:51:15Z', ago: true })[2]).toBe('45 s ago');
+});
+
+it('ticks every second on one shared clock when it is not given now, and stops the clock once none is mounted', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now });
+  const timers = vi.getTimerCount();
+  expect(show({ at: '2026-11-28T12:52:00Z', ago: true })[2]).toBe('0 s ago');
+  expect(show({ at: '2026-11-28T12:51:58Z' })[2]).toBe('2 s');
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect([...target.querySelectorAll('time')].map((time) => time.textContent)).toEqual(['5 s ago', '7 s']);
+  expect(vi.getTimerCount()).toBe(timers + 1);
+  await unmountAll();
+  expect(vi.getTimerCount()).toBe(timers);
+});
+
+it('keeps to the now it is given, without starting the clock', () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const timers = vi.getTimerCount();
+  expect(show({ at: '2026-11-28T12:51:15Z', now })[2]).toBe('45 s');
+  expect(vi.getTimerCount()).toBe(timers);
 });
