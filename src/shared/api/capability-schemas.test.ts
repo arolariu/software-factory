@@ -1,8 +1,8 @@
 import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import {
-  AddServerVersion, AddSkillVersion, CreateServer, CreateSkill, DuplicateSkill, ImportServers, McpServerSaved, SetSecret, SkillFile,
-  SkillListQuery, SkillSaved, SkillVersionFiles,
+  AddServerVersion, AddSkillVersion, CreateServer, CreateSkill, DefaultLoadouts, DuplicateSkill, ImportServers, McpServerSaved, SetSecret,
+  SkillFile, SkillListQuery, SkillSaved, SkillVersionFiles,
 } from './capability-schemas.js';
 
 const at = '1970-01-01T00:00:01.000Z';
@@ -129,4 +129,22 @@ it('leaves server definitions to the validator, but bounds notes, imports and se
   expect(Value.Check(SetSecret, { value: 'x'.repeat(16_384) })).toBe(true);
   expect(Value.Check(SetSecret, { value: '' })).toBe(false);
   expect(Value.Check(SetSecret, { value: 'x'.repeat(16_385) })).toBe(false);
+});
+
+it('bounds default loadouts and refuses a repeated skill or tool', () => {
+  const role = { skills: ['id-1'], tools: [{ serverId: 'id-2', name: 'search' }] };
+  const defaults = { version: 0, roles: { planner: role, implementer: role, reviewer: role } };
+  const withPlanner = (planner: object) => ({ ...defaults, roles: { ...defaults.roles, planner } });
+  const skills = (length: number) => Array.from({ length }, (_, index) => `id-${index}`);
+  const tools = (length: number) => skills(length).map((serverId) => ({ serverId, name: 'search' }));
+  expect(Value.Check(DefaultLoadouts, defaults)).toBe(true);
+  expect(Value.Check(DefaultLoadouts, withPlanner({ ...role, skills: ['id-1', 'id-1'] }))).toBe(false);
+  expect(Value.Check(DefaultLoadouts, withPlanner({ ...role, tools: [...role.tools, { name: 'search', serverId: 'id-2' }] }))).toBe(false);
+  expect(Value.Check(DefaultLoadouts, withPlanner({ ...role, tools: [...role.tools, { serverId: 'id-3', name: 'search' }] }))).toBe(true);
+  expect(Value.Check(DefaultLoadouts, withPlanner({ skills: skills(100), tools: tools(200) }))).toBe(true);
+  expect(Value.Check(DefaultLoadouts, withPlanner({ ...role, skills: skills(101) }))).toBe(false);
+  expect(Value.Check(DefaultLoadouts, withPlanner({ ...role, tools: tools(201) }))).toBe(false);
+  expect(Value.Check(DefaultLoadouts, { ...defaults, version: -1 })).toBe(false);
+  expect(Value.Check(DefaultLoadouts, withPlanner({ ...role, extra: [] }))).toBe(false);
+  expect(Value.Check(DefaultLoadouts, { ...defaults, roles: { ...defaults.roles, owner: role } })).toBe(false);
 });

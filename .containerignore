@@ -95,6 +95,8 @@ src/server/capabilities/**
 !src/server/capabilities/builtins.ts
 !src/server/capabilities/hidden-characters.ts
 !src/server/capabilities/hidden-characters.test.ts
+!src/server/capabilities/loadouts.ts
+!src/server/capabilities/loadouts.test.ts
 !src/server/capabilities/mcp-format.ts
 !src/server/capabilities/mcp-format.test.ts
 !src/server/capabilities/mcp-listing.ts

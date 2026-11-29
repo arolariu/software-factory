@@ -168,3 +168,39 @@ export type ImportResult = Static<typeof ImportResult>;
 
 export const SetSecret = strictObject({ value: Type.String({ minLength: 1, maxLength: 16_384 }) });
 export type SetSecret = Static<typeof SetSecret>;
+
+const perRole = <T extends TSchema>(schema: T) => strictObject({ planner: schema, implementer: schema, reviewer: schema });
+
+// A role's skills and tools. Each is stored once per role, so a repeated entry is refused here.
+export const RoleLoadout = strictObject({
+  skills: Type.Array(id, { maxItems: 100, uniqueItems: true }),
+  tools: Type.Array(strictObject({ serverId: id, name: Type.String() }), { maxItems: 200, uniqueItems: true }),
+});
+export type RoleLoadout = Static<typeof RoleLoadout>;
+
+export const DefaultLoadouts = strictObject({ version: Type.Integer({ minimum: 0 }), roles: perRole(RoleLoadout) });
+export type DefaultLoadouts = Static<typeof DefaultLoadouts>;
+
+export const RolePreview = strictObject({
+  ready: Type.Boolean(),
+  toolCount: count,
+  warnings: Type.Array(Type.Literal('TOO_MANY_TOOLS')),
+  skills: Type.Array(strictObject({
+    skillId: id, name: Type.String(), version: nullable(version), contentHash: nullable(sha256), hiddenCharacters: count,
+  })),
+  tools: Type.Array(strictObject({
+    serverId: id, serverName: Type.String(), serverVersion: nullable(version), name: Type.String(),
+    source: Type.Enum(['listed', 'declared', 'missing']), definitionHash: nullable(sha256), required: Type.Boolean(),
+  })),
+  secrets: Type.Array(strictObject({
+    serverId: id, serverName: Type.String(), name: secretName, state: Type.Enum(['set', 'unset', 'unconfirmed']),
+  })),
+  problems: Type.Array(strictObject({
+    code: Type.Enum(['SKILL_ARCHIVED', 'SERVER_ARCHIVED', 'SECRET_UNSET', 'SECRET_UNCONFIRMED', 'TOOL_MISSING', 'LISTING_NEEDED']),
+    subject: Type.String(),
+  })),
+});
+export type RolePreview = Static<typeof RolePreview>;
+
+export const LoadoutPreview = strictObject({ roles: perRole(RolePreview) });
+export type LoadoutPreview = Static<typeof LoadoutPreview>;
