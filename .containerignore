@@ -183,6 +183,10 @@ src/web/settings/**
 !src/web/settings/SkillsPage.test.ts
 !src/web/settings/SkillDetail.svelte
 !src/web/settings/SkillEditor.svelte
+!src/web/settings/McpServersPage.svelte
+!src/web/settings/McpServersPage.test.ts
+!src/web/settings/McpServerDetail.svelte
+!src/web/settings/McpServerEditor.svelte
 !src/web/AppShell.test.ts
 !src/web/AppShell.e2e.test.ts
 !scripts/

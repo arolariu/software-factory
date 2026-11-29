@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { PortalReadError, problemFields } from '../portal-read.js';
-import { fieldMessage, readSelection, readStore, sendStore, toSkillFiles } from './capability-client.js';
+import { fieldMessage, listingMessage, readSelection, readStore, sendStore, toSkillFiles } from './capability-client.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -149,4 +149,69 @@ it('tells the owner how to write frontmatter the factory can read', () => {
 
 it('returns an unknown code as it is', () => {
   expect(fieldMessage({ field: 'name', code: 'SOMETHING_NEW' })).toBe('SOMETHING_NEW');
+});
+
+const serverCodes = [
+  'JSON_INVALID', 'SERVERS_MISSING', 'URL_INVALID', 'COMMAND_INVALID', 'TIMEOUT_INVALID', 'TRANSPORT_INVALID', 'TOOL_NAME_INVALID',
+  'ROLES_NOT_ALLOWED', 'REFERENCE_UNSUPPORTED', 'SECRET_NAME_INVALID', 'SECRET_NAME_CONFLICT', 'HEADER_INVALID', 'TOOL_TOO_LARGE',
+  'SECRET_NOT_REFERENCED', 'LISTING_UNSUPPORTED',
+];
+
+it.each(serverCodes)('explains the MCP server code %s in a sentence instead of its code', (code) => {
+  const message = fieldMessage({ field: 'url', code });
+  expect(message).not.toContain(code);
+  expect(message).toMatch(/\.$/);
+});
+
+it('gives each MCP server code its own sentence', () => {
+  expect(new Set(serverCodes.map((code) => fieldMessage({ field: 'url', code }))).size).toBe(serverCodes.length);
+});
+
+it('names the field a server problem is about', () => {
+  expect(fieldMessage({ field: 'headers.Authorization', code: 'HEADER_INVALID' })).toMatch(/^headers\.Authorization: \S/);
+  expect(fieldMessage({ field: 'declaredTools[1]', code: 'TOOL_NAME_INVALID' })).toMatch(/^declaredTools\[1\]: \S/);
+  expect(fieldMessage({ field: 'env.API_KEY', code: 'REFERENCE_UNSUPPORTED' })).toContain('${NAME}');
+  // A problem with the whole JSON isn't about a field.
+  expect(fieldMessage({ field: 'json', code: 'JSON_INVALID' })).toMatch(/^The JSON/);
+  expect(fieldMessage({ field: 'json', code: 'SERVERS_MISSING' })).toMatch(/^The JSON/);
+});
+
+it('names the server an import problem is about', () => {
+  expect(fieldMessage({ field: 'servers.sentry.url', code: 'URL_INVALID' })).toMatch(/^servers\.sentry · url: \S/);
+  expect(fieldMessage({ field: 'servers.docs.env.LOG.LEVEL', code: 'SECRET_NAME_INVALID' }))
+    .toMatch(/^servers\.docs · env\.LOG\.LEVEL: \S/);
+  expect(fieldMessage({ field: 'servers.docs.args[0]', code: 'TEXT_INVALID' }))
+    .toBe('servers.docs · args[0] isn\'t valid text: it holds control characters or broken Unicode.');
+  // A sentence that doesn't name its field, and an unknown code, get the server and field in front.
+  expect(fieldMessage({ field: 'servers.Docs.name', code: 'NAME_INVALID' })).toBe('servers.Docs · name: The name must be 1 to 64 ' +
+    'lowercase letters, digits and hyphens, with no hyphen at the start or end and none doubled.');
+  expect(fieldMessage({ field: 'servers.docs.timeoutMs', code: 'SOMETHING_NEW' })).toBe('servers.docs · timeoutMs: SOMETHING_NEW');
+});
+
+it('says what the owner can do when a server can\'t be listed', () => {
+  expect(listingMessage('PRIVATE_ADDRESS')).toBe('This server is on a private or local address. The factory only lists public ' +
+    'HTTPS servers, so declare its tools instead.');
+  expect(listingMessage('AUTH_FAILED')).toBe('The server refused the credentials. Check its secrets.');
+  expect(listingMessage('TIMEOUT')).toBe('The server didn\'t answer in time.');
+  expect(listingMessage('UNSUPPORTED_PROTOCOL'))
+    .toBe('The server speaks an MCP version the factory doesn\'t support yet. Declare its tools instead.');
+  expect(listingMessage('TOO_MANY_TOOLS')).toContain('500');
+});
+
+const listingReasons = [
+  'PRIVATE_ADDRESS', 'REDIRECT_REFUSED', 'AUTH_FAILED', 'HTTP_ERROR', 'TIMEOUT', 'RESPONSE_TOO_LARGE', 'MALFORMED_RESPONSE',
+  'UNSUPPORTED_PROTOCOL', 'SERVER_ERROR', 'NETWORK_ERROR', 'TOO_MANY_TOOLS', 'TOOL_NAME_DUPLICATE', 'TOOL_NAME_INVALID', 'TOOL_TOO_LARGE',
+  'TEXT_INVALID',
+];
+
+it.each(listingReasons)('explains the listing reason %s in a sentence of its own', (reason) => {
+  const message = listingMessage(reason);
+  expect(message).not.toContain(reason);
+  expect(message).not.toContain('couldn\'t be listed (');
+  expect(message).toMatch(/\.$/);
+});
+
+it('gives each listing reason its own sentence, and names a reason it doesn\'t know', () => {
+  expect(new Set(listingReasons.map(listingMessage)).size).toBe(listingReasons.length);
+  expect(listingMessage('SOMETHING_NEW')).toBe('The server\'s tools couldn\'t be listed (SOMETHING_NEW).');
 });

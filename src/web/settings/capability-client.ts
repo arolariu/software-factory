@@ -71,10 +71,11 @@ export function toSkillFiles(selection: readonly SelectedFile[]): SkillFile[] {
   });
 }
 
-// Names a file problem's file by its path when the files that were sent are known, and by its position otherwise.
+// Names a file problem's file by its path when the files that were sent are known, and by its position otherwise. An import checks
+// every server at once, so its fields start with the server: servers.sentry.url reads "servers.sentry · url".
 function subject(field: string, files: readonly { path: string }[]): string {
   const index = /^files\[(\d+)\]$/.exec(field)?.[1];
-  if (index === undefined) return field;
+  if (index === undefined) return field.replace(/^(servers\.[^.]+)\./, '$1 · ');
   return files[Number(index)]?.path ?? `File ${Number(index) + 1}`;
 }
 
@@ -100,11 +101,59 @@ const fieldMessages: Record<string, (subject: string) => string> = {
   FILE_TOO_LARGE: (file) => `${file} is larger than 256 KiB, the most SKILL.md can hold.`,
   TOO_MANY_FILES: () => 'A skill can have at most 100 files.',
   TOTAL_TOO_LARGE: () => 'A skill version can hold at most 5 MiB of files.',
+  JSON_INVALID: () => 'The JSON couldn\'t be parsed. Check it for a missing comma, quote or bracket.',
+  SERVERS_MISSING: () => 'The JSON needs an mcpServers or servers object that holds at least one server.',
+  URL_INVALID: (place) => `${place}: Use an https:// URL without spaces, a user name, a password or a \${NAME} reference.`,
+  COMMAND_INVALID: (place) => `${place}: Enter the command that starts the server. It can't hold a \${NAME} reference.`,
+  TIMEOUT_INVALID: (place) => `${place}: The timeout must be 1 to 600 seconds, which is 1,000 to 600,000 milliseconds.`,
+  TRANSPORT_INVALID: (place) => `${place}: The transport must be local (or stdio), http or sse.`,
+  TOOL_NAME_INVALID: (place) => `${place}: A tool name is 1 to 128 letters, digits, underscores, dots and hyphens, and no two tools ` +
+    'share one.',
+  ROLES_NOT_ALLOWED: (place) => `${place}: Only built-in tools are limited to roles. Remove the roles.`,
+  REFERENCE_UNSUPPORTED: (place) => `${place}: Write a secret reference as \${NAME}, in capital letters, digits and underscores. ` +
+    'A key can\'t hold one.',
+  SECRET_NAME_INVALID: (place) => `${place}: This key can't name a secret, which takes capital letters, digits and underscores. ` +
+    'Rename the key, or write its value as a ${NAME} reference.',
+  SECRET_NAME_CONFLICT: (place) => `${place}: Another key with a different value becomes the same secret. Rename one of them, or ` +
+    'write the value as a ${NAME} reference.',
+  HEADER_INVALID: (place) => `${place}: A header needs a plain name, and a value without line breaks, control characters or ` +
+    'characters outside Latin-1.',
+  TOOL_TOO_LARGE: (place) => `${place}: The tool's description or input schema is too large.`,
+  SECRET_NOT_REFERENCED: () => 'The latest version doesn\'t reference this secret. Add it to the settings as ${NAME} first.',
+  LISTING_UNSUPPORTED: () => 'Only http servers can be listed. Declare this server\'s tools instead.',
 };
 
-// One plain sentence per field code. A code without a sentence is shown as it is.
+// One plain sentence per field code. A code without a sentence is shown as it is. An import's problem always names its server,
+// even when the sentence names no field.
 export function fieldMessage(problem: FieldProblem, files: readonly { path: string }[] = []): string {
-  return fieldMessages[problem.code]?.(subject(problem.field, files)) ?? problem.code;
+  const place = subject(problem.field, files);
+  const message = fieldMessages[problem.code]?.(place) ?? problem.code;
+  return problem.field.startsWith('servers.') && !message.startsWith(place) ? `${place}: ${message}` : message;
+}
+
+const listingMessages: Record<string, string> = {
+  PRIVATE_ADDRESS: 'This server is on a private or local address. The factory only lists public HTTPS servers, so declare its ' +
+    'tools instead.',
+  REDIRECT_REFUSED: 'The server answered with a redirect, which the factory doesn\'t follow. Use the address it redirects to.',
+  AUTH_FAILED: 'The server refused the credentials. Check its secrets.',
+  HTTP_ERROR: 'The server answered with an HTTP error. Check its URL, and that it serves MCP there.',
+  TIMEOUT: 'The server didn\'t answer in time.',
+  RESPONSE_TOO_LARGE: 'The server sent a reply larger than 1 MiB, the most the factory reads.',
+  MALFORMED_RESPONSE: 'The server\'s reply wasn\'t one the factory could read as MCP. Check that the URL is its MCP endpoint.',
+  UNSUPPORTED_PROTOCOL: 'The server speaks an MCP version the factory doesn\'t support yet. Declare its tools instead.',
+  SERVER_ERROR: 'The server reported an error while listing its tools. Try again later, or declare its tools instead.',
+  NETWORK_ERROR: 'The factory couldn\'t connect to the server. Check its URL, then try again.',
+  TOO_MANY_TOOLS: 'The server lists more than 500 tools, more than the factory takes.',
+  TOOL_NAME_DUPLICATE: 'The server lists two tools with the same name, so the factory refused the listing.',
+  TOOL_NAME_INVALID: 'The server lists a tool whose name isn\'t 1 to 128 letters, digits, underscores, dots and hyphens, so the ' +
+    'factory refused the listing.',
+  TOOL_TOO_LARGE: 'The server lists a tool whose description or input schema is too large, so the factory refused the listing.',
+  TEXT_INVALID: 'The server lists a tool whose name or description isn\'t valid text, so the factory refused the listing.',
+};
+
+// What a failed tool listing's reason means for the owner, in one or two sentences.
+export function listingMessage(reason: string): string {
+  return listingMessages[reason] ?? `The server's tools couldn't be listed (${reason}).`;
 }
 
 export function hiddenCharactersLabel(count: number): string {

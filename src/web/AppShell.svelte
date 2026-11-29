@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { opaqueIdSegment } from '../shared/api/opaque-id.js';
   import Management from './settings/Management.svelte';
+  import McpServersPage from './settings/McpServersPage.svelte';
   import SkillsPage from './settings/SkillsPage.svelte';
   import Workbench from './Workbench.svelte';
   import ActiveSessions from './ActiveSessions.svelte';
@@ -11,7 +12,7 @@
   let build: { revision: string | null; builtAt: string | null; runUrl: string | null } | null = $state(null);
   const path = location.pathname;
   const management = path === '/setup' || path === '/settings/factory';
-  const settingsPage = management || path === '/settings/skills';
+  const settingsPage = management || ['/settings/skills', '/settings/mcp-servers'].includes(path);
   const saved = sessionStorage.getItem('factory.last-workbench') ?? '';
   const savedPane = new RegExp(`^/connections/${opaqueIdSegment}/(?:issues|pull-requests)\\?state=(?:open|closed|active)$`);
   const repositoriesHref = savedPane.test(saved.replace(/%3a/gi, ':')) ? saved.replace(/:|%3a/gi, '%3A') : '/';
@@ -78,6 +79,8 @@
     <Management />
   {:else if path === '/settings/skills'}
     <SkillsPage />
+  {:else if path === '/settings/mcp-servers'}
+    <McpServersPage />
   {:else if path === '/active-sessions'}
     <ActiveSessions />
   {:else if path === '/statistics'}

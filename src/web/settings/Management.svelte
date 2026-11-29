@@ -269,8 +269,11 @@
     </div>
     <div class="group">
       <h3>Agent capabilities</h3>
-      <p>Manage the skills agents can load. Every save keeps a version, and built-in skills stay read-only.</p>
-      <a href="/settings/skills">Skills</a>
+      <p>Manage the skills and MCP servers agents can use. Every save keeps a version, and built-ins stay read-only.</p>
+      <div class="controls">
+        <a href="/settings/skills">Skills</a>
+        <a href="/settings/mcp-servers">MCP servers</a>
+      </div>
     </div>
   {:else if setup}
     <div class="group approval">

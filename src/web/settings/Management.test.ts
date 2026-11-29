@@ -183,7 +183,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
   expect(pair?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
 });
 
-it('links the owner to the skill store', async () => {
+it('links the owner to the skill and MCP server stores', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path === '/api/setup/status') return json({ state: 'claimed', pairingAvailable: false, signInAvailable: false });
     if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
@@ -195,6 +195,7 @@ it('links the owner to the skill store', async () => {
   await vi.waitFor(() => expect(root.textContent).toContain('Signed in as Owner'));
   const section = [...root.querySelectorAll('h3')].find((heading) => heading.textContent === 'Agent capabilities')?.parentElement;
   expect(section?.querySelector('a[href="/settings/skills"]')?.textContent).toBe('Skills');
+  expect(section?.querySelector('a[href="/settings/mcp-servers"]')?.textContent).toBe('MCP servers');
 });
 
 it('makes an unavailable setup visible without exposing the response body', async () => {
