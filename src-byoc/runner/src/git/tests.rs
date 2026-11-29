@@ -343,22 +343,19 @@ fn ignores_planted_hooks_and_config() {
         format!("[core]\n\tfsmonitor = {included_fsmonitor}\n"),
     )
     .unwrap();
-    // A shallow file outside the checkout. If gitoxide followed the setting that names it, as it
-    // would a UNC path on Windows, the history would end at the head and the copy would fail.
-    let outside = fixture.root.path().join("outside.shallow");
-    fs::write(&outside, format!("{head}\n")).unwrap();
     fs::write(checkout.join(".gitattributes"), "* filter=x\n").unwrap();
+    // The last section is a namespace: if gitoxide obeyed the checkout's own settings, it would
+    // look for the session branch under `refs/namespaces/elsewhere/`, and the copy would fail.
     let mut config = fs::read_to_string(dot_git.join("config")).unwrap();
     config.push_str(&format!(
         "[core]\n\thooksPath = {}\n\tfsmonitor = {fsmonitor}\n\
          [include]\n\tpath = {}\n\
          [filter \"x\"]\n\tclean = {clean}\n\tsmudge = {smudge}\n\
          [url \"{}\"]\n\tinsteadOf = {url}\n\tpushInsteadOf = {url}\n\
-         [gitoxide \"core\"]\n\tshallowFile = {}\n",
+         [gitoxide \"core\"]\n\trefsNamespace = elsewhere\n",
         forward_slashes(&planted),
         forward_slashes(&include),
         file_url(&evil),
-        forward_slashes(&outside),
         url = fixture.url,
     ));
     fs::write(dot_git.join("config"), config).unwrap();
@@ -580,6 +577,93 @@ fn refuses_rewritten_history() {
     let result = fixture.copy(&base);
     assert!(matches!(result, Err(GitError::NotDescendant)), "{result:?}");
     assert_eq!(fixture.session_refs_in_push_repo(), "");
+}
+
+/// Moves the clone's packs out of the checkout and unpacks their objects there, as loose objects
+/// that an agent could overwrite.
+fn unpack_the_clone(fixture: &Fixture) {
+    let checkout = &fixture.paths.checkout;
+    let packs = checkout.join(".git").join("objects").join("pack");
+    let moved = fixture.root.path().join("clone-packs");
+    fs::create_dir(&moved).unwrap();
+    for entry in fs::read_dir(&packs).unwrap() {
+        let entry = entry.unwrap();
+        fs::rename(entry.path(), moved.join(entry.file_name())).unwrap();
+    }
+    for entry in fs::read_dir(&moved).unwrap() {
+        let pack = entry.unwrap().path();
+        if pack
+            .extension()
+            .is_some_and(|extension| extension == "pack")
+        {
+            let unpacked = git_command(&fixture.git_home)
+                .current_dir(checkout)
+                .args(["unpack-objects", "-q"])
+                .stdin(fs::File::open(&pack).unwrap())
+                .output()
+                .unwrap();
+            assert!(unpacked.status.success(), "git unpack-objects failed");
+        }
+    }
+}
+
+#[test]
+fn refuses_ancestry_forged_in_the_checkout() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let checkout = &fixture.paths.checkout;
+    let dot_git = checkout.join(".git");
+    unpack_the_clone(&fixture);
+    let parent = fixture.git(checkout, &["rev-parse", "HEAD~1"]);
+    fixture.git(checkout, &["reset", "--quiet", "--hard", &parent]);
+    fixture.commit(&[("stale.txt", "on the base's parent\n")], "stale");
+    // The base's parent, rewritten to name the base as its own parent. push.git has the real one.
+    let tree = fixture.git(checkout, &["rev-parse", &format!("{parent}^{{tree}}")]);
+    let forged = fixture.git(
+        checkout,
+        &["commit-tree", &tree, "-p", &base, "-m", "forged"],
+    );
+    let genuine = loose_object(&dot_git, &parent);
+    fs::rename(&genuine, fixture.root.path().join("genuine")).unwrap();
+    fs::copy(loose_object(&dot_git, &forged), &genuine).unwrap();
+
+    let result = copy_without_hanging(&fixture, &base);
+
+    assert!(matches!(result, Err(GitError::NotDescendant)), "{result:?}");
+    assert_eq!(fixture.session_refs_in_push_repo(), "");
+}
+
+#[test]
+fn stops_reading_history_past_the_limits() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let dot_git = fixture.paths.checkout.join(".git");
+    let oldest = fixture.commit(&[("0.txt", "0\n")], "commit 0");
+    for n in 1..8 {
+        let (name, contents) = (format!("{n}.txt"), format!("{n}\n"));
+        fixture.commit(
+            &[(name.as_str(), contents.as_str())],
+            &format!("commit {n}"),
+        );
+    }
+    // A walk that read the whole history before counting would fail on the missing commit.
+    fs::rename(
+        loose_object(&dot_git, &oldest),
+        fixture.root.path().join("oldest"),
+    )
+    .unwrap();
+    let limits = PushLimits {
+        max_objects: 3,
+        ..PushLimits::default()
+    };
+    let paths = fixture.paths.clone();
+
+    let result = without_hanging(move || copy_new_objects(&paths, BRANCH, &base, limits));
+
+    assert!(
+        matches!(result, Err(GitError::TooLarge { objects: 4, .. })),
+        "{result:?}"
+    );
 }
 
 #[test]

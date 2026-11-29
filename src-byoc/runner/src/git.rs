@@ -2,13 +2,15 @@
 //! checkout, and the host's git pushes them from a repository of the runner's own.
 //!
 //! Nothing that an agent writes into a checkout runs on the host or changes where a push goes:
-//! - gitoxide reads the checkout with isolated options: only the repository's own configuration,
-//!   without include files, and it never runs hooks, filters or `core.fsmonitor`;
+//! - gitoxide reads the checkout trusting none of its configuration, after a check that nothing
+//!   under `.git` can hang it, exhaust its memory or point it elsewhere; it never runs hooks,
+//!   filters or `core.fsmonitor`, and every object it copies is checked against its ID;
 //! - the host's git only ever works on the push repository, which the agent never sees, in a
 //!   cleared environment, with the system and global configuration, hooks, credential helpers
 //!   and redirects turned off.
 
 use std::{
+    collections::HashSet,
     env,
     ffi::OsStr,
     fs, io,
@@ -21,7 +23,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use gix::{
     ObjectId,
     credentials::{helper::Action, protocol::Outcome},
-    objs::{CommitRefIter, Kind, TreeRefIter, Write as _, tree::EntryKind},
+    objs::{CommitRef, Kind, TreeRefIter, Write as _, tree::EntryKind},
     refs::{
         FullName, TargetRef,
         transaction::{PreviousValue, RefEdit},
@@ -473,8 +475,10 @@ fn is_reparse_point(_: &fs::Metadata) -> bool {
 /// Copies the session branch's new commits, and the trees and blobs they need, from the
 /// checkout into the push repository, which then points `session_branch` at the head.
 ///
-/// gitoxide reads the checkout without trusting any of its configuration, nor its commit-graph
-/// and replace refs, and every object is written only if it hashes to its ID.
+/// gitoxide reads the checkout without trusting any of its configuration, nor its commit-graph,
+/// replace refs and multi-pack-index. Every object is checked against its ID before anything in
+/// it is trusted. Whether the head descends from the base is decided in the push repository,
+/// whose objects are the clone's or checked copies, never on the checkout's own.
 pub fn copy_new_objects(
     paths: &SessionPaths,
     session_branch: &str,
@@ -496,10 +500,6 @@ pub fn copy_new_objects(
         .map_err(failed)?;
 
     let head = session_head(&checkout, &branch)?;
-    if !checkout.is_ancestor(base, head).map_err(failed)? {
-        return Err(GitError::NotDescendant);
-    }
-
     let mut copier = Copier {
         source: &checkout,
         target: &push_repo,
@@ -507,22 +507,10 @@ pub fn copy_new_objects(
         objects: 0,
         bytes: 0,
     };
-    let walk = checkout
-        .rev_walk([head])
-        .with_hidden([base])
-        .all()
-        .map_err(failed)?;
-    for info in walk {
-        let commit = info.map_err(failed)?.id;
-        if push_repo.has_object(commit) {
-            continue;
-        }
-        let data = copier.read(commit, Kind::Commit)?;
-        let tree = CommitRefIter::from_bytes(&data, checkout.object_hash())
-            .tree_id()
-            .map_err(failed)?;
-        copier.tree(tree)?;
-        copier.write(commit, Kind::Commit, &data)?;
+    copier.commits(head)?;
+    // A refused copy leaves its objects in the push repository: checked, and unreachable.
+    if !push_repo.is_ancestor(base, head).map_err(failed)? {
+        return Err(GitError::NotDescendant);
     }
 
     push_repo
@@ -597,7 +585,47 @@ struct Copier<'a> {
 }
 
 impl Copier<'_> {
-    /// Counts the object from its header, then reads it, so nothing past a limit is ever read.
+    /// Copies the commits that the push repository lacks, from `head` down. Each is counted and
+    /// checked against its ID as it's read, before its parents are trusted, and written after its
+    /// parents and its tree, so a commit in the push repository always has its whole history
+    /// there. The walk stops at commits the push repository has, and loops instead of recursing.
+    fn commits(&mut self, head: ObjectId) -> Result<(), GitError> {
+        enum Step {
+            Visit(ObjectId),
+            Write {
+                commit: ObjectId,
+                tree: ObjectId,
+                data: Vec<u8>,
+            },
+        }
+        let mut visited = HashSet::new();
+        let mut steps = vec![Step::Visit(head)];
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Visit(commit) => {
+                    if self.target.has_object(commit) || !visited.insert(commit) {
+                        continue;
+                    }
+                    let data = self.read(commit, Kind::Commit)?;
+                    let (tree, parents) = {
+                        let decoded = CommitRef::from_bytes(&data, self.source.object_hash())
+                            .map_err(read_failed)?;
+                        (decoded.tree(), decoded.parents().collect::<Vec<_>>())
+                    };
+                    steps.push(Step::Write { commit, tree, data });
+                    steps.extend(parents.into_iter().rev().map(Step::Visit));
+                }
+                Step::Write { commit, tree, data } => {
+                    self.tree(tree)?;
+                    self.write(commit, Kind::Commit, &data)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts the object from its header, then reads it, so nothing past a limit is ever read. It's
+    /// kept only if it's the kind it should be and hashes to its ID: gitoxide checks neither.
     fn read(&mut self, id: ObjectId, kind: Kind) -> Result<Vec<u8>, GitError> {
         let header = self.source.find_header(id).map_err(read_failed)?;
         if header.kind() != kind {
@@ -615,16 +643,17 @@ impl Copier<'_> {
         if object.kind != kind {
             return Err(corrupt(id, kind));
         }
-        Ok(object.detach().data)
-    }
-
-    /// Writes an object, only if its data hashes to the ID it was read for.
-    fn write(&self, id: ObjectId, kind: Kind, data: &[u8]) -> Result<(), GitError> {
+        let data = object.detach().data;
         let hashed =
-            gix::objs::compute_hash(self.target.object_hash(), kind, data).map_err(read_failed)?;
+            gix::objs::compute_hash(self.target.object_hash(), kind, &data).map_err(read_failed)?;
         if hashed != id {
             return Err(corrupt(id, kind));
         }
+        Ok(data)
+    }
+
+    /// Writes an object that [`Self::read`] checked.
+    fn write(&self, id: ObjectId, kind: Kind, data: &[u8]) -> Result<(), GitError> {
         self.target.objects.write_buf(kind, data).map_err(|err| {
             GitError::Gitoxide(format!(
                 "could not write {id} into the push repository: {}",
