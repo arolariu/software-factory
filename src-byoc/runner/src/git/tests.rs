@@ -538,6 +538,23 @@ fn refuses_a_git_directory_past_the_entry_limit() {
     );
 }
 
+/// [`check_checkout`], allowing files that gitoxide reads whole up to 1024 bytes only, and failing
+/// instead of hanging.
+fn check_within_1024_bytes(checkout: &Path) -> Result<(), GitError> {
+    let checkout = checkout.to_owned();
+    without_hanging(move || check_checkout_within(&checkout, MAX_GIT_ENTRIES, 1024))
+}
+
+/// Asserts that the check refused the oversized file at `relative` if the OS finds one there, as
+/// it does for gitoxide, and that it let the checkout through otherwise.
+fn assert_capped_where_found(checkout: &Path, relative: &str, result: Result<(), GitError>) {
+    if checkout.join(relative).exists() {
+        assert_unsafe_at(result, relative);
+    } else {
+        assert!(result.is_ok(), "{result:?}");
+    }
+}
+
 #[test]
 fn refuses_oversized_files_that_gitoxide_reads_whole() {
     let checkout = TempDir::new().unwrap();
@@ -547,10 +564,7 @@ fn refuses_oversized_files_that_gitoxide_reads_whole() {
     fs::write(dot_git.join("config"), "[core]\n").unwrap();
     // gitoxide never reads the index during a copy, so it may be larger.
     fs::write(dot_git.join("index"), vec![0_u8; 4096]).unwrap();
-    let check = |checkout: &Path| {
-        let checkout = checkout.to_owned();
-        without_hanging(move || check_checkout_within(&checkout, MAX_GIT_ENTRIES, 1024))
-    };
+    let check = check_within_1024_bytes;
     assert!(check(checkout.path()).is_ok());
 
     fs::write(dot_git.join("config"), "#".repeat(1025)).unwrap();
@@ -558,6 +572,89 @@ fn refuses_oversized_files_that_gitoxide_reads_whole() {
     fs::write(dot_git.join("config"), "[core]\n").unwrap();
     fs::write(dot_git.join("refs/heads/big"), "0".repeat(1025)).unwrap();
     assert_unsafe_at(check(checkout.path()), ".git/refs/heads/big");
+    fs::remove_file(dot_git.join("refs/heads/big")).unwrap();
+    for name in ["config.worktree", "HEAD", "packed-refs", "shallow"] {
+        fs::write(dot_git.join(name), "#".repeat(1024)).unwrap();
+        assert!(check(checkout.path()).is_ok(), "{name}");
+        fs::write(dot_git.join(name), "#".repeat(1025)).unwrap();
+        assert_unsafe_at(check(checkout.path()), &format!(".git/{name}"));
+        fs::remove_file(dot_git.join(name)).unwrap();
+    }
+}
+
+/// gitoxide opens `.git/refs`, which the OS finds at `.git/REFS` where names fold case, and not
+/// otherwise.
+#[test]
+fn caps_the_files_at_the_paths_gitoxide_opens() {
+    let checkout = TempDir::new().unwrap();
+    let dot_git = checkout.path().join(".git");
+    fs::create_dir_all(dot_git.join("objects")).unwrap();
+    fs::create_dir_all(dot_git.join("REFS").join("heads")).unwrap();
+    fs::write(dot_git.join("REFS/heads/big"), "0".repeat(1025)).unwrap();
+
+    assert_capped_where_found(
+        checkout.path(),
+        ".git/refs/heads/big",
+        check_within_1024_bytes(checkout.path()),
+    );
+}
+
+/// NTFS keeps a copy of a file's size in each directory that lists it, and updates only the copy
+/// under the name that the file was written through.
+#[test]
+fn refuses_a_file_grown_through_another_hard_link() {
+    let checkout = TempDir::new().unwrap();
+    let dot_git = checkout.path().join(".git");
+    fs::create_dir_all(dot_git.join("objects")).unwrap();
+    fs::create_dir_all(dot_git.join("refs").join("heads")).unwrap();
+    let other_link = checkout.path().join("notes.txt");
+
+    for relative in [".git/config", ".git/refs/heads/main"] {
+        let path = checkout.path().join(relative);
+        fs::write(&path, "small\n").unwrap();
+        fs::hard_link(&path, &other_link).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&other_link)
+            .unwrap()
+            .set_len(1025)
+            .unwrap();
+
+        assert_unsafe_at(check_within_1024_bytes(checkout.path()), relative);
+        fs::remove_file(&other_link).unwrap();
+        fs::remove_file(&path).unwrap();
+    }
+}
+
+/// The OS's own lookup folds more than ASCII case on macOS: it finds `config` at `con\u{FB01}g`
+/// (U+FB01 folds to `fi`) and `refs` at `ref\u{17F}` (U+017F folds to `s`).
+#[cfg(target_os = "macos")]
+#[test]
+fn caps_files_whose_names_fold_to_the_ones_gitoxide_opens() {
+    let checkout = TempDir::new().unwrap();
+    let dot_git = checkout.path().join(".git");
+    fs::create_dir_all(dot_git.join("objects")).unwrap();
+    fs::create_dir_all(dot_git.join("ref\u{17F}").join("heads")).unwrap();
+    let check = |checkout: &Path| {
+        let checkout = checkout.to_owned();
+        without_hanging(move || check_checkout(&checkout))
+    };
+    let sparse = |path: PathBuf| {
+        fs::File::create(path)
+            .unwrap()
+            .set_len(MAX_GIT_FILE_BYTES + 1)
+            .unwrap();
+    };
+
+    sparse(dot_git.join("con\u{FB01}g"));
+    assert_capped_where_found(checkout.path(), ".git/config", check(checkout.path()));
+    fs::remove_file(dot_git.join("con\u{FB01}g")).unwrap();
+    sparse(dot_git.join("ref\u{17F}").join("heads").join("big"));
+    assert_capped_where_found(
+        checkout.path(),
+        ".git/refs/heads/big",
+        check(checkout.path()),
+    );
 }
 
 #[test]

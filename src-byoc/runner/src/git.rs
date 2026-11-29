@@ -345,19 +345,18 @@ fn check_checkout_within(
             }
         }
     }
-    only_files_and_directories(checkout, &dot_git, max_entries, max_file_bytes)
+    only_files_and_directories(checkout, &dot_git, max_entries)?;
+    read_whole_files_fit(checkout, &dot_git, max_entries, max_file_bytes)
 }
 
 /// Refuses anything under `.git` that isn't a regular file or a real directory, without opening or
 /// following it: links and junctions could point the runner at other files, and a FIFO, socket or
-/// device could hang it. A file that gitoxide reads whole must fit in `max_file_bytes`, or it could
-/// exhaust the runner's memory. The walk loops instead of recursing, because the agent decides how
-/// deep `.git` goes, and it stops past `max_entries`.
+/// device could hang it. The walk loops instead of recursing, because the agent decides how deep
+/// `.git` goes, and it stops past `max_entries`.
 fn only_files_and_directories(
     checkout: &Path,
     dot_git: &Path,
     max_entries: usize,
-    max_file_bytes: u64,
 ) -> Result<(), GitError> {
     let mut directories = vec![dot_git.to_path_buf()];
     let mut entries = 0_usize;
@@ -388,39 +387,78 @@ fn only_files_and_directories(
                     "{} is not a regular file or directory",
                     shown(checkout, &path)
                 )));
-            } else if metadata.len() > max_file_bytes && read_whole(dot_git, &path) {
-                return Err(GitError::UnsafeCheckout(format!(
-                    "{} is larger than {max_file_bytes} bytes",
-                    shown(checkout, &path)
-                )));
             }
         }
     }
     Ok(())
 }
 
-/// Whether gitoxide reads this file under `.git` whole while it copies: the configuration, `HEAD`
-/// and every loose ref, `packed-refs`, and `shallow`. Objects and indices are mapped, not read.
-/// Names match in any case, as they do on Windows and macOS.
-fn read_whole(dot_git: &Path, path: &Path) -> bool {
-    const TOP_LEVEL: [&str; 5] = [
-        "config",
-        "config.worktree",
-        "HEAD",
-        "packed-refs",
-        "shallow",
-    ];
-    let relative = path.strip_prefix(dot_git).unwrap_or(path);
-    let mut parts = relative
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy());
-    match (parts.next(), parts.next()) {
-        (Some(first), _) if first.eq_ignore_ascii_case("refs") => true,
-        (Some(first), None) => TOP_LEVEL
-            .iter()
-            .any(|name| first.eq_ignore_ascii_case(name)),
-        _ => false,
+/// What gitoxide reads whole under `.git` while it copies, named as gitoxide opens it; `refs`
+/// holds the loose refs, each read whole.
+///
+/// - `config` and `config.worktree`: gix `config/cache/incubate.rs:48, 90`, read at `:164`.
+/// - `HEAD` and the loose refs: gix-discover `is.rs:80`, and gix-ref `store/file/find.rs:393-402`.
+/// - `packed-refs`: gix-ref `store/file/packed.rs:57`, read or mapped at
+///   `store/packed/buffer.rs:77-90`, and copied into memory at `:24-60` unless sorted.
+/// - `shallow`: gix `repository/shallow.rs:39-45`, read at gix-shallow `lib.rs:53-56`.
+///
+/// gix-discover reads at most 64 KiB of `commondir` and `gitdir` (`path.rs:21`), and gix-odb maps
+/// loose objects, packs and indices, checking an object's size against the allocation limit
+/// before it inflates it (`store_impls/loose/find.rs:133, 187-208`).
+const READ_WHOLE: [&str; 6] = [
+    "config",
+    "config.worktree",
+    "HEAD",
+    "refs",
+    "packed-refs",
+    "shallow",
+];
+
+/// Refuses any file at or under the [`READ_WHOLE`] paths that is larger than `max_file_bytes`, as
+/// it could exhaust the runner's memory. Looking up the paths that gitoxide opens lets the OS find
+/// the files exactly as it finds them for gitoxide, however their names are spelled on disk: APFS
+/// and HFS+ fold far more than ASCII case. Sizes come from the files themselves, never from a
+/// directory listing, which NTFS doesn't update when a file grows through another of its hard
+/// links. The walk is bounded like [`only_files_and_directories`].
+fn read_whole_files_fit(
+    checkout: &Path,
+    dot_git: &Path,
+    max_entries: usize,
+    max_file_bytes: u64,
+) -> Result<(), GitError> {
+    let mut paths: Vec<_> = READ_WHOLE.iter().map(|name| dot_git.join(name)).collect();
+    let mut entries = 0_usize;
+    while let Some(path) = paths.pop() {
+        let unreadable = |err: io::Error| {
+            GitError::UnsafeCheckout(format!("{} can't be read: {err}", shown(checkout, &path)))
+        };
+        let metadata = match fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            metadata => metadata.map_err(unreadable)?,
+        };
+        if is_real_directory(&metadata) {
+            for entry in fs::read_dir(&path).map_err(unreadable)? {
+                entries += 1;
+                if entries > max_entries {
+                    return Err(GitError::UnsafeCheckout(format!(
+                        ".git holds more than {max_entries} entries"
+                    )));
+                }
+                paths.push(entry.map_err(unreadable)?.path());
+            }
+        } else if !is_regular_file(&metadata) {
+            return Err(GitError::UnsafeCheckout(format!(
+                "{} is not a regular file or directory",
+                shown(checkout, &path)
+            )));
+        } else if metadata.len() > max_file_bytes {
+            return Err(GitError::UnsafeCheckout(format!(
+                "{} is larger than {max_file_bytes} bytes",
+                shown(checkout, &path)
+            )));
+        }
     }
+    Ok(())
 }
 
 /// `path` relative to the checkout, with `/` between its parts and any control characters
