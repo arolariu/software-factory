@@ -197,6 +197,12 @@ it('refuses case duplicates, oversized versions, NUL text and non-canonical base
   expect(() => parseSkill([...valid, { path: 'a.bin', base64: 'YQ' }])).toThrow(refused({ field: 'files[1]', code: 'BASE64_INVALID' }));
 });
 
+it('refuses more than 100 files at once, without checking them', () => {
+  const files = [...skill(ok), { path: '../escape', text: '' }, ...Array.from({ length: 99 }, (_, index) => ({ path: `notes/${index}.md`, text: '' }))];
+  expect(files).toHaveLength(skillLimits.files + 1);
+  expect(() => parseSkill(files)).toThrow(refused({ field: 'files', code: 'TOO_MANY_FILES' }));
+});
+
 it('refuses a version over the total size limit', () => {
   const text = `---\n${ok}\n---\n`;
   const room = skillLimits.totalBytes - text.length;
@@ -231,6 +237,17 @@ it('counts hidden characters across text files', () => {
   ]).hiddenCharacters).toBe(3);
 });
 
+it('counts hidden characters that frontmatter escapes produce, once each', () => {
+  expect(parseSkill(skill('name: ok\ndescription: "a\\u200Bb"')).hiddenCharacters).toBe(1);
+  expect(parseSkill(skill([
+    'name: ok',
+    'description: "\\u200B\u200B\\u202e"',
+    'metadata:',
+    '  note: "\\uFEFF"',
+    "license: '\\u200B' # single-quoted, so not decoded",
+  ].join('\n'))).hiddenCharacters).toBe(4);
+});
+
 it('stores text as UTF-8 and base64 as decoded bytes, sorted by path', () => {
   const parsed = parseSkill([{ path: 'z.png', base64: 'iVBORw==' }, ...skill(ok), { path: 'a.txt', text: 'é' }]);
   expect(parsed.files).toEqual([
@@ -260,4 +277,12 @@ it('renames only the frontmatter name line', () => {
   expect(renamed).toBe('\uFEFF---\r\nmetadata:\r\n  name: a\r\nname: b\r\ndescription: d\r\n...\r\nname: a');
   expect(parseSkill([{ path: 'SKILL.md', text: renamed }]).name).toBe('b');
   expect(renameSkill('name: a\n', 'b')).toBe('name: a\n');
+});
+
+it('renames a block-scalar name with its continuation lines, leaving the rest byte for byte', () => {
+  const renamed = renameSkill('---\r\nname: |\r\n  old-name\r\n\r\n# kept\r\ndescription: d\r\n---\r\nBody', 'new-name');
+  expect(renamed).toBe('---\r\nname: new-name\r\n\r\n# kept\r\ndescription: d\r\n---\r\nBody');
+  expect(parseSkill([{ path: 'SKILL.md', text: renamed }]).name).toBe('new-name');
+  expect(renameSkill('---\nname: >-\n    old\n  # kept\n\ndescription: d\n---\n', 'new'))
+    .toBe('---\nname: new\n  # kept\n\ndescription: d\n---\n');
 });

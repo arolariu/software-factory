@@ -41,9 +41,12 @@ export const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const skillLimits = { skillMdBytes: 262_144, files: 100, totalBytes: 5_242_880 } as const;
 
 type Report = (field: string, code: string) => void;
-interface Entry { key: string; value: string; lines: string[] }
+interface Entry { key: string; value: string; lines: string[]; index: number }
+// `escapedHidden` counts the hidden characters that `\u` escapes produced, which the raw text doesn't show.
+interface TextValue { kind: 'text'; text: string; escapedHidden?: number }
+interface ParsedFrontmatter { frontmatter: SkillFrontmatter; escapedHidden: number }
 type Value =
-  | { kind: 'text'; text: string }
+  | TextValue
   | { kind: 'empty' }
   | { kind: 'map'; indent: number; lines: string[] }
   | { kind: 'unsupported' };
@@ -65,26 +68,28 @@ function validPath(path: string): boolean {
     segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..');
 }
 
-// Lines sit at the even indices and their line breaks at the odd ones; `close` is the closing delimiter's index, or -1.
+// `parts` alternates lines (even indices) and line breaks; `close` is the closing delimiter's index, or -1, and
+// `lines` holds the frontmatter lines.
 function splitSkillMd(source: string) {
   const parts = source.split(/(\r?\n)/);
   const close = parts[0] === '---'
     ? parts.findIndex((part, index) => index > 0 && index % 2 === 0 && (part === '---' || part === '...'))
     : -1;
-  return { parts, close };
+  const lines = close < 0 ? [] : parts.slice(1, close).filter((_, index) => index % 2 === 1);
+  return { parts, close, lines };
 }
 
 // Groups `key: value` lines at `indent` with the blank, comment, deeper or `- item` lines that follow them.
 function group(lines: readonly string[], indent: number): { entries: Entry[]; stray: boolean } {
   const entries: Entry[] = [];
   let stray = false;
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     const width = spaces(line);
     const rest = line.slice(indent);
     const last = entries.at(-1);
     if (width === indent && /^[A-Za-z][A-Za-z0-9_-]*:(?:[ \t]|$)/.test(rest)) {
       const colon = rest.indexOf(':');
-      entries.push({ key: rest.slice(0, colon), value: rest.slice(colon + 1).replace(/^[ \t]+/, ''), lines: [] });
+      entries.push({ key: rest.slice(0, colon), value: rest.slice(colon + 1).replace(/^[ \t]+/, ''), lines: [], index });
     } else if (last && (ignorable(line) || width > indent || (width === indent && /^-(?:[ \t]|$)/.test(rest)))) last.lines.push(line);
     else if (!ignorable(line)) stray = true;
   }
@@ -106,10 +111,13 @@ function readValue({ value, lines }: Entry, indent: number): Value {
     return quoted === undefined ? unsupported : { kind: 'text', text: quoted.replaceAll("''", "'") };
   }
   if (value.startsWith('"')) {
-    const text = /^"((?:[^"\\]|\\(?:["\\nt]|u[0-9A-Fa-f]{4}))*)"(?:[ \t]+#.*|[ \t]*)$/s.exec(value)?.[1]
-      ?.replace(/\\(u[0-9A-Fa-f]{4}|.)/gs, (_, escape: string) =>
-        escape.length > 1 ? String.fromCharCode(Number.parseInt(escape.slice(1), 16)) : escapes[escape] ?? escape);
-    return text === undefined || textInvalid(text) ? unsupported : { kind: 'text', text };
+    const quoted = /^"((?:[^"\\]|\\(?:["\\nt]|u[0-9A-Fa-f]{4}))*)"(?:[ \t]+#.*|[ \t]*)$/s.exec(value)?.[1];
+    if (quoted === undefined) return unsupported;
+    const text = quoted.replace(/\\(u[0-9A-Fa-f]{4}|.)/gs, (_, escape: string) =>
+      escape.length > 1 ? String.fromCharCode(Number.parseInt(escape.slice(1), 16)) : escapes[escape] ?? escape);
+    // Decoding keeps every raw character, so the difference is what the escapes added.
+    const escapedHidden = countHiddenCharacters(text) - countHiddenCharacters(quoted);
+    return textInvalid(text) ? unsupported : { kind: 'text', text, escapedHidden };
   }
   if (/^(?:[[\]{},&*!|>%@`]|[-?:](?:[ \t]|$))/.test(value)) return unsupported;
   // The lookbehind keeps the trim linear on long runs of spaces.
@@ -152,23 +160,23 @@ function blockScalar(folded: boolean, chomping: string | undefined, lines: reado
   return { kind: 'text', text };
 }
 
-function readMetadata({ indent, lines }: { indent: number; lines: readonly string[] }): Record<string, string> | 'unsupported' | 'invalid' {
+function readMetadata({ indent, lines }: { indent: number; lines: readonly string[] }): Map<string, TextValue> | 'unsupported' | 'invalid' {
   const { entries, stray } = group(lines, indent);
-  const metadata = new Map<string, string>();
+  const metadata = new Map<string, TextValue>();
   let unsupportedForm = stray;
   let invalid = false;
   for (const entry of entries) {
     const value = readValue(entry, indent);
     if (value.kind === 'unsupported') unsupportedForm = true;
     else if (value.kind !== 'text' || metadata.has(entry.key)) invalid = true;
-    else metadata.set(entry.key, value.text);
+    else metadata.set(entry.key, value);
   }
-  return unsupportedForm ? 'unsupported' : invalid ? 'invalid' : Object.fromEntries(metadata);
+  return unsupportedForm ? 'unsupported' : invalid ? 'invalid' : metadata;
 }
 
 // Recognized keys are parsed; any other key is skipped unread. A recognized key written outside the subset
 // gives FRONTMATTER_UNSUPPORTED alone, without that key's own checks.
-function readFrontmatter(lines: readonly string[], report: Report): SkillFrontmatter | undefined {
+function readFrontmatter(lines: readonly string[], report: Report): ParsedFrontmatter | undefined {
   const top = group(lines, 0);
   const values = new Map<string, Value>();
   for (const entry of top.entries) {
@@ -202,13 +210,17 @@ function readFrontmatter(lines: readonly string[], report: Report): SkillFrontma
   if (name === undefined || description === undefined) return undefined;
   const license = text('license');
   const allowedTools = text('allowed-tools');
+  const decoded = [...values.values(), ...(typeof metadata === 'object' ? metadata.values() : [])];
   return {
-    name,
-    description,
-    ...(license !== undefined && { license }),
-    ...(compatibility !== undefined && { compatibility }),
-    ...(typeof metadata === 'object' && { metadata }),
-    ...(allowedTools !== undefined && { allowedTools }),
+    frontmatter: {
+      name,
+      description,
+      ...(license !== undefined && { license }),
+      ...(compatibility !== undefined && { compatibility }),
+      ...(typeof metadata === 'object' && { metadata: Object.fromEntries([...metadata].map(([key, value]) => [key, value.text])) }),
+      ...(allowedTools !== undefined && { allowedTools }),
+    },
+    escapedHidden: decoded.reduce((total, value) => total + (value.kind === 'text' ? value.escapedHidden ?? 0 : 0), 0),
   };
 }
 
@@ -219,6 +231,7 @@ export function skillContentHash(files: readonly StoredFile[]): string {
 }
 
 export function parseSkill(files: readonly SkillFileInput[]): ParsedSkill {
+  if (files.length > skillLimits.files) throw new SkillInvalid([{ field: 'files', code: 'TOO_MANY_FILES' }]);
   const fields: { field: string; code: string }[] = [];
   const report: Report = (field, code) => {
     fields.push({ field, code });
@@ -244,22 +257,22 @@ export function parseSkill(files: readonly SkillFileInput[]): ParsedSkill {
     hiddenCharacters += countHiddenCharacters(isSkillMd ? withoutBom(file.text) : file.text);
     return { path: file.path, encoding: 'text', bytes };
   });
-  if (files.length > skillLimits.files) report('files', 'TOO_MANY_FILES');
   if (stored.reduce((total, file) => total + file.bytes.length, 0) > skillLimits.totalBytes) report('files', 'TOTAL_TOO_LARGE');
 
   const skillMd = files.find((file) => file.path === 'SKILL.md');
-  let frontmatter: SkillFrontmatter | undefined;
+  let parsed: ParsedFrontmatter | undefined;
   let body = '';
   if (!skillMd) report('SKILL.md', 'MISSING_SKILL_MD');
   else if ('text' in skillMd) {
-    const { parts, close } = splitSkillMd(withoutBom(skillMd.text));
+    const { parts, close, lines } = splitSkillMd(withoutBom(skillMd.text));
     if (close < 0) report('SKILL.md', 'FRONTMATTER_MISSING');
     else {
-      frontmatter = readFrontmatter(parts.slice(1, close).filter((_, index) => index % 2 === 1), report);
+      parsed = readFrontmatter(lines, report);
       body = parts.slice(close + 2).join('');
     }
   }
-  if (fields.length > 0 || !frontmatter) throw new SkillInvalid(fields);
+  if (fields.length > 0 || !parsed) throw new SkillInvalid(fields);
+  const { frontmatter, escapedHidden } = parsed;
   const sorted = stored.sort(byPath);
   return {
     name: frontmatter.name,
@@ -268,15 +281,17 @@ export function parseSkill(files: readonly SkillFileInput[]): ParsedSkill {
     body,
     files: sorted,
     contentHash: skillContentHash(sorted),
-    hiddenCharacters,
+    hiddenCharacters: hiddenCharacters + escapedHidden,
   };
 }
 
+// Replaces the frontmatter `name` entry through its last value line, a block scalar's included, and keeps the rest as written.
 export function renameSkill(skillMd: string, name: string): string {
   const bom = skillMd.startsWith('\uFEFF') ? '\uFEFF' : '';
-  const { parts, close } = splitSkillMd(skillMd.slice(bom.length));
-  const line = parts.findIndex((part, index) => index % 2 === 0 && index < close && /^name:(?:[ \t]|$)/.test(part));
-  if (line < 0) return skillMd;
-  parts[line] = `name: ${name}`;
+  const { parts, lines } = splitSkillMd(skillMd.slice(bom.length));
+  const entry = group(lines, 0).entries.find((candidate) => candidate.key === 'name');
+  if (!entry) return skillMd;
+  const valueLines = entry.lines.findLastIndex((line) => !ignorable(line)) + 1;
+  parts.splice(2 * entry.index + 2, 2 * valueLines + 1, `name: ${name}`);
   return bom + parts.join('');
 }
