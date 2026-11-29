@@ -2,6 +2,9 @@ use std::{
     fs,
     net::TcpListener,
     path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -425,33 +428,39 @@ fn refuses_a_git_file_or_alternates() {
 }
 
 /// Asserts that the copy refused the checkout for what it found at `relative`.
-fn assert_unsafe_at(result: Result<Copied, GitError>, relative: &str) {
+fn assert_unsafe_at<T: std::fmt::Debug>(result: Result<T, GitError>, relative: &str) {
     assert!(
         matches!(&result, Err(GitError::UnsafeCheckout(reason)) if reason.contains(relative)),
         "{result:?}"
     );
 }
 
+/// Runs `work` on another thread, and fails the test instead of hanging it when `work` never ends.
+fn without_hanging<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || {
+        done.send(work()).ok();
+    });
+    finished
+        .recv_timeout(Duration::from_secs(30))
+        .expect("it hung, or it panicked")
+}
+
+fn copy_without_hanging(fixture: &Fixture, base: &str) -> Result<Copied, GitError> {
+    let paths = fixture.paths.clone();
+    let base = base.to_owned();
+    without_hanging(move || copy_new_objects(&paths, BRANCH, &base, PushLimits::default()))
+}
+
+/// Where the loose object `id` is stored under `dot_git`.
+fn loose_object(dot_git: &Path, id: &str) -> PathBuf {
+    dot_git.join("objects").join(&id[..2]).join(&id[2..])
+}
+
 #[cfg(unix)]
 #[test]
 fn refuses_a_fifo_or_a_linked_directory_under_dot_git() {
     use std::{os::unix::fs::symlink, process::Command};
-
-    // A copy that opened the FIFO would block forever: this fails the test instead.
-    fn copy_without_hanging(fixture: &Fixture, base: &str) -> Result<Copied, GitError> {
-        use std::{sync::mpsc, thread, time::Duration};
-
-        let (done, finished) = mpsc::channel();
-        let paths = fixture.paths.clone();
-        let base = base.to_owned();
-        thread::spawn(move || {
-            let copied = copy_new_objects(&paths, BRANCH, &base, PushLimits::default());
-            done.send(copied).ok();
-        });
-        finished
-            .recv_timeout(Duration::from_secs(30))
-            .expect("the copy hung")
-    }
 
     let fixture = Fixture::new();
     let base = fixture.clone().base_commit;
@@ -548,6 +557,57 @@ fn refuses_rewritten_history() {
     let result = fixture.copy(&base);
     assert!(matches!(result, Err(GitError::NotDescendant)), "{result:?}");
     assert_eq!(fixture.session_refs_in_push_repo(), "");
+}
+
+#[test]
+fn refuses_a_session_branch_that_names_a_tag_of_itself() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let checkout = &fixture.paths.checkout;
+    let dot_git = checkout.join(".git");
+    // No real tag can target its own ID, but gitoxide checks no object against its ID, and peels
+    // tags without a limit.
+    let looping = "1111111111111111111111111111111111111111";
+    let tag = fixture.root.path().join("looping-tag");
+    fs::write(
+        &tag,
+        format!(
+            "object {looping}\ntype tag\ntag looping\n\
+             tagger Fixture <fixture@example.invalid> 0 +0000\n\nlooping\n"
+        ),
+    )
+    .unwrap();
+    let written = fixture.git(
+        checkout,
+        &[
+            "hash-object",
+            "-t",
+            "tag",
+            "-w",
+            "--literally",
+            tag.to_str().unwrap(),
+        ],
+    );
+    let planted = loose_object(&dot_git, looping);
+    fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    fs::rename(loose_object(&dot_git, &written), &planted).unwrap();
+    fs::write(
+        dot_git.join("refs/heads/factory/r1/p1"),
+        format!("{looping}\n"),
+    )
+    .unwrap();
+
+    assert_unsafe_at(copy_without_hanging(&fixture, &base), "not a commit");
+}
+
+#[test]
+fn refuses_a_symbolic_session_branch() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let session_ref = fixture.paths.checkout.join(".git/refs/heads/factory/r1/p1");
+    fs::write(session_ref, "ref: refs/heads/main\n").unwrap();
+
+    assert_unsafe_at(copy_without_hanging(&fixture, &base), "symbolic reference");
 }
 
 #[test]

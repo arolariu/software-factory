@@ -23,7 +23,7 @@ use gix::{
     credentials::{helper::Action, protocol::Outcome},
     objs::{CommitRefIter, Kind, TreeRefIter, Write as _, tree::EntryKind},
     refs::{
-        FullName,
+        FullName, TargetRef,
         transaction::{PreviousValue, RefEdit},
     },
     sec::identity::Credentials,
@@ -446,11 +446,7 @@ pub fn copy_new_objects(
         .open(&paths.push_repo)
         .map_err(failed)?;
 
-    let head = checkout
-        .find_reference(branch.as_bstr())
-        .and_then(|mut reference| reference.peel_to_commit())
-        .map_err(failed)?
-        .id;
+    let head = session_head(&checkout, &branch)?;
     if !checkout.is_ancestor(base, head).map_err(failed)? {
         return Err(GitError::NotDescendant);
     }
@@ -493,6 +489,34 @@ pub fn copy_new_objects(
         objects: copier.objects,
         bytes: copier.bytes,
     })
+}
+
+/// The commit that the session branch names itself. A symbolic branch is refused: even gitoxide's
+/// bounded chain of names can name any file under `.git`, which it reads whole. So is anything
+/// but a commit: gitoxide peels tags without a limit, and checks no object against its ID.
+fn session_head(checkout: &gix::Repository, branch: &FullName) -> Result<ObjectId, GitError> {
+    let failed = |err: gix::Error| {
+        GitError::Gitoxide(format!(
+            "could not read the session branch: {}",
+            describe(&err)
+        ))
+    };
+    let reference = checkout.find_reference(branch.as_bstr()).map_err(failed)?;
+    let head = match reference.target() {
+        TargetRef::Object(id) => id.to_owned(),
+        TargetRef::Symbolic(_) => {
+            return Err(GitError::UnsafeCheckout(
+                "the session branch is a symbolic reference".to_owned(),
+            ));
+        }
+    };
+    let kind = checkout.find_header(head).map_err(failed)?.kind();
+    if kind != Kind::Commit {
+        return Err(GitError::UnsafeCheckout(format!(
+            "the session branch points at a {kind}, not a commit"
+        )));
+    }
+    Ok(head)
 }
 
 /// Opens the checkout to read objects and refs, trusting none of its configuration: isolated
