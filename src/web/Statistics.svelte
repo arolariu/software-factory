@@ -81,8 +81,8 @@
   .statistics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: .8rem; padding: .6rem 1rem 1rem; }
   .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
   .team-runs { margin: 0 1rem 1rem; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
-  .team-runs h3 { margin: 0; padding: .45rem .7rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
-  .team-runs ul { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0; padding: .45rem .7rem; border-top: 1px solid var(--line); list-style: none; }
+  .team-runs h3 { margin: 0; padding: 5px var(--space-4); font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  .team-runs ul { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0; padding: 5px var(--space-4); border-top: 1px solid var(--line); list-style: none; }
   .team-runs li { overflow-wrap: anywhere; }
   meter { display: block; width: 4rem; height: .45rem; }
   meter::-webkit-meter-bar { background: var(--quiet); border: 0; }
