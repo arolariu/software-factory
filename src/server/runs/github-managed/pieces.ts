@@ -1,0 +1,321 @@
+import type { PiecePatch } from '../../persistence/run-store.js';
+import { proceed } from '../effects-runner.js';
+import { decisionComment, fixMention, implementMention, reviewMention, verdictProblemNote } from '../instructions.js';
+import type { Phase, PhaseContext } from '../phase.js';
+import { gates, readChecks, type Checks } from '../pull-checks.js';
+import { nextReviewStep } from '../review-policy.js';
+import {
+  runLimits, type PieceBlocker, type PieceRecord, type PlanPiece, type PullInfo, type PullRef, type RevisionRecord,
+  type RoundRecord, type RunRecord, type SessionRecord, type Verdict,
+} from '../types.js';
+import { progressOf, type Progress } from './copilot-sessions.js';
+import { classifyChanges, readVerdict, reviewPath } from './documents.js';
+import { mention, postComment, retire } from './mentions.js';
+import { recordHead, watchPull } from './pull.js';
+
+// The notes a piece gets, besides those of the requests that fail.
+export const pieceNotes = {
+  planChanged: 'The plan documents changed after approval.',
+  reviewChangedCode: 'The last review also changed code.',
+  noChanges: 'Copilot made no changes',
+} as const;
+
+type Reviewed = RoundRecord & { verdict: Verdict };
+
+// The current piece moves on while it waits for nothing, or only for the requester on GitHub, where the wait ends by itself.
+// Any other blocker waits for a retry or a recheck.
+const moving = new Set<PieceBlocker | null>([null, 'agent_waiting', ...gates]);
+const cleared = { attentionCode: null, attentionNote: null } as const;
+const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
+const planPiece = ({ pieceId: id, title, scope, acceptanceChecks, dependsOn }: PieceRecord): PlanPiece =>
+  ({ id, title, scope, acceptanceChecks, dependsOn });
+const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
+const readyRefused = (code: string) => `Couldn't mark the pull request ready for review (${code}). Mark it ready on GitHub.`;
+
+// A stable dependency order: the next piece is the one of lowest ordinal among those whose dependencies all come earlier. An
+// approved plan has no cycle, so there always is one; were there none, the lowest ordinal would come next.
+export function pieceOrder(pieces: readonly PieceRecord[]): PieceRecord[] {
+  const remaining = [...pieces].sort((a, b) => a.ordinal - b.ordinal);
+  const ordered: PieceRecord[] = [];
+  while (remaining.length > 0) {
+    const placed = new Set(ordered.map(({ pieceId }) => pieceId));
+    const next = remaining.findIndex(({ dependsOn }) => dependsOn.every((id) => placed.has(id)));
+    ordered.push(...remaining.splice(Math.max(next, 0), 1));
+  }
+  return ordered;
+}
+
+// Pieces run one at a time, so the next piece starts only once every earlier piece is ready.
+const currentPiece = ({ run, store }: PhaseContext) => pieceOrder(store.pieces(run.id)).find(({ state }) => state !== 'ready');
+
+// Ends a request without its work. The piece waits for the requester's retry, which is offered once the request's row is
+// retired, and the round the request belonged to fails.
+function block(ctx: PhaseContext, piece: PieceRecord, patch: PiecePatch,
+  ended: { row?: SessionRecord; round?: number; note?: string }): void {
+  const { run, store } = ctx;
+  store.atomic(() => {
+    if (ended.row !== undefined) retire(ctx, ended.row);
+    if (ended.round !== undefined) store.updateRound(run.id, piece.pieceId, ended.round, { state: 'failed' });
+    store.updatePiece(run.id, piece.pieceId, patch);
+    if (ended.note !== undefined) store.addActivity(run.id, 'note', ended.note, piece.pieceId);
+  });
+}
+
+// Follows the session of a request that was sent. The piece waits for the requester while the session does, and stops once
+// it doesn't; its other blockers belong to other steps.
+async function observe(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord, pull: PullInfo): Promise<Progress> {
+  const progress = await progressOf(ctx, row, pull);
+  const blocker = progress.kind === 'agent_waiting' ? 'agent_waiting'
+    : piece.blocker === 'agent_waiting' ? null : piece.blocker;
+  if (blocker !== piece.blocker) ctx.store.updatePiece(ctx.run.id, piece.pieceId, { blocker });
+  return progress;
+}
+
+// Asks Copilot to implement the piece under its next attempt. A refused request counts as an attempt too, so Retry piece asks
+// under a subject of its own.
+async function requestImplementation(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
+  const { run, store } = ctx;
+  const attempts = piece.attempts + 1;
+  const posted = await mention(ctx, pull, {
+    role: 'implementer', pieceId: piece.pieceId, subject: `mention:implement:${piece.pieceId}:${attempts}`,
+    body: implementMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece) }),
+  });
+  if (posted.status === 'sent') {
+    store.updatePiece(run.id, piece.pieceId, { state: 'implementing', attempts, assignedAt: ctx.now(), blocker: null });
+  } else if (posted.status === 'failed') {
+    block(ctx, piece, { blocker: 'implementer_failed', attempts }, { note: posted.note });
+  }
+}
+
+// Follows the session that implements or fixes the piece, then compares the head its request was made at with the head now.
+// A session that changed nothing blocks the piece; otherwise the piece goes to review, with a note when the session changed
+// the plan documents. A comparison that GitHub can't list in full can't tell either.
+async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
+  const { run, store } = ctx;
+  const row = store.activeSession(run.id, 'implementer', piece.pieceId);
+  // The piece's request always has an active row here. Without one, nothing is left to follow, so Retry piece asks again.
+  if (row === undefined) return block(ctx, piece, { blocker: 'implementer_failed' }, {});
+  const progress = await observe(ctx, piece, row, pull);
+  if (progress.kind === 'failed') return block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: progress.note });
+  if (progress.kind !== 'ended') return;
+  const { files, complete } = await ctx.ports.github.compare(row.headSha as string, pull.headSha);
+  if (complete && files.length === 0) {
+    return block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: pieceNotes.noChanges });
+  }
+  const planChanged = classifyChanges(files, run.parentIssueNumber).planDocuments.length > 0;
+  store.atomic(() => {
+    retire(ctx, row);
+    recordHead(ctx, pull);
+    store.updatePiece(run.id, piece.pieceId, { state: 'in_review', blocker: null, checksWaitStartedAt: null });
+    if (planChanged) store.addActivity(run.id, 'note', pieceNotes.planChanged, piece.pieceId);
+  });
+}
+
+// Asks Copilot to review the piece under the next round, whose number names the review file. A refused request uses up its
+// round's number too, so Retry review asks under a subject, and for a file, of its own.
+async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo,
+  rounds: readonly RoundRecord[]): Promise<void> {
+  const { run, store } = ctx;
+  const attempt = Math.max(0, ...rounds.map((round) => round.attempt)) + 1;
+  const path = reviewPath(run.parentIssueNumber, piece.pieceId, attempt);
+  const posted = await mention(ctx, pull, {
+    role: 'reviewer', pieceId: piece.pieceId, subject: `mention:review:${piece.pieceId}:${attempt}`,
+    body: reviewMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece), path }),
+  });
+  if (posted.status === 'pending') return;
+  store.atomic(() => {
+    const round = store.addRound({
+      runId: run.id, pieceId: piece.pieceId, headSha: posted.row.headSha as string, reviewerSession: posted.row.id,
+    });
+    if (posted.status === 'failed') {
+      block(ctx, piece, { blocker: 'reviewer_failed' }, { round: round.attempt, note: posted.note });
+    }
+  });
+}
+
+// A review that also changed other files doesn't count, and uses up its round: the next round is asked for while one is left.
+// With none left, the piece is ready with a note, its findings unknown, and this round doesn't count.
+function useUpRound(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, row: SessionRecord, pull: PullInfo): void {
+  const { run, store } = ctx;
+  const left = piece.roundsUsed < runLimits.maxReviewRounds;
+  store.atomic(() => {
+    retire(ctx, row);
+    recordHead(ctx, pull);
+    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded', counted: left });
+    if (left) {
+      store.updatePiece(run.id, piece.pieceId, { roundsUsed: piece.roundsUsed + 1 });
+      return;
+    }
+    store.updatePiece(run.id, piece.pieceId, { state: 'ready', openFindings: null, blocker: null });
+    store.addActivity(run.id, 'note', pieceNotes.reviewChangedCode, piece.pieceId);
+  });
+}
+
+// Follows the reviewer's session, then compares the head its request was made at with the head now: the session may change
+// the round's review file and nothing else. The file must be among its changes, so an earlier round's file never counts. A
+// comparison that GitHub can't list in full can't tell, so the verdict is read either way.
+async function followReviewer(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, pull: PullInfo): Promise<void> {
+  const { run, store } = ctx;
+  const row = store.sessions(run.id).find(({ id }) => id === round.reviewerSession) as SessionRecord;
+  // A round under way always has its request's active row. Without it, nothing is left to follow, so Retry review asks again.
+  if (!row.active) return block(ctx, piece, { blocker: 'reviewer_failed' }, { round: round.attempt });
+  const fail = (note: string) => block(ctx, piece, { blocker: 'reviewer_failed' }, { row, round: round.attempt, note });
+  const progress = await observe(ctx, piece, row, pull);
+  if (progress.kind === 'failed') return fail(progress.note);
+  if (progress.kind !== 'ended') return;
+  const path = reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt);
+  const { files, complete } = await ctx.ports.github.compare(row.headSha as string, pull.headSha);
+  if (complete && !files.some((file) => file.path === path)) return fail(verdictProblemNote('REVIEW_FILE_MISSING', path));
+  const elsewhere = files.some((file) => [file.path, file.previousPath].some((name) => name !== null && name !== path));
+  if (complete && elsewhere) return useUpRound(ctx, piece, round, row, pull);
+  const read = await readVerdict(ctx, path, pull.headSha);
+  if (!read.ok) return fail(verdictProblemNote(read.problem, path));
+  store.atomic(() => {
+    retire(ctx, row);
+    recordHead(ctx, pull);
+    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'posted', verdict: read.verdict });
+  });
+}
+
+// Asks Copilot to fix the round's findings and the failing checks. Once the request is sent, the round counts and the piece is
+// revised.
+async function requestFix(ctx: PhaseContext, piece: PieceRecord, round: Reviewed, pull: PullInfo,
+  failingChecks: Checks['failing']): Promise<void> {
+  const { run, store } = ctx;
+  const { findings } = round.verdict;
+  const posted = await mention(ctx, pull, {
+    role: 'implementer', pieceId: piece.pieceId, subject: fixSubject(piece, round),
+    body: fixMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece), findings, failingChecks }),
+  });
+  if (posted.status === 'failed') {
+    // The round ends with its refused fix. Retry piece implements the piece again, and its next review waits for its own
+    // checks.
+    const patch = { blocker: 'implementer_failed', checksWaitStartedAt: null } as const;
+    return block(ctx, piece, patch, { round: round.attempt, note: posted.note });
+  }
+  if (posted.status !== 'sent') return;
+  store.atomic(() => {
+    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'followed_up', counted: true });
+    store.updatePiece(run.id, piece.pieceId, {
+      state: 'revising', roundsUsed: piece.roundsUsed + 1, checksWaitStartedAt: null, blocker: null,
+    });
+  });
+}
+
+// A verdict counts only for the head it was read at. A push since then discards the round without counting it, and the new
+// head gets a review of its own, with its own checks: a wait for the old head's checks or workflows ends. A fix asked for the
+// round but never posted goes with it.
+function discard(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, pull: PullInfo): void {
+  const { run, store } = ctx;
+  store.atomic(() => {
+    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded' });
+    store.updatePiece(run.id, piece.pieceId, { blocker: null, checksWaitStartedAt: null });
+    const fix = store.activeSession(run.id, 'implementer', piece.pieceId);
+    if (fix !== undefined) retire(ctx, fix);
+    recordHead(ctx, pull);
+  });
+}
+
+// Acts on the round's verdict and the head's checks by the factory-managed reviewing phase's rules. A fix that may have been
+// posted is followed whatever the head, since its own session may have moved it; the ledger never posts it again, so its
+// text needs no checks. The head is compared with the one recorded with the verdict, read afresh.
+async function actOnVerdict(ctx: PhaseContext, piece: PieceRecord, round: Reviewed, pull: PullInfo): Promise<void> {
+  const { run, store } = ctx;
+  if (ctx.effects.attempted(ctx, 'post_comment', fixSubject(piece, round))) return requestFix(ctx, piece, round, pull, []);
+  if (pull.headSha !== ((store.run(run.id) as RunRecord).pull as PullRef).headSha) return discard(ctx, piece, round, pull);
+  const checks = await readChecks(ctx, piece, pull);
+  const { verdict, findings } = round.verdict;
+  const step = nextReviewStep({
+    verdict, checks: checks.state, roundsUsed: piece.roundsUsed, checksWaitStartedAt: piece.checksWaitStartedAt, now: ctx.now(),
+  });
+  if (step === 'follow_up') return requestFix(ctx, piece, round, pull, checks.failing);
+  if (step === 'wait_for_checks') {
+    // The bounded wait is for pending checks. Checks held for approval wait on the requester, and their wait starts once
+    // GitHub runs them.
+    const startedAt = checks.state === 'pending' ? piece.checksWaitStartedAt ?? ctx.now() : null;
+    if (startedAt !== piece.checksWaitStartedAt) store.updatePiece(run.id, piece.pieceId, { checksWaitStartedAt: startedAt });
+    return;
+  }
+  // Out of rounds, the findings and failing checks stay open, and this round doesn't count.
+  const openFindings = step === 'ready' ? 0 : findings.length + checks.failing.length;
+  store.atomic(() => {
+    store.updatePiece(run.id, piece.pieceId, { state: 'ready', openFindings, blocker: null });
+    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'concluded' });
+  });
+}
+
+// Reviews the piece in rounds. The latest round is under way, or its verdict waits for the head's checks; otherwise the next
+// round is asked for.
+async function review(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
+  const rounds = ctx.store.rounds(ctx.run.id, piece.pieceId);
+  const round = rounds.at(-1);
+  if (round?.state === 'reviewing') return followReviewer(ctx, piece, round, pull);
+  if (round?.state === 'posted') return actOnVerdict(ctx, piece, round as Reviewed, pull);
+  return requestReview(ctx, piece, pull, rounds);
+}
+
+// Takes the current piece's next step. Each step that moves the piece ends the tick's work on it, so the next step reads the
+// run and the piece afresh.
+async function advance(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
+  switch (piece.state) {
+    case 'pending':
+      return requestImplementation(ctx, piece, pull);
+    case 'implementing':
+    case 'revising':
+      return followImplementer(ctx, piece, pull);
+    case 'in_review':
+      return review(ctx, piece, pull);
+  }
+}
+
+// Notes on the pull request, mentioning no one, that the requester approved the plan's revision in Software Factory, before
+// anything is asked of Copilot. A refused note is skipped: it is only an audit trail, and the ledger replays its refusal on
+// every tick.
+async function noted(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
+  const { revision } = ctx.store.revisions(ctx.run.id).find(({ decision }) => decision === 'approve') as RevisionRecord;
+  const result = await postComment(ctx, pull.number, {
+    pieceId: null, subject: `comment:decision:${revision}`, body: decisionComment({ revision }),
+  });
+  return result.status === 'failed' || proceed(ctx, result) !== null;
+}
+
+// Once every piece is ready, Copilot's draft pull request is marked ready for review, and so is the run. A refusal leaves the
+// pull request to the requester, with a note: the pieces are done either way.
+async function complete(ctx: PhaseContext, pull: PullInfo): Promise<void> {
+  const { run, store, effects, ports: { github } } = ctx;
+  if (pull.draft) {
+    const effect = { pieceId: null, kind: 'mark_ready', subject: `ready:${pull.number}` } as const;
+    const marked = await effects.perform(ctx, effect, async () => {
+      await github.markReadyForReview(pull.number);
+      return 'ready';
+    });
+    if (marked.status === 'failed') store.addActivity(run.id, 'note', readyRefused(marked.code));
+    else if (proceed(ctx, marked) === null) return;
+  }
+  store.transition(run.id, ['working', 'needs_attention'], 'ready_for_review', cleared);
+}
+
+// Holds the run while its current piece is blocked, since no piece runs past it, and lets a parked run work again once that
+// piece moves.
+function settle(ctx: PhaseContext): void {
+  const { store } = ctx;
+  const run = store.run(ctx.run.id) as RunRecord;
+  const blocked = (currentPiece(ctx)?.blocker ?? null) !== null;
+  if (blocked && run.state === 'working') {
+    store.transition(run.id, ['working'], 'needs_attention', { attentionCode: 'PIECES_BLOCKED', attentionNote: null });
+  } else if (!blocked && parked(run)) {
+    store.transition(run.id, ['needs_attention'], 'working', cleared);
+  }
+}
+
+// Implements and reviews the approved plan's pieces in the run's pull request with @copilot mentions, one piece at a time in
+// dependency order, then marks the pull request ready for review. The engine runs it while the run works, and while the run
+// is parked on a blocked piece.
+export const githubPieces: Phase = async (ctx) => {
+  const watched = await watchPull(ctx);
+  if (watched.status !== 'open' || !(await noted(ctx, watched.pull))) return;
+  const piece = currentPiece(ctx);
+  if (piece === undefined) return complete(ctx, watched.pull);
+  if (moving.has(piece.blocker)) await advance(ctx, piece, watched.pull);
+  settle(ctx);
+};
