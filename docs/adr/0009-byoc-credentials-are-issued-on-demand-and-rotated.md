@@ -1,0 +1,74 @@
+---
+status: proposed
+---
+
+# BYOC credentials are issued on demand and rotated when the work ends
+
+A BYOC session needs two GitHub credentials, and the factory keeps both:
+
+- **a Copilot token,** which the Copilot runtime inside the session's container uses;
+- **a repository token,** which the runner's git client uses on the host, to clone and push.
+
+Both come from the instance's one GitHub App:
+
+- **The Copilot token** comes from a **BYOC grant** dedicated to the runner, linked with one device approval when the runner is paired.
+- **The repository token** comes from the requester's existing connection grant.
+
+The runner asks for a token over the runner link, and only for a session whose lease it holds in a live run. The factory answers with the current access token and how long it has left, refreshing it first when fewer than 70 minutes remain. Refresh tokens never leave the factory, and the runner keeps tokens in memory only.
+
+GitHub fixes these tokens' life at 8 hours, but refreshing one ends every copy of it. So the factory rotates a runner's BYOC grant, and any connection grant it lent to the runner, when:
+
+- none of the runner's sessions is running any more;
+- a run on that runner stops, while the runner's other sessions keep running;
+- the runner is unpaired.
+
+A refresh, for a rotation or because fewer than 70 minutes remain, ends the old token in every session that holds it. A runtime asks for a new token only when its own nears expiry. So after every refresh, the runner installs the new token in each running session, with the SDK's experimental `session.gitHubAuth.setCredentials`. A parked session gets it from its token provider when it resumes. If a proof shows that `setCredentials` doesn't work, refreshes wait until none of the runner's sessions is running.
+
+MCP server secrets travel for one session, and enter its container too.
+
+## Why
+
+- **One App** keeps the identity model the requester already has. Every write is the requester's, through grants of the same App ([ADR 0005](0005-how-the-parts-connect.md)). *(The requester's decision.)*
+- **On demand plus rotation** gives short-lived tokens in practice. A token is useful only while its work runs, and refreshing ends every copy at once.
+- **A grant per runner** means rotating it never disturbs the factory's GitHub-hosted runs, and unpairing one runner ends only its tokens.
+- **The repository token never enters a container,** because the runner does all git work on the host.
+
+## Considered options
+
+- **A proxy that swaps placeholders for real tokens** outside the containers.
+  - For: no real token inside a container.
+  - Against: TLS interception, a certificate authority in every container, and a proof for every client.
+  - Rejected as too complex for now.
+- **A second GitHub App** only for Copilot, without repository permissions.
+  - For: a leaked Copilot token couldn't touch repositories.
+  - Against: another App, another approval and another identity path.
+  - Rejected by the requester.
+- **Tokens stored on the runner.**
+  - Against: a stolen computer would keep working credentials.
+  - Rejected.
+- **Rotation about every hour during long runs.**
+  - For: a shorter window.
+  - Against: the runtime needs more than an hour left on every token, so this waits for a proof that sessions take a rotated token cleanly.
+  - Deferred.
+
+## Consequences
+
+- **Accepted risk.** An agent can read the Copilot token in its container. Until the grant rotates, that token carries the App's repository permissions for the requester. MCP secrets in a container are readable in the same way. *(The requester's decision.)*
+- **Pairing asks for one device approval,** for the runner's BYOC grant.
+- **The factory's token broker** checks the lease, the epoch and the run before every token, and refuses everything else.
+- **Rotation is serialized per grant,** because a refresh token works only once.
+- **Running sessions take a new token in place,** through an experimental SDK call, with a fallback that waits for running turns to end.
+- **The runner asks for a repository token just before each clone or push,** and once more if a rotation ends it mid-operation.
+- **A swapping proxy, a second App or hourly rotation** can be added later without changing the runner link.
+
+```mermaid
+flowchart LR
+    V[(Vault<br/>refresh tokens)] --> B[Token broker<br/>in the factory]
+    B -->|Copilot token, for a current lease| R[Runner<br/>memory only]
+    B -->|repository token, for a current lease| R
+    R -->|SDK token provider, and setCredentials after a refresh| C[Copilot runtime<br/>in the session container]
+    R -->|gitoxide on the host| G[(Git remote)]
+    B -.->|rotates when the work ends| V
+```
+
+See the [design](../superpowers/specs/2026-11-29-byoc-runner-design.md#tokens-and-rotation) and the [diagrams](../architecture/byoc-runner/README.md).
