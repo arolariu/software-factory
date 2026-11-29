@@ -5,7 +5,7 @@ These diagrams show how the factory keeps skills and MCP servers, and how they w
 | Status | Meaning | How it's drawn |
 | --- | --- | --- |
 | **Built** | Exists on `main`. | Solid border. |
-| **Planned** | Designed in the [stores design](../../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md), not built yet. | Dashed border; the title ends in "[planned]". |
+| **Planned** | Designed in the [team runs design](../../superpowers/specs/2026-11-28-github-team-runs-design.md), not built yet. | Dashed border; the title ends in "[planned]". |
 | **Deferred** | Waits for the runner, which has its own design. | Gray, with a dashed border; the title ends in "[deferred]". |
 
 The decision behind the diagrams is recorded in [ADR 0006](../../adr/0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md). The [whole-system diagrams](../software-factory/README.md) show the factory these stores live in, and [GitHub team runs](../github-team-runs/README.md) shows the two GitHub-hosted work modes.
