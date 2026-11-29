@@ -1,14 +1,18 @@
-use std::{collections::BTreeMap, fs, io};
+use std::{collections::BTreeMap, fs, io, path::Path, time::Duration};
 
-use factory_link::{PathKind, RelayChoice};
-use tokio::io::{AsyncWriteExt, duplex, split};
+use factory_link::{LinkAddr, PathKind, RelayChoice, generate_secret};
+use tokio::{
+    io::{AsyncWriteExt, duplex, split},
+    time::sleep,
+};
 
 use super::{
-    MAX_FRAME, Stats, echo, is_n0_relay, listener_key, read_frame, same_computer, same_relay,
-    write_frame,
+    BULK_BYTES, BULK_FRAME, Listener, MAX_FRAME, PINGS, Stats, echo, is_n0_relay, listener_key,
+    loopback, read_frame, same_computer, same_relay, write_frame,
 };
 use crate::{
-    platform::{P5Observed, Scenario, judge_5},
+    cli::LinkArgs,
+    platform::{P5Observed, Scenario, dial_receipt, judge_5},
     receipt::{Evidence, ProofReceipt, ReceiptError, Secrets, write_receipts},
 };
 
@@ -36,6 +40,62 @@ async fn the_same_computer_scenario_passes_on_loopback() {
     ] {
         assert!(measured.is_some_and(|value| value > 0.0), "{observed:?}");
     }
+}
+
+fn write_addr(path: &Path, addr: &LinkAddr) {
+    fs::write(path, serde_json::to_string(addr).unwrap()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_with_another_key_never_counts_as_reconnected() {
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("listen.json.addr.json");
+    let first = Listener::start(loopback(generate_secret()).await.unwrap())
+        .await
+        .unwrap();
+    write_addr(&to, &first.addr);
+    let first_id = first.addr.id.clone();
+    let args = LinkArgs {
+        receipt: dir.path().join("dial.json"),
+        scenario: "same-computer".to_owned(),
+        relay: RelayChoice::None,
+        relay_only: false,
+        key_file: None,
+        to: Some(to.clone()),
+        firewall_prompt: None,
+    };
+    // Once the dialer has measured and pings the listener while it waits, the operator restarts
+    // the listener without its key file: another key, so another ID, in the same address file.
+    let measured = u64::try_from(PINGS + BULK_BYTES / BULK_FRAME).unwrap();
+    let operator = async move {
+        while first.stats.frames() <= measured {
+            sleep(Duration::from_millis(50)).await;
+        }
+        let other = Listener::start(loopback(generate_secret()).await.unwrap())
+            .await
+            .unwrap();
+        write_addr(&to, &other.addr);
+        first.stop().await.unwrap();
+        other
+    };
+
+    let (receipt, other) = tokio::join!(
+        dial_receipt(&args, Scenario::SameComputer, Duration::from_secs(5)),
+        operator
+    );
+
+    let other_id = other.addr.id.clone();
+    let connections = other.stats.connections();
+    other.stop().await.unwrap();
+    assert_eq!(
+        connections, 0,
+        "the dialer connected to a listener with another ID"
+    );
+    assert!(!receipt.passed, "{receipt:?}");
+    assert_eq!(receipt.evidence["reconnected"], Evidence::Flag(false));
+    let problem = receipt.problem.as_deref().unwrap_or_default();
+    assert!(problem.contains(&other_id), "{problem}");
+    assert!(problem.contains(&first_id), "{problem}");
 }
 
 #[tokio::test]

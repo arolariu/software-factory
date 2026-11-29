@@ -4,6 +4,7 @@
 //! that the dialer has finished.
 
 use std::{
+    cell::Cell,
     fs,
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -46,7 +47,7 @@ const PING_WITHIN: Duration = Duration::from_secs(5);
 /// How long the throughput's measurement may take, through a slow relay too.
 const BULK_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// How long the listener has to go away and come back.
-const RESTART_WITHIN: Duration = Duration::from_secs(5 * 60);
+pub(super) const RESTART_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// How often the dialer checks that the listener is still there.
 const PROBE_EVERY: Duration = Duration::from_millis(500);
 /// How long the listener stays away when `run` restarts it in this process: less than the first
@@ -360,33 +361,44 @@ async fn bye(connection: &LinkConnection) {
 }
 
 /// Waits for the listener behind `connection` to go away, then drops that connection and dials the
-/// listener again with [`backoff`] until a ping comes back, all within [`RESTART_WITHIN`].
+/// listener whose ID is `id` again with [`backoff`] until a ping comes back, all within `within`.
 /// `current` gives the listener's address at each attempt, since a restarted listener has a new
-/// port. Returns the new connection, and the milliseconds that the link was down as the dialer saw
-/// it: from the old listener's last echo to the restarted listener's first.
+/// port. An address with another ID belongs to a listener with another key, which isn't the one
+/// that went away, so it's never dialed. Returns the new connection, and the milliseconds that the
+/// link was down as the dialer saw it: from the old listener's last echo to the restarted
+/// listener's first.
 async fn reconnect(
     endpoint: &LinkEndpoint,
     connection: LinkConnection,
+    id: &str,
     current: impl Fn() -> Option<LinkAddr>,
+    within: Duration,
 ) -> Result<(LinkConnection, f64), PlatformError> {
-    let deadline = Instant::now() + RESTART_WITHIN;
+    let deadline = Instant::now() + within;
     let mut last_echo = Instant::now();
     while ping(&connection).await.is_ok() {
         last_echo = Instant::now();
         if last_echo >= deadline {
-            return Err(PlatformError::Timeout(
-                "the listener didn't go away within 5 minutes".to_owned(),
-            ));
+            return Err(PlatformError::Timeout(format!(
+                "the listener didn't go away within {}",
+                spoken(within)
+            )));
         }
         sleep(PROBE_EVERY).await;
     }
     // As a runner would, so that nothing keeps the dead connection's path in use.
     drop(connection);
+    let mut other = None;
     for attempt in 0_u32.. {
-        if let Some(addr) = current()
-            && let Ok(again) = redial(endpoint, &addr).await
-        {
-            return Ok((again, hundredths(millis(last_echo.elapsed()))));
+        match current() {
+            Some(addr) if addr.id == id => {
+                other = None;
+                if let Ok(again) = redial(endpoint, &addr).await {
+                    return Ok((again, hundredths(millis(last_echo.elapsed()))));
+                }
+            }
+            Some(addr) => other = Some(addr.id),
+            None => {}
         }
         let wait = backoff(attempt);
         if Instant::now() + wait >= deadline {
@@ -394,9 +406,23 @@ async fn reconnect(
         }
         sleep(wait).await;
     }
-    Err(PlatformError::Timeout(
-        "the listener didn't come back within 5 minutes".to_owned(),
-    ))
+    Err(PlatformError::Timeout(match other {
+        Some(other) => format!(
+            "the listener came back with another ID, {other}, not {id}: restart it with the same \
+             --key-file, which keeps its ID"
+        ),
+        None => format!("the listener didn't come back within {}", spoken(within)),
+    }))
+}
+
+/// `duration` in minutes when it's a whole number of them, and in seconds otherwise.
+fn spoken(duration: Duration) -> String {
+    match duration.as_secs() {
+        1 => "1 second".to_owned(),
+        60 => "1 minute".to_owned(),
+        secs if secs % 60 == 0 && secs > 0 => format!("{} minutes", secs / 60),
+        secs => format!("{secs} seconds"),
+    }
 }
 
 /// A new connection to `addr`, once a ping has come back on it.
@@ -447,6 +473,7 @@ async fn restart_in_process(
     observed: &mut P5Observed,
 ) -> Result<(), PlatformError> {
     let connection = measure(dialer, &listener.addr, observed).await?;
+    let id = listener.addr.id.clone();
     listener.stop().await?;
     let current = Mutex::new(None);
     let restarting = async {
@@ -461,7 +488,10 @@ async fn restart_in_process(
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     };
-    let (reconnected, restarted) = tokio::join!(reconnect(dialer, connection, latest), restarting);
+    let (reconnected, restarted) = tokio::join!(
+        reconnect(dialer, connection, &id, latest, RESTART_WITHIN),
+        restarting
+    );
     let restarted = restarted?;
     let (again, reconnect_ms) = reconnected?;
     observed.reconnected = true;
@@ -493,8 +523,8 @@ pub(super) async fn listen(
         }
         None => {
             println!(
-                "Without --key-file, a restarted listener has a new ID, so the dialer can't \
-                 reconnect to it."
+                "Without --key-file, a restarted listener gets a new key, so it has another ID, \
+                 and the dialer won't reconnect to it. Pass --key-file to keep the ID."
             );
             generate_secret()
         }
@@ -524,10 +554,11 @@ pub(super) async fn listen(
 }
 
 /// `link-dial`: measures the link to the listener at `--to`, asks the operator to restart the
-/// listener, and reconnects to it.
+/// listener, and reconnects to it within `restart_within`.
 pub(super) async fn dial(
     args: &LinkArgs,
     scenario: Scenario,
+    restart_within: Duration,
     observed: &mut P5Observed,
 ) -> Result<(), PlatformError> {
     let to_path = args
@@ -537,7 +568,7 @@ pub(super) async fn dial(
     let to = read_addr(to_path)?;
     observed.listener_relay = to.relay.clone();
     let endpoint = bind(args, scenario, generate_secret()).await?;
-    let dialed = dial_and_redial(&endpoint, &to, to_path, observed).await;
+    let dialed = dial_and_redial(&endpoint, &to, to_path, restart_within, observed).await;
     endpoint.close().await;
     dialed
 }
@@ -546,6 +577,7 @@ async fn dial_and_redial(
     endpoint: &LinkEndpoint,
     to: &LinkAddr,
     to_path: &Path,
+    restart_within: Duration,
     observed: &mut P5Observed,
 ) -> Result<(), PlatformError> {
     println!("Dialing {}.", to.id);
@@ -560,10 +592,26 @@ async fn dial_and_redial(
     println!(
         "Now restart the listener: stop it with Ctrl+C, then run the same link-listen command \
          again, with the same --key-file. If it runs on another computer, copy its new address \
-         over {} here. Waiting up to 5 minutes.",
-        to_path.display()
+         over {} here. Waiting up to {}.",
+        to_path.display(),
+        spoken(restart_within)
     );
-    let (again, reconnect_ms) = reconnect(endpoint, connection, || read_addr(to_path).ok()).await?;
+    // The operator learns at once of a listener with another key, while there's time to restart it.
+    let warned = Cell::new(false);
+    let current = || {
+        let addr = read_addr(to_path).ok()?;
+        if addr.id != to.id && !warned.replace(true) {
+            println!(
+                "{} names another listener, {}, which has another key. Restart the listener with \
+                 the same --key-file.",
+                to_path.display(),
+                addr.id
+            );
+        }
+        Some(addr)
+    };
+    let (again, reconnect_ms) =
+        reconnect(endpoint, connection, &to.id, current, restart_within).await?;
     observed.reconnected = true;
     observed.reconnect_ms = Some(reconnect_ms);
     println!("Reconnected: the link was down for {reconnect_ms} ms.");

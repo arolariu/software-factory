@@ -448,6 +448,15 @@ pub async fn link_listen(args: &LinkArgs, scenario: Scenario, secrets: &Secrets)
 
 /// `link-dial` for `scenario`, which [`check_link_args`] gave.
 pub async fn link_dial(args: &LinkArgs, scenario: Scenario) -> ProofReceipt {
+    dial_receipt(args, scenario, link::RESTART_WITHIN).await
+}
+
+/// `link-dial`'s receipt, when the listener has `restart_within` to go away and come back.
+async fn dial_receipt(
+    args: &LinkArgs,
+    scenario: Scenario,
+    restart_within: Duration,
+) -> ProofReceipt {
     let mut observed = P5Observed::new(
         receipt::platform(None),
         scenario,
@@ -455,7 +464,7 @@ pub async fn link_dial(args: &LinkArgs, scenario: Scenario) -> ProofReceipt {
         args.relay_only,
         args.firewall_prompt,
     );
-    if let Err(error) = link::dial(args, scenario, &mut observed).await {
+    if let Err(error) = link::dial(args, scenario, restart_within, &mut observed).await {
         observed.stopped = Some(error.to_string());
     }
     judge_5(&observed)
