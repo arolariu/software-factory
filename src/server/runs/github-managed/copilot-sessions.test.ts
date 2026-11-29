@@ -164,12 +164,14 @@ it('ends a session seen working once its task is idle', async () => {
 
 it('ends a session that ran between two reads when the head moved', async () => {
   const { clock, ports, planned, request, progress, row } = fixture();
-  await planned();
+  const taskId = await planned();
   const implementer = await request('implementer', 'mention:implement:p1:1');
   clock.now += 30_000;
   expect(await progress(implementer.id)).toEqual({ kind: 'waiting' });
-  // Between two reads, a session starts in a new task, commits and ends.
+  // Between two reads, GitHub reports the planner's ended session as completed, and a session starts in a new task, commits
+  // and ends.
   clock.now += 10_000;
+  ports.copilot.task(taskId, 'completed');
   const followUp = ports.copilot.newTask(43, 'in_progress');
   clock.now += 10_000;
   ports.copilot.commit(43, { 'src/rows.ts': 'export const rows = [];' });
@@ -225,10 +227,14 @@ it('follows a follow-up session that GitHub reports as a new task', async () => 
   const { clock, ports, run, store, planned, request, progress, row } = fixture();
   const taskId = await planned();
   const implementer = await request('implementer', 'mention:implement:p1:1');
-  // GitHub reports the planner's ended session as completed after the mention, then the mention's session in a new task.
+  // GitHub reports the planner's ended session as completed after the mention. The row follows that task until a session runs.
   clock.now += 10_000;
   ports.copilot.task(taskId, 'completed');
   clock.now += 20_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  expect(row(implementer.id)).toMatchObject({ sessionId: taskId, providerState: 'completed' });
+  // The mention's session then runs in a new task.
+  clock.now += 30_000;
   const followUp = ports.copilot.newTask(43, 'queued');
   expect(await progress(implementer.id)).toEqual({ kind: 'working' });
   expect(row(implementer.id)).toMatchObject({ sessionId: followUp, sessionUrl: taskUrl(followUp), providerState: 'queued' });
@@ -254,6 +260,42 @@ it("finds a new task that GitHub's clock dates before the request", async () => 
   Object.assign(task(followUp), { createdAt: clock.now - 120_000, updatedAt: clock.now - 120_000 });
   expect(await progress(implementer.id)).toEqual({ kind: 'working' });
   expect(row(implementer.id)).toMatchObject({ sessionId: followUp, providerState: 'in_progress' });
+});
+
+it('stays with a running session when GitHub updates an older task on the pull request', async () => {
+  for (const late of ['completed', 'cancelled'] as const) {
+    const { clock, ports, planned, request, progress, row } = fixture();
+    const taskId = await planned();
+    const implementer = await request('implementer', 'mention:implement:p1:1');
+    clock.now += 10_000;
+    const followUp = ports.copilot.newTask(43, 'in_progress');
+    clock.now += 20_000;
+    expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+    // While the mention's session runs, GitHub reports a late state of the planner's ended session.
+    clock.now += 10_000;
+    ports.copilot.task(taskId, late);
+    clock.now += 20_000;
+    expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+    expect(row(implementer.id)).toMatchObject({ sessionId: followUp, providerState: 'in_progress', turnEndedAt: null });
+  }
+});
+
+it("ends a session in the request's own task when GitHub then updates an older task", async () => {
+  const { clock, ports, planned, request, progress, row } = fixture();
+  const taskId = await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 10_000;
+  const followUp = ports.copilot.newTask(43, 'in_progress');
+  clock.now += 20_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  // The session ends, and before the next read GitHub reports the planner's older task as cancelled.
+  clock.now += 60_000;
+  ports.copilot.task(followUp, 'idle');
+  clock.now += 10_000;
+  ports.copilot.task(taskId, 'cancelled');
+  clock.now += 20_000;
+  expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
+  expect(row(implementer.id)).toMatchObject({ sessionId: followUp, providerState: 'idle', turnEndedAt: clock.now });
 });
 
 it('ignores tasks of other requesters and other pull requests', async () => {

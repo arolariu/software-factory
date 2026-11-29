@@ -46,14 +46,14 @@ async function candidates(ctx: PhaseContext, since: number, pull: PullInfo): Pro
     .filter(({ creatorId, pullNumbers }) => creatorId === run.requesterGithubId && pullNumbers.includes(pull.number));
 }
 
-// The task that took the request up: the latest updated of those working, or updated since the row was reserved.
-function takenUp(tasks: readonly AgentTask[], since: number): AgentTask | null {
-  let taken: AgentTask | null = null;
-  for (const task of tasks) {
-    if (!busy.has(task.state) && task.updatedAt <= since) continue;
-    if (taken === null || task.updatedAt > taken.updatedAt) taken = task;
-  }
-  return taken;
+// The task that took the request up: the running task last updated, when one runs; otherwise the row's own task, once it has
+// changed since the row was reserved; otherwise the task last updated of those that changed since then. A late update of an
+// older task on the pull request so never takes over from the request's own session.
+function takenUp(tasks: readonly AgentTask[], row: SessionRecord): AgentTask | null {
+  const latest = (among: readonly AgentTask[]) => [...among].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
+  const changed = tasks.filter(({ updatedAt }) => updatedAt > row.createdAt);
+  return latest(tasks.filter(({ state }) => busy.has(state))) ??
+    changed.find(({ id }) => id === row.sessionId) ?? latest(changed);
 }
 
 // Follows the Copilot session that an active row's request started; the row's pending turn names the request. GitHub may run
@@ -66,7 +66,7 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const request = requestEffect(row.pendingTurnId as string);
   const requestedAt = ctx.effects.confirmedAt(ctx, request.kind, request.subject) ?? since;
   const lapsed = ctx.now() - requestedAt >= takeUpMs;
-  const task = takenUp(await candidates(ctx, since, pull), since);
+  const task = takenUp(await candidates(ctx, since, pull), row);
   if (task === null) return lapsed ? { kind: 'failed', note: notTakenUp } : { kind: 'waiting' };
   const sessionUrl = verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url });
   const measured = pickUsage(task.usage, null);
