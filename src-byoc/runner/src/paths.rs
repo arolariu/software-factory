@@ -1,0 +1,99 @@
+//! The data directory, and the paths of each session.
+
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+
+use directories::ProjectDirs;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum PathError {
+    #[error("FACTORY_RUNNER_HOME must be an absolute path, not {}", .0.display())]
+    RelativeOverride(PathBuf),
+    #[error(
+        "could not find this user's local data directory; set FACTORY_RUNNER_HOME to an absolute path"
+    )]
+    NoDataDir,
+    #[error("could not create the data directory {}: {source}", .path.display())]
+    Create { path: PathBuf, source: io::Error },
+    #[error("{0:?} is not a valid session ID")]
+    InvalidSessionId(String),
+}
+
+/// Picks the data directory: the override when there is one, which must be absolute, or else the
+/// default.
+pub fn resolve_data_dir(
+    override_dir: Option<PathBuf>,
+    default_dir: Option<PathBuf>,
+) -> Result<PathBuf, PathError> {
+    match override_dir {
+        Some(dir) if dir.is_absolute() => Ok(dir),
+        Some(dir) => Err(PathError::RelativeOverride(dir)),
+        None => default_dir
+            .filter(|dir| dir.is_absolute())
+            .ok_or(PathError::NoDataDir),
+    }
+}
+
+/// The data directory: `FACTORY_RUNNER_HOME` when it's set and not empty, or else the user's local
+/// data directory. It's created when it's missing, with mode `0700` on Unix.
+pub fn data_dir() -> Result<PathBuf, PathError> {
+    let override_dir = env::var_os("FACTORY_RUNNER_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let default_dir =
+        ProjectDirs::from("", "", "factory-runner").map(|dirs| dirs.data_local_dir().to_path_buf());
+    let dir = resolve_data_dir(override_dir, default_dir)?;
+    create_private_dir(&dir).map_err(|source| PathError::Create {
+        path: dir.clone(),
+        source,
+    })?;
+    Ok(dir)
+}
+
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// One session's directories, all under `<data>/sessions/<session ID>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPaths {
+    pub root: PathBuf,
+    pub checkout: PathBuf,
+    pub loadout: PathBuf,
+    pub copilot_home: PathBuf,
+    pub push_repo: PathBuf,
+}
+
+pub fn session_paths(data: &Path, session_id: &str) -> Result<SessionPaths, PathError> {
+    if !is_session_id(session_id) {
+        return Err(PathError::InvalidSessionId(session_id.to_owned()));
+    }
+    let root = data.join("sessions").join(session_id);
+    Ok(SessionPaths {
+        checkout: root.join("checkout"),
+        loadout: root.join("loadout"),
+        copilot_home: root.join("copilot-home"),
+        push_repo: root.join("push.git"),
+        root,
+    })
+}
+
+/// `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`: one plain path component, never `.` or `..`.
+fn is_session_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    id.len() <= 128
+        && chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        && chars.all(|next| next.is_ascii_alphanumeric() || matches!(next, '.' | '_' | '-'))
+}
+
+#[cfg(test)]
+mod tests;

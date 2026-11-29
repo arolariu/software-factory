@@ -133,3 +133,20 @@ bash scripts/container-smoke.sh both "$npm_config_path" --browser
 ```
 
 `--browser` uses the pinned Chromium to check the Podman-hosted app at 1080 × 720. For deployment, provision host-local `/data` owned by UID/GID `1000:1000` with mode `0700`. The container accepts ext4, XFS, Btrfs, and ZFS mounts; network shares, memory-backed mounts, and unrecognized filesystems are rejected before SQLite opens. Update `.containerignore` when adding build inputs. See the [container specification](docs/superpowers/specs/2026-11-26-docker-image-design.md) for ingress and recovery requirements.
+
+## BYOC runner (development)
+
+`src-byoc/` is the Rust workspace of the [BYOC runner](docs/superpowers/specs/2026-11-29-byoc-runner-design.md). It holds the `factory-runner` building blocks and binary, the `factory-link` transport for the runner link, and the `byoc-proofs` proof program. Building and testing it needs:
+
+- Rust 1.95 or later;
+- a Docker-compatible engine;
+- git 2.31 or later;
+- on Linux, the OpenSSL 3 development files.
+
+Run the format check, Clippy and the tests with Bash (Git Bash on Windows):
+
+```bash
+bash scripts/test-byoc.sh
+```
+
+The runner keeps its data in the per-user local data directory, or in `FACTORY_RUNNER_HOME`, which must be an absolute path. A `settings.json` file there can set `capacity` (1 to 256 sessions; without it, the capacity follows the cores, memory and free disk), `cpusPerSession` (0.5 to 64, 2 by default) and `memoryGibPerSession` (1 to 256, 3 by default).
