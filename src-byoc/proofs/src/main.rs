@@ -25,7 +25,7 @@ use factory_runner::{engine::Engine, paths, settings::Settings};
 use tokio::sync::OnceCell;
 
 use crate::{
-    cli::{Command, RepoRef, RunArgs},
+    cli::{Command, LinkArgs, RepoRef, RunArgs},
     context::{ProofContext, github_client},
     device_flow::{TokioSleeper, authorize, is_app_client_id},
     proofs::{Proof, proof, run_proof},
@@ -52,10 +52,8 @@ fn main() -> ExitCode {
     };
     match cli::parse(&args) {
         Ok(Command::Run(run_args)) => run(run_args),
-        // Task 12 adds the link commands.
-        Ok(Command::LinkListen(_) | Command::LinkDial(_)) => {
-            stop(FAILED, "the link commands are not implemented yet")
-        }
+        Ok(Command::LinkListen(link_args)) => link(&link_args, Link::Listen),
+        Ok(Command::LinkDial(link_args)) => link(&link_args, Link::Dial),
         Err(error) => {
             error.print();
             ExitCode::from(error.exit_code())
@@ -182,6 +180,49 @@ async fn prove(args: RunArgs, selected: &[&Proof], client_id: String) -> ExitCod
         if let Some(receipt) = receipts.last() {
             (ctx.log)(&outcome(receipt));
         }
+    }
+    if receipts.iter().all(|receipt| receipt.passed) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(FAILED)
+    }
+}
+
+/// Proof 5's link commands.
+#[derive(Clone, Copy)]
+enum Link {
+    Listen,
+    Dial,
+}
+
+/// Runs `link-listen` or `link-dial`, and writes its receipt. A relay that contradicts the
+/// scenario is a usage error, before anything connects.
+fn link(args: &LinkArgs, command: Link) -> ExitCode {
+    let scenario = match platform::check_link_args(args) {
+        Ok(scenario) => scenario,
+        Err(why) => return stop(USAGE, why),
+    };
+    // Finds out now, rather than after the measurements, whether the receipt file can be written.
+    if let Err(error) = write_receipts(&args.receipt, &[], &Secrets::default()) {
+        return stop(USAGE, error);
+    }
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => return stop(FAILED, format!("could not start tokio: {error}")),
+    };
+    let secrets = Secrets::default();
+    let receipt = runtime.block_on(async {
+        match command {
+            Link::Listen => platform::link_listen(args, scenario, &secrets).await,
+            Link::Dial => platform::link_dial(args, scenario).await,
+        }
+    });
+    let mut receipts = Vec::with_capacity(1);
+    if let Err(error) = record(&args.receipt, &mut receipts, receipt, &secrets) {
+        return stop(FAILED, error);
+    }
+    for receipt in &receipts {
+        println!("{}", outcome(receipt));
     }
     if receipts.iter().all(|receipt| receipt.passed) {
         ExitCode::SUCCESS

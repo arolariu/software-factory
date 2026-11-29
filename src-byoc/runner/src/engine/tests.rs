@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use super::{
     Candidate, ContainerSpec, Engine, EngineError, EngineKind, EnvValue, Labeled, MountPathStyle,
-    TargetOs, candidates, classify, connect_to, create_plan, default_style,
+    Reported, TargetOs, candidates, classify, connect_to, create_plan, default_style,
     discovery::endpoint_uri, host_path, loopback_port, to_bollard,
 };
 use crate::{
@@ -488,6 +488,14 @@ async fn connect_negotiates_with_an_older_engine() {
     assert_eq!(engine.platform(), "linux/arm64");
     assert_eq!(engine.version(), "20.10.24");
     assert_eq!(engine.mount_style(), MountPathStyle::Native);
+    assert_eq!(
+        engine.reported(),
+        &Reported {
+            components: vec!["Engine".to_owned()],
+            operating_system: "Debian GNU/Linux 12 (bookworm)".to_owned(),
+            name: "build-host".to_owned(),
+        }
+    );
 
     let chosen = connect_to(&candidate, TargetOs::Linux, Some(MountPathStyle::WslMnt))
         .await

@@ -583,21 +583,23 @@ pub fn judge_9(observed: &P9Observed) -> ProofReceipt {
     verdict.receipt(9, &observed.platform, observed.stopped.as_deref())
 }
 
-/// A judge's findings: each observation as evidence, and each condition that doesn't hold.
+/// A judge's findings: each observation as evidence, each condition that doesn't hold, and what
+/// it found wanting without failing.
 #[derive(Default)]
-struct Verdict {
+pub(crate) struct Verdict {
     evidence: BTreeMap<String, Evidence>,
     problems: Vec<String>,
+    notes: Vec<String>,
 }
 
 impl Verdict {
     /// Records `value` as evidence only.
-    fn record(&mut self, key: &str, value: Evidence) {
+    pub(crate) fn record(&mut self, key: &str, value: Evidence) {
         self.evidence.insert(key.to_owned(), value);
     }
 
     /// Records `value`, and the problem unless the condition `holds`.
-    fn require(
+    pub(crate) fn require(
         &mut self,
         key: &str,
         value: Evidence,
@@ -611,13 +613,13 @@ impl Verdict {
     }
 
     /// A flag that must be set.
-    fn flag(&mut self, key: &str, value: bool, problem: &str) {
+    pub(crate) fn flag(&mut self, key: &str, value: bool, problem: &str) {
         self.require(key, Evidence::Flag(value), value, || problem.to_owned());
     }
 
     /// An observation that must be `expected`: `wrong` when it isn't, and `unobserved` when it
     /// couldn't be made.
-    fn expect(
+    pub(crate) fn expect(
         &mut self,
         key: &str,
         value: Option<bool>,
@@ -633,6 +635,11 @@ impl Verdict {
         }
     }
 
+    /// Something that the proof found wanting, though it doesn't fail the proof.
+    pub(crate) fn note(&mut self, note: String) {
+        self.notes.push(note);
+    }
+
     /// What a session reported as `what`, which must be `word`.
     fn reported(&mut self, key: &str, what: &str, value: Option<&str>, word: &str) {
         let holds = value.is_some_and(|value| same_word(value, word));
@@ -643,28 +650,29 @@ impl Verdict {
     }
 
     /// Proof `proof`'s receipt. It passes when every condition holds, and a proof that stopped
-    /// early fails with its reason.
-    fn receipt(self, proof: u8, platform: &str, stopped: Option<&str>) -> ProofReceipt {
-        let problem = match stopped {
-            Some(reason) => Some(format!("it stopped early: {reason}")),
-            None if self.problems.is_empty() => None,
-            None => Some(self.problems.join("; ")),
+    /// early fails with its reason. Its problem names the notes too, whether it passed or not.
+    pub(crate) fn receipt(self, proof: u8, platform: &str, stopped: Option<&str>) -> ProofReceipt {
+        let passed = stopped.is_none() && self.problems.is_empty();
+        let mut problems = match stopped {
+            Some(reason) => vec![format!("it stopped early: {reason}")],
+            None => self.problems,
         };
+        problems.extend(self.notes);
         ProofReceipt {
             proof,
             title: proofs::proof(proof)
                 .map_or("Unknown", |proof| proof.title)
                 .to_owned(),
-            passed: problem.is_none(),
+            passed,
             observed_at: receipt::now(),
             platform: platform.to_owned(),
             evidence: self.evidence,
-            problem,
+            problem: (!problems.is_empty()).then(|| problems.join("; ")),
         }
     }
 }
 
-fn number(value: Option<f64>) -> Evidence {
+pub(crate) fn number(value: Option<f64>) -> Evidence {
     value.map_or(Evidence::Missing, Evidence::Number)
 }
 
@@ -699,14 +707,14 @@ fn describe(blocked: &[Blocked]) -> String {
 
 /// Whether `text` is `word`, ignoring case, whitespace and the punctuation around it: an agent may
 /// report `Blue.` for `blue`.
-fn same_word(text: &str, word: &str) -> bool {
+pub(crate) fn same_word(text: &str, word: &str) -> bool {
     text.trim_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
         .eq_ignore_ascii_case(word)
 }
 
 /// Whether a turn ended since `mark`: a `session.idle` follows a message or a turn's start, from
 /// the `mark`th event on. An idle before them, such as one that a resume emits, doesn't count.
-fn turn_ended_since(events: &[SessionEvent], mark: usize) -> bool {
+pub(crate) fn turn_ended_since(events: &[SessionEvent], mark: usize) -> bool {
     let since = events.get(mark..).unwrap_or_default();
     since
         .iter()
@@ -1106,7 +1114,7 @@ fn refresh_delay(calls: &[TokenCall]) -> Option<f64> {
 
 /// GitHub's status for `GET /user` with `old`'s token. GitHub may take a moment to end it, so
 /// this asks again every 3 seconds until it gets 401, for up to 30 seconds.
-async fn old_token_status(ctx: &ProofContext, old: &Grant) -> Result<u16, RigError> {
+pub(crate) async fn old_token_status(ctx: &ProofContext, old: &Grant) -> Result<u16, RigError> {
     let deadline = Instant::now() + OLD_TOKEN_WITHIN;
     loop {
         let response = ctx

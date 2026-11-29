@@ -7,6 +7,7 @@ use futures_util::FutureExt;
 
 use crate::{
     context::ProofContext,
+    platform,
     receipt::{self, ProofReceipt},
     sessions,
 };
@@ -135,15 +136,19 @@ fn unmet_need(proof: &Proof, ctx: &ProofContext) -> Option<&'static str> {
 }
 
 async fn dispatch(proof: &Proof, ctx: &ProofContext) -> ProofReceipt {
-    // A session proof's future holds a whole session, so it's kept on the heap.
+    // A proof's future can hold whole sessions, so it's kept on the heap.
     match proof.id {
         1 => Box::pin(sessions::proof_1(ctx)).await,
         2 => Box::pin(sessions::proof_2(ctx)).await,
         3 => Box::pin(sessions::proof_3(ctx)).await,
         4 => Box::pin(sessions::proof_4(ctx)).await,
+        5 => Box::pin(platform::proof_5(ctx)).await,
+        6 => Box::pin(platform::proof_6(ctx)).await,
+        7 => Box::pin(platform::proof_7(ctx)).await,
+        8 => Box::pin(platform::proof_8(ctx)).await,
         9 => Box::pin(sessions::proof_9(ctx)).await,
-        // Task 12 dispatches the platform proofs here.
-        _ => failed(proof.id, proof.title, None, "not implemented yet"),
+        10 => Box::pin(platform::proof_10(ctx)).await,
+        _ => failed(proof.id, proof.title, None, "it has no implementation"),
     }
 }
 

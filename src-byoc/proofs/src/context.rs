@@ -34,7 +34,6 @@ pub struct ProofContext {
     /// The model for the proofs' sessions, instead of the runtime's default.
     pub model: Option<String>,
     /// Proof 7's numbers of sessions at once.
-    #[allow(dead_code, reason = "Task 12's Proof 7 reads it")]
     pub parallel: Vec<u32>,
     /// The runner's data directory, with its settings and the sessions' directories.
     pub data: PathBuf,

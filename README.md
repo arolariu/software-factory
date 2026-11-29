@@ -186,15 +186,17 @@ bash scripts/prove-byoc.sh run --proofs 6 --engine npipe:////./pipe/docker_engin
 - Proof 8 needs `--repo`. Before anything runs, you type `run proofs on OWNER/NAME` to let it push a branch there and delete it again.
 - Every proof but 5 and 6 needs a Copilot grant, so before the first proof, the program shows a verification URL and a code: approve it with the account to test. Proof 10 asks for a second approval.
 
-Proof 5 runs between two computers, or on one for its `same-computer` scenario. Its other scenarios are `lan`, `internet`, `relay-n0` and `relay-self-hosted`. The `relay-*` scenarios take `--relay-only`, and `relay-self-hosted` takes `--relay` with the relay's URL. The listener writes its address beside its receipt, in `<receipt>.addr.json`, for the dialer's `--to`:
+Proof 5 runs between two computers, or on one for its `same-computer` scenario, which `run` also runs by itself, in one process on loopback. Its other scenarios are `lan`, `internet`, `relay-n0` and `relay-self-hosted`. The `relay-*` scenarios take `--relay-only`, `relay-n0` uses n0's relays (the default `--relay`), and `relay-self-hosted` takes `--relay` with the relay's URL; a relay that contradicts the scenario is a usage error. The `same-computer` scenario binds to `127.0.0.1` alone. The listener writes its address beside its receipt, in `<receipt>.addr.json`, for the dialer's `--to`; it holds the listener's IP addresses, so don't commit it:
 
 ```bash
-bash scripts/prove-byoc.sh link-listen --scenario lan --key-file listener.key \
+bash scripts/prove-byoc.sh link-listen --scenario lan --key-file "$HOME/byoc-listener.key" \
   --receipt src-byoc/proofs/receipts/YYYY-MM-DD-lan-listen.json
 bash scripts/prove-byoc.sh link-dial --scenario lan --firewall-prompt no \
   --to src-byoc/proofs/receipts/YYYY-MM-DD-lan-listen.json.addr.json \
   --receipt src-byoc/proofs/receipts/YYYY-MM-DD-lan-dial.json
 ```
+
+The dialer measures the link, then asks you to restart the listener: stop it with Ctrl+C, and run the same `link-listen` command again with the same `--key-file`, which keeps its ID. The restarted listener has a new port, so if it runs on another computer than the dialer, copy its new address file over the dialer's `--to`. The dialer reconnects within 5 minutes, then tells the listener that it has finished, and both write their receipts.
 
 The receipt file is a JSON array, rewritten after each proof. Each receipt has the proof's number and title, whether it passed, when it was observed, the platform, the evidence and the problem. A receipt never holds a token: one that holds a secret that the run has seen, or a string shaped like a GitHub token, is recorded as failed, without its evidence. Still, search the receipts before committing them: `grep -REn 'gh[opusr]_[A-Za-z0-9]{20,}|github_pat_' src-byoc/proofs/receipts` should print nothing. The exit code is 0 when every selected proof passed, 1 when any failed, and 2 on a usage error.
 

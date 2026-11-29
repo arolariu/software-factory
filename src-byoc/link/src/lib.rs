@@ -118,8 +118,10 @@ impl LinkEndpoint {
         Self::bind_on(secret, relay, direct_paths, None).await
     }
 
-    /// Like [`Self::bind`], but direct paths use `address` alone when it's set.
-    pub(crate) async fn bind_on(
+    /// Like [`Self::bind`], but direct paths use `address` alone when it's set. Bound to
+    /// `127.0.0.1`, direct paths never leave this computer, and Windows Firewall never asks about
+    /// the program.
+    pub async fn bind_on(
         secret: [u8; 32],
         relay: RelayChoice,
         direct_paths: bool,

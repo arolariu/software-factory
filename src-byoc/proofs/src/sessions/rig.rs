@@ -124,6 +124,8 @@ pub struct RigSetup {
     /// Tools that the runtime may offer besides the plan's, by their names in its available
     /// tools.
     pub extra_tools: Vec<String>,
+    /// The grant whose token the session gets, instead of the run's: Proof 10's second grant.
+    pub grant: Option<Grant>,
 }
 
 impl RigSetup {
@@ -140,6 +142,7 @@ impl RigSetup {
             secrets: Vec::new(),
             config_discovery: false,
             extra_tools: Vec::new(),
+            grant: None,
         }
     }
 }
@@ -256,10 +259,11 @@ impl<'a> SessionRig<'a> {
         };
         let forwarder = Arc::new(RecordingForwarder::default());
         let questions = Arc::new(ScriptedQuestions::new(COLOR));
-        let tokens = Arc::new(GrantTokens::new(
-            Arc::clone(&ctx.grant),
-            setup.token_lifetime,
-        ));
+        let grant = setup.grant.map_or_else(
+            || Arc::clone(&ctx.grant),
+            |grant| Arc::new(RwLock::new(Some(grant))),
+        );
+        let tokens = Arc::new(GrantTokens::new(grant, setup.token_lifetime));
         let hooks = Arc::new(RecordingHooks::new(inner));
         let handlers = Handlers {
             role: setup.role,
@@ -534,28 +538,30 @@ impl Drop for SessionRig<'_> {
         if let Some(client) = self.client.take() {
             client.force_stop();
         }
-        if let Some(container) = self.container.take() {
-            let removed = match Handle::try_current() {
-                Ok(runtime) if runtime.runtime_flavor() == RuntimeFlavor::MultiThread => {
-                    let engine = self.engine;
-                    tokio::task::block_in_place(|| {
-                        runtime.block_on(engine.stop_and_remove(&container))
-                    })
-                    .map_err(|error| error.to_string())
-                }
-                _ => Err("no multi-threaded tokio runtime could remove it".to_owned()),
-            };
-            if let Err(why) = removed {
-                self.left_behind(&container, &why);
-            }
+        if let Some(container) = self.container.take()
+            && let Err(why) = remove_now(self.engine, &container)
+        {
+            self.left_behind(&container, &why);
         }
         self.remove_files();
     }
 }
 
+/// Stops and removes `container` where nothing can be awaited, as in a `Drop`: it blocks on the
+/// engine, which tokio allows only on its multi-threaded runtime.
+pub fn remove_now(engine: &Engine, container: &str) -> Result<(), String> {
+    match Handle::try_current() {
+        Ok(runtime) if runtime.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| runtime.block_on(engine.stop_and_remove(container)))
+                .map_err(|error| error.to_string())
+        }
+        _ => Err("no multi-threaded tokio runtime could remove it".to_owned()),
+    }
+}
+
 /// The session image's tag, once the engine has the image and the runner's network. The run's
-/// first rig builds or finds them, and the others reuse its tag.
-async fn session_image(ctx: &ProofContext, engine: &Engine) -> Result<String, EngineError> {
+/// first rig or proof container builds or finds them, and the others reuse its tag.
+pub async fn session_image(ctx: &ProofContext, engine: &Engine) -> Result<String, EngineError> {
     let tag = ctx
         .session_image
         .get_or_try_init(|| async {

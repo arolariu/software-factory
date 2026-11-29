@@ -3,6 +3,7 @@
 /src-tauri/vault-key/target/
 /src-tauri/supervisor/target/
 /src-byoc/target/
+/src-byoc/proofs/receipts/*.addr.json
 /test-results/
 /playwright-report/
 /coverage/

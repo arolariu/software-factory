@@ -221,7 +221,7 @@ fn describe_platform(engine: Option<(EngineKind, &str)>) -> String {
     }
 }
 
-fn kind_name(kind: EngineKind) -> &'static str {
+pub(crate) fn kind_name(kind: EngineKind) -> &'static str {
     match kind {
         EngineKind::DockerDesktop => "docker-desktop",
         EngineKind::RancherDesktop => "rancher-desktop",

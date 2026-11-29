@@ -133,6 +133,17 @@ pub struct Inspected {
     pub mounts: Vec<(String, String, bool)>,
 }
 
+/// What the engine reported about itself, from which [`classify`] told its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reported {
+    /// The names of `/version`'s components.
+    pub components: Vec<String>,
+    /// `/info`'s operating system of the engine's host.
+    pub operating_system: String,
+    /// `/info`'s name of the engine's host.
+    pub name: String,
+}
+
 /// A connection to the engine that answered first.
 #[derive(Debug, Clone)]
 pub struct Engine {
@@ -144,6 +155,7 @@ pub struct Engine {
     /// The engine's release, from `/version`.
     version: String,
     mount_style: MountPathStyle,
+    reported: Reported,
 }
 
 impl Engine {
@@ -197,6 +209,11 @@ impl Engine {
 
     pub fn mount_style(&self) -> MountPathStyle {
         self.mount_style
+    }
+
+    /// What the engine reported about itself when it was classified.
+    pub fn reported(&self) -> &Reported {
+        &self.reported
     }
 
     /// The engine's API client, for the crate's other modules.
@@ -417,16 +434,20 @@ async fn probe(
     let docker = Docker::connect_with_host(uri)?.negotiate_version().await?;
     let version = docker.version().await?;
     let info = docker.info().await?;
-    let components: Vec<String> = version
-        .components
-        .unwrap_or_default()
-        .into_iter()
-        .map(|component| component.name)
-        .collect();
+    let reported = Reported {
+        components: version
+            .components
+            .unwrap_or_default()
+            .into_iter()
+            .map(|component| component.name)
+            .collect(),
+        operating_system: info.operating_system.unwrap_or_default(),
+        name: info.name.unwrap_or_default(),
+    };
     let kind = classify(
-        &components,
-        info.operating_system.as_deref().unwrap_or_default(),
-        info.name.as_deref().unwrap_or_default(),
+        &reported.components,
+        &reported.operating_system,
+        &reported.name,
         os,
     );
     Ok(Engine {
@@ -440,6 +461,7 @@ async fn probe(
         mount_style: mount_paths.unwrap_or_else(|| default_style(os, kind)),
         endpoint: uri.to_owned(),
         kind,
+        reported,
         docker,
     })
 }
