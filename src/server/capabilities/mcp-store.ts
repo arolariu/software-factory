@@ -98,8 +98,8 @@ const latest = `SELECT s.id, s.name, s.origin, s.archived_at, v.version, v.trans
   FROM mcp_servers s JOIN mcp_server_versions v ON v.server_id = s.id
     AND v.version = (SELECT max(version) FROM mcp_server_versions WHERE server_id = s.id)`;
 const selectListing = 'SELECT id, listed_version, target, source, tools_json, listed_at, accepted_at FROM mcp_tool_listings';
-// The row ID orders listings recorded within the same millisecond.
-const newestFirst = 'ORDER BY listed_at DESC, rowid DESC LIMIT 1';
+// Listings are ordered by insertion. `listed_at` is wall-clock time, which can step backwards, so it's only shown.
+const newestFirst = 'ORDER BY rowid DESC LIMIT 1';
 const selectSecret = 'SELECT name, vault_ref, confirmed_target, changed_at FROM mcp_server_secrets';
 
 const builtInContent: VersionContent = {
