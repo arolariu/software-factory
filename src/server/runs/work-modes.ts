@@ -84,14 +84,16 @@ function observed(ctx: PhaseContext, row: SessionRecord, task: AgentTask): void 
 }
 
 // The first of the task's pull requests that is evidence for the piece: opened by the requester's task in the run's
-// repository, and closing the piece's sub-issue. Titles, branch names and timing never link a pull request.
+// repository, and closing the piece's sub-issue. Titles, branch names and timing never link a pull request. Neither does one
+// closed without merging, even one the piece once had, since the piece would only settle as closed again; a merged one is
+// linked, so the piece settles as merged.
 async function linkedPull(ctx: PhaseContext, piece: PieceRecord, task: AgentTask): Promise<PullInfo | null> {
   const { run, ports: { github } } = ctx;
   const expected = { issueNumber: piece.issueNumber as number, repoId: run.providerRepoId, requesterId: run.requesterGithubId };
   for (const number of task.pullNumbers) {
     const pull = await github.pull(number);
-    const closing = pull === null ? [] : await github.closingIssueNumbers(number);
-    const evidence = linkEvidence({ task, pull, closing, expected });
+    if (pull === null || (pull.state === 'closed' && !pull.merged)) continue;
+    const evidence = linkEvidence({ task, pull, closing: await github.closingIssueNumbers(number), expected });
     if (evidence.linked) return evidence.pull;
   }
   return null;

@@ -308,8 +308,31 @@ it("looks for a findings comment on the piece's pull request", async () => {
     async () => (await ports.github.createComment(61, `Findings\n\n${marker(run.id, subject)}`)).id);
   const lookup = vi.spyOn(ports.github, 'findCommentByMarker');
   await settleLater();
-  expect(lookup).toHaveBeenCalledExactlyOnceWith(61, marker(run.id, subject));
+  // The search reaches 5 minutes before the reservation, made at 1,000,000.
+  expect(lookup).toHaveBeenCalledExactlyOnceWith(61, marker(run.id, subject), 700_000);
   expect(find('post_comment', subject)).toMatchObject({ state: 'confirmed', providerRef: '9001' });
+});
+
+it('leaves an uncertain comment unresolved until a complete search of the comments since its reservation settles it', async () => {
+  const { ctx, runner, ports, clock, run, find } = fixture();
+  const input = { pieceId: null, kind: 'post_comment', subject: 'comment:plan' } as const;
+  ports.fault('github.createComment', 'refuse', 'PROVIDER_ERROR');
+  await runner.perform(ctx, input, async () => (await ports.github.createComment(42, `Plan\n\n${marker(run.id, 'comment:plan')}`)).id);
+  // The parent issue has more recent comments than one search reads, and none of those it reads has the marker.
+  const fetcher = vi.fn<typeof fetch>(async () =>
+    Response.json([], { headers: { link: '<https://api.github.com/repositories/7/issues/42/comments?page=next>; rel="next"' } }));
+  const github = createGitHubPort({ rest: createGitHubRest({ token: 'ghu_search', fetcher }), owner: 'org', name: 'repo', repoId: '7' });
+  const searching = { ...ctx, ports: { ...ports, github } };
+
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(searching)).resolves.toEqual([expect.objectContaining({ subject: 'comment:plan', state: 'uncertain' })]);
+  expect(find('post_comment', 'comment:plan')).toMatchObject({ state: 'uncertain', attempts: 1 });
+  expect(fetcher).toHaveBeenCalledTimes(10);
+  expect(fetcher.mock.calls[0]?.[0]).toBe('https://api.github.com/repos/org/repo/issues/42/comments?since=1970-01-01T00%3A11%3A40.000Z&per_page=100');
+
+  fetcher.mockImplementation(async () => Response.json([]));
+  await expect(runner.settle(searching)).resolves.toEqual([]);
+  expect(find('post_comment', 'comment:plan')).toMatchObject({ state: 'reserved', attempts: 1 });
 });
 
 it('reports unknown when the lookup fails', async () => {

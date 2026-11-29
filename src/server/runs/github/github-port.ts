@@ -136,10 +136,15 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     async createComment(issueNumber, body) {
       return { id: String((await post(identified, `${base}/issues/${issueNumber}/comments`, { body })).id) };
     },
-    async findCommentByMarker(issueNumber, marker) {
-      const { items } = await list(comment, `${base}/issues/${issueNumber}/comments`, 10);
+    // Looks only among the comments updated since `since`, when given. As with issues, a search cut off before the end of the
+    // listing proves nothing by missing the marker.
+    async findCommentByMarker(issueNumber, marker, since) {
+      const query: Query = since === undefined ? {} : { since: new Date(since).toISOString() };
+      const { items, complete } = await list(comment, `${base}/issues/${issueNumber}/comments`, 10, { query });
       const found = items.find(({ body }) => body?.includes(marker));
-      return found ? { id: String(found.id) } : null;
+      if (found) return { id: String(found.id) };
+      if (!complete) throw new ApiFailure('PROVIDER_ERROR');
+      return null;
     },
     async assignCopilot(issueNumber, { baseBranch, instructions, model }) {
       await rest.request('POST', `${base}/issues/${issueNumber}/assignees`, { body: {

@@ -275,6 +275,35 @@ it('starts a new session on retry once the link request is proven unsent and its
   expect(piece()).toMatchObject({ state: 'implementing', attempts: 2 });
 });
 
+it('never links a pull request closed without merging, even once it closes the sub-issue', async () => {
+  const f = fixture();
+  const { retry, observe, piece, ports, runner, ctx, clock } = f;
+  await unlinkedPull(f);
+  ports.fault('sessions.send', 'lose');
+  await retry();
+  ports.state.pulls[0]!.state = 'closed';
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  await retry();
+  expect(piece()).toMatchObject({ state: 'implementing', attempts: 2 });
+
+  // The session makes the pull request close the sub-issue, but the requester has closed it.
+  ports.state.pulls[0]!.closingIssueNumbers = [43];
+  ports.state.sessions[0]!.turns.set('mention-p1-retry-2', ended());
+  expect(await observe()).toEqual(working);
+  clock.now += linkWaitMs;
+  expect(await observe()).toMatchObject({ kind: 'failed' });
+});
+
+it('links a pull request that the requester merged before the factory linked it', async () => {
+  const { start, observe, ports } = fixture();
+  await start();
+  ports.state.pulls.push(pull(52, { state: 'closed', merged: true }));
+  ports.state.tasks[0]!.pullNumbers = [52];
+  ports.state.sessions[0]!.turns.set('id-2', ended());
+  expect(await observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 52, state: 'closed', merged: true } });
+});
+
 it('fails a first turn that ends without a pull request once the wait is over', async () => {
   const { start, observe, retry, patch, rows, store, ports, clock } = fixture();
   await start();

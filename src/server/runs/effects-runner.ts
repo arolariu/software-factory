@@ -40,6 +40,7 @@ export const reconcileDelayMs = 10_000;
 // An effect proven absent after this many attempts whose outcome went uncertain fails instead of being retried.
 export const maxUncertainAttempts = 3;
 const haltedStates = new Set<RunState>([...terminalRunStates, 'stopping']);
+// A marker search reaches this far back before the effect's reservation, for clock skew between the factory and GitHub.
 const markerWindowMs = 300_000;
 const refusals = new Set<string>(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'CAPABILITY_UNAVAILABLE']);
 const rejectedGrants = new Set<string>(['AUTH_REQUIRED', 'COPILOT_REAUTH_REQUIRED']);
@@ -119,7 +120,7 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
     }
     case 'post_comment': {
       const target = prefix === 'comment' ? run.parentIssueNumber : known(piece(first).prNumber);
-      return (await github.findCommentByMarker(target, tag()))?.id ?? null;
+      return (await github.findCommentByMarker(target, tag(), effect.reservedAt - markerWindowMs))?.id ?? null;
     }
     case 'assign_copilot':
       return await copilotAssigned(github, known(piece(first).issueNumber)) ? 'copilot' : null;

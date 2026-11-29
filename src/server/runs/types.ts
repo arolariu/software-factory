@@ -102,7 +102,7 @@ export interface GitHubPort {
   addBlockedBy(issueNumber: number, blockerId: string): Promise<void>;
   blockedByIds(issueNumber: number): Promise<string[]>;
   createComment(issueNumber: number, body: string): Promise<{ id: string }>;
-  findCommentByMarker(issueNumber: number, marker: string): Promise<{ id: string } | null>;
+  findCommentByMarker(issueNumber: number, marker: string, since?: number): Promise<{ id: string } | null>;
   assignCopilot(issueNumber: number, assignment: { baseBranch: string; instructions: string; model: string }): Promise<void>;
   unassignCopilot(issueNumber: number): Promise<void>;
   copilotAssignable(): Promise<boolean>;

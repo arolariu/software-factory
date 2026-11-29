@@ -59,6 +59,22 @@ it('refuses calls on records it does not have and starts each session ID once', 
   ]);
 });
 
+it('finds a comment by its marker among the comments posted since a time', async () => {
+  const { github, state } = createFakePorts();
+  let now = 1_000;
+  state.now = () => now;
+  await github.createComment(42, 'Plan <!-- earlier -->');
+  now = 3_000;
+  await github.createComment(42, 'Plan <!-- later -->');
+  state.comments.push({ id: 'seeded', issueNumber: 42, authorLogin: 'alice', body: 'Plan <!-- seeded -->' });
+
+  await expect(github.findCommentByMarker(42, '<!-- earlier -->', 2_000)).resolves.toBeNull();
+  await expect(github.findCommentByMarker(42, '<!-- earlier -->')).resolves.toEqual({ id: '9001' });
+  await expect(github.findCommentByMarker(42, '<!-- later -->', 3_000)).resolves.toEqual({ id: '9002' });
+  // A comment put straight into the state has no time of its own, so every search finds it.
+  await expect(github.findCommentByMarker(42, '<!-- seeded -->', 2_000)).resolves.toEqual({ id: 'seeded' });
+});
+
 it('keeps a single Copilot assignee with the assignment it was given last', async () => {
   const { github, state } = createFakePorts();
   state.issues[0]!.assigneeLogins = ['bob'];

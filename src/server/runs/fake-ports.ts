@@ -30,6 +30,9 @@ export interface FakeState {
   copilotAssignable: boolean;
   issues: FakeIssue[];
   comments: FakeComment[];
+  // When createComment posted each comment, by comment ID. GitHub's `since` filters comments by their last update, and the fake
+  // never edits one.
+  commentTimes: Map<string, number>;
   pulls: FakePull[];
   checkRuns: Map<string, CheckRun[]>;
   statuses: Map<string, CommitStatus[]>;
@@ -74,6 +77,7 @@ export function createFakePorts(): FakePorts {
       blockedByIds: [], assignment: null,
     }],
     comments: [],
+    commentTimes: new Map(),
     pulls: [],
     checkRuns: new Map(),
     statuses: new Map(),
@@ -138,10 +142,13 @@ export function createFakePorts(): FakePorts {
       if (!numbers().includes(issueNumber)) throw new ApiFailure('NOT_FOUND');
       const comment = { id: String(9_000 + state.comments.length + 1), issueNumber, authorLogin: state.viewer.login, body };
       state.comments.push(comment);
+      state.commentTimes.set(comment.id, state.now());
       return { id: comment.id };
     }),
-    findCommentByMarker: (issueNumber, marker) => call('github.findCommentByMarker', () => {
-      const found = state.comments.find((comment) => comment.issueNumber === issueNumber && comment.body.includes(marker));
+    // A comment put straight into the state has no time, so it matches any `since`.
+    findCommentByMarker: (issueNumber, marker, since) => call('github.findCommentByMarker', () => {
+      const found = state.comments.find((comment) => comment.issueNumber === issueNumber && comment.body.includes(marker) &&
+        (since === undefined || (state.commentTimes.get(comment.id) ?? since) >= since));
       return found ? { id: found.id } : null;
     }),
     assignCopilot: (issueNumber, assignment) => call('github.assignCopilot', () => {

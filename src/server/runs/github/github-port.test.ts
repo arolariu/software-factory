@@ -183,6 +183,43 @@ it('finds a comment by its marker', async () => {
   expect(sent(fetcher)[0]).toEqual({ method: 'GET', url: `${repo}/issues/15/comments?per_page=100` });
 });
 
+it('looks for a comment marker only among the comments updated since the given time', async () => {
+  const { fetcher, port } = github(Response.json([{ id: 5, body: `Findings\n\n${marker}`, user: requester }]));
+  expect(await port.findCommentByMarker(15, marker, Date.parse('2026-11-28T10:00:00.000Z'))).toEqual({ id: '5' });
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/issues/15/comments?since=2026-11-28T10%3A00%3A00.000Z&per_page=100` },
+  ]);
+});
+
+it('reports a comment marker search cut off before the end of the listing as a provider error', async () => {
+  const { fetcher, port } = github();
+  fetcher.mockImplementation(async () =>
+    Response.json([{ id: 6, body: 'Unrelated', user: requester }], linked('/repositories/81/issues/15/comments?page=next')));
+  await expect(port.findCommentByMarker(15, marker, 0)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(fetcher).toHaveBeenCalledTimes(10);
+});
+
+it('finds a comment marker in a listing it could not read to the end', async () => {
+  const { fetcher, port } = github();
+  let page = 0;
+  fetcher.mockImplementation(async () => {
+    page += 1;
+    return Response.json([{ id: page, body: page === 2 ? marker : 'Unrelated', user: requester }],
+      linked('/repositories/81/issues/15/comments?page=next'));
+  });
+  expect(await port.findCommentByMarker(15, marker, 0)).toEqual({ id: '2' });
+  expect(fetcher).toHaveBeenCalledTimes(10);
+});
+
+it('reports no comment once a complete search finds no marker', async () => {
+  const { fetcher, port } = github(
+    Response.json([{ id: 6, body: 'Unrelated', user: requester }], linked('/repositories/81/issues/15/comments?page=2')),
+    Response.json([{ id: 8, body: null, user: null }]),
+  );
+  expect(await port.findCommentByMarker(15, marker, 0)).toBeNull();
+  expect(sent(fetcher)[1]).toEqual({ method: 'GET', url: `${api}/repositories/81/issues/15/comments?page=2` });
+});
+
 it('assigns copilot-swe-agent[bot] with the agent assignment', async () => {
   const { fetcher, port } = github(Response.json(issue, { status: 201 }));
   await port.assignCopilot(30, { baseBranch: 'main', instructions: 'Implement piece one.', model: 'gpt-5.3-codex' });
@@ -355,7 +392,6 @@ const caps: [string, number, unknown, (port: GitHubPort) => Promise<unknown>][] 
   ['requesterComments', 5, [], (port) => port.requesterComments(12, 'requester')],
   ['subIssueIds', 3, [], (port) => port.subIssueIds(12)],
   ['blockedByIds', 2, [], (port) => port.blockedByIds(12)],
-  ['findCommentByMarker', 10, [], (port) => port.findCommentByMarker(12, marker)],
   ['pullFiles', 30, [], (port) => port.pullFiles(15)],
   ['checkRuns', 3, { check_runs: [] }, (port) => port.checkRuns('abc123')],
   ['workflowRuns', 3, { workflow_runs: [] }, (port) => port.workflowRuns('abc123')],
