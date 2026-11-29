@@ -96,7 +96,8 @@ it('stores a valid plan as revision 1 and awaits approval', async () => {
   clock.now += 60_000;
   await tick();
   expect(store.revisions(run.id)).toEqual([
-    { runId: run.id, revision: 1, plan, decision: null, feedback: null, decidedAt: null, createdAt: clock.now },
+    { runId: run.id, revision: 1, plan, headSha: null, outsideFiles: null, decision: null, feedback: null, decidedAt: null,
+      createdAt: clock.now },
   ]);
   expect(store.run(run.id)).toMatchObject({ state: 'awaiting_approval', pendingFeedback: null, planCorrectionUsed: false });
   expect(planner()).toMatchObject({

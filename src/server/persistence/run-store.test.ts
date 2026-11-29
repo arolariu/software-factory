@@ -1,6 +1,6 @@
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
-import type { Plan, Verdict } from '../runs/types.js';
+import type { Plan, Verdict, WorkMode } from '../runs/types.js';
 import { migrate } from './migrations.js';
 import { createRunStore, type NewRun, type NewSession } from './run-store.js';
 
@@ -46,7 +46,7 @@ function fixture() {
       VALUES ('conn','repo','alice','identity',1), ('conn-other','other','alice','identity',1), ('bob-conn','repo','bob','bob-identity',1);
   `);
   const clock = { now: 1_000 };
-  return { clock, store: createRunStore(db, () => clock.now) };
+  return { db, clock, store: createRunStore(db, () => clock.now) };
 }
 
 it('creates a run and replays its receipt', () => {
@@ -55,7 +55,7 @@ it('creates a run and replays its receipt', () => {
   expect(receipt.operationId).toMatch(uuid);
   expect(store.run(receipt.runId)).toEqual({
     ...newRun(), id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
-    pendingFeedback: null, planCorrectionUsed: false, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
+    pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
   });
   expect(store.receipt('alice', 'start-1', 'start', 'fingerprint')).toEqual(receipt);
   expect(store.receipt('alice', 'start-2', 'start', 'fingerprint')).toBeUndefined();
@@ -155,6 +155,17 @@ it('moves the connection generation only forward', () => {
   clock.now = 3_000;
   store.advanceGeneration(runId, 2);
   expect(store.run(runId)).toMatchObject({ connectionGeneration: 3, updatedAt: 2_000 });
+});
+
+it("records the run's pull request", () => {
+  const { db, store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  expect(store.run(runId)?.pull).toBeNull();
+  clock.now = 2_000;
+  store.setPull(runId, { number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc' });
+  expect(store.run(runId)?.pull).toEqual({ number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc' });
+  expect(store.run(runId)?.updatedAt).toBe(2_000);
+  expect(() => db.prepare('UPDATE runs SET pull_url=NULL WHERE id=?').run(runId)).toThrow(/CHECK/);
 });
 
 it('lists runs in every state unless only active runs are asked for', () => {
@@ -262,8 +273,19 @@ it('appends at most three revisions and clears feedback', () => {
   expect(store.appendRevision(runId, revised)).toBe(3);
   expect(() => store.appendRevision(runId, revised)).toThrow('PLAN_DECISION_CLOSED');
   expect(store.revisions(runId)).toEqual([plan, revised, revised].map((stored, index) => ({
-    runId, revision: index + 1, plan: stored, decision: null, feedback: null, decidedAt: null, createdAt: 2_000,
+    runId, revision: index + 1, plan: stored, headSha: null, outsideFiles: null, decision: null, feedback: null, decidedAt: null,
+    createdAt: 2_000,
   })));
+});
+
+it('keeps the commit a revision was read at', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun());
+  store.appendRevision(runId, plan, { headSha: 'abc', outsideFiles: 2 });
+  store.appendRevision(runId, plan);
+  expect(store.revisions(runId).map(({ headSha, outsideFiles }) => ({ headSha, outsideFiles })))
+    .toEqual([{ headSha: 'abc', outsideFiles: 2 }, { headSha: null, outsideFiles: null }]);
+  expect(() => db.prepare('UPDATE run_plan_revisions SET outside_files=NULL WHERE run_id=? AND revision=1').run(runId)).toThrow(/CHECK/);
 });
 
 it('allows only one approved revision', () => {
@@ -400,6 +422,25 @@ it('keeps one active implementer per piece', () => {
   store.updateSession(planner.id, { pendingTurnId: null });
   expect(store.activeSession(runId, 'planner', null)).toEqual({ ...planner, pendingTurnId: null });
   expect(store.activeSession(runId, 'reviewer', 'p1')).toBeUndefined();
+});
+
+it('lets GitHub-managed rows of any role share a Copilot task, but not factory-managed rows', () => {
+  const { store } = fixture();
+  const github = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  const factory = store.createRun(newRun(43));
+  for (const runId of [github, factory]) store.createPieces(runId, plan);
+  const planner = (runId: string, workMode: WorkMode, sessionId: string): NewSession =>
+    ({ ...implementer(runId, 'p1', sessionId), workMode, pieceId: null, role: 'planner' });
+  const reviewer = (runId: string, workMode: WorkMode, sessionId: string): NewSession =>
+    ({ ...implementer(runId, 'p1', sessionId), workMode, role: 'reviewer', headSha: 'abc' });
+
+  store.addSession(planner(github, 'github_managed', 'task-1'));
+  store.addSession(reviewer(github, 'github_managed', 'task-1'));
+  expect(store.sessions(github).map(({ role, sessionId }) => [role, sessionId])).toEqual([['planner', 'task-1'], ['reviewer', 'task-1']]);
+
+  store.addSession(planner(factory, 'factory_managed', 'same'));
+  expect(() => store.addSession(reviewer(factory, 'factory_managed', 'same'))).toThrow('PIECE_BUSY');
+  expect(store.sessions(factory).map(({ role }) => role)).toEqual(['planner']);
 });
 
 it('numbers review attempts per piece', () => {

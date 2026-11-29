@@ -26,18 +26,23 @@ export interface Finding { severity: 'high' | 'medium' | 'low'; path: string; li
 export interface Verdict { verdict: 'approve' | 'changes_requested'; findings: Finding[] }
 export interface ModelChoice { model: string; reasoningEffort: string | null }
 export interface SessionUsage { aiCredits: number | null; premiumRequests: number | null }
+export interface PullRef { number: number; url: string; headSha: string }
 
+// pull is a GitHub-managed run's one pull request, at the head last recorded for it; null until the planner's is found.
 export interface RunRecord {
   id: string; requesterId: string; connectionId: string; repoId: string; identityId: string; connectionGeneration: number;
   copilotAccountId: string; repoOwner: string; repoName: string; providerRepoId: string; defaultBranch: string;
   requesterLogin: string; requesterGithubId: string; workItemKey: string; parentIssueNumber: number; title: string;
   issueUrl: string; workMode: WorkMode; planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean };
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;
-  pendingFeedback: string | null; planCorrectionUsed: boolean; nextPollAt: number; createdAt: number; updatedAt: number;
+  pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null; nextPollAt: number; createdAt: number;
+  updatedAt: number;
 }
+// A revision read from the run's pull request keeps the head commit it was read at and how many files outside the plan
+// documents the pull request changed then; a factory-managed revision has neither.
 export interface RevisionRecord {
-  runId: string; revision: number; plan: Plan; decision: 'approve' | 'request_changes' | 'reject' | null;
-  feedback: string | null; decidedAt: number | null; createdAt: number;
+  runId: string; revision: number; plan: Plan; headSha: string | null; outsideFiles: number | null;
+  decision: 'approve' | 'request_changes' | 'reject' | null; feedback: string | null; decidedAt: number | null; createdAt: number;
 }
 export interface PieceRecord {
   runId: string; pieceId: string; ordinal: number; title: string; scope: string; acceptanceChecks: string[];

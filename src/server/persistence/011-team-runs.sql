@@ -45,9 +45,13 @@ CREATE TABLE runs (
   attention_note TEXT CHECK (attention_note IS NULL OR length(attention_note) <= 4000),
   pending_feedback TEXT CHECK (pending_feedback IS NULL OR length(pending_feedback) BETWEEN 1 AND 4000),
   plan_correction_used INTEGER NOT NULL DEFAULT 0 CHECK (plan_correction_used IN (0, 1)),
+  pull_number INTEGER CHECK (pull_number IS NULL OR pull_number > 0),
+  pull_url TEXT,
+  pull_head_sha TEXT,
   next_poll_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  CHECK ((pull_number IS NULL) = (pull_url IS NULL) AND (pull_number IS NULL) = (pull_head_sha IS NULL))
 ) STRICT;
 CREATE UNIQUE INDEX one_active_run_per_issue ON runs(repo_id, work_item_key)
   WHERE state NOT IN ('completed', 'rejected', 'stopped', 'failed');
@@ -58,11 +62,14 @@ CREATE TABLE run_plan_revisions (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 3),
   plan_json TEXT NOT NULL CHECK (json_valid(plan_json) AND length(plan_json) <= 40000),
+  head_sha TEXT,
+  outside_files INTEGER CHECK (outside_files IS NULL OR outside_files >= 0),
   decision TEXT CHECK (decision IS NULL OR decision IN ('approve', 'request_changes', 'reject')),
   feedback TEXT CHECK (feedback IS NULL OR length(feedback) BETWEEN 1 AND 4000),
   decided_at INTEGER,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (run_id, revision),
+  CHECK ((head_sha IS NULL) = (outside_files IS NULL)),
   CHECK ((decision IS NULL) = (decided_at IS NULL)),
   CHECK (feedback IS NULL OR decision = 'request_changes')
 ) STRICT;
@@ -129,10 +136,10 @@ CREATE TABLE run_sessions (
   updated_at INTEGER NOT NULL,
   FOREIGN KEY (run_id, piece_id) REFERENCES run_pieces(run_id, piece_id),
   CHECK ((role = 'planner') = (piece_id IS NULL)),
-  CHECK (role = 'implementer' OR work_mode = 'factory_managed'),
   CHECK ((usage_source IS NULL) = (ai_credits IS NULL AND premium_requests IS NULL))
 ) STRICT;
-CREATE UNIQUE INDEX run_session_ids ON run_sessions(session_id) WHERE session_id IS NOT NULL;
+CREATE UNIQUE INDEX run_session_ids ON run_sessions(session_id)
+  WHERE session_id IS NOT NULL AND work_mode = 'factory_managed';
 CREATE UNIQUE INDEX one_active_planner ON run_sessions(run_id) WHERE role = 'planner' AND active = 1;
 CREATE UNIQUE INDEX one_active_implementer ON run_sessions(run_id, piece_id) WHERE role = 'implementer' AND active = 1;
 CREATE UNIQUE INDEX one_active_reviewer ON run_sessions(run_id, piece_id, head_sha) WHERE role = 'reviewer' AND active = 1;

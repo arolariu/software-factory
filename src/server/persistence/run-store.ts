@@ -4,15 +4,15 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
 import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
-  type RevisionRecord, type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole, type Verdict,
-  type WorkMode,
+  type PullRef, type RevisionRecord, type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole,
+  type Verdict, type WorkMode,
 } from '../runs/types.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
 export interface Receipt { runId: string; operationId: string }
 export interface ClosedPr { number: number; url: string }
 export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attentionCode' | 'attentionNote' | 'pendingFeedback'
-  | 'planCorrectionUsed' | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
+  | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
 export type SessionPatch = Partial<Pick<SessionRecord, 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
@@ -29,11 +29,12 @@ type RunRow = {
   issue_url: string; work_mode: WorkMode; planner_model: string; planner_effort: string | null; implementer_model: string;
   implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
   state: RunState; resume_state: RunState | null; attention_code: string | null; attention_note: string | null;
-  pending_feedback: string | null; plan_correction_used: number; next_poll_at: number; created_at: number; updated_at: number;
+  pending_feedback: string | null; plan_correction_used: number; pull_number: number | null; pull_url: string | null;
+  pull_head_sha: string | null; next_poll_at: number; created_at: number; updated_at: number;
 };
 type RevisionRow = {
-  run_id: string; revision: number; plan_json: string; decision: RevisionRecord['decision']; feedback: string | null;
-  decided_at: number | null; created_at: number;
+  run_id: string; revision: number; plan_json: string; head_sha: string | null; outside_files: number | null;
+  decision: RevisionRecord['decision']; feedback: string | null; decided_at: number | null; created_at: number;
 };
 type PieceRow = {
   run_id: string; piece_id: string; ordinal: number; title: string; scope: string; acceptance_checks: string; depends_on: string;
@@ -74,12 +75,14 @@ const toRun = (row: RunRow): RunRecord => ({
   implementer: { model: row.implementer_model, reasoningEffort: row.implementer_effort },
   reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },
   state: row.state, resumeState: row.resume_state, attentionCode: row.attention_code, attentionNote: row.attention_note,
-  pendingFeedback: row.pending_feedback, planCorrectionUsed: row.plan_correction_used === 1, nextPollAt: row.next_poll_at,
-  createdAt: row.created_at, updatedAt: row.updated_at,
+  pendingFeedback: row.pending_feedback, planCorrectionUsed: row.plan_correction_used === 1,
+  pull: row.pull_number === null ? null : { number: row.pull_number, url: row.pull_url as string, headSha: row.pull_head_sha as string },
+  nextPollAt: row.next_poll_at, createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const toRevision = (row: RevisionRow): RevisionRecord => ({
-  runId: row.run_id, revision: row.revision, plan: JSON.parse(row.plan_json) as Plan, decision: row.decision,
-  feedback: row.feedback, decidedAt: row.decided_at, createdAt: row.created_at,
+  runId: row.run_id, revision: row.revision, plan: JSON.parse(row.plan_json) as Plan, headSha: row.head_sha,
+  outsideFiles: row.outside_files, decision: row.decision, feedback: row.feedback, decidedAt: row.decided_at,
+  createdAt: row.created_at,
 });
 const toPiece = (row: PieceRow): PieceRecord => ({
   runId: row.run_id, pieceId: row.piece_id, ordinal: row.ordinal, title: row.title, scope: row.scope,
@@ -140,9 +143,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,
     plan_correction_used=?,updated_at=? WHERE id=?`);
   const advance = db.prepare('UPDATE runs SET connection_generation=?,updated_at=? WHERE id=? AND connection_generation<?');
+  const writePull = db.prepare('UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,updated_at=? WHERE id=?');
   const revisionRows = db.prepare<[string], RevisionRow>('SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision');
   const lastRevision = db.prepare<[string], { last: number | null }>('SELECT max(revision) AS last FROM run_plan_revisions WHERE run_id=?');
-  const insertRevision = db.prepare('INSERT INTO run_plan_revisions (run_id,revision,plan_json,created_at) VALUES (?,?,?,?)');
+  const insertRevision = db.prepare(`INSERT INTO run_plan_revisions (run_id,revision,plan_json,head_sha,outside_files,created_at)
+    VALUES (?,?,?,?,?,?)`);
   const clearPlanning = db.prepare('UPDATE runs SET pending_feedback=NULL,plan_correction_used=0,updated_at=? WHERE id=?');
   const decide = db.prepare(`UPDATE run_plan_revisions SET decision=?,feedback=?,decided_at=?
     WHERE run_id=? AND revision=? AND decision IS NULL AND NOT EXISTS (SELECT 1 FROM run_plan_revisions approved
@@ -226,11 +231,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     move(current, to, { attentionCode: null, attentionNote: null });
     return to;
   });
-  const appendRevision = db.transaction((runId: string, plan: Plan) => {
+  const appendRevision = db.transaction((runId: string, plan: Plan, read?: { headSha: string; outsideFiles: number }) => {
     const revision = (lastRevision.get(runId)?.last ?? 0) + 1;
     if (revision > runLimits.maxPlanRevisions) throw new ApiFailure('PLAN_DECISION_CLOSED');
     const at = now();
-    insertRevision.run(runId, revision, JSON.stringify(plan), at);
+    insertRevision.run(runId, revision, JSON.stringify(plan), read?.headSha ?? null, read?.outsideFiles ?? null, at);
     clearPlanning.run(at, runId);
     return revision;
   });
@@ -311,6 +316,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     block: block.immediate,
     resume: resume.immediate,
     advanceGeneration(runId: string, generation: number): void { advance.run(generation, now(), runId, generation); },
+    setPull(runId: string, pull: PullRef): void { writePull.run(pull.number, pull.url, pull.headSha, now(), runId); },
     revisions(runId: string): RevisionRecord[] { return revisionRows.all(runId).map(toRevision); },
     appendRevision: appendRevision.immediate,
     decideRevision(runId: string, revision: number, decision: 'approve' | 'request_changes' | 'reject', feedback: string | null): void {
