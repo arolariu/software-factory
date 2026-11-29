@@ -41,6 +41,8 @@ const OLDEST_GIT: (u32, u32, u32) = (2, 31, 0);
 const EMPTY_CONFIG: &str = "empty.gitconfig";
 /// The directory that stands in for every hook directory, empty.
 const NO_HOOKS: &str = "no-hooks";
+/// The most entries that [`check_checkout`] walks under a checkout's `.git`.
+const MAX_GIT_ENTRIES: usize = 200_000;
 
 /// The only environment variables that the host's git inherits.
 #[cfg(windows)]
@@ -70,12 +72,19 @@ impl Protocol {
         }
     }
 
+    /// The URL must use this protocol's scheme, and its authority must hold no user or password:
+    /// a clone writes the URL into the checkout's configuration, where the agent can read it.
     fn check(self, url: &str) -> Result<(), GitError> {
-        if url.starts_with(self.prefix()) {
-            Ok(())
-        } else {
-            Err(GitError::Protocol(self.prefix()))
+        let rest = url
+            .strip_prefix(self.prefix())
+            .ok_or(GitError::Protocol(self.prefix()))?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.contains('@') {
+            return Err(GitError::Invalid(
+                "the repository URL must not hold credentials".to_owned(),
+            ));
         }
+        Ok(())
     }
 }
 
@@ -286,9 +295,16 @@ fn seed_push_repo(
     Ok(())
 }
 
-/// Refuses a checkout whose objects could come from anywhere else: `.git` and `.git/objects` must
-/// be real directories, and there must be no `commondir` and no alternates.
+/// Refuses a checkout whose objects could come from anywhere else, or whose `.git` could hang the
+/// runner or exhaust its memory: `.git` and `.git/objects` must be real directories, there must
+/// be no `commondir` and no alternates, and everything under `.git` must be a regular file or a
+/// real directory.
 pub fn check_checkout(checkout: &Path) -> Result<(), GitError> {
+    check_checkout_within(checkout, MAX_GIT_ENTRIES)
+}
+
+/// [`check_checkout`], walking at most `max_entries` entries under `.git`.
+fn check_checkout_within(checkout: &Path, max_entries: usize) -> Result<(), GitError> {
     let dot_git = checkout.join(".git");
     real_directory(&dot_git, ".git")?;
     real_directory(&dot_git.join("objects"), ".git/objects")?;
@@ -309,23 +325,100 @@ pub fn check_checkout(checkout: &Path) -> Result<(), GitError> {
             }
         }
     }
+    only_files_and_directories(checkout, &dot_git, max_entries)
+}
+
+/// Refuses anything under `.git` that isn't a regular file or a real directory, without opening or
+/// following it: links and junctions could point the runner at other files, and a FIFO, socket or
+/// device could hang it. The walk loops instead of recursing, because the agent decides how deep
+/// `.git` goes, and it stops past `max_entries`.
+fn only_files_and_directories(
+    checkout: &Path,
+    dot_git: &Path,
+    max_entries: usize,
+) -> Result<(), GitError> {
+    let mut directories = vec![dot_git.to_path_buf()];
+    let mut entries = 0_usize;
+    while let Some(directory) = directories.pop() {
+        let unreadable = |err: io::Error| {
+            GitError::UnsafeCheckout(format!(
+                "{} can't be read: {err}",
+                shown(checkout, &directory)
+            ))
+        };
+        for entry in fs::read_dir(&directory).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            entries += 1;
+            if entries > max_entries {
+                return Err(GitError::UnsafeCheckout(format!(
+                    ".git holds more than {max_entries} entries"
+                )));
+            }
+            let path = entry.path();
+            // A directory entry's metadata never follows a link, on any platform.
+            let metadata = entry.metadata().map_err(|err| {
+                GitError::UnsafeCheckout(format!("{} can't be read: {err}", shown(checkout, &path)))
+            })?;
+            if is_real_directory(&metadata) {
+                directories.push(path);
+            } else if !is_regular_file(&metadata) {
+                return Err(GitError::UnsafeCheckout(format!(
+                    "{} is not a regular file or directory",
+                    shown(checkout, &path)
+                )));
+            }
+        }
+    }
     Ok(())
+}
+
+/// `path` relative to the checkout, with `/` between its parts and any control characters
+/// escaped, since the agent chose the names.
+fn shown(checkout: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(checkout).unwrap_or(path);
+    let parts: Vec<_> = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    parts.join("/").escape_debug().to_string()
 }
 
 /// A directory itself, not a link to one, nor a junction.
 fn real_directory(path: &Path, name: &str) -> Result<(), GitError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(metadata) if is_real_directory(&metadata) => Ok(()),
         Ok(metadata) if metadata.file_type().is_symlink() => {
             Err(GitError::UnsafeCheckout(format!("{name} is a link")))
         }
         Ok(_) => Err(GitError::UnsafeCheckout(format!(
-            "{name} is not a directory"
+            "{name} is not a real directory"
         ))),
         Err(err) => Err(GitError::UnsafeCheckout(format!(
             "{name} can't be read: {err}"
         ))),
     }
+}
+
+fn is_real_directory(metadata: &fs::Metadata) -> bool {
+    metadata.is_dir() && !is_reparse_point(metadata)
+}
+
+fn is_regular_file(metadata: &fs::Metadata) -> bool {
+    metadata.is_file() && !is_reparse_point(metadata)
+}
+
+/// Any reparse point: links and junctions, but also the FIFOs, sockets and devices that WSL
+/// leaves on Windows drives, which Rust reports as plain files.
+#[cfg(windows)]
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_: &fs::Metadata) -> bool {
+    false
 }
 
 /// Copies the session branch's new commits, and the trees and blobs they need, from the

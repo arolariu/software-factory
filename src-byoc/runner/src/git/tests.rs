@@ -8,8 +8,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use tempfile::TempDir;
 
 use super::{
-    Cloned, Copied, GitError, Protocol, PushLimits, check_checkout, clone, copy_new_objects,
-    git_command, parse_git_version, prepare_git_home, push, session_branch,
+    Cloned, Copied, GitError, Protocol, PushLimits, check_checkout, check_checkout_within, clone,
+    copy_new_objects, git_command, parse_git_version, prepare_git_home, push, session_branch,
 };
 use crate::{
     paths::{SessionPaths, session_paths},
@@ -172,6 +172,57 @@ fn clones_the_base_and_starts_the_session_branch() {
         fixture.git(push_repo, &["rev-parse", "refs/heads/main"]),
         base
     );
+}
+
+/// URLs whose authority names a user, or a user and a password, on a closed local port.
+const CREDENTIALED_URLS: [&str; 2] = [
+    "https://someone@127.0.0.1:1/owner/repo.git",
+    "https://someone:hunter2-secret@127.0.0.1:1/owner/repo.git",
+];
+
+/// Asserts that `error` refuses the URL without showing its user or its password.
+fn assert_refused_credentials(error: GitError) {
+    assert!(
+        matches!(error, GitError::Invalid(_)),
+        "a URL with credentials wasn't refused as invalid"
+    );
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(
+            !text.contains("someone") && !text.contains("hunter2-secret"),
+            "an error showed the URL's credentials"
+        );
+    }
+}
+
+#[test]
+fn clone_refuses_credentials_in_the_url() {
+    let fixture = Fixture::new();
+
+    for url in CREDENTIALED_URLS {
+        let refused = clone(url, Protocol::Https, "main", BRANCH, None, &fixture.paths);
+        assert_refused_credentials(refused.unwrap_err());
+    }
+    assert!(!fixture.paths.checkout.exists(), "something was cloned");
+}
+
+#[test]
+fn push_refuses_credentials_in_the_url() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let git_home = fixture.root.path().join("push-home");
+
+    for url in CREDENTIALED_URLS {
+        let refused = push(
+            &fixture.paths.push_repo,
+            url,
+            Protocol::Https,
+            &base,
+            BRANCH,
+            None,
+            &git_home,
+        );
+        assert_refused_credentials(refused.unwrap_err());
+    }
 }
 
 #[test]
@@ -371,6 +422,113 @@ fn refuses_a_git_file_or_alternates() {
     fs::remove_file(dot_git.join("commondir")).unwrap();
 
     assert!(fixture.copy(&base).is_ok());
+}
+
+/// Asserts that the copy refused the checkout for what it found at `relative`.
+fn assert_unsafe_at(result: Result<Copied, GitError>, relative: &str) {
+    assert!(
+        matches!(&result, Err(GitError::UnsafeCheckout(reason)) if reason.contains(relative)),
+        "{result:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_fifo_or_a_linked_directory_under_dot_git() {
+    use std::{os::unix::fs::symlink, process::Command};
+
+    // A copy that opened the FIFO would block forever: this fails the test instead.
+    fn copy_without_hanging(fixture: &Fixture, base: &str) -> Result<Copied, GitError> {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let (done, finished) = mpsc::channel();
+        let paths = fixture.paths.clone();
+        let base = base.to_owned();
+        thread::spawn(move || {
+            let copied = copy_new_objects(&paths, BRANCH, &base, PushLimits::default());
+            done.send(copied).ok();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the copy hung")
+    }
+
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    fixture.commit(&[("work.txt", "work\n")], "work");
+    let dot_git = fixture.paths.checkout.join(".git");
+
+    let packed_refs = dot_git.join("packed-refs");
+    let saved = fs::read(&packed_refs).ok();
+    fs::remove_file(&packed_refs).ok();
+    let made = Command::new("mkfifo").arg(&packed_refs).status().unwrap();
+    assert!(made.success(), "mkfifo failed");
+    assert_unsafe_at(copy_without_hanging(&fixture, &base), ".git/packed-refs");
+    fs::remove_file(&packed_refs).unwrap();
+    if let Some(saved) = saved {
+        fs::write(&packed_refs, saved).unwrap();
+    }
+
+    let pack = dot_git.join("objects/pack");
+    let elsewhere = fixture.root.path().join("pack-elsewhere");
+    fs::rename(&pack, &elsewhere).unwrap();
+    symlink(&elsewhere, &pack).unwrap();
+    assert_unsafe_at(copy_without_hanging(&fixture, &base), ".git/objects/pack");
+    fs::remove_file(&pack).unwrap();
+    fs::rename(&elsewhere, &pack).unwrap();
+
+    assert!(copy_without_hanging(&fixture, &base).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_a_junction_under_dot_git() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    fixture.commit(&[("work.txt", "work\n")], "work");
+    let pack = fixture
+        .paths
+        .checkout
+        .join(".git")
+        .join("objects")
+        .join("pack");
+    let elsewhere = fixture.root.path().join("pack-elsewhere");
+    fs::rename(&pack, &elsewhere).unwrap();
+    // Junctions need no privilege, unlike symbolic links.
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&pack)
+        .arg(&elsewhere)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "mklink failed: {}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+
+    assert_unsafe_at(fixture.copy(&base), ".git/objects/pack");
+    // Removing a junction leaves its target alone.
+    fs::remove_dir(&pack).unwrap();
+    fs::rename(&elsewhere, &pack).unwrap();
+    assert!(fixture.copy(&base).is_ok());
+}
+
+#[test]
+fn refuses_a_git_directory_past_the_entry_limit() {
+    let checkout = TempDir::new().unwrap();
+    let dot_git = checkout.path().join(".git");
+    fs::create_dir_all(dot_git.join("objects")).unwrap();
+    fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(dot_git.join("objects").join("loose"), "").unwrap();
+
+    // `objects`, `HEAD` and `objects/loose`.
+    assert!(check_checkout_within(checkout.path(), 3).is_ok());
+    let refused = check_checkout_within(checkout.path(), 2);
+    assert!(
+        matches!(&refused, Err(GitError::UnsafeCheckout(reason)) if reason.contains("more than 2 entries")),
+        "{refused:?}"
+    );
 }
 
 #[test]
