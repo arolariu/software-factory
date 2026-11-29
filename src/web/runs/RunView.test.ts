@@ -43,9 +43,9 @@ const settled: Detail['actions'] = {
 function runDetail(patch: Partial<Detail> = {}, run: Partial<Detail['run']> = {}): Detail {
   return {
     run: {
-      runId: 'run-1', connectionId: 'r.1', repoId: 'repo-1', workItemKey: '42', title: 'Fix pagination on large imports',
-      issueUrl: 'https://github.com/org/repo/issues/42', state: 'working', workMode: 'factory_managed', createdAt: at, updatedAt: at,
-      pieces: { total: 0, ready: 0, merged: 0 }, usage: { aiCredits: 41.2, premiumRequests: null, unmeasuredSessions: 0 }, ...run,
+      runId: 'run-1', workItemKey: '42', title: 'Fix pagination on large imports', issueUrl: 'https://github.com/org/repo/issues/42',
+      state: 'working', workMode: 'factory_managed', pieceCounts: {}, liveSessions: 0, usage: { measured: 41.2, unmeasuredSessions: 0 },
+      updatedAt: at, ...run,
     },
     implementer: { model: 'gpt-5', reasoningEffort: null },
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
@@ -76,7 +76,7 @@ function awaiting(revision: number, requestChanges: Availability = available): D
 function piece(id: string, title: string, patch: Partial<Piece> = {}): Piece {
   return {
     id, ordinal: 1, title, state: 'filed', blocker: null, dependsOn: [], label: null, issue: null, pr: null, checks: null,
-    checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null,
+    checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null, previousPrs: [],
     actions: { retryPiece: unavailable('NOT_NEEDED'), retryReview: unavailable('NOT_NEEDED') }, ...patch,
   };
 }
@@ -134,7 +134,8 @@ it('approves the shown revision', async () => {
   ]);
   expect(target.textContent).not.toContain('Status from GitHub');
   await button('Approve plan').click();
-  await expect.element(page.getByText('Request accepted.')).toBeVisible();
+  await expect.element(page.getByRole('status').filter({ hasText: 'Plan approved.' })).toBeVisible();
+  expect(target.textContent).not.toContain('Request accepted.');
   expect(posts).toEqual([
     { url: '/api/runs/run-1/plan-decisions', body: { requestId: expect.stringMatching(uuid), revision: 2, decision: 'approve' } },
   ]);
@@ -156,7 +157,7 @@ it('requests changes with feedback', async () => {
   await expect.element(field).toHaveValue('');
   await field.fill('  Split the docs into their own piece.  ');
   await button('Send').click();
-  await expect.element(page.getByText('Request accepted.')).toBeVisible();
+  await expect.element(page.getByText('Changes requested.')).toBeVisible();
   await expect.element(field).not.toBeInTheDocument();
   expect(posts).toEqual([{ url: '/api/runs/run-1/plan-decisions', body: {
     requestId: expect.stringMatching(uuid), revision: 1, decision: 'request_changes', feedback: 'Split the docs into their own piece.',
@@ -172,7 +173,7 @@ it('refreshes after PLAN_REVISION_CHANGED', async () => {
   expect(reads()).toBe(2);
   await expect.element(page.getByRole('heading', { name: 'Plan v2 (v1: changes requested)' })).toBeVisible();
   await button('Approve plan').click();
-  await expect.element(page.getByText('Request accepted.')).toBeVisible();
+  await expect.element(page.getByText('Plan approved.')).toBeVisible();
   expect(posts.map(({ body }) => body)).toEqual([
     { requestId: expect.stringMatching(uuid), revision: 1, decision: 'approve' },
     { requestId: expect.stringMatching(uuid), revision: 2, decision: 'approve' },
@@ -200,7 +201,7 @@ it('rejects the shown revision after confirmation', async () => {
   expect(posts).toEqual([]);
   await reject.click();
   await question.getByRole('button', { name: 'Reject plan' }).click();
-  await expect.element(page.getByText('Request accepted.')).toBeVisible();
+  await expect.element(page.getByText('Plan rejected.')).toBeVisible();
   await expect.element(question).not.toBeInTheDocument();
   expect(posts).toEqual([
     { url: '/api/runs/run-1/plan-decisions', body: { requestId: expect.stringMatching(uuid), revision: 2, decision: 'reject' } },
@@ -234,8 +235,9 @@ it('retries a piece and a review', async () => {
   await expect.element(button('Retry piece')).toHaveAccessibleDescription('#57 Page cursor encoding');
   await expect.element(button('Retry review')).toHaveAccessibleDescription('#58 Import batching');
   await button('Retry piece').click();
-  await expect.element(page.getByText('Request accepted.')).toBeVisible();
+  await expect.element(page.getByText('Retrying piece #57 Page cursor encoding.')).toBeVisible();
   await button('Retry review').click();
+  await expect.element(page.getByText('Retrying review of #58 Import batching.')).toBeVisible();
   await vi.waitFor(() => expect(posts).toHaveLength(2));
   expect(posts).toEqual([
     { url: '/api/runs/run-1/actions', body: { requestId: expect.stringMatching(uuid), action: 'retry_piece', pieceId: 'p1' } },
@@ -284,6 +286,23 @@ it('shows check counts, the latest verdict, what stays unresolved and why a piec
   expect(target.textContent).not.toContain('The cache never expires.');
 });
 
+it('names the closed pull requests a piece replaces', async () => {
+  const closed = (number: number) => ({ number, url: `https://github.com/org/repo/pull/${number}` });
+  show([runDetail({ pieces: [
+    piece('p1', 'Page cursor encoding', { state: 'implementing', issue: issue(57), previousPrs: [closed(61)] }),
+    piece('p2', 'Import batching', { ordinal: 2, state: 'in_review', issue: issue(58), pr: pr(64), previousPrs: [closed(59), closed(62)] }),
+  ] })]);
+  const pieces = page.getByRole('list', { name: 'Pieces' });
+  await expect.element(pieces).toBeVisible();
+  expect(lines(pieces.getByRole('listitem').elements())).toEqual([
+    '#57 Page cursor encoding Implementing Replaces PR #61 (closed)',
+    '#58 Import batching In review PR #64 Replaces PR #59, PR #62 (closed)',
+  ]);
+  for (const number of [59, 61, 62]) {
+    await expect.element(page.getByRole('link', { name: `PR #${number}` })).toHaveAttribute('href', closed(number).url);
+  }
+});
+
 it('confirms before stopping', async () => {
   const { posts } = show([runDetail()]);
   const stop = button('Stop run');
@@ -295,7 +314,7 @@ it('confirms before stopping', async () => {
   expect(posts).toEqual([]);
   await stop.click();
   await question.getByRole('button', { name: 'Stop run' }).click();
-  await expect.element(page.getByText('Request accepted.')).toBeVisible();
+  await expect.element(page.getByText('Stopping the run.')).toBeVisible();
   expect(posts).toEqual([{ url: '/api/runs/run-1/stop', body: { confirmed: true } }]);
 });
 
@@ -455,7 +474,7 @@ it('shows the effect named by needs_recovery', async () => {
     .toHaveTextContent("Software Factory couldn't confirm a change on GitHub. Couldn't confirm: create issue for piece p2");
   await expect.element(page.getByText('Factory-managed · Needs recovery')).toBeVisible();
   await button('Recheck').click();
-  await expect.element(page.getByText('Request accepted.')).toBeVisible();
+  await expect.element(page.getByText('Rechecking.')).toBeVisible();
   expect(posts).toEqual([{ url: '/api/runs/run-1/actions', body: { requestId: expect.stringMatching(uuid), action: 'recheck' } }]);
 });
 
@@ -468,7 +487,7 @@ it('retries planning that needs attention', async () => {
   await expect.element(page.getByText('Sessions: planner failed · implementers 0 · reviewer 0')).toBeVisible();
   expect(page.getByRole('link', { name: 'Open the planner session' }).query()).toBeNull();
   await button('Retry planning').click();
-  await expect.element(page.getByText('Request accepted.')).toBeVisible();
+  await expect.element(page.getByText('Retrying planning.')).toBeVisible();
   expect(posts).toEqual([{ url: '/api/runs/run-1/actions', body: { requestId: expect.stringMatching(uuid), action: 'retry_planning' } }]);
   expect(target.textContent).not.toContain('Recheck');
 });

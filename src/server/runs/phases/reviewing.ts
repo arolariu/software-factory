@@ -26,7 +26,7 @@ const headRounds = new Set<RoundRecord['state']>(['reviewing', 'posted', 'follow
 const engineFailures = new Set<string>(['RATE_LIMITED', 'AUTH_REQUIRED', 'ACCESS_DENIED']);
 // What a piece in review may wait on the requester for on GitHub, and the note that says so.
 type Gate = 'workflow_approval' | 'deployment_approval';
-const gateNotes: Record<Gate, string> = {
+export const gateNotes: Record<Gate, string> = {
   workflow_approval: 'Workflow changes need your approval on GitHub',
   deployment_approval: 'A deployment is waiting for approval on GitHub',
 };

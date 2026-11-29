@@ -311,7 +311,9 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     data.exec(`INSERT INTO task_observations (task_id,title,session_state,observed_at,question_id,question_text)
       VALUES ('fixture-task','Review tests','waiting_input',${Date.now()},'question-one','Which suite?')`);
     expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toMatchObject({
-      sessions: [{ taskId: 'fixture-task', title: 'Review tests', state: 'waiting_input' }],
+      sessions: [{
+        sessionId: 'fixture-task', owner: { kind: 'task', taskId: 'fixture-task' }, title: 'Review tests', state: 'waiting_input',
+      }],
     });
     expect((await server.inject({ url: '/api/tasks/fixture-task', headers })).json()).toMatchObject({
       pendingQuestion: { id: 'question-one', text: 'Which suite?' },
@@ -475,7 +477,7 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
   };
 }
 
-it('adds runId to open GitHub issues when runs are offered', async () => {
+it('names the run on issue rows and details where runs are offered, and reads run commands as operations', async () => {
   let settings: TeamRunSettings = { mode: 'off', repositories: new Set() };
   const world = await teamRunPortal(() => settings);
   try {
@@ -483,21 +485,41 @@ it('adds runId to open GitHub issues when runs are offered', async () => {
     const runs = `/api/connections/${connection.id}/runs?state=active`;
     const issue = async (number = 17) =>
       (await server.inject({ url: `/api/connections/${connection.id}/issues/${number}`, headers })).json().issue;
-    expect(await issue()).not.toHaveProperty('runId');
+    // The last Sync listed #17, #57 and #60 as open.
+    const listed = [17, 57, 60].map((key) => ({
+      key: String(key), title: `Issue ${key}`, url: `https://github.com/me/disposable/issues/${key}`, state: 'open', author: null,
+      createdAt: '2026-11-26T22:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+      launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+    }));
+    data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(connection.id, 'work_items', connection.generation, 'r1', Date.now());
+    listed.forEach((row, index) => data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)')
+      .run(connection.id, 'work_items', 'open', index, JSON.stringify(row)));
+    const rows = async () => (await server.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers })).json().items;
+    expect(await issue()).not.toHaveProperty('run');
+    expect(await rows()).toEqual(listed);
     const refused = await server.inject({ url: runs, headers });
     expect(refused.statusCode).toBe(409);
     expect(refused.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
     settings = { mode: 'all', repositories: new Set(['91']) };
-    expect(await issue()).toMatchObject({ key: '17', state: 'open', runId: null });
-    expect(await issue(19)).not.toHaveProperty('runId');
+    expect(await issue()).toMatchObject({ key: '17', state: 'open', run: null });
+    expect(await issue(19)).toMatchObject({ key: '19', state: 'closed', run: null });
     expect((await server.inject({ url: runs, headers })).json()).toEqual({ items: [], nextCursor: null });
     const runId = seed(17);
-    expect(await issue()).toMatchObject({ runId });
+    store.createPieces(runId, teamRunPlan);
+    store.updatePiece(runId, 'p1', { issueNumber: 57, issueId: 'I_57', issueUrl: 'https://github.com/me/disposable/issues/57' });
+    const parent = { run: { runId, relation: 'parent' }, launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' } };
+    expect(await issue()).toMatchObject(parent);
+    const [first, piece, free] = listed;
+    expect(await rows()).toEqual([
+      { ...first, ...parent }, { ...piece, run: { runId, relation: 'piece' }, launch: { available: false, reasonCode: 'PIECE_OF_ACTIVE_RUN' } },
+      { ...free, run: null },
+    ]);
     store.appendRevision(runId, teamRunPlan);
     store.transition(runId, ['planning'], 'awaiting_approval');
     const planApproval = {
-      taskId: runId, runId, connectionId: connection.id, repoId: connection.repoId, workItemKey: '17', title: 'Update docs',
-      issueUrl: 'https://github.com/me/disposable/issues/17', state: 'waiting_input', blocker: 'plan_approval', role: 'planner',
+      sessionId: `${runId}:plan`, owner: { kind: 'run', runId, pieceId: null, role: 'planner' }, connectionId: connection.id,
+      repoId: connection.repoId, workItemKey: '17', title: 'Update docs', issueUrl: 'https://github.com/me/disposable/issues/17',
+      state: 'waiting_input', blocker: 'plan_approval',
     };
     const repository = { id: connection.repoId, name: 'disposable', provider: 'github' };
     expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toEqual({
@@ -506,14 +528,24 @@ it('adds runId to open GitHub issues when runs are offered', async () => {
     expect((await server.inject({ url: '/api/statistics', headers })).json()).toMatchObject({
       activeTasks: 0, runs: { active: 1, completed: 0, deliveredPrs: 0, usage: { aiCredits: null, premiumRequests: null, unmeasuredSessions: 0 } },
     });
+    // Turned off, runs still name the requester's own run on its issues, and nothing else.
     settings = { mode: 'off', repositories: new Set() };
-    expect(await issue()).not.toHaveProperty('runId');
+    expect(await issue()).toMatchObject(parent);
+    expect((await rows())[2]).toEqual(free);
     expect((await server.inject({ url: runs, headers })).json()).toMatchObject({ items: [{ runId, state: 'awaiting_approval' }] });
     // Task summaries leave out a connection being removed; its runs still show, so Active Sessions names their repository.
     data.prepare('UPDATE repo_connections SET removal_requested_at=? WHERE id=?').run(Date.now(), connection.id);
     expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toEqual({
       repositories: [repository], sessions: [planApproval],
     });
+    const decided = await server.inject({
+      method: 'POST', url: `/api/runs/${runId}/plan-decisions`, headers, payload: { requestId: 'decision-1', revision: 1, decision: 'reject' },
+    });
+    expect(decided.statusCode).toBe(202);
+    const { operationId } = decided.json();
+    expect((await server.inject({ url: `/api/operations/${operationId}`, headers })).json())
+      .toEqual({ id: operationId, kind: 'plan_decision', state: 'completed', problemCode: null });
+    expect((await server.inject({ url: '/api/operations/unknown', headers })).statusCode).toBe(404);
   } finally {
     await world.close();
   }
@@ -528,6 +560,8 @@ it('advances team runs on the worker loop', async () => {
     const stop = await server.inject({ method: 'POST', url: `/api/runs/${stopping}/stop`, headers, payload: { confirmed: true } });
     expect(stop.statusCode).toBe(202);
     expect(stop.headers.location).toBe(`/api/runs/${stopping}`);
+    const stopOperation = await server.inject({ url: `/api/operations/${stop.json().operationId}`, headers });
+    expect(stopOperation.json()).toEqual({ id: stop.json().operationId, kind: 'stop_run', state: 'completed', problemCode: null });
     const effects = createRunEffects(data);
     const interrupted = effects.reserve({
       runId: stopping, pieceId: null, kind: 'create_session', subject: 'session:planner', generation: connection.generation,

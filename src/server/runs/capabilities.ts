@@ -4,12 +4,17 @@ import { ApiFailure } from '../http/problems.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import type { NewRun, RunDefaults } from '../persistence/run-store.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
+import { marker } from './instructions.js';
 import { modelFamily, pickReviewer } from './models.js';
-import { RunAccessLost, runLimits, workModes, type GitHubPort, type RunPorts, type WorkMode } from './types.js';
+import {
+  RunAccessLost, runLimits, workModes, type GitHubPort, type PieceRecord, type RunPorts, type WorkMode,
+} from './types.js';
 
 export interface CatalogModel { id: string; name: string; supportedEfforts: string[]; enabled: boolean }
 // A run binds to the identity behind the connection, which the identity module's repository context carries.
 export type RunConnection = RepositoryAccess & { identityId: string };
+// What admission needs to know of a nonterminal run's piece.
+export type ActivePiece = Pick<PieceRecord, 'runId' | 'pieceId' | 'issueNumber'>;
 export interface CapabilityDeps {
   settings(): TeamRunSettings;
   connection(requester: Requester, connectionId: string): RunConnection | undefined;
@@ -18,6 +23,8 @@ export interface CapabilityDeps {
   models(requester: Requester, accountId: string): Promise<readonly CatalogModel[]>;
   portsFor(requester: Requester, connectionId: string, accountId: string, signal?: AbortSignal): Promise<RunPorts>;
   defaults(requester: Requester): RunDefaults | undefined;
+  // The pieces of the repository's nonterminal runs, whoever started them.
+  activePieces(repoId: string): readonly ActivePiece[];
   now?: () => number;
 }
 export type RunCapabilities = ReturnType<typeof createRunCapabilities>;
@@ -61,6 +68,13 @@ function reviewerFor(implementer: string, enabled: readonly string[], saved: Run
 function supports(items: readonly Model[], choice: Choice): boolean {
   const model = items.find(({ id }) => id === choice.model);
   return model !== undefined && (choice.reasoningEffort === undefined || model.supportedEfforts.includes(choice.reasoningEffort));
+}
+
+// The piece of a nonterminal run that an issue is: by the sub-issue the run recorded for the piece or, given the issue's body, by
+// the marker the piece's issue was filed with, which a run whose filing is uncertain hasn't recorded yet.
+export function pieceOfActiveRun<T extends ActivePiece>(pieces: readonly T[], issueNumber: number, body?: string): T | undefined {
+  return pieces.find((piece) => piece.issueNumber === issueNumber ||
+    (body !== undefined && body.includes(marker(piece.runId, `issue:${piece.pieceId}`))));
 }
 
 async function inspect(github: GitHubPort, githubManaged: boolean): Promise<Probe> {
@@ -180,6 +194,8 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       const { connection } = offer;
       // The allowlist holds immutable repository IDs, so the repository found by name must still be the connected one.
       if (repository.id !== connection.repositoryId) throw new ApiFailure('ACCESS_DENIED');
+      // An issue that already has a nonterminal run is refused as the run is created, by the one active run per issue.
+      if (pieceOfActiveRun(deps.activePieces(connection.repoId), issue.number, issue.body)) throw new ApiFailure('PIECE_OF_ACTIVE_RUN');
       return {
         requesterId: requester.id, connectionId, repoId: connection.repoId, identityId: connection.identityId,
         connectionGeneration: connection.generation, copilotAccountId: offer.accountId, repoOwner: connection.target.scope,

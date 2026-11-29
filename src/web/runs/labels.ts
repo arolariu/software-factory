@@ -30,6 +30,7 @@ const reasons = new Map(Object.entries({
   MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
   ISSUE_CLOSED: 'The issue is closed.',
   RUN_ALREADY_ACTIVE: 'A run is already active for this issue.',
+  PIECE_OF_ACTIVE_RUN: 'This issue is a piece of an active run.',
   PLAN_REVISION_CHANGED: 'The plan changed. Review the new revision.',
   PLAN_DECISION_CLOSED: "This plan can't be decided anymore.",
   ACTION_UNAVAILABLE: "That action isn't available anymore.",
@@ -76,13 +77,10 @@ export function attentionText(code: string, note: string | null): string {
   return note ? `${text} ${note}` : text;
 }
 
-// Unmeasured sessions are counted, never shown as zero usage.
+// Unmeasured sessions are counted, never shown as zero credits.
 export function usageText(usage: ApiDto<'runs'>['items'][number]['usage']): string {
-  const measured = [
-    usage.aiCredits === null ? '' : counted(usage.aiCredits, 'credit', 'credits'),
-    usage.premiumRequests === null ? '' : counted(usage.premiumRequests, 'premium request', 'premium requests'),
-  ].filter(Boolean).join(' · ');
   const sessions = counted(usage.unmeasuredSessions, 'session', 'sessions');
-  if (!measured) return `Usage not measured (${sessions})`;
+  if (usage.measured === null) return `Usage not measured (${sessions})`;
+  const measured = counted(usage.measured, 'credit', 'credits');
   return usage.unmeasuredSessions ? `${measured} (${sessions} not measured)` : measured;
 }

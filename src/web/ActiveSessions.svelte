@@ -20,7 +20,7 @@
   const roles = new Map([['planner', 'Planner'], ['implementer', 'Implementer'], ['reviewer', 'Reviewer']]);
   const blockers = new Map([
     ['plan_approval', 'Plan awaiting your approval'], ['checks_approval', 'Workflow approval needed on GitHub'],
-    ['agent_waiting', 'Copilot is waiting for you'],
+    ['deployment_approval', 'Deployment approval needed on GitHub'], ['agent_waiting', 'Copilot is waiting for you'],
   ]);
   const sections = [true, false] as const;
   const initial = new URLSearchParams(location.search);
@@ -171,8 +171,10 @@
       {#if rows.length}
         <h3>{priority ? 'Needs attention' : 'Other sessions'}</h3>
         <ul>
-          {#each rows as session (session.taskId)}
-            {@const role = roles.get(session.role ?? '')}
+          {#each rows as session (session.sessionId)}
+            {@const owner = session.owner}
+            {@const task = owner.kind === 'task' ? owner.taskId : undefined}
+            {@const role = owner.kind === 'run' ? roles.get(owner.role) : undefined}
             {@const blocker = blockers.get(session.blocker ?? '')}
             <li>
               <div class="session">
@@ -182,13 +184,13 @@
                 <span class="chip">{labels[session.state]}</span>
                 {#if blocker}<span class="chip blocker">{blocker}</span>{/if}
                 {#if session.issueUrl}<a href={session.issueUrl}>View issue</a>{/if}
-                {#if !session.runId}
-                  <button type="button" aria-expanded={taskId === session.taskId} onclick={() => void viewTask(session.taskId)}>View task</button>
-                {:else if session.connectionId}
-                  <a class="control-link" href={runHref(session.connectionId, session.runId)}>{planApproval(session) ? 'Review plan' : 'View run'}</a>
+                {#if task !== undefined}
+                  <button type="button" aria-expanded={taskId === task} onclick={() => void viewTask(task)}>View task</button>
+                {:else if owner.kind === 'run' && session.connectionId}
+                  <a class="control-link" href={runHref(session.connectionId, owner.runId)}>{planApproval(session) ? 'Review plan' : 'View run'}</a>
                 {/if}
               </div>
-              {#if taskId === session.taskId}
+              {#if task !== undefined && taskId === task}
                 <div class="inset">
                   {#if detail}
                     <p>{`Task state: ${detail.task.state}`}</p>
@@ -198,9 +200,9 @@
                     {/if}
                     {#if detail.cloudStatusAvailable}
                       <div class="cloud-status">
-                        <button type="button" disabled={checkingCloud} onclick={() => void checkCloudStatus(session.taskId)}>Check GitHub status</button>
+                        <button type="button" disabled={checkingCloud} onclick={() => void checkCloudStatus(task)}>Check GitHub status</button>
                         {#if recordableOutcome}
-                          <button type="button" onclick={() => void recordOutcome(session.taskId)}>Record outcome</button>
+                          <button type="button" onclick={() => void recordOutcome(task)}>Record outcome</button>
                         {/if}
                         <span class="muted" role="status">{cloudNote}</span>
                         {#if cloudUsage}

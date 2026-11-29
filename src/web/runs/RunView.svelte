@@ -26,6 +26,9 @@
     failed: 'failed', timed_out: 'timed out', cancelled: 'cancelled',
   }));
   const liveStates = new Map(Object.entries({ queued: 'Queued', in_progress: 'In progress' }));
+  // What an accepted command changed. A run command applies its change as the server accepts it.
+  const decided = { approve: 'Plan approved.', request_changes: 'Changes requested.', reject: 'Plan rejected.' } as const;
+  const acted = { retry_planning: 'Retrying planning.', recheck: 'Rechecking.' } as const;
   const uid = $props.id();
   const view = new AbortController();
   const reads = requestVersion();
@@ -71,14 +74,14 @@
     }
   }
 
-  // Each click is a new request; the refresh afterwards shows what the server decided.
-  async function send(request: () => Promise<unknown>) {
+  // Each click is a new request; once it is accepted, the notice says what it changed, and the refresh shows the run after it.
+  async function send(request: () => Promise<unknown>, changed: string) {
     busy = true;
     notice = '';
     problem = '';
     try {
       await request();
-      notice = 'Request accepted.';
+      notice = changed;
       requesting = false;
       feedback = '';
     } catch (error) {
@@ -93,25 +96,26 @@
   }
 
   function decide(revision: number, decision: 'approve' | 'reject') {
-    void send(() => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision }, lifetime));
+    void send(() => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision }, lifetime), decided[decision]);
   }
 
   function requestChanges(event: SubmitEvent, revision: number) {
     event.preventDefault();
     const input = { requestId: crypto.randomUUID(), revision, decision: 'request_changes', feedback: feedback.trim() } as const;
-    void send(() => decidePlan(runId, input, lifetime));
+    void send(() => decidePlan(runId, input, lifetime), decided.request_changes);
   }
 
   function act(action: 'retry_planning' | 'recheck') {
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, lifetime));
+    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, lifetime), acted[action]);
   }
 
-  function actOnPiece(action: 'retry_piece' | 'retry_review', pieceId: string) {
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId }, lifetime));
+  function actOnPiece(action: 'retry_piece' | 'retry_review', piece: Piece) {
+    const changed = action === 'retry_piece' ? `Retrying piece ${pieceName(piece)}.` : `Retrying review of ${pieceName(piece)}.`;
+    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, lifetime), changed);
   }
 
   function stop() {
-    void send(() => stopRun(runId, lifetime));
+    void send(() => stopRun(runId, lifetime), 'Stopping the run.');
   }
 
   async function focus(name: string) {
@@ -160,10 +164,13 @@
     });
   }
 
+  // A piece is named by its sub-issue once it is filed.
+  const pieceName = (piece: Piece) => `${piece.issue ? `#${piece.issue.number} ` : ''}${piece.title}`;
+
   function sessionName(session: Session, pieces: Detail['pieces']) {
     const role = `${session.role.charAt(0).toUpperCase()}${session.role.slice(1)}`;
     const piece = pieces.find(({ id }) => id === session.pieceId);
-    return piece ? `${role} for ${piece.issue ? `#${piece.issue.number} ` : ''}${piece.title}` : role;
+    return piece ? `${role} for ${pieceName(piece)}` : role;
   }
 
   const observed = (session: Session) => session.observedAt === null ? -Infinity : Date.parse(session.observedAt);
@@ -305,6 +312,9 @@
               {/if}
               <span class="facts">
                 {#if piece.pr}<a href={piece.pr.url} target="_blank" rel="noreferrer">{`PR #${piece.pr.number}`}</a>{/if}
+                {#if piece.previousPrs.length}
+                  <span>Replaces {#each piece.previousPrs as previous, index (previous.number)}{index ? ', ' : ''}<a href={previous.url} target="_blank" rel="noreferrer">{`PR #${previous.number}`}</a>{/each} (closed)</span>
+                {/if}
                 {#if piece.round}<span>{`round ${piece.round} of ${maxReviewRounds}`}</span>{/if}
                 {#if review}<span>{review}</span>{/if}
                 {#if checks && checks !== state}<span>{checks}</span>{/if}
@@ -312,11 +322,11 @@
               </span>
               {#if piece.actions.retryPiece.available}
                 <button type="button" disabled={busy} aria-describedby={`${uid}-piece-${piece.id}`}
-                  onclick={() => actOnPiece('retry_piece', piece.id)}>Retry piece</button>
+                  onclick={() => actOnPiece('retry_piece', piece)}>Retry piece</button>
               {/if}
               {#if piece.actions.retryReview.available}
                 <button type="button" disabled={busy} aria-describedby={`${uid}-piece-${piece.id}`}
-                  onclick={() => actOnPiece('retry_review', piece.id)}>Retry review</button>
+                  onclick={() => actOnPiece('retry_review', piece)}>Retry review</button>
               {/if}
               {#if open.length}
                 <ul class="findings" aria-label={`Unresolved in ${piece.title}`}>

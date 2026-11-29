@@ -316,6 +316,50 @@ it('round-trips the attempt counter and the check counts of a piece', () => {
     .toEqual([['p1', 3, 3, 4], ['p2', 0, null, null]]);
 });
 
+it("keeps a piece's closed pull requests through later updates", () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  expect(store.closedPrs(runId)).toEqual(new Map());
+  store.appendClosedPr(runId, 'p1', { number: 61, url: 'https://github.com/org/repo/pull/61' });
+  store.updatePiece(runId, 'p1', { state: 'filed', prNumber: null, prUrl: null, headSha: null });
+  store.appendClosedPr(runId, 'p1', { number: 64, url: 'https://github.com/org/repo/pull/64' });
+  store.appendClosedPr(runId, 'p9', { number: 70, url: 'https://github.com/org/repo/pull/70' });
+  expect(store.closedPrs(runId)).toEqual(new Map([['p1', [
+    { number: 61, url: 'https://github.com/org/repo/pull/61' }, { number: 64, url: 'https://github.com/org/repo/pull/64' },
+  ]]]));
+});
+
+it("finds a repository's nonterminal runs and their pieces, whoever started them", () => {
+  const { store, clock } = fixture();
+  const mine = store.createRun(newRun(42));
+  store.createPieces(mine, plan);
+  store.updatePiece(mine, 'p1', { issueNumber: 57, issueId: 'I_57', issueUrl: 'https://github.com/org/repo/issues/57' });
+  clock.now = 2_000;
+  const theirs = store.createRun(newRun(43, bob));
+  store.createPieces(theirs, { ...plan, pieces: plan.pieces.slice(0, 1) });
+  const ended = store.createRun(newRun(44));
+  store.createPieces(ended, plan);
+  store.transition(ended, ['planning'], 'completed');
+  const elsewhere = store.createRun(newRun(45, { connectionId: 'conn-other', repoId: 'other' }));
+  store.createPieces(elsewhere, plan);
+
+  expect(store.activeRunsIn('repo').map(({ id }) => id)).toEqual([mine, theirs]);
+  expect(store.activePiecesIn('repo').map(({ runId, pieceId, issueNumber }) => [runId, pieceId, issueNumber])).toEqual([
+    [mine, 'p1', 57], [mine, 'p2', null], [theirs, 'p1', null],
+  ]);
+  expect(store.activeRunsIn('missing')).toEqual([]);
+  expect(store.activePiecesIn('missing')).toEqual([]);
+});
+
+it("reads a run request's kind and run by its operation ID", () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  const { operationId } = store.recordRequest('alice', 'stop-1', 'stop', 'fingerprint', runId);
+  expect(store.operation(operationId)).toEqual({ requesterId: 'alice', kind: 'stop', runId });
+  expect(store.operation('missing')).toBeUndefined();
+});
+
 it('keeps one active implementer per piece', () => {
   const { store, clock } = fixture();
   const runId = store.createRun(newRun());

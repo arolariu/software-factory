@@ -18,6 +18,7 @@ it('maps every reason code', () => {
     MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
     ISSUE_CLOSED: 'The issue is closed.',
     RUN_ALREADY_ACTIVE: 'A run is already active for this issue.',
+    PIECE_OF_ACTIVE_RUN: 'This issue is a piece of an active run.',
     PLAN_REVISION_CHANGED: 'The plan changed. Review the new revision.',
     PLAN_DECISION_CLOSED: "This plan can't be decided anymore.",
     ACTION_UNAVAILABLE: "That action isn't available anymore.",
@@ -55,21 +56,21 @@ it('says what a run needs and appends its note', () => {
   expect(attentionText('CONNECTION_REMOVED', 'Removed in Settings.')).toBe('Unavailable (CONNECTION_REMOVED). Removed in Settings.');
 });
 
-it('reports measured usage apart from the sessions without a measurement', () => {
+it('reports measured credits apart from the sessions without a measurement', () => {
   expect([
-    usageText({ aiCredits: 41.2, premiumRequests: null, unmeasuredSessions: 0 }),
-    usageText({ aiCredits: 1, premiumRequests: 1, unmeasuredSessions: 1 }),
-    usageText({ aiCredits: null, premiumRequests: 12.5, unmeasuredSessions: 3 }),
-    usageText({ aiCredits: null, premiumRequests: null, unmeasuredSessions: 1 }),
-    usageText({ aiCredits: 0, premiumRequests: null, unmeasuredSessions: 0 }),
-    usageText({ aiCredits: 1234.56789, premiumRequests: null, unmeasuredSessions: 0 }),
+    usageText({ measured: 41.2, unmeasuredSessions: 0 }),
+    usageText({ measured: 1, unmeasuredSessions: 1 }),
+    usageText({ measured: null, unmeasuredSessions: 3 }),
+    usageText({ measured: null, unmeasuredSessions: 1 }),
+    usageText({ measured: 0, unmeasuredSessions: 0 }),
+    usageText({ measured: 1234.56789, unmeasuredSessions: 2 }),
   ]).toEqual([
     '41.2 credits',
-    '1 credit · 1 premium request (1 session not measured)',
-    '12.5 premium requests (3 sessions not measured)',
+    '1 credit (1 session not measured)',
+    'Usage not measured (3 sessions)',
     'Usage not measured (1 session)',
     '0 credits',
-    '1,234.57 credits',
+    '1,234.57 credits (2 sessions not measured)',
   ]);
 });
 

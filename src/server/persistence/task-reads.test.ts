@@ -47,7 +47,13 @@ it('projects only owned, authorized, mapped nonterminal sessions and separates o
     const summary = reads.activeSessions(requester);
     expect(Value.Check(ApiSchemas.activeSessions, summary)).toBe(true);
     expect(summary.repositories).toEqual([{ id: 'r', name: 'Published', provider: 'github' }]);
-    expect(summary.sessions.map(({ taskId, state }) => [taskId, state])).toEqual([['unknown', 'unverified'], ['ask', 'waiting_input']]);
+    expect(summary.sessions.map(({ sessionId, owner, state }) => [sessionId, owner, state])).toEqual([
+      ['unknown', { kind: 'task', taskId: 'unknown' }, 'unverified'], ['ask', { kind: 'task', taskId: 'ask' }, 'waiting_input'],
+    ]);
+    expect(summary.sessions[1]).toEqual({
+      sessionId: 'ask', owner: { kind: 'task', taskId: 'ask' }, repoId: 'r', workItemKey: '1', title: 'Review the tests',
+      issueUrl: 'https://github.com/org/public/issues/1', state: 'waiting_input', blocker: null,
+    });
     expect(reads.task(requester, 'ask')).toMatchObject({
       task: { state: 'waiting_input', title: 'Review the tests' }, sessionState: 'waiting_input',
       observedAt: '1970-01-01T00:00:00.020Z', pendingQuestion: { id: 'q1', text: 'Which tests?' },
@@ -56,7 +62,7 @@ it('projects only owned, authorized, mapped nonterminal sessions and separates o
     expect(reads.task(requester, 'queued').sessionState).toBeNull();
     expect(reads.task(requester, 'unknown').sessionState).toBe('unverified');
     db.exec("UPDATE task_observations SET session_state='stopped' WHERE task_id='ask'");
-    expect(reads.activeSessions(requester).sessions.map((row) => row.taskId)).toEqual(['unknown']);
+    expect(reads.activeSessions(requester).sessions.map((row) => row.sessionId)).toEqual(['unknown']);
     expect(reads.task(requester, 'ask')).toMatchObject({ sessionState: null, pendingQuestion: null });
     expect(() => reads.task(requester, 'foreign')).toThrow('NOT_FOUND');
     expect(() => reads.task(requester, 'hidden')).toThrow('ACCESS_DENIED');
@@ -73,8 +79,9 @@ it('omits stale questions and does not let stale or absent observations hide loc
     expect(reads.activeSessions(requester).sessions.map(({ state }) => state)).toEqual(['unverified', 'unverified']);
     db.exec("UPDATE tasks SET state='needs_recovery' WHERE id='ask'; UPDATE tasks SET state='needs_auth' WHERE id='unknown';");
     at = observationAt;
-    expect(reads.activeSessions(requester).sessions.map(({ taskId, state, blocker }) => [taskId, state, blocker]))
-      .toEqual([['unknown', 'needs_auth', null], ['ask', 'needs_recovery', 'recovery']]);
+    expect(reads.activeSessions(requester).sessions.map(({ owner, state, blocker }) => [owner, state, blocker])).toEqual([
+      [{ kind: 'task', taskId: 'unknown' }, 'needs_auth', null], [{ kind: 'task', taskId: 'ask' }, 'needs_recovery', 'recovery'],
+    ]);
     expect(reads.task(requester, 'ask')).toMatchObject({ task: { state: 'needs_recovery' }, sessionState: 'waiting_input', pendingQuestion: null });
   } finally { db.close(); }
 });

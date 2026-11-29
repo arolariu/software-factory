@@ -20,6 +20,7 @@ const problems = {
   TASK_OPERATION_PENDING: [409, 'A task operation is still pending'],
   TASK_OUTCOME_UNVERIFIED: [409, 'The terminal task outcome could not be verified'],
   RUN_ALREADY_ACTIVE: [409, 'A run is already active for this issue'],
+  PIECE_OF_ACTIVE_RUN: [409, 'This issue is a piece of an active run'],
   PLAN_REVISION_CHANGED: [409, 'The plan revision has changed'],
   PLAN_DECISION_CLOSED: [409, 'The plan decision is closed'],
   ACTION_UNAVAILABLE: [409, 'The action is not available'],

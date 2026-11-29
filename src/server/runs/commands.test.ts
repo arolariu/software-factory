@@ -199,7 +199,7 @@ it('returns PIECE_BUSY while the implementer is active', () => {
   expect(store.pieces(runId)[0]).toMatchObject({ state: 'in_review', blocker: null });
 });
 
-it('restarts a closed piece and unblocks the pieces that depend on it', () => {
+it('restarts a closed piece as a new attempt and unblocks the pieces that depend on it', () => {
   const { clock, store, commands } = fixture();
   const runId = working(store);
   store.updatePiece(runId, 'p1', {
@@ -210,23 +210,34 @@ it('restarts a closed piece and unblocks the pieces that depend on it', () => {
   store.updatePiece(runId, 'p2', { blocker: 'prerequisite_closed' });
   clock.now = 3_000;
   commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
+  // The replacement is attempt 4, whatever happened to attempt 3, so none of its effects repeat the closed pull request's.
   expect(store.pieces(runId)).toMatchObject([
     {
       pieceId: 'p1', state: 'filed', blocker: null, issueNumber: 57, prNumber: null, prUrl: null, headSha: null, headRef: null,
       roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
-      assignedAt: 1_200, attempts: 2,
+      assignedAt: 1_200, attempts: 3,
     },
     { pieceId: 'p2', state: 'blocked', blocker: null },
   ]);
   expect(store.run(runId)?.nextPollAt).toBe(3_000);
+  // The closed pull request stays in the piece's history; a replay adds nothing and starts no other attempt.
+  const pr61 = { number: 61, url: 'https://github.com/org/repo/pull/61' };
+  expect(store.closedPrs(runId)).toEqual(new Map([['p1', [pr61]]]));
+  commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
+  expect(store.pieces(runId)[0]?.attempts).toBe(3);
+  store.updatePiece(runId, 'p1', { state: 'closed', prNumber: 64, prUrl: 'https://github.com/org/repo/pull/64', headSha: 'def456' });
+  commands.act(alice, runId, { requestId: 'action-2', action: 'retry_piece', pieceId: 'p1' });
+  expect(store.closedPrs(runId)).toEqual(new Map([['p1', [pr61, { number: 64, url: 'https://github.com/org/repo/pull/64' }]]]));
+  expect(store.pieces(runId)[0]?.attempts).toBe(4);
 });
 
-it('keeps the pull request of a failed piece it retries', () => {
+it('keeps the pull request and the attempt of a failed piece it retries', () => {
   const { store, commands } = fixture();
   const runId = working(store);
-  store.updatePiece(runId, 'p1', { state: 'failed', prNumber: 61, headSha: 'abc123', roundsUsed: 1 });
+  store.updatePiece(runId, 'p1', { state: 'failed', prNumber: 61, headSha: 'abc123', roundsUsed: 1, attempts: 1 });
   commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
-  expect(store.pieces(runId)[0]).toMatchObject({ state: 'filed', prNumber: 61, headSha: 'abc123', roundsUsed: 1 });
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'filed', prNumber: 61, headSha: 'abc123', roundsUsed: 1, attempts: 1 });
+  expect(store.closedPrs(runId)).toEqual(new Map());
 });
 
 it('retries planning from scratch', () => {
@@ -341,13 +352,18 @@ it('refuses an action that is not available with ACTION_UNAVAILABLE', () => {
   expect(() => commands.act(alice, runId, { requestId: 'action-5', action: 'retry_piece', pieceId: 'p1' })).toThrow('ACTION_UNAVAILABLE');
 });
 
-it('stops a run with a new operation each time', () => {
+it('stops a run with a new operation each time, each one readable as a stop', () => {
   const { clock, store, commands } = fixture();
   const { runId } = awaiting(store);
   clock.now = 5_000;
-  expect(commands.stop(alice, runId)).toEqual({ operationId: 'operation-1' });
+  const first = commands.stop(alice, runId);
+  expect(first).toEqual({ operationId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   expect(store.run(runId)).toMatchObject({ state: 'stopping', nextPollAt: 5_000 });
-  expect(commands.stop(alice, runId)).toEqual({ operationId: 'operation-2' });
+  const second = commands.stop(alice, runId);
+  expect(second.operationId).not.toBe(first.operationId);
+  for (const { operationId } of [first, second]) {
+    expect(store.operation(operationId)).toEqual({ requesterId: 'alice', kind: 'stop', runId });
+  }
   store.transition(runId, ['stopping'], 'stopped');
   expect(() => commands.stop(alice, runId)).toThrow('ACTION_UNAVAILABLE');
 });

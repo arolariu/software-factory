@@ -9,11 +9,12 @@ import { isTerminal, pieceActions, runActions, type Availability } from './state
 import { runStates, type PieceRecord, type RunRecord } from './types.js';
 
 const nonterminal = runStates.filter((state) => !isTerminal(state));
-// A closed piece starts over: its pull request, review rounds and checks no longer apply.
-const reopened = {
+// A closed piece starts over as a new attempt: its pull request, review rounds and checks no longer apply, and the replacement's
+// effects get subjects of their own rather than resuming whatever the previous attempt left uncertain.
+const reopened = (piece: PieceRecord) => ({
   prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null,
-  checksTotal: null, checksWaitStartedAt: null,
-} as const;
+  checksTotal: null, checksWaitStartedAt: null, attempts: piece.attempts + 1,
+});
 const accepted = ({ runId }: Receipt): ApiDto<'runAccepted'> => ({ runId, state: 'planning' });
 // The engine parks a run once every remaining piece needs the requester. Acting on a piece lets the engine look again, and the
 // engine parks the run again if it is still stuck.
@@ -67,7 +68,11 @@ export function createRunCommands(deps: {
   }
 
   function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[]): void {
-    store.updatePiece(run.id, piece.pieceId, { state: 'filed', blocker: null, ...(piece.state === 'closed' && reopened) });
+    // A closed pull request stays in the piece's history once the piece starts over on a replacement.
+    if (piece.state === 'closed' && piece.prNumber !== null && piece.prUrl !== null) {
+      store.appendClosedPr(run.id, piece.pieceId, { number: piece.prNumber, url: piece.prUrl });
+    }
+    store.updatePiece(run.id, piece.pieceId, { state: 'filed', blocker: null, ...(piece.state === 'closed' && reopened(piece)) });
     for (const dependent of pieces) {
       if (dependent.blocker === 'prerequisite_closed' && dependent.dependsOn.includes(piece.pieceId)) {
         store.updatePiece(run.id, dependent.pieceId, { blocker: null });
@@ -142,13 +147,15 @@ export function createRunCommands(deps: {
         if (parked(run)) store.resume(runId);
       });
     },
+    // A stop carries no request ID, so each one is a new request with its own operation.
     stop(requester: Requester, runId: string): ApiDto<'operationAccepted'> {
-      store.atomic(() => {
+      return store.atomic(() => {
         owned(requester, runId);
         if (!store.transition(runId, nonterminal, 'stopping')) throw new ApiFailure('ACTION_UNAVAILABLE');
         store.schedule(runId, now());
+        const { operationId } = store.recordRequest(requester.id, `stop:${newId()}`, 'stop', fingerprint('stop', runId, {}), runId);
+        return { operationId };
       });
-      return { operationId: newId() };
     },
   };
 }

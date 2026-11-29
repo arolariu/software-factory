@@ -97,6 +97,7 @@ CREATE TABLE run_pieces (
   checks_wait_started_at INTEGER,
   assigned_at INTEGER,
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  closed_prs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(closed_prs) AND json_type(closed_prs) = 'array'),
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (run_id, piece_id),
   UNIQUE (run_id, ordinal),

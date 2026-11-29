@@ -14,6 +14,7 @@ import { createRunReads } from './reads.js';
 import { createWorkMode } from './work-modes.js';
 
 export interface RunsOptions { settings(): TeamRunSettings }
+type IssueRow = ApiDto<'issue'>['issue'];
 
 const noDefaults: ApiDto<'runDefaults'> = { workMode: null, implementerModel: null, reviewerModel: null };
 
@@ -40,7 +41,8 @@ export function createRuns(deps: {
   const capabilities = createRunCapabilities({
     settings: options.settings, access: identity.readGrant, copilotAccounts: identity.copilotAccounts, models,
     connection: (requester, connectionId) => identity.repositoryContext(connectionId, requester),
-    portsFor: access.forRequester, defaults: (requester) => store.runDefaults(requester.id), now,
+    portsFor: access.forRequester, defaults: (requester) => store.runDefaults(requester.id),
+    activePieces: (repoId) => store.activePiecesIn(repoId), now,
   });
   const commands = createRunCommands({ store, effects, capabilities, access: identity.readGrant, requestKey, now });
   const reads = createRunReads({ store, effects, access: identity.readGrant, cursorKey, now });
@@ -73,11 +75,20 @@ export function createRuns(deps: {
     port,
     runNext: engine.runNext,
     recoverInterrupted: engine.recoverInterrupted,
-    // undefined while runs aren't offered on the connection; otherwise the issue's active run, or null.
-    issueRunId(requester: Requester, connectionId: string, workItemKey: string): string | null | undefined {
-      const connection = capabilities.offered(requester, connectionId) ? identity.repositoryContext(connectionId, requester) : undefined;
-      return connection && reads.activeRunId(requester, connection.repoId, workItemKey);
+    // Names each issue's nonterminal run and keeps Start run from an issue that has one or is a piece of one. An issue says
+    // `run: null` only where runs are offered on the connection, so the portal offers Start run only there.
+    issueRows(requester: Requester, connectionId: string): (row: IssueRow) => IssueRow {
+      const connection = identity.repositoryContext(connectionId, requester);
+      if (!connection) return (row) => row;
+      const offered = capabilities.offered(requester, connectionId);
+      const relate = reads.issueRuns(requester, connectionId, connection.repoId);
+      return (row) => {
+        const found = relate(row.key);
+        const run = found?.run ?? (offered ? null : undefined);
+        return { ...row, ...(run !== undefined && { run }), ...(found && { launch: { available: false, reasonCode: found.reasonCode } }) };
+      };
     },
+    operation: reads.operation,
     activeSessions: reads.activeSessions,
     statistics: reads.statistics,
   };

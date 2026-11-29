@@ -46,10 +46,12 @@ const account = object({
   state: names('connected', 'needs_auth'), entitlement: names('verified', 'unavailable', 'unverified'),
 });
 const person = object({ id, displayName: text });
+// The nonterminal run an issue belongs to, as its parent issue or as one of its pieces' sub-issues.
+const issueRun = object({ runId: id, relation: names('parent', 'piece') });
 const issueRow = object({
   key: id, title: text, url, state: names('open', 'closed'), author: nullable(person), createdAt: at,
   assignees: Type.Array(person), revision: nullable(id), taskId: nullable(id),
-  linkedPr: nullable(object({ key: id, url })), launch: availability, runId: Type.Optional(nullable(id)),
+  linkedPr: nullable(object({ key: id, url })), launch: availability, run: Type.Optional(nullable(issueRun)),
 });
 const bodyText = object({ format: names('text', 'markdown', 'html'), content: text });
 const checkCounts = {
@@ -71,8 +73,9 @@ const terminalTaskState = names('completed', 'stopped', 'failed');
 const workMode = names('github_managed', 'factory_managed');
 const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review',
   'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed');
-const pieceState = names('pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged',
-  'closed', 'failed', 'needs_recovery');
+const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged', 'closed', 'failed',
+  'needs_recovery'] as const;
+const pieceState = names(...pieceStates);
 const pieceBlocker = names('implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
   'prerequisite_closed', 'workflow_approval', 'deployment_approval');
 const agentState = names('queued', 'in_progress', 'completed', 'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled');
@@ -85,10 +88,20 @@ const planRevision = object({
   decision: nullable(names('approve', 'request_changes', 'reject')), feedback: nullable(text),
 });
 const runUsage = object({ aiCredits: nullable(credits), premiumRequests: nullable(credits), unmeasuredSessions: count });
+// A run's pieces counted by state; a state no piece is in may be left out.
+const pieceCounts = Type.Partial(
+  Type.Object(Object.fromEntries(pieceStates.map((state) => [state, count])) as Record<(typeof pieceStates)[number], typeof count>),
+  { additionalProperties: false },
+);
 const runRow = object({
-  runId: id, connectionId: id, repoId: id, workItemKey: id, title: text, issueUrl: url, state: runState, workMode,
-  createdAt: at, updatedAt: at, pieces: object({ total: count, ready: count, merged: count }), usage: runUsage,
+  runId: id, workItemKey: id, title: text, issueUrl: url, state: runState, workMode, pieceCounts, liveSessions: count,
+  usage: object({ measured: nullable(credits), unmeasuredSessions: count }), updatedAt: at,
 });
+const sessionRole = names('planner', 'implementer', 'reviewer');
+const sessionOwner = Type.Union([
+  object({ kind: Type.Literal('task'), taskId: id }),
+  object({ kind: Type.Literal('run'), runId: id, pieceId: nullable(id), role: sessionRole }),
+]);
 const runDefaultsBody = object({ workMode: nullable(workMode), implementerModel: nullable(modelName), reviewerModel: nullable(modelName) });
 
 export const ApiSchemas = {
@@ -168,7 +181,7 @@ export const ApiSchemas = {
     object({ headRevision: id, ...checkCounts.unavailable, items: Type.Null() }),
   ]),
   operation: object({
-    id, kind: names('sync_connection', 'remove_connection', 'task_input', 'archive_task'),
+    id, kind: names('sync_connection', 'remove_connection', 'task_input', 'archive_task', 'plan_decision', 'run_action', 'stop_run'),
     state: names('queued', 'running', 'completed', 'partial', 'failed', 'needs_recovery'),
     problemCode: nullable(reasonCode),
     sources: Type.Optional(Type.Array(object({
@@ -179,10 +192,13 @@ export const ApiSchemas = {
   tasks: page(task),
   activeSessions: object({
     repositories: Type.Array(object({ id, name: nonempty, provider })),
+    // A run session names its piece's sub-issue, or the parent issue for the planner. A run's row also names its connection,
+    // where the portal shows the run.
     sessions: Type.Array(object({
-      ...taskFields, state: sessionState,
-      blocker: nullable(names('repo_auth', 'copilot_auth', 'recovery', 'plan_approval', 'checks_approval', 'agent_waiting')),
-      runId: Type.Optional(id), role: Type.Optional(names('planner', 'implementer', 'reviewer')), connectionId: Type.Optional(id),
+      sessionId: id, owner: sessionOwner, repoId: id, workItemKey: id, title: nullable(text), issueUrl: nullable(url), state: sessionState,
+      blocker: nullable(names('repo_auth', 'copilot_auth', 'recovery', 'plan_approval', 'checks_approval', 'deployment_approval',
+        'agent_waiting')),
+      connectionId: Type.Optional(id),
     })),
   }),
   unlinkedSessions: availablePage(object({ id, runtimeKind: runtime, title: nullable(text), url: nullable(url) })),
@@ -270,10 +286,12 @@ export const ApiSchemas = {
       })),
       // What the factory noted about why the implementer or the reviewer failed, such as the error GitHub reported.
       blockerNote: nullable(text),
+      // The piece's pull requests that were closed without merging, oldest first; a replacement closes the same sub-issue.
+      previousPrs: Type.Array(object({ number: count, url })),
       actions: object({ retryPiece: availability, retryReview: availability }),
     })),
     sessions: Type.Array(object({
-      id, role: names('planner', 'implementer', 'reviewer'), pieceId: nullable(id), model: modelName,
+      id, role: sessionRole, pieceId: nullable(id), model: modelName,
       state: nullable(agentState), observedAt: nullable(at), url: nullable(url),
       usage: nullable(object({ source: names('tasks_api', 'sdk'), aiCredits: nullable(credits), premiumRequests: nullable(credits) })),
     })),

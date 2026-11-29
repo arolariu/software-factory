@@ -84,8 +84,8 @@ function fixtures() {
     })),
   };
   const operations = {
-    read: vi.fn(() => ({
-      id: 'remove-one', kind: 'remove_connection' as const, state: 'completed' as const, problemCode: null,
+    read: vi.fn((): ApiDto<'operation'> => ({
+      id: 'remove-one', kind: 'remove_connection', state: 'completed', problemCode: null,
     })),
     authorizeEffect: vi.fn((): void => undefined),
     sync: vi.fn(() => ({ operationId: 'sync-one' })),
@@ -407,10 +407,8 @@ it('never leaks invalid output, invalid receipts, or upstream error strings', as
 
 const noRunDefaults = { workMode: null, implementerModel: null, reviewerModel: null };
 const runRow = {
-  runId: 'run:1', connectionId: 'c', repoId: 'repo-1', workItemKey: '42', title: 'Sample', issueUrl: issue.url,
-  state: 'planning' as const, workMode: 'factory_managed' as const, createdAt: '2026-11-26T21:32:00Z',
-  updatedAt: '2026-11-26T21:32:00Z', pieces: { total: 0, ready: 0, merged: 0 },
-  usage: { aiCredits: null, premiumRequests: null, unmeasuredSessions: 0 },
+  runId: 'run:1', workItemKey: '42', title: 'Sample', issueUrl: issue.url, state: 'planning' as const, workMode: 'factory_managed' as const,
+  pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 }, updatedAt: '2026-11-26T21:32:00Z',
 };
 const startRunBody = { startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed' };
 const approval = { requestId: 'decision-1', revision: 1, decision: 'approve' };
@@ -509,6 +507,23 @@ it('returns 202 with Location for starts, decisions, actions and stop', async ()
   expect(busy.statusCode).toBe(409);
   expect(busy.json()).toMatchObject({ code: 'PIECE_BUSY' });
   expect(busy.headers.location).toBeUndefined();
+  runs.start.mockImplementationOnce(() => { throw new ApiFailure('PIECE_OF_ACTIVE_RUN'); });
+  const piece = await send(start);
+  expect(piece.statusCode).toBe(409);
+  expect(piece.json()).toMatchObject({ status: 409, code: 'PIECE_OF_ACTIVE_RUN', title: 'This issue is a piece of an active run' });
+  expect(piece.headers.location).toBeUndefined();
+});
+
+it('reads a run command as an operation of its own kind', async () => {
+  const f = fixtures();
+  const app = await server({ ...f, runs: runFixtures() });
+  for (const kind of ['plan_decision', 'run_action', 'stop_run'] as const) {
+    f.operations.read.mockReturnValueOnce({ id: 'op:1', kind, state: 'completed', problemCode: null });
+    const response = await app.inject({ url: '/api/operations/op%3A1', headers: { cookie } });
+    expect(response.statusCode, kind).toBe(200);
+    expect(response.json()).toEqual({ id: 'op:1', kind, state: 'completed', problemCode: null });
+  }
+  expect(f.operations.read).toHaveBeenCalledWith(requester, 'op:1');
 });
 
 it('rejects request_changes without feedback with 400', async () => {

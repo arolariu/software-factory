@@ -25,6 +25,7 @@ import { createRuns, type RunsOptions } from '../runs/module.js';
 
 export interface IdentityFiles { configFile: string; keyFile: string }
 type LaunchOptions = LaunchRuntime | { approvedTarget: TrialTarget; probe?: typeof probeCloudTaskWithSdk };
+type IssueRow = ApiDto<'issue'>['issue'];
 
 const workerIntervalMs = 500;
 
@@ -171,10 +172,19 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
     return describe(requester, id, query);
   }
-  // An open issue names its active run, or null, wherever runs are offered on its connection.
-  function withRun(requester: Requester, connectionId: string, key: string, result: ApiDto<'issue'>): ApiDto<'issue'> {
-    const runId = result.issue.state === 'open' ? teamRuns?.issueRunId(requester, connectionId, key) : undefined;
-    return runId === undefined ? result : { ...result, issue: { ...result.issue, runId } };
+  // Names each issue's nonterminal run wherever team runs are served, and keeps Start run from an issue that has one.
+  function withRuns(requester: Requester, connectionId: string): (row: IssueRow) => IssueRow {
+    return teamRuns?.issueRows(requester, connectionId) ?? ((row) => row);
+  }
+  // An open GitHub issue offers the trial's task launch, and names its task, wherever the trial launches tasks.
+  function withTask(requester: Requester, connectionId: string, key: string, issue: IssueRow): IssueRow {
+    if (!launchRuntime?.describe || issue.state !== 'open') return issue;
+    const connection = identity.repositoryContext(connectionId, requester);
+    if (connection?.provider !== 'github' || connection.target.host !== 'github.com') return issue;
+    const association = taskReads.issueTask(requester, connectionId, key);
+    const launch = association.busy ? { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' }
+      : taskOptions(requester, connectionId, {}).launch;
+    return { ...issue, taskId: association.taskId, launch };
   }
   // Run sessions join the task sessions, and name any repository the task summary leaves out.
   function activeSessions(requester: Requester): ApiDto<'activeSessions'> {
@@ -196,15 +206,14 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     modules: {
       identity: { ...identity, ...(catalog && { copilotCatalog: catalog }) },
       repositories: {
-        connections: identity.connections, issues: repositories.issues,
+        connections: identity.connections,
+        issues(requester, id, query) {
+          const snapshot = repositories.issues(requester, id, query);
+          return snapshot.items === null ? snapshot : { ...snapshot, items: snapshot.items.map(withRuns(requester, id)) };
+        },
         async issue(requester, id, key, query) {
-          const result = withRun(requester, id, key, await repositories.issue(requester, id, key, query));
-          if (!launchRuntime?.describe || result.issue.state !== 'open') return result;
-          const connection = identity.repositoryContext(id, requester);
-          if (connection?.provider !== 'github' || connection.target.host !== 'github.com') return result;
-          const association = taskReads.issueTask(requester, id, key);
-          const launch = association.busy ? { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' } : taskOptions(requester, id, {}).launch;
-          return { ...result, issue: { ...result.issue, taskId: association.taskId, launch } };
+          const result = await repositories.issue(requester, id, key, query);
+          return { ...result, issue: withRuns(requester, id)(withTask(requester, id, key, result.issue)) };
         },
         pullRequests: repositories.pullRequests, checks: repositories.checks, closeIssue: disabled,
       },
@@ -224,7 +233,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         start: launcher?.reserve ?? disabled,
       },
       operations: {
-        read: repositories.read, sync: repositories.sync, input: disabled, archive: disabled, remove: disabled,
+        // A run command's operation is the runs module's; every other operation is a repository's.
+        read: (requester, id) => teamRuns?.operation(requester, id) ?? repositories.read(requester, id),
+        sync: repositories.sync, input: disabled, archive: disabled, remove: disabled,
         authorizeEffect(requester, effect) {
           if (!('connectionId' in effect) || !identity.connections(requester).items.some(({ id }) => id === effect.connectionId)) {
             throw new ApiFailure('NOT_FOUND');

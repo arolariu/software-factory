@@ -26,7 +26,7 @@ afterEach(async () => {
 const issue: ApiDto<'issue'>['issue'] = {
   key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
   createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
-  launch: { available: true }, runId: null,
+  launch: { available: true }, run: null,
 };
 const available = { available: true } as const;
 const unavailable = (reasonCode: string) => ({ available: false, reasonCode }) as const;
@@ -195,11 +195,14 @@ it.each([
   expect(bodies[1]).toBe(bodies[0]);
 });
 
-it('shows RUN_ALREADY_ACTIVE as text', async () => {
-  const { onStarted } = launch(runOptions(), () => Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 }));
+it.each([
+  ['RUN_ALREADY_ACTIVE', 'A run is already active for this issue.'],
+  ['PIECE_OF_ACTIVE_RUN', 'This issue is a piece of an active run.'],
+] as const)('shows %s as text', async (code, text) => {
+  const { onStarted } = launch(runOptions(), () => Response.json({ code }, { status: 409 }));
   await startButton().click();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('A run is already active for this issue.');
-  expect(target.textContent).not.toContain('RUN_ALREADY_ACTIVE');
+  await expect.element(page.getByRole('alert')).toHaveTextContent(text);
+  expect(target.textContent).not.toContain(code);
   expect(target.textContent).not.toContain('Retry start');
   expect(onStarted).not.toHaveBeenCalled();
 });

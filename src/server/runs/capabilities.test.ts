@@ -4,7 +4,8 @@ import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import type { RunDefaults } from '../persistence/run-store.js';
-import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
+import { createRunCapabilities, type ActivePiece, type CatalogModel, type RunConnection } from './capabilities.js';
+import { marker } from './instructions.js';
 import { RunAccessLost, type GitHubPort, type IssueInfo, type RunPorts } from './types.js';
 
 const requester = { id: 'alice' };
@@ -47,6 +48,7 @@ function world() {
     assignable: true,
     issue: issue as IssueInfo | null,
     defaults: undefined as RunDefaults | undefined,
+    pieces: [] as ActivePiece[],
     clock: 0,
     calls: [] as string[],
   };
@@ -91,6 +93,7 @@ function world() {
       return ports;
     },
     defaults: () => state.defaults,
+    activePieces: (repoId) => repoId === 'repo' ? state.pieces : [],
     now: () => state.clock,
   });
   return { state, capabilities };
@@ -373,6 +376,21 @@ it('refuses a repository that no longer matches the connection', async () => {
   const { state, capabilities } = world();
   state.repository = { ...state.repository, id: '9' };
   await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('ACCESS_DENIED');
+});
+
+it("refuses an issue that is a piece of an active run, by the run's records or by the piece's marker", async () => {
+  const { state, capabilities } = world();
+  const admit = () => capabilities.admit(requester, 'conn', start());
+  state.pieces = [{ runId: 'run-7', pieceId: 'p1', issueNumber: 41 }, { runId: 'run-7', pieceId: 'p2', issueNumber: 42 }];
+  await expect(admit()).rejects.toThrow('PIECE_OF_ACTIVE_RUN');
+  // A piece whose issue the run hasn't recorded yet is known by the marker it was filed with.
+  state.pieces = [{ runId: 'run-7', pieceId: 'p2', issueNumber: null }];
+  state.issue = { ...issue, body: `Scope\n\n${marker('run-7', 'issue:p2')}` };
+  await expect(admit()).rejects.toThrow('PIECE_OF_ACTIVE_RUN');
+  for (const body of [`Scope\n\n${marker('run-8', 'issue:p2')}`, `Scope\n\n${marker('run-7', 'issue:p3')}`, 'Mentions issue:p2.']) {
+    state.issue = { ...issue, body };
+    await expect(admit(), body).resolves.toMatchObject({ workItemKey: '42', parentIssueNumber: 42 });
+  }
 });
 
 it('offers runs only when they are on, on github.com and allowlisted', () => {

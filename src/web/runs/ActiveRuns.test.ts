@@ -28,15 +28,15 @@ const closed = { available: false, reasonCode: 'NOT_AWAITING_APPROVAL' } as cons
 
 function row(runId: string, patch: Partial<Row> = {}): Row {
   return {
-    runId, connectionId: 'r.1', repoId: 'repo-1', workItemKey: '42', title: 'Fix pagination on large imports',
-    issueUrl: 'https://github.com/org/repo/issues/42', state: 'working', workMode: 'factory_managed', createdAt: at, updatedAt: at,
-    pieces: { total: 3, ready: 1, merged: 0 }, usage: { aiCredits: 41.2, premiumRequests: null, unmeasuredSessions: 0 }, ...patch,
+    runId, workItemKey: '42', title: 'Fix pagination on large imports', issueUrl: 'https://github.com/org/repo/issues/42',
+    state: 'working', workMode: 'factory_managed', pieceCounts: { ready: 1, implementing: 2 }, liveSessions: 2,
+    usage: { measured: 41.2, unmeasuredSessions: 0 }, updatedAt: at, ...patch,
   };
 }
 
 const searchRun = row('run-2', {
   workItemKey: '43', title: 'Index search', state: 'awaiting_approval', workMode: 'github_managed',
-  usage: { aiCredits: 3, premiumRequests: 2, unmeasuredSessions: 1 },
+  usage: { measured: 3, unmeasuredSessions: 1 },
 });
 
 function detailOf(run: Row): ApiDto<'runDetail'> {
@@ -82,7 +82,7 @@ it('lists runs with work mode, state and usage', async () => {
   await expect.element(pagination.getByText('41.2 credits')).toBeVisible();
   const search = runItem('#43 Index search');
   await expect.element(search.getByText('GitHub-managed · Awaiting your approval')).toBeVisible();
-  await expect.element(search.getByText('3 credits · 2 premium requests (1 session not measured)')).toBeVisible();
+  await expect.element(search.getByText('3 credits (1 session not measured)')).toBeVisible();
   await expect.element(runButton('#42 Fix pagination on large imports')).toHaveAttribute('aria-expanded', 'false');
   await expect.element(runButton('#43 Index search')).toHaveAttribute('aria-expanded', 'false');
   expect(page.getByRole('list', { name: 'Active runs' }).getByRole('listitem').elements()).toHaveLength(2);
@@ -90,7 +90,7 @@ it('lists runs with work mode, state and usage', async () => {
 });
 
 it('shows Usage not measured instead of zero', async () => {
-  list([{ items: [row('run-1', { usage: { aiCredits: null, premiumRequests: null, unmeasuredSessions: 2 } })], nextCursor: null }]);
+  list([{ items: [row('run-1', { usage: { measured: null, unmeasuredSessions: 2 } })], nextCursor: null }]);
   await expect.element(page.getByText('Usage not measured (2 sessions)')).toBeVisible();
   expect(target.textContent).not.toMatch(/\b0 credits/);
 });

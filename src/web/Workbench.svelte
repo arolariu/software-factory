@@ -7,11 +7,13 @@
   import { accessProblem, problemCode, readPortal, requestVersion } from './portal-read.js';
   import IssueTaskLaunch, { type StartAttempt } from './IssueTaskLaunch.svelte';
   import ActiveRuns from './runs/ActiveRuns.svelte';
+  import { reasonText } from './runs/labels.js';
   import RunLaunch from './runs/RunLaunch.svelte';
   import { readRuns } from './runs/run-api.js';
 
   type Connection = ApiDto<'connections'>['items'][number];
   type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;
+  type IssueRow = ApiDto<'issue'>['issue'];
   const readLocation = (url: URL) => {
     const path = url.pathname.split('/');
     const kind = path[3] === 'pull-requests' ? 'pull-requests' as const : path[3] === 'runs' ? 'runs' as const : 'issues' as const;
@@ -22,6 +24,9 @@
   const closed = $derived(view.closed);
   const filter = $derived(closed ? 'closed' : kind === 'issues' ? 'open' : 'active');
   const repoPath = (id: string) => `/connections/${encodeURIComponent(id)}`;
+  const runPath = (id: string, runId: string) => `${repoPath(id)}/runs?${new URLSearchParams({ run: runId })}`;
+  const runCodes = new Set(['RUN_ALREADY_ACTIVE', 'PIECE_OF_ACTIVE_RUN']);
+  const uid = $props.id();
   let repos = $state<Connection[]>([]);
   let selected = $state<Connection>();
   let snapshot = $state<Snapshot>();
@@ -59,6 +64,13 @@
 
   function message(error: unknown) {
     return problems[accessProblem(error) ?? problemCode(error) ?? ''] ?? 'Could not load repository data. Try again.';
+  }
+
+  // Why an issue can't start a run because of the run it belongs to, and that run when it is the requester's to open.
+  function runBlock(issue: IssueRow): { code: string; runId: string | null } | null {
+    if (issue.run) return { code: issue.run.relation === 'parent' ? 'RUN_ALREADY_ACTIVE' : 'PIECE_OF_ACTIVE_RUN', runId: issue.run.runId };
+    const code = issue.launch.available ? null : issue.launch.reasonCode;
+    return code !== null && runCodes.has(code) ? { code, runId: null } : null;
   }
 
   async function list(repo: Connection, cursor?: string) {
@@ -304,7 +316,7 @@
         {#each snapshot.items as row (row.key)}
           <li class:expanded={expanded === row.key}>
             <div class="row" class:issue-columns={kind === 'issues'}>
-              <span class="record-ref">{`#${row.key}`}</span>
+              <span class="record-ref" id={`${uid}-ref-${row.key}`}>{`#${row.key}`}</span>
               {#if 'sourceBranch' in row}
                 <a class="pr-title" href={row.url} target="_blank" rel="noreferrer">{row.title}</a>
                 <span class="meta">{`${row.sourceBranch} to ${row.targetBranch}`}</span>
@@ -315,13 +327,23 @@
                 </div>
                 <span class="meta" data-numeric>{row.checks?.total == null ? 'Checks unavailable' : row.checks.total === 0 ? 'No checks' : `${row.checks.passed}/${row.checks.total} passed`}</span>
               {:else}
+                {@const block = runBlock(row)}
                 <button class="title" type="button" aria-expanded={expanded === row.key} onclick={() => void openIssue(repo, row.key)}>
                   <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
-                  <span>{row.title}</span>
+                  <span id={`${uid}-issue-${row.key}`}>{row.title}</span>
                 </button>
                 <span class="meta"><span class="metadata-term">Author: </span>{row.author?.displayName ?? 'Unknown author'}</span>
                 <span class="meta"><span class="metadata-term">Opened: </span><time datetime={row.createdAt}>{row.createdAt.slice(0, 10)}</time></span>
                 <span class="meta"><span class="metadata-term">Assigned to: </span>{row.assignees.map((person) => person.displayName).join(', ') || 'Unassigned'}</span>
+                {#if block}
+                  <p class="row-run">
+                    {reasonText(block.code)}
+                    {#if block.runId}
+                      <a onclick={navigate} href={runPath(repo.id, block.runId)}
+                        aria-describedby={`${uid}-ref-${row.key} ${uid}-issue-${row.key}`}>View run</a>
+                    {/if}
+                  </p>
+                {/if}
               {/if}
             </div>
             {#if expanded === row.key}
@@ -330,18 +352,18 @@
                 {#if detail}
                   {@render providerText(detail.description)}
                   {#if detail.issue?.state === 'open'}
-                    {@const runId = startedRunId ?? detail.issue.runId}
-                    {#if runId === undefined}
-                      <IssueTaskLaunch issue={detail.issue} connectionId={repo.id} attempts={startAttempts} lifetime={lifetime.signal}
-                        onAccessLost={(error) => clearAccess(error, repo)} />
-                    {:else if runId === null}
+                    {@const block = startedRunId ? { code: 'RUN_ALREADY_ACTIVE', runId: startedRunId } : runBlock(detail.issue)}
+                    {#if block}
+                      <div class="run-notice">
+                        <p role="status">{reasonText(block.code)}</p>
+                        {#if block.runId}<a onclick={navigate} href={runPath(repo.id, block.runId)}>View run</a>{/if}
+                      </div>
+                    {:else if detail.issue.run === null}
                       <RunLaunch issue={detail.issue} connectionId={repo.id} lifetime={lifetime.signal}
                         onStarted={(id) => { startedRunId = id; }} onAccessLost={(error) => clearAccess(error, repo)} />
                     {:else}
-                      <div class="run-notice">
-                        <p role="status">A run is active on this issue.</p>
-                        <a onclick={navigate} href={`${repoPath(repo.id)}/runs?${new URLSearchParams({ run: runId })}`}>View run</a>
-                      </div>
+                      <IssueTaskLaunch issue={detail.issue} connectionId={repo.id} attempts={startAttempts} lifetime={lifetime.signal}
+                        onAccessLost={(error) => clearAccess(error, repo)} />
                     {/if}
                   {/if}
                   {#each detail.comments.items as comment (comment.id)}
@@ -409,6 +431,7 @@
   .comment { border-block-start: 1px solid var(--line); }
   .run-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .75rem; margin-block: .65rem; padding-block-start: .65rem; border-block-start: 1px solid var(--line); }
   .run-notice p { margin: 0; }
+  .row-run { grid-column: 2 / -1; margin: 0; color: var(--muted); font-size: .86rem; }
   .meta, .freshness { color: var(--muted); font-size: .86rem; }
   .metadata-term { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
   .freshness { margin: 0; padding: .45rem 1rem; }
@@ -417,6 +440,7 @@
     .register-head { display: none; }
     .row { display: flex; flex-wrap: wrap; }
     .title, .pr-title { flex: 1 0 calc(100% - 5rem); }
+    .row-run { flex-basis: 100%; }
     .metadata-term { position: static; width: auto; height: auto; clip-path: none; font-weight: 600; }
   }
   @media (prefers-reduced-motion: reduce) { .title svg { transition: none; } }

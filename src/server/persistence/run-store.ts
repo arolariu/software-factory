@@ -10,6 +10,7 @@ import {
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
 export interface Receipt { runId: string; operationId: string }
+export interface ClosedPr { number: number; url: string }
 export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attentionCode' | 'attentionNote' | 'pendingFeedback'
   | 'planCorrectionUsed' | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
@@ -180,6 +181,15 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const upsertDefaults = db.prepare(`INSERT INTO run_defaults (user_id,work_mode,implementer_model,reviewer_model,updated_at)
     VALUES (?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET work_mode=excluded.work_mode,
       implementer_model=excluded.implementer_model,reviewer_model=excluded.reviewer_model,updated_at=excluded.updated_at`);
+  const repositoryRuns = db.prepare<[string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND ${nonterminal} ORDER BY created_at,id`);
+  const repositoryPieces = db.prepare<[string], PieceRow>(`SELECT p.* FROM run_pieces p JOIN runs r ON r.id=p.run_id
+    WHERE r.repo_id=? AND r.${nonterminal} ORDER BY r.created_at,r.id,p.ordinal`);
+  const requestByOperation = db.prepare<[string], { requester_id: string; kind: RequestKind; run_id: string }>(
+    'SELECT requester_id,kind,run_id FROM run_requests WHERE operation_id=?');
+  const appendClosed = db.prepare(`UPDATE run_pieces SET closed_prs=json_insert(closed_prs,'$[#]',json(?)),updated_at=?
+    WHERE run_id=? AND piece_id=?`);
+  const closedPrRows = db.prepare<[string], { piece_id: string; closed_prs: string }>(
+    "SELECT piece_id,closed_prs FROM run_pieces WHERE run_id=? AND closed_prs<>'[]' ORDER BY ordinal");
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -337,6 +347,21 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     saveRunDefaults(userId: string, defaults: RunDefaults): void {
       upsertDefaults.run(userId, defaults.workMode, defaults.implementerModel, defaults.reviewerModel, now());
+    },
+    // The nonterminal runs in a repository and their pieces, whoever started them, oldest run first.
+    activeRunsIn(repoId: string): RunRecord[] { return repositoryRuns.all(repoId).map(toRun); },
+    activePiecesIn(repoId: string): PieceRecord[] { return repositoryPieces.all(repoId).map(toPiece); },
+    // The request a run command's operation ID was issued for.
+    operation(operationId: string): { requesterId: string; kind: RequestKind; runId: string } | undefined {
+      const row = requestByOperation.get(operationId);
+      return row && { requesterId: row.requester_id, kind: row.kind, runId: row.run_id };
+    },
+    // A pull request closed without merging stays in its piece's history, oldest first.
+    appendClosedPr(runId: string, pieceId: string, pr: ClosedPr): void {
+      appendClosed.run(JSON.stringify({ number: pr.number, url: pr.url }), now(), runId, pieceId);
+    },
+    closedPrs(runId: string): Map<string, ClosedPr[]> {
+      return new Map(closedPrRows.all(runId).map((row) => [row.piece_id, JSON.parse(row.closed_prs) as ClosedPr[]]));
     },
   };
 }

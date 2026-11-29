@@ -9,6 +9,7 @@ import { createRunStore } from '../persistence/run-store.js';
 import type { RunConnection } from './capabilities.js';
 import { pollMs } from './engine.js';
 import { createFakePorts } from './fake-ports.js';
+import { marker } from './instructions.js';
 import { createRuns } from './module.js';
 import type { Plan } from './types.js';
 
@@ -112,7 +113,7 @@ it('takes a factory-managed run from start to awaiting approval', async () => {
   expect(ports.state.sessions).toEqual([expect.objectContaining({ branch: 'main', model: 'gpt-5', reasoningEffort: 'high' })]);
   const detail = await runs.port.detail(alice, runId);
   expect(detail).toMatchObject({
-    run: { runId, connectionId: 'conn', repoId: 'repo', workItemKey: '42', state: 'awaiting_approval', workMode: 'factory_managed' },
+    run: { runId, workItemKey: '42', state: 'awaiting_approval', workMode: 'factory_managed' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
     plan: { revision: 1, summary: plan.summary, pieces: plan.pieces, decision: null },
@@ -120,7 +121,8 @@ it('takes a factory-managed run from start to awaiting approval', async () => {
   });
   expect(await runs.port.list(alice, 'conn', active)).toMatchObject({ items: [{ runId, state: 'awaiting_approval' }], nextCursor: null });
   expect(runs.activeSessions(alice)).toEqual([expect.objectContaining({
-    taskId: runId, runId, connectionId: 'conn', repoId: 'repo', state: 'waiting_input', blocker: 'plan_approval', role: 'planner',
+    sessionId: `${runId}:plan`, owner: { kind: 'run', runId, pieceId: null, role: 'planner' }, connectionId: 'conn', repoId: 'repo',
+    state: 'waiting_input', blocker: 'plan_approval',
   })]);
   expect(runs.statistics(alice)).toMatchObject({ active: 1, completed: 0, deliveredPrs: 0 });
   // A replayed start returns the same receipt, and the request ID can't start anything else.
@@ -204,18 +206,96 @@ it('holds active runs while team runs are off for them, and resumes them once th
   expect(await runs.port.detail(alice, github.runId)).toMatchObject({ run: { state: 'needs_attention' }, attention: { code: 'RUNS_DISABLED' } });
 });
 
-it('offers no runId when the setting is off', async () => {
+it("names an issue's run and closes Start run on it, and leaves issues alone where runs aren't offered", async () => {
   const world = fixture({ mode: 'off', repositories: new Set(['7']) });
   const { runs, state } = world;
-  expect(runs.issueRunId(alice, 'conn', '42')).toBeUndefined();
+  const row = (key: string) => ({
+    key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const, author: null,
+    createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+    launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+  });
+  expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual(row('42'));
+  expect(runs.issueRows(alice, 'gone')(row('42'))).toEqual(row('42'));
   state.settings = { mode: 'factory_managed', repositories: new Set(['7']) };
-  expect(runs.issueRunId(alice, 'conn', '42')).toBeNull();
-  expect(runs.issueRunId(alice, 'gone', '42')).toBeUndefined();
+  expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual({ ...row('42'), run: null });
   const runId = await awaitingApproval(world);
-  expect(runs.issueRunId(alice, 'conn', '42')).toBe(runId);
-  expect(runs.issueRunId(alice, 'conn', '43')).toBeNull();
+  await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
+  await runs.runNext();
+  const relate = runs.issueRows(alice, 'conn');
+  expect(relate(row('42'))).toEqual({
+    ...row('42'), run: { runId, relation: 'parent' }, launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
+  });
+  expect(relate(row('44'))).toEqual({
+    ...row('44'), run: { runId, relation: 'piece' }, launch: { available: false, reasonCode: 'PIECE_OF_ACTIVE_RUN' },
+  });
+  expect(relate(row('45'))).toEqual({ ...row('45'), run: null });
+  // Turning runs off still names the requester's run on its issues.
   state.settings = { mode: 'off', repositories: new Set(['7']) };
-  expect(runs.issueRunId(alice, 'conn', '42')).toBeUndefined();
+  expect(runs.issueRows(alice, 'conn')(row('43'))).toMatchObject({ run: { runId, relation: 'piece' } });
+  expect(runs.issueRows(alice, 'conn')(row('45'))).toEqual(row('45'));
+});
+
+it("reads the requester's run commands as completed operations", async () => {
+  const world = fixture();
+  const { runs } = world;
+  const runId = await awaitingApproval(world);
+  const decision = await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
+  const stop = await runs.port.stop(alice, runId);
+  const accepted = await runs.port.start(alice, 'conn', startRun());
+  expect(runs.operation(alice, decision.operationId))
+    .toEqual({ id: decision.operationId, kind: 'plan_decision', state: 'completed', problemCode: null });
+  expect(runs.operation(alice, stop.operationId)).toMatchObject({ kind: 'stop_run', state: 'completed' });
+  expect(accepted).toEqual({ runId, state: 'planning' });
+  expect(runs.operation({ id: 'mallory' }, stop.operationId)).toBeUndefined();
+  expect(runs.operation(alice, 'missing')).toBeUndefined();
+});
+
+// Acceptance: an account with models from only one family.
+it('reviews with the same family when the account enables no other, and says so before and after the start', async () => {
+  const world = fixture();
+  const { runs, state } = world;
+  state.catalog = {
+    models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('gpt-5-mini', 'enabled'),
+      catalogModel('claude-sonnet-4', 'disabled')],
+  } as ApiDto<'copilotCatalog'>;
+  const options = await runs.port.options(alice, 'conn', {});
+  expect(options.models.items.map(({ id, family }) => [id, family])).toEqual([['gpt-5', 'openai'], ['gpt-5-mini', 'openai']]);
+  expect(options.defaults).toEqual({ workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' } });
+  const { runId } = await runs.port.start(alice, 'conn', startRun());
+  expect((await runs.port.detail(alice, runId)).reviewer).toEqual({ model: 'gpt-5', reasoningEffort: null, sameFamily: true });
+  world.ports.state.issues.push({ ...world.ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43' });
+  const chosen = await runs.port.start(alice, 'conn', startRun({
+    startRequestId: 'start-2', workItemKey: '43', reviewer: { model: 'gpt-5-mini' },
+  }));
+  expect((await runs.port.detail(alice, chosen.runId)).reviewer).toEqual({ model: 'gpt-5-mini', reasoningEffort: null, sameFamily: true });
+});
+
+// Acceptance: a start on an issue that is a piece of an active run.
+it("refuses a start on a piece of an active run, by the run's records and by the piece's marker", async () => {
+  const world = fixture();
+  const { runs, ports } = world;
+  const runId = await awaitingApproval(world);
+  await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
+  // Before filing, the second piece's issue already exists with its marker, but the run hasn't recorded it.
+  const marked = ports.state.issues.find(({ number }) => number === 42)!;
+  ports.state.issues.push({ ...marked, number: 50, id: '100050', url: 'https://github.com/org/repo/issues/50',
+    body: `Document the cursor.\n\n${marker(runId, 'issue:p2')}` });
+  const start = (requestId: string, workItemKey: string) =>
+    Promise.resolve(runs.port.start(alice, 'conn', startRun({ startRequestId: requestId, workItemKey }))).catch((error: unknown) => error);
+  expect(await start('start-2', '50')).toMatchObject({ code: 'PIECE_OF_ACTIVE_RUN' });
+  await runs.runNext();
+  const filed = (await runs.port.detail(alice, runId)).pieces.map(({ id, issue }) => [id, issue?.number]);
+  expect(filed).toEqual([['p1', 51], ['p2', 52]]);
+  // Once filed, the run's records name the piece even if its issue no longer carries the marker.
+  const recorded = ports.state.issues.find(({ number }) => number === 51)!;
+  recorded.body = 'The marker was edited out.';
+  expect(await start('start-3', '51')).toMatchObject({ code: 'PIECE_OF_ACTIVE_RUN' });
+  expect(await start('start-4', '42')).toMatchObject({ code: 'RUN_ALREADY_ACTIVE' });
+  expect((await runs.port.list(alice, 'conn', active)).items.map(({ runId: id }) => id)).toEqual([runId]);
+  // A piece of a run that ended is free to start its own run.
+  await runs.port.stop(alice, runId);
+  createRunStore(world.db, () => world.clock.now).transition(runId, ['stopping'], 'stopped');
+  expect(await start('start-5', '51')).toMatchObject({ runId: expect.any(String), state: 'planning' });
 });
 
 it('offers only the enabled catalog models, and saves run defaults', async () => {
