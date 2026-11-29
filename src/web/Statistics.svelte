@@ -41,8 +41,8 @@
           <tbody>
             {#each stats.repositories as repo (repo.repoId)}
               <tr>
-                <th scope="row">{repo.repoId}</th>
-                <td>{repo.completed} <meter aria-label={`Completed tasks for ${repo.repoId}`} min="0" max={largest} value={repo.completed}></meter></td>
+                <th scope="row">{repo.name}</th>
+                <td>{repo.completed} <meter aria-label={`Completed tasks for ${repo.name}`} min="0" max={largest} value={repo.completed}></meter></td>
                 <td>{repo.stopped}</td><td>{repo.failed}</td><td>{repo.draftPrs}</td>
               </tr>
             {/each}

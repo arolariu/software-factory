@@ -141,7 +141,7 @@ it('uses terminal timestamps and preserves unknown usage instead of counting it 
     expect(Value.Check(ApiSchemas.statistics, stats)).toBe(true);
     expect(stats).toMatchObject({
       activeTasks: 3, completed: 1, failed: 1, stopped: 0, credits: { measured: 4, unmeasuredTasks: 4 },
-      repositories: [{ repoId: 'r', completed: 1 }],
+      repositories: [{ repoId: 'r', name: 'Published', completed: 1 }],
       weekly: [{ weekStart: '2026-11-23', completed: 1, credits: 4 }],
     });
     db.exec("INSERT INTO task_observations (task_id,terminal_at) VALUES ('older',1795737600000)");

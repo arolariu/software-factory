@@ -96,7 +96,7 @@ it('shows measured outcomes without treating unknown usage as zero', async () =>
       activeTasks: 2, completed: 12, failed: 1, stopped: 2, draftPrs: 7,
       credits: { measured: calls++ ? 10 : null, unmeasuredTasks: 3 },
       repositories: calls === 1 ? [] : [{
-        repoId: 'factory', activeTasks: 2, completed: 8, stopped: 1, failed: 1, draftPrs: 3,
+        repoId: 'r-catalog', name: 'contoso/catalog-api', activeTasks: 2, completed: 8, stopped: 1, failed: 1, draftPrs: 3,
         credits: { measured: 10, unmeasuredTasks: 3 },
       }], weekly: [
         { weekStart: '2026-11-23', completed: null, credits: 10 },
@@ -113,6 +113,9 @@ it('shows measured outcomes without treating unknown usage as zero', async () =>
   await vi.waitFor(() => expect(target.textContent).toContain('Measured credits: 10'));
   expect(target.textContent).toContain('2026-11-23 through 2026-11-30');
   expect(target.querySelector('meter')?.value).toBe(8);
+  await expect.element(page.getByRole('rowheader', { name: 'contoso/catalog-api', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('meter', { name: 'Completed tasks for contoso/catalog-api', exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('r-catalog');
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1080);
   await page.viewport(390, 720);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);

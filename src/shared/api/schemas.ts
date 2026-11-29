@@ -230,7 +230,7 @@ export const ApiSchemas = {
     }),
   }),
   statistics: object({
-    ...outcomes, repositories: Type.Array(object({ repoId: id, ...outcomes })),
+    ...outcomes, repositories: Type.Array(object({ repoId: id, name: nonempty, ...outcomes })),
     weekly: Type.Array(object({
       weekStart: Type.String({ format: 'date' }), completed: nullable(count), credits: nullable(credits),
     })),
