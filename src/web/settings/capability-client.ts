@@ -12,6 +12,20 @@ interface FieldProblem {
   code: string;
 }
 
+// The names of the entries a save of default loadouts sent, by role and in the order it sent them: each skill's name, and each tool
+// as server.tool. An entry the page couldn't name is undefined.
+export type LoadoutNames = Readonly<Record<string, {
+  skills: readonly (string | undefined)[];
+  tools: readonly (string | undefined)[];
+}>>;
+
+// What a write sent, for naming its field problems: the files a field such as files[2] points into, or the default loadouts' entries
+// a field such as roles.reviewer.tools[2] points into.
+interface Sent {
+  readonly [index: number]: { path: string } | undefined;
+  readonly roles?: LoadoutNames;
+}
+
 export function readStore<T>(url: string, signal: AbortSignal): Promise<T> {
   return readPortal<T>(url, signal);
 }
@@ -71,12 +85,21 @@ export function toSkillFiles(selection: readonly SelectedFile[]): SkillFile[] {
   });
 }
 
-// Names a file problem's file by its path when the files that were sent are known, and by its position otherwise. An import checks
-// every server at once, so its fields start with the server: servers.sentry.url reads "servers.sentry · url".
-function subject(field: string, files: readonly { path: string }[]): string {
+// Names a file problem's file by its path when the files that were sent are known, and by its position otherwise. A default loadouts
+// problem names its role and entry the same way. An import checks every server at once, so its fields start with the server:
+// servers.sentry.url reads "servers.sentry · url".
+function subject(field: string, sent: Sent): string {
+  const entry = /^roles\.([a-z]+)\.(skills|tools)\[(\d+)\]$/.exec(field);
+  if (entry !== null) return entrySubject(entry[1]!, entry[2] as 'skills' | 'tools', Number(entry[3]), sent.roles);
   const index = /^files\[(\d+)\]$/.exec(field)?.[1];
   if (index === undefined) return field.replace(/^(servers\.[^.]+)\./, '$1 · ');
-  return files[Number(index)]?.path ?? `File ${Number(index) + 1}`;
+  return sent[Number(index)]?.path ?? `File ${Number(index) + 1}`;
+}
+
+// roles.reviewer.tools[2] reads "Reviewer · sentry.get_issue", or "Reviewer · tool 3" when the entry's name isn't known.
+function entrySubject(role: string, kind: 'skills' | 'tools', index: number, names: LoadoutNames | undefined): string {
+  const name = names?.[role]?.[kind][index] ?? `${kind.slice(0, -1)} ${index + 1}`;
+  return `${role.charAt(0).toUpperCase()}${role.slice(1)} · ${name}`;
 }
 
 const fieldMessages: Record<string, (subject: string) => string> = {
@@ -121,14 +144,26 @@ const fieldMessages: Record<string, (subject: string) => string> = {
   TOOL_TOO_LARGE: (place) => `${place}: The tool's description or input schema is too large.`,
   SECRET_NOT_REFERENCED: () => 'The latest version doesn\'t reference this secret. Add it to the settings as ${NAME} first.',
   LISTING_UNSUPPORTED: () => 'Only http servers can be listed. Declare this server\'s tools instead.',
+  SKILL_UNKNOWN: () => 'This skill no longer exists.',
+  SKILL_ARCHIVED: () => 'This skill is archived. Restore it in Skills, or untick it.',
+  SERVER_UNKNOWN: () => 'Its server no longer exists.',
+  SERVER_ARCHIVED: () => 'Its server is archived. Restore the server in MCP servers, or untick the tool.',
+  TOOL_UNKNOWN: () => 'Its server no longer lists or declares this tool.',
+  TOOL_ROLE_MISMATCH: () => 'This tool doesn\'t serve this role.',
+  SERVER_INCOMPLETE: () => 'Set its server\'s secrets first.',
+  TOOL_REVIEW_PENDING: () => 'This tool changed. Accept its server\'s new listing first.',
+  LISTING_NEEDED: () => 'Its server moved to a new address. List the server\'s tools again and accept them first.',
 };
 
-// One plain sentence per field code. A code without a sentence is shown as it is. An import's problem always names its server,
-// even when the sentence names no field.
-export function fieldMessage(problem: FieldProblem, files: readonly { path: string }[] = []): string {
-  const place = subject(problem.field, files);
+// One plain sentence per field code. A code without a sentence is shown as it is. An import's problem always names its server, and a
+// default loadouts problem its role and entry, even when the sentence names neither.
+export function fieldMessage(problem: FieldProblem, sent: Sent = []): string {
+  // A role that lacks a required tool is reported on its tools, with the tool's name in capitals as the code.
+  const lacking = /^roles\.([a-z]+)\.tools$/.exec(problem.field);
+  if (lacking !== null) return `${problem.code.toLowerCase()} is required for ${lacking[1]}.`;
+  const place = subject(problem.field, sent);
   const message = fieldMessages[problem.code]?.(place) ?? problem.code;
-  return problem.field.startsWith('servers.') && !message.startsWith(place) ? `${place}: ${message}` : message;
+  return /^(servers|roles)\./.test(problem.field) && !message.startsWith(place) ? `${place}: ${message}` : message;
 }
 
 const listingMessages: Record<string, string> = {

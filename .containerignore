@@ -187,6 +187,8 @@ src/web/settings/**
 !src/web/settings/McpServersPage.test.ts
 !src/web/settings/McpServerDetail.svelte
 !src/web/settings/McpServerEditor.svelte
+!src/web/settings/DefaultLoadouts.svelte
+!src/web/settings/DefaultLoadouts.test.ts
 !src/web/AppShell.test.ts
 !src/web/AppShell.e2e.test.ts
 !scripts/

@@ -188,6 +188,48 @@ it('names the server an import problem is about', () => {
   expect(fieldMessage({ field: 'servers.docs.timeoutMs', code: 'SOMETHING_NEW' })).toBe('servers.docs · timeoutMs: SOMETHING_NEW');
 });
 
+const loadoutCodes = [
+  'SKILL_UNKNOWN', 'SKILL_ARCHIVED', 'SERVER_UNKNOWN', 'SERVER_ARCHIVED', 'TOOL_UNKNOWN', 'TOOL_ROLE_MISMATCH', 'SERVER_INCOMPLETE',
+  'TOOL_REVIEW_PENDING', 'LISTING_NEEDED',
+];
+const sentLoadouts = {
+  roles: {
+    implementer: {
+      skills: ['factory-implementer', 'repo-conventions'], tools: ['software-factory.get_run_context', 'sentry.get_issue'],
+    },
+  },
+};
+
+it.each(loadoutCodes)('explains the loadout code %s in a sentence that names its entry', (code) => {
+  const message = fieldMessage({ field: 'roles.implementer.tools[1]', code }, sentLoadouts);
+  expect(message).toMatch(/^Implementer · sentry\.get_issue: \S.*\.$/);
+  expect(message).not.toContain(code);
+});
+
+it('gives each loadout code its own sentence', () => {
+  expect(new Set(loadoutCodes.map((code) => fieldMessage({ field: 'roles.planner.skills[0]', code }))).size)
+    .toBe(loadoutCodes.length);
+});
+
+it('names a loadout entry by the name it was sent with, or by its role and position', () => {
+  expect(fieldMessage({ field: 'roles.implementer.skills[1]', code: 'SKILL_ARCHIVED' }, sentLoadouts))
+    .toBe('Implementer · repo-conventions: This skill is archived. Restore it in Skills, or untick it.');
+  expect(fieldMessage({ field: 'roles.implementer.tools[1]', code: 'TOOL_REVIEW_PENDING' }, sentLoadouts))
+    .toBe('Implementer · sentry.get_issue: This tool changed. Accept its server\'s new listing first.');
+  // An entry the page couldn't name, a role it sent no names for, and an unknown code still name the role and position.
+  expect(fieldMessage({ field: 'roles.implementer.tools[2]', code: 'TOOL_UNKNOWN' }, sentLoadouts))
+    .toBe('Implementer · tool 3: Its server no longer lists or declares this tool.');
+  expect(fieldMessage({ field: 'roles.reviewer.skills[0]', code: 'SKILL_UNKNOWN' }, sentLoadouts))
+    .toBe('Reviewer · skill 1: This skill no longer exists.');
+  expect(fieldMessage({ field: 'roles.planner.tools[0]', code: 'SOMETHING_NEW' })).toBe('Planner · tool 1: SOMETHING_NEW');
+});
+
+it('says which required tool a role is missing', () => {
+  expect(fieldMessage({ field: 'roles.planner.tools', code: 'SUBMIT_PLAN' })).toBe('submit_plan is required for planner.');
+  expect(fieldMessage({ field: 'roles.reviewer.tools', code: 'GET_RUN_CONTEXT' }, sentLoadouts))
+    .toBe('get_run_context is required for reviewer.');
+});
+
 it('says what the owner can do when a server can\'t be listed', () => {
   expect(listingMessage('PRIVATE_ADDRESS')).toBe('This server is on a private or local address. The factory only lists public ' +
     'HTTPS servers, so declare its tools instead.');

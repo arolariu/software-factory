@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
+  import DefaultLoadouts from './DefaultLoadouts.svelte';
 
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
   let setup = $state<SetupStatus>();
@@ -267,6 +268,7 @@
         <a href="https://github.com/arolariu/software-factory#check-copilot-access">Read about the operator access check</a>
       {/if}
     </div>
+    <DefaultLoadouts />
     <div class="group">
       <h3>Agent capabilities</h3>
       <p>Manage the skills and MCP servers agents can use. Every save keeps a version, and built-ins stay read-only.</p>
