@@ -1,10 +1,18 @@
 //! The proof context: what every proof gets from the run.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, PoisonError, RwLock},
+    time::Duration,
+};
 
 use factory_runner::engine::Engine;
 
-use crate::{cli::RepoRef, device_flow::Grant, receipt::Secrets};
+use crate::{
+    cli::RepoRef,
+    device_flow::{FlowError, FormPost, Grant, refresh},
+    receipt::Secrets,
+};
 
 /// What the run set up before the proofs, from the command line, the device flow and the engine.
 #[allow(dead_code, reason = "Tasks 11 and 12's proofs read them")]
@@ -12,8 +20,9 @@ pub struct ProofContext {
     /// The engine, when a selected proof needs one: the one `--engine` selected, or else the
     /// first that answered.
     pub engine: Option<Engine>,
-    /// The run's grant from the device flow, when a selected proof needs one.
-    pub grant: Option<Grant>,
+    /// The run's grant from the device flow, when a selected proof needs one. Proof 2 replaces it
+    /// with [`Self::refresh_grant`], so a proof reads it with [`Self::grant`] when it uses it.
+    pub grant: RwLock<Option<Grant>>,
     /// The GitHub App's client ID, for refreshes and further device flows. It's empty when no
     /// selected proof needs a grant.
     pub client_id: String,
@@ -36,6 +45,28 @@ pub struct ProofContext {
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
+impl ProofContext {
+    /// The run's grant as it is now.
+    pub fn grant(&self) -> Option<Grant> {
+        self.grant
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Refreshes the run's grant, which ends both of its old tokens, and keeps the new grant for
+    /// the proofs that follow. The new tokens are remembered as secrets before anything else.
+    #[allow(dead_code, reason = "Proof 2 refreshes the run's grant")]
+    pub async fn refresh_grant(&self, http: &dyn FormPost) -> Result<Grant, FlowError> {
+        let current = self.grant().ok_or(FlowError::NoGrant)?;
+        let new = refresh(http, &self.client_id, &current).await?;
+        self.secrets.remember(new.access.expose());
+        self.secrets.remember(&new.refresh);
+        *self.grant.write().unwrap_or_else(PoisonError::into_inner) = Some(new.clone());
+        Ok(new)
+    }
+}
+
 /// An HTTP client for GitHub, with reqwest's own TLS setup. It follows no redirects, so that a
 /// form or a token goes nowhere but where it was sent.
 pub fn github_client() -> reqwest::Result<reqwest::Client> {
@@ -46,3 +77,6 @@ pub fn github_client() -> reqwest::Result<reqwest::Client> {
         .timeout(Duration::from_secs(30))
         .build()
 }
+
+#[cfg(test)]
+mod tests;

@@ -175,7 +175,7 @@ bash scripts/prove-byoc.sh run --proofs 6 --engine npipe:////./pipe/docker_engin
 ```
 
 - `--proofs` takes `all`, or numbers such as `1,4,9`, which run in that order.
-- `--engine` takes an engine's endpoint. Without it, the proofs use the first engine that answers: `DOCKER_HOST`, `CONTAINER_HOST`, then the platform's defaults. They use the runner's data directory and its `settings.json`.
+- `--engine` takes an engine's endpoint, and the proofs use that engine alone. Without it, they use the first engine that answers: `DOCKER_HOST`, `CONTAINER_HOST`, then the platform's defaults. They use the runner's data directory and its `settings.json`.
 - `--model` sets the sessions' model, and `--parallel` the numbers of sessions that Proof 7 runs at once (`3,6,9` by default).
 - Proof 8 needs `--repo`. Before anything runs, you type `run proofs on OWNER/NAME` to let it push a branch there and delete it again.
 - Every proof but 5 and 6 needs a Copilot grant, so before the first proof, the program shows a verification URL and a code: approve it with the account to test. Proof 10 asks for a second approval.

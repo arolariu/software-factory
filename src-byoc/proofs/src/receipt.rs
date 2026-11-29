@@ -207,17 +207,16 @@ fn civil_date(days: u64) -> (u64, u64, u64) {
     (year, month, day)
 }
 
-/// This computer as `<os>-<arch>`, such as `windows-x86_64`, plus `/<engine kind> API <version>`
-/// when the proof used an engine. An engine reports the API version that it and the driver agreed
-/// on, not its own release.
+/// This computer as `<os>-<arch>`, such as `windows-x86_64`, plus `/<engine kind> <engine
+/// release>` when the proof used an engine, such as `windows-x86_64/rancher-desktop 29.9.2`.
 pub fn platform(engine: Option<&Engine>) -> String {
+    describe_platform(engine.map(|engine| (engine.kind(), engine.version())))
+}
+
+fn describe_platform(engine: Option<(EngineKind, &str)>) -> String {
     let host = format!("{OS}-{ARCH}");
     match engine {
-        Some(engine) => format!(
-            "{host}/{} API {}",
-            kind_name(engine.kind()),
-            engine.api_version()
-        ),
+        Some((kind, version)) => format!("{host}/{} {version}", kind_name(kind)),
         None => host,
     }
 }

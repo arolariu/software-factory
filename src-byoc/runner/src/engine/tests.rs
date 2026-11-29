@@ -24,6 +24,7 @@ use crate::{
     capacity::GIB,
     image::BASE_IMAGE,
     paths::session_paths,
+    settings::Settings,
     test_support::{live_engine, live_spec},
 };
 
@@ -454,7 +455,7 @@ async fn older_engine(listener: TcpListener) {
         let (status, body) = match head.split_whitespace().nth(1).unwrap_or_default() {
             "/version" | "/v1.41/version" => (
                 "200 OK",
-                r#"{"ApiVersion":"1.41","Os":"linux","Arch":"arm64","Components":[{"Name":"Engine","Version":"20.10.24"}]}"#,
+                r#"{"Version":"20.10.24","ApiVersion":"1.41","Os":"linux","Arch":"arm64","Components":[{"Name":"Engine","Version":"20.10.24"}]}"#,
             ),
             "/info" | "/v1.41/info" => (
                 "200 OK",
@@ -485,6 +486,7 @@ async fn connect_negotiates_with_an_older_engine() {
     assert_eq!(engine.api_version(), "1.41");
     assert_eq!(engine.kind(), EngineKind::DockerEngine);
     assert_eq!(engine.platform(), "linux/arm64");
+    assert_eq!(engine.version(), "20.10.24");
     assert_eq!(engine.mount_style(), MountPathStyle::Native);
 
     let chosen = connect_to(&candidate, TargetOs::Linux, Some(MountPathStyle::WslMnt))
@@ -492,6 +494,21 @@ async fn connect_negotiates_with_an_older_engine() {
         .unwrap();
     assert_eq!(chosen.mount_style(), MountPathStyle::WslMnt);
     server.abort();
+}
+
+#[tokio::test]
+async fn connect_uri_tries_that_uri_alone() {
+    let uri = "tcp://127.0.0.1:1";
+
+    let error = Engine::connect_uri(&Settings::default(), uri)
+        .await
+        .unwrap_err();
+
+    let EngineError::Unreachable(attempts) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    assert_eq!(attempts[0].uri, uri);
 }
 
 /// Runs `checks`, then removes the container even when a check failed.

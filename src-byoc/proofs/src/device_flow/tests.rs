@@ -15,23 +15,23 @@ const CLIENT_ID: &str = "Iv23liExample0001";
 const DEVICE_CODE: &str = "3584d83530557fdd1f46af8289938c8ef79f9dc5";
 
 /// A post: the URL, and the form's fields in order.
-type Post = (String, Vec<(String, String)>);
+pub(crate) type Post = (String, Vec<(String, String)>);
 
-/// GitHub, answering each post with the next answer in its script.
-struct ScriptedGitHub {
+/// GitHub, answering each post with the next answer in its script. The context's tests use it too.
+pub(crate) struct ScriptedGitHub {
     answers: Mutex<VecDeque<Value>>,
     posts: Mutex<Vec<Post>>,
 }
 
 impl ScriptedGitHub {
-    fn new(answers: impl IntoIterator<Item = Value>) -> Self {
+    pub(crate) fn new(answers: impl IntoIterator<Item = Value>) -> Self {
         ScriptedGitHub {
             answers: Mutex::new(answers.into_iter().collect()),
             posts: Mutex::new(Vec::new()),
         }
     }
 
-    fn posts(&self) -> Vec<Post> {
+    pub(crate) fn posts(&self) -> Vec<Post> {
         self.posts.lock().unwrap().clone()
     }
 }
@@ -91,7 +91,7 @@ fn oauth_error(code: &str) -> Value {
 }
 
 /// GitHub's answer with a GitHub App user token.
-fn tokens(access: &str, refresh: &str) -> Value {
+pub(crate) fn tokens(access: &str, refresh: &str) -> Value {
     json!({
         "access_token": access,
         "expires_in": 28800,

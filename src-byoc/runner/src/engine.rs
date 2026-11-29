@@ -141,6 +141,8 @@ pub struct Engine {
     endpoint: String,
     api_version: String,
     platform: String,
+    /// The engine's release, from `/version`.
+    version: String,
     mount_style: MountPathStyle,
 }
 
@@ -162,6 +164,14 @@ impl Engine {
         .await
     }
 
+    /// Connects to the engine at `uri` alone, as [`Self::connect`] does with each candidate.
+    pub async fn connect_uri(settings: &Settings, uri: &str) -> Result<Engine, EngineError> {
+        let candidate = Candidate {
+            uri: uri.to_owned(),
+        };
+        connect_to(&[candidate], TargetOs::current(), settings.mount_paths).await
+    }
+
     pub fn kind(&self) -> EngineKind {
         self.kind
     }
@@ -178,6 +188,11 @@ impl Engine {
     /// The engine's platform, such as `linux/amd64`.
     pub fn platform(&self) -> &str {
         &self.platform
+    }
+
+    /// The engine's own release, such as `29.9.2`.
+    pub fn version(&self) -> &str {
+        &self.version
     }
 
     pub fn mount_style(&self) -> MountPathStyle {
@@ -421,6 +436,7 @@ async fn probe(
             version.os.unwrap_or_default(),
             version.arch.unwrap_or_default()
         ),
+        version: version.version.unwrap_or_default(),
         mount_style: mount_paths.unwrap_or_else(|| default_style(os, kind)),
         endpoint: uri.to_owned(),
         kind,

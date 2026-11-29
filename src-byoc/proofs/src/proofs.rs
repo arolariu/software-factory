@@ -124,7 +124,7 @@ pub async fn run_proof(id: u8, ctx: &ProofContext) -> ProofReceipt {
 fn unmet_need(proof: &Proof, ctx: &ProofContext) -> Option<&'static str> {
     if proof.needs_engine && ctx.engine.is_none() {
         Some("a container engine")
-    } else if proof.needs_grant && ctx.grant.is_none() {
+    } else if proof.needs_grant && ctx.grant().is_none() {
         Some("a Copilot grant from the device flow")
     } else if proof.needs_repo && ctx.repo.is_none() {
         Some("--repo, a disposable repository")

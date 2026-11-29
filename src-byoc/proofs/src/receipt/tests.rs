@@ -1,6 +1,14 @@
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::BTreeMap,
+    env::consts::{ARCH, OS},
+    fs,
+};
 
-use super::{Evidence, ProofReceipt, ReceiptError, Secrets, record, utc, write_receipts};
+use factory_runner::engine::EngineKind;
+
+use super::{
+    Evidence, ProofReceipt, ReceiptError, Secrets, describe_platform, record, utc, write_receipts,
+};
 
 fn engines_receipt(evidence: BTreeMap<String, Evidence>, problem: Option<&str>) -> ProofReceipt {
     ProofReceipt {
@@ -8,7 +16,7 @@ fn engines_receipt(evidence: BTreeMap<String, Evidence>, problem: Option<&str>) 
         title: "Engines".to_owned(),
         passed: true,
         observed_at: "2026-11-29T13:18:31Z".to_owned(),
-        platform: "windows-x86_64/podman API 1.41".to_owned(),
+        platform: "windows-x86_64/podman 5.6.1".to_owned(),
         evidence,
         problem: problem.map(str::to_owned),
     }
@@ -42,7 +50,7 @@ fn receipts_serialize_like_team_runs() {
         r#"    "title": "Engines","#,
         r#"    "passed": true,"#,
         r#"    "observedAt": "2026-11-29T13:18:31Z","#,
-        r#"    "platform": "windows-x86_64/podman API 1.41","#,
+        r#"    "platform": "windows-x86_64/podman 5.6.1","#,
         r#"    "evidence": {"#,
         r#"      "bindIoAcceptable": true,"#,
         r#"      "bindIoRatio": 1.5,"#,
@@ -170,4 +178,18 @@ fn formats_times_as_rfc_3339_utc() {
     assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
     assert_eq!(utc(1_795_958_311), "2026-11-29T13:18:31Z");
     assert_eq!(utc(4_102_444_799), "2099-12-31T23:59:59Z");
+}
+
+#[test]
+fn platform_names_the_engine_kind_and_release() {
+    let host = format!("{OS}-{ARCH}");
+    assert_eq!(describe_platform(None), host);
+    assert_eq!(
+        describe_platform(Some((EngineKind::RancherDesktop, "29.9.2"))),
+        format!("{host}/rancher-desktop 29.9.2")
+    );
+    assert_eq!(
+        describe_platform(Some((EngineKind::Podman, "5.6.1"))),
+        format!("{host}/podman 5.6.1")
+    );
 }

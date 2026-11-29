@@ -18,7 +18,9 @@ const DEFAULT_INTERVAL_SECS: u64 = 5;
 /// What each `slow_down` adds to the polling interval.
 const SLOW_DOWN: Duration = Duration::from_secs(5);
 
-/// A GitHub App user token, and the refresh token that replaces it. Refreshing ends both.
+/// A GitHub App user token, and the refresh token that replaces it. Refreshing ends both. A clone
+/// is wiped from memory too.
+#[derive(Clone)]
 pub struct Grant {
     pub access: SecretToken,
     pub refresh: Zeroizing<String>,
@@ -43,6 +45,8 @@ pub enum FlowError {
     Denied,
     #[error("the device code expired before it was approved")]
     Expired,
+    #[error("the run has no grant to refresh")]
+    NoGrant,
 }
 
 /// Posts forms to GitHub.
@@ -218,4 +222,4 @@ fn with_causes(error: &dyn StdError) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -14,9 +14,10 @@ use std::{
     ffi::OsString,
     fmt::Display,
     io::{self, BufRead, IsTerminal, Write},
+    panic::{self, PanicHookInfo},
     path::Path,
-    process::{self, ExitCode},
-    sync::Arc,
+    process::ExitCode,
+    sync::{Arc, RwLock},
     time::Duration,
 };
 
@@ -32,8 +33,6 @@ use crate::{
 
 /// The variable with the client ID of the GitHub App whose grants the proofs use.
 const CLIENT_ID: &str = "FACTORY_GITHUB_CLIENT_ID";
-/// The variable with the endpoint that `Engine::connect` tries first.
-const ENGINE_HOST: &str = "DOCKER_HOST";
 /// The longest that a proof waits for something it expects.
 const DEADLINE: Duration = Duration::from_secs(75 * 60);
 /// The exit code when a proof failed, or when the run couldn't start.
@@ -42,6 +41,7 @@ const FAILED: u8 = 1;
 const USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    panic::set_hook(Box::new(report_panic));
     let Ok(args) = env::args_os()
         .skip(1)
         .map(OsString::into_string)
@@ -62,13 +62,21 @@ fn main() -> ExitCode {
     }
 }
 
+/// Reports where a panic happened, but never its message, which could hold a token: the receipt
+/// of the proof that panicked records the message, once the receipt guard has passed it.
+fn report_panic(info: &PanicHookInfo<'_>) {
+    match info.location() {
+        Some(at) => eprintln!(
+            "byoc-proofs: a panic at {}:{}; its proof's receipt records the message",
+            at.file(),
+            at.line()
+        ),
+        None => eprintln!("byoc-proofs: a panic; its proof's receipt records the message"),
+    }
+}
+
 /// Checks what the selected proofs need from the operator, then runs them.
 fn run(args: RunArgs) -> ExitCode {
-    if let Some(uri) = &args.engine
-        && env::var(ENGINE_HOST).ok().as_deref() != Some(uri.as_str())
-    {
-        return again_with_engine(uri);
-    }
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return stop(
             USAGE,
@@ -120,8 +128,9 @@ async fn prove(args: RunArgs, selected: &[&Proof], client_id: String) -> ExitCod
         match connect(&data, args.engine.as_deref()).await {
             Ok(connected) => {
                 log(&format!(
-                    "Engine: {:?} at {}, API {}, {}",
+                    "Engine: {:?} {} at {}, API {}, {}",
                     connected.kind(),
+                    connected.version(),
                     connected.endpoint(),
                     connected.api_version(),
                     connected.platform()
@@ -149,7 +158,7 @@ async fn prove(args: RunArgs, selected: &[&Proof], client_id: String) -> ExitCod
     }
     let ctx = ProofContext {
         engine,
-        grant,
+        grant: RwLock::new(grant),
         client_id,
         http,
         repo: args.repo,
@@ -179,44 +188,18 @@ async fn prove(args: RunArgs, selected: &[&Proof], client_id: String) -> ExitCod
     }
 }
 
-/// The engine that `--engine` selected, or else the first that answers.
-async fn connect(data: &Path, selected: Option<&str>) -> Result<Engine, String> {
+/// The engine at `--engine`'s endpoint, or else the first that answers.
+async fn connect(data: &Path, uri: Option<&str>) -> Result<Engine, String> {
     let settings = Settings::load(data).map_err(|error| error.to_string())?;
-    // Only macOS has engines under the home directory.
-    let home = env::home_dir().unwrap_or_default();
-    let engine = Engine::connect(&settings, &home)
-        .await
-        .map_err(|error| error.to_string())?;
-    match selected {
-        Some(uri) if engine.endpoint() != uri => Err(format!(
-            "the engine at {uri} did not answer, though the one at {} did",
-            engine.endpoint()
-        )),
-        _ => Ok(engine),
-    }
-}
-
-/// Runs this program again with `DOCKER_HOST`, the endpoint that `Engine::connect` tries first, set
-/// to `uri`, since a process can set its own environment only with unsafe code.
-fn again_with_engine(uri: &str) -> ExitCode {
-    let status = env::current_exe().and_then(|program| {
-        process::Command::new(program)
-            .args(env::args_os().skip(1))
-            .env(ENGINE_HOST, uri)
-            .status()
-    });
-    match status {
-        Ok(status) => ExitCode::from(
-            status
-                .code()
-                .and_then(|code| u8::try_from(code).ok())
-                .unwrap_or(FAILED),
-        ),
-        Err(error) => stop(
-            FAILED,
-            format!("could not run byoc-proofs again with {ENGINE_HOST} set: {error}"),
-        ),
-    }
+    let engine = match uri {
+        Some(uri) => Engine::connect_uri(&settings, uri).await,
+        None => {
+            // Only macOS has engines under the home directory.
+            let home = env::home_dir().unwrap_or_default();
+            Engine::connect(&settings, &home).await
+        }
+    };
+    engine.map_err(|error| error.to_string())
 }
 
 /// Whether the operator types `run proofs on <owner>/<name>`, which lets Proof 8 push to the
