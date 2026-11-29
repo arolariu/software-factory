@@ -5,7 +5,7 @@ import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RequestKind, RunStore } from '../persistence/run-store.js';
 import { pieceOfActiveRun } from './capabilities.js';
-import { gateNotes } from './phases/reviewing.js';
+import { gateNotes } from './pull-checks.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
 import {
