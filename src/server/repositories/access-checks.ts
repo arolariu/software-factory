@@ -27,7 +27,8 @@ export function createAccessChecks(ports: AccessCheckPorts):
     return items.filter(({ id, access, state }) => {
       if (access === 'denied' || state === 'removing') return false;
       const checkedAt = ports.checkedAt(id, requester);
-      return checkedAt === null || at - checkedAt >= recentCheck;
+      // A check recorded after now (the clock moved back) is due, as readGrant counts it unverified.
+      return checkedAt === null || at < checkedAt || at - checkedAt >= recentCheck;
     }).map(({ id }) => id);
   }
 

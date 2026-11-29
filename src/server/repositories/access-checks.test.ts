@@ -47,6 +47,15 @@ it("checks only connections that weren't checked recently", async () => {
   expect(answer).toEqual({ items: [listed('a', 'checked'), listed('b', 'checked'), listed('c', 'checked')] });
 });
 
+it('checks a connection whose last check lies in the future', async () => {
+  const { ports, verified, checkAccess } = world();
+  // The clock moved back after a was checked, so its check lies a minute ahead. b was checked at this very moment.
+  const checkedAt: Record<string, number> = { a: 1_800_000 + minute, b: 1_800_000 };
+  ports.checkedAt.mockImplementation((id) => checkedAt[id] ?? null);
+  await checkAccess(requester, null);
+  expect(verified()).toEqual(['a', 'c']);
+});
+
 it('checks a named connection whatever its age', async () => {
   const { ports, verified, checkAccess } = world();
   await checkAccess(requester, 'a');
