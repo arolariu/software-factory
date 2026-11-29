@@ -51,7 +51,7 @@ sequenceDiagram
   alt Created
     Platform-->>Connector: Id and URL
     Connector-->>Drafts: Platform reference
-    Drafts->>Drafts: Confirm the effect, set published, append draft.published
+    Drafts->>Drafts: Confirm the effect, set published, write the draft.published notice
     Drafts->>Connector: Queue a sync of the connection
     Connector->>Platform: Read the work items
     Connector-->>Drafts: Snapshot updated
@@ -84,7 +84,7 @@ sequenceDiagram
 - Up to 3 drafting sessions run at once, apart from the task-session slot ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) rule 4).
 - When a Copilot precondition fails, the owner can still edit and publish by hand; only the messages are unavailable.
 - The marker's format and the Markdown rendering for Azure DevOps belong to the connector ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)). Sync carrying repository metadata, the vocabulary and templates is also the connectors design's.
-- Only `draft.published` and `draft.discarded` reach the event log; the conversation stays in `draft_messages`. Effect kinds are provisional (ADR 0018), event kinds provisional (ADR 0020); routes and codes are proposed.
+- Draft events are change notices with ids only: `draft.changed`, `draft.published` and `draft.discarded` ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)); the conversation stays in `draft_messages`. Effect kinds are proposed in ADR 0018, notice kinds in ADR 0020; routes and codes are proposed.
 
 ## Sources
 

@@ -73,7 +73,7 @@ flowchart TB
 - Steps 11 and 13 each go through the effect ledger (`push_branch`, `open_pull_request`); the commit is authored by the owner with a `Software-Factory-Run` trailer, and the pull request carries `Fixes` with the issue number on GitHub or a work-item link on Azure DevOps.
 - Releasing the slot at step 10 lets the next queued run start during steps 11 to 14.
 - There is no plan or review phase: the owner is the reviewer, and the platform's CI is the first test, because the session ran no build or test.
-- Effect kinds and run states are provisional (ADR 0018).
+- Effect kinds and run states are proposed in ADR 0018.
 
 ## Sources
 

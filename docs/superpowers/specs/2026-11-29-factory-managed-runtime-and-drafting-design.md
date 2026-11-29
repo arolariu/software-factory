@@ -2,7 +2,7 @@
 
 **Status:** Proposed for review, 29 November 2026. Details [ADR 0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) and [ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) (proposed). Builds on [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md), [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md), the [runtime contract design](2026-11-29-runtime-contract-design.md) and the [connectors and Azure DevOps design](2026-11-29-connectors-and-azure-devops-design.md). Diagrams: [S4](../../architecture/diagrams/s4-draft-and-publish-a-work-item.md), [S6](../../architecture/diagrams/s6-factory-managed-run.md), [L2](../../architecture/diagrams/l2-issue-to-pr-factory-managed.md), [L4](../../architecture/diagrams/l4-draft-to-published-work-item.md), [M3](../../architecture/diagrams/m3-draft-states.md).
 
-Run states, phases, Needs you kinds, contract operations, effect kinds and reason codes are provisional (ADR 0018); event kinds are provisional (ADR 0020); the runtime contract design owns their final list. Every module, table, column, route, code and limit introduced here is proposed.
+Run states, phases, Needs you kinds, contract operations, effect kinds and run codes are proposed in [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), whose [run engine design](2026-11-29-run-engine-design.md) holds their tables; event kinds and change notices are proposed in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md). Every module, table, column, route, code and limit introduced here is proposed.
 
 ## Intent
 
@@ -26,7 +26,7 @@ Read on 29 November 2026.
 | Fact | Source |
 |---|---|
 | The SDK refuses factory-created cloud sessions (1.0.34 and 2.0.2-preview.5, Linux and Windows), but "tool-less model sessions inside Factory do work" | PR #22 |
-| `main` pins `@github/copilot-sdk` 1.0.34 and creates a fresh `CopilotClient` per operation: the Copilot grant as `gitHubToken`, `useLoggedInUser: false`, a temporary directory, a minimal environment; it calls `createSession` and `send`; without token authentication it answers `COPILOT_REAUTH_REQUIRED` | `main` (d690a20) |
+| `main` pins `@github/copilot-sdk` 1.0.34 and creates a fresh `CopilotClient` per operation: the owner's delegated Copilot token as `gitHubToken`, `useLoggedInUser: false`, a temporary directory, a minimal environment; it calls `createSession` and `send`; without token authentication it answers `COPILOT_REAUTH_REQUIRED` | `main` (d690a20) |
 | The SDK's native Linux runtime needs `ca-certificates` and `libssl3` in the image | PR #22 |
 | Current Copilot runtimes no longer speak SDK 1.0.34's protocol, so the runtime is pinned (ADR 0024) | [ADR 0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) (proposed) |
 | The image is `node:24.22.3-bookworm-slim`, non-root, read-only root, private `/data`; the desktop runs the server as a Node sidecar in a kill-on-close Job Object; the hosted vault key is `/data/management-vault.key`; sync keeps snapshots of work items and pull requests | `main` (d690a20) |
@@ -58,11 +58,11 @@ A run is `queued` while the task-session slot is taken, then `working` in phase 
 
 | `probe(repository)` checks | Reason when it fails |
 |---|---|
-| The connection grant is valid | `GRANT_MISSING` |
+| The connection's grant is valid: the owner grant on GitHub, the organization grant on Azure DevOps ([ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)) | `GRANT_MISSING`, `GRANT_EXPIRED`, `GRANT_REVOKED` |
 | The grant can read code, push a branch and open a pull request (A10) | `PERMISSION_MISSING` |
-| The Copilot grant is valid, with token authentication | `GRANT_MISSING`, `COPILOT_REAUTH_REQUIRED` |
+| The owner grant is valid and passes the Copilot check, with token authentication | `GRANT_MISSING`, `GRANT_EXPIRED`, `COPILOT_REAUTH_REQUIRED`, `COPILOT_ENTITLEMENT_MISSING` |
 | Copilot quota remains | `QUOTA_EXHAUSTED` |
-| The Copilot runtime starts (checked at boot and after a failure) | `RUNTIME_START_FAILED` |
+| The pinned Copilot runtime starts at its pinned version (checked at boot and after a failure) | `RUNTIME_START_FAILED`, with detail `RUNTIME_VERSION_MISMATCH` on a version mismatch (ADR 0024) |
 | The pinned git is present | `GIT_UNAVAILABLE` (new) |
 | The slot is free | busy: `SESSION_SLOT_BUSY` |
 
@@ -101,7 +101,7 @@ One `CopilotClient` per task session, so its runtime process works in the tree a
 // useLoggedInUser, createSession and send are what `main` uses today;
 // every other option and event name is an assumption.
 const client = new CopilotClient({
-  gitHubToken: copilotGrant.accessToken,
+  gitHubToken: ownerGrant.accessToken, // purpose copilot (ADR 0022)
   useLoggedInUser: false,
   cwd: ws.tree,                    // A1
   configDir: ws.copilotHome,       // empty Copilot home (A3)
@@ -137,11 +137,11 @@ Paths resolve against the tree. The handler refuses absolute paths elsewhere, `.
 
 ### Steer, questions, the cap, stop and retry
 
-- **Steer** goes into the live session (A5); `409 ACTION_UNAVAILABLE` while a question is open or once the session has ended.
+- **Steer** goes into the live session (A5); `409 STATE_CONFLICT` while a question is open, or with `NO_LIVE_SESSION` once the session has ended.
 - **Question:** a `question` Needs you item while the run stays `working`; the answer goes into the session (A4). After 30 minutes unanswered, the item closes and the session ends (`QUESTION_TIMED_OUT`).
 - **Cap:** 30 minutes of active time, tunable and never zero, not counting waits for an answer; then the session is aborted (`SESSION_CAP_REACHED`).
 - **Stop:** abort (A6), delete the workspace, no further write. A pushed branch stays for the owner to delete; an open pull request is never closed.
-- **Retry** (a proposed contract operation) from `needs_attention`: with nothing pushed, a new session on a fresh clone, from `queued`; with the branch pushed, the failed step again.
+- **Retry** (target `session`, ADR 0018) from `needs_attention`: with nothing pushed, a new session on a fresh clone, from `queued`; with the branch pushed, the failed step again.
 
 ### Result: diff review, commit, push and pull request
 
@@ -244,18 +244,18 @@ A valid proposal becomes a version authored by `session` after neutralization: e
 1. **Create** names the version the owner sees. The factory refuses a stale version (`409 DRAFT_VERSION_CHANGED`), a draft that isn't `open` (`409 DRAFT_NOT_OPEN`) and invalid fields (`422 DRAFT_INVALID`), and checks the connection's preconditions.
 2. In one transaction it reserves `create_work_item` and moves the draft to `publishing`.
 3. The connector's `createWorkItem` creates the work item from the version's fields, with a hidden marker carrying the draft id and the effect id (format: ADR 0015), and renders the Markdown as the platform needs it.
-4. On success the factory confirms the effect with the platform's id and URL, marks the draft `published` with that reference, appends `draft.published`, and queues a sync of the connection so the work item shows in the Workbench.
+4. On success the factory confirms the effect with the platform's id and URL, marks the draft `published` with that reference, writes the change notice `draft.published`, and queues a sync of the connection so the work item shows in the Workbench.
 5. On a refusal (validation, permission) the effect is `failed`, and the draft returns to `open` with the reason (`PUBLISH_REFUSED`).
 6. On an unknown outcome (timeout, restart) the effect is `uncertain` and the draft stays `publishing` (`PUBLISH_UNCERTAIN`). The connector searches the work items the owner created since the reservation, open or closed, for the marker. Found: confirm. Proven absent: create again, at most 3 attempts in all. Otherwise the draft waits for the owner's **Recheck**.
 
-**Discard** moves an `open` draft to `discarded` and appends `draft.discarded`; published and discarded drafts are read-only. Draft events have no run: they belong to the connection's stream, the envelope's `runId` and `phase` don't apply, and they carry ids and the published reference only (ADR 0020 decides the stream key). Each turn's usage is stored on its message and summed on the draft; unmeasured turns show as unmeasured.
+**Discard** moves an `open` draft to `discarded` and writes `draft.discarded`; published and discarded drafts are read-only. Draft events are change notices, never run events: `draft.changed` when a draft is created, a version or a message is stored, a turn starts or ends, or its state changes; `draft.published`; `draft.discarded`. They carry ids and the published reference only, never draft or message text ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed). Each turn's usage is stored on its message and summed on the draft; unmeasured turns show as unmeasured.
 
 ## Records and invariants
 
 One timestamped migration per part (ADR 0021). Tables keep their user keys (ADR 0011).
 
 - **`task_workspaces`**: `run_id` (key), `state` (`cloning`, `in_session`, `reviewing`, `committed`, `pushed`, `removed`), `base_branch`, `base_sha`, `branch`, `commit_sha`, `keep_until`, `created_at`, `removed_at`.
-- **The run record** (ADR 0018) gains `base_branch`, `instructions`, `result_summary`, `changed_paths` and `reason`, each bounded. PR #22's `run_sessions`, `run_effects` and `run_requests` keep their roles; the session's role is `implementer`.
+- **`factory_managed_runs`**: `run_id` (key), `instructions`, `result_summary` and `changed_paths`, each bounded; the base branch is `task_workspaces.base_branch`, and the reason is `runs.state_reason` (ADR 0018). PR #22's `run_sessions`, `run_effects` and `run_requests` keep their roles; the session's role is `implementer`.
 - **`drafts`**: `id`, `user_id`, `connection_id`, `platform`, `state`, `reason`, `current_version`, `context` (picked work-item keys and template), `model`, `reasoning_effort`, `publish_effect_id`, `published_ref` (platform id, key, URL), measured AI credits, premium requests, unmeasured turns, `created_at`, `updated_at`, `published_at`, `discarded_at`.
 - **`draft_versions`**: `draft_id` and `version` (key, from 1, gapless), `author` (`owner` or `session`), `title`, `body`, `type`, `labels`, `area_path`, `iteration_path`, `message_seq`, `created_at`.
 - **`draft_messages`**: `draft_id` and `seq` (key, gapless), `role` (`owner`, `session` or `factory`), `text`, `version`, `usage`, `created_at`.
@@ -264,7 +264,7 @@ Invariants:
 
 - At most one `task_workspaces` row is `cloning` or `in_session`, enforced by a partial unique index: that row is the slot.
 - `commit_sha` is set before `push_branch` is reserved; the factory pushes no other SHA to the run's branch and never forces. A run has at most one `push_branch` and one `open_pull_request` that aren't `failed`.
-- `draft_versions` and `draft_messages` are append-only; triggers refuse updates and deletes.
+- `draft_versions` and `draft_messages` are append-only; triggers refuse updates, and deletes while the draft is `open` or `publishing`, so only the 30-day purge deletes ([data model](../../architecture/data-model.md)).
 - A draft is `publishing` exactly while its `create_work_item` effect is reserved, in flight or uncertain, and `published` only with a confirmed effect and a reference. No draft has two `create_work_item` effects that aren't `failed`.
 - Conversations, versions, prompts and summaries are protected application state: bounded, never logged, never in events. No credential appears in a table, a workspace, an argument list, a log or an event.
 
@@ -294,7 +294,7 @@ Every route follows the internal API's shared rules: Origin and CSRF checks on u
 | `TURN_IN_PROGRESS` | 409 | A message, save or **Create** during a turn |
 | `DRAFT_VERSION_CHANGED` | 409 | `baseVersion` or `version` isn't the current version |
 | `DRAFT_INVALID` | 422 | Fields fail the schema or the vocabulary; each field is listed |
-| `REQUEST_ID_REUSED`, `ACTION_UNAVAILABLE`, `QUESTION_CLOSED` | 409 | As in the earlier designs |
+| `REQUEST_ID_REUSED`, `RUN_TERMINAL`, `STATE_CONFLICT`, `ACTION_UNAVAILABLE`, `QUESTION_CLOSED` | 409 | As the [run engine design](2026-11-29-run-engine-design.md#http-and-protocol-additions) defines them |
 | `CAPABILITY_UNAVAILABLE` | 409 | A precondition fails, with one of the probe reasons above |
 
 ## Failure handling and recovery
@@ -303,7 +303,7 @@ Every route follows the internal API's shared rules: Origin and CSRF checks on u
 |---|---|---|---|
 | The slot is taken | `queued` | none yet | wait, Stop |
 | The clone fails | `needs_attention` (`CLONE_FAILED`) | deleted | Retry, Stop |
-| A Copilot or connection grant fails | `needs_auth`, with a `grant_renewal` item | kept | reconnect, then Retry |
+| The owner grant or the organization grant needs renewal or was revoked | `needs_auth`, with a `grant_renewal` item | kept | Sign in to GitHub again, or Sign in to Microsoft again for {organization}; the run resumes |
 | The session errors | `needs_attention` (`SESSION_FAILED`) | 24 hours | Retry, Stop |
 | Cap, unanswered question, no change, refused diff | `needs_attention`, with the reason | 24 hours | Retry, Stop |
 | A factory restart during the clone or the session | `needs_attention` (`SESSION_LOST`) | 24 hours | Retry, Stop |
@@ -311,7 +311,7 @@ Every route follows the internal API's shared rules: Origin and CSRF checks on u
 | The push's or the pull request's outcome is unknown | `needs_recovery` (`EFFECT_UNCERTAIN`), with a `recovery` item | kept | Recheck |
 | The work item or the repository is gone | `failed` | 24 hours | nothing |
 
-A run in `needs_attention` raises an `attention` Needs you item, which names the reason and offers Retry and Stop; the shared list has no kind for it yet.
+A run in `needs_attention` raises an `attention` Needs you item (ADR 0018), which names the reason and offers Retry and Stop.
 
 **Reconcile after a restart.** Queued runs wait for the slot again. A run whose clone or session was live goes to `needs_attention` (`SESSION_LOST`): the Copilot runtime ended with the factory process, and local sessions are not resumed. A run in its git steps continues from `task_workspaces`: with no commit yet, the factory reviews and commits again; with `push_branch` reserved or in flight, it reads the remote branch (the same SHA confirms, no branch means push again, another SHA is `needs_recovery`); with `open_pull_request` reserved or in flight, the connector looks for a pull request from the run's branch that carries the marker (found confirms, none means open again, anything unclear is `needs_recovery`).
 
@@ -319,10 +319,10 @@ Drafts recover as [Turns and sessions](#turns-and-sessions) and [Publish](#publi
 
 ## Trust and permissions
 
-- **Reach.** A task session reaches its tree, through file tools, and the Copilot API; its runtime gets the owner's Copilot token over stdio, as on `main`, and no other credential. A drafting session reaches the Copilot API only. The connection grant stays in the factory.
-- **GitHub App permissions** for factory-managed: Contents: write to push, Pull requests: write for the draft pull request, Issues: read, Metadata: read (A10); publishing a draft needs Issues: write. PR #22 asked for Contents: write for GitHub-managed work only; factory-managed needs it because the factory pushes. Azure DevOps uses the Entra grant per organization that ADR 0015 defines.
+- **Reach.** A task session reaches its tree, through file tools, and the Copilot API; its runtime gets the owner grant's access token over stdio (purpose `copilot`, ADR 0022), as on `main`, and no other credential. A drafting session reaches the Copilot API only. Refresh tokens stay in the factory.
+- **GitHub App permissions** for factory-managed: Contents: write to push, Pull requests: write for the draft pull request, Issues: read, Metadata: read (A10); publishing a draft needs Issues: write. PR #22 asked for Contents: write for GitHub-managed work only; factory-managed needs it because the factory pushes. Azure DevOps uses the organization grant that ADR 0015 defines.
 - **Injection.** Work items, repository text and templates are fenced as untrusted data, with only the owner's own comments. Session text is neutralized before it reaches a platform (pull request body, commit message, draft versions). The diff review is mechanical; refused tool calls are counted, never obeyed.
-- **Risks.** The Copilot runtime runs as the factory's OS user on the vault's host, so the permission handler, the git directory outside the tree and `core.symlinks=false` are the boundary until ADR 0023 decides OS-level isolation. The platform's CI runs the change with whatever secrets its workflows give pull requests from the repository's own branches (accepted risk, proposed, ADR 0013).
+- **Risks.** The Copilot runtime runs as the factory's OS user on the vault's host, so the permission handler, the git directory outside the tree and `core.symlinks=false` are the boundary until spike G-1 shows the runtime works in the process sandbox ([ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) rule 14 and AR7, proposed). The platform's CI runs the change with whatever secrets its workflows give pull requests from the repository's own branches (accepted risk, proposed, ADR 0013).
 
 ## Portal
 
@@ -330,7 +330,7 @@ In PR #20's control-room terms.
 
 **Workbench: New work item.** A dialog takes the goal, optional related work items (searched in the connection's list), an optional template and the model. When drafting is unavailable, it says why and still creates an empty draft for hand editing. The Workbench lists each connection's open drafts, with a Closed filter for published and discarded ones.
 
-**Draft editor** at `/drafts/{id}`: the conversation with a message box on the left; on the right the work item (title; type; labels or tags; area and iteration on Azure DevOps; the Markdown body with a sanitized preview) and its versions, with who made each and a compare; below, the draft's usage, the drafting model, **Discard** and **Create on GitHub** or **Create in Azure DevOps**. **Create** is the owner's click (ADR 0011 rule 7): it reads "Creating…" while `publishing`, and a `published` draft links its work item and turns read-only. Every unavailable control says why and how to fix it.
+**Draft editor** at `/drafts/{id}`: the conversation with a message box on the left; on the right the work item (title; type; labels or tags; area and iteration on Azure DevOps; the Markdown body with a sanitized preview) and its versions, with who made each and a compare; below, the draft's usage, the drafting model, **Discard** and **Create on GitHub** or **Create in Azure DevOps**. **Create** is the owner's click (ADR 0011 rule 7): it reads "Creating…" while `publishing`, and a `published` draft links its work item and turns read-only. The preview shows the published form, every field as the connector will neutralize it at **Create**, so the owner's own mentions show inert ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) rule 9). Every unavailable control says why and how to fix it.
 
 **Configure run** for factory-managed:
 
@@ -377,16 +377,15 @@ Each spike runs from a development build against disposable repositories on both
 9. A drafting turn yields a validated version authored by `session`; an invalid proposal gets exactly one correction turn; a drafting session makes no tool call and gets no customizations.
 10. A stale `baseVersion` or `version` returns `409 DRAFT_VERSION_CHANGED`; a save or **Create** during a turn returns `409 TURN_IN_PROGRESS`.
 11. **Create** publishes exactly once through duplicate requests, a timeout and a restart during `publishing`; a refusal returns the draft to `open` with the reason.
-12. For drafts, the event log holds only `draft.published` and `draft.discarded`; the conversation lives only in `draft_messages`.
+12. A draft's changes reach the portal only as the change notices `draft.changed`, `draft.published` and `draft.discarded`, with ids only; the conversation lives only in `draft_messages`.
 13. Three drafting sessions and one task session run together; an idle drafting session closes after 15 minutes, and the next message resumes from the stored conversation.
-14. Without a Copilot grant, the owner edits and publishes a draft by hand, and messages are unavailable with the reason.
+14. When the owner grant fails the Copilot check, the owner edits and publishes a draft by hand, and messages are unavailable with the reason.
 15. Usage shows per run and per draft, and unmeasured usage shows as unmeasured.
 16. The factory-managed adapter passes the runtime contract tests.
 
 ## Left to the builder
 
 - The prompts' wording and the JSON schema's text, within the structures above; the exact git commands, within the settings table.
-- How the portal refreshes a draft during a turn: polling, or ADR 0020's live updates once they exist.
 - The default drafting model, the `session.progress` throttle and the prompt budget for a replayed conversation.
 - Field size limits beyond those above, from the connectors design.
 

@@ -9,7 +9,7 @@ flowchart TB
     subgraph hostedBox["Factory container: Podman or Rancher Desktop, non-root, read-only root"]
       hServer["Factory server<br/>[Node 24, port 3000]<br/>Run engine, factory MCP gateway,<br/>factory-managed sessions"]
       hGateway["Gateway<br/>[Rust factory-gateway]<br/>QUIC on a UDP port"]
-      hMcp["Local MCP processes<br/>[Low privilege, own secrets only]"]
+      hMcp["Local MCP processes<br/>[Process sandbox, own secrets only]"]
     end
     hData[("Volume /data<br/>factory.sqlite, credentials.sqlite,<br/>vault key file, task workspaces")]
   end
@@ -18,7 +18,7 @@ flowchart TB
     dSupervisor["Supervisor<br/>[Rust]<br/>Vault key in DPAPI"]
     dServer["Factory server sidecar<br/>[Node 24 on 127.0.0.1]<br/>Run engine, factory MCP gateway,<br/>factory-managed sessions"]
     dGateway["Gateway<br/>[Rust factory-gateway]"]
-    dMcp["Local MCP processes<br/>[Low privilege, own secrets only]"]
+    dMcp["Local MCP processes<br/>[Process sandbox, own secrets only]"]
     dData[("Data directory<br/>factory.sqlite, credentials.sqlite,<br/>task workspaces")]
   end
 
@@ -49,12 +49,12 @@ flowchart TB
     n0["n0 public relays<br/>[Development only, no SLA]"]
   end
 
-  rSame -.->|"1a. Direct on loopback"| tGateway
-  rSame -.->|"1b. 127.0.0.1 and the port from the ticket"| tPort
+  rSame -.->|"(1a) Direct on loopback"| tGateway
+  rSame -.->|"(1b) 127.0.0.1 and the port from the ticket"| tPort
   tPort -.->|"Forwarded by the container engine"| tGateway
-  rLan -.->|"2. Direct, addresses from the ticket"| tGateway
-  rRemote -.->|"3a. Hole-punched when the routers allow"| tGateway
-  rRemote -.->|"3b. Otherwise dials the relay"| relay
+  rLan -.->|"(2) Direct, addresses from the ticket"| tGateway
+  rRemote -.->|"(3a) Hole-punched when the routers allow"| tGateway
+  rRemote -.->|"(3b) Otherwise dials the relay"| relay
   tGateway -.->|"Keeps a relay connection"| relay
   rRemote -.->|"While building: instead of the relay"| n0
 
@@ -87,10 +87,10 @@ flowchart TB
 - **Remote.** Hole-punched when the routers allow, otherwise through the self-hosted relay. The runner and the gateway both dial out to the relay; the relay sees only ciphertext, admits any key with a per-client rate limit, and the gateway decides who gets in ([ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md)). n0's public relays have no SLA and serve only while building. Outbound UDP makes direct paths more likely. Without a relay, a changed address needs a new pairing.
 - The link takes the best path it finds; the topology is not a setting. Pairing on each path is in [S7](s7-pair-a-runner.md).
 - **Gateway.** A Rust program the factory starts; it ships in the container image and the desktop runtime stage, and hands each runner link to the server's loopback-only WebSocket, so the factory's HTTP API is never exposed (ADR 0008). Whether `npm start` also starts it is left to the builder.
-- **Factory MCP gateway and local MCP processes.** The factory MCP gateway is a module of the server. Local (stdio) MCP servers run as separate low-privilege processes with no vault access, each with only its own secrets, one per server version per run, with a working directory under the data directory ([ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)). In hosted mode they run inside the factory's container. Their OS-level isolation is ADR 0023's (Wave 3), and they don't merge before it is proven.
+- **Factory MCP gateway and local MCP processes.** The factory MCP gateway is a module of the server. Local (stdio) MCP servers run as separate processes in a process sandbox with no vault access, each with only its own secrets, one per server version per run, with a working directory under the data directory ([ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)). In hosted mode they run inside the factory's container. The sandbox is [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) rules 12–13 (proposed), and they don't merge before spike G-1 proves it.
 - **Vault and data.** `credentials.sqlite` sits next to `factory.sqlite` in the data directory; its key stays outside both databases: a key file on the `/data` volume in hosted mode, DPAPI in desktop mode. Task workspaces for factory-managed runs are planned under the data directory ([ADR 0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md)). The runner's side is in [C3b](c3b-runner-components.md).
 - Local mode is development only (ADR 0005, point 9). The relay's exact VM size is left to the builder; the BYOC design says the smallest Azure Linux VM, with a DNS name and a certificate.
 
 ## Sources
 
-[ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) and its amendment · [ADR 0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) · ADR 0019 (planned) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Desktop management plane](../../superpowers/specs/2026-11-27-desktop-management-plane-design.md) · [Storage and container design](../../superpowers/specs/2026-11-26-storage-and-container-design.md) · [Architecture overview](../README.md) · [C2 Containers](c2-containers.md)
+[ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) and its amendment · [ADR 0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed) · [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) (proposed) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Desktop management plane](../../superpowers/specs/2026-11-27-desktop-management-plane-design.md) · [Storage and container design](../../superpowers/specs/2026-11-26-storage-and-container-design.md) · [Architecture overview](../README.md) · [C2 Containers](c2-containers.md)

@@ -1,5 +1,10 @@
 ---
 status: accepted
+date: 2026-11-28
+supersedes: []
+superseded_by: []
+amends: []
+amended_by: ["0013", "0014", "0017", "0021"]
 ---
 
 # Storage: embedded SQLite, with credentials in a separate encrypted file
@@ -77,3 +82,13 @@ The decision covers:
 - **Runs add their tables through new migrations,** under the invariants in the [GitHub team runs design](../superpowers/specs/2026-11-28-github-team-runs-design.md#records-and-invariants).
 
 For details, see the [storage and container design](../superpowers/specs/2026-11-26-storage-and-container-design.md#sqlite-schema), the [backend system design](../superpowers/specs/2026-11-26-backend-system-design.md#sqlite-and-runtime-lifecycle), the [container image](../superpowers/specs/2026-11-26-docker-image-design.md#deployment-contract) and the [diagrams](../architecture/software-factory/README.md).
+
+## Amendments
+
+Proposed with Waves 2 and 3. They take effect when the ADRs they cite are accepted.
+
+- 2026-11-29, proposed with [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md): The data directory also holds task workspaces, `<data>/workspaces/<run-id>/`: shallow clones that live as long as their factory-managed run, or 24 hours after it fails, and never hold a credential. They are working files, never backed up or restored, and the location rules above cover them.
+- 2026-11-29, proposed with [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md): `factory.sqlite` also stores each draft's conversation with its drafting session (`draft_messages`) as protected application state: bounded, never logged and never in events. This is the one exception to "never tokens or transcripts": runs still keep no transcript, and ADR 0021 deletes a draft's conversation 30 days after the draft is published or discarded.
+- 2026-11-29, proposed with [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md): The vault also holds MCP server secrets, each bound to its server and name, which only the factory uses to list and call MCP servers; they never reach a runner or a container. Local MCP server processes get working directories under the data directory, and can't read the databases, the vault or its key (ADR 0017 rule 11), in a process sandbox ([ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed).
+- 2026-11-29, proposed with [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md): Migrations are named `YYYYMMDDHHMMSS-<module>-<slug>.sql`, applied in name order after `001` to `010` and recorded in a `schema_migrations` ledger; `user_version` stays the number applied, and a build refuses a database whose applied migrations aren't a prefix of its own (`MIGRATION_UNKNOWN`). Before applying any, the factory copies both databases as a pair into `<data>/backups/`, before any worker starts, and keeps the last 3; a failure stops start-up with `BACKUP_FAILED` or `MIGRATION_FAILED`, and a rollback restores that pair under the previous build. Each table has one owner module that alone writes it, and the [data model reference](../architecture/data-model.md) sets each table's retention.
+- 2026-11-29, following [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): "requester" and "instance owner" in this record mean the owner.

@@ -3,7 +3,7 @@ status: proposed
 date: 2026-11-29
 supersedes: []
 superseded_by: []
-amends: []
+amends: ["0004"]
 amended_by: []
 ---
 
@@ -24,7 +24,7 @@ The owner writes a new work item in the factory with Copilot's help, as a draft 
 
 Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a default the owner accepted on 29 November 2026 · _[proposed]_ new here, open for the owner's decision.
 
-Effect kinds are provisional (ADR 0018); event kinds are provisional (ADR 0020). The [design](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) holds the detail.
+Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) holds the detail.
 
 ### Sessions
 
@@ -37,9 +37,9 @@ Effect kinds are provisional (ADR 0018); event kinds are provisional (ADR 0020).
 
 5. A draft MUST live only in the factory until the owner clicks **Create**, which publishes it through the connector. _[settled]_
 6. Each turn MUST end with a structured draft (title, Markdown body, type, labels or tags, and on Azure DevOps area and iteration), validated against a schema, with one correction turn when it is invalid, as PR #22's planner does. _[proposed]_
-7. Drafts MUST be stored in `drafts` (connection, platform, current version, state, published reference) and `draft_versions`, where every accepted edit by the owner or the session is a new version. The conversation MUST be stored with the draft, in `draft_messages`, not in the event log; only `draft.published` and `draft.discarded` reach the event log. _[proposed]_
+7. Drafts MUST be stored in `drafts` (connection, platform, current version, state, published reference) and `draft_versions`, where every accepted edit by the owner or the session is a new version. The conversation MUST be stored with the draft, in `draft_messages`, not in the event log; draft events are change notices with ids only: `draft.changed`, `draft.published` and `draft.discarded` ([ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)). _[proposed]_
 8. A draft's states MUST be `open` → `publishing` → `published`, `publishing` → `open` on failure with the reason, and `open` → `discarded`. _[proposed]_
-9. Session text MUST be neutralized when it becomes a version, as PR #22 neutralizes agent text; the owner's own edits are kept as typed. _[proposed]_
+9. Session text MUST be neutralized when it becomes a version, as PR #22 neutralizes agent text; the owner's own edits are kept as typed, and the connector neutralizes every field at publish ([ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) rule 8). _[proposed]_
 10. Usage MUST be measured per draft and shown with it; unmeasured usage is never shown as zero. _[proposed]_
 
 ### Publishing
@@ -67,7 +67,7 @@ Effect kinds are provisional (ADR 0018); event kinds are provisional (ADR 0020).
 - **Cost:** the session sees the snapshot, not the code. Sync must start carrying repository metadata, work-item types, labels or tags, areas, iterations and issue templates (ADR 0015).
 - **Cost:** three new tables, and a stored conversation whose retention ADR 0021 has to set.
 - **Risk:** a hidden instruction in a selected work item can steer the draft. Fencing, neutralization and the owner's reading before **Create** are the mitigations; ADR 0023 reviews them.
-- **Follow-ups:** the [connectors and Azure DevOps design](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) supplies `createWorkItem`, the markers and the drafting vocabulary in sync (Wave 2); ADR 0020 decides the stream that draft events belong to, and ADR 0021 the migration and retention (Wave 3); the `src/server/drafts/` module (proposed) after acceptance.
+- **Follow-ups:** the [connectors and Azure DevOps design](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) supplies `createWorkItem`, the markers and the drafting vocabulary in sync (Wave 2); ADR 0020 makes draft events change notices, ADR 0021 sets the migration and retention, and ADR 0004 gains an amendment entry for the stored conversation (Wave 3); the `src/server/drafts/` module (proposed) after acceptance.
 
 ## Diagrams
 

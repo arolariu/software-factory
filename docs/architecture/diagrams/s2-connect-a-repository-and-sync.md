@@ -1,0 +1,92 @@
+# S2 · Connect a repository and sync
+
+**Question it answers:** how does a repository on GitHub or Azure DevOps become a connection, get its first sync, and then stay fresh through background polls and change notices?
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor O as Owner
+  participant P as Portal
+  participant F as Factory server
+  participant V as Vault
+  participant G as GitHub
+  participant E as Microsoft Entra
+  participant A as Azure DevOps
+
+  O->>P: Connect a repository, from the scope picker or Settings › Connections
+  alt GitHub repository
+    P->>F: Connect, with the repository URL
+    opt The owner grant needs renewal (ADR 0022)
+      F-->>P: Unavailable, GRANT_EXPIRED, with the fix: Settings › Account › GitHub access › Sign in again
+      O->>P: Sign in again
+      P->>F: Start a sign-in flow
+      F-->>P: Device flow: user code, link and expiry
+      O->>G: Approve the GitHub App with the code
+      F->>G: Poll for the token, at the interval GitHub returns
+      G-->>F: User access token and refresh token
+      F->>V: Store the renewed owner grant's tokens
+    end
+    F->>G: Is the repository in the App's installation, with issues and pull requests readable?
+    alt Not covered
+      F-->>P: Unavailable, with the fix: install the App on the repository
+      O->>G: Install the App on the repository, then Check again
+    end
+    F->>F: Record the connection, access verified now
+    F-->>P: 202, first sync queued
+    F->>G: First sync: issues, pull requests and metadata, in bounded pages
+  else Azure DevOps repository
+    P->>F: Connect, with the organization or repository URL
+    opt No organization grant yet (ADR 0015)
+      F->>E: Start the device flow in the organization's tenant
+      E-->>F: User code, verification link and expiry
+      F-->>P: Show the code, the link and the expiry
+      O->>E: Sign in with the account that reaches the organization
+      F->>E: Poll for the tokens, at Entra's interval
+      E-->>F: Access token and refresh token
+      F->>V: Store the refresh token as the organization grant
+    end
+    F->>A: List the projects and repositories the grant can read
+    O->>P: Pick a project and a repository
+    P->>F: Complete the connection
+    F->>F: Record the connection, access verified now
+    F-->>P: 202, first sync queued
+    F->>A: First sync: work items by WIQL, pull requests and metadata
+  end
+  F->>F: One transaction: snapshots, poll cursors and change notices
+  F--)P: connection.changed, connection.synced, work_items.changed, pull_requests.changed
+  P->>F: Read the lists again, from the snapshots
+  loop Every 5 minutes, one poll in flight per connection
+    F->>G: Conditional read, newest updates first, with the stored ETag
+    alt 304 Not Modified
+      G-->>F: 304, no primary quota spent
+      F->>F: One transaction: cursor checked, access verified, connection.synced
+    else Changed
+      G-->>F: The changed items and a new ETag
+      F->>F: One transaction: merge the items, new cursor, connection.synced and work_items.changed
+    end
+    F--)P: The notices, over the tab's stream
+    P->>F: Read again what they name
+  end
+  Note over F,A: On Azure DevOps the same loop asks for changes since the stored watermark. The owner's Sync runs the full read at any time.
+```
+
+## Legend
+
+| Look | Meaning |
+|---|---|
+| Solid arrow | A call, a write or an owner action |
+| Dashed arrow | A reply |
+| Dashed arrow with an open head | A server-sent event on the tab's stream, sent after the commit |
+| `alt`, `opt`, `loop` boxes | Branches, optional steps and repetition |
+
+## Notes
+
+- On `main` (d690a20) a GitHub repository connects through a grant of its own (purpose `repository`) and the App's installation, and its lists change only when the owner selects **Sync**; Azure DevOps connects only in the legacy identity mode. Everything else drawn is planned.
+- Grants: [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) makes the owner grant from sign-in serve connections, so connecting on GitHub needs no device flow; one runs here only when that grant needs renewal, and the owner renews it in Settings › Account › GitHub access with **Sign in again**. With `main`'s separate grants it runs on the first connection. Azure DevOps uses one organization grant per organization ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md), proposed).
+- The routes are the [connectors design](../../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md)'s: `POST /api/authorization/flows` with `connect`, its `complete`, and `GET /api/azure-devops/organizations/{organization}/repositories`. The first sync is `main`'s durable Sync job.
+- Polls run every 5 minutes with jitter, one in flight per connection, within one rate budget per host and account (an Azure DevOps organization has its own), and at once after the factory writes to the connection. Every successful read records access as verified; after 15 minutes without one, lists read as `ACCESS_UNVERIFIED` (`main`'s rule).
+- Notice kinds, cadences and budgets are proposed in the [events and live updates design](../../superpowers/specs/2026-11-29-events-and-live-updates-design.md). Conditional reads (A1) and Azure DevOps change reads (A2) are assumptions until spikes EV1 and EV2. [S3](s3-poll-event-log-live-update.md) shows the path from the commit to the tab.
+
+## Sources
+
+[ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) · [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [Events and live updates design](../../superpowers/specs/2026-11-29-events-and-live-updates-design.md) · [Connectors and Azure DevOps design](../../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) · [S1 · Sign in, claim and grants](s1-sign-in-claim-and-grants.md) · [S3 · Poll, event log, live update](s3-poll-event-log-live-update.md)

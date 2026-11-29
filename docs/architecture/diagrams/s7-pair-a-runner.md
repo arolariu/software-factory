@@ -65,7 +65,7 @@ sequenceDiagram
   loop Every 30 seconds
     Runner->>Factory: heartbeat (capacity)
   end
-  Note over Runner,Factory: 3 minutes without a heartbeat: offline. Reconnects back off from 1 to 30 seconds.
+  Note over Runner,Factory: 3 minutes without a heartbeat: offline. The runner redials the link, backing off from 1 to 30 seconds.
 ```
 
 ## Notes
@@ -76,10 +76,10 @@ sequenceDiagram
 - **Same host with a containerized factory.** The factory's container publishes the gateway's UDP port on 127.0.0.1 only, and the ticket carries `127.0.0.1:<port>` (ADR 0008's proposed amendment). On desktop, the gateway listens on loopback directly. Topologies are drawn in [D1](d1-deployment-and-runner-topologies.md).
 - **Same network.** No discovery: addresses come only from the ticket and the relay. Without a relay, a changed address needs a new pairing.
 - **Remote.** The relay admits any key with a per-client rate limit; the gateway decides who gets in ([ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md)).
-- The BYOC grant is a Copilot grant of the instance's GitHub App that only this runner uses. Its refresh token never leaves the vault, and the factory rotates it when the runner's work ends ([ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md)).
+- The BYOC grant is the grant of the instance's GitHub App that only this runner uses, for its sessions' Copilot calls and its git on GitHub ([ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), proposed). Its refresh token never leaves the vault, and the factory rotates it when the runner's work ends ([ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md)). When it needs renewal, the runner goes back to `needs_copilot`, and Needs you asks "Approve Copilot again for {runner}".
 - Proposed: a runner in `needs_copilot` keeps its link but gets no leases, and the owner can finish the approval later from the runner's page in Settings.
 - Provisional: the BYOC protocol names the message that presents the secret and the one that says "paired"; `hello`, `welcome` and `heartbeat` are its names. Pairing on the link uses the ALPN `software-factory/runner-link/1` (BYOC proofs plan).
 
 ## Sources
 
-[ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) and its amendment · [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [BYOC runner proofs](../../superpowers/plans/2026-11-29-byoc-runner-proofs.md) · [BYOC diagrams](../byoc-runner/README.md)
+[ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) and its amendment · [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [BYOC runner proofs](../../superpowers/plans/2026-11-29-byoc-runner-proofs.md) · [BYOC diagrams](../byoc-runner/README.md)

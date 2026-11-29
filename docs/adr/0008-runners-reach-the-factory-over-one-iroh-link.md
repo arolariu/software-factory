@@ -3,7 +3,7 @@ status: proposed
 date: 2026-11-29
 supersedes: []
 superseded_by: []
-amends: ["0005"]
+amends: ["0005 point 1"]
 amended_by: ["0016", "0017"]
 ---
 

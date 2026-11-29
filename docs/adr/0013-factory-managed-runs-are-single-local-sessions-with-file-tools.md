@@ -3,7 +3,7 @@ status: proposed
 date: 2026-11-29
 supersedes: []
 superseded_by: []
-amends: []
+amends: ["0004"]
 amended_by: []
 ---
 
@@ -14,7 +14,7 @@ A factory-managed run is one local Copilot session, run by a thin wrapper around
 ## Context
 
 - [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) defines factory-managed: local sessions on the factory host through a thin Node SDK wrapper, small tasks only, not the recommended runtime for repository work, GitHub and Azure DevOps, no plan or review phase, no customizations (rule 8), and the factory pushes. It requires a spike before this record is accepted.
-- `main` (d690a20) pins `@github/copilot-sdk` 1.0.34 and uses it only for the Copilot catalog and quota: a fresh `CopilotClient` per operation, the owner's Copilot grant as `gitHubToken`, `useLoggedInUser: false`, a temporary directory and a minimal environment. It has no local sessions, workspaces or git writes.
+- `main` (d690a20) pins `@github/copilot-sdk` 1.0.34 and uses it only for the Copilot catalog and quota: a fresh `CopilotClient` per operation, the owner's grant for purpose `copilot` as `gitHubToken`, `useLoggedInUser: false`, a temporary directory and a minimal environment. It has no local sessions, workspaces or git writes.
 - PR #22 found that the SDK refuses factory-created cloud sessions, while "tool-less model sessions inside Factory do work". Local sessions with tools are not yet proven inside the factory's container image.
 - The factory host holds the vault, and in hosted mode the vault's key file sits in the data directory. The [storage and container design](../superpowers/specs/2026-11-26-storage-and-container-design.md) planned Azure DevOps work in worktrees on the host and noted that worktrees "do not isolate code execution".
 - The [BYOC runner design](../superpowers/specs/2026-11-29-byoc-runner-design.md) ignores a repository's MCP servers, hooks and custom agents ("a repository must not widen what the loadout grants") and guards pushes: HTTPS only, hooks off, the session branch only, never a force-push.
@@ -24,7 +24,7 @@ A factory-managed run is one local Copilot session, run by a thin wrapper around
 
 Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a default the owner accepted on 29 November 2026 · _[proposed]_ new here, open for the owner's decision.
 
-Run states, Needs you kinds, effect kinds and reason codes are provisional (ADR 0018). The [design](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) holds the detail.
+Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md); reason codes are proposed in the design. The [design](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) holds the detail.
 
 ### Scope
 
@@ -51,7 +51,7 @@ Run states, Needs you kinds, effect kinds and reason codes are provisional (ADR 
 
 ### Workspace and git
 
-15. The task workspace MUST be `<data>/workspaces/<run-id>/`, holding a shallow clone (`--depth 1`) of the base branch that the factory makes with the owner's connection grant: HTTPS only, hooks off (`core.hooksPath` pointing at an empty directory), no submodules. _[proposed]_
+15. The task workspace MUST be `<data>/workspaces/<run-id>/`, holding a shallow clone (`--depth 1`) of the base branch that the factory makes with the owner grant (the organization grant on Azure DevOps, [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)): HTTPS only, hooks off (`core.hooksPath` pointing at an empty directory), no submodules. _[proposed]_
 16. Credentials MUST reach git in memory, for one git command at a time, and MUST NOT be written to disk. _[proposed]_
 17. The workspace MUST be removed when the run ends, and kept 24 hours when the run fails or needs attention, for diagnosis. _[proposed]_
 
@@ -78,7 +78,7 @@ Run states, Needs you kinds, effect kinds and reason codes are provisional (ADR 
 - **Good:** every external write is one of two ledger effects on a branch name unique to the run, so a restart never pushes or opens a pull request twice.
 - **Cost:** no builds or tests. The checks on the draft pull request are the change's first test, and the owner reviews alone.
 - **Cost:** one task session at a time per instance. The factory image (`node:24.22.3-bookworm-slim` on `main`) and the Windows desktop install need a pinned git, which neither is known to ship today.
-- **Risk:** the Copilot runtime runs as the factory's own OS user on the host that holds the vault. File-tool confinement is the boundary until ADR 0023 decides OS-level isolation.
+- **Risk:** the Copilot runtime runs as the factory's own OS user on the host that holds the vault. File-tool confinement is the boundary until spike G-1 shows the runtime works in the process sandbox ([ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) rule 14 and AR7, proposed).
 - **Risk (accepted, proposed):** the platform's CI runs the session's unreviewed change, with whatever secrets the repository's workflows give pull requests from its own branches, as soon as the factory pushes. Refusing `.github/workflows/**` closes only the most direct path.
 - **Follow-ups:** the spike (Wave 2, before acceptance); the [runtime contract design](../superpowers/specs/2026-11-29-runtime-contract-design.md) adds factory-managed to its contract tests (Wave 2); [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) supplies the connector operations, markers and Azure DevOps credentials (Wave 2); ADRs 0018 (run states, effects), 0021 (migration), 0023 (trust boundaries) and 0024 (SDK and runtime pins) in Wave 3; the adapter in `src/server/runtimes/factory-managed/` (proposed) after acceptance.
 

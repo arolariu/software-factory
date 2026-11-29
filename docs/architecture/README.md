@@ -2,7 +2,7 @@
 
 The entry point to the design: what the system is, how it is cut, and where each decision and diagram lives. Coding agents: read this page, then the [glossary](../../GLOSSARY.md), the [ADR index](../adr/README.md) and [AGENTS.md](../../AGENTS.md).
 
-> Wave 2, 29 November 2026. ADRs 0012–0017 are *proposed*: they record what the owner settled and the defaults the owner accepted, and propose the rest for the owner's decision. Items marked *planned* point at records that later waves write; the ADR index reserves their numbers.
+> Wave 3, 29 November 2026. ADRs 0012–0024 are *proposed*: they record what the owner settled and the defaults the owner accepted, and propose the rest for the owner's decision. Items marked *planned* point at records that later waves write; the ADR index reserves their numbers (0025, Wave 4).
 
 ## 1. What it is
 
@@ -29,10 +29,10 @@ In priority order:
 | A Svelte 5 single-page app built by Vite, served from the factory's own origin | ADR 0002 |
 | One Node 24 process: a Fastify 5 modular monolith with an in-process durable operation loop | ADR 0003 |
 | better-sqlite3 in WAL mode: `factory.sqlite` plus an encrypted `credentials.sqlite`, with the key outside both; one writer | ADR 0004 |
-| The GitHub Copilot SDK is the only LLM API: Node SDK 1.0.34 in the factory, Rust SDK 2.0.4 in the runner | ADR 0010; versions in ADR 0024 (planned) |
-| A GitHub App with device flow and user-to-server tokens; one owner | ADR 0011; ADR 0022 (planned) |
-| No inbound webhooks: a desktop or local instance has no public address, so the factory polls the platforms | ADR 0005; ADR 0020 (planned) |
-| Platforms: GitHub (github.com including EMU; GHE.com where the identity mode allows) and Azure DevOps Services. Not GitHub Enterprise Server | ADR 0010; [ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) (proposed) |
+| The GitHub Copilot SDK is the only LLM API: Node SDK 1.0.34 in the factory, Rust SDK 2.0.4 in the runner | ADR 0010; exact pins in [ADR 0024](../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) (proposed) |
+| A GitHub App with device flow and user-to-server tokens; one owner | ADR 0011; one owner grant in [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) |
+| No inbound webhooks: a desktop or local instance has no public address, so the factory polls the platforms | ADR 0005; [ADR 0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed) |
+| Platforms: GitHub (github.com including EMU; GHE.com once spike I4 passes, [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), proposed) and Azure DevOps Services. Not GitHub Enterprise Server | ADR 0010; [ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) (proposed) |
 
 ## 4. Context
 
@@ -53,12 +53,17 @@ The owner uses the portal in a browser and, for BYOC, installs and pairs runners
 | Factory-managed runs | One local session with file tools in a task workspace; the factory checks the diff, commits, pushes and opens the PR | [ADR 0013](../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) (proposed) |
 | Runtime contract | Capabilities, availability, lifecycle operations and normalized run events, shared by the three adapters | ADR 0010; [runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) |
 | Own compute | A Rust runner, one iroh link, a container per session, tokens per lease | ADRs 0007–0009 |
-| Durability | Persist first; external writes through the effect ledger; reconcile after a restart | ADR 0005 points 7–8; ADR 0018 (planned) |
-| Live updates | Poll the platforms, write to the event log, push server-sent events | ADR 0005 point 6; ADR 0020 (planned) |
+| Run model | One state machine for every runtime; blockers become Needs you items; retries name their target | [ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) (proposed) |
+| Durability | Persist first; external writes through the effect ledger; reconcile after a restart; an effect whose outcome stops mattering is `abandoned`, never `failed` | ADR 0005 points 7–8; [ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) (proposed) |
+| Live updates | Poll every connection in the background within a rate budget; write run events and change notices; push them over one event stream per tab | ADR 0005 points 6–7; [ADR 0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed) |
+| BYOC dispatch | One runner per run; sessions start as it has room, within an account limit of 3 running sessions | [ADR 0019](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed) |
+| Identity | One GitHub App; signing in creates the owner grant; short-lived tokens, refreshed by one token service | [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) |
+| Trust | Agents and platform text are untrusted at every boundary | [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) (proposed); [threat model](threat-model.md) |
+| Data and versions | One owner module per table; timestamped migrations after a backup; exact version pins | [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), [ADR 0024](../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) (proposed); [data model](data-model.md) |
 
 ## 6. Building blocks
 
-Diagram: [C2 Containers](diagrams/c2-containers.md)
+Diagrams: [C2 Containers](diagrams/c2-containers.md) · [C3a Factory server components](diagrams/c3a-factory-server-components.md) · [E1 Data model](diagrams/e1-data-model.md) · [X1 Portal sitemap](diagrams/x1-portal-sitemap.md). Tables, owners and retention: the [data model](data-model.md).
 
 | Container | Technology | Responsibility | Today |
 |---|---|---|---|
@@ -66,9 +71,9 @@ Diagram: [C2 Containers](diagrams/c2-containers.md)
 | Factory server | Node 24, Fastify 5 | API and server-sent events, run engine, connectors, runtime adapters, stores, MCP gateway, runner endpoint | Identity, management, sync and read APIs built |
 | Factory store | SQLite `factory.sqlite` | Connections, snapshots, drafts, runs, event log, effect ledger, customization stores | Migrations 001–010 |
 | Vault | SQLite `credentials.sqlite`, AES-256-GCM | Grant tokens, MCP secrets | Built |
-| Copilot runtime | Copilot CLI child started by the Node SDK, JSON-RPC over stdio | Factory-managed and drafting sessions | Used for the Copilot catalog and quota; local sessions planned |
+| Copilot runtime | Copilot CLI child started by the Node SDK, JSON-RPC over stdio | Factory-managed and drafting sessions | Used for the Copilot catalog and quota; local sessions planned; pinned with the SDK ([ADR 0024](../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), proposed) |
 | Task workspaces | Directories on the data volume | One shallow checkout per factory-managed run | Planned ([ADR 0013](../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md), proposed) |
-| Local MCP servers | Separate low-privilege processes | stdio MCP servers behind the gateway, each with only its own secrets | Planned ([ADR 0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md), proposed) |
+| Local MCP servers | Separate low-privilege processes in a process sandbox (ADR 0023) | stdio MCP servers behind the gateway, each with only its own secrets | Planned ([ADR 0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md), proposed) |
 | Gateway | Rust `factory-gateway` | Accepts runner links and forwards them to the server on loopback | Planned (ADR 0008) |
 | Runner | Rust `factory-runner` | Leases, capacity, containers, git, loadouts, MCP shim ([C3b](diagrams/c3b-runner-components.md)) | Planned (ADR 0007) |
 | Session containers | Docker or Podman | One BYOC session each: Copilot runtime, checkout, Copilot home | Planned (ADR 0007) |
@@ -77,36 +82,37 @@ Server modules on `main`, and the ones planned:
 
 | Module | Owns | Status |
 |---|---|---|
-| `identity` | Sign-in, device flow, grants, Copilot accounts | Built |
+| `identity` | Sign-in, device flows, grants and the token service, portal sessions, the vault | Built; one owner grant in [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) |
 | `management` | Setup, owner claim, settings, desktop sidecar | Built |
 | `repositories` | GitHub and Azure DevOps reads, sync | Built, read-only; becomes the read half of `connectors` ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
 | `tasks` | Single-session tasks | Built; replaced by runs |
-| `persistence` | Migrations and stores | Built; migration naming changes in ADR 0021 |
+| `persistence` | Migrations and stores | Built; [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (proposed): timestamped migrations, a ledger, pre-migration backups |
 | `http` | Routes | Built |
-| `runs` | Run engine, effect ledger, scheduler | Planned (ADR 0018) |
+| `runs` | Run engine, effect ledger, Needs you | Planned ([ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), proposed) |
 | `connectors` | The connector port; the GitHub and Azure DevOps connectors | Planned ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
-| `runtimes/*` | The `github-managed`, `factory-managed` and `byoc` adapters behind the runtime contract | Planned ([ADR 0012](../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md), [ADR 0013](../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md), ADR 0019) |
+| `runtimes/*` | The `github-managed`, `factory-managed` and `byoc` adapters behind the runtime contract | Planned ([ADR 0012](../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md), [ADR 0013](../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md), [ADR 0019](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md)) |
 | `drafts` | Drafting sessions, drafts, publishing | Planned ([ADR 0014](../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)) |
 | `customizations` | Skills, plugins, MCP servers, loadouts | Planned ([ADR 0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md)). PR #23 builds the skill and MCP server stores as `src/server/capabilities/`; Wave 2 proposes the name `customizations`, because *capabilities* means runtime capabilities (ADR 0010) |
 | `mcp-gateway` | Tool calls from BYOC sessions; remote and local MCP servers | Planned ([ADR 0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)) |
-| `byoc` | Pairing, runner registry, leases, token broker | Planned (ADRs 0008, 0009, 0019) |
-| `events` | Event log, server-sent events | Planned (ADR 0020) |
+| `byoc` | Pairing, runner registry, leases, scheduler, token broker | Planned (ADRs 0008, 0009, [ADR 0019](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md)) |
+| `events` | Change notices, event hub, event streams, pollers, poll cursors, rate budgets | Planned ([ADR 0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed) |
 
-Planned module names are proposals; ADRs 0018 to 0021 fix them.
+Planned module names are proposals; the [data model](data-model.md) gives each table one owner module ([ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), proposed), and [C3a](diagrams/c3a-factory-server-components.md) draws the modules and their ports.
 
 ## 7. Runtime view
 
 | Scenario | In short | Diagrams |
 |---|---|---|
-| Sign in and claim | Operator setup code, then device flow, then the owner's session; one grant per purpose | S1 |
-| Connect and sync | The owner adds a repository; the connector reads work items and pull requests into snapshots; polling keeps them fresh | S2, S3 |
+| Sign in and claim | Operator setup code, then the device flow, which creates the owner grant for sign-in, connections and Copilot, then the owner's session | [S1](diagrams/s1-sign-in-claim-and-grants.md) |
+| Connect and sync | The owner adds a repository; the connector reads work items and pull requests into snapshots; background polls every 5 minutes and change notices keep open tabs fresh | [S2](diagrams/s2-connect-a-repository-and-sync.md), [S3](diagrams/s3-poll-event-log-live-update.md) |
 | Draft and publish | An offline local session helps write the text; **Create** publishes through the connector | [S4](diagrams/s4-draft-and-publish-a-work-item.md), [L4](diagrams/l4-draft-to-published-work-item.md), [M3](diagrams/m3-draft-states.md) |
 | GitHub-managed run | Copilot opens a draft PR holding the plan; the owner approves; `@copilot` implements on the same PR; Copilot code review and up to 2 fix rounds; the owner merges on GitHub | [S5](diagrams/s5-github-managed-run.md), [L1](diagrams/l1-issue-to-pr-github-managed.md), [M2](diagrams/m2-github-agent-task-states.md) |
 | Factory-managed run | A workspace per run; one local session with file tools; the factory checks the diff, commits, pushes and opens the PR | [S6](diagrams/s6-factory-managed-run.md), [L2](diagrams/l2-issue-to-pr-factory-managed.md) |
-| BYOC run | Pairing, then a lease to a paired runner; planner; owner approval; implementers in containers with the pinned loadout, as runner room and the account limit allow (default 3); MCP tools through the gateway; the runner pushes; the factory opens a draft PR per piece; reviewer rounds | [S7](diagrams/s7-pair-a-runner.md), S8 (planned), [S9](diagrams/s9-mcp-tool-call.md), L3 (planned), [M4](diagrams/m4-runner-and-lease-states.md) |
-| Talk to a run | Approve, answer and steer from "Needs you" | S10 |
-| Stop and recover | Stop, crash and restart; the effect ledger and reconcile keep it safe | S11, M6 |
-| Tokens | Issue, refresh, rotate, revoke | S12 |
+| BYOC run | Pairing, then a lease to a paired runner; planner; owner approval; implementers in containers with the pinned loadout, as the run's runner has room, within the account limit (3 running sessions); MCP tools through the gateway; the runner pushes; the factory opens a draft PR per piece; reviewer rounds | [S7](diagrams/s7-pair-a-runner.md), [S8](diagrams/s8-byoc-run.md), [S9](diagrams/s9-mcp-tool-call.md), [L3](diagrams/l3-issue-to-prs-byoc.md), [M4](diagrams/m4-runner-and-lease-states.md) |
+| Run states | One state machine on every runtime; the most urgent blocker shows | [M1](diagrams/m1-run-states.md) |
+| Talk to a run | Approve, answer and steer from "Needs you" | [S10](diagrams/s10-needs-you.md) |
+| Stop and recover | Stop, crash and restart; the effect ledger and reconcile keep it safe | [S11](diagrams/s11-stop-and-recovery.md), [M6](diagrams/m6-effect-ledger-entry.md) |
+| Tokens | Issue, refresh, rotate, revoke | [S12](diagrams/s12-token-lifecycle.md) |
 
 ## 8. Deployment view
 
@@ -128,17 +134,19 @@ Runner topologies (ADR 0008):
 
 ## 9. Cross-cutting concepts
 
-- **Identity and grants.** One GitHub App, with separate grants for sign-in, each connection, Copilot and each runner. Azure DevOps uses Entra delegated sign-in, one grant per organization ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md), proposed). ADR 0022 (planned) settles identity as a whole.
+- **Identity and grants.** One GitHub App and three kinds of grant: the owner grant, created by signing in, serves sign-in, connections and Copilot; each runner's BYOC grant serves its sessions and its git on GitHub; each Azure DevOps organization has an Entra organization grant ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md), proposed). Tokens are short-lived and refreshed by one token service; revoking a grant rotates it ([ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), proposed; [S12](diagrams/s12-token-lifecycle.md)).
 - **Secrets.** Only the vault holds long-lived secrets. MCP secrets never leave the factory: the gateway uses them, and no container sees them. This closes ADR 0009's accepted risk that MCP secrets enter the container ([ADR 0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md), proposed).
-- **Durable effects.** Reserve, perform, then confirm by the platform's reference; an uncertain result goes to `needs_recovery`, never to a blind retry. Built for tasks on `main` (PR #13); ADR 0018 generalizes it.
-- **Events.** Persist first, then notify. Change notices and per-run activity with sequence ids, replayable with `Last-Event-ID`. Events carry no transcripts, prompts or tokens (ADR 0005; ADR 0020, planned).
+- **Durable effects.** Reserve, perform, then confirm by the platform's reference; an uncertain result goes to `needs_recovery`, never to a blind retry. Built for tasks on `main` (PR #13); [ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) (proposed) generalizes it to every runtime, and an effect whose outcome stops mattering becomes `abandoned`.
+- **Events.** Persist first, then notify. Run events (per run, gapless `seq`) and change notices (factory-wide, kept 7 days) are written in the transaction of the change; one event stream per tab resumes exactly with `Last-Event-ID`. Every connection is polled in the background every 5 minutes, within one rate budget per host and account. Events carry no transcripts, prompts or tokens (ADR 0005; [ADR 0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed).
 - **Errors.** Problem responses with stable codes. `CAPABILITY_UNAVAILABLE` only for a failed precondition (ADR 0011).
-- **Injection safety.** Text written by an agent is neutralized (`@mentions`, HTML comments, `&` references) before the factory posts it to a platform (PR #22 rulings; ADR 0023, planned).
+- **Injection safety.** Agents and platform text are untrusted at every boundary. Every text the factory writes to a platform passes one neutralizer (`@mentions`, HTML comments, character references); untrusted text reaches agents only fenced; local MCP servers run in a process sandbox ([ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed; [threat model](threat-model.md), [T1](diagrams/t1-trust-boundaries-and-data-flows.md)).
+- **Data.** Each table has one owner module that alone writes it; migrations are timestamped and applied after a backup pair of both databases ([ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), proposed; [data model](data-model.md)).
+- **Versions.** Exact pins for the SDKs, the Copilot runtime, Node, git, iroh and the Rust toolchain, each moved by one tested pull request; the runner link accepts the current and previous major, the MCP gateway the current and previous revision ([ADR 0024](../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), proposed).
 - **Usage and cost.** Measured Copilot usage per session, shown as AI credits. No compute cost or budgets yet.
 
 ## 10. Decisions
 
-Every decision is in the [ADR index](../adr/README.md). Accepted on 29 November 2026: 0000 (how we record), 0010 (three runtimes), 0011 (one owner, everything on). Accepted earlier: 0002–0004 (stack). Proposed on 29 November 2026: 0012 (GitHub-managed), 0013 (factory-managed), 0014 (drafting), 0015 (connectors and Azure DevOps), 0016 (plugins and loadouts), 0017 (factory MCP gateway), with proposed amendments to 0007–0009. Proposed earlier and due for amendment: 0005. Due to be superseded by 0016 and 0017: 0006. Superseded: 0001.
+Every decision is in the [ADR index](../adr/README.md). Accepted on 29 November 2026: 0000 (how we record), 0010 (three runtimes), 0011 (one owner, everything on). Accepted earlier: 0002–0004 (stack). Proposed on 29 November 2026, Wave 2: 0012 (GitHub-managed), 0013 (factory-managed), 0014 (drafting), 0015 (connectors and Azure DevOps), 0016 (plugins and loadouts), 0017 (factory MCP gateway), with proposed amendments to 0007–0009. Wave 3: 0018 (run model), 0019 (BYOC dispatch), 0020 (events), 0021 (data and migrations), 0022 (identity and tokens), 0023 (trust boundaries), 0024 (versions), with proposed amendments to 0004, 0005, 0009 and 0010. Proposed earlier, with proposed amendments: 0005. Due to be superseded by 0016 and 0017: 0006. Superseded: 0001.
 
 ## 11. Risks and open questions
 
@@ -149,14 +157,17 @@ Every decision is in the [ADR index](../adr/README.md). Accepted on 29 November 
 | The cloud agent isn't available on repositories owned by managed user accounts | GitHub-managed unavailable there | The probe reports it; BYOC remains |
 | On repositories that require approvals, the approval of the person who asked Copilot for the PR doesn't count | A one-person repository can't merge a GitHub-managed PR alone | Recorded as a consequence in ADR 0012; someone other than the owner approves |
 | Actions don't run on Copilot's pushes until someone approves them, unless the repository allows it | GitHub-managed PRs without checks | ADR 0012 (proposed): the factory approves held runs within the run, except when the PR changes workflows, which becomes a Needs you item |
-| Two SDKs (Node 1.0.34 and Rust 2.0.4) and a pinned CLI | Protocol skew | ADR 0024 |
-| The MCP gateway routes tool traffic through the factory | With the factory offline, BYOC tools are unavailable; stdio servers run on the vault's host | ADR 0017 (proposed): calls fail fast and the session continues; local servers are separate low-privilege processes with only their own secrets; OS-level isolation in ADR 0023 |
+| Two SDKs (Node 1.0.34 and Rust 2.0.4) and a pinned CLI | Protocol skew | [ADR 0024](../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) (proposed): exact pins moved in one tested pull request; the runtime's version checked at boot and before each session |
+| The MCP gateway routes tool traffic through the factory | With the factory offline, BYOC tools are unavailable; stdio servers run on the vault's host | ADR 0017 (proposed): calls fail fast and the session continues; local servers are separate low-privilege processes with only their own secrets; a process sandbox ([ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed; spike G-1) |
 | Stopping a GitHub-managed task may not be possible through GitHub's API | Copilot can keep working after the owner stops a run | ADR 0012 (proposed): the factory stops its own actions at once; a spike decides between cancelling through the API and linking the owner to GitHub |
 | Azure DevOps access tokens can't be revoked before they expire and carry the owner's full Azure DevOps access | A leaked push token works for about an hour | ADR 0015 (proposed): issued per push for a live lease, used only on the runner host, never in a container; push guard |
 | Plugins come from uploads or Git URLs and become instructions, skills and agents in BYOC sessions | A malicious or changed plugin steers agents | ADR 0016 (proposed): commits pinned, versions content-hashed, every update reviewed as a diff by the owner; hooks and language servers not used |
-| Two migrations numbered 011 (PRs #21 and #22) | Conflicting schema v11 | ADR 0021: timestamped migrations |
+| Two migrations numbered 011 (PRs #22 and #23) | Conflicting schema v11 | [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (proposed): timestamped migrations |
+| One owner grant serves sign-in, connections and Copilot | A leaked token reaches all three until it expires (8 hours) | [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed): short-lived tokens, rotation on revoke; the owner decides |
+| An agent can read its lease's Copilot token, and container egress is open | A steered agent can use the token where the App is installed | [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) (proposed): accepted risks AR1 and AR2, signed by the owner, or a proxy before BYOC merges |
+| Background polls run around the clock | They spend the owner's GitHub rate limit | [ADR 0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed): one rate budget per host and account slows polls when quota runs low |
 | No CI in the repository | Agent PRs merge on self-reported evidence | ADR 0025 (Wave 4) |
-| PR #22 is built on the superseded ADR 0001 | Its code doesn't match the new model | Parked; after Wave 2, salvage the effect ledger, run store and poller |
+| PR #22 is built on the superseded ADR 0001 | Its code doesn't match the new model | Parked; [ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) rule 20 lists what its re-cut keeps |
 
 ## 12. Existing diagram sets
 

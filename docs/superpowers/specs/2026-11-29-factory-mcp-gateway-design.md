@@ -6,7 +6,7 @@
 
 A BYOC session calls MCP tools as if they were its own, but every call goes to the factory. The runner's MCP shim registers the role's pinned tools with the session through the Rust SDK and forwards each call over the runner link. The factory MCP gateway checks the call against the run's pinned allowlist, calls the configured server with secrets from the vault, records metadata and returns the result. Remote servers are reached over guarded HTTPS; local (stdio) servers run on the factory host as separate low-privilege processes. Secrets, server definitions and addresses never leave the factory.
 
-**Done when** an implementer session on a remote runner calls a remote server's tool and a local server's tool and gets their results; a tool outside its role's allowlist and a tool whose definition changed upstream are refused, the second raising a `tool_changes` Needs you item (a kind provisional until ADR 0018, as are the run states used below); the session keeps working while the factory is unreachable; and a search of the runner's disk, the container, and the factory's logs and database finds no secret value, argument or result.
+**Done when** an implementer session on a remote runner calls a remote server's tool and a local server's tool and gets their results; a tool outside its role's allowlist and a tool whose definition changed upstream are refused, the second raising a `tool_changes` Needs you item (a kind proposed in ADR 0018, as are the run states used below); the session keeps working while the factory is unreachable; and a search of the runner's disk, the container, and the factory's logs and database finds no secret value, argument or result.
 
 ## Goals and non-goals
 
@@ -15,7 +15,7 @@ A BYOC session calls MCP tools as if they were its own, but every call goes to t
 - One path for every tool call a BYOC session makes to the factory, built-in or MCP.
 - Secrets used only inside the factory.
 - Authorization per run and role from the pinned loadout, with schema hashes checked against the live server.
-- Bounded calls (time, size, concurrency, rate) and audit that holds metadata only, as `tool.called` events (a kind provisional until ADR 0020).
+- Bounded calls (time, size, concurrency, rate) and audit that holds metadata only, as `tool.called` events (a kind proposed in ADR 0020).
 - Local servers supervised on the factory host; remote servers reached safely.
 
 **Non-goals in version 1**
@@ -31,11 +31,11 @@ A BYOC session calls MCP tools as if they were its own, but every call goes to t
 
 | Fact | Source |
 |---|---|
-| MCP is JSON-RPC 2.0; `tools/list` lists tools and `tools/call` calls one; transports include stdio and Streamable HTTP; MCP also defines resources, prompts, sampling and elicitation | General |
+| MCP is JSON-RPC 2.0; `tools/list` lists tools and `tools/call` calls one; transports include stdio and Streamable HTTP; MCP also defines resources, prompts, sampling and elicitation. Revision `2026-07-28` carries the protocol version on every request and adds `server/discover`; `initialize` negotiates only revisions up to `2025-11-25` | General; [ADR 0024](../../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), checked 29 November 2026 |
 | The runner link is JSON-RPC 2.0 over iroh QUIC, through the Rust gateway to a loopback endpoint in the factory; frames are at most 1 MiB; reconnects back off from 1 to 30 s; it has `tool.call`, `question.ask` and `question.answer` | BYOC spec, ADR 0008 |
 | Built-in tools: `get_run_context`, `submit_plan`, `submit_review`, `report_progress` (at most 200 characters, once a minute), `ask_requester` (at most 1,000 characters and 6 choices), `report_finding` (at most 10 per run); a session that waits 10 minutes for an answer is parked | BYOC spec |
 | The runner creates each session with Rust SDK 2.0.4 and supplies its tools, over an SDK connection on 127.0.0.1 | ADR 0007 |
-| Remote listing: `initialize` and paged `tools/list` through a network guard (HTTPS, public connected address, no redirects, `PRIVATE_ADDRESS`), within 15 s, 1 MiB, 10 pages and 500 tools; definitions hashed as canonical JSON; changes wait for the owner | Stores design (PR #21), PR #23 |
+| Remote listing: PR #23's `initialize`, then paged `tools/list` through a network guard (HTTPS, public connected address, no redirects, `PRIVATE_ADDRESS`), within 15 s, 1 MiB, 10 pages and 500 tools; definitions hashed as canonical JSON; changes wait for the owner | Stores design (PR #21), PR #23 |
 | Secrets live in the vault, bound as `mcp-secret:<serverId>:<NAME>` (AES-256-GCM, the binding as authenticated data); `${NAME}` appears only in args, env values and header values; a changed target unconfirms them | Stores design (PR #21) |
 | Assumption: Rust SDK 2.0.4 registers per-session tools with a name, a description and a JSON Schema for parameters, hands each call to a handler in the runner, and takes back content or a failure | Confirmed by BYOC Proof 9, extended |
 | Assumption: the runtime and the model accept tool names of ASCII letters, digits, `_` and `-`, up to 64 characters | Confirmed by BYOC Proof 9 |
@@ -97,14 +97,14 @@ interface ToolCallResult {
 }
 ```
 
-A reply that wouldn't fit a 1 MiB frame carries `resultBlob`: the serialized `{ content, structuredContent }`, held in the gateway's memory for 60 s, for that lease only, and fetched with `blob.get` (plugins spec). It is never written to disk. Link-level problems (a stale epoch, a lease this runner doesn't hold, a malformed message) are JSON-RPC errors with `LEASE_NOT_CURRENT` or `INVALID_REQUEST` in `data`; the shim turns them into failed tool results.
+A reply that wouldn't fit a 1 MiB frame carries `resultBlob`: the serialized `{ content, structuredContent }`, held in the gateway's memory for 60 s, for that lease only, and fetched with `blob.get` (plugins spec). It is never written to disk. Link-level problems are JSON-RPC errors with a code in `data`; the shim turns them into failed tool results. Any link message on a lease the runner no longer holds at the current epoch, `tool.call` and `token.get` included, gets `LEASE_NOT_CURRENT`, with detail `LAPSED`, `REVOKED`, `MOVED` or `EPOCH_STALE`; a malformed message gets `INVALID_REQUEST`.
 
 ### Authorization
 
 Checks run in this order; the first that fails refuses the call, and a refused call is never sent to a server:
 
-1. The runner endpoint: this runner holds `leaseId` at `epoch`, and `sessionId` is that lease's session (`LEASE_NOT_CURRENT`).
-2. The run isn't `stopping` or ended (`RUN_NOT_ACTIVE`; run states are provisional, ADR 0018).
+1. The runner endpoint: this runner holds `leaseId` at `epoch` (`LEASE_NOT_CURRENT`, with its detail), and `sessionId` is that lease's session (`INVALID_REQUEST`).
+2. The run isn't `stopping` or ended (`RUN_NOT_ACTIVE`; run states are proposed in ADR 0018).
 3. The session hasn't used this `callId` in the last 10 minutes (`DUPLICATE_CALL`).
 4. `tool` is in `run_loadout_items` for the run and the session's role (`TOOL_NOT_ALLOWED`). The gateway looks the delivered name up and never parses it; the pinned row gives the server version and the server's own tool name.
 5. MCP tools only: fewer than 4 calls in flight for the session (`CONCURRENCY_LIMITED`), and fewer than 60 calls in the last minute for the run (`RATE_LIMITED`).
@@ -121,7 +121,7 @@ An unprefixed name goes to the built-in handlers, with the BYOC spec's limits. `
 
 ### Remote servers
 
-- One MCP client per run and server version, over Streamable HTTP, opened on the run's first call to that server: `initialize`, paged `tools/list` within PR #23's listing limits, then calls. It closes when the run ends or after 10 minutes without a call.
+- One MCP client per run and server version, over Streamable HTTP, opened on the run's first call to that server: the handshake of the server's revision ([ADR 0024](../../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) rule 8), paged `tools/list` within PR #23's listing limits, then calls. It closes when the run ends or after 10 minutes without a call.
 - Every request goes through PR #23's network guard: HTTPS only, a public connected address, no redirects (`REDIRECT_REFUSED`), TLS verified, no proxy taken from the environment.
 - Headers come from the pinned server version, with `${NAME}` resolved from the vault. The gateway adds nothing that identifies the owner.
 - A response is read up to the result limit plus 64 KiB; beyond that the call fails with `RESULT_TOO_LARGE`.
@@ -133,8 +133,8 @@ One process per run and server version (ADR 0017 rule 10), owned by the supervis
 
 - **Start** on the run's first call to that server, or when the owner lists its tools: the pinned command and args with `${NAME}` resolved from the vault, in an environment built from nothing: the version's env entries, a fixed `PATH` for the deployment mode, `HOME` and the temporary-directory variables inside the working directory, and a UTF-8 locale. Nothing is inherited from the factory process.
 - **Working directory**: `<data>/mcp-gateway/<run id>/<server version id>/`, owner-only, kept across idle stops within the run, deleted when the run ends. Package-manager caches go there too, since the hosted image's root file system is read-only.
-- **Isolation**: its own process group (POSIX) or Job Object (Windows), so stopping it stops its children. OS-level isolation comes from ADR 0023 and is proven before local servers merge (ADR 0017 rule 11).
-- **Handshake**: `initialize` within 15 s, declaring no client capabilities (no sampling, no elicitation), then paged `tools/list` and hashing.
+- **Isolation**: its own process group (POSIX) or Job Object (Windows), so stopping it stops its children. OS-level isolation is ADR 0023's process sandbox (rules 12 and 13), proven by spike G-1 before local servers merge (ADR 0017 rule 11); in a deployment mode where it can't hold, local servers are unavailable (`SANDBOX_UNAVAILABLE`).
+- **Handshake**: the handshake of the server's revision (ADR 0024 rule 8) within 15 s, declaring no client capabilities (no sampling, no elicitation), then paged `tools/list` and hashing.
 - **Traffic**: MCP over stdin and stdout; one process serves all of the run's sessions, several calls at once. A message longer than the result limit plus 64 KiB fails its call with `RESULT_TOO_LARGE` and is skipped. Requests from the server get a JSON-RPC error; notifications other than list-changed are ignored.
 - **stderr**: the last 16 KiB in memory, with the server's secret values replaced by `[secret]`, shown to the owner when a start fails. Never written to disk or to events.
 - **Stop** after 10 minutes without a call, when the run ends, and when the factory shuts down: close stdin, wait 5 s, terminate, wait 5 s, kill.
@@ -161,7 +161,7 @@ Tunable values, never zero (ADR 0011 rule 8). The first four are ADR 0017 rule 1
 | Result size | 1 MiB of serialized `content` and `structuredContent` | `RESULT_TOO_LARGE` |
 | Calls in flight per session | 4 | `CONCURRENCY_LIMITED` |
 | Calls per run | 60 in any minute | `RATE_LIMITED` |
-| Local start | 15 s to finish `initialize` | `SERVER_START_FAILED` |
+| Local start | 15 s to finish the handshake of the server's revision (ADR 0024 rule 8) | `SERVER_START_FAILED` |
 | Idle stop | 10 minutes, for local processes and remote clients | — |
 | Failed starts | 3 in 10 minutes, then 10 minutes of refusals | `SERVER_START_FAILED` |
 | Listing | 15 s, 1 MiB, 10 pages, 500 tools (PR #23) | PR #23's codes |
@@ -172,13 +172,13 @@ Tunable values, never zero (ADR 0011 rule 8). The first four are ADR 0017 rule 1
 ### Tool changes during a run
 
 1. Whenever the gateway opens a client or starts a process, and when a server says its tool list changed, it hashes the live definitions with PR #23's canonical form.
-2. A pinned tool that is missing, or whose live hash differs from its pinned hash, is refused with `TOOL_CHANGED` for the rest of the run, which keeps its pins. New tools the run didn't pin stay invisible.
-3. The first time per run and server, the gateway stores the live definitions as a pending listing (source `gateway`) with its diff against the accepted listing, and raises one `tool_changes` Needs you item naming the run, the server and the tools added, removed and changed (Needs you kinds are provisional, ADR 0018). The run doesn't wait for it.
+2. A pinned tool that is missing, or whose live hash differs from its pinned hash, is refused with `TOOL_CHANGED` for the rest of the run, which keeps its pins; so are a server's tools when it refuses the revision its listing recorded (ADR 0024 rule 8). New tools the run didn't pin stay invisible.
+3. The first time per run and server, the gateway stores the live definitions as a pending listing (source `gateway`) with its diff against the accepted listing, and raises one `tool_changes` Needs you item naming the run, the server and the tools added, removed and changed (Needs you kinds are proposed in ADR 0018). The run doesn't wait for it.
 4. Until the owner accepts the new listing, the changed tools aren't offered to new runs (`TOOL_CHANGED`). Accepting resolves the item, and new runs pin the new hashes.
 
 ### Audit
 
-Each MCP tool call adds one `tool.called` event (provisional, ADR 0020) to the run's event log after it ends, with metadata only. Illustrative:
+Each MCP tool call adds one `tool.called` event (ADR 0020, proposed) to the run's event log after it ends, with metadata only. Illustrative:
 
 ```json
 {
@@ -212,6 +212,7 @@ The first eight `data` fields are the runtime contract spec's; `callId`, `server
 | Local servers start only inside a runner's microVM; the factory never starts MCP commands | The gateway starts them on the factory host, isolated (rules 10 and 11), for runs and for listings |
 | A runner lists local servers (`tools.list`, `tools.listed`, `POST /api/settings/mcp-servers/{id}/runner-listing`) | Retired: `POST /api/settings/mcp-servers/{id}/tool-listing` lists local servers too, refused with `SECRET_NOT_READY` until their secrets are ready, as for remote ones |
 | Listing `source` is `listed` or `runner` | `listed` (the owner's List tools) or `gateway` (found during a run), with `found_in_run_id` |
+| A listing opens with `initialize` | The handshake of the server's revision ([ADR 0024](../../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) rule 8); each listing records the revision it used, and a server that offers neither accepted revision is refused (`MCP_REVISION_UNSUPPORTED`) |
 | Declared tools, pinned by name, "declared, not verified" | Retired: every offered tool comes from an accepted listing with a hash |
 | SSE accepted on import | Still accepted, never offered |
 | A built-in `software-factory` server, served by the runner and bridged to the factory | Built-in tools, unprefixed, registered by the shim and served by the factory; `ask_owner` replaces `ask_requester` |
@@ -231,7 +232,7 @@ The numbers match [S9](../../architecture/diagrams/s9-mcp-tool-call.md).
 - **Step 4.** The gateway forwards it to the factory on loopback.
 - **Step 5.** The runner endpoint and the factory MCP gateway check the lease, the run, the allowlist and the limits. A failure refuses the call there, before any server is involved.
 - **Steps 6 to 9.** On the run's first call to a remote server version, the gateway reads that server's secrets, opens a client over guarded HTTPS with the secrets as headers, and lists and hashes the live tools.
-- **Steps 10 to 13.** For a local server with no process in this run, it reads the secrets, starts the process with only its own secrets, then initializes, lists and hashes over stdio.
+- **Steps 10 to 13.** For a local server with no process in this run, it reads the secrets, starts the process with only its own secrets, then completes the handshake of the server's revision (ADR 0024 rule 8), lists and hashes over stdio.
 - **Step 14.** If the live hash differs from the pinned one, it stores a pending listing, raises `tool_changes`, and refuses with `TOOL_CHANGED`.
 - **Steps 15 and 16.** Otherwise it calls `tools/call` with the server's own tool name and a 60 s deadline, and gets the result.
 - **Step 17.** It checks the result limit and appends `tool.called`.
@@ -239,7 +240,7 @@ The numbers match [S9](../../architecture/diagrams/s9-mcp-tool-call.md).
 
 ## Records and invariants
 
-Proposed. No new tables: the gateway keeps its working state in memory per run (processes, clients, counters, `callId` memory, held results) and reads `run_loadout_items` (plugins spec). `mcp_tool_listings.source` gains `gateway`, loses `runner`, and gains `found_in_run_id`; declared tools go; Needs you items use ADR 0018's records.
+Proposed. No new tables: the gateway keeps its working state in memory per run (processes, clients, counters, `callId` memory, held results) and reads `run_loadout_items` (plugins spec). `mcp_tool_listings.source` gains `gateway` and loses `runner`; the table gains `found_in_run_id` and the MCP revision the server spoke when listed (ADR 0024 rule 8); declared tools go; Needs you items use ADR 0018's records.
 
 1. Every upstream call follows a passing allowlist check for its run, role and delivered name.
 2. Each `callId` reaches a server at most once; nothing is retried.
@@ -310,7 +311,7 @@ Terms follow PR #20's control room (https://github.com/arolariu/software-factory
 |---|---|---|
 | BYOC Proof 9, extended | Tools registered through Rust SDK 2.0.4 carry real MCP input schemas (nested objects, arrays, enums, `$ref`), return text, images, structured results and failures, run 4 calls at once, wait 60 s, and accept names up to the limit | The fallback endpoint (ADR 0017 rule 5) |
 | G-1 Local isolation | In hosted, desktop and local mode, a local server can't read the data directory, the vault or its key, other working directories or the DPAPI context, and can't reach the factory's loopback listeners | Local servers stay unmerged; remote servers ship |
-| G-2 MCP behaviour | Against a public remote server and common Node and Python stdio servers: `initialize`, paging, `tools/call`, content types, cancellation, list-changed | Adjust the client; refuse what doesn't work |
+| G-2 MCP behaviour | Against a public remote server and common Node and Python stdio servers, on both revisions: the handshake of the server's revision (ADR 0024 rule 8), with the protocol version on every request on `2026-07-28` and the fallback to `initialize` when an older server answers `server/discover` with an error; paging, `tools/call`, content types, cancellation, list-changed | Adjust the client; refuse what doesn't work |
 | G-3 Hash vectors | Tool-definition and tree hashes agree in TypeScript and Rust on a shared set of test vectors | Fix the canonical form before shipping |
 | G-4 Link round trip | Latency direct and through the relay; results over one frame through `blob.get`; a link drop mid-call | Tune the limits; document the latency |
 

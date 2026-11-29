@@ -52,7 +52,7 @@ stateDiagram-v2
     lapsed --> ended : lease.revoke
     lapsed --> needs_recovery : runner lost
     needs_recovery --> readopted : runner back, outcome settled, new epoch
-    needs_recovery --> ended : owner stops the run or retries the piece
+    needs_recovery --> ended : owner stops, retries or moves the run
     readopted --> working : container still running
     readopted --> parked : container gone, checkout kept
     readopted --> failed : session missing on the runner
@@ -67,14 +67,14 @@ stateDiagram-v2
 - A runner is offline after 3 minutes without a heartbeat; it reconnects with back-off from 1 to 30 s. Probes then answer `RUNNER_OFFLINE` ([runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md)).
 - Proposed here: `paired_online` → `needs_copilot` when the runner's BYOC grant can't be refreshed, which raises a `grant_renewal` Needs you item for that runner.
 - Unpairing sends `runner.unpaired`, rotates the runner's BYOC grant ([ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md)) and ends that key's access at once; the key is never accepted again.
-- **Room.** Only `starting`, `working` and `waiting_for_owner` take room on the runner. A lease leaves `queued` when the runner has room and the account-wide limit allows it (default 3, a value the owner can tune; no separate per-run cap). ADR 0019 (Wave 3) settles the waiting order.
+- **Room.** A runner's room counts its `offered`, `starting`, `working`, `waiting_for_owner` and `stopping` leases; parked ones take none. A lease leaves `queued` when the runner has room and the account-wide limit allows it (default 3, a value the owner can tune; no separate per-run cap). [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed) settles the waiting order in rule 6.
 - **Epochs.** Each grant of a lease carries an epoch, and a re-grant always gets a higher one. Epochs only grow; the factory refuses messages with an older epoch, so a lease has one holder.
 - **Parking.** A session parks after its turn or after 10 minutes without an answer: its container goes, its checkout and Copilot home stay. A follow-up or an answer resumes it in a new container, but only when there is room. Parking depends on BYOC Proof 4; without it, `working` → `parked` becomes `working` → `ended`, and a follow-up starts a new session.
-- **Lapsed and lost.** A lease lapses when its runner's heartbeats stop for 3 minutes; the factory no longer knows whether the session runs. When the runner comes back and reports the session (containers found by label), the lease is re-adopted with a new epoch; if the run no longer needs it, it is revoked. When a lapsed lease counts as lost is left to ADR 0019; the BYOC design says only that a lost runner leaves `needs_recovery`, which the run shows as a `recovery` Needs you item.
+- **Lapsed and lost.** A lease lapses when its runner's heartbeats stop for 3 minutes; the factory no longer knows whether the session runs. When the runner comes back and reports the session (containers found by label), the lease is re-adopted with a new epoch; if the run no longer needs it, it is revoked. A lapsed lease counts as lost after the lapse window, 30 minutes (ADR 0019, proposed): its runner is lost, and the run goes to `needs_recovery` with `RUNNER_LOST`, which it shows as a `recovery` Needs you item. Nothing fails over by itself; the owner retries on the runner or moves the run.
 - **Ends.** `stopping` → `ended` stops the container (killed after 30 s) and deletes the checkout and Copilot home; nothing is pushed after a stop. From `failed` the piece offers Retry piece, which starts a new lease.
 - **Changed from the BYOC Excalidraw frame 09:** `failed` now has arrows in and out; `queued`, `offered` and `readopted` are drawn; a parked session resumes only when there is room; `lapsed` sits between a lost heartbeat and recovery.
 - Lease states are records of the BYOC module, not run states. The runtime contract maps them to run events (`session.progress` states, `session.ended`, `needs_recovery`).
 
 ## Sources
 
-[ADR 0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) (rule 8) · ADR 0019 (planned) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [BYOC diagrams](../byoc-runner/README.md)
+[ADR 0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) (rule 8) · [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [BYOC diagrams](../byoc-runner/README.md)

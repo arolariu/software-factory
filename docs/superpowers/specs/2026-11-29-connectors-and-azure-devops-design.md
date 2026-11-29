@@ -2,7 +2,7 @@
 
 **Status:** Proposed for review, 29 November 2026. Details [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) (proposed). Builds on [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md), the [runtime contract](2026-11-29-runtime-contract-design.md), the [factory-managed runtime and drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) and [BYOC runner](2026-11-29-byoc-runner-design.md) designs.
 
-Factory-side names (modules, tables, routes, codes, fields) are proposed. Run states, Needs you kinds and effect kinds are provisional (ADR 0018); event kinds are provisional (ADR 0020); reason codes are illustrative until the API spec fixes them.
+Factory-side names (modules, tables, routes, codes, fields) are proposed. Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md); event kinds and change notices are proposed in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md); grants, their states and the `GRANT_*` reasons are [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)'s (proposed); other reason codes are illustrative until the API spec fixes them.
 
 ## Intent
 
@@ -51,7 +51,7 @@ Checked 29 November 2026, unless another source is named:
 
 ### Where connectors sit
 
-`src/server/connectors/` holds `port.ts` (the port, the shared model, `ConnectorError`), `registry.ts` (`connectorFor(connection)`, the only code that picks by platform), `markers.ts`, `git.ts` (the factory's own clones and pushes), `contract/` (one suite, run against each connector's recorded fixtures), `github/` (reads from `src/server/repositories/github`; the client and generic writes from PR #22's `src/server/runs/github`) and `azure-devops/` (reads from `src/server/repositories/azure-devops`, new writes, and `entra.ts` for sign-in and refresh).
+`src/server/connectors/` holds `port.ts` (the port, the shared model, `ConnectorError`), `registry.ts` (`connectorFor(connection)`, the only code that picks by platform), `markers.ts`, `git.ts` (the factory's own clones and pushes), `contract/` (one suite, run against each connector's recorded fixtures), `github/` (reads from `src/server/repositories/github`; the client and generic writes from PR #22's `src/server/runs/github`) and `azure-devops/` (reads from `src/server/repositories/azure-devops`, and new writes; Entra sign-in and refresh belong to `identity`'s token service, as the [identity and tokens design](2026-11-29-identity-and-tokens-design.md) says).
 
 | Caller | Needs |
 |---|---|
@@ -63,7 +63,7 @@ Checked 29 November 2026, unless another source is named:
 | Plugin imports ([plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md)) | `gitCredentials` with `plugin_fetch` |
 | Recovery | `findEffect` |
 
-Connectors emit no events: the caller that writes or observes appends them (`pr.opened`, `pr.head_changed`, `pr.checks_changed`, `pr.state_changed`, `draft.published`).
+Connectors emit no events: the caller that writes or observes appends them (`pr.opened`, `pr.head_changed`, `pr.checks_changed`, `pr.state_changed`). A published draft is no run event: the drafts module writes the `draft.published` change notice, with ids only (ADR 0020).
 
 ### The port
 
@@ -177,7 +177,7 @@ Links: a piece is a sub-issue or a child work item of the run's work item; a dep
 | Work items | GitHub issues `state=all`; Azure DevOps WIQL over the whole project | Same, plus hierarchy and normalized fields; Azure DevOps optionally one area path |
 | Azure DevOps closed | Completed, Removed | Resolved, Completed, Removed |
 | Azure DevOps checks | Unavailable | Statuses and policy evaluations |
-| Trigger | The owner's Sync | Sync, or polling (ADR 0020) |
+| Trigger | The owner's Sync | Sync, or polling, in the background every 5 minutes ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed) |
 
 ### Azure DevOps identity
 
@@ -188,20 +188,19 @@ Links: a piece is a sub-issue or a child work item of the run's work item; a dep
 
 - **One grant per organization**, with a fixed identity: another account is refused with `CONNECTION_ACCOUNT_CONFLICT`; switching means disconnecting first.
 - **Refreshes** are serialized per grant and keep the newest refresh token (A4). API calls and factory git refresh when fewer than 10 minutes remain (tunable); runner credentials are always fresh.
-- **A refused refresh** sets the grant to `needs_auth`: its connections stop syncing, their active runs go to `needs_auth`, and one `grant_renewal` Needs you item asks for the same account again.
+- **A refused refresh** sets the grant to `needs_renewal` with `GRANT_EXPIRED` ([grant states](2026-11-29-identity-and-tokens-design.md#grant-states)): its connections stop syncing, their active runs go to `needs_auth`, and one `grant_renewal` Needs you item asks for the same account again.
 - **Hosts:** tokens go only to `dev.azure.com` and the API hosts spike CN2 lists, Entra requests only to Entra's sign-in host; no redirect is followed.
-- **Legacy mode** keeps its Entra flow (authorization code, PKCE, a client secret) until ADR 0022; the connector needs only a grant in the vault.
 - **The Entra application** is the owner's: a public client allowing the device flow, with the Azure DevOps delegated permission, multi-tenant when the organizations span tenants (A3, A5). Its client ID is an instance setting in Settings › Factory (`entraClientId`): not a secret, and not a switch, since without it connecting Azure DevOps is unavailable with `ENTRA_CLIENT_MISSING` and a fix. A registration that Software Factory publishes for every instance was not chosen: every instance would depend on one publisher's registration and consent.
 
 ### Credentials per runtime and purpose
 
 | Purpose | GitHub | Azure DevOps | Held |
 |---|---|---|---|
-| API calls, by connectors | The connection grant's user-to-server token (8 hours, ADR 0009) | The organization grant's Entra access token (about an hour) | Refresh token in the vault, access token in memory |
+| API calls, by connectors | The owner grant's user-to-server token (8 hours, ADR 0022) | The organization grant's Entra access token (about an hour) | Refresh token in the vault, access token in memory |
 | Factory clone, push | The same token | The same, with 10 minutes or more left | Memory, one git command |
-| Runner clone, push (BYOC) | Per-lease token (ADR 0009) | A fresh Entra token per clone and per push, through `token.get` | Runner memory, on the host |
-| Plugin fetch | The connection grant's token, read only | — | Memory, one git command |
-| Model calls | The Copilot grant, or the runner's BYOC grant | The same: Azure DevOps runs use the owner's Copilot | As today |
+| Runner clone, push (BYOC) | A per-lease token from the runner's BYOC grant (ADR 0022, amending ADR 0009) | A fresh Entra token per clone and per push, through `token.get` | Runner memory, on the host |
+| Plugin fetch | The owner grant's token, read only | — | Memory, one git command |
+| Model calls | The owner grant on the factory host, or the runner's BYOC grant | The same: Azure DevOps runs use the owner's Copilot | As today |
 
 Factory git (with ADR 0013): HTTPS only, with no credential in the URL. The credential reaches git through a helper that serves one command from memory, for example a `GIT_ASKPASS` program reading an inherited pipe; never through arguments, a file or an environment another process can read, and `credential.helper` is cleared. Hooks are off (`core.hooksPath` to an empty directory), with no submodules and a shallow clone. A push names one refspec, `refs/heads/<branch>:refs/heads/<branch>`, never with `+` or `--force`, and only for a branch the factory made for the run.
 
@@ -209,22 +208,22 @@ Factory git (with ADR 0013): HTTPS only, with no credential in the URL. The cred
 
 1. **Filing**, after plan approval: per piece, a `create_child_work_item` that inherits the run's work item's Area Path and Iteration Path; a `link_work_item` per dependency; then one `post_comment` with the plan on the run's work item.
 2. **Piece type:** the connection's `pieceWorkItemType`, else the default type of the task backlog level (A9), else `Task`; with none, BYOC is unavailable there with `PIECE_TYPE_MISSING`.
-3. **Clone and push:** the runner asks `token.get` for a clone, or for a push with the session branch and head SHA. The token broker checks the lease, its epoch and the run; for a push it reserves `push_branch` (runtime contract). It then calls `gitCredentials`; the connector mints a fresh Entra token and records the issuance.
+3. **Clone and push:** the runner asks `token.get` for a clone, or for a push with the session branch and head SHA. The token broker checks the lease, its epoch and the run; for a push it reserves `push_branch` (runtime contract). It then calls `gitCredentials`; the connector takes a fresh Entra token from the token service, which records the issuance.
 4. **Pull request:** on `git.pushed`, `getBranchHead` must show the reserved SHA, which confirms the push. The factory then reserves `open_pull_request` and opens a draft from the session branch, linked to the piece's child.
 5. **Stop:** `token.get` is refused for the run at once; issued tokens live until they expire (ADR 0015 rule 16); the runner pushes nothing after a stop.
 
 ### Rate limits
 
-GitHub keeps PR #22's mapping (R28): after a GraphQL `RATE_LIMITED` error, or `x-ratelimit-remaining: 0` with an error, the connector waits for `retry-after`, else until `x-ratelimit-reset`, else 60 seconds; after a secondary-limit 403, 60 seconds. On Azure DevOps (A12), a 429 or any `Retry-After` header makes it wait that long, at least 1 second, and headers that report a delay slow its next calls. Throttling is a busy precondition: `probe` answers `busy` with `RATE_LIMITED` and a resume time, effects stay reserved, and nothing fails. Each grant has one limiter.
+GitHub keeps PR #22's mapping (R28): after a GraphQL `RATE_LIMITED` error, or `x-ratelimit-remaining: 0` with an error, the connector waits for `retry-after`, else until `x-ratelimit-reset`, else 60 seconds; after a secondary-limit 403, 60 seconds. On Azure DevOps (A12), a 429 or any `Retry-After` header makes it wait that long, at least 1 second, and headers that report a delay slow its next calls. Throttling is a busy precondition: `probe` answers `busy` with `RATE_LIMITED` and a resume time, effects stay reserved, and nothing fails. Calls share one rate budget per host and account ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed); an Azure DevOps organization has its own.
 
 ## Records and invariants
 
-One migration, named as ADR 0021 says:
+Migrations named as [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) says, one per owning module; the [data model](../../architecture/data-model.md) names each table's owner:
 
-- `azure_devops_grants`: `id`, `organization`, `tenant_id`, `entra_object_id`, `azure_devops_user_id`, `display_name`, `email`, `credential_ref` (the vault entry), `state` (`active`, `needs_auth`, `disconnected`), `created_at`, `refreshed_at`, `last_error`.
-- `repo_connections` gains nullable `azure_devops_grant_id`, `sync_area_path` and `piece_work_item_type`.
-- Snapshots gain the `metadata` source and the normalized work-item fields.
-- `credential_issuances`: `id`, `at`, `connection_id`, `purpose`, `run_id`, `lease_id`, `epoch`, `branch`, `expires_at`, `outcome` (`issued` or `refused`), `refusal`. Never a token.
+- `azure_devops_grants` (`identity`): `id`, `organization`, `tenant_id`, `entra_object_id`, `azure_devops_user_id`, `display_name`, `email`, `credential_ref` (the vault entry), `state` (`active`, `needs_renewal`, `revoked`: the identity design's grant states), `created_at`, `refreshed_at`, `last_error`.
+- `repo_connections` (`connectors`) gains nullable `azure_devops_grant_id`, `sync_area_path` and `piece_work_item_type`.
+- Snapshots (`connectors`) gain the `metadata` source, the normalized work-item fields and a stable `item_key` per row, so a poll updates one row (ADR 0020).
+- `credential_issuances` (`identity`, which records GitHub's issuances there too): `id`, `at`, `connection_id`, `purpose`, `run_id`, `lease_id`, `epoch`, `branch`, `expires_at`, `outcome` (`issued` or `refused`), `refusal`. Never a token.
 - Ledger rows for connector writes keep the connection, the marker or deterministic name, `reserved_at`, the expected values and the confirmed platform reference.
 
 1. No connector write without a reserved effect of its kind.
@@ -244,21 +243,21 @@ The [internal API](2026-11-26-internal-api-design.md)'s shared HTTP rules apply.
 |---|---|
 | `POST /api/authorization/flows` (exists) | `connect {repositoryUrl}` accepts `https://dev.azure.com/<organization>/<project>/_git/<repository>`: without a grant, an Entra device flow returning `userCode`, `verificationUri` and `expiresAt`; with one, it connects at once. Other hosts: `422 REPOSITORY_URL_UNSUPPORTED`. |
 | `POST /api/authorization/flows/{id}/complete` (exists) | Records the grant the first time, creates the connection, starts the first sync (`202`). Another Entra identity: `409 CONNECTION_ACCOUNT_CONFLICT`. |
-| `GET /api/azure-devops/organizations/{organization}/repositories` | `200 {items: [{project, repository, webUrl, defaultBranch}]}`; `409 CAPABILITY_UNAVAILABLE` with `GRANT_MISSING` or `REAUTH_REQUIRED`. |
+| `GET /api/azure-devops/organizations/{organization}/repositories` | `200 {items: [{project, repository, webUrl, defaultBranch}]}`; `409 CAPABILITY_UNAVAILABLE` with `GRANT_MISSING`, `GRANT_EXPIRED` or `GRANT_REVOKED`. |
 | `GET /api/connections/{id}/metadata` | The metadata snapshot, with `fetchedAt`. |
 | `PATCH /api/connections/{id}` | `{requestId, syncAreaPath?, pieceWorkItemType?}`; `422 VALUE_INVALID` when the snapshot has no such value. |
-| `GET`, `DELETE /api/settings/platform-grants[/{id}]` | Lists grants (identity, state, last refresh, connections); deleting an organization's grant removes its refresh token and moves its connections to `needs_auth`, or answers `409 GRANT_IN_USE` while one of its runs is active. |
+| `GET /api/grants`, `DELETE /api/grants/{id}` ([identity design](2026-11-29-identity-and-tokens-design.md#http-and-protocol-additions)) | Lists every grant, organization grants (`kind` `organization`) included, with the fields the identity design names; deleting an organization grant removes its refresh token and is never refused: its connections stop syncing, and its runs wait in `needs_auth` with `GRANT_REVOKED`. |
 
-New problem codes: `REPOSITORY_URL_UNSUPPORTED` (422), `GRANT_IN_USE` (409), `VALUE_INVALID` (422), `PLATFORM_REFUSED` (422: the platform refused a write the owner started directly, such as Create; its reason, neutralized) and `RATE_LIMITED` (503 with `Retry-After`, for a read the owner waits on); `CONNECTION_ACCOUNT_CONFLICT` (409) exists on `main`. New reasons: `ENTRA_CLIENT_MISSING`, `REAUTH_REQUIRED`, `ACCESS_LOST`, `PIECE_TYPE_MISSING` (unavailable) and `RATE_LIMITED` (busy), worded in the [portal](#portal).
+New problem codes: `REPOSITORY_URL_UNSUPPORTED` (422), `VALUE_INVALID` (422), `PLATFORM_REFUSED` (422: the platform refused a write the owner started directly, such as Create; its reason, neutralized) and `RATE_LIMITED` (503 with `Retry-After`, for a read the owner waits on); `CONNECTION_ACCOUNT_CONFLICT` (409) exists on `main`. New reasons: `ENTRA_CLIENT_MISSING`, `ACCESS_LOST`, `PIECE_TYPE_MISSING` (unavailable) and `RATE_LIMITED` (busy), worded in the [portal](#portal) with the identity design's `GRANT_EXPIRED` and `GRANT_REVOKED`.
 
-**Runner link** (the BYOC design owns it): `token.get` for a repository token names `clone` or `push`, and a push names `branch` and `headSha` (runtime contract); the answer carries `remoteUrl`, `username`, `token` and `expiresAt`. Refusals: `LEASE_LAPSED`, `EPOCH_STALE`, `RUN_STOPPING`, `BRANCH_NOT_ALLOWED`, `REAUTH_REQUIRED`. For Azure DevOps, `token.rotated` is never sent: nothing can be rotated.
+**Runner link** (the BYOC design owns it): `token.get` for a repository token names `clone` or `push`, and a push names `branch` and `headSha` (runtime contract); the answer carries `remoteUrl`, `username`, `token` and `expiresAt`. Refusals: `LEASE_NOT_CURRENT` (detail `LAPSED`, `REVOKED`, `MOVED` or `EPOCH_STALE`: the runner no longer holds the lease at the current epoch), `RUN_STOPPING`, `BRANCH_NOT_ALLOWED`, `GRANT_EXPIRED`, `GRANT_REVOKED`. For Azure DevOps, `token.rotated` is never sent: nothing can be rotated.
 
 ## Failure handling and recovery
 
 | `ConnectorError` | Means | Effect | Then |
 |---|---|---|---|
 | `RATE_LIMITED` | Throttled, with `retryAfter` | Reserved, not sent | `busy`, then retry |
-| `REAUTH_REQUIRED` | The grant yields no token | Reserved, not sent | Run `needs_auth`, one `grant_renewal` |
+| `GRANT_EXPIRED`, `GRANT_REVOKED` | The grant yields no token | Reserved, not sent | Run `needs_auth`, one `grant_renewal` |
 | `ACCESS_DENIED` | A permission is missing | `failed` | `needs_attention`, `PERMISSION_MISSING` naming it |
 | `NOT_FOUND` | Gone, or a redirect, never followed (R16) | `failed` | `needs_attention`, `ACCESS_LOST` |
 | `VALIDATION` | Input refused: type, required field, closed iteration, label | `failed` | `needs_attention` with the platform's reason |
@@ -272,7 +271,7 @@ A rejected push (branch policy, permission, not a fast-forward) fails `push_bran
 
 - **Azure DevOps** (A8; CN2 checks an account that isn't an administrator): read code, work items and pull requests; Contribute and Create branch on the repository; Contribute to pull requests; Edit work items in the area. A missing one is `PERMISSION_MISSING`, at probe time when the platform can evaluate it, else at the first write.
 - **GitHub App**, for the GitHub connector: Issues and Pull requests, read and write; Contents, read and write, because the factory and runners push branches (PR #22 asked it only for GitHub-managed); Checks, Commit statuses and Metadata, read. The App asks for the union of all runtimes' needs.
-- **Tokens** follow invariant 3. Disconnecting deletes the refresh token; issued access tokens live up to about an hour unless the owner revokes the application's sessions in Microsoft Entra.
+- **Tokens** follow invariant 3. Disconnecting deletes the refresh token; issued access tokens live up to 90 minutes unless the owner revokes the application's sessions in Microsoft Entra.
 - **Text:** PR #22's neutralizer applies (every `@` broken with a zero-width space, `<!--` escaped, `&` references neutralized); only the marker and GitHub-managed's leading `@copilot ` stay live. Platform text reaching a session is fenced as untrusted data (ADRs 0013, 0014).
 - The portal recommends protecting the default branch, so a leaked token can't push to it directly.
 
@@ -281,14 +280,14 @@ A rejected push (branch policy, permission, not a fast-forward) fails `push_bran
 PR #20's control-room terms (https://github.com/arolariu/software-factory/pull/20):
 
 - **Connect a repository** (scope picker, or Settings › Connections): GitHub or Azure DevOps; a repository URL, or an organization URL and then a project and repository. Without a grant, **Sign in to Microsoft** shows the code, Entra's link, the expiry and "Software Factory will act as you in contoso: read and change work items, code and pull requests. It never uses personal access tokens." Then **Connect** and the first sync.
-- **Settings › Connections:** each organization's grant with identity, state and last refresh; **Sign in again**; **Disconnect**, which warns that issued tokens last up to about an hour; per connection, the area path and the piece work-item type. **Settings › Factory:** the Entra client ID, with **Test sign-in**.
+- **Settings › Connections:** each organization's grant with identity, state and last refresh; **Sign in again**; **Disconnect**, which warns that issued tokens last up to 90 minutes; per connection, the area path and the piece work-item type. **Settings › Factory:** the Entra client ID, with **Test sign-in**.
 - **Workbench** rows show type, state and category, tags, area and iteration. **Configure run** on Azure DevOps shows GitHub-managed unavailable with its reason, and pre-selects BYOC when available, else factory-managed with "BYOC is the recommended runtime for Azure DevOps" (ADR 0010 rule 7). The **Run page** shows statuses and policies, and links pieces to their child work items. **Needs you** shows `grant_renewal`, "Sign in to Microsoft again for contoso", with the code inline and the runs that wait.
 
 | Reason | The owner sees | Fix |
 |---|---|---|
 | `ENTRA_CLIENT_MISSING` | Azure DevOps sign-in needs a Microsoft Entra application. | Register one; enter its client ID in Settings › Factory. |
 | `GRANT_MISSING` | Software Factory isn't signed in to contoso. | Sign in with Microsoft. |
-| `REAUTH_REQUIRED` | The Microsoft sign-in for contoso expired or was revoked. | Sign in again with the same account. |
+| `GRANT_EXPIRED` | The Microsoft sign-in for contoso expired, or Microsoft revoked it. | Sign in again with the same account. |
 | `PERMISSION_MISSING` | Your account can't create branches in web-portal. | Ask a project administrator for Create branch. |
 | `ACCESS_LOST` | web-portal is gone, or out of your account's reach. | Reconnect, or remove the connection. |
 | `PIECE_TYPE_MISSING` | This process has no work-item type for BYOC pieces. | Choose one in Settings › Connections. |
@@ -305,7 +304,7 @@ On a disposable organization and repository. A failed spike blocks merging what 
 - **CN4 · Pieces per process:** on Basic, Agile, Scrum, CMMI and one inherited process, the task-level type, states and categories are read; a child is created with its parent link in one request; dependency links work; IDs are unique across projects.
 - **CN5 · Pull requests:** a draft with a work-item link in one request; status, statuses and policy evaluations read with an Entra token; the description cap measured.
 - **CN6 · Throttling:** codes and headers recorded and mapped to `RATE_LIMITED`.
-- **CN7 · GitHub push:** a branch pushed with the connection grant's token; the permissions it needs recorded, including for workflow files.
+- **CN7 · GitHub push:** a branch pushed with the owner grant's token; the permissions it needs recorded, including for workflow files.
 
 ## Acceptance
 
@@ -319,8 +318,8 @@ On a disposable organization and repository. A failed spike blocks merging what 
 8. GitHub-managed's `probe` on an Azure DevOps repository answers `unavailable` with `PLATFORM_UNSUPPORTED`.
 9. A device flow stores one refresh token per organization in the vault; a second repository there connects without a new sign-in.
 10. Another Entra identity for a connected organization is refused with `CONNECTION_ACCOUNT_CONFLICT`.
-11. A refused refresh moves the organization's connections and active runs to `needs_auth` with one `grant_renewal`; signing in again resumes them.
-12. `token.get` for a push is refused for a lapsed lease, a stale epoch, a `stopping` or terminal run, or another branch; issuances and refusals are recorded without tokens.
+11. A refused refresh marks the organization grant `needs_renewal`, stops its connections' syncs and moves their active runs to `needs_auth` with one `grant_renewal`; signing in again resumes them.
+12. `token.get` for a push is refused for a lease the runner no longer holds (`LEASE_NOT_CURRENT`: lapsed, revoked, moved or a stale epoch), a `stopping` or terminal run, or another branch; issuances and refusals are recorded without tokens.
 13. After a full Azure DevOps run against fixtures, no token appears in `factory.sqlite`, logs, events, DTOs, URLs, process arguments or files outside the vault.
 14. A BYOC piece on Azure DevOps is a child of the run's work item, of the resolved type, and its pull request links it.
 15. `Retry-After` makes the caller `busy` with `RATE_LIMITED` and retries after it; no effect fails.
@@ -329,12 +328,12 @@ On a disposable organization and repository. A failed spike blocks merging what 
 
 ## Left to the builder
 
-HTTP clients, backoff, pagination, batching and conditional requests (ETag) within these rules; the Markdown-to-HTML renderer (raw HTML escaped, a small tag set); the git credential helper; table and column names within the invariants; the WIQL text and the clock-skew allowance (default 5 minutes); `updateWorkItem`, with its first caller.
+HTTP clients, backoff, pagination and batching within these rules; the Markdown-to-HTML renderer (raw HTML escaped, a small tag set); the git credential helper; table and column names within the invariants; the WIQL text and the clock-skew allowance (default 5 minutes); `updateWorkItem`, with its first caller.
 
 ## References
 
 - ADRs: [0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [0005](../../adr/0005-how-the-parts-connect.md) · [0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
-- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [factory-managed runtime and drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed runtime](2026-11-29-github-managed-runtime-design.md) · [plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md) · [BYOC runner](2026-11-29-byoc-runner-design.md#tokens-and-rotation) · [GitHub team runs](2026-11-28-github-team-runs-design.md) · [internal API](2026-11-26-internal-api-design.md)
+- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [identity and tokens](2026-11-29-identity-and-tokens-design.md) · [factory-managed runtime and drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed runtime](2026-11-29-github-managed-runtime-design.md) · [plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md) · [BYOC runner](2026-11-29-byoc-runner-design.md#tokens-and-rotation) · [GitHub team runs](2026-11-28-github-team-runs-design.md) · [internal API](2026-11-26-internal-api-design.md)
 - [Runtime capability matrix](../../architecture/runtime-capability-matrix.md) · [Glossary](../../../GLOSSARY.md)
 - `main` (d690a20): `src/server/repositories/`, `src/server/identity/`, and the research note `docs/superpowers/research/2026-11-27-interactive-management-plane.md` on Entra flows. PR #22's rulings R16, R28, R35, R78: https://github.com/arolariu/software-factory/pull/22
 - Checked 29 November 2026: Azure DevOps Services REST API 7.1; Microsoft Entra ID's OAuth 2.0 device authorization grant; the Azure DevOps resource ID.

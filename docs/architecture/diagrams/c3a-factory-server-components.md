@@ -1,0 +1,160 @@
+# C3a · Factory server components
+
+**Question it answers:** which modules make up the factory server, what does each own, and which ports connect them to each other, to the stores and to the outside?
+
+```mermaid
+flowchart TB
+  owner["Owner<br/>[Person]"]
+  portal["Portal<br/>[Svelte 5 SPA in the owner's browser]"]
+  supervisor["Desktop supervisor<br/>[Rust, Windows desktop only]"]
+  runners["Runners<br/>[Rust factory-runner, planned]"]
+  gateway["Gateway<br/>[Rust factory-gateway, planned]"]
+
+  subgraph server["Factory server: one Node 24 process, Fastify 5"]
+    mHttp["http<br/>[Module]<br/>Routes, CSRF, problem codes"]
+    mManagement["management<br/>[Module]<br/>Setup, owner claim,<br/>settings, desktop sidecar"]
+    mIdentity["identity<br/>[Module]<br/>Sign-in, device flows, grants,<br/>token service, portal sessions"]
+    mRepositories["repositories<br/>[Module]<br/>Read-only reads and Sync"]
+    mTasks["tasks<br/>[Module]<br/>Single-session tasks"]
+    mPersistence["persistence<br/>[Module]<br/>Migrations and stores"]
+    mRuns["runs<br/>[Module, planned]<br/>Run engine, effect ledger,<br/>Needs you"]
+    subgraph mRuntimes["runtimes/*: one adapter per runtime"]
+      rtGithub["runtimes/github-managed<br/>[Adapter, planned]"]
+      rtFactory["runtimes/factory-managed<br/>[Adapter, planned]<br/>Local-session wrapper, git"]
+      rtByoc["runtimes/byoc<br/>[Adapter, planned]"]
+    end
+    mConnectors["connectors<br/>[Module, planned]<br/>GitHub and Azure DevOps"]
+    mDrafts["drafts<br/>[Module, planned]<br/>Drafts, versions, publish"]
+    mCustomizations["customizations<br/>[Module, planned]<br/>Skills, plugins, MCP servers,<br/>loadouts"]
+    mMcpGateway["mcp-gateway<br/>[Module, planned]<br/>Factory MCP gateway"]
+    mByoc["byoc<br/>[Module, planned]<br/>Runner endpoint, pairing,<br/>scheduler, leases"]
+    mEvents["events<br/>[Module, planned]<br/>Change notices, pollers"]
+    pContract{{"Runtime contract<br/>[Port, planned]"}}
+    pRunHost{{"RunHost<br/>[Port, planned]"}}
+    pConnector{{"Connector port<br/>[Port, planned]"}}
+    pHub{{"Event hub<br/>[Port, planned]"}}
+    pBroker{{"Token broker<br/>[Port, planned]"}}
+    pVault{{"Vault<br/>[Port]"}}
+  end
+
+  sFactory[("factory.sqlite<br/>[SQLite, WAL]")]
+  sVault[("credentials.sqlite<br/>[Encrypted vault]")]
+  sBlobs[("Blob store<br/>[Table in factory.sqlite, planned]")]
+  sWorkspaces[("Task workspaces<br/>[Directories, planned]")]
+
+  copilotRuntime["Copilot runtime<br/>[Copilot CLI, child of the Node SDK]"]
+  extGithub["GitHub<br/>[External system]"]
+  extAzure["Azure DevOps<br/>[External system]"]
+  extEntra["Microsoft Entra ID<br/>[External system]"]
+  extMcp["MCP servers<br/>[Remote over HTTPS,<br/>local as child processes]"]
+
+  owner -->|"Uses, in a browser"| portal
+  portal -->|"JSON API"| mHttp
+  portal -.->|"Event stream"| mHttp
+  supervisor -->|"Starts it, passes the vault key<br/>and a channel token"| mManagement
+  mHttp -->|"Setup, settings"| mManagement
+  mHttp -->|"Sign-in, grants"| mIdentity
+  mHttp -->|"Reads, Sync"| mRepositories
+  mHttp -->|"Task reads"| mTasks
+  mHttp -.->|"Run operations, Needs you"| mRuns
+  mHttp -.->|"Drafts"| mDrafts
+  mHttp -.->|"Skills, plugins, MCP servers"| mCustomizations
+  mHttp -.->|"Pairing, runners"| mByoc
+  mHttp -.->|"One stream per tab"| pHub
+  mManagement -->|"Owner claim"| mIdentity
+  mIdentity -->|"Grant tokens"| pVault
+  pVault -->|"AES-256-GCM rows"| sVault
+  mIdentity -->|"Device flow, grants"| extGithub
+  mIdentity -->|"Legacy mode sign-in"| extEntra
+  mIdentity -.->|"Device flow per organization"| extEntra
+  mIdentity -->|"Catalog and quota"| copilotRuntime
+  mPersistence -->|"Migrations, SQL"| sFactory
+  mRepositories -->|"REST reads"| extGithub
+  mRepositories -->|"REST reads, legacy mode"| extAzure
+  mTasks -->|"Agent task status"| extGithub
+  mRuns -.->|"Operations, advance"| pContract
+  pContract -.->|"Implemented by each adapter"| mRuntimes
+  mRuntimes -.->|"append, transition,<br/>effect, wake"| pRunHost
+  pRunHost -.->|"Implemented by"| mRuns
+  mRuns -.->|"Effects through performers"| pConnector
+  mRuntimes -.->|"Reads"| pConnector
+  mDrafts -.->|"Publish"| pConnector
+  mEvents -.->|"Polls with ETags"| pConnector
+  pConnector -.->|"Implemented by"| mConnectors
+  mConnectors -.->|"REST, GraphQL, git"| extGithub
+  mConnectors -.->|"REST, git"| extAzure
+  rtGithub -.->|"Assign Copilot, agent tasks,<br/>Copilot code review"| extGithub
+  rtFactory -.->|"Local sessions, JSON-RPC over stdio"| copilotRuntime
+  rtFactory -.->|"Clone, commit, push"| sWorkspaces
+  copilotRuntime -.->|"File tools only"| sWorkspaces
+  mDrafts -.->|"Offline sessions"| rtFactory
+  rtByoc -.->|"Leases, session.send"| mByoc
+  mRuns -.->|"Pins loadouts at start"| mCustomizations
+  mRuns -.->|"Run events, after commit"| pHub
+  pHub -.->|"Implemented by"| mEvents
+  runners -.->|"Runner link, iroh QUIC"| gateway
+  gateway -.->|"WebSocket on loopback"| mByoc
+  mByoc -.->|"token.get"| pBroker
+  pBroker -.->|"Tokens from grants"| mIdentity
+  mByoc -.->|"tool.call"| mMcpGateway
+  mByoc -.->|"loadout.get, blob.get"| mCustomizations
+  mCustomizations -.->|"Blobs by hash"| sBlobs
+  mMcpGateway -.->|"Pinned allowlist"| mCustomizations
+  mMcpGateway -.->|"A server's secrets"| pVault
+  mMcpGateway -.->|"MCP over HTTPS or stdio"| extMcp
+
+  classDef person fill:#08427b,stroke:#052e56,color:#ffffff
+  classDef built fill:#1168bd,stroke:#0b4884,color:#ffffff
+  classDef planned fill:#1168bd,stroke:#0b4884,color:#ffffff,stroke-dasharray: 6 4
+  classDef external fill:#6b6b6b,stroke:#4d4d4d,color:#ffffff
+  class owner person
+  class portal,supervisor,mHttp,mManagement,mIdentity,mRepositories,mTasks,mPersistence,pVault,sFactory,sVault,copilotRuntime built
+  class runners,gateway,mRuns,rtGithub,rtFactory,rtByoc,mConnectors,mDrafts,mCustomizations,mMcpGateway,mByoc,mEvents,pContract,pRunHost,pConnector,pHub,pBroker,sBlobs,sWorkspaces planned
+  class extGithub,extAzure,extEntra,extMcp external
+```
+
+## Legend
+
+| Look | Meaning |
+|---|---|
+| Dark blue | Person |
+| Blue, solid border | Part of the product that exists on `main` (d690a20), at least in part |
+| Blue, dashed border | Planned part of the product |
+| Hexagon | A port: the interface one module offers the others |
+| Cylinder | A store |
+| Grey | Outside system |
+| Solid arrow | Exists on `main` today |
+| Dotted arrow | Planned |
+
+## Notes
+
+**What each module owns.** Tables named here are the cross-writer names; the [data model reference](../data-model.md) and [E1](e1-data-model.md) list every table and its owner, as [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (proposed) requires.
+
+| Module | Owns | Status |
+|---|---|---|
+| `http` | Routes, `Origin` and CSRF checks, problem codes; the event-stream endpoint ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed) | Built |
+| `management` | Setup code, owner claim and rebind, instance settings, the desktop sidecar | Built |
+| `identity` | Sign-in, device flows, grants and the token service, portal sessions (`portal_sessions`, `oauth_intents`, `delegated_grants`, `credential_issuances`), and the vault in `credentials.sqlite` | Built; [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) decides the grants |
+| `persistence` | The database connection and migrations; the migration ledger and backups | Built; ADR 0021 (proposed) renames migrations and adds the ledger and backups |
+| `repositories` | Reads and Sync from GitHub and Azure DevOps into snapshots | Built, read-only; becomes the read half of `connectors` ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
+| `tasks` | Single-session tasks | Built; replaced by runs |
+| `runs` | The run engine and its state machine, `RunHost`, requests, messages, sessions, the effect ledger, `run_events`, `needs_you_items`, pieces | Planned ([ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md), proposed) |
+| `runtimes/*` | One adapter per runtime behind the [runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md); the factory-managed one holds the local-session wrapper that drafting uses too | Planned ([ADR 0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md), [ADR 0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md), ADR 0019, proposed) |
+| `connectors` | The connector port and the GitHub and Azure DevOps connectors: reads, writes as effect performers, git credentials | Planned (ADR 0015, proposed) |
+| `drafts` | `drafts`, `draft_versions`, `draft_messages`; publishing | Planned ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md), proposed) |
+| `customizations` | Skills, plugins, MCP servers, their versions and listings, loadouts, the blob store | Planned ([ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md), proposed) |
+| `mcp-gateway` | Tool-call checks, limits and audit; remote clients and local server processes; no tables of its own | Planned ([ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md), proposed) |
+| `byoc` | Runner endpoint, pairing and registry, scheduler and leases, token broker, built-in tools and questions | Planned (ADRs 0008, 0009, 0019, proposed) |
+| `events` | `change_notices`, `poll_cursors` and the pollers; the hub that announces committed run events and notices | Planned (ADR 0020, proposed) |
+
+- **Workers on `main`.** `src/server/identity/portal.ts` wires every module and runs ADR 0003's durable operation loop: in-process workers on a 500 ms tick, each single-flight, for Sync (PR #5) and for supervised task starts (PR #13). PR #22 adds a third for runs. The planned loops join this tick: the run engine's `advance` (one in flight per run, ADR 0018), the pollers (ADR 0020) and the BYOC scheduler (ADR 0019), all proposed.
+- **Names.** Planned module names are proposed in ADRs 0018 to 0021 and, with each table's owner, in the [data model reference](../data-model.md). PR #23 builds the skill and MCP server stores as `src/server/capabilities/`; Wave 2 proposes `customizations`, because *capabilities* are runtime capabilities (ADR 0010).
+- **Ports.** Adapters call back only through `RunHost` and write to a platform only through `effect`. Arrows left out to keep the picture readable: the token broker's git credentials per push, taken from the connector port; MCP secrets that `customizations` writes through the vault port; every module's own tables, reached through `persistence`'s connection and written only by their owner module; the change notices every changing module appends to the hub; and the tokens adapters and connectors fetch from `identity` per call.
+- **Outside the process.** The gateway and the desktop supervisor are Rust programs that ship in the factory's release ([ADR 0024](../../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), proposed); runners ship apart and reach `byoc` only through the gateway ([C3b](c3b-runner-components.md)). The Copilot runtime is GitHub's Copilot CLI, drawn in the product's colour as in C2 because the factory ships and starts it; the factory starts only the pinned one and checks its version first (ADR 0024). Local MCP servers run as separate processes in a process sandbox ([ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) rules 12 and 13, proposed).
+- **Azure DevOps today.** `main` reads Azure DevOps only in the legacy identity mode, through an Entra sign-in for the repository purpose; ADR 0015 adds the device flow per organization, and ADR 0022 (proposed) removes the legacy mode.
+- **Stores.** The blob store is the `customization_blobs` table in `factory.sqlite` ([plugins and loadouts design](../../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md)); task workspaces are `<data>/workspaces/<run-id>/` (ADR 0013). Where each part runs in each deployment mode is in [D1](d1-deployment-and-runner-topologies.md).
+- **Left solid.** `repositories` and `tasks` are built, so they stay solid until the code that replaces them merges.
+
+## Sources
+
+[ADR 0003](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md) · [ADR 0004](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · ADRs 0012 to 0024, linked above · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Factory MCP gateway design](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Architecture overview, §6](../README.md#6-building-blocks) · [C2 Containers](c2-containers.md)

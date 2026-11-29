@@ -37,7 +37,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 ### Versions and updates
 
 8. A plugin version MUST be immutable and content-addressed: SHA-256 over its normalized file tree. _[proposed]_
-9. An update MUST be a new import that the owner reviews as a diff (files, parts, new MCP servers or tools, new secrets) before it becomes current; a `plugin_update` Needs you item (a kind provisional until ADR 0018) announces it. The factory MUST NOT apply an update by itself. _[proposed]_
+9. An update MUST be a new import that the owner reviews as a diff (files, parts, new MCP servers or tools, new secrets) before it becomes current; a `plugin_update` Needs you item (a kind proposed in ADR 0018) announces it. The factory MUST NOT apply an update by itself. _[proposed]_
 
 ### Loadouts
 

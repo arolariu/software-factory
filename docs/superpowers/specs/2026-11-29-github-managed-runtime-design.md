@@ -4,7 +4,7 @@
 
 ## Intent
 
-The owner starts a run on an open GitHub issue. GitHub's Copilot cloud agent does the work on one draft pull request: it commits a plan and stops; the owner approves it in the portal or asks for changes; an `@copilot` comment has Copilot implement on the same pull request; Copilot code review and `@copilot` fix passes review it. The run ends `ready_for_review`, and the owner or the team merges on GitHub. Run states, phases, Needs you kinds and effect kinds here are provisional (ADR 0018), event kinds provisional (ADR 0020), and reason codes illustrative until the API spec fixes them.
+The owner starts a run on an open GitHub issue. GitHub's Copilot cloud agent does the work on one draft pull request: it commits a plan and stops; the owner approves it in the portal or asks for changes; an `@copilot` comment has Copilot implement on the same pull request; Copilot code review and `@copilot` fix passes review it. The run ends `ready_for_review`, and the owner or the team merges on GitHub. Run states, phases, Needs you kinds and effect kinds here are proposed in [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), event kinds in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed), and reason codes illustrative until the API spec fixes them.
 
 The factory only coordinates, as the owner within the run's limits (ADR 0011 rule 7): it assigns, comments, requests reviews and approves held workflow runs through the effect ledger, polls, emits normalized events and raises Needs you items. It calls no Copilot SDK (ADR 0010 rule 9). This spec and the run contract are enough to build `src/server/runtimes/github-managed/`.
 
@@ -45,7 +45,7 @@ The factory only coordinates, as the owner within the run's limits (ADR 0011 rul
 | A5 | A running task can be cancelled through an API the owner's token may call. | 3 |
 | A6 | Copilot's question text is readable, and an `@copilot` comment answers a `waiting_for_user` task. | 4 |
 | A7 | With the owner's token, `suggestedActors` reflects whether the cloud agent works here; fork status, a managed-user owner and the installation's permissions are readable. | 5 |
-| A8 | The connection grant calls the agent tasks API and assigns Copilot with Contents: read. | 5 |
+| A8 | The owner grant calls the agent tasks API and assigns Copilot with Contents: read. | 5 |
 | A9 | A pending Copilot code review is visible; a completed one names its commit and holds its inline comments; `422` names its cause. | 6 |
 | A10 | The owner's token approves a run held on Copilot's push (PR #17's Proof 10, never run). | 7 |
 | A11 | Every pass's task reports usage; review usage isn't readable. | 8 |
@@ -61,8 +61,9 @@ Every number this design adds (cache times, caps, timeouts, backoff) is a propos
 const githubManaged: RuntimeCapabilities = {
   kind: "github-managed", platforms: ["github"],
   phases: { plan: true, implement: true, review: true },
-  sessionsPerRun: { default: 1, max: 1 },  // one Copilot task at a time
-  customizations: false, runsBuildsAndTests: true, talksToAgent: true,
+  sessionsAtOnce: "one",  // one Copilot task at a time
+  customizations: false, runsBuildsAndTests: true,
+  talksToAgent: { steer: "pull-request-comment", answer: "pull-request-comment" },
   pushedBy: "copilot", pullRequestsPerRun: "one",
 };
 type PassKind = "plan" | "revise" | "implement" | "fix" | "steer" | "answer" | "retry";
@@ -77,7 +78,7 @@ Checked in order; the first failure answers. Cached per repository for 5 minutes
 | Precondition | Reason | Fix shown |
 |---|---|---|
 | On GitHub | `PLATFORM_UNSUPPORTED` | Use BYOC (recommended for Azure DevOps) or factory-managed |
-| The owner's connection grant works | `GRANT_MISSING` | Reconnect the repository |
+| The owner grant works | `GRANT_MISSING`, `GRANT_EXPIRED`, `GRANT_REVOKED` | Sign in to GitHub again (Settings › Account) |
 | The installation granted the [permissions](#trust-and-permissions) | `PERMISSION_MISSING` | Accept the App's permissions on GitHub |
 | Copilot is in `suggestedActors` | `COPILOT_AGENT_UNAVAILABLE` | Turn on Copilot cloud agent for this repository |
 | No managed user account owns it | `MANAGED_USER_REPOSITORY` | Use BYOC or factory-managed |
@@ -87,7 +88,7 @@ It never answers busy. Forks are refused because `@copilot` doesn't work on pull
 
 ### Start
 
-1. **Start run** or **Configure run**; `start` is idempotent on the run id plus the request id. An issue with an active run on any runtime gets `409 RUN_ALREADY_ACTIVE` (ADR 0018, provisional).
+1. **Start run** or **Configure run**; `start` is idempotent on the run id plus the request id. An issue with an active run on any runtime gets `409 RUN_ALREADY_ACTIVE` (ADR 0018, proposed).
 2. Copilot assigned by a finished run of this factory (the ledger shows it) is unassigned first (`unassign_copilot`); assigned by anyone else, the start gets `409 COPILOT_ALREADY_ASSIGNED`.
 3. The factory picks the plan location from the tree at the base branch.
 4. It reserves `assign_copilot` and assigns through the issues REST API (no `GraphQL-Features` header) with `base_branch` (default: the default branch), `custom_instructions` (the plan prompt) and `model` if picked; `target_repo` and `custom_agent` stay unset.
@@ -135,14 +136,14 @@ The run doesn't wait for checks: passes and rounds go on while the item is open.
 ### Review rounds
 
 - A round starts when the `implement` pass (round 1) or the previous `fix` pass ends with new commits. A Copilot code review already covering the head (R4) serves the round; otherwise the factory reserves `request_copilot_review`, without `review_effort`.
-- `2xx` or `409`: a review is pending; wait. `422`: the round is `not_reviewed` with its reason; the run is `ready_for_review`, "not reviewed". `429`, `503`: back off from 30 s, doubling to 15 minutes, honouring `retry-after`. No review done 30 minutes after the first request: `needs_attention` (`REVIEW_UNAVAILABLE`) with **Retry review** (`retry` with phase `review`). `403 ACTOR_FLAGGED`: `needs_attention` (`REVIEW_ACTOR_FLAGGED`). `INVALID_REVIEW_EFFORT` is a defect.
+- `2xx` or `409`: a review is pending; wait. `422`: the round is `not_reviewed` with its reason; the run is `ready_for_review`, "not reviewed". `429`, `503`: back off from 30 s, doubling to 15 minutes, honouring `retry-after`. No review done 30 minutes after the first request: `needs_attention` (`REVIEW_UNAVAILABLE`) with **Retry review** (`retry` with target `review`). `403 ACTOR_FLAGGED`: `needs_attention` (`REVIEW_ACTOR_FLAGGED`). `INVALID_REVIEW_EFFORT` is a defect.
 - Findings are Copilot's inline comments in that review (A9). None: no fix pass; `ready_for_review`. Some: one `fix` comment with their count, the review topics and the checks already failed on that head; the factory doesn't wait for pending checks.
 - A fix pass with new commits starts the next round if one is left; after the last round's fix pass the run is `ready_for_review`, and the run page says that fix wasn't reviewed again. Without commits: `ready_for_review` with open findings.
 - If the head moves before the fix comment is sent, the new head is reviewed in the same round.
 
 ### Steer, questions and stop
 
-- **Steer** is offered in `planning` and `working` once the pull request exists (Request changes covers `awaiting_approval`; after `ready_for_review` the owner talks to Copilot on GitHub); otherwise `409 ACTION_UNAVAILABLE`. The message becomes a `steer` comment, then `steer.sent`. Messages, answers and feedback over 4,000 characters get `422 MESSAGE_TOO_LONG` (runtime contract).
+- **Steer** is offered in `planning` and `working` once the pull request exists (Request changes covers `awaiting_approval`; after `ready_for_review` the owner talks to Copilot on GitHub); otherwise `409 STATE_CONFLICT`. The message becomes a `steer` comment, then `steer.sent`. Messages, answers and feedback over 4,000 characters get `422 MESSAGE_TOO_LONG` (runtime contract).
 - **Questions.** `waiting_for_user` emits `question.asked` and raises `question` with the task's verified link (R33); once Spike 4 finds the text it shows as untrusted text, never HTML. The answer becomes an `answer` comment and `question.answered`; before the pull request exists the item only links the task, and the owner answers on GitHub. A task leaving `waiting_for_user` without the factory's answer closes the item (`question.closed`, `resumed_upstream`). The run state doesn't change, and the factory sets no timeout.
 - **Stop** (`cancel`), in one transaction: `stopping`; reserved effects not yet performed fail (`RUN_STOPPED`); open items close. Then no provider call starts except reads and `cancel_agent_task` (R68); in-flight effects settle by reading. An active task is cancelled if Spike 3 finds an API, else the run page shows **Stop Copilot on GitHub** with its link. The run is `stopped` once no task is `queued`, `in_progress` or `waiting_for_user` (polled every 60 s). Stop never closes the pull request or the issue, nor unassigns Copilot.
 
@@ -208,14 +209,14 @@ Each ends with `<!-- software-factory run=<run-id> effect=<effect-id> -->`; only
 | `plan_approval` | A plan revision is recorded | Approve, Request changes (with a note), Reject | A decision is confirmed, or a newer revision |
 | `question` | A task is `waiting_for_user` | Answer, or open the task on GitHub | The task leaves `waiting_for_user` |
 | `workflow_approval` | `workflow_files_changed`, `file_list_incomplete`, `approval_refused` | Approve on GitHub (linked) | Not held any more, or the head moves |
-| `grant_renewal` | `needs_auth` | Reconnect | The grant works |
+| `grant_renewal` | `needs_auth` | Sign in to GitHub again | The grant works |
 | `recovery` | `needs_recovery` | Recheck | The effect settles |
 
-`needs_attention` shows its reason with Retry, Retry review or Stop; whether that is a Needs you kind too is for the runtime contract spec.
+`needs_attention` raises `attention` (ADR 0018), which shows its reason with Retry, Retry review or Stop.
 
 ### Effects and markers
 
-The adapter never writes directly: it asks the run engine to reserve an effect, which the effect runner performs and confirms (states from PR #22: `reserved`, `in_flight`, `confirmed`, `uncertain`, `failed`).
+The adapter never writes directly: it asks the run engine to reserve an effect, which the effect runner performs and confirms (states from ADR 0018: `reserved`, `in_flight`, `confirmed`, `uncertain`, `failed`, `abandoned`).
 
 | Kind | Subject (unique per run) | Confirmed by | If uncertain |
 |---|---|---|---|
@@ -262,9 +263,9 @@ All proposed; the runtime contract and API specs own the shared shapes.
 |---|---|
 | `GET /api/connections/{id}/run-options` | `github-managed` availability with reason and fix; `githubManaged: { defaultBaseBranch, models, limits }` |
 | `POST /api/connections/{id}/runs` | `githubManaged?: { baseBranch?, model?, reviewTopics? }`; `409` `RUN_ALREADY_ACTIVE`, `COPILOT_ALREADY_ASSIGNED`, `CAPABILITY_UNAVAILABLE` |
-| Plan decisions, steer, answers, actions, stop | The contract's shapes and codes: `409 PLAN_REVISION_CHANGED`, `PLAN_DECISION_CLOSED`, `PLAN_REVISIONS_EXHAUSTED`, `QUESTION_CLOSED`, `ACTION_UNAVAILABLE` (`NOT_IN_STATE` for steer without a pull request); `422 MESSAGE_TOO_LONG`; **Retry review** is `retry` with phase `review` |
+| Plan decisions, steer, answers, actions, stop | The contract's shapes and codes: `409 PLAN_REVISION_CHANGED`, `PLAN_DECISION_CLOSED`, `PLAN_REVISIONS_EXHAUSTED`, `QUESTION_CLOSED`, `STATE_CONFLICT` (`NOT_IN_STATE` for steer without a pull request); `422 MESSAGE_TOO_LONG`; **Retry review** is `retry` with target `review` |
 
-Run reasons and notices added: `PLAN_MISSING`, `PLAN_UNCHANGED` and `PULL_CLOSED` (the last two named in PR #20's plan), `NO_CHANGES`, `COPILOT_DID_NOT_RESPOND`, `ASSIGNMENT_REFUSED`, `TASK_FAILED`, `TASK_TIMED_OUT`, `TASK_CANCELLED_ON_GITHUB`, `UNEXPECTED_PULL_REQUEST`, `PR_FROM_FORK`, `REVIEW_UNAVAILABLE`, `REVIEW_ACTOR_FLAGGED`; reused from PR #20: `REAUTH_REQUIRED`, `ACCESS_LOST`, `ACCOUNT_CHANGED`, `EFFECT_UNCERTAIN`, `ISSUE_GONE`, `REPOSITORY_GONE`.
+Run reasons and notices added: `PLAN_MISSING`, `PLAN_UNCHANGED` and `PULL_CLOSED` (the last two named in PR #20's plan), `NO_CHANGES`, `COPILOT_DID_NOT_RESPOND`, `ASSIGNMENT_REFUSED`, `TASK_FAILED`, `TASK_TIMED_OUT`, `TASK_CANCELLED_ON_GITHUB`, `UNEXPECTED_PULL_REQUEST`, `PR_FROM_FORK`, `REVIEW_UNAVAILABLE`, `REVIEW_ACTOR_FLAGGED`; reused: ADR 0022's `GRANT_EXPIRED`, and PR #20's `ACCESS_LOST`, `ACCOUNT_CHANGED`, `EFFECT_UNCERTAIN`, `ISSUE_GONE`, `REPOSITORY_GONE`.
 
 ## Failure handling and recovery
 
@@ -275,7 +276,7 @@ Run reasons and notices added: `PLAN_MISSING`, `PLAN_UNCHANGED` and `PULL_CLOSED
 | No task 10 minutes after a pass | `needs_attention` | Retry posts the pass again, new subject |
 | Review unavailable, or `ACTOR_FLAGGED` | `needs_attention` | Retry review |
 | Closed unmerged early, from a fork, or a second pull request | `needs_attention` | Reopen on GitHub, or Stop |
-| `401`, lost access, another account | `needs_auth` | Reconnect; resumes on evidence (R52) |
+| `401`, lost access, another account | `needs_auth` | Sign in to GitHub again; resumes on evidence (R52) |
 | An unsettled effect | `needs_recovery` | Recheck |
 | Issue or repository gone, access otherwise verified | `failed` | — |
 
@@ -283,7 +284,7 @@ Run reasons and notices added: `PLAN_MISSING`, `PLAN_UNCHANGED` and `PULL_CLOSED
 
 ## Trust and permissions
 
-Every call uses the owner's connection grant, a GitHub App user-to-server token from the vault; never an installation token (F2), a personal access token or another account (ADR 0011). PR #22 called the agent tasks API with the Copilot grant (R17); this runtime needs only the connection grant if A8 holds, else it uses the Copilot grant for those calls. ADR 0022 settles grants per purpose.
+Every call uses the owner grant ([ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), proposed), a GitHub App user-to-server token from the vault; never an installation token (F2), a personal access token or another account (ADR 0011). PR #22 called the agent tasks API with a separate grant (R17); here the owner grant serves those calls too, and A8 checks that Contents: read is enough.
 
 | Permission | Access | For |
 |---|---|---|
@@ -303,7 +304,7 @@ Terms from [PR #20][pr20].
 
 - **Configure run** (from Workbench): runtime pre-selected by ADR 0010 rule 7; base branch; model ("GitHub's default" or a catalog model); review topics; "Up to 3 plan revisions · up to 2 review rounds · uses your Copilot quota".
 - **Run page:** Open issue, Open pull request on GitHub, Stop run; stations Plan, Approve, Build, Review, Merge (no File); "Status from GitHub, 12 s ago". The Plan tab lists revisions with plan commits, files, the "other files" flag and a compare link. Rounds read "Round 1 of 2 · 3 comments · fix pass sent" or "Not reviewed: <reason>". Cost per session says "unmeasured" or "not measured" where GitHub reports nothing.
-- **Needs you**, pinned on the run page and gathered on Home: "Plan approval · revision 2 of 3 · a1b2c3d", questions, checks approval with its reason, Reconnect, Recheck.
+- **Needs you**, pinned on the run page and gathered on Home: "Plan approval · revision 2 of 3 · a1b2c3d", questions, checks approval with its reason, Sign in to GitHub again, Recheck.
 - **Steer** ("Send guidance") in `planning` and `working`, with a warning that the message is posted on the pull request: PR #20 drew it for factory-managed only, but ADR 0010 settles it here too.
 - **Settings › Connections** lists this runtime's permissions, and the missing ones.
 
@@ -315,7 +316,7 @@ Each runs from a development build on a disposable repository and keeps a receip
 2. **`@copilot` continues on the same pull request** (A3, A4): comments while idle and mid-task; the head moves on the same branch; new or resumed task; the fix pass addresses review comments.
 3. **Cancel** (A5): an API, its permission, the final state; none means the link fallback.
 4. **Question text** (A6): where it appears; whether a comment answers it.
-5. **`suggestedActors` and availability** (A7, A8): with and without the cloud agent, on a fork, on a managed user account's repository if one is at hand; installation permissions; assignment with Contents: read; tasks with the connection grant.
+5. **`suggestedActors` and availability** (A7, A8): with and without the cloud agent, on a fork, on a managed user account's repository if one is at hand; installation permissions; assignment with Contents: read; tasks with the owner grant.
 6. **Copilot code review** (A9): `409` during the agent's own review; pending and completed reviews; `422` causes.
 7. **Held workflow runs** (A10): approval with the owner's token; `action_required` against `waiting`.
 8. **Usage** (A11).
@@ -339,7 +340,7 @@ Each runs from a development build on a disposable repository and keeps a receip
 
 ## Left to the builder
 
-Wording of prompts and comments within the templates; query shapes for discovery and evidence, and conditional requests (PR #22 deferred ETags); the backoff curve within its bounds, and a slower cadence for runs that sit in `ready_for_review` for days; more plan locations; rendering plan files in the Plan tab, never as raw HTML; table layout within the invariants.
+Wording of prompts and comments within the templates; query shapes for discovery and evidence; the backoff curve within its bounds, and a slower cadence for runs that sit in `ready_for_review` for days; more plan locations; rendering plan files in the Plan tab, never as raw HTML; table layout within the invariants.
 
 ## References
 
