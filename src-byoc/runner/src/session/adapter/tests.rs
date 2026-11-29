@@ -16,12 +16,12 @@ use copilot_sdk::{
 };
 use serde_json::{Value, json};
 
-use super::{Handlers, answer, create_options, permissions, resume_options};
+use super::{Handlers, answer, create_options, permissions, resume_options, wait_for_tools};
 use crate::{
     factory_tools::{
         FactoryTool, ForwardError, Question, QuestionError, QuestionSink, ToolForwarder,
     },
-    gate::ToolGate,
+    gate::{Blocked, ToolGate},
     policy::{Decision, Permission, Role},
     session::{LoadoutSpec, SessionSpec, plan_session},
     token::{SecretToken, TokenError, TokenReason, TokenSource},
@@ -393,4 +393,27 @@ async fn proofs_can_replace_the_hooks_of_created_and_resumed_sessions() {
         };
         assert_eq!(output.permission_decision.as_deref(), Some("deny"));
     }
+}
+
+fn missing(tool: &str) -> Blocked {
+    Blocked::DefinitionMissing {
+        server: "docs".to_owned(),
+        tool: tool.to_owned(),
+    }
+}
+
+#[test]
+fn a_new_session_waits_only_while_pinned_tools_are_missing() {
+    // An MCP server may still be starting, so its pinned tools are missing for a moment.
+    assert!(wait_for_tools(&[missing("search")]));
+    assert!(wait_for_tools(&[missing("search"), missing("fetch")]));
+    // Nothing to wait for.
+    assert!(!wait_for_tools(&[]));
+    // A changed definition refuses at once, even beside a missing one.
+    let changed = Blocked::DefinitionChanged {
+        server: "docs".to_owned(),
+        tool: "search".to_owned(),
+    };
+    assert!(!wait_for_tools(std::slice::from_ref(&changed)));
+    assert!(!wait_for_tools(&[missing("fetch"), changed]));
 }

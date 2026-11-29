@@ -100,8 +100,6 @@ const QUESTION_WITHIN: Duration = Duration::from_secs(5 * 60);
 const REINVOKED_WITHIN: Duration = Duration::from_secs(60);
 /// The longest that a released answer takes to go back to the session.
 const ANSWERED_WITHIN: Duration = Duration::from_secs(30);
-/// The longest that Proof 9 waits for a starting MCP server's tools.
-const TOOLS_UPDATED_WITHIN: Duration = Duration::from_secs(60);
 
 /// Proof 1's observations.
 #[derive(Debug, Clone, Default)]
@@ -1149,23 +1147,9 @@ async fn observe_9(ctx: &ProofContext, observed: &mut P9Observed) -> Result<(), 
 
     let mut rig = SessionRig::start(ctx, echo_setup(&canary, None)).await?;
     observed.run1_created = true;
-    let mut mismatches = adapter::observe_tools(rig.session()?, rig.gate()).await?;
-    if !mismatches.is_empty()
-        && mismatches
-            .iter()
-            .all(|blocked| matches!(blocked, Blocked::DefinitionMissing { .. }))
-    {
-        // The echo server may still be starting: its tools come with the next update.
-        let mark = rig.events().len();
-        wait_for(TOOLS_UPDATED_WITHIN, || {
-            rig.events()[mark..]
-                .iter()
-                .any(|event| event.event_type == "session.tools_updated")
-        })
-        .await;
-        mismatches = adapter::observe_tools(rig.session()?, rig.gate()).await?;
-    }
-    observed.run1_no_mismatch = mismatches.is_empty();
+    observed.run1_no_mismatch = adapter::observe_tools(rig.session()?, rig.gate())
+        .await?
+        .is_empty();
     rig.send(PROMPT_9).await?;
     rig.wait_idle(TURN).await?;
     observed.run1_progress = rig.forwarder.progress().map(|(status, _)| status);

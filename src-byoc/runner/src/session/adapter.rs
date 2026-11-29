@@ -44,6 +44,9 @@ use crate::{
 
 /// How long [`connect`] waits for a new session container's runtime, unless told otherwise.
 pub const READY_WITHIN: Duration = Duration::from_secs(60);
+/// How long a new session waits for its MCP servers' pinned tools, which a server that's still
+/// starting hasn't listed yet.
+pub const MCP_READY_WITHIN: Duration = Duration::from_secs(30);
 /// How often [`connect`] tries again.
 const RETRY_EVERY: Duration = Duration::from_millis(500);
 /// The engine publishes the runtime's port on the loopback address only.
@@ -206,8 +209,10 @@ macro_rules! configure {
 
 /// Creates the session that `plan` describes, with `handlers` answering its callbacks. Before any
 /// prompt, it checks the runtime's tools against the loadout's pins: on a mismatch, it disconnects
-/// and fails with [`AdapterError::ToolsRefused`]. A task then observes the tools again whenever the
-/// runtime updates them.
+/// and fails with [`AdapterError::ToolsRefused`]. While the only mismatches are pinned tools that
+/// are missing, as when an MCP server is still starting, it waits up to [`MCP_READY_WITHIN`] for
+/// the runtime's updates first. A task then observes the tools again whenever the runtime updates
+/// them.
 pub async fn create(
     client: &Client,
     plan: &SessionPlan,
@@ -253,9 +258,9 @@ async fn start_session(
     prepared: PreparedSession,
     gate: &Arc<RwLock<ToolGate>>,
 ) -> Result<Arc<Session>, AdapterError> {
-    let events = prepared.subscribe();
+    let mut events = prepared.subscribe();
     let session = Arc::new(prepared.start().await?);
-    let refusal = match observe_tools(&session, gate).await {
+    let refusal = match settled_tools(&session, gate, &mut events).await {
         Ok(mismatches) if mismatches.is_empty() => None,
         Ok(mismatches) => Some(AdapterError::ToolsRefused(mismatches)),
         Err(error) => Some(error),
@@ -267,6 +272,40 @@ async fn start_session(
     }
     watch_tools(Arc::downgrade(&session), Arc::clone(gate), events);
     Ok(session)
+}
+
+/// Observes a new session's tools, and returns the pins that they don't match. While the only
+/// mismatches are missing pinned tools, it observes them again at each of the runtime's updates,
+/// for up to [`MCP_READY_WITHIN`].
+async fn settled_tools(
+    session: &Session,
+    gate: &RwLock<ToolGate>,
+    events: &mut EventSubscription,
+) -> Result<Vec<Blocked>, AdapterError> {
+    let deadline = Instant::now() + MCP_READY_WITHIN;
+    let mut mismatches = observe_tools(session, gate).await?;
+    while wait_for_tools(&mismatches) {
+        match timeout_at(deadline, events.recv()).await {
+            Ok(Ok(event)) if event.parsed_type() == SessionEventType::SessionToolsUpdated => {}
+            Ok(Ok(_)) => continue,
+            // Events were dropped, and an update may have been one of them.
+            Ok(Err(error)) if matches!(error.kind(), RecvErrorKind::Lagged(_)) => {}
+            // The session ended, or the deadline passed.
+            Ok(Err(_)) | Err(_) => break,
+        }
+        mismatches = observe_tools(session, gate).await?;
+    }
+    Ok(mismatches)
+}
+
+/// Whether a new session waits for its tools before it's refused: only when every mismatch is a
+/// pinned tool that's missing, as when its MCP server is still starting. A changed definition is
+/// refused at once.
+fn wait_for_tools(blocked: &[Blocked]) -> bool {
+    !blocked.is_empty()
+        && blocked
+            .iter()
+            .all(|blocked| matches!(blocked, Blocked::DefinitionMissing { .. }))
 }
 
 /// Observes the session's tools again whenever the runtime updates them, until the session ends.
