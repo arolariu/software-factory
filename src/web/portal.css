@@ -123,7 +123,7 @@ a:hover { text-decoration-thickness: 2px; }
   align-items: center;
   gap: .35rem;
   max-inline-size: 100%;
-  padding: .1rem .42rem;
+  padding: 0 .42rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   color: var(--muted);

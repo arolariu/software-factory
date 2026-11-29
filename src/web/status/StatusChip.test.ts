@@ -70,3 +70,12 @@ it.each([
   const style = look(family);
   expect([style.backgroundColor, style.color]).toEqual([noFill, ink]);
 });
+
+it('stands as tall as a grey chip beside it, such as a session role', () => {
+  const role = document.createElement('span');
+  role.className = 'chip';
+  role.textContent = 'Implementer';
+  target.append(role);
+  const element = chip('working');
+  expect(element.getBoundingClientRect().height).toBe(role.getBoundingClientRect().height);
+});
