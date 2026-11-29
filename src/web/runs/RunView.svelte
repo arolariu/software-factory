@@ -416,7 +416,8 @@
   .summary, .problem, .buttons, .footer, .pieces li, .plan-pieces li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; }
   .summary { align-items: baseline; }
   .note { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
-  .attention { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; padding: .45rem .65rem; border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
+  .attention { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; padding: .45rem .65rem; border: 1px solid transparent; border-radius: var(--radius); background: var(--surface); color: var(--ink); transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
+  .attention[data-family='action'] { border-color: var(--stroke); }
   .attention[data-family='decision'] { background: var(--amber-fill); color: var(--amber-ink); }
   .attention[data-family='waiting'] { background: var(--slate-fill); color: var(--slate-ink); }
   .attention[data-family='stopped'] { background: none; color: var(--slate-ink); }

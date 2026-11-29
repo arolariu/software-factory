@@ -561,14 +561,16 @@ it.each([
 
 it.each([
   ['REAUTH_REQUIRED', 'action'], ['PLANNER_WAITING', 'decision'], ['ISSUE_GONE', 'failed'], ['EFFECT_UNCERTAIN', 'action'],
-  ['GENERATION_ADVANCED', 'waiting'],
+  ['GENERATION_ADVANCED', 'waiting'], ['CONNECTION_REMOVED', 'stopped'],
 ] as const)('styles the %s reason as %s', async (code, family) => {
   show([runDetail({ attention: { code, note: null } }, { state: 'needs_attention' })]);
   await expect.element(page.getByRole('heading', { name: '#42 Fix pagination on large imports' })).toBeVisible();
   const box = target.querySelector<HTMLElement>('.attention')!;
-  // Amber means only a decision the person owes.
-  const amber = getComputedStyle(box).backgroundColor === 'rgb(255, 240, 215)';
-  expect([box.getAttribute('data-family'), amber]).toEqual([family, family === 'decision']);
+  const look = getComputedStyle(box);
+  // As on the chips, amber means only a decision the person owes, and an outline only an action.
+  const amber = look.backgroundColor === 'rgb(255, 240, 215)';
+  const outlined = look.borderTopColor !== 'rgba(0, 0, 0, 0)';
+  expect([box.getAttribute('data-family'), amber, outlined]).toEqual([family, family === 'decision', family === 'action']);
 });
 
 it('shows a reason it does not know apart from its code', async () => {
