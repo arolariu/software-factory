@@ -297,8 +297,8 @@ fn seed_push_repo(
 
 /// Refuses a checkout whose objects could come from anywhere else, or whose `.git` could hang the
 /// runner or exhaust its memory: `.git` and `.git/objects` must be real directories, there must
-/// be no `commondir` and no alternates, and everything under `.git` must be a regular file or a
-/// real directory.
+/// be no `commondir`, no alternates and no multi-pack-index, and everything under `.git` must be a
+/// regular file or a real directory.
 pub fn check_checkout(checkout: &Path) -> Result<(), GitError> {
     check_checkout_within(checkout, MAX_GIT_ENTRIES)
 }
@@ -308,11 +308,22 @@ fn check_checkout_within(checkout: &Path, max_entries: usize) -> Result<(), GitE
     let dot_git = checkout.join(".git");
     real_directory(&dot_git, ".git")?;
     real_directory(&dot_git.join("objects"), ".git/objects")?;
+    let objects = dot_git.join("objects");
+    // A multi-pack-index names its packs by paths that gitoxide joins to the pack directory as
+    // they are, so `..` or an absolute path takes it anywhere.
     for (path, name) in [
         (dot_git.join("commondir"), ".git/commondir"),
         (
-            dot_git.join("objects").join("info").join("alternates"),
+            objects.join("info").join("alternates"),
             ".git/objects/info/alternates",
+        ),
+        (
+            objects.join("pack").join("multi-pack-index"),
+            ".git/objects/pack/multi-pack-index",
+        ),
+        (
+            objects.join("pack").join("multi-pack-index.d"),
+            ".git/objects/pack/multi-pack-index.d",
         ),
     ] {
         match fs::symlink_metadata(&path) {
@@ -521,9 +532,9 @@ fn session_head(checkout: &gix::Repository, branch: &FullName) -> Result<ObjectI
 
 /// Opens the checkout to read objects and refs, trusting none of its configuration: isolated
 /// options, so no include files, and reduced trust, so its own settings name no paths or
-/// commands. The agent can write the commit-graph and replace refs too, so walks read each commit
-/// as it's stored. Reduced trust caps each allocation at 16 MiB by default; one object may take
-/// the push's whole byte budget instead, when that's larger.
+/// commands. The agent can write the commit-graph, replace refs and a multi-pack-index too, so
+/// none is used. Reduced trust caps each allocation at 16 MiB by default; one object may take the
+/// push's whole byte budget instead, when that's larger.
 fn open_checkout(checkout: &Path, limits: PushLimits) -> gix::Result<gix::Repository> {
     let default_limit = gix::config::tree::gitoxide::Objects::ALLOC_LIMIT_IF_REDUCED_TRUST_DEFAULT;
     let alloc_limit = limits.max_bytes.max(default_limit as u64);
@@ -532,6 +543,7 @@ fn open_checkout(checkout: &Path, limits: PushLimits) -> gix::Result<gix::Reposi
         .config_overrides([
             "core.commitGraph=false".to_owned(),
             "core.useReplaceRefs=false".to_owned(),
+            "core.multiPackIndex=false".to_owned(),
             format!("gitoxide.objects.allocLimit={alloc_limit}"),
         ])
         .open(checkout.join(".git"))

@@ -611,6 +611,84 @@ fn refuses_a_symbolic_session_branch() {
 }
 
 #[test]
+fn refuses_a_multi_pack_index_that_names_a_pack_outside_dot_git() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    fixture.commit(&[("work.txt", "work\n")], "work");
+    let checkout = &fixture.paths.checkout;
+    let packs = checkout.join(".git").join("objects").join("pack");
+    // One pack holds every object, and a multi-pack-index lists it.
+    fixture.git(checkout, &["repack", "--quiet", "-a", "-d"]);
+    fixture.git(checkout, &["multi-pack-index", "write"]);
+    let stem = fs::read_dir(&packs)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .find_map(|name| name.strip_suffix(".pack").map(str::to_owned))
+        .unwrap();
+    // The pack moves out of `.git`, and the index names it there, by a path of the same length.
+    let named = format!("{stem}.idx");
+    let outside = "x".repeat(named.len() - "../../../.idx".len());
+    for entry in fs::read_dir(&packs).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if let Some(extension) = name.strip_prefix(&stem) {
+            fs::rename(
+                packs.join(&name),
+                checkout.join(format!("{outside}{extension}")),
+            )
+            .unwrap();
+        }
+    }
+    let index = packs.join("multi-pack-index");
+    let mut patched = fs::read(&index).unwrap();
+    let at = patched
+        .windows(named.len())
+        .position(|window| window == named.as_bytes())
+        .expect("the index names the pack");
+    patched[at..at + named.len()].copy_from_slice(format!("../../../{outside}.idx").as_bytes());
+    // git leaves the index read-only, and Windows lets a read-only file move, not change.
+    fs::rename(&index, fixture.root.path().join("multi-pack-index")).unwrap();
+    fs::write(&index, patched).unwrap();
+    // Nothing in `.git` holds an object now: `repack -d` pruned the loose ones.
+    let names = |dir: &Path| -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(names(&packs), ["multi-pack-index"]);
+    let objects = checkout.join(".git").join("objects");
+    for name in names(&objects) {
+        if name.len() == 2 {
+            assert_eq!(names(&objects.join(&name)), Vec::<String>::new());
+        }
+    }
+
+    // On Linux and macOS, a FIFO at the named path hangs a copy that obeys the index.
+    #[cfg(unix)]
+    {
+        let pack = checkout.join(format!("{outside}.pack"));
+        let kept = fixture.root.path().join("kept.pack");
+        fs::rename(&pack, &kept).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pack)
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo failed");
+        assert_unsafe_at(
+            copy_without_hanging(&fixture, &base),
+            ".git/objects/pack/multi-pack-index",
+        );
+        fs::remove_file(&pack).unwrap();
+        fs::rename(&kept, &pack).unwrap();
+    }
+    // Anywhere, a copy that obeys it reads every object from outside `.git`.
+    assert_unsafe_at(
+        copy_without_hanging(&fixture, &base),
+        ".git/objects/pack/multi-pack-index",
+    );
+}
+
+#[test]
 fn copies_a_blob_larger_than_untrusted_reads_allow_by_default() {
     let fixture = Fixture::new();
     let base = fixture.clone().base_commit;
