@@ -33,6 +33,7 @@ interface ServerRecord {
   target: string;
   declared_tools_json: string;
   updated_at: number;
+  run_start: number;
   loadouts: number;
 }
 interface VersionRecord {
@@ -81,15 +82,18 @@ export interface ServerSnapshot {
   secrets: { name: string; state: SecretState }[];
   // A secret the latest version references isn't set.
   incomplete: boolean;
-  // An http server whose target changed, so the accepted listing of an earlier target no longer applies.
+  // An http server whose latest run has no accepted listing, although an earlier version had one: its target changed.
   listingNeeded: boolean;
   // The tools the pending listing changes or removes.
   toolsUnderReview: string[];
 }
 
-// Each server joined to its latest version, with the number of default loadouts (requester and role) that use it.
+// Each server joined to its latest version, with the number of default loadouts (requester and role) that use it, and the first
+// version of its run: the latest consecutive versions that share the latest version's target. Listings count only within the run,
+// so a version that changes the target starts with none, even when it returns to an earlier target.
 const latest = `SELECT s.id, s.name, s.origin, s.archived_at, v.version, v.transport, v.settings_json, v.timeout_ms, v.target,
     v.declared_tools_json, v.created_at AS updated_at,
+    (SELECT coalesce(max(o.version), 0) + 1 FROM mcp_server_versions o WHERE o.server_id = s.id AND o.target <> v.target) AS run_start,
     (SELECT count(*) FROM (SELECT DISTINCT d.user_id, d.role FROM default_loadout_tools d WHERE d.server_id = s.id)) AS loadouts
   FROM mcp_servers s JOIN mcp_server_versions v ON v.server_id = s.id
     AND v.version = (SELECT max(version) FROM mcp_server_versions WHERE server_id = s.id)`;
@@ -204,14 +208,15 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
   const confirmTarget = db.prepare<[string, string, string]>(
     'UPDATE mcp_server_secrets SET confirmed_target = ? WHERE server_id = ? AND name = ?');
   const deleteSecretRow = db.prepare<[string, string]>('DELETE FROM mcp_server_secrets WHERE server_id = ? AND name = ?');
-  const newestFor = db.prepare<[string, string], ListingRecord>(`${selectListing} WHERE server_id = ? AND target = ? ${newestFirst}`);
-  const acceptedFor = db.prepare<[string, string], ListingRecord>(
-    `${selectListing} WHERE server_id = ? AND target = ? AND accepted_at IS NOT NULL ${newestFirst}`);
-  const acceptedElsewhere = db.prepare<[string, string], { found: number }>(
-    'SELECT 1 AS found FROM mcp_tool_listings WHERE server_id = ? AND target <> ? AND accepted_at IS NOT NULL LIMIT 1');
+  const newestIn = db.prepare<[string, number], ListingRecord>(`${selectListing} WHERE server_id = ? AND listed_version >= ? ${newestFirst}`);
+  const acceptedIn = db.prepare<[string, number], ListingRecord>(
+    `${selectListing} WHERE server_id = ? AND listed_version >= ? AND accepted_at IS NOT NULL ${newestFirst}`);
+  const acceptedBefore = db.prepare<[string, number], { found: number }>(
+    'SELECT 1 AS found FROM mcp_tool_listings WHERE server_id = ? AND listed_version < ? AND accepted_at IS NOT NULL LIMIT 1');
   const listingOf = db.prepare<[string, string], ListingRecord>(`${selectListing} WHERE id = ? AND server_id = ?`);
-  const insertListing = db.prepare<[string, string, number, string, ListingSource, string, number]>(`INSERT INTO mcp_tool_listings
-    (id, server_id, listed_version, target, source, tools_json, listed_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const insertListing = db.prepare<[string, string, number, string, ListingSource, string, number, number | null]>(`INSERT INTO
+    mcp_tool_listings (id, server_id, listed_version, target, source, tools_json, listed_at, accepted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
   const markAccepted = db.prepare<[number, string]>('UPDATE mcp_tool_listings SET accepted_at = ? WHERE id = ?');
 
   function find(id: string): ServerRecord {
@@ -280,9 +285,10 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
     });
   }
 
+  // The pending listing is the run's newest listing while it isn't accepted, which makes it newer than the run's accepted one.
   function listingsOf(server: ServerRecord): Listings {
-    const newest = newestFor.get(server.id, server.target);
-    return { accepted: acceptedFor.get(server.id, server.target), pending: newest?.accepted_at === null ? newest : undefined };
+    const newest = newestIn.get(server.id, server.run_start);
+    return { accepted: acceptedIn.get(server.id, server.run_start), pending: newest?.accepted_at === null ? newest : undefined };
   }
 
   function rowOf(server: ServerRecord, listings: Listings, secrets: readonly SecretStatus[]): McpServerRow {
@@ -496,17 +502,21 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
         assertInstanceOwner(db, requester);
         const server = editable(id);
         const listed = listedTools(tools);
-        const accepted = acceptedFor.get(id, server.target);
-        if (accepted && canonicalJson(toolsOf(accepted)) === canonicalJson(listed)) return toListing(accepted, accepted);
+        const { accepted, pending } = listingsOf(server);
+        const unchanged = accepted !== undefined && canonicalJson(toolsOf(accepted)) === canonicalJson(listed);
+        if (unchanged && pending === undefined) return toListing(accepted, accepted);
+        // A server back on its accepted tools grants no new trust, so that listing is accepted at once, which supersedes the stale
+        // pending one.
+        const at = clock();
         const listing: ListingRecord = {
-          id: newId(), listed_version: server.version, target: server.target, source, tools_json: JSON.stringify(listed),
-          listed_at: clock(), accepted_at: null,
+          id: newId(), listed_version: server.version, target: server.target, source, tools_json: JSON.stringify(listed), listed_at: at,
+          accepted_at: unchanged ? at : null,
         };
-        insertListing.run(listing.id, id, listing.listed_version, listing.target, source, listing.tools_json, listing.listed_at);
+        insertListing.run(listing.id, id, listing.listed_version, listing.target, source, listing.tools_json, at, listing.accepted_at);
         recordAudit(db, {
           actor: requester.id, action: 'LISTING_RECORDED', objectType: 'mcp_server', objectId: id, version: server.version,
-        }, listing.listed_at);
-        return toListing(listing, accepted);
+        }, at);
+        return toListing(listing, unchanged ? listing : accepted);
       }).immediate();
     },
 
@@ -516,7 +526,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
         const server = editable(id);
         const listing = listingOf.get(listingId, id);
         if (!listing) throw new ApiFailure('NOT_FOUND');
-        if (newestFor.get(id, server.target)?.id !== listing.id) throw new ApiFailure('LISTING_SUPERSEDED');
+        if (newestIn.get(id, server.run_start)?.id !== listing.id) throw new ApiFailure('LISTING_SUPERSEDED');
         if (listing.accepted_at === null) {
           const at = clock();
           markAccepted.run(at, listing.id);
@@ -556,7 +566,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
           acceptedTools: listings.accepted === undefined ? null : toolsOf(listings.accepted), secrets,
           incomplete: secrets.some((secret) => secret.state !== 'set'),
           listingNeeded: server.transport === 'http' && listings.accepted === undefined &&
-            acceptedElsewhere.get(server.id, server.target) !== undefined,
+            acceptedBefore.get(server.id, server.run_start) !== undefined,
           toolsUnderReview: underReview(listings),
         };
       });
