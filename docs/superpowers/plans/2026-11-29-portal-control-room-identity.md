@@ -275,7 +275,9 @@ A held run is one in `needs_attention`, `needs_auth` or `needs_recovery`:
 - **With `held`:** the family is `reasonStatus(held.attention?.code ?? '', held.pieces).family`, the spec's one rule for a held run. The label becomes "Needs your decision" for a decision, "Waiting" for waiting, and the table's words otherwise.
 - **Without `held`,** as in a list row: the table stands, so a list never shows a held run in amber.
 
-**`reasonStatus`:** the spec's reason table. It also covers two codes that #22's engine emits (`src/server/runs/engine.ts:94-101`). `GENERATION_ADVANCED` clears by itself once the reconnect is verified. `CONNECTION_REMOVED` ends the run.
+**`reasonStatus`:** the spec's reason table, plus four codes #22 emits or is adding:
+- `GENERATION_ADVANCED` clears by itself once the reconnect is verified, and `CONNECTION_REMOVED` ends the run (`src/server/runs/engine.ts:94-101`).
+- `PULL_CLOSED` and `PLAN_UNCHANGED` come with GitHub-native team runs (`docs/superpowers/specs/2026-11-29-github-native-runs-design.md`, landing on #22's branch). There, a run's single pull request was closed without merging, where only Stop is offered; or Copilot's revision left `plan.md` unchanged, and Retry planning asks again.
 
 | Code | Family | Words |
 | --- | --- | --- |
@@ -285,6 +287,8 @@ A held run is one in `needs_attention`, `needs_auth` or `needs_recovery`:
 | `RUNS_DISABLED` | action | Team runs are turned off |
 | `EFFECT_FAILED` | action | GitHub refused a change |
 | `EFFECT_UNCERTAIN` | action | Software Factory couldn't confirm a change on GitHub |
+| `PULL_CLOSED` | action | The pull request was closed without merging |
+| `PLAN_UNCHANGED` | action | Copilot didn't change the plan |
 | `REAUTH_REQUIRED`, `ACCESS_LOST` | action | Reconnect to continue this run |
 | `ACCOUNT_CHANGED` | action | Reconnect the account that started this run |
 | `GENERATION_ADVANCED` | waiting | Catching up after the reconnect |
@@ -301,6 +305,7 @@ A held run is one in `needs_attention`, `needs_auth` or `needs_recovery`:
   - **Only others can move it:** with `pieces: [{ state: 'blocked', blocker: null }]`, `runStatus` is `{ family: 'waiting', label: 'Waiting' }`, and `reasonStatus('PIECES_BLOCKED', …).label` is "Waiting for others on GitHub".
   - **Catching up:** `runStatus('needs_auth', { attention: { code: 'GENERATION_ADVANCED' }, pieces: [] })` is `{ family: 'waiting', label: 'Waiting' }`.
   - **Ended runs:** `reasonStatus('ISSUE_GONE', [])` is failed, and `reasonStatus('CONNECTION_REMOVED', [])` is stopped.
+  - **GitHub-native reasons:** `reasonStatus('PULL_CLOSED', [])` and `reasonStatus('PLAN_UNCHANGED', [])` are both actions, with the table's words.
   - **Unknowns:**
     - `runStatus('paused')`, `pieceStatus({ state: 'archived', blocker: null })`, `agentStatus('suspended')` and `taskStatus('archiving')` are each `{ family: 'unknown', label: 'Unknown state' }`;
     - `agentStatus(null)` reads "Not observed yet";
