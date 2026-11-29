@@ -74,7 +74,7 @@
   p { margin: 0; padding: .4rem 1rem; }
   td, th { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; text-align: left; }
-  caption, td, th { padding: .45rem .7rem; }
+  caption, td, th { padding: 5px var(--space-4); }
   caption { text-align: left; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   thead { color: var(--muted); background: var(--quiet); font-size: var(--text-label); line-height: 1.4; }
   thead th { font-weight: 650; }

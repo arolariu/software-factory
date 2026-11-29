@@ -2,6 +2,7 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import Statistics from './Statistics.svelte';
+import './portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
@@ -104,6 +105,8 @@ it('shows measured outcomes without treating unknown usage as zero', async () =>
     });
   });
   await vi.waitFor(() => expect(target.querySelector('table td')?.textContent).toBe('Not measured'));
+  const cell = getComputedStyle(page.getByRole('cell').first().element());
+  expect([cell.paddingBlock, cell.paddingInline]).toEqual(['5px', '12px']);
   expect(target.textContent).toContain('3 tasks have no recorded credits');
   expect(target.textContent).toContain('12');
   await press('Refresh');
