@@ -494,7 +494,7 @@ it('lists a plan awaiting approval as attention', () => {
   expect(sessions[1]?.sessionId).toBe(implementer.id);
 });
 
-it('maps active implementer and reviewer sessions to Active Sessions rows', () => {
+it('maps active planner, implementer and reviewer sessions to Active Sessions rows', () => {
   const { store, reads, create } = fixture();
   const runId = create(42, 1_000);
   working(store, runId);
@@ -505,7 +505,7 @@ it('maps active implementer and reviewer sessions to Active Sessions rows', () =
     store.updateSession(added.id, { providerState, active });
     return added.id;
   };
-  add(null, 'planner', 'planner-1', 'in_progress');
+  const planner = add(null, 'planner', 'planner-1', 'in_progress');
   add('p1', 'implementer', 'implementer-old', 'in_progress', false);
   const implementer = add('p1', 'implementer', 'implementer-1', 'in_progress');
   const reviewer = add('p1', 'reviewer', 'reviewer-1', 'queued');
@@ -516,9 +516,15 @@ it('maps active implementer and reviewer sessions to Active Sessions rows', () =
   const piece1 = {
     repoId: 'repo', connectionId: 'conn', workItemKey: '57', title: 'Page cursor encoding', issueUrl: 'https://github.com/org/repo/issues/57',
   };
-  const owner = (pieceId: string, role: 'implementer' | 'reviewer') => ({ kind: 'run', runId, pieceId, role });
+  const owner = (pieceId: string | null, role: 'planner' | 'implementer' | 'reviewer') => ({ kind: 'run', runId, pieceId, role });
+  // The working planner names the run's parent issue.
+  const plannerRow = {
+    sessionId: planner, owner: owner(null, 'planner'), repoId: 'repo', connectionId: 'conn', workItemKey: '42', title: 'Issue 42',
+    issueUrl: 'https://github.com/org/repo/issues/42', state: 'running', blocker: null,
+  };
   expect(rows).toEqual([
     { sessionId: `${runId}:p1:checks`, owner: owner('p1', 'implementer'), ...piece1, state: 'waiting_input', blocker: 'checks_approval' },
+    plannerRow,
     { sessionId: reviewer, owner: owner('p1', 'reviewer'), ...piece1, state: 'queued', blocker: null },
     {
       sessionId: waiting, owner: owner('p2', 'implementer'), repoId: 'repo', connectionId: 'conn', workItemKey: '58',
@@ -527,13 +533,44 @@ it('maps active implementer and reviewer sessions to Active Sessions rows', () =
   ]);
 
   store.updatePiece(runId, 'p1', { blocker: null });
-  expect(reads.activeSessions(alice).slice(0, 2)).toEqual([
+  expect(reads.activeSessions(alice).slice(0, 3)).toEqual([
+    plannerRow,
     { sessionId: implementer, owner: owner('p1', 'implementer'), ...piece1, state: 'running', blocker: null },
     { sessionId: reviewer, owner: owner('p1', 'reviewer'), ...piece1, state: 'queued', blocker: null },
   ]);
-  for (const id of [implementer, reviewer]) store.updateSession(id, { providerState: 'idle' });
+  for (const id of [planner, implementer, reviewer]) store.updateSession(id, { providerState: 'idle' });
   store.updateSession(waiting, { providerState: null });
   expect(reads.activeSessions(alice)).toEqual([]);
+});
+
+it('lists a planner waiting for the requester as attention, but never beside its plan awaiting approval', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  const planner = store.addSession(session(runId, null, 'planner', 'planner-1'));
+  store.updateSession(planner.id, { providerState: 'waiting_for_user' });
+  store.block(runId, 'needs_attention', 'PLANNER_WAITING');
+  const parent = {
+    repoId: 'repo', connectionId: 'conn', workItemKey: '42', title: 'Issue 42', issueUrl: 'https://github.com/org/repo/issues/42',
+  };
+  const owner = { kind: 'run', runId, pieceId: null, role: 'planner' };
+  const rows = reads.activeSessions(alice);
+  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions: rows })).toBe(true);
+  expect(rows).toEqual([{ sessionId: planner.id, owner, ...parent, state: 'waiting_input', blocker: 'agent_waiting' }]);
+  store.updateSession(planner.id, { providerState: 'queued' });
+  expect(reads.activeSessions(alice)).toEqual([{ sessionId: planner.id, owner, ...parent, state: 'queued', blocker: null }]);
+  store.updateSession(planner.id, { providerState: 'idle' });
+  expect(reads.activeSessions(alice)).toEqual([]);
+
+  // A plan awaiting approval stands alone, even while its planner's task still reads as busy or waiting.
+  store.resume(runId);
+  store.appendRevision(runId, plan);
+  store.transition(runId, ['planning'], 'awaiting_approval');
+  for (const providerState of ['in_progress', 'waiting_for_user'] as const) {
+    store.updateSession(planner.id, { providerState });
+    expect(reads.activeSessions(alice), providerState).toEqual([
+      { sessionId: `${runId}:plan`, owner, ...parent, state: 'waiting_input', blocker: 'plan_approval' },
+    ]);
+  }
 });
 
 it('shows one approval row for each piece waiting on workflow or deployment approval, each with its own blocker', () => {

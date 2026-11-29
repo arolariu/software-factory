@@ -372,6 +372,33 @@ it('shows run session roles', async () => {
   expect(row('Single task').querySelector('button')?.textContent).toBe('View task');
 });
 
+it("shows a run's planner with its role and its run, and a planner waiting for you as attention", async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [
+      { sessionId: 's1', owner: runOwner('run:7', 'planner', null), repoId: 'r1', connectionId: 'conn:1', workItemKey: '42',
+        title: 'Fix pagination', state: 'running', issueUrl: 'https://github.com/octo/factory/issues/42', blocker: null },
+      { sessionId: 's2', owner: runOwner('run:8', 'planner', null), repoId: 'r1', connectionId: 'conn:1', workItemKey: '43',
+        title: 'Index search', state: 'waiting_input', issueUrl: 'https://github.com/octo/factory/issues/43', blocker: 'agent_waiting' },
+    ],
+  }));
+  await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(2));
+  expect([...target.querySelectorAll('h3, li strong')].map((node) => node.textContent)).toEqual([
+    'Needs attention', '#43 Index search', 'Other sessions', '#42 Fix pagination',
+  ]);
+  const links = (title: string) => [...row(title).querySelectorAll('a')].map((link) => [link.textContent, link.getAttribute('href')]);
+  expect(row('Fix pagination').textContent).toContain('Planner');
+  expect(links('Fix pagination')).toEqual([
+    ['View issue', 'https://github.com/octo/factory/issues/42'], ['View run', '/connections/conn%3A1/runs?run=run%3A7'],
+  ]);
+  expect(row('Index search').textContent).toContain('Planner');
+  expect(row('Index search').textContent).toContain('Copilot is waiting for you');
+  expect(links('Index search')).toEqual([
+    ['View issue', 'https://github.com/octo/factory/issues/43'], ['View run', '/connections/conn%3A1/runs?run=run%3A8'],
+  ]);
+  expect(target.querySelector('button[aria-expanded]')).toBeNull();
+});
+
 it('links run rows to their run in the portal, and opens a task row by its task', async () => {
   const detail = vi.fn(() => Response.json({ task: { state: 'running' }, pendingQuestion: null }));
   browse('/active-sessions', (url) => url === '/api/tasks/task%3A1' ? detail() : Response.json({

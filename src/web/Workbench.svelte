@@ -73,6 +73,14 @@
     return code !== null && runCodes.has(code) ? { code, runId: null } : null;
   }
 
+  // What the open issue's panel says in place of Start run: that the requester's own start went through, which is no refusal, or
+  // why the issue can't start a run.
+  function runNotice(issue: IssueRow): { text: string; runId: string | null } | null {
+    if (startedRunId) return { text: 'Run started.', runId: startedRunId };
+    const block = runBlock(issue);
+    return block && { text: reasonText(block.code), runId: block.runId };
+  }
+
   async function list(repo: Connection, cursor?: string) {
     // Active runs loads its own list; reloading it means mounting it again.
     if (kind === 'runs') {
@@ -352,11 +360,11 @@
                 {#if detail}
                   {@render providerText(detail.description)}
                   {#if detail.issue?.state === 'open'}
-                    {@const block = startedRunId ? { code: 'RUN_ALREADY_ACTIVE', runId: startedRunId } : runBlock(detail.issue)}
-                    {#if block}
+                    {@const notice = runNotice(detail.issue)}
+                    {#if notice}
                       <div class="run-notice">
-                        <p role="status">{reasonText(block.code)}</p>
-                        {#if block.runId}<a onclick={navigate} href={runPath(repo.id, block.runId)}>View run</a>{/if}
+                        <p role="status">{notice.text}</p>
+                        {#if notice.runId}<a onclick={navigate} href={runPath(repo.id, notice.runId)}>View run</a>{/if}
                       </div>
                     {:else if detail.issue.run === null}
                       <RunLaunch issue={detail.issue} connectionId={repo.id} lifetime={lifetime.signal}

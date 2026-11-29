@@ -535,15 +535,37 @@ it('shows why Start run is unavailable on an issue with a run, and links that ru
   await press('Document startup');
   await expect.element(page.getByText(notice)).toHaveAttribute('role', 'status');
   expect(target.textContent).not.toMatch(/Start (run|task)/);
+  // The requester's own start isn't a refusal: it says the run started, and links it.
   await press('Index search');
   await press('Start run');
-  await expect.element(page.getByText(notice)).toBeVisible();
+  await expect.element(page.getByText('Run started.')).toHaveAttribute('role', 'status');
   await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=run-8');
+  expect(target.textContent).not.toContain(notice);
   expect(starts).toHaveBeenCalledOnce();
   expect(target.textContent).not.toContain('Start run');
   await press('Cache builds');
   await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
   expect(target.textContent).not.toContain(notice);
+  expect(target.textContent).not.toContain('Run started.');
+});
+
+it('keeps the refusal wording when a start is refused because the issue already has a run', async () => {
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url === '/api/connections/r.1/run-options') return Response.json(runOptions);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url === '/api/connections/r.1/runs' && init?.method === 'POST') {
+      return Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await press('Start run');
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A run is already active for this issue.');
+  expect(target.textContent).not.toContain('Run started.');
+  expect(page.getByRole('link', { name: 'View run' }).query()).toBeNull();
 });
 
 it("says an issue is a piece of an active run, and names another requester's run without linking it", async () => {

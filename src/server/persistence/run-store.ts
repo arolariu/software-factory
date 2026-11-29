@@ -187,7 +187,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const requestByOperation = db.prepare<[string], { requester_id: string; kind: RequestKind; run_id: string }>(
     'SELECT requester_id,kind,run_id FROM run_requests WHERE operation_id=?');
   const appendClosed = db.prepare(`UPDATE run_pieces SET closed_prs=json_insert(closed_prs,'$[#]',json(?)),updated_at=?
-    WHERE run_id=? AND piece_id=?`);
+    WHERE run_id=? AND piece_id=? AND NOT EXISTS (SELECT 1 FROM json_each(closed_prs) WHERE json_extract(value,'$.number')=?)`);
   const closedPrRows = db.prepare<[string], { piece_id: string; closed_prs: string }>(
     "SELECT piece_id,closed_prs FROM run_pieces WHERE run_id=? AND closed_prs<>'[]' ORDER BY ordinal");
 
@@ -356,9 +356,10 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const row = requestByOperation.get(operationId);
       return row && { requesterId: row.requester_id, kind: row.kind, runId: row.run_id };
     },
-    // A pull request closed without merging stays in its piece's history, oldest first.
+    // A pull request closed without merging stays in its piece's history, oldest first, and once: one the requester reopened and
+    // closed again is already there.
     appendClosedPr(runId: string, pieceId: string, pr: ClosedPr): void {
-      appendClosed.run(JSON.stringify({ number: pr.number, url: pr.url }), now(), runId, pieceId);
+      appendClosed.run(JSON.stringify({ number: pr.number, url: pr.url }), now(), runId, pieceId, pr.number);
     },
     closedPrs(runId: string): Map<string, ClosedPr[]> {
       return new Map(closedPrRows.all(runId).map((row) => [row.piece_id, JSON.parse(row.closed_prs) as ClosedPr[]]));

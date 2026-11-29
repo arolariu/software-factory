@@ -330,6 +330,17 @@ it("keeps a piece's closed pull requests through later updates", () => {
   ]]]));
 });
 
+it('lists a pull request closed twice once', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  const pr61 = { number: 61, url: 'https://github.com/org/repo/pull/61' };
+  store.appendClosedPr(runId, 'p1', pr61);
+  // The requester reopened #61, and it was closed again before the next retry.
+  store.appendClosedPr(runId, 'p1', pr61);
+  expect(store.closedPrs(runId)).toEqual(new Map([['p1', [pr61]]]));
+});
+
 it("finds a repository's nonterminal runs and their pieces, whoever started them", () => {
   const { store, clock } = fixture();
   const mine = store.createRun(newRun(42));
