@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { buildApp } from '../build-app.js';
 import { issueOperatorCode } from '../management/operator.js';
-import { openManagementRuntime } from '../management/runtime.js';
+import { openManagementRuntime, type ManagementOptions } from '../management/runtime.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 
@@ -162,6 +162,17 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     expect((await update(1, true)).statusCode).toBe(200);
     expect(() => management.settings?.read({ id: 'another-user' })).toThrow('ACCESS_DENIED');
     expect((await app.inject({ url: '/api/settings/instance', headers: foreign })).statusCode).toBe(401);
+    const skills = await app.inject({ url: '/api/settings/skills', headers: signed });
+    expect(skills.json().items.map((skill: { name: string }) => skill.name))
+      .toEqual(['factory-implementer', 'factory-planner', 'factory-reviewer']);
+    const createSkill = (headers: Record<string, string>) => app.inject({
+      method: 'POST', url: '/api/settings/skills', headers,
+      payload: { files: [{ path: 'SKILL.md', text: '---\nname: pdf-tools\ndescription: Work with PDFs.\n---\nBody' }] },
+    });
+    expect((await createSkill({ ...signed, origin: 'https://other.example' })).json().code).toBe('CSRF_INVALID');
+    expect((await createSkill({ ...signed, 'x-csrf-token': 'wrong' })).json().code).toBe('CSRF_INVALID');
+    expect((await createSkill(foreign)).json().code).toBe('AUTH_REQUIRED');
+    expect((await createSkill(signed)).statusCode).toBe(201);
     const repo = await start(signed, { intent: 'connect', repositoryUrl: 'https://github.com/org/repo' });
     const repoId = repo.json().flowId as string;
     await due(repoId);
@@ -339,6 +350,43 @@ it('polls a durable flow in its worker and does not poll after it stops', async 
     expect(wire).toHaveBeenCalledTimes(2);
   } finally {
     await management.close();
+    db.close();
+    rmSync(root, { recursive: true });
+  }
+});
+
+it('registers the stores only in configured management mode', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-management-stores-'));
+  const db = openDatabase(join(root, 'factory.sqlite'));
+  migrate(db);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
+  const publicOrigin = 'https://factory.example';
+  const releases = db.prepare('SELECT source_release FROM skill_versions UNION SELECT source_release FROM mcp_server_versions').pluck();
+  // Starts the runtime and its app, asks for the skill list without a session, and stops them again.
+  const listSkills = async (options: ManagementOptions) => {
+    const management = openManagementRuntime(db, root, options);
+    try {
+      const app = await buildApp({
+        db, management, ...(management.portal && { portal: management.portal }), staticRoot: root,
+        build: { revision: null, builtAt: null, runUrl: null },
+      });
+      try {
+        const response = await app.inject('/api/settings/skills');
+        return { stores: management.stores, status: response.statusCode, code: response.json().code };
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await management.close();
+    }
+  };
+  try {
+    expect(await listSkills({ publicOrigin })).toEqual({ stores: undefined, status: 404, code: 'NOT_FOUND' });
+    expect(db.prepare('SELECT count(*) FROM skills').pluck().get()).toBe(0);
+    expect(await listSkills({ publicOrigin, githubClientId: 'factory-client' })).toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
+    expect(releases.all()).toEqual(['development']);
+  } finally {
     db.close();
     rmSync(root, { recursive: true });
   }

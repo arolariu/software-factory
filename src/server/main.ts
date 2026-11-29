@@ -110,7 +110,8 @@ export async function startServer(options: StartupOptions) {
     if (!hasCurrentSchema(db)) throw new Error('The database is missing required schema objects.');
     if (options.management && options.identity) throw new Error('Configure either management mode or legacy identity, not both.');
     if (options.identity && createSetupStore(db).owner()) throw new Error('A claimed management instance cannot use legacy identity.');
-    if (managed) management = openManagementRuntime(db, dataDir, managed, undefined, cloudTrial);
+    if (managed) management = openManagementRuntime(db, dataDir, { ...managed, release: build.revision ?? 'development' },
+      undefined, cloudTrial);
     if (options.identity) auth = openIdentityPortal(db, dataDir, options.identity);
     const portal = auth?.portal ?? management?.portal;
     const app = await buildApp({

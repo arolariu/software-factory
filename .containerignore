@@ -33,6 +33,8 @@ src/server/http/**
 !src/server/http/routes.ts
 !src/server/http/management-routes.ts
 !src/server/http/management-routes.test.ts
+!src/server/http/capability-routes.ts
+!src/server/http/capability-routes.test.ts
 !src/server/http/routes.test.ts
 !src/server/main.ts
 !src/server/main.test.ts
@@ -103,6 +105,8 @@ src/server/capabilities/**
 !src/server/capabilities/mcp-listing.test.ts
 !src/server/capabilities/mcp-store.ts
 !src/server/capabilities/mcp-store.test.ts
+!src/server/capabilities/module.ts
+!src/server/capabilities/module.test.ts
 !src/server/capabilities/network-guard.ts
 !src/server/capabilities/network-guard.test.ts
 !src/server/capabilities/skill-format.ts

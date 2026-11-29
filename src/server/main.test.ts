@@ -287,6 +287,23 @@ it('starts management mode without credentials and rejects legacy mode after own
   await expect(startServer({ dataDir, artifactDir, port: 0, identity: legacy })).rejects.toThrow('claimed management instance');
 });
 
+it('seeds the built-in skills and server with the build revision as their release', async () => {
+  const revision = '0123456789abcdef0123456789abcdef01234567';
+  writeFileSync(join(artifactDir, 'build.json'), JSON.stringify({ revision, builtAt: null, runUrl: null }));
+  const server = await startServer({
+    dataDir, artifactDir, port: 0, loopback: true,
+    management: { publicOrigin: 'https://factory.example', githubClientId: 'factory-client' },
+  });
+  await server.close();
+  const db = openDatabase(join(dataDir, 'factory.sqlite'));
+  try {
+    expect(db.prepare('SELECT source_release FROM skill_versions UNION SELECT source_release FROM mcp_server_versions').pluck().all())
+      .toEqual([revision]);
+  } finally {
+    db.close();
+  }
+});
+
 it('does not issue a setup code outside management mode or without an interactive terminal', async () => {
   const previous = process.exitCode;
   const report = vi.spyOn(console, 'error').mockImplementation(() => {});

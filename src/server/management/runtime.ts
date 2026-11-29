@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
+import { createCapabilityStores } from '../capabilities/module.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import { createConfiguredPortal } from '../identity/portal.js';
@@ -35,6 +36,8 @@ export function assertManagementData(db: SQLite.Database) {
 export interface ManagementOptions {
   publicOrigin: string;
   githubClientId?: string;
+  // The release the built-in skills and MCP server are seeded from.
+  release?: string;
   // The runtime clears the returned buffer after opening the vault.
   loadVaultKey?: (vaultExists: boolean) => Buffer;
   inspectCopilot?: CatalogInspection;
@@ -79,6 +82,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     const configured = githubClientId ? createConfiguredPortal(db, { origin, registry }, vault, cursorKey, fetchWhileOpen, inspectCopilot,
       trialTarget && { approvedTarget: trialTarget }) : undefined;
     const settings = githubClientId ? createManagementSettings(db, githubClientId, copilotEnabled) : undefined;
+    const stores = githubClientId ? createCapabilityStores({ db, vault, release: options.release ?? 'development' }) : undefined;
     const authorization = configured && settings ? createAuthorizationService({
       db, vault, setup, registry, identity: configured.identity, transport: configured.transport, device: createGitHubDeviceFlow(fetchWhileOpen),
       repositoryAllowed: settings.repositoryAllowed, copilotEnabled,
@@ -87,7 +91,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     let pending: Promise<void> | undefined;
     const stop = () => { clearInterval(timer); lifecycle.abort(); configured?.stop(); };
     return {
-      origin, setup, authorization, portal: configured?.portal, settings,
+      origin, setup, authorization, portal: configured?.portal, settings, stores,
       disconnectRepository: configured?.identity.disconnectRepository,
       start() {
         configured?.start();
