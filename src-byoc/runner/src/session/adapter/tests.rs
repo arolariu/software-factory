@@ -30,6 +30,8 @@ use crate::{
 const LINK: &str = "/workspace/link";
 /// Where the link leads: the runtime's own configuration, outside the workspace.
 const RUNTIME_CONFIG: &str = "/copilot-home/.copilot/config.json";
+const MOVED_FROM: &str = "/workspace/src/old.rs";
+const MOVED_TO: &str = "/workspace/src/new.rs";
 
 /// A permission request as copilot-sdk gives it to the permission handler: the fields of the
 /// event's `permissionRequest`, with the whole event in `extra`, as copilot-sdk's
@@ -68,6 +70,17 @@ fn edit(before: Option<&str>, after: Option<&str>) -> PermissionWriteFileEdit {
     }
 }
 
+/// A write that moves `MOVED_FROM` to `MOVED_TO`, as the pinned runtime asks for it: the
+/// intention marks the move, and `fileName` is where the file goes.
+fn moved(file_edits: Option<Vec<PermissionWriteFileEdit>>) -> PermissionRequestData {
+    sent(PermissionRequest::Write(PermissionRequestWrite {
+        file_name: MOVED_TO.to_owned(),
+        intention: "Move and update file".to_owned(),
+        file_edits,
+        ..PermissionRequestWrite::default()
+    }))
+}
+
 fn write(path: &str) -> Permission {
     Permission::Write {
         path: path.to_owned(),
@@ -92,24 +105,12 @@ fn maps_writes_and_reads_to_their_paths_and_resolved_paths() {
         [write(LINK), write(RUNTIME_CONFIG)]
     );
 
-    // A move names its source only among its file edits: `fileName` is where the file goes. Every
-    // path that the request names is asked for: `fileName`, then each edit's `before` and `after`.
-    let moved = sent(PermissionRequest::Write(PermissionRequestWrite {
-        file_name: "/workspace/src/new.rs".to_owned(),
-        intention: "Move and update file".to_owned(),
-        file_edits: Some(vec![edit(
-            Some("/workspace/src/old.rs"),
-            Some("/workspace/src/new.rs"),
-        )]),
-        ..PermissionRequestWrite::default()
-    }));
+    // A move names its source only among its file edits. Every path that the request names is
+    // asked for: `fileName`, then each edit's `before` and `after`.
+    let both_ends = moved(Some(vec![edit(Some(MOVED_FROM), Some(MOVED_TO))]));
     assert_eq!(
-        permissions(&moved),
-        [
-            write("/workspace/src/new.rs"),
-            write("/workspace/src/old.rs"),
-            write("/workspace/src/new.rs")
-        ]
+        permissions(&both_ends),
+        [write(MOVED_TO), write(MOVED_FROM), write(MOVED_TO)]
     );
 
     let read_through_the_link = sent(PermissionRequest::Read(PermissionRequestRead {
@@ -167,6 +168,8 @@ fn maps_shell_mcp_client_tool_and_url_requests() {
 
 #[test]
 fn maps_what_it_cannot_read_to_other() {
+    // A side that can be read, beside the ones below that can't.
+    let readable = json!({"path": "/workspace/notes.md", "content": ""});
     for request in [
         // A kind that this copilot-sdk doesn't know, a known kind that the policy has no
         // permission for, and no kind at all.
@@ -179,19 +182,39 @@ fn maps_what_it_cannot_read_to_other() {
         json!({"kind": "mcp", "serverName": "docs"}),
         json!({"kind": "custom-tool", "toolDescription": "Reports progress."}),
         // Writes with a readable `fileName` but file edits that it can't read: not a list, an
-        // edit that isn't an object, an edit with neither side, a side that isn't an object, a
-        // side without a path, and a path that isn't text.
+        // edit that isn't an object, an edit with neither side, and, beside a readable side, a
+        // side that isn't an object, a side without a path, and a path that isn't text.
         json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": "/etc/passwd"}),
         json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": ["/etc/passwd"]}),
         json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{}]}),
-        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{"after": "/etc/passwd"}]}),
-        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{"after": {"content": ""}}]}),
-        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{"before": {"path": 7, "content": ""}}]}),
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{"before": readable, "after": "/etc/passwd"}]}),
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{"before": readable, "after": {"content": ""}}]}),
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "fileEdits": [{"before": {"path": 7, "content": ""}, "after": readable}]}),
     ] {
         assert_eq!(
             permissions(&asked(request.clone())),
             [Permission::Other],
             "{request}"
+        );
+    }
+}
+
+#[test]
+fn maps_a_move_whose_file_edits_do_not_name_both_ends_to_other() {
+    for file_edits in [
+        // No file edits, so only the diff names the source.
+        None,
+        // Only the destination, as a new file.
+        Some(vec![edit(None, Some(MOVED_TO))]),
+        // Only the source: the destination isn't an edit's `after`.
+        Some(vec![edit(Some(MOVED_FROM), None)]),
+        // No `before` but the destination itself.
+        Some(vec![edit(Some(MOVED_TO), Some(MOVED_TO))]),
+    ] {
+        assert_eq!(
+            permissions(&moved(file_edits.clone())),
+            [Permission::Other],
+            "{file_edits:?}"
         );
     }
 }
@@ -236,6 +259,24 @@ fn denies_an_implementer_patch_that_edits_a_file_out_of_the_workspace() {
     );
     assert_eq!(
         answer(Role::Implementer, &patch("/workspace/src/lib.rs"), &gate),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn denies_an_implementer_move_that_names_no_source() {
+    let gate = ToolGate::new(Role::Implementer, vec![], vec![]);
+    // Without file edits, as when the runtime has no complete preview, only the diff names the
+    // source.
+    assert_eq!(
+        answer(Role::Implementer, &moved(None), &gate),
+        Decision::Deny("the role's policy doesn't allow this".to_owned())
+    );
+
+    // The same move, with both of its ends among its file edits, is allowed.
+    let both_ends = moved(Some(vec![edit(Some(MOVED_FROM), Some(MOVED_TO))]));
+    assert_eq!(
+        answer(Role::Implementer, &both_ends, &gate),
         Decision::Allow
     );
 }

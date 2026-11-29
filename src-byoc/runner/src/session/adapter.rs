@@ -50,6 +50,10 @@ const RETRY_EVERY: Duration = Duration::from_millis(500);
 const RUNTIME_HOST: &str = "127.0.0.1";
 /// The host whose credentials [`install_token`] replaces.
 const GITHUB_HOST: &str = "https://github.com";
+/// The intention of a write that moves a file, as the pinned runtime asks for it (apply_patch's
+/// `*** Move to:`). Its `fileName` is the destination, and only its file edits name the source.
+/// The runtime emits this exact text, and its CLI's permission prompt recognizes a move by it.
+const MOVE_INTENTION: &str = "Move and update file";
 
 /// Where a session container's runtime listens: its port on the host's loopback address, and the
 /// connection token it requires.
@@ -520,7 +524,8 @@ fn answer(role: Role, data: &PermissionRequestData, gate: &ToolGate) -> Decision
 /// all be allowed. A read or a write asks for the path it names and, when the runtime resolved
 /// the path, for the file that it really is, after links. A write also asks for every path that
 /// its file edits name, so both ends of a move and every file of a patch are checked. A request
-/// that it can't read, file edits included, asks for [`Permission::Other`].
+/// that it can't read, file edits included, and a move whose file edits don't name both of its
+/// ends, ask for [`Permission::Other`].
 ///
 /// `data` is what copilot-sdk gives the permission handler: the request's own fields, with the
 /// whole `permission.requested` event, which holds the request as `permissionRequest`, in `extra`.
@@ -561,31 +566,66 @@ fn permissions(data: &PermissionRequestData) -> Vec<Permission> {
     }
 }
 
-/// The paths that a write's file edits name: each edit's `before`, then its `after`. A new file
-/// has no `before`, and a deleted one no `after`; a move has both, with different paths. A write
-/// without file edits names none here. `None` when an edit, a side or a path is there but can't be
-/// read.
+/// The paths that a write's file edits name: each edit's `before`, then its `after`. A write
+/// without file edits names none here. `None` when the edits can't be read, and when the write is
+/// a move whose edits don't name both of its ends: the destination, `fileName`, as an edit's
+/// `after`, and the source, as an edit's `before` that no edit has as its `after`. That is how the
+/// runtime's own permission prompt finds a move's source.
 fn edited_paths(request: &Value) -> Option<Vec<String>> {
+    let edits = file_edits(request)?;
+    if request.get("intention").and_then(Value::as_str) == Some(MOVE_INTENTION) {
+        let destination = request.get("fileName").and_then(Value::as_str)?;
+        let afters: Vec<&str> = edits
+            .iter()
+            .filter_map(|edit| edit.after.as_deref())
+            .collect();
+        let names_the_source = edits
+            .iter()
+            .filter_map(|edit| edit.before.as_deref())
+            .any(|before| !afters.contains(&before));
+        if !afters.contains(&destination) || !names_the_source {
+            return None;
+        }
+    }
+    Some(
+        edits
+            .into_iter()
+            .flat_map(|edit| [edit.before, edit.after])
+            .flatten()
+            .collect(),
+    )
+}
+
+/// The paths of a write's file edit. A new file has no `before`, and a deleted one no `after`.
+struct FileEdit {
+    before: Option<String>,
+    after: Option<String>,
+}
+
+/// A write's file edits; a write without them has none. `None` when an edit, a side or a path is
+/// there but can't be read.
+fn file_edits(request: &Value) -> Option<Vec<FileEdit>> {
     let edits = match request.get("fileEdits") {
         None | Some(Value::Null) => return Some(Vec::new()),
         Some(edits) => edits.as_array()?,
     };
-    let mut paths = Vec::new();
+    let mut read = Vec::new();
     for edit in edits {
         let edit = edit.as_object()?;
-        let sides: Vec<&Value> = ["before", "after"]
-            .into_iter()
-            .filter_map(|side| edit.get(side).filter(|side| !side.is_null()))
-            .collect();
+        let mut sides = [None, None];
+        for (path, side) in sides.iter_mut().zip(["before", "after"]) {
+            if let Some(side) = edit.get(side).filter(|side| !side.is_null()) {
+                *path = Some(side.get("path")?.as_str()?.to_owned());
+            }
+        }
+        let [before, after] = sides;
         // Every edit has at least one side.
-        if sides.is_empty() {
+        if before.is_none() && after.is_none() {
             return None;
         }
-        for side in sides {
-            paths.push(side.get("path")?.as_str()?.to_owned());
-        }
+        read.push(FileEdit { before, after });
     }
-    Some(paths)
+    Some(read)
 }
 
 /// Answers the questions of the runtime's built-in `ask_user` tool with the requester's answers.
