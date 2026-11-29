@@ -90,6 +90,10 @@ src/server/management/**
 src/server/capabilities/**
 !src/server/capabilities/audit.ts
 !src/server/capabilities/audit.test.ts
+!src/server/capabilities/hidden-characters.ts
+!src/server/capabilities/hidden-characters.test.ts
+!src/server/capabilities/skill-format.ts
+!src/server/capabilities/skill-format.test.ts
 !src/server/repositories/
 src/server/repositories/**
 !src/server/repositories/provider.ts
