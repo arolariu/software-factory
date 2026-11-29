@@ -1,0 +1,558 @@
+use std::{
+    fs,
+    net::TcpListener,
+    path::{Path, PathBuf},
+};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use tempfile::TempDir;
+
+use super::{
+    Cloned, Copied, GitError, Protocol, PushLimits, check_checkout, clone, copy_new_objects,
+    git_command, parse_git_version, prepare_git_home, push, session_branch,
+};
+use crate::{
+    paths::{SessionPaths, session_paths},
+    token::SecretToken,
+};
+
+const BRANCH: &str = "factory/r1/p1";
+
+/// Runs the host's git in `dir`, in the same cleared environment as `push`, as a fixed author.
+fn fixture_git(git_home: &Path, dir: &Path, args: &[&str]) -> String {
+    let output = git_command(git_home)
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "init.defaultBranch=main",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .expect("the host's git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("git printed UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// Writes `files` into the worktree at `dir`, and commits them all.
+fn commit_files(git_home: &Path, dir: &Path, files: &[(&str, &str)], message: &str) -> String {
+    for (name, contents) in files {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    fixture_git(git_home, dir, &["add", "--all"]);
+    fixture_git(git_home, dir, &["commit", "--quiet", "-m", message]);
+    fixture_git(git_home, dir, &["rev-parse", "HEAD"])
+}
+
+fn forward_slashes(path: &Path) -> String {
+    path.to_str().expect("a UTF-8 path").replace('\\', "/")
+}
+
+fn file_url(path: &Path) -> String {
+    let path = forward_slashes(path);
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    }
+}
+
+/// A bare remote whose `main` has two commits, and a session's paths, not cloned yet.
+struct Fixture {
+    root: TempDir,
+    git_home: PathBuf,
+    remote: PathBuf,
+    url: String,
+    paths: SessionPaths,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let root = TempDir::new().unwrap();
+        let git_home = root.path().join("git-home");
+        prepare_git_home(&git_home).unwrap();
+        let seed = root.path().join("seed");
+        fs::create_dir(&seed).unwrap();
+        fixture_git(&git_home, &seed, &["init", "--quiet"]);
+        commit_files(&git_home, &seed, &[("README.md", "one\n")], "first");
+        commit_files(&git_home, &seed, &[("README.md", "two\n")], "second");
+        fixture_git(
+            &git_home,
+            root.path(),
+            &["clone", "--quiet", "--bare", "seed", "remote.git"],
+        );
+        let remote = root.path().join("remote.git");
+        let paths = session_paths(&root.path().join("data"), "s1").unwrap();
+        fs::create_dir_all(&paths.root).unwrap();
+        Fixture {
+            url: file_url(&remote),
+            root,
+            git_home,
+            remote,
+            paths,
+        }
+    }
+
+    fn clone(&self) -> Cloned {
+        clone(&self.url, Protocol::File, "main", BRANCH, None, &self.paths)
+            .expect("the clone works")
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        fixture_git(&self.git_home, dir, args)
+    }
+
+    fn commit(&self, files: &[(&str, &str)], message: &str) -> String {
+        commit_files(&self.git_home, &self.paths.checkout, files, message)
+    }
+
+    fn copy(&self, base: &str) -> Result<Copied, GitError> {
+        copy_new_objects(&self.paths, BRANCH, base, PushLimits::default())
+    }
+
+    fn push(&self, head: &str) -> Result<(), GitError> {
+        push(
+            &self.paths.push_repo,
+            &self.url,
+            Protocol::File,
+            head,
+            BRANCH,
+            None,
+            &self.root.path().join("push-home"),
+        )
+    }
+
+    fn remote_ref(&self, name: &str) -> String {
+        self.git(&self.remote, &["rev-parse", name])
+    }
+
+    fn session_refs_in_push_repo(&self) -> String {
+        self.git(
+            &self.paths.push_repo,
+            &["for-each-ref", "refs/heads/factory"],
+        )
+    }
+}
+
+#[test]
+fn clones_the_base_and_starts_the_session_branch() {
+    let fixture = Fixture::new();
+    let base = fixture.remote_ref("refs/heads/main");
+
+    let cloned = fixture.clone();
+
+    assert_eq!(cloned.base_commit, base);
+    let checkout = &fixture.paths.checkout;
+    assert_eq!(
+        fixture.git(checkout, &["symbolic-ref", "HEAD"]),
+        "refs/heads/factory/r1/p1"
+    );
+    assert_eq!(fixture.git(checkout, &["rev-parse", "HEAD"]), base);
+    assert_eq!(
+        fs::read_to_string(checkout.join("README.md")).unwrap(),
+        "two\n"
+    );
+    let push_repo = &fixture.paths.push_repo;
+    assert_eq!(fixture.git(push_repo, &["cat-file", "-t", &base]), "commit");
+    assert_eq!(
+        fixture.git(push_repo, &["rev-parse", "refs/heads/main"]),
+        base
+    );
+}
+
+#[test]
+fn pushes_only_the_session_branch() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let checkout = &fixture.paths.checkout;
+    fixture.commit(&[("src/one.txt", "session one\n")], "session one");
+    let head = fixture.commit(&[("src/two.txt", "session two\n")], "session two");
+    fixture.git(checkout, &["checkout", "--quiet", "main"]);
+    let local_main = fixture.commit(&[("main.txt", "local main\n")], "local main");
+
+    let copied = fixture.copy(&base).unwrap();
+    fixture.push(&copied.head).unwrap();
+
+    // Each commit adds a blob, the `src` tree, the root tree and itself.
+    let new_objects = fixture.git(
+        checkout,
+        &["rev-list", "--objects", &head, &format!("^{base}")],
+    );
+    assert_eq!(new_objects.lines().count(), 8);
+    let new_bytes: u64 = new_objects
+        .lines()
+        .map(|line| {
+            let id = line.split(' ').next().unwrap();
+            fixture
+                .git(checkout, &["cat-file", "-s", id])
+                .parse::<u64>()
+                .unwrap()
+        })
+        .sum();
+    assert_eq!(
+        (copied.head.as_str(), copied.objects, copied.bytes),
+        (head.as_str(), 8, new_bytes)
+    );
+    assert_eq!(fixture.remote_ref("refs/heads/factory/r1/p1"), head);
+    assert_eq!(fixture.remote_ref("refs/heads/main"), base);
+    assert_eq!(
+        fixture.git(&fixture.remote, &["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/factory/r1/p1\nrefs/heads/main"
+    );
+    let reachable = fixture.git(&fixture.remote, &["rev-list", "--all"]);
+    assert!(
+        !reachable.contains(&local_main),
+        "the checkout's main reached the remote"
+    );
+}
+
+/// Writes a shell script that records each of its runs in `markers/<name>`, and passes its input
+/// through.
+fn marker_script(path: &Path, markers: &Path, name: &str) -> String {
+    let marker = forward_slashes(&markers.join(name));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\necho ran >> '{marker}'\ncat\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    forward_slashes(path)
+}
+
+fn markers_in(markers: &Path) -> Vec<String> {
+    fs::read_dir(markers)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn ignores_planted_hooks_and_config() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let head = fixture.commit(&[("work.txt", "the agent's work\n")], "work");
+    let evil = fixture.root.path().join("evil.git");
+    fixture.git(
+        fixture.root.path(),
+        &["init", "--quiet", "--bare", "evil.git"],
+    );
+    let markers = TempDir::new().unwrap();
+    let checkout = &fixture.paths.checkout;
+    let dot_git = checkout.join(".git");
+    let planted = checkout.join(".githooks");
+
+    // Everything below is planted after the commits, as an agent could leave it.
+    marker_script(
+        &dot_git.join("hooks/pre-push"),
+        markers.path(),
+        "hook-pre-push",
+    );
+    marker_script(
+        &dot_git.join("hooks/post-commit"),
+        markers.path(),
+        "hook-post-commit",
+    );
+    for hook in ["pre-push", "post-commit", "reference-transaction"] {
+        marker_script(
+            &planted.join(hook),
+            markers.path(),
+            &format!("hooks-path-{hook}"),
+        );
+    }
+    let fsmonitor = marker_script(&planted.join("fsmonitor"), markers.path(), "fsmonitor");
+    let included_fsmonitor = marker_script(
+        &planted.join("included-fsmonitor"),
+        markers.path(),
+        "included-fsmonitor",
+    );
+    let clean = marker_script(&planted.join("clean"), markers.path(), "filter-clean");
+    let smudge = marker_script(&planted.join("smudge"), markers.path(), "filter-smudge");
+    let include = dot_git.join("extra.config");
+    fs::write(
+        &include,
+        format!("[core]\n\tfsmonitor = {included_fsmonitor}\n"),
+    )
+    .unwrap();
+    // A shallow file outside the checkout. If gitoxide followed the setting that names it, as it
+    // would a UNC path on Windows, the history would end at the head and the copy would fail.
+    let outside = fixture.root.path().join("outside.shallow");
+    fs::write(&outside, format!("{head}\n")).unwrap();
+    fs::write(checkout.join(".gitattributes"), "* filter=x\n").unwrap();
+    let mut config = fs::read_to_string(dot_git.join("config")).unwrap();
+    config.push_str(&format!(
+        "[core]\n\thooksPath = {}\n\tfsmonitor = {fsmonitor}\n\
+         [include]\n\tpath = {}\n\
+         [filter \"x\"]\n\tclean = {clean}\n\tsmudge = {smudge}\n\
+         [url \"{}\"]\n\tinsteadOf = {url}\n\tpushInsteadOf = {url}\n\
+         [gitoxide \"core\"]\n\tshallowFile = {}\n",
+        forward_slashes(&planted),
+        forward_slashes(&include),
+        file_url(&evil),
+        forward_slashes(&outside),
+        url = fixture.url,
+    ));
+    fs::write(dot_git.join("config"), config).unwrap();
+
+    let copied = fixture.copy(&base).unwrap();
+    fixture.push(&copied.head).unwrap();
+
+    assert_eq!(markers_in(markers.path()), Vec::<String>::new());
+    assert_eq!(fixture.git(&evil, &["for-each-ref"]), "");
+    assert_eq!(fixture.remote_ref("refs/heads/factory/r1/p1"), head);
+
+    // The plants are live: the host's git obeys them when it works in the checkout itself.
+    fixture.git(
+        checkout,
+        &["commit", "--quiet", "--allow-empty", "-m", "control"],
+    );
+    assert!(
+        markers_in(markers.path()).contains(&"hooks-path-post-commit".to_owned()),
+        "the planted hooks never ran, so the test proves nothing"
+    );
+}
+
+fn assert_unsafe(result: Result<Copied, GitError>) {
+    assert!(
+        matches!(result, Err(GitError::UnsafeCheckout(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn refuses_a_git_file_or_alternates() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    fixture.commit(&[("work.txt", "work\n")], "work");
+    let checkout = &fixture.paths.checkout;
+    let dot_git = checkout.join(".git");
+    assert!(check_checkout(checkout).is_ok());
+
+    let moved = fixture.root.path().join("moved.git");
+    fs::rename(&dot_git, &moved).unwrap();
+    fs::write(&dot_git, format!("gitdir: {}\n", forward_slashes(&moved))).unwrap();
+    assert_unsafe(fixture.copy(&base));
+    fs::remove_file(&dot_git).unwrap();
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&moved, &dot_git).unwrap();
+        assert_unsafe(fixture.copy(&base));
+        fs::remove_file(&dot_git).unwrap();
+    }
+    fs::rename(&moved, &dot_git).unwrap();
+
+    let alternates = dot_git.join("objects/info/alternates");
+    fs::create_dir_all(alternates.parent().unwrap()).unwrap();
+    fs::write(
+        &alternates,
+        forward_slashes(&fixture.remote.join("objects")),
+    )
+    .unwrap();
+    assert_unsafe(fixture.copy(&base));
+    fs::remove_file(&alternates).unwrap();
+
+    fs::write(dot_git.join("commondir"), forward_slashes(&fixture.remote)).unwrap();
+    assert_unsafe(fixture.copy(&base));
+    fs::remove_file(dot_git.join("commondir")).unwrap();
+
+    assert!(fixture.copy(&base).is_ok());
+}
+
+#[test]
+fn refuses_rewritten_history() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let checkout = &fixture.paths.checkout;
+    let descendant = fixture.commit(&[("descendant.txt", "descendant\n")], "descendant");
+    fixture.git(checkout, &["reset", "--quiet", "--hard", "HEAD~2"]);
+    let rewritten = fixture.commit(&[("rewritten.txt", "rewritten\n")], "rewritten");
+
+    let result = fixture.copy(&base);
+    assert!(matches!(result, Err(GitError::NotDescendant)), "{result:?}");
+
+    // A replace ref that passes a descendant off as the rewritten head changes nothing.
+    fixture.git(checkout, &["replace", &rewritten, &descendant]);
+    let result = fixture.copy(&base);
+    assert!(matches!(result, Err(GitError::NotDescendant)), "{result:?}");
+    assert_eq!(fixture.session_refs_in_push_repo(), "");
+}
+
+#[test]
+fn copies_a_blob_larger_than_untrusted_reads_allow_by_default() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    // gitoxide caps each allocation at 16 MiB for a repository it doesn't trust.
+    let large = "x".repeat(17 * 1024 * 1024);
+    let head = fixture.commit(&[("large.bin", &large)], "large");
+
+    let copied = fixture.copy(&base).unwrap();
+
+    assert_eq!(copied.head, head);
+    assert!(copied.bytes > large.len() as u64, "{copied:?}");
+}
+
+#[test]
+fn refuses_a_push_over_the_limits() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    // Two blobs, the `docs` tree, the root tree and the commit.
+    fixture.commit(
+        &[("docs/a.txt", "limit a\n"), ("docs/b.txt", "limit b\n")],
+        "five objects",
+    );
+
+    let few_objects = PushLimits {
+        max_objects: 3,
+        ..PushLimits::default()
+    };
+    let result = copy_new_objects(&fixture.paths, BRANCH, &base, few_objects);
+    assert!(
+        matches!(result, Err(GitError::TooLarge { objects: 4, .. })),
+        "{result:?}"
+    );
+
+    let few_bytes = PushLimits {
+        max_bytes: 8,
+        ..PushLimits::default()
+    };
+    let result = copy_new_objects(&fixture.paths, BRANCH, &base, few_bytes);
+    assert!(
+        matches!(result, Err(GitError::TooLarge { bytes, .. }) if bytes > 8),
+        "{result:?}"
+    );
+    assert_eq!(fixture.session_refs_in_push_repo(), "");
+}
+
+#[test]
+fn reports_a_rejected_push_instead_of_forcing_it() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let first = fixture.commit(&[("first.txt", "first push\n")], "first push");
+    fixture.push(&fixture.copy(&base).unwrap().head).unwrap();
+    fixture.git(
+        &fixture.paths.checkout,
+        &["reset", "--quiet", "--hard", &base],
+    );
+    fixture.commit(&[("second.txt", "second push\n")], "diverged");
+
+    let rejected = fixture.push(&fixture.copy(&base).unwrap().head);
+
+    assert!(
+        matches!(&rejected, Err(GitError::Rejected(reason)) if reason.contains("non-fast-forward")),
+        "{rejected:?}"
+    );
+    assert_eq!(fixture.remote_ref("refs/heads/factory/r1/p1"), first);
+}
+
+#[test]
+fn reads_git_versions() {
+    assert_eq!(parse_git_version("git version 2.30.9"), Some((2, 30, 9)));
+    assert_eq!(
+        parse_git_version("git version 2.47.1.windows.2\n"),
+        Some((2, 47, 1))
+    );
+    assert_eq!(
+        parse_git_version("git version 2.56.1.vfs.0.1"),
+        Some((2, 56, 1))
+    );
+    assert_eq!(parse_git_version("nonsense"), None);
+}
+
+#[test]
+fn session_branch_names() {
+    assert_eq!(session_branch("r1", "p1", 1), "factory/r1/p1");
+    assert_eq!(session_branch("r1", "p1", 2), "factory/r1/p1-2");
+    assert_eq!(session_branch("r1", "p1", 3), "factory/r1/p1-3");
+}
+
+#[test]
+fn errors_never_contain_the_token() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let token = SecretToken::new("not-a-real-repository-token".to_owned(), 3600);
+    let basic = STANDARD.encode(format!("x-access-token:{}", token.expose()));
+    let git_home = fixture.root.path().join("push-home");
+    let push_to = |url: &str, protocol: Protocol| {
+        push(
+            &fixture.paths.push_repo,
+            url,
+            protocol,
+            &base,
+            BRANCH,
+            Some(&token),
+            &git_home,
+        )
+        .unwrap_err()
+    };
+
+    // Messages here never print the errors, which might hold the token.
+    let https_to_file = push_to(&fixture.url, Protocol::Https);
+    assert!(
+        matches!(https_to_file, GitError::Protocol(_)),
+        "an HTTPS push to a file:// URL didn't fail on its protocol"
+    );
+    // git names a missing repository in its message, and this one's path holds the token.
+    let missing = format!("{}/{}", file_url(fixture.root.path()), token.expose());
+    let git_refused = push_to(&missing, Protocol::File);
+    assert!(
+        matches!(git_refused, GitError::Push(_)),
+        "a push to a missing repository didn't fail in git"
+    );
+    assert!(
+        git_refused.to_string().contains("***"),
+        "git's message wasn't redacted where it named the token"
+    );
+    // The same for gitoxide's HTTPS clone, which names the URL when it can't connect.
+    let closed_port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let unreachable = format!(
+        "https://127.0.0.1:{closed_port}/{}/repo.git",
+        token.expose()
+    );
+    let other_session = session_paths(&fixture.root.path().join("data"), "s2").unwrap();
+    let clone_failed = clone(
+        &unreachable,
+        Protocol::Https,
+        "main",
+        BRANCH,
+        Some(&token),
+        &other_session,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(clone_failed, GitError::Gitoxide(_)),
+        "an HTTPS clone of a closed port didn't fail in gitoxide"
+    );
+    assert!(
+        clone_failed.to_string().contains("***"),
+        "gitoxide's message wasn't redacted where it named the token"
+    );
+
+    for error in [https_to_file, git_refused, clone_failed] {
+        for text in [error.to_string(), format!("{error:?}")] {
+            assert!(!text.contains(token.expose()), "an error showed the token");
+            assert!(
+                !text.contains(&basic),
+                "an error showed the token in Base64"
+            );
+        }
+    }
+}
