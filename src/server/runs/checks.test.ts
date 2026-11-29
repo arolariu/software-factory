@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
-import { classifyChecks, heldRunsFor, isHeldRun, runningRunsFor, touchesWorkflows } from './checks.js';
+import {
+  classifyChecks, gatedRunsFor, heldRunsFor, isDeploymentGate, isHeldRun, runningRunsFor, touchesWorkflows,
+} from './checks.js';
 import type { CheckRun, CommitStatus, WorkflowRunInfo } from './types.js';
 
 const workflowRun = (patch: Partial<WorkflowRunInfo> = {}): WorkflowRunInfo => ({
@@ -40,6 +42,24 @@ it('keeps only the held runs on the PR head', () => {
   expect(heldRunsFor(runs, 'head').map((run) => run.id)).toEqual(['1', '4']);
 });
 
+it("treats a run waiting on its environment as a deployment gate, unless it is Copilot's own", () => {
+  expect(isDeploymentGate(workflowRun({ status: 'waiting', conclusion: null }))).toBe(true);
+  expect(isDeploymentGate(workflowRun({ status: 'waiting', conclusion: null, event: 'workflow_run' }))).toBe(true);
+  expect(isDeploymentGate(workflowRun({ status: 'waiting', conclusion: null, event: 'dynamic' }))).toBe(false);
+  expect(isDeploymentGate(workflowRun())).toBe(false);
+  expect(isDeploymentGate(workflowRun({ status: 'in_progress', conclusion: null }))).toBe(false);
+});
+
+it('keeps only the deployment gates on the PR head', () => {
+  const runs = [
+    workflowRun({ id: '1', status: 'waiting', conclusion: null }),
+    workflowRun({ id: '2', status: 'waiting', conclusion: null, headSha: 'older' }),
+    workflowRun({ id: '3' }),
+    workflowRun({ id: '4', status: 'waiting', conclusion: null, event: 'push' }),
+  ];
+  expect(gatedRunsFor(runs, 'head').map((run) => run.id)).toEqual(['1', '4']);
+});
+
 it('keeps only the runs on the PR head whose checks are still to come', () => {
   const runs = [
     workflowRun({ id: '1', status: 'queued', conclusion: null }),
@@ -50,7 +70,8 @@ it('keeps only the runs on the PR head whose checks are still to come', () => {
     workflowRun({ id: '6', status: 'action_required', conclusion: null }),
     workflowRun({ id: '7', status: 'in_progress', conclusion: null, event: 'dynamic' }),
   ];
-  expect(runningRunsFor(runs, 'head').map((run) => run.id)).toEqual(['1', '2', '3']);
+  // The waiting run is a deployment gate, which awaits approval rather than running.
+  expect(runningRunsFor(runs, 'head').map((run) => run.id)).toEqual(['1', '2']);
 });
 
 it('detects workflow changes by path or previous path, ignoring case', () => {
@@ -78,6 +99,12 @@ it('treats an incomplete file list as touching workflows', () => {
 it('awaits approval while a run is held, whatever the other checks say', () => {
   expect(classifyChecks({ checkRuns: [checkRun('lint', 'completed', 'failure')], statuses: [], heldRuns: 1 }).state)
     .toBe('awaiting_approval');
+});
+
+it('awaits approval while a deployment is gated, whatever the other checks say', () => {
+  expect(classifyChecks({ checkRuns: [checkRun('lint', 'completed', 'failure')], statuses: [], heldRuns: 0, gatedRuns: 1 }).state)
+    .toBe('awaiting_approval');
+  expect(classifyChecks({ checkRuns: [], statuses: [], heldRuns: 0, runningRuns: 1, gatedRuns: 1 }).state).toBe('awaiting_approval');
 });
 
 it.each(['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required'])(

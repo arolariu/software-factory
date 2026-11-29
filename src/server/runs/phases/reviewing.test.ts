@@ -230,8 +230,37 @@ it('does not approve waiting or dynamic runs', async () => {
   await tick();
   expect(approvals()).toBe(0);
   expect(ports.calls).not.toContain('github.pullFiles');
-  // The waiting run hasn't concluded, so its checks are still to come.
-  expect(piece()).toMatchObject({ blocker: null, checks: 'pending' });
+  // The waiting run is a deployment that only the requester can approve.
+  expect(piece()).toMatchObject({ blocker: 'workflow_approval', checks: 'awaiting_approval' });
+});
+
+it('waits for the requester while a deployment on the head awaits approval', async () => {
+  const { tick, ports, piece, notes, approvals } = fixture();
+  ports.state.workflowRuns.push(held('901', 'sha-1'), held('902', 'sha-1', { status: 'waiting', conclusion: null }));
+  await tick();
+  await tick();
+  expect(approvals()).toBe(1);
+  expect(ports.state.workflowRuns.map(({ id, status }) => [id, status])).toEqual([['901', 'queued'], ['902', 'waiting']]);
+  expect(piece()).toMatchObject({ blocker: 'workflow_approval', checks: 'awaiting_approval' });
+  expect(notes()).toEqual([['A deployment is waiting for approval on GitHub', 'p1']]);
+});
+
+it('keeps a piece from being ready until its waiting deployment completes', async () => {
+  const { tick, ports, clock, piece, rounds, review } = fixture();
+  ports.state.workflowRuns.push(held('901', 'sha-1', { status: 'waiting', conclusion: null }));
+  await review(approved);
+  expect(rounds()[0]!.state).toBe('posted');
+  clock.now += 7_200_000;
+  await tick();
+  expect(piece()).toMatchObject({
+    state: 'in_review', blocker: 'workflow_approval', checks: 'awaiting_approval', checksWaitStartedAt: null,
+  });
+
+  // The requester approves the deployment on GitHub, and it completes.
+  Object.assign(ports.state.workflowRuns[0]!, { status: 'completed', conclusion: 'success' });
+  ports.state.checkRuns.set('sha-1', [{ name: 'deploy', status: 'completed', conclusion: 'success', url: null }]);
+  await tick();
+  expect(piece()).toMatchObject({ state: 'ready', blocker: null, checks: 'passed', openFindings: 0 });
 });
 
 it('keeps an approved piece waiting for checks while the runs it approved have none yet', async () => {
@@ -265,6 +294,26 @@ it('waits for the requester when an approval is refused', async () => {
   expect(effects.find(run.id, 'approve_workflow_run', 'approve:901:sha-1'))
     .toMatchObject({ state: 'failed', problemCode: 'ACCESS_DENIED' });
   expect(piece()).toMatchObject({ blocker: 'workflow_approval', checks: 'awaiting_approval' });
+});
+
+it('approves nothing when the head moves while its files are read', async () => {
+  const { tick, ports, piece, approvals, push } = fixture();
+  ports.state.pulls[0]!.files.push(workflowFile);
+  ports.state.workflowRuns.push(held('901', 'sha-1'), held('902', 'sha-2'));
+  const pullFiles = ports.github.pullFiles;
+  vi.spyOn(ports.github, 'pullFiles').mockImplementationOnce(async (number) => {
+    // Copilot pushes a head that reverts the workflow change while the files are listed.
+    push('sha-2', [{ path: 'src/imports/cursor.ts', previousPath: null }]);
+    return pullFiles(number);
+  });
+  await tick();
+  expect(approvals()).toBe(0);
+
+  // The next tick checks the new head, whose own held run executes its clean workflows.
+  await tick();
+  expect(piece().headSha).toBe('sha-2');
+  expect(approvals()).toBe(1);
+  expect(ports.state.workflowRuns.map(({ id, status }) => [id, status])).toEqual([['901', 'completed'], ['902', 'queued']]);
 });
 
 it("starts the reviewer on the PR head branch with another family's model", async () => {
@@ -440,6 +489,82 @@ it('restarts the checks wait on a new head', async () => {
   expect(piece().state).toBe('in_review');
 });
 
+type Fixture = ReturnType<typeof fixture>;
+// Runs GitHub holds on the head stay held until the requester approves them on GitHub.
+const holds = [
+  { reason: 'the pull request changes workflows', hold: ({ ports }: Fixture) => ports.state.pulls[0]!.files.push(workflowFile) },
+  { reason: 'their approval is refused', hold: ({ ports }: Fixture) => ports.fault('github.approveWorkflowRun', 'refuse') },
+];
+
+it.each(holds)('waits the full time for checks held because $reason once they are approved', async ({ hold }) => {
+  const f = fixture();
+  const { tick, ports, clock, piece, rounds, review } = f;
+  hold(f);
+  ports.state.workflowRuns.push(held('901', 'sha-1'));
+  await review(approved);
+  expect(rounds()[0]!.state).toBe('posted');
+  expect(piece()).toMatchObject({
+    state: 'in_review', blocker: 'workflow_approval', checks: 'awaiting_approval', checksWaitStartedAt: null,
+  });
+
+  clock.now += 2_400_000;
+  await tick();
+  expect(piece().checksWaitStartedAt).toBeNull();
+  Object.assign(ports.state.workflowRuns[0]!, { status: 'queued', conclusion: null });
+  await tick();
+  const started = clock.now;
+  expect(piece()).toMatchObject({ blocker: null, checks: 'pending', checksWaitStartedAt: started });
+
+  clock.now = started + thirtyMinutes - 1;
+  await tick();
+  expect(piece().state).toBe('in_review');
+  clock.now = started + thirtyMinutes;
+  await tick();
+  expect(piece()).toMatchObject({ state: 'ready', checks: 'pending', openFindings: 0 });
+});
+
+it('follows up on a check that fails once held runs are approved', async () => {
+  const { tick, ports, run, clock, piece, followUps, review } = fixture();
+  ports.state.pulls[0]!.files.push(workflowFile);
+  ports.state.workflowRuns.push(held('901', 'sha-1'));
+  await review(approved);
+  clock.now += 2_400_000;
+  Object.assign(ports.state.workflowRuns[0]!, { status: 'queued', conclusion: null });
+  await tick();
+  expect(piece()).toMatchObject({ state: 'in_review', checks: 'pending', checksWaitStartedAt: clock.now });
+
+  clock.now += 600_000;
+  Object.assign(ports.state.workflowRuns[0]!, { status: 'completed', conclusion: 'failure' });
+  ports.state.checkRuns.set('sha-1', [lint]);
+  await tick();
+  const subject = 'mention:p1:1';
+  const failingChecks = [{ name: 'lint', url: 'https://github.com/org/repo/runs/5' }];
+  expect(followUps).toEqual([{
+    pieceId: 'p1', subject,
+    text: followUp({ workMode: 'factory_managed', findings: [], failingChecks, marker: marker(run.id, subject) }),
+  }]);
+  expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checks: 'failed', checksWaitStartedAt: null });
+});
+
+it('stops the checks wait while a new run on the head is held', async () => {
+  const { tick, ports, clock, piece, review } = fixture();
+  ports.state.checkRuns.set('sha-1', [testing]);
+  await review(approved);
+  expect(piece().checksWaitStartedAt).toBe(clock.now);
+
+  // Marking the pull request ready for review starts another run on the same head, which GitHub holds.
+  ports.state.workflowRuns.push(held('901', 'sha-1'));
+  ports.fault('github.approveWorkflowRun', 'refuse');
+  clock.now += 1_200_000;
+  await tick();
+  expect(piece()).toMatchObject({ state: 'in_review', checks: 'awaiting_approval', checksWaitStartedAt: null });
+
+  clock.now += 2_400_000;
+  Object.assign(ports.state.workflowRuns[0]!, { status: 'queued', conclusion: null });
+  await tick();
+  expect(piece()).toMatchObject({ state: 'in_review', checks: 'pending', checksWaitStartedAt: clock.now });
+});
+
 it('marks the piece ready when the reviewer approves and the checks pass', async () => {
   const { ports, run, piece, rounds, followUps, review } = fixture();
   ports.state.checkRuns.set('sha-1', [{ name: 'test', status: 'completed', conclusion: 'success', url: null }]);
@@ -516,10 +641,28 @@ it('blocks with implementer_failed when the follow-up fails', async () => {
   outcomes.push('failed');
   await review(changes);
   expect(piece()).toMatchObject({ state: 'in_review', blocker: 'implementer_failed', roundsUsed: 0 });
-  expect(rounds()[0]!.state).toBe('posted');
+  expect(rounds()).toEqual([expect.objectContaining({ state: 'failed', counted: false, verdict: changes })]);
   const calls = ports.calls.length;
   await tick();
   expect(ports.calls).toHaveLength(calls);
+});
+
+it('reviews the head afresh once a piece whose follow-up failed is back in review', async () => {
+  const { tick, answer, store, run, piece, rounds, reviewers, followUps, outcomes, review } = fixture();
+  outcomes.push('failed');
+  await review(changes);
+
+  // Retry piece runs the implementer again, and its turn ends on the same head.
+  store.updatePiece(run.id, 'p1', { state: 'in_review', blocker: null });
+  await tick();
+  expect(reviewers().map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', false], ['id-3', true]]);
+  expect(rounds().map(({ attempt, headSha, state }) => [attempt, headSha, state]))
+    .toEqual([[1, 'sha-1', 'failed'], [2, 'sha-1', 'reviewing']]);
+
+  answer(reply(changes));
+  await tick();
+  expect(followUps.map(({ subject }) => subject)).toEqual(['mention:p1:1', 'mention:p1:2']);
+  expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1, blocker: null });
 });
 
 it('marks the piece ready with open findings after 2 rounds', async () => {

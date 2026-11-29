@@ -1,5 +1,5 @@
 import { ApiFailure } from '../../http/problems.js';
-import { classifyChecks, heldRunsFor, runningRunsFor, touchesWorkflows } from '../checks.js';
+import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor, touchesWorkflows } from '../checks.js';
 import { proceed } from '../effects-runner.js';
 import { findingsComment, followUp, marker, reviewerPrompt } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
@@ -24,6 +24,7 @@ const headRounds = new Set<RoundRecord['state']>(['reviewing', 'posted', 'follow
 // Rate limits and lost grants are the engine's to handle.
 const engineFailures = new Set<string>(['RATE_LIMITED', 'AUTH_REQUIRED', 'ACCESS_DENIED']);
 const workflowWait = 'Workflow changes need your approval on GitHub';
+const deploymentWait = 'A deployment is waiting for approval on GitHub';
 
 // A piece's pull request and head are saved together. Pieces waiting for workflow approval are still reviewed; any other
 // blocker waits for the requester.
@@ -66,26 +67,31 @@ async function changedFiles(ctx: PhaseContext, piece: Piece): Promise<{ files: P
 }
 
 // Approves the workflow runs that GitHub holds on the current head, as the requester, each at most once. A pull request that
-// changes workflows, or whose files can't all be read, waits for the requester instead.
-async function approveHeldRuns(ctx: PhaseContext, piece: Piece, held: readonly WorkflowRunInfo[]): Promise<void> {
+// changes workflows, or whose files can't all be read, leaves them to the requester instead. So does a deployment waiting on
+// the head, which only the requester ever approves.
+async function approveHeldRuns(ctx: PhaseContext, piece: Piece, held: readonly WorkflowRunInfo[],
+  gated: readonly WorkflowRunInfo[]): Promise<void> {
   const { run, store, ports: { github } } = ctx;
-  const waitForRequester = () => store.updatePiece(run.id, piece.pieceId, { blocker: 'workflow_approval' });
-  if (held.length === 0) {
+  // The piece waits for the requester, and a note says why when the wait begins.
+  const waitForRequester = (note?: string) => store.atomic(() => {
+    store.updatePiece(run.id, piece.pieceId, { blocker: 'workflow_approval' });
+    if (note !== undefined && piece.blocker !== 'workflow_approval') store.addActivity(run.id, 'note', note, piece.pieceId);
+  });
+  if (held.length === 0 && gated.length === 0) {
     if (piece.blocker === 'workflow_approval') store.updatePiece(run.id, piece.pieceId, { blocker: null });
-  } else if (touchesWorkflows(await changedFiles(ctx, piece))) {
-    if (piece.blocker !== 'workflow_approval') {
-      store.atomic(() => {
-        waitForRequester();
-        store.addActivity(run.id, 'note', workflowWait, piece.pieceId);
-      });
-    }
-  } else {
-    for (const { id } of held) {
-      await effect(ctx, piece, 'approve_workflow_run', `approve:${id}:${piece.headSha}`, async () => {
-        await github.approveWorkflowRun(id);
-        return id;
-      }, waitForRequester);
-    }
+    return;
+  }
+  if (gated.length > 0) waitForRequester(deploymentWait);
+  if (held.length === 0) return;
+  if (touchesWorkflows(await changedFiles(ctx, piece))) return waitForRequester(workflowWait);
+  // GitHub lists the files of whatever head is current as it serves them, so the listing clears this head's runs only if
+  // this is still the head. Otherwise the next tick checks the new one.
+  if ((await github.pull(piece.prNumber))?.headSha !== piece.headSha) return;
+  for (const { id } of held) {
+    await effect(ctx, piece, 'approve_workflow_run', `approve:${id}:${piece.headSha}`, async () => {
+      await github.approveWorkflowRun(id);
+      return id;
+    }, () => waitForRequester());
   }
 }
 
@@ -196,7 +202,10 @@ async function actOnVerdict(ctx: PhaseContext, piece: Piece, round: Reviewed, ch
     verdict, checks: checks.state, roundsUsed: piece.roundsUsed, checksWaitStartedAt: piece.checksWaitStartedAt, now: ctx.now(),
   });
   if (step === 'wait_for_checks') {
-    if (piece.checksWaitStartedAt === null) store.updatePiece(run.id, piece.pieceId, { checksWaitStartedAt: ctx.now() });
+    // The bounded wait is for pending checks. Checks held for approval wait on the requester, and their wait starts once
+    // GitHub runs them.
+    const startedAt = checks.state === 'pending' ? piece.checksWaitStartedAt ?? ctx.now() : null;
+    if (startedAt !== piece.checksWaitStartedAt) store.updatePiece(run.id, piece.pieceId, { checksWaitStartedAt: startedAt });
     return;
   }
   if (step !== 'follow_up') {
@@ -213,7 +222,13 @@ async function actOnVerdict(ctx: PhaseContext, piece: Piece, round: Reviewed, ch
   const subject = `mention:${piece.pieceId}:${round.attempt}`;
   const text = followUp({ workMode: run.workMode, findings, failingChecks: checks.failing, marker: marker(run.id, subject) });
   const outcome = await ctx.workMode.followUp(ctx, piece, { text, subject });
-  if (outcome === 'failed') store.updatePiece(run.id, piece.pieceId, { blocker: 'implementer_failed' });
+  if (outcome === 'failed') {
+    // The round ends with its refused follow-up, so the piece is reviewed afresh once it is back in review.
+    store.atomic(() => {
+      store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'failed' });
+      store.updatePiece(run.id, piece.pieceId, { blocker: 'implementer_failed' });
+    });
+  }
   if (outcome !== 'sent') return;
   store.atomic(() => {
     store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'followed_up', counted: true });
@@ -231,10 +246,11 @@ async function review(ctx: PhaseContext, stored: Piece): Promise<void> {
   const piece = pull.headSha === stored.headSha ? stored : moveHead(ctx, stored, pull);
   const runs = await github.workflowRuns(piece.headSha);
   const held = heldRunsFor(runs, piece.headSha);
-  await approveHeldRuns(ctx, piece, held);
+  const gated = gatedRunsFor(runs, piece.headSha);
+  await approveHeldRuns(ctx, piece, held, gated);
   const checks = classifyChecks({
     checkRuns: await github.checkRuns(piece.headSha), statuses: await github.statuses(piece.headSha), heldRuns: held.length,
-    runningRuns: runningRunsFor(runs, piece.headSha).length,
+    gatedRuns: gated.length, runningRuns: runningRunsFor(runs, piece.headSha).length,
   });
   store.updatePiece(run.id, piece.pieceId, { checks: checks.state });
   const round = store.rounds(run.id, piece.pieceId)

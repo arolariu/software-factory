@@ -9,14 +9,25 @@ export function isHeldRun(run: WorkflowRunInfo): boolean {
   return (run.conclusion === 'action_required' || run.status === 'action_required') && heldEvents.includes(run.event);
 }
 
+// A run waiting on its environment's protection rules: a deployment that only the requester approves, never the factory. It
+// keeps CI from running whatever event started it; Copilot's own agent runs aren't CI.
+export function isDeploymentGate(run: WorkflowRunInfo): boolean {
+  return run.status === 'waiting' && run.event !== 'dynamic';
+}
+
 export function heldRunsFor(runs: readonly WorkflowRunInfo[], headSha: string): WorkflowRunInfo[] {
   return runs.filter((run) => run.headSha === headSha && isHeldRun(run));
 }
 
-// The head's runs that haven't concluded, other than held runs and Copilot's own agent runs: their checks are still to come.
+export function gatedRunsFor(runs: readonly WorkflowRunInfo[], headSha: string): WorkflowRunInfo[] {
+  return runs.filter((run) => run.headSha === headSha && isDeploymentGate(run));
+}
+
+// The head's runs that haven't concluded, other than held runs, deployment gates and Copilot's own agent runs: their checks
+// are still to come.
 export function runningRunsFor(runs: readonly WorkflowRunInfo[], headSha: string): WorkflowRunInfo[] {
-  return runs.filter((run) =>
-    run.headSha === headSha && run.status !== 'completed' && !isHeldRun(run) && run.event !== 'dynamic');
+  return runs.filter((run) => run.headSha === headSha && run.status !== 'completed' && !isHeldRun(run) &&
+    !isDeploymentGate(run) && run.event !== 'dynamic');
 }
 
 export function touchesWorkflows(listing: { files: readonly PullFile[]; complete: boolean }): boolean {
@@ -25,9 +36,9 @@ export function touchesWorkflows(listing: { files: readonly PullFile[]; complete
 }
 
 export function classifyChecks(input: {
-  checkRuns: readonly CheckRun[]; statuses: readonly CommitStatus[]; heldRuns: number; runningRuns?: number;
+  checkRuns: readonly CheckRun[]; statuses: readonly CommitStatus[]; heldRuns: number; runningRuns?: number; gatedRuns?: number;
 }): { state: ChecksState; passed: number; total: number; failing: { name: string; url: string | null }[] } {
-  const { checkRuns, statuses, heldRuns, runningRuns = 0 } = input;
+  const { checkRuns, statuses, heldRuns, runningRuns = 0, gatedRuns = 0 } = input;
   const concluded = (run: CheckRun, conclusions: readonly (string | null)[]) =>
     run.status === 'completed' && conclusions.includes(run.conclusion);
   const failing = [
@@ -40,7 +51,7 @@ export function classifyChecks(input: {
   const passed = checkRuns.filter((run) => concluded(run, passedConclusions)).length +
     statuses.filter(({ state }) => state === 'success').length;
   const total = checkRuns.length + statuses.length;
-  const state: ChecksState = heldRuns > 0 ? 'awaiting_approval'
+  const state: ChecksState = heldRuns > 0 || gatedRuns > 0 ? 'awaiting_approval'
     : failing.length > 0 ? 'failed'
     : pending ? 'pending'
     : total === 0 ? 'none'
