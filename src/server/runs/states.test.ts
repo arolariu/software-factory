@@ -98,6 +98,11 @@ it.each(['PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING'])('offers retry pl
     .toEqual({ available: true });
 });
 
+it('offers Retry planning for an unchanged plan', () => {
+  const unchanged = run({ workMode: 'github_managed', state: 'needs_attention', attentionCode: 'PLAN_UNCHANGED' });
+  expect(runActions({ run: unchanged, revisions: [revision(1)], pieces: [] }).retryPlanning).toEqual({ available: true });
+});
+
 it('does not offer retry planning for other attention', () => {
   const retryPlanning = (state: RunState, attentionCode: string) =>
     runActions({ run: run({ state, attentionCode }), revisions: [], pieces: [] }).retryPlanning;
@@ -135,6 +140,22 @@ it('disables retries, Recheck and Stop while the run is stopping', () => {
   expect(pieceActions({ run: run({ state: 'stopping' }), piece: failedPiece, ...idle, implementerActive: true }).retryPiece)
     .toEqual(stopping);
   expect(pieceActions({ run: run({ state: 'stopping' }), piece: failedReview, ...idle }).retryReview).toEqual(stopping);
+});
+
+it('offers only Stop on a closed pull request', () => {
+  const held = run({ workMode: 'github_managed', state: 'needs_attention', attentionCode: 'PULL_CLOSED' });
+  const closed = { available: false, reasonCode: 'PULL_CLOSED' };
+  const undecided = { available: false, reasonCode: 'NOT_AWAITING_APPROVAL' };
+  const failedFix = piece('p1', { state: 'revising', blocker: 'implementer_failed' });
+  const failedReviewer = piece('p2', { state: 'in_review', blocker: 'reviewer_failed' });
+  const uncertain = piece('p3', { state: 'in_review', blocker: 'effect_uncertain' });
+  expect(runActions({ run: held, revisions: [revision(1)], pieces: [failedFix, failedReviewer, uncertain] })).toEqual({
+    approve: undecided, requestChanges: undecided, reject: undecided, retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' },
+    recheck: closed, stop: { available: true },
+  });
+  expect(pieceActions({ run: held, piece: failedFix, ...idle })).toEqual({ retryPiece: closed, retryReview: closed });
+  expect(pieceActions({ run: held, piece: failedReviewer, ...idle, implementerActive: true, reviewerActive: true }))
+    .toEqual({ retryPiece: closed, retryReview: closed });
 });
 
 it.each([

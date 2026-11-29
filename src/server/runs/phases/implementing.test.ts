@@ -10,7 +10,7 @@ import { createRunEngine, pollMs } from '../engine.js';
 import { createFakePorts, seedRun, type FakePull } from '../fake-ports.js';
 import type { PhaseContext } from '../phase.js';
 import { linkWaitMs } from '../review-policy.js';
-import type { AgentTask, Finding, PieceState, PlanPiece, TurnRead, Verdict, WorkMode } from '../types.js';
+import type { Finding, PieceState, PlanPiece, TurnRead, Verdict, WorkMode } from '../types.js';
 import { createWorkMode } from '../work-modes.js';
 import { implementing } from './implementing.js';
 
@@ -21,11 +21,6 @@ const planPiece = (id: string, dependsOn: string[] = []): PlanPiece =>
   ({ id, title: `Piece ${id}`, scope: `Change ${id}.`, acceptanceChecks: [`${id} works`], dependsOn });
 const ended: TurnRead = { status: 'ended', text: 'Opened a draft PR.', activity: [], usage: null };
 const finding: Finding = { severity: 'medium', path: 'src/cursor.ts', summary: 'The cursor skips a row.', suggestion: 'Fix the bound.' };
-// A task that GitHub created for the requester.
-const githubTask = (id: string, createdAt: number, patch: Partial<AgentTask> = {}): AgentTask => ({
-  id, state: 'in_progress', createdAt, updatedAt: createdAt, creatorId: '14', pullNumbers: [], url: null, usage: null, error: null,
-  ...patch,
-});
 const capabilities: RunCapabilities = {
   options: () => Promise.reject(new Error('Retry piece never reads run options.')),
   admit: () => Promise.reject(new Error('Retry piece never admits a run.')),
@@ -394,45 +389,6 @@ it('starts a new session for a factory-managed piece reopened after its pull req
   expect(ports.state.sessions.map(({ id }) => id)).toEqual(['id-1', 'id-3']);
   expect(rows().map(({ sessionId, active }) => [sessionId, active])).toEqual([['id-1', false], ['id-3', true]]);
   expect(piece('p1')).toMatchObject({ state: 'implementing', attempts: 3 });
-});
-
-it('reassigns a reopened GitHub-managed piece whose pull request closed during a retry, never linking it again', async () => {
-  const f = fixture([planPiece('p1')], 'github_managed');
-  const { tick, states, piece, effects, run, ports, addPull, clock } = f;
-  await tick();
-  // GitHub's task for the assignment opened PR #50 for the piece, then failed; Retry piece continues the piece on it.
-  addPull('p1', 50);
-  ports.state.tasks.push(githubTask('task-1', clock.now, { pullNumbers: [50], state: 'failed', error: 'The agent stopped.' }));
-  await tick();
-  expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
-  retryPiece(f, 'p1', 'retry-1');
-  // The @copilot mention is posted, but its response is lost; then the requester closes the pull request.
-  ports.fault('github.createComment', 'lose');
-  clock.now += pollMs.active;
-  await tick();
-  expect(effects.find(run.id, 'post_comment', 'mention:p1:retry-2')?.state).toBe('uncertain');
-  ports.state.pulls[0]!.state = 'closed';
-  await tick();
-  expect(states()).toEqual([['p1', 'closed', null]]);
-
-  retryPiece(f, 'p1', 'retry-2');
-  // GitHub takes the mention up in a new task on the closed pull request.
-  ports.state.tasks.push(githubTask('task-2', clock.now, { pullNumbers: [50] }));
-  ports.calls.length = 0;
-  await tick();
-  expect(ports.calls).toEqual(['github.unassignCopilot', 'github.assignCopilot']);
-  expect(effects.find(run.id, 'assign_copilot', 'assign:p1:3')?.state).toBe('confirmed');
-  expect(piece('p1')).toMatchObject({ state: 'implementing', prNumber: null, assignedAt: clock.now, attempts: 3 });
-
-  clock.now += pollMs.active;
-  await tick();
-  expect(piece('p1')).toMatchObject({ state: 'implementing', prNumber: null });
-
-  addPull('p1', 51);
-  ports.state.tasks.push(githubTask('task-3', clock.now, { pullNumbers: [51] }));
-  clock.now += pollMs.active;
-  await tick();
-  expect(piece('p1')).toMatchObject({ state: 'implementing', prNumber: 51 });
 });
 
 it('keeps the run working when a merged prerequisite frees a piece that cannot start yet', async () => {

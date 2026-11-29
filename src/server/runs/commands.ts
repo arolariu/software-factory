@@ -16,6 +16,8 @@ const reopened = (piece: PieceRecord) => ({
   checksTotal: null, checksWaitStartedAt: null, attempts: piece.attempts + 1,
 });
 const accepted = ({ runId }: Receipt): ApiDto<'runAccepted'> => ({ runId, state: 'planning' });
+// An approved plan's pieces are filed as sub-issues, except in a GitHub-managed run, which implements them in its pull request.
+const approved = ({ workMode }: RunRecord) => workMode === 'github_managed' ? 'working' : 'filing';
 // The engine parks a run once every remaining piece needs the requester. Acting on a piece lets the engine look again, and the
 // engine parks the run again if it is still stuck.
 const parked = (run: RunRecord) => run.state === 'needs_attention' && run.attentionCode === 'PIECES_BLOCKED';
@@ -68,6 +70,12 @@ export function createRunCommands(deps: {
   }
 
   function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[]): void {
+    // A GitHub-managed piece is implemented again in the run's pull request: the pieces phase asks Copilot to implement a pending
+    // piece, under its next attempt.
+    if (run.workMode === 'github_managed') {
+      store.updatePiece(run.id, piece.pieceId, { state: 'pending', blocker: null });
+      return;
+    }
     const closed = piece.state === 'closed';
     // A closed pull request stays in the piece's history once the piece starts over on a replacement.
     if (closed && piece.prNumber !== null && piece.prUrl !== null) {
@@ -115,7 +123,7 @@ export function createRunCommands(deps: {
         }
         if (input.decision === 'approve') store.createPieces(runId, latest.plan);
         deactivatePlanner(runId);
-        store.transition(runId, ['awaiting_approval'], input.decision === 'approve' ? 'filing' : 'rejected');
+        store.transition(runId, ['awaiting_approval'], input.decision === 'approve' ? approved(run) : 'rejected');
       });
     },
     act(requester: Requester, runId: string, input: ApiDto<'runAction'>): ApiDto<'operationAccepted'> {

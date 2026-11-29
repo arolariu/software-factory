@@ -32,7 +32,6 @@ export type RunCapabilities = ReturnType<typeof createRunCapabilities>;
 type Options = ApiDto<'runOptions'>;
 type Availability = Options['start'];
 type Model = Options['models']['items'][number];
-type Choice = NonNullable<Options['defaults']>['implementer'];
 // The probe's verdict: why a run can't start, and why GitHub-managed work isn't available, or null.
 interface Probe { start: string | null; githubManaged: string | null }
 // Everything a start needs once every check has passed.
@@ -48,6 +47,8 @@ const runPermissions = [
 ] as const;
 const available: Availability = { available: true };
 const unavailable = (reasonCode: string): Availability => ({ available: false, reasonCode });
+// Factory-managed work runs in Copilot cloud sessions, which GitHub doesn't let Factory start yet.
+const cloudSessions = 'CLOUD_SESSIONS_UNAVAILABLE';
 const granted = (permissions: Readonly<Record<string, string>>, name: string, level: 'read' | 'write') =>
   permissions[name] === 'write' || permissions[name] === level;
 const onGitHubCom = (connection: RepositoryAccess) => connection.provider === 'github' && connection.target.host === 'github.com';
@@ -69,9 +70,8 @@ function plannerFor(implementer: string, enabled: readonly string[], saved: RunD
   return enabled.find((id) => id === saved?.plannerModel) ?? implementer;
 }
 
-function supports(items: readonly Model[], choice: Choice): boolean {
-  const model = items.find(({ id }) => id === choice.model);
-  return model !== undefined && (choice.reasoningEffort === undefined || model.supportedEfforts.includes(choice.reasoningEffort));
+function supports(items: readonly Model[], model: string): boolean {
+  return items.some(({ id }) => id === model);
 }
 
 // The piece of a nonterminal run that an issue is: by the sub-issue the run recorded for the piece or, given the issue's body, by
@@ -156,13 +156,17 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     const items = (models ?? []).map(({ id, name, supportedEfforts }) => ({
       id, name, family: modelFamily(id), supportedEfforts, workModes: [...workModes],
     }));
-    const modes = { github_managed: githubManaged === null ? available : unavailable(githubManaged), factory_managed: available };
+    const modes = {
+      github_managed: githubManaged === null ? available : unavailable(githubManaged), factory_managed: unavailable(cloudSessions),
+    };
     const enabled = items.map(({ id }) => id);
     const implementer = enabled.find((id) => id === saved?.implementerModel) ?? enabled[0];
-    // Factory-managed work is available whenever a run can start.
-    const workMode = workModes.find((mode) => mode === saved?.workMode && modes[mode].available) ?? 'factory_managed';
+    const workMode = workModes.find((mode) => mode === saved?.workMode && modes[mode].available) ?? 'github_managed';
+    // Only GitHub-managed work can start a run, so its reason is the start's. Where the owner allows only factory-managed runs,
+    // it's GitHub's refusal of cloud sessions that keeps them from starting.
+    const start = githubManaged === null ? available : unavailable(githubManaged === 'MODE_DISABLED' ? cloudSessions : githubManaged);
     return {
-      copilotAccountId: accountId, start: available, workModes: modes,
+      copilotAccountId: accountId, start, workModes: modes,
       models: { availability: models ? available : unavailable('MODELS_UNAVAILABLE'), items },
       defaults: implementer === undefined ? null : {
         workMode, planner: { model: plannerFor(implementer, enabled, saved) }, implementer: { model: implementer },
@@ -182,15 +186,12 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       if ('reason' in offer) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const options = present(offer);
       const workMode = workModes.find((mode) => mode === input.workMode && options.workModes[mode].available);
-      if (workMode === undefined || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const { items } = options.models;
-      const enabled = items.map(({ id }) => id);
-      const implementer = input.implementer ?? options.defaults?.implementer;
-      if (!implementer || !supports(items, implementer)) throw new ApiFailure('INVALID_REQUEST');
-      const planner = input.planner ?? { model: plannerFor(implementer.model, enabled, offer.saved) };
-      if (!supports(items, planner)) throw new ApiFailure('INVALID_REQUEST');
-      const reviewer = input.reviewer ?? { model: reviewerFor(implementer.model, enabled, offer.saved) };
-      if (!supports(items, reviewer)) throw new ApiFailure('INVALID_REQUEST');
+      // Factory-managed work is never available, so a run is admitted as GitHub-managed work. Only its planner's assignment takes
+      // a model: Copilot's work in the pull request runs on GitHub's Auto model, so the planner's effort and the request's other
+      // model choices are left out.
+      if (workMode !== 'github_managed' || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const planner = input.planner?.model ?? options.defaults?.planner.model;
+      if (planner === undefined || !supports(options.models.items, planner)) throw new ApiFailure('INVALID_REQUEST');
       const parentIssueNumber = Number(input.workItemKey);
       if (!issueNumber.test(input.workItemKey) || !Number.isSafeInteger(parentIssueNumber)) throw new ApiFailure('INVALID_REQUEST');
       const ports = await open(requester, connectionId, offer.accountId);
@@ -210,12 +211,8 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         repoName: connection.target.name, providerRepoId: repository.id, defaultBranch: repository.defaultBranch,
         requesterLogin: viewer.login, requesterGithubId: viewer.id, workItemKey: input.workItemKey, parentIssueNumber: issue.number,
         title: issue.title, issueUrl: issue.url, workMode,
-        planner: { model: planner.model, reasoningEffort: planner.reasoningEffort ?? null },
-        implementer: { model: implementer.model, reasoningEffort: implementer.reasoningEffort ?? null },
-        reviewer: {
-          model: reviewer.model, reasoningEffort: reviewer.reasoningEffort ?? null,
-          sameFamily: modelFamily(implementer.model) === modelFamily(reviewer.model),
-        },
+        planner: { model: planner, reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
       };
     },
     // Runs are offered on a connection to a GitHub.com repository while team runs are on; a work mode, only while the owner

@@ -8,7 +8,7 @@ export type Availability = { available: true } | { available: false; reasonCode:
 
 const terminal = new Set<RunState>(terminalRunStates);
 const progressing = new Set<PieceState>(['pending', 'filed', 'implementing', 'in_review', 'revising']);
-const planningAttention = new Set<string | null>(['PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING']);
+const planningAttention = new Set<string | null>(['PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING', 'PLAN_UNCHANGED']);
 const check = (passes: boolean, reasonCode: string) => passes ? null : reasonCode;
 // The first failing check names the reason.
 const availability = (...reasons: (string | null)[]): Availability => {
@@ -17,6 +17,9 @@ const availability = (...reasons: (string | null)[]): Availability => {
 };
 const terminalReason = (state: RunState) => check(!isTerminal(state), 'TERMINAL');
 const haltReason = (state: RunState) => terminalReason(state) ?? check(state !== 'stopping', 'ALREADY_STOPPING');
+// A run held because its pull request was closed without merging can only be stopped.
+const pullClosedReason = ({ state, attentionCode }: RunRecord) =>
+  check(!(state === 'needs_attention' && attentionCode === 'PULL_CLOSED'), 'PULL_CLOSED');
 
 export function isTerminal(state: RunState): boolean {
   return terminal.has(state);
@@ -50,7 +53,7 @@ export function runActions(input: { run: RunRecord; revisions: readonly Revision
     requestChanges: availability(ended, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),
     reject: availability(ended, awaiting),
     retryPlanning: availability(halted, check(run.state === 'needs_attention' && planningAttention.has(run.attentionCode), 'NOT_NEEDED')),
-    recheck: availability(halted, check(run.state === 'needs_recovery' || uncertain, 'NOTHING_TO_RECHECK')),
+    recheck: availability(halted, pullClosedReason(run), check(run.state === 'needs_recovery' || uncertain, 'NOTHING_TO_RECHECK')),
     stop: availability(halted),
   };
 }
@@ -59,13 +62,15 @@ export function pieceActions(input: { run: RunRecord; piece: PieceRecord; implem
   Record<'retryPiece' | 'retryReview', Availability> {
   const { run, piece, implementerActive, reviewerActive, now } = input;
   const halted = haltReason(run.state);
+  const pullClosed = pullClosedReason(run);
   const unlinked = run.workMode === 'github_managed' && piece.state === 'implementing' && piece.prNumber === null &&
     piece.assignedAt !== null && now - piece.assignedAt >= linkWaitMs;
   const retryable = piece.state === 'failed' || piece.state === 'closed' || piece.blocker === 'implementer_failed' ||
     piece.blocker === 'prerequisite_closed' || unlinked;
   return {
-    retryPiece: availability(halted, check(!implementerActive, 'SESSION_ACTIVE'), check(retryable, 'NOT_NEEDED')),
-    retryReview: availability(halted, check(!reviewerActive, 'SESSION_ACTIVE'), check(piece.blocker === 'reviewer_failed', 'NOT_NEEDED')),
+    retryPiece: availability(halted, pullClosed, check(!implementerActive, 'SESSION_ACTIVE'), check(retryable, 'NOT_NEEDED')),
+    retryReview: availability(halted, pullClosed, check(!reviewerActive, 'SESSION_ACTIVE'),
+      check(piece.blocker === 'reviewer_failed', 'NOT_NEEDED')),
   };
 }
 

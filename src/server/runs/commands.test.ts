@@ -7,7 +7,7 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type RunStore } from '../persistence/run-store.js';
 import type { RunCapabilities } from './capabilities.js';
 import { createRunCommands } from './commands.js';
-import type { Plan } from './types.js';
+import type { Plan, WorkMode } from './types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -72,10 +72,10 @@ function fixture() {
 }
 
 // A run whose planner proposed the given number of revisions and awaits the requester.
-function awaiting(store: RunStore, revisions = 1) {
-  const runId = store.createRun(newRun(42));
+function awaiting(store: RunStore, revisions = 1, workMode: WorkMode = 'factory_managed') {
+  const runId = store.createRun(newRun(42, { workMode }));
   const planner = store.addSession({
-    runId, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: 'high',
+    runId, pieceId: null, role: 'planner', workMode, model: 'gpt-5', reasoningEffort: 'high',
     sessionId: 'planner-1', headSha: null, pendingTurnId: null,
   });
   for (let revision = 1; revision <= revisions; revision++) {
@@ -161,6 +161,19 @@ it('approving files the pieces', () => {
   expect(() => commands.decide(alice, runId, { ...approve, requestId: 'decision-2' })).toThrow('PLAN_DECISION_CLOSED');
 });
 
+it('approving a GitHub-managed plan starts its pieces without filing', () => {
+  const { clock, store, commands } = fixture();
+  const { runId } = awaiting(store, 1, 'github_managed');
+  clock.now = 2_000;
+  commands.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
+  expect(store.run(runId)).toMatchObject({ state: 'working', nextPollAt: 2_000 });
+  expect(store.pieces(runId).map(({ pieceId, state, blocker, issueNumber }) => [pieceId, state, blocker, issueNumber])).toEqual([
+    ['p1', 'pending', null, null], ['p2', 'pending', null, null],
+  ]);
+  expect(store.revisions(runId)).toMatchObject([{ revision: 1, decision: 'approve', decidedAt: 2_000 }]);
+  expect(store.activeSession(runId, 'planner', null)).toBeUndefined();
+});
+
 it('requests changes on the planner that wrote the plan', () => {
   const { store, commands } = fixture();
   const { runId, planner } = awaiting(store);
@@ -239,6 +252,17 @@ it('keeps the pull request and the attempt of a failed piece it retries', () => 
   commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
   expect(store.pieces(runId)[0]).toMatchObject({ state: 'filed', prNumber: 61, headSha: 'abc123', roundsUsed: 1, attempts: 1 });
   expect(store.closedPrs(runId)).toEqual(new Map());
+});
+
+it('retrying a GitHub-managed piece asks Copilot to implement it again', () => {
+  const { store, commands } = fixture();
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  store.createPieces(runId, plan);
+  store.transition(runId, ['planning'], 'working');
+  // The session of a fix failed. A pending piece gets its implement request again, under its next attempt.
+  store.updatePiece(runId, 'p1', { state: 'revising', blocker: 'implementer_failed', roundsUsed: 1, attempts: 1, assignedAt: 1_500 });
+  commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'pending', blocker: null, roundsUsed: 1, attempts: 1, assignedAt: 1_500 });
 });
 
 it("concludes a reopened piece's unsettled effects, which aimed at its closed pull request, and no others", () => {

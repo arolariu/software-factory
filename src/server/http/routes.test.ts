@@ -410,7 +410,7 @@ const runRow = {
   runId: 'run:1', workItemKey: '42', title: 'Sample', issueUrl: issue.url, state: 'planning' as const, workMode: 'factory_managed' as const,
   pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 }, updatedAt: '2026-11-26T21:32:00Z',
 };
-const startRunBody = { startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed' };
+const startRunBody = { startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed' };
 const approval = { requestId: 'decision-1', revision: 1, decision: 'approve' };
 const retry = { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' };
 const runCommands = [
