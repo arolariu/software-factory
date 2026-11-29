@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { opaqueIdSegment } from '../shared/api/opaque-id.js';
+  import When from './format/When.svelte';
   import Management from './settings/Management.svelte';
   import Workbench from './Workbench.svelte';
   import ActiveSessions from './ActiveSessions.svelte';
@@ -62,9 +63,9 @@
         <span>{build.revision.slice(0, 7)}</span>
       {/if}
       {#if build?.builtAt && build.runUrl}
-        <a href={build.runUrl}><time datetime={build.builtAt}>{build.builtAt}</time></a>
+        <a href={build.runUrl}><When at={build.builtAt} ago /></a>
       {:else if build?.builtAt}
-        <time datetime={build.builtAt}>{build.builtAt}</time>
+        <When at={build.builtAt} ago />
       {:else}
         <span>Build provenance unavailable</span>
       {/if}

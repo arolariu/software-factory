@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import When from '../format/When.svelte';
   import { problemCode, requestVersion } from '../portal-read.js';
   import { pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
@@ -397,7 +398,7 @@
         <h4 id={`${uid}-activity`}>Activity</h4>
         <ol class="activity" aria-labelledby={`${uid}-activity`}>
           {#each activity as entry}
-            <li><time datetime={entry.at}>{`${entry.at.replace('T', ' ').slice(0, 19)} UTC`}</time> <span>{entry.label}</span></li>
+            <li><When at={entry.at} {now} /> <span>{entry.label}</span></li>
           {/each}
         </ol>
       </div>
@@ -444,6 +445,6 @@
   .facts > * + *::before { content: '·' / ''; margin-inline-end: .25rem; }
   .footer { justify-content: space-between; padding-block-start: .55rem; border-block-start: 1px solid var(--line); }
   .activity li { display: flex; flex-wrap: wrap; gap: .1rem .65rem; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
-  .activity time { color: var(--muted); font: var(--text-label)/1.4 var(--mono); }
+  .activity :global(time) { color: var(--muted); font: var(--text-label)/1.4 var(--mono); }
   @media (prefers-reduced-motion: reduce) { .attention { transition: none; } }
 </style>

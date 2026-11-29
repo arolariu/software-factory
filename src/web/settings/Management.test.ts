@@ -154,6 +154,7 @@ it('links Copilot separately and shows models and account quota in their reporte
     expect(root.textContent).toContain('Reconnect Copilot for former');
     expect(root.textContent).toContain('Unlimited');
     expect(root.querySelector('time')?.dateTime).toBe('2026-12-01T00:00:00.000Z');
+    expect(root.querySelector('time')?.title).toBe('2026-12-01 00:00:00 UTC');
   });
   expect(wire.mock.calls.find(([path]) => path === '/api/copilot/accounts/grant/catalog')?.[1])
     .toMatchObject({ method: 'POST', headers: { 'X-CSRF-Token': 'fixture' } });

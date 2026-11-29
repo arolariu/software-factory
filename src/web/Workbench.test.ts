@@ -18,6 +18,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (app) await unmount(app);
   app = undefined;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   target.remove();
@@ -95,6 +96,14 @@ it('keeps issue rows compact and wraps a long title without sideways scroll', as
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1080);
   await page.viewport(390, 720);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+});
+
+it('says how long ago the list synced and each issue opened, with the exact UTC time in the title', async () => {
+  vi.setSystemTime(Date.parse(builtAt) + 72 * 60_000);
+  browse('/', (url) => url === '/api/connections' ? Response.json({ items: [repo] }) : Response.json(snapshot([issue])));
+  await vi.waitFor(() => expect(target.querySelector('.freshness')?.textContent).toBe('Last synced: 1 h 12 m ago'));
+  expect([...target.querySelectorAll('.freshness time, .row time')].map((time) => [time.textContent, time.getAttribute('title')]))
+    .toEqual([['1 h 12 m ago', '2026-11-26 22:00:00 UTC'], ['1 h 12 m ago', '2026-11-26 22:00:00 UTC']]);
 });
 
 const launchOptions = { launch: { available: true }, copilotAccountId: 'approved-account' };

@@ -5,6 +5,7 @@
   import { marked } from 'marked';
   import type { ApiDto } from '../shared/api/schemas.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from './portal-read.js';
+  import When from './format/When.svelte';
   import IssueTaskLaunch, { type StartAttempt } from './IssueTaskLaunch.svelte';
   import ActiveRuns from './runs/ActiveRuns.svelte';
   import { reasonText } from './runs/labels.js';
@@ -303,7 +304,7 @@
     </div>
     {#if syncNote}<p class="notice" role="status">{syncNote}</p>{/if}
     {#if snapshot?.fetchedAt}
-      <p class="freshness">{snapshot.freshness === 'stale' ? 'Stale snapshot' : 'Last synced'}: <time datetime={snapshot.fetchedAt}>{snapshot.fetchedAt.replace('T', ' ').slice(0, 19)} UTC</time></p>
+      <p class="freshness">{snapshot.freshness === 'stale' ? 'Stale snapshot' : 'Last synced'}: <When at={snapshot.fetchedAt} ago /></p>
     {/if}
     {#if kind === 'runs'}
       {#if runsOffered.get(repo.id) === false}
@@ -341,7 +342,7 @@
                   <span id={`${uid}-issue-${row.key}`}>{row.title}</span>
                 </button>
                 <span class="meta"><span class="metadata-term">Author: </span>{row.author?.displayName ?? 'Unknown author'}</span>
-                <span class="meta"><span class="metadata-term">Opened: </span><time datetime={row.createdAt}>{row.createdAt.slice(0, 10)}</time></span>
+                <span class="meta"><span class="metadata-term">Opened: </span><When at={row.createdAt} ago /></span>
                 <span class="meta"><span class="metadata-term">Assigned to: </span>{row.assignees.map((person) => person.displayName).join(', ') || 'Unassigned'}</span>
                 {#if block}
                   <p class="row-run">

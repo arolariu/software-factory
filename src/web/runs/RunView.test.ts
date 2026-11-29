@@ -595,8 +595,11 @@ it('summarises sessions and the latest activity', async () => {
   })]);
   await expect.element(page.getByText('Sessions: planner ✓ · implementers 2 · reviewer 1')).toBeVisible();
   await expect.element(page.getByText('The reviewer is from the same model family as the implementer.')).toBeVisible();
-  expect(lines(page.getByRole('list', { name: 'Activity' }).getByRole('listitem').elements()))
-    .toEqual(Array.from({ length: 10 }, (_, index) => `2026-11-28 10:${String(11 - index).padStart(2, '0')}:00 UTC Step ${12 - index}`));
+  const entries = page.getByRole('list', { name: 'Activity' }).getByRole('listitem').elements();
+  expect(entries.map((entry) => [entry.querySelector('time')?.getAttribute('title'), entry.querySelector('span')?.textContent]))
+    .toEqual(Array.from({ length: 10 }, (_, index) => [`2026-11-28 10:${String(11 - index).padStart(2, '0')}:00 UTC`, `Step ${12 - index}`]));
+  const time = getComputedStyle(entries[0]!.querySelector('time')!);
+  expect([time.fontFamily.split(',')[0], time.color]).toEqual(['Consolas', 'rgb(83, 91, 118)']);
 });
 
 it('explains a run that cannot be loaded and keeps retrying it', async () => {

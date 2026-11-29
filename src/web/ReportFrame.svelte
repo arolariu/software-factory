@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import When from './format/When.svelte';
   import type { readReport } from './report-read.svelte.js';
   const { title, report, children }: { title: string; report: ReturnType<typeof readReport>; children: Snippet } = $props();
 </script>
@@ -8,7 +9,7 @@
   <div class="report-header">
     <h2 id="report-heading" class="sheet-title">{title}</h2>
     <div class="read-controls">
-      {#if report.checkedAt}<span class="muted">Last read: <time datetime={report.checkedAt}>{report.checkedAt.replace('T', ' ').slice(0, 19)} UTC</time></span>{/if}
+      {#if report.checkedAt}<span class="muted">Last read: <When at={report.checkedAt} ago /></span>{/if}
       <button type="button" onclick={report.refresh} disabled={report.pending}>{report.notice && !report.data ? 'Retry' : 'Refresh'}</button>
     </div>
   </div>

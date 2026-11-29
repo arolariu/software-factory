@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
+  import When from '../format/When.svelte';
   import { requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
 
@@ -346,7 +347,7 @@
                         <strong>{quotaLabels.get(quota.kind)}</strong>
                         <span>{quota.limit === null ? `${quota.used} requests used` : `${quota.used} / ${quota.limit} requests used`}</span>
                         {#if quota.unlimited}<span class="chip">Unlimited</span>{/if}
-                        {#if quota.resetsAt}<span class="muted">Resets <time datetime={quota.resetsAt}>{new Date(quota.resetsAt).toLocaleDateString()}</time></span>{/if}
+                        {#if quota.resetsAt}<span class="muted">Resets <When at={quota.resetsAt} /></span>{/if}
                       </li>
                     {/each}
                   </ul>

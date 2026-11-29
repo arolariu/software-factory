@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { ApiDto } from '../shared/api/schemas.js';
+  import { formatAiCredits } from './format/units.js';
+  import When from './format/When.svelte';
   import { readPortal, requestVersion } from './portal-read.js';
   import { readReport } from './report-read.svelte.js';
   import ReportFrame from './ReportFrame.svelte';
@@ -206,9 +208,9 @@
                     {#if detail.sdkUsage}
                       <p>
                         Last usage sample:
-                        {detail.sdkUsage.nanoAiu === null ? 'AI units not measured' : `${detail.sdkUsage.nanoAiu} nano-AI units`};
+                        {detail.sdkUsage.nanoAiu === null ? 'AI credits not measured' : formatAiCredits(detail.sdkUsage.nanoAiu)};
                         {detail.sdkUsage.premiumRequests === null ? 'premium requests not measured' : `${detail.sdkUsage.premiumRequests} premium requests`}.
-                        <time datetime={detail.sdkUsage.observedAt}>{detail.sdkUsage.observedAt}</time>
+                        <When at={detail.sdkUsage.observedAt} ago />
                       </p>
                     {/if}
                   {:else}

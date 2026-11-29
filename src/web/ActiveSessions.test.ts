@@ -16,6 +16,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (app) await unmount(app);
   app = undefined;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   target.remove();
@@ -58,7 +59,17 @@ it('does not present unavailable session data as an empty queue, and lets users 
   await vi.waitFor(() => expect(target.textContent).toContain('No active sessions'));
 });
 
+it('says how long ago it last read, with the exact UTC time in the title', async () => {
+  vi.setSystemTime(Date.parse('2026-11-28T12:52:07.000Z'));
+  browse('/active-sessions', () => Response.json({ repositories: [], sessions: [] }));
+  await vi.waitFor(() => expect(target.textContent).toContain('No active sessions'));
+  const read = target.querySelector('.read-controls span');
+  expect([read?.textContent, read?.querySelector('time')?.getAttribute('title')])
+    .toEqual(['Last read: 0 s ago', '2026-11-28 12:52:07 UTC']);
+});
+
 it('shows scoped attention and keeps last-good sessions only for transient failures', async () => {
+  vi.setSystemTime(Date.parse('2026-11-28T03:00:00.000Z'));
   let calls = 0;
   const cloud = vi.fn()
     .mockReturnValueOnce(Response.json({ state: 'completed', usage: { unit: 'ai_credits', amount: 0 } }))
@@ -89,9 +100,11 @@ it('shows scoped attention and keeps last-good sessions only for transient failu
   await press('View task');
   await vi.waitFor(() => {
     expect(target.textContent).toContain('Which approach?');
-    expect(target.textContent).toContain('0 nano-AI units');
+    expect(target.textContent).toContain('0 AI credits');
     expect(target.textContent).toContain('1.25 premium requests');
   });
+  const sample = target.querySelector('.inset time');
+  expect([sample?.textContent, sample?.getAttribute('title')]).toEqual(['3 h ago', '2026-11-28 00:00:00 UTC']);
   const handoff = page.getByRole('link', { name: 'Open in GitHub Copilot' });
   await expect.element(handoff).toHaveAttribute('href', 'https://github.com/copilot/tasks/session-fixture');
   expect(cloud).not.toHaveBeenCalled();
@@ -457,9 +470,9 @@ it('shows an unmeasured usage sample as not measured rather than zero', async ()
       sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
     }));
   await press('View task');
-  await vi.waitFor(() => expect(target.textContent).toContain('AI units not measured'));
+  await vi.waitFor(() => expect(target.textContent).toContain('AI credits not measured'));
   expect(target.textContent).toContain('premium requests not measured');
-  expect(target.textContent).not.toMatch(/\b0 (nano-AI units|premium requests)/);
+  expect(target.textContent).not.toMatch(/\b0 (AI credits|premium requests)/);
 });
 
 it('shows a task state it does not know as Unknown state', async () => {
