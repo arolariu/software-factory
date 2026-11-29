@@ -92,20 +92,21 @@
   .brand { display: flex; align-items: center; gap: .55rem; font-weight: 700; white-space: nowrap; }
   .brand svg { width: 30px; height: 30px; padding: 3px; border-radius: var(--radius); background: var(--action); color: var(--surface); }
   nav { display: flex; flex-wrap: wrap; gap: .25rem; }
-  nav a { display: inline-flex; gap: .45rem; align-items: center; min-height: 34px; padding: .25rem .65rem; border-radius: var(--radius); color: var(--muted); text-decoration: none; font-weight: 600; }
+  nav a { display: inline-flex; gap: .45rem; align-items: center; min-height: var(--control); padding: .25rem .65rem; border-radius: var(--radius); color: var(--muted); text-decoration: none; font-weight: 600; }
   nav a svg { width: 16px; height: 16px; flex: none; }
   nav a:hover, nav a[aria-current] { background: var(--selection); color: var(--action-hover); }
   nav a[aria-current] { box-shadow: inset 0 -2px var(--action); }
   .workspace-layout { display: grid; grid-template-columns: 164px minmax(0, 1fr); grid-template-rows: 1fr auto; min-width: 0; }
   .proof-rail { padding: 1rem; background: var(--rail); border-inline-end: 1px solid var(--line); }
-  .rail-note { font-size: .86rem; }
+  .rail-note { font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .rail-note strong { font-weight: 700; }
   .rail-note p { color: var(--muted); margin: .45rem 0 0; }
   .rail-rule { display: block; width: 24px; border-block-start: 2px solid var(--action); margin-block-end: .7rem; }
   footer { grid-area: 2 / 1; display: grid; gap: .4rem; padding: .8rem 1rem; background: var(--rail); border-block-start: 1px solid var(--line); border-inline-end: 1px solid var(--line); }
-  .build-label { color: var(--muted); font-size: .8rem; font-weight: 650; }
-  .build-details { display: flex; flex-wrap: wrap; gap: .25rem .65rem; color: var(--muted); font: .78rem/1.5 var(--mono); overflow-wrap: anywhere; }
+  .build-label { color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
+  .build-details { display: flex; flex-wrap: wrap; gap: .25rem .65rem; color: var(--muted); font: var(--text-label)/1.4 var(--mono); overflow-wrap: anywhere; }
   main { grid-area: 1 / 2 / span 2; padding: clamp(1rem, 2.2vw, 2rem); min-width: 0; }
-  h1 { margin: 0 0 1rem; font-size: clamp(1.5rem, 2.4vw, 1.9rem); font-weight: 700; letter-spacing: -.025em; line-height: 1.2; }
+  h1 { margin: 0 0 1rem; font-size: var(--text-title); font-weight: 680; letter-spacing: -.02em; line-height: 1.25; }
   @media (max-width: 760px) {
     .workspace-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr auto; }
     main { grid-area: 1 / 1; }

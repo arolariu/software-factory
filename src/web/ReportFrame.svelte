@@ -25,6 +25,6 @@
 <style>
   .report-header, .read-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; }
   .report-header { justify-content: space-between; padding: .8rem 1rem; border-bottom: 1px solid var(--line); }
-  .read-controls span { font-size: .86rem; }
+  .read-controls span { font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .state-panel { border-bottom: 1px solid var(--line); }
 </style>

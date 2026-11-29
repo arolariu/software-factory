@@ -170,7 +170,7 @@
       {@const rows = visible.filter((session) => isAttention(session) === priority)}
       {#if rows.length}
         <h3>{priority ? 'Needs attention' : 'Other sessions'}</h3>
-        <ul>
+        <ul class="compact-list">
           {#each rows as session (session.sessionId)}
             {@const owner = session.owner}
             {@const task = owner.kind === 'task' ? owner.taskId : undefined}
@@ -238,8 +238,8 @@
   .filter label { color: var(--muted); font-weight: 600; }
   .attention, .filters { padding: .65rem 1rem; border-bottom: 1px solid var(--line); }
   .attention { background: var(--quiet); }
-  .result-count { margin-inline-start: auto; font-size: .88rem; }
-  h3 { margin: 0; font-size: .94rem; padding: .55rem 1rem; background: var(--rail); }
+  .result-count { margin-inline-start: auto; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  h3 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; padding: .55rem 1rem; background: var(--rail); }
   button.question { color: var(--question); background: var(--question-surface); }
   .blocker { color: var(--question); background: var(--question-surface); }
   button[aria-pressed="true"] { color: var(--action-hover); background: var(--selection); border-color: var(--action); }
@@ -247,7 +247,7 @@
   .cloud-status { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; padding: .2rem .8rem .55rem; }
   ul { margin: 0; padding: 0; list-style: none; }
   li { border-top: 1px solid var(--line); }
-  .session { padding: .55rem 1rem; overflow-wrap: anywhere; }
+  .session { padding: 5px var(--space-4); overflow-wrap: anywhere; }
   .session strong { flex: 1 1 12rem; }
   .inset { margin: 0 1rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
 </style>

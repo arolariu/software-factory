@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import Workbench from './Workbench.svelte';
+import './portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
@@ -77,6 +78,23 @@ it('lists open issues by default and keeps inline evidence inert', async () => {
   expect(target.textContent).not.toContain('Instructions');
   await press('Load more');
   await vi.waitFor(() => expect(target.textContent).toContain('More evidence'));
+});
+
+it('keeps issue rows compact and wraps a long title without sideways scroll', async () => {
+  await page.viewport(1080, 720);
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([
+      issue, { ...issue, key: '43', title: 'Rename the import pipeline stages '.repeat(6) },
+    ]));
+    return new Response(null, { status: 404 });
+  });
+  await vi.waitFor(() => expect(target.querySelectorAll('.records > li')).toHaveLength(2));
+  const rows = [...target.querySelectorAll('.records > li')];
+  expect(rows[0]?.getBoundingClientRect().height).toBeLessThanOrEqual(36); // rows of about 32px
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1080);
+  await page.viewport(390, 720);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
 });
 
 const launchOptions = { launch: { available: true }, copilotAccountId: 'approved-account' };
@@ -484,6 +502,8 @@ it('shows Start run when the issue offers runs', async () => {
   await press('Document startup');
   await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
   await expect.element(page.getByRole('button', { name: 'Configure run' })).toBeVisible();
+  // The issue opened in place is roomy, though the list around it is compact.
+  expect(page.getByRole('button', { name: 'Start run', exact: true }).element().getBoundingClientRect().height).toBeGreaterThanOrEqual(32);
   expect(taskOptions).not.toHaveBeenCalled();
   expect(target.textContent).not.toContain('Start task');
 });

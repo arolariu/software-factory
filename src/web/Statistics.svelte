@@ -69,18 +69,19 @@
 
 <style>
   dl { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem 1.65rem; margin: 0; padding: .8rem 1rem; border-bottom: 1px solid var(--line); background: var(--quiet); }
-  dt { color: var(--muted); font-size: .84rem; font-weight: 600; }
-  dd { margin: 0; font-size: 1.2rem; font-weight: 700; }
+  dt { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  dd { margin: 0; font-size: var(--text-figure); font-weight: 680; line-height: 1.2; }
   p { margin: 0; padding: .4rem 1rem; }
   td, th { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; text-align: left; }
   caption, td, th { padding: .45rem .7rem; }
-  caption { text-align: left; font-weight: 700; }
-  thead { color: var(--muted); background: var(--quiet); font-size: .84rem; }
+  caption { text-align: left; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  thead { color: var(--muted); background: var(--quiet); font-size: var(--text-label); line-height: 1.4; }
+  thead th { font-weight: 650; }
   .statistics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: .8rem; padding: .6rem 1rem 1rem; }
   .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
   .team-runs { margin: 0 1rem 1rem; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
-  .team-runs h3 { margin: 0; padding: .45rem .7rem; font-size: 1em; }
+  .team-runs h3 { margin: 0; padding: .45rem .7rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   .team-runs ul { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0; padding: .45rem .7rem; border-top: 1px solid var(--line); list-style: none; }
   .team-runs li { overflow-wrap: anywhere; }
   meter { display: block; width: 4rem; height: .45rem; }

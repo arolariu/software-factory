@@ -258,7 +258,7 @@
     {#if notice}<p class="muted" role="status">{notice}</p>{/if}
     {#if detail.plan && !detail.pieces.length}
       {@const plan = detail.plan}
-      <div class="part">
+      <div class="part roomy">
         <h4 id={`${uid}-plan`}>
           {`Plan v${plan.revision}`}{#if detail.previousPlan}<span class="muted">{` (v${detail.previousPlan.revision}: changes requested)`}</span>{/if}
         </h4>
@@ -305,7 +305,7 @@
       <div class="part">
         <h4 id={`${uid}-pieces`}>Pieces</h4>
         {#if detail.plan?.documents}{@render planDocuments(detail.plan.documents)}{/if}
-        <ul class="pieces" aria-labelledby={`${uid}-pieces`}>
+        <ul class="pieces compact-list" aria-labelledby={`${uid}-pieces`}>
           {#each detail.pieces as piece (piece.id)}
             {@const state = piece.label ?? pieceStateLabel(piece.state)}
             {@const checks = checksText(piece)}
@@ -405,11 +405,11 @@
 <style>
   .run-view { display: grid; gap: .65rem; margin: 0 1rem .75rem; padding: .75rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
   p { margin: 0; }
-  h3 { flex-basis: 100%; margin: 0; font-size: 1rem; }
-  h4 { margin: 0 0 .35rem; font-size: .94rem; }
+  h3 { flex-basis: 100%; margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  h4 { margin: 0 0 .35rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   .summary, .problem, .buttons, .footer, .pieces li, .plan-pieces li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; }
   .summary { align-items: baseline; }
-  .note { color: var(--muted); font-size: .86rem; }
+  .note { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .attention { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; padding: .45rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--question-surface); color: var(--question); }
   .problem { color: var(--danger); }
   .buttons { gap: .5rem; }
@@ -420,18 +420,18 @@
   .feedback, .confirm { display: grid; gap: .45rem; max-inline-size: 48rem; padding: .65rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
   label { font-weight: 600; }
   textarea { min-block-size: 6rem; padding: .45rem .65rem; border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit; resize: vertical; }
-  textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+  textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
   .pieces, .activity, .live, .findings { margin: 0; padding: 0; list-style: none; }
-  .pieces li { padding-block: .4rem; border-block-start: 1px solid var(--line); }
-  .pieces .findings { flex-basis: 100%; display: grid; gap: .15rem; padding-inline-start: 1rem; color: var(--muted); font-size: .86rem; }
-  .pieces .findings li { padding-block: 0; border: 0; }
+  .pieces li { padding: 5px var(--space-4); border-block-start: 1px solid var(--line); }
+  .pieces .findings { flex-basis: 100%; display: grid; gap: .15rem; padding-inline-start: 1rem; color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .pieces .findings li { padding: 0; border: 0; }
   .piece-title { flex: 1 1 14rem; font-weight: 600; }
   .waiting { color: var(--question); font-weight: 600; }
   .live li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .65rem; }
-  .documents { display: flex; flex-wrap: wrap; gap: .75rem; margin-block-end: .35rem; font-size: .86rem; }
-  .facts { display: inline-flex; flex-wrap: wrap; gap: .25rem; color: var(--muted); font-size: .86rem; }
+  .documents { display: flex; flex-wrap: wrap; gap: .75rem; margin-block-end: .35rem; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .facts { display: inline-flex; flex-wrap: wrap; gap: .25rem; color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .facts > * + *::before { content: '·' / ''; margin-inline-end: .25rem; }
   .footer { justify-content: space-between; padding-block-start: .55rem; border-block-start: 1px solid var(--line); }
-  .activity li { display: flex; flex-wrap: wrap; gap: .1rem .65rem; font-size: .86rem; }
-  .activity time { color: var(--muted); font-family: var(--mono); }
+  .activity li { display: flex; flex-wrap: wrap; gap: .1rem .65rem; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .activity time { color: var(--muted); font: var(--text-label)/1.4 var(--mono); }
 </style>

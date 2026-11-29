@@ -57,7 +57,7 @@
   --motion: 140ms ease-out;
   background: var(--canvas);
   color: var(--ink);
-  font: 14px/1.5 var(--font-ui);
+  font: var(--text-body)/1.4 var(--font-ui);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -65,9 +65,9 @@ body { margin: 0; }
 ::selection { color: var(--ink); background: var(--selection); }
 a { color: var(--link); text-underline-offset: .18em; }
 a:hover { text-decoration-thickness: 2px; }
-:where(a, button, input, select):focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+:where(a, button, input, select):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 :where(button, input, select) {
-  min-height: 34px;
+  min-height: var(--control);
   max-inline-size: 100%;
   border: 1px solid var(--stroke);
   border-radius: var(--radius);
@@ -88,7 +88,7 @@ a:hover { text-decoration-thickness: 2px; }
   align-items: center;
   justify-content: center;
   gap: .45rem;
-  min-height: 34px;
+  min-height: var(--control);
   padding: .3rem .7rem;
   border-radius: var(--radius);
   text-decoration: none;
@@ -102,6 +102,13 @@ a:hover { text-decoration-thickness: 2px; }
 .quiet-action { border-color: transparent; background: transparent; color: var(--action-hover); }
 .danger-action { color: var(--danger); }
 .danger-action:hover:not(:disabled) { background: var(--danger-surface); }
+.compact-list :where(button, .primary, .control-link, .quiet-action) { min-height: var(--target); padding-block: 0; }
+/* After .compact-list, so a roomy region inside a list, like an issue opened in place, keeps its roomy controls. */
+.roomy { font-size: var(--text-roomy); line-height: 1.5; }
+.roomy :where(button, input, select, .primary, .control-link, .quiet-action) { min-height: var(--control-roomy); }
+.roomy :where(button, .primary, .control-link, .quiet-action) { padding-block: .3rem; }
+.roomy :where(p:not(.notice), li) { max-inline-size: 72ch; }
+.roomy :where(td, th) { padding: var(--space-3) var(--space-4); }
 
 .sheet {
   min-width: 0;
@@ -109,7 +116,7 @@ a:hover { text-decoration-thickness: 2px; }
   border: 1px solid var(--line);
   border-radius: var(--radius);
 }
-.sheet-title { margin: 0; font-size: 1.18rem; font-weight: 700; line-height: 1.25; letter-spacing: -.015em; }
+.sheet-title { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
 .muted { color: var(--muted); }
 .chip {
   display: inline-flex;
@@ -121,8 +128,9 @@ a:hover { text-decoration-thickness: 2px; }
   border-radius: var(--radius);
   color: var(--muted);
   background: var(--quiet);
-  font-size: .86rem;
+  font-size: var(--text-label);
   font-weight: 600;
+  line-height: 1.4;
 }
 .state-panel { display: grid; align-content: center; justify-items: start; gap: .65rem; padding: 1.5rem; min-block-size: 9rem; }
 .state-panel p { margin: 0; max-inline-size: 66ch; }

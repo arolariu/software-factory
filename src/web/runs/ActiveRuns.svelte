@@ -51,7 +51,7 @@
 
 <div class="active-runs">
   {#if rows.length}
-    <ul class="runs" aria-label="Active runs">
+    <ul class="runs compact-list" aria-label="Active runs">
       {#each rows as row (row.runId)}
         {@const open = expanded === row.runId}
         <li class:expanded={open}>
@@ -88,13 +88,13 @@
   .runs { margin: 0; padding: 0; list-style: none; }
   .runs li { border-top: 1px solid var(--line); }
   .runs li:first-child { border-top: 0; }
-  .row { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1fr); align-items: center; gap: .4rem .8rem; padding: .5rem 1rem; overflow-wrap: anywhere; }
+  .row { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1fr); align-items: center; gap: .4rem .8rem; padding: 5px var(--space-4); overflow-wrap: anywhere; }
   .title { display: flex; gap: .35rem; align-items: center; min-width: 0; padding-inline: 0 .4rem; border-color: transparent; background: transparent; font-weight: 700; text-align: left; }
   .title span { min-width: 0; overflow-wrap: anywhere; }
-  .title svg { width: 16px; height: 16px; flex: none; color: var(--action); transition: transform 160ms ease-out; }
+  .title svg { width: 16px; height: 16px; flex: none; color: var(--action); transition: transform var(--motion); }
   .title[aria-expanded='true'] svg { transform: rotate(90deg); }
   .expanded { background: var(--selection); }
-  .meta { color: var(--muted); font-size: .86rem; }
+  .meta { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .problem { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .65rem 1rem; color: var(--danger); }
   .problem p, .loading { margin: 0; }
   .loading { padding: .65rem 1rem; }

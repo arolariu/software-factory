@@ -238,7 +238,7 @@
   {/if}
 {/snippet}
 
-<section class="sheet settings" aria-labelledby="management-heading">
+<section class="sheet settings roomy" aria-labelledby="management-heading">
   <div class="settings-head">
     <h2 class="sheet-title" id="management-heading">Factory setup and settings</h2>
     <p class="muted">Manage GitHub sign-in and the repositories this Factory can read.</p>
@@ -429,14 +429,14 @@
 <style>
   .settings { max-inline-size: 52rem; overflow-wrap: anywhere; }
   .settings-head { padding: 1rem 1.25rem; background: var(--quiet); border-radius: var(--radius) var(--radius) 0 0; }
-  h3 { margin: 0 0 .4rem; font-size: 1rem; font-weight: 700; }
+  h3 { margin: 0 0 .4rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   p:not(.notice) { margin: .25rem 0 .65rem; max-inline-size: 68ch; }
   .group { padding: 1rem 1.25rem; border-top: 1px solid var(--line); }
   .account { display: flex; align-items: center; justify-content: space-between; gap: .6rem 1rem; flex-wrap: wrap; }
   .account p:last-child, .settings-head p:last-child { margin-bottom: 0; }
   .controls, form, li { display: flex; flex-wrap: wrap; gap: .5rem; }
   .approval { min-block-size: 9rem; }
-  .device-code { display: inline-block; font: 650 1.18rem/1.5 var(--mono); letter-spacing: .05em; background: var(--selection); border: 1px solid var(--line); border-radius: var(--radius); padding: .3rem .6rem; }
+  .device-code { display: inline-block; font: var(--text-figure)/1.2 var(--mono); font-weight: 650; letter-spacing: .05em; background: var(--selection); border: 1px solid var(--line); border-radius: var(--radius); padding: .3rem .6rem; }
   .policy { margin-block: .2rem .7rem; }
   form { align-items: end; }
   label { display: grid; gap: .25rem; max-inline-size: 100%; color: var(--muted); font-weight: 600; }
@@ -444,7 +444,8 @@
   input { inline-size: 100%; }
   .approval label { max-inline-size: 21rem; margin-block-end: .55rem; }
   ul { margin: .8rem 0 0; padding: 0; list-style: none; }
-  li { align-items: center; border-top: 1px solid var(--line); padding-block: .55rem; }
+  /* Ruled rows span the group; the roomy measure is for running text. */
+  li { align-items: center; border-top: 1px solid var(--line); padding-block: .55rem; max-inline-size: none; }
   .connection-name { flex: 1 1 10rem; }
   .connection-name strong { margin-inline-end: .35rem; }
   .copilot-account { border-top: 1px solid var(--line); margin-block-start: .7rem; padding-block-start: .7rem; }
