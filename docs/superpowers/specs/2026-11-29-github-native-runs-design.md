@@ -79,7 +79,7 @@ The run view shows the plan's summary and pieces, links to `plan.md` and `adr.md
 
 - **approves:** Factory comments on the pull request that the revision was approved in Software Factory, without mentioning Copilot, and starts the pieces;
 - **requests changes:** Factory mentions `@copilot` to revise only the plan documents, quoting the feedback, and the run returns to planning for the next revision;
-- **rejects:** Factory comments that the plan was rejected, leaves the pull request to the developer, and the run ends as rejected.
+- **rejects:** the run ends as rejected and leaves the pull request to the developer. Factory posts nothing: a rejected run is finished, so the engine never acts on it again.
 
 The three-revision limit and the decision rules (a decision names the revision the developer saw) are unchanged.
 
@@ -149,7 +149,7 @@ Every comment carries the existing run marker, so an uncertain comment is reconc
 Migration 011 hasn't shipped, so it changes in place:
 
 - `runs` gains the run's pull request: `pull_number`, `pull_url` and `pull_head_sha`, all null until the planner's pull request is found.
-- `run_plan_revisions` gains `head_sha`, the head commit the plan was read at (null for factory-managed revisions).
+- `run_plan_revisions` gains `head_sha`, the head commit the plan was read at, and `outside_files`, how many files outside the plan documents the pull request changed then (both null for factory-managed revisions).
 - `run_sessions` drops the rule that only implementers can be GitHub-managed, so GitHub-managed planner and reviewer rows can record their tasks.
 - `run_effects.kind` gains `mark_ready`.
 - Pieces in GitHub-managed runs have no sub-issue and no pull request of their own.
@@ -187,7 +187,7 @@ These weren't in the request. Each is a proposal to check:
 1. One `@copilot` mention per piece, in dependency order, rather than one mention for the whole plan, so each piece is reviewed on its own.
 2. Review after every piece, not once at the end.
 3. Reviews are committed as files with a verdict block, because Factory can read a file reliably and the review stays with the pull request.
-4. Factory comments on the pull request when a plan is approved or rejected, without mentioning Copilot, as an audit trail.
+4. Factory comments on the pull request when a plan is approved, without mentioning Copilot, as an audit trail. A rejection posts nothing.
 5. Only the planner model is selectable for GitHub-managed runs.
 6. The old GitHub-managed path (sub-issues and a pull request per piece) is removed, not kept beside the new one. Filing sub-issues stays for factory-managed runs.
 7. Factory checks what each session changed, as described in [What Factory verifies after each session](#what-factory-verifies-after-each-session), and warns or holds rather than trusting the instructions.
