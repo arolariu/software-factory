@@ -46,14 +46,14 @@ async function candidates(ctx: PhaseContext, since: number, pull: PullInfo): Pro
     .filter(({ creatorId, pullNumbers }) => creatorId === run.requesterGithubId && pullNumbers.includes(pull.number));
 }
 
-// The task that took the request up: the running task last updated, when one runs; otherwise the row's own task, once it has
-// changed since the row was reserved; otherwise the task last updated of those that changed since then. A late update of an
-// older task on the pull request so never takes over from the request's own session.
+// The task that took the request up: the running task last updated, when one runs; otherwise the row's own task, once the row
+// has seen it working and it has changed since the row was reserved; otherwise the task last updated of those that changed
+// since then. A late update of an older task so never takes over from the request's session once it was seen working.
 function takenUp(tasks: readonly AgentTask[], row: SessionRecord): AgentTask | null {
   const latest = (among: readonly AgentTask[]) => [...among].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
   const changed = tasks.filter(({ updatedAt }) => updatedAt > row.createdAt);
-  return latest(tasks.filter(({ state }) => busy.has(state))) ??
-    changed.find(({ id }) => id === row.sessionId) ?? latest(changed);
+  const own = row.readMarker === null ? undefined : changed.find(({ id }) => id === row.sessionId);
+  return latest(tasks.filter(({ state }) => busy.has(state))) ?? own ?? latest(changed);
 }
 
 // Follows the Copilot session that an active row's request started; the row's pending turn names the request. GitHub may run
