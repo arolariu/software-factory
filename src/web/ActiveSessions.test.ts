@@ -51,6 +51,15 @@ function row(title: string) {
 const chips = (scope: ParentNode) =>
   [...scope.querySelectorAll('.status')].map((chip) => [chip.textContent, chip.getAttribute('data-family')]);
 
+it('titles the page, and keeps when it was read and Refresh beside the title', async () => {
+  browse('/active-sessions', () => Response.json({ repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }], sessions: [] }));
+  await expect.element(page.getByRole('heading', { level: 1 })).toHaveTextContent('Active Sessions');
+  const header = page.elementLocator(target.querySelector('.page-header') as Element);
+  await expect.element(header.getByText('All repositories', { exact: true })).toBeVisible();
+  await expect.element(header.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  await expect.element(header.getByText(/^Last read: /)).toBeVisible();
+});
+
 it('does not present unavailable session data as an empty queue, and lets users retry', async () => {
   let calls = 0;
   browse('/active-sessions', (url) => {

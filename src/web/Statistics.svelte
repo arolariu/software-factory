@@ -1,12 +1,13 @@
 <script lang="ts">
   import ReportFrame from './ReportFrame.svelte';
   import { readReport } from './report-read.svelte.js';
+  import { pageTitles } from './shell/routes.js';
   const uid = $props.id();
   const report = readReport<'statistics'>('/api/statistics', 'Statistics are unavailable. Try again later.');
   const stats = $derived(report.data);
 </script>
 
-<ReportFrame title="Statistics" {report}>
+<ReportFrame title={pageTitles.statistics} context="All repositories" {report}>
   {#if stats}
     {@const weeks = stats.weekly.toSorted((left, right) => left.weekStart.localeCompare(right.weekStart))}
     {@const largest = Math.max(1, ...stats.repositories.map((repo) => repo.completed))}

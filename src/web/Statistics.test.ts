@@ -53,6 +53,15 @@ async function teamRunLines() {
   return block.getByRole('listitem').elements().map((line) => line.textContent);
 }
 
+it('titles the page, and keeps when it was read and Refresh beside the title', async () => {
+  browse('/statistics', () => Response.json(noTasks));
+  await expect.element(page.getByRole('heading', { level: 1 })).toHaveTextContent('Statistics');
+  const header = page.elementLocator(target.querySelector('.page-header') as Element);
+  await expect.element(header.getByText('All repositories', { exact: true })).toBeVisible();
+  await expect.element(header.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  await expect.element(header.getByText(/^Last read: /)).toBeVisible();
+});
+
 it('reports that statistics are unavailable without displaying zeroes', async () => {
   browse('/statistics', () => new Response(null, { status: 503 }));
   await vi.waitFor(() => expect(target.textContent).toContain('Statistics are unavailable'));

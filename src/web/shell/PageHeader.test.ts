@@ -29,3 +29,11 @@ it('puts the title, the controls, the context and the actions in one row, with t
   expect(Math.max(...middles) - Math.min(...middles)).toBeLessThan(1);
   expect(Math.round(parts.at(-1)?.box.right ?? 0)).toBe(Math.round(row.getBoundingClientRect().right));
 });
+
+it('wraps a long context line instead of scrolling sideways at 320 CSS px', async () => {
+  await page.viewport(320, 640);
+  document.body.append(target);
+  app = mount(PageHeader, { target, props: { title: 'Issues', context: `All repositories · showing ${'catalog_api_'.repeat(5)}` } });
+  await expect.element(page.getByRole('heading', { level: 1, name: 'Issues' })).toBeVisible();
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+});

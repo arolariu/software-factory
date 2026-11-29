@@ -33,27 +33,34 @@ export const railEntries: readonly RailEntry[] = [
   { id: 'settings', label: 'Settings', icon: 'settings', group: 'factory' },
 ];
 
-const page = (id: PageId, rail: RailId | null, title: string, scoped = false): Route =>
-  ({ page: id, rail, title, scoped, connectionId: null, view: null });
-const settings = page('settings', 'settings', 'Settings');
+// Each page's h1, which the document title repeats. The workbench's title is its view's.
+export const pageTitles: Readonly<Record<Exclude<PageId, 'workbench'>, string>> = {
+  'active-sessions': 'Active Sessions', statistics: 'Statistics', settings: 'Settings', overview: 'Overview',
+  skills: 'Skills', 'mcp-servers': 'MCP servers', 'not-found': 'Page not found',
+};
+export const viewTitles: Readonly<Record<WorkbenchView, string>> = { issues: 'Issues', 'pull-requests': 'Pull requests', runs: 'Active runs' };
+
+const page = (id: Exclude<PageId, 'workbench'>, rail: RailId | null, scoped = false): Route =>
+  ({ page: id, rail, title: pageTitles[id], scoped, connectionId: null, view: null });
+const settings = page('settings', 'settings');
 const pages = new Map<string, Route>([
-  ['/active-sessions', page('active-sessions', 'runs', 'Active Sessions', true)],
-  ['/statistics', page('statistics', 'insights', 'Statistics', true)],
+  ['/active-sessions', page('active-sessions', 'runs', true)],
+  ['/statistics', page('statistics', 'insights', true)],
   ['/setup', settings],
   ['/settings', settings],
   ['/settings/factory', settings],
   ['/settings/copilot', settings],
   ['/settings/repository', settings],
-  ['/overview', page('overview', 'overview', 'Overview')],
-  ['/settings/skills', page('skills', 'skills', 'Skills')],
-  ['/settings/mcp-servers', page('mcp-servers', 'mcp-servers', 'MCP servers')],
+  ['/overview', page('overview', 'overview')],
+  ['/settings/skills', page('skills', 'skills')],
+  ['/settings/mcp-servers', page('mcp-servers', 'mcp-servers')],
 ]);
-const notFound = page('not-found', null, 'Page not found');
-const views = new Map<string, Pick<Route, 'rail' | 'title'> & { view: WorkbenchView }>([
-  ['issues', { view: 'issues', rail: 'issues', title: 'Issues' }],
-  ['tasks', { view: 'issues', rail: 'issues', title: 'Issues' }],
-  ['pull-requests', { view: 'pull-requests', rail: 'pull-requests', title: 'Pull requests' }],
-  ['runs', { view: 'runs', rail: 'runs', title: 'Active runs' }],
+const notFound = page('not-found', null);
+const views = new Map<string, Pick<Route, 'rail'> & { view: WorkbenchView }>([
+  ['issues', { view: 'issues', rail: 'issues' }],
+  ['tasks', { view: 'issues', rail: 'issues' }],
+  ['pull-requests', { view: 'pull-requests', rail: 'pull-requests' }],
+  ['runs', { view: 'runs', rail: 'runs' }],
 ]);
 const workbenchPath = /^\/connections(?:\/([^/]+)(?:\/([^/]+))?)?$/;
 const connectionPattern = new RegExp(`^${opaqueIdSegment}$`);
@@ -76,7 +83,7 @@ export function routeOf(url: URL): Route {
   const view = match && views.get(name);
   const connectionId = segment === undefined ? null : decodeConnection(segment);
   if (!view || (segment !== undefined && connectionId === null)) return { ...notFound };
-  return { page: 'workbench', rail: view.rail, title: view.title, scoped: false, connectionId, view: view.view };
+  return { page: 'workbench', rail: view.rail, title: viewTitles[view.view], scoped: false, connectionId, view: view.view };
 }
 
 const narrowed = (path: string, scope: string | null) => scope === null ? path : `${path}?repo=${encodeURIComponent(scope)}`;

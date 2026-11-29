@@ -947,6 +947,22 @@ it('tells the shell about each view it moves to', async () => {
   expect(seen).toEqual(['/connections/r.1/pull-requests?state=active']);
 });
 
+it('titles the page by its view', async () => {
+  const connections = Promise.withResolvers<Response>();
+  browse('/connections/r.1/issues?state=open', (url) => url === '/api/connections' ? connections.promise : Response.json(snapshot([])),
+    () => Response.json({ items: [], nextCursor: null }));
+  const title = page.getByRole('heading', { level: 1 });
+  await expect.element(title).toHaveTextContent('Issues');
+  await expect.element(page.getByText('All repositories', { exact: true })).toBeVisible();
+  connections.resolve(Response.json({ items: [repo] }));
+  await expect.element(page.getByText('All repositories · showing Factory', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Manage connections' })).not.toBeInTheDocument();
+  await page.getByRole('link', { name: 'Active PRs' }).click();
+  await expect.element(title).toHaveTextContent('Pull requests');
+  await page.getByRole('link', { name: 'Active runs' }).click();
+  await expect.element(title).toHaveTextContent('Active runs');
+});
+
 it('does not show an empty repo when access cannot be verified', async () => {
   browse('/', (path) => path === '/api/connections' ? Response.json({ items: [repo] })
     : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 }));

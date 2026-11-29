@@ -1,30 +1,26 @@
 <script lang="ts">
   import PageHeader from './PageHeader.svelte';
-  import { railEntries, type RailId } from './routes.js';
+  import { pageTitles, railEntries, type RailId } from './routes.js';
 
   type Placeholder = 'overview' | 'skills' | 'mcp-servers' | 'not-found';
   const { page, hrefs }: { page: Placeholder; hrefs: Record<RailId, string> } = $props();
-  const copy: Record<Placeholder, { title: string; heading: string; text: string; links: readonly RailId[] }> = {
+  const copy: Record<Placeholder, { heading: string; text: string; links: readonly RailId[] }> = {
     overview: {
-      title: 'Overview',
       heading: "The Overview isn't here yet",
       text: "It will show what needs you, what's moving and what it cost, once runs are tracked across repositories. Until then, Runs lists the sessions that need you, and Insights shows outcomes and credits.",
       links: ['runs', 'insights'],
     },
     skills: {
-      title: 'Skills',
       heading: "Skills aren't available yet",
       text: "The skill store, where you'll keep the skills that runs on your own compute receive, isn't on this instance yet.",
       links: ['settings'],
     },
     'mcp-servers': {
-      title: 'MCP servers',
       heading: "MCP servers aren't available yet",
       text: "The MCP server store, where you'll keep the tool servers that runs on your own compute receive, isn't on this instance yet.",
       links: ['settings'],
     },
     'not-found': {
-      title: 'Page not found',
       heading: "There's no page at this address",
       text: 'Check the link, or choose a page from the rail.',
       links: ['issues'],
@@ -34,7 +30,7 @@
   const shown = $derived(copy[page]);
 </script>
 
-<PageHeader title={shown.title} />
+<PageHeader title={pageTitles[page]} />
 <div class="sheet state-panel">
   <p class="state-heading">{shown.heading}</p>
   <p class="muted">{shown.text}</p>

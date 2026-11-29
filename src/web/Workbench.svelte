@@ -12,6 +12,8 @@
   import RunLaunch from './runs/RunLaunch.svelte';
   import { readRuns } from './runs/run-api.js';
   import { useShell } from './shell/context.js';
+  import PageHeader from './shell/PageHeader.svelte';
+  import { viewTitles } from './shell/routes.js';
 
   type Connection = ApiDto<'connections'>['items'][number];
   type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;
@@ -266,14 +268,8 @@
   {:else}<div class="description">{@html providerMarkup(body)}</div>{/if}
 {/snippet}
 
-<section class="workbench sheet" aria-labelledby="repository-heading">
-  <div class="heading">
-    <div>
-      <h2 class="sheet-title" id="repository-heading">Repositories</h2>
-      <p class="muted">Triage issues and review pull requests across your connected repositories.</p>
-    </div>
-    <a class="control-link" href="/settings/factory">Manage connections</a>
-  </div>
+<PageHeader title={viewTitles[kind]} context={selected ? `All repositories · showing ${selected.name}` : 'All repositories'} />
+<section class="workbench sheet">
   {#if repos.length}
     <nav aria-label="Repositories" class="repos">
       {#each repos as repo (repo.id)}
@@ -413,8 +409,7 @@
 </section>
 
 <style>
-  .heading, .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: .8rem var(--space-4); border-bottom: 1px solid var(--line); }
-  .heading p { margin: .25rem 0 0; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: .8rem var(--space-4); border-bottom: 1px solid var(--line); }
   nav, .actions, .badges { display: flex; flex-wrap: wrap; gap: .3rem .5rem; align-items: center; }
   .repos { padding: .5rem var(--space-4); background: var(--quiet); border-bottom: 1px solid var(--line); }
   nav a { display: inline-flex; gap: .4rem; align-items: center; padding: .35rem .55rem; min-height: var(--control); color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }

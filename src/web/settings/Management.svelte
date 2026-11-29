@@ -5,6 +5,8 @@
   import When from '../format/When.svelte';
   import { requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
+  import PageHeader from '../shell/PageHeader.svelte';
+  import { pageTitles } from '../shell/routes.js';
 
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
   type RunDefaults = ApiDto<'runDefaults'>;
@@ -239,11 +241,8 @@
   {/if}
 {/snippet}
 
-<section class="sheet settings roomy" aria-labelledby="management-heading">
-  <div class="settings-head">
-    <h2 class="sheet-title" id="management-heading">Factory setup and settings</h2>
-    <p class="muted">Manage GitHub sign-in and the repositories this Factory can read.</p>
-  </div>
+<PageHeader title={pageTitles.settings} context="Sign-in, repository connections, Copilot and team runs" />
+<section class="sheet settings roomy">
   {#if message}<p class="notice" role="alert">{message}</p>{/if}
   {#if flow}
     {@const current = flow}
@@ -429,12 +428,12 @@
 
 <style>
   .settings { max-inline-size: 52rem; overflow-wrap: anywhere; }
-  .settings-head { padding: 1rem 1.25rem; background: var(--quiet); border-radius: var(--radius) var(--radius) 0 0; }
   h3 { margin: 0 0 .4rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   p:not(.notice) { margin: .25rem 0 .65rem; max-inline-size: 68ch; }
-  .group { padding: 1rem 1.25rem; border-top: 1px solid var(--line); }
+  .group { padding: 1rem 1.25rem; }
+  .group + .group { border-top: 1px solid var(--line); }
   .account { display: flex; align-items: center; justify-content: space-between; gap: .6rem 1rem; flex-wrap: wrap; }
-  .account p:last-child, .settings-head p:last-child { margin-bottom: 0; }
+  .account p:last-child { margin-bottom: 0; }
   .controls, form, li { display: flex; flex-wrap: wrap; gap: .5rem; }
   .approval { min-block-size: 9rem; }
   .device-code { display: inline-block; font: var(--text-figure)/1.2 var(--mono); font-weight: 650; letter-spacing: .05em; background: var(--selection); border: 1px solid var(--line); border-radius: var(--radius); padding: .3rem .6rem; }
@@ -456,5 +455,5 @@
   .team-runs select, .team-runs button, .run-defaults select, .run-defaults button { justify-self: start; }
   .run-defaults form p { margin: 0; }
   .team-runs button, .run-defaults button { margin-block-start: .35rem; }
-  @media (max-width: 480px) { .settings-head, .group { padding-inline: .85rem; } }
+  @media (max-width: 480px) { .group { padding-inline: .85rem; } }
 </style>

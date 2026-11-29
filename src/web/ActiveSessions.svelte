@@ -5,6 +5,7 @@
   import { readPortal, requestVersion } from './portal-read.js';
   import { readReport } from './report-read.svelte.js';
   import ReportFrame from './ReportFrame.svelte';
+  import { pageTitles } from './shell/routes.js';
   import { agentStatus, taskStatus } from './status/families.js';
   import StatusChip from './status/StatusChip.svelte';
 
@@ -128,7 +129,7 @@
   }
 </script>
 
-<ReportFrame title="Active Sessions" {report}>
+<ReportFrame title={pageTitles['active-sessions']} context="All repositories" {report}>
   {#if results}
     <div class="attention" role="group" aria-label="Attention filters">
       {#each counts as { state, count } (state)}

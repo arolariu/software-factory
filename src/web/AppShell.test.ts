@@ -78,10 +78,11 @@ it.each([
   ['/settings/skills', 'Skills', 'Skills'],
   ['/settings/mcp-servers', 'MCP servers', 'MCP servers'],
   ['/nowhere', null, 'Page not found'],
-] as const)('marks the rail entry for %s and titles the document', async (path, entry, title) => {
+] as const)('marks the rail entry for %s, and titles the page and the document', async (path, entry, title) => {
   show(path);
   await expect.element(rail()).toBeVisible();
   expect(current()).toEqual(entry ? [entry] : []);
+  await expect.poll(() => page.getByRole('heading', { level: 1 }).elements().map((heading) => heading.textContent)).toEqual([title]);
   await expect.poll(() => document.title).toBe(`${title} · Software Factory`);
 });
 

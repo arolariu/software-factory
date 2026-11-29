@@ -81,6 +81,13 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response, copilot?:
   return wire;
 }
 
+it('titles the page Settings, and says what it holds', async () => {
+  signedInOwner();
+  mountSetup();
+  await expect.element(page.getByRole('heading', { level: 1 })).toHaveTextContent('Settings');
+  await expect.element(page.getByText('Sign-in, repository connections, Copilot and team runs', { exact: true })).toBeVisible();
+});
+
 it('links Copilot separately and shows models and account quota in their reported units', async () => {
   let linked = false;
   let samples = 0;
