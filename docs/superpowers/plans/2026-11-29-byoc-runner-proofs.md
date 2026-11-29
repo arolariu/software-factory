@@ -35,7 +35,7 @@ A failed proof changes the design before those plans are written (Task 13).
 
   | Crate | Pin | Crate | Pin |
   | --- | --- | --- | --- |
-  | `copilot-sdk` | `=2.0.4`, `default-features = false` | `iroh` | `=1.5.0` |
+  | `copilot-sdk` | `=2.0.4`, `default-features = false`, `features = ["runtime"]` | `iroh` | `=1.5.0` |
   | `bollard` | `=0.21.1` | `gix` | `=0.91.0`, `default-features = false`, with `blocking-http-transport-reqwest-rust-tls` and `worktree-mutation` |
   | `tokio` | `=1.54.1` | `clap` | `=4.6.10` |
   | `serde` | `=1.0.229` | `serde_json` | `=1.0.154` |
@@ -47,6 +47,8 @@ A failed proof changes the design before those plans are written (Task 13).
   | `directories` | `=6.0.0` | `reqwest` | `=0.13.5` |
   | `getrandom` | `=0.4.3` | `uuid` | `=1.29.3` |
   | `rustix` | `=1.1.6`, Unix only | `tempfile` | `=3.27.0`, tests only |
+
+  copilot-sdk needs its `runtime` feature, because only `Client::start` presents the connection token that `RuntimeConnection::Tcp` needs; `Client::from_streams` can't send one. On Linux that feature links the system's OpenSSL 3, so Linux builds need its development files. Windows uses SChannel, and macOS uses rustls.
 
 - **Tests.**
   - Unit tests live in a sibling `tests.rs` per module, as in `src-tauri`. For example, `mod tests;` in `src/engine.rs` loads `src/engine/tests.rs`.
@@ -101,7 +103,7 @@ A failed proof changes the design before those plans are written (Task 13).
 - Create `scripts/test-byoc.sh`.
 - Modify:
   - `.gitignore`: add `/src-byoc/target/`;
-  - `README.md`: add a "BYOC runner (development)" section with the prerequisites (Rust 1.95 or later, a Docker-compatible engine, and git 2.31 or later) and `bash scripts/test-byoc.sh`.
+  - `README.md`: add a "BYOC runner (development)" section with the prerequisites (Rust 1.95 or later, a Docker-compatible engine, git 2.31 or later, and on Linux the OpenSSL 3 development files) and `bash scripts/test-byoc.sh`.
 
 **Interfaces — Produces:**
 
