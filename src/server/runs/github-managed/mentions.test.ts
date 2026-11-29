@@ -26,7 +26,7 @@ const implement = (attempt: number) =>
   ({ role: 'implementer', pieceId: 'p1', subject: `mention:implement:p1:${attempt}`, body: '@copilot Implement piece p1.' }) as const;
 const rowOf = (posted: Posted) => (posted as Exclude<Posted, { status: 'pending' }>).row;
 
-// A GitHub-managed run with the plan's pieces, whose planner opened Copilot's draft pull request #43.
+// A GitHub-managed run with the plan's pieces, whose planner's session opened Copilot's draft pull request #43 and has ended.
 async function fixture() {
   const db = new SQLite(':memory:');
   databases.push(db);
@@ -43,7 +43,8 @@ async function fixture() {
   const runner = createEffectsRunner({ effects, store, now });
   const ctx = (): PhaseContext =>
     ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
-  ports.copilot.openPull({ closes: 42, files: { 'docs/plans/issue-42/plan.md': '# Plan' } });
+  const { taskId } = ports.copilot.openPull({ closes: 42, files: { 'docs/plans/issue-42/plan.md': '# Plan' } });
+  ports.copilot.task(taskId, 'idle');
   const { number, url, headSha } = ports.state.pulls[0]!;
   store.setPull(run.id, { number, url, headSha });
   const pull = (await ports.github.pull(number))!;
@@ -65,7 +66,62 @@ it("posts a mention with the run's marker on the pull request from a reserved ro
     { id: '9001', issueNumber: 43, authorLogin: 'alice', body: `@copilot Implement piece p1.\n\n${marker(run.id, request.subject)}` },
   ]);
   expect(effects.find(run.id, 'post_comment', request.subject)).toMatchObject({ pieceId: 'p1', state: 'confirmed', providerRef: '9001' });
-  expect(ports.calls).toEqual(['github.createComment']);
+  // Before it posts, the mention looks for a session running on the pull request.
+  expect(ports.calls).toEqual(['tasks.tasksSince', 'github.createComment']);
+});
+
+it('waits to post while a Copilot session runs on the pull request', async () => {
+  for (const state of ['in_progress', 'waiting_for_user'] as const) {
+    const { clock, ctx, ports, run, store, pull } = await fixture();
+    const request = implement(1);
+    // The request is reserved, but GitHub rate-limits its post. Before the post is retried, a session starts on the pull
+    // request, or one waits there for the requester.
+    ports.fault('github.createComment', 'rate_limit');
+    expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
+    const reserved = store.activeSession(run.id, 'implementer', 'p1')!;
+    clock.now += 5_000;
+    const session = ports.copilot.newTask(43, state);
+    expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
+    expect(ports.state.comments).toEqual([]);
+    expect(store.activeSession(run.id, 'implementer', 'p1')).toBeUndefined();
+    expect(store.sessions(run.id)).toEqual([expect.objectContaining({ id: reserved.id, active: false, pendingTurnId: null })]);
+
+    // Once that session ends, the mention is posted from a new row.
+    clock.now += 60_000;
+    ports.copilot.task(session, 'idle');
+    const posted = await mention(ctx(), pull, request);
+    expect(posted).toEqual({
+      status: 'sent', row: expect.objectContaining({ pendingTurnId: request.subject, active: true, createdAt: clock.now }),
+    });
+    expect(rowOf(posted).id).not.toBe(reserved.id);
+    expect(ports.state.comments).toEqual([expect.objectContaining({ body: expect.stringContaining(marker(run.id, request.subject)) })]);
+  }
+});
+
+it("leaves another request's row as it is while a mention waits", async () => {
+  const { ctx, ports, run, store, pull } = await fixture();
+  // The first request's session runs when a second request for the piece comes.
+  const first = rowOf(await mention(ctx(), pull, implement(1)));
+  ports.copilot.newTask(43, 'in_progress');
+  expect(await mention(ctx(), pull, implement(2))).toEqual({ status: 'pending' });
+  expect(store.sessions(run.id)).toEqual([first]);
+});
+
+it('keeps a mention that may have been posted when a session starts', async () => {
+  const { clock, ctx, ports, run, runner, store, pull } = await fixture();
+  const request = implement(1);
+  // GitHub posts the mention, but the response is lost, and Copilot takes the mention up before reconciliation confirms it.
+  ports.fault('github.createComment', 'lose');
+  expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  clock.now += 5_000;
+  ports.copilot.newTask(43, 'in_progress');
+  expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx())).resolves.toEqual([]);
+  expect(await mention(ctx(), pull, request)).toEqual({ status: 'sent', row });
+  expect(store.sessions(run.id)).toEqual([row]);
+  expect(ports.state.comments).toHaveLength(1);
 });
 
 it('repeats a pending mention from the same row without posting twice', async () => {

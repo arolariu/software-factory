@@ -16,6 +16,8 @@ const discoveryWindowMs = 300_000;
 // request's sessions is among them, and a new task is listed. Every read costs calls against the requester's hourly budget.
 const recentTasks = 3;
 const busy = new Set<AgentTaskState>(['queued', 'in_progress']);
+// A session waiting for the requester still holds the pull request: a new mention could read as the answer it waits for.
+const running = new Set<AgentTaskState>([...busy, 'waiting_for_user']);
 const failedStates = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
 const notTakenUp = "Copilot didn't start on the request within 10 minutes";
 
@@ -27,8 +29,8 @@ function recentTaskIds(rows: readonly SessionRecord[]): string[] {
   return [...new Set(recorded.map(({ sessionId }) => sessionId as string))].slice(0, recentTasks);
 }
 
-// The tasks that may hold the request's session: the run's recent tasks, read again, and the requester's tasks listed since the
-// row was reserved. Each counts once, as its latest read, and only when it is the requester's task on the run's pull request.
+// The tasks that may hold a session on the pull request: the run's recent tasks, read again, and the requester's tasks listed
+// since `since`. Each counts once, as its latest read, and only when it is the requester's task on the run's pull request.
 async function candidates(ctx: PhaseContext, since: number, pull: PullInfo): Promise<AgentTask[]> {
   const { run, store, ports: { tasks } } = ctx;
   const reads: AgentTask[] = [];
@@ -89,4 +91,11 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const ended = row.readMarker !== null || pull.headSha !== row.headSha || lapsed;
   record(ended ? { turnEndedAt: row.turnEndedAt ?? ctx.now() } : {});
   return ended ? { kind: 'ended' } : { kind: 'working' };
+}
+
+// Whether a Copilot session runs on the pull request, or waits there for the requester. It looks among the tasks that
+// progressOf would read for a request reserved with the run's latest row, or reserved now when the run has none.
+export async function sessionRunning(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
+  const latest = ctx.store.sessions(ctx.run.id).findLast(({ workMode }) => workMode === 'github_managed');
+  return (await candidates(ctx, latest?.createdAt ?? ctx.now(), pull)).some(({ state }) => running.has(state));
 }

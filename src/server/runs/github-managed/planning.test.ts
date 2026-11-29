@@ -429,7 +429,8 @@ it('asks Copilot on the existing pull request when planning is retried', async (
   await tick();
   const subject = 'mention:replan:2';
   expect(posted(subject)).toEqual([`${replanMention({ issueNumber: 42 })}\n\n${marker(run.id, subject)}`]);
-  expect(ports.calls).toEqual(['github.pull', 'github.createComment']);
+  // Before it posts, the mention looks for a session running on the pull request, starting with the planner's task.
+  expect(ports.calls).toEqual(['github.pull', 'tasks.task', 'tasks.tasksSince', 'github.createComment']);
   expect(planner()).toMatchObject({ pendingTurnId: subject, model: 'auto', headSha: head() });
   expect(effects.find(run.id, 'assign_copilot', 'assign:plan:2')).toBeUndefined();
 
@@ -437,6 +438,42 @@ it('asks Copilot on the existing pull request when planning is retried', async (
   await work(taskId, { [adrPath]: `${adr}\n\nPaging first was considered.` });
   expect(store.revisions(run.id)).toEqual([expect.objectContaining({ revision: 1, plan, headSha: head() })]);
   expect(current().state).toBe('awaiting_approval');
+});
+
+it('a retry after the take-up limit waits for a late session to end before asking again', async () => {
+  const { clock, ports, run, store, tick, current, planner, planned, posted, requestChanges, retryPlanning } = fixture();
+  await planned();
+  requestChanges('Leave paging for later.');
+  await tick();
+  expect(posted('mention:revise:2')).toHaveLength(1);
+  // No session takes the request up within 10 minutes.
+  clock.now += takeUpMs;
+  await tick();
+  expect(current()).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: "Copilot didn't start on the request within 10 minutes",
+  });
+
+  // Copilot then takes it up late. Twenty minutes on, while that session still runs, the developer retries planning: nothing is
+  // posted, and no row is reserved, tick after tick.
+  clock.now += 60_000;
+  const late = ports.copilot.newTask(43, 'in_progress');
+  clock.now += 20 * 60_000;
+  retryPlanning();
+  await tick();
+  clock.now += 30_000;
+  await tick();
+  expect(posted('mention:revise:3')).toEqual([]);
+  expect(store.sessions(run.id)).toHaveLength(2);
+  expect(current().state).toBe('planning');
+
+  // Once the late session ends, the revision is asked for again, from a new row.
+  clock.now += 120_000;
+  ports.copilot.task(late, 'idle');
+  await tick();
+  expect(posted('mention:revise:3')).toEqual([
+    `${reviseMention({ issueNumber: 42, feedback: 'Leave paging for later.' })}\n\n${marker(run.id, 'mention:revise:3')}`,
+  ]);
+  expect(planner()).toMatchObject({ pendingTurnId: 'mention:revise:3', createdAt: clock.now });
 });
 
 it('accepts a plan fixed by hand before Copilot was asked to fix it', async () => {
@@ -481,6 +518,82 @@ it('names the problem at the head in a pending plan fix, and never withdraws one
   expect(posted(subject)).toHaveLength(1);
   expect(store.revisions(run.id)).toEqual([expect.objectContaining({ revision: 1, plan, headSha: head() })]);
   expect(current().state).toBe('awaiting_approval');
+});
+
+// The planner's session ends without a plan while the developer's own session on the pull request waits for them, so the fix
+// of the plan waits too. Returns the developer's task with the fixture.
+async function fixWaiting() {
+  const setup = fixture();
+  const { clock, ports, tick, opened } = setup;
+  const taskId = await opened({ [adrPath]: adr });
+  clock.now += 30_000;
+  const theirs = ports.copilot.newTask(43, 'waiting_for_user');
+  clock.now += 30_000;
+  ports.copilot.task(taskId, 'idle');
+  await tick();
+  return { ...setup, theirs };
+}
+
+it("waits for a session on the pull request before asking to fix the plan, then names the head's problem", async () => {
+  const { clock, ports, run, store, tick, current, planner, posted, theirs } = await fixWaiting();
+  expect(ports.state.comments).toEqual([]);
+  expect(current()).toMatchObject({ state: 'planning', planCorrectionUsed: true });
+  // The developer answers, and their session works on: still nothing is posted, and no row is reserved.
+  clock.now += 30_000;
+  ports.copilot.task(theirs, 'in_progress');
+  await tick();
+  expect(ports.state.comments).toEqual([]);
+  expect(store.sessions(run.id)).toEqual([expect.objectContaining({ active: false })]);
+
+  // Their session leaves a plan without its block and ends. The fix names that problem, from a new row.
+  clock.now += 60_000;
+  ports.copilot.commit(43, { [planPath]: '# Plan\n\nThe pieces follow.' });
+  ports.copilot.task(theirs, 'idle');
+  await tick();
+  expect(posted('mention:plan-fix:2')).toEqual([
+    `${planFixMention({ issueNumber: 42, problem: 'NO_PLAN_BLOCK' })}\n\n${marker(run.id, 'mention:plan-fix:2')}`,
+  ]);
+  expect(planner()).toMatchObject({ pendingTurnId: 'mention:plan-fix:2', createdAt: clock.now });
+});
+
+it('needs no plan fix once the session it waited for wrote a valid plan', async () => {
+  const { clock, ports, run, store, tick, current, planner, theirs } = await fixWaiting();
+  clock.now += 60_000;
+  const headSha = ports.copilot.commit(43, { [planPath]: planDocument(plan) });
+  ports.copilot.task(theirs, 'idle');
+  await tick();
+  expect(ports.state.comments).toEqual([]);
+  expect(store.revisions(run.id)).toEqual([expect.objectContaining({ revision: 1, plan, headSha })]);
+  expect(current()).toMatchObject({ state: 'awaiting_approval', planCorrectionUsed: false });
+  expect(planner()).toBeUndefined();
+});
+
+it('asks to fix a revised plan, not to revise it again, when the fix waits', async () => {
+  const { clock, ports, run, tick, current, planned, posted, requestChanges } = fixture();
+  const taskId = await planned();
+  requestChanges('Leave paging for later.');
+  await tick();
+  // The revision's session works while the developer's own session on the pull request comes to wait for them.
+  clock.now += 30_000;
+  ports.copilot.task(taskId, 'in_progress');
+  await tick();
+  const theirs = ports.copilot.newTask(43, 'waiting_for_user');
+  // The revision's session leaves a plan without pieces and ends, so the fix waits.
+  clock.now += 60_000;
+  ports.copilot.commit(43, { [planPath]: planDocument({ summary: revised.summary, pieces: [] }) });
+  ports.copilot.task(taskId, 'idle');
+  await tick();
+  expect(ports.state.comments).toHaveLength(1);
+  expect(current()).toMatchObject({ state: 'planning', planCorrectionUsed: true, pendingFeedback: 'Leave paging for later.' });
+
+  // Once their session ends, the fix is asked for under the subject it waited with.
+  clock.now += 60_000;
+  ports.copilot.task(theirs, 'idle');
+  await tick();
+  expect(posted('mention:plan-fix:3')).toEqual([
+    `${planFixMention({ issueNumber: 42, problem: 'PLAN_PIECE_COUNT' })}\n\n${marker(run.id, 'mention:plan-fix:3')}`,
+  ]);
+  expect(ports.state.comments).toHaveLength(2);
 });
 
 it('holds the run when GitHub refuses a request', async () => {

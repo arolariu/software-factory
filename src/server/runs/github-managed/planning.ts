@@ -6,7 +6,7 @@ import { verifiedSessionUrl } from '../session-url.js';
 import type { EffectKind, Plan, PullInfo, RunRecord, RunState, SessionRecord } from '../types.js';
 import { progressOf, takeUpMs } from './copilot-sessions.js';
 import { classifyChanges, documentPaths, readPlan } from './documents.js';
-import { autoModel, mention, requestEffect, reserve, retire } from './mentions.js';
+import { mention, requestEffect, reserve, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
 
 // A planner waiting for the requester leaves its run in needs_attention, where planning still follows it.
@@ -34,17 +34,21 @@ function giveUp(ctx: PhaseContext, row: SessionRecord, code: string, note: strin
   });
 }
 
-// The planner's next request, numbered by its attempt: Copilot's assignment to the parent issue while the run has no pull
-// request, then a mention on it, to revise the plan with the requester's feedback or to write it again.
-function begin(ctx: PhaseContext, pull: PullInfo | null): SessionRecord {
-  const { run } = ctx;
-  const k = plannerRows(ctx) + 1;
-  const subject = pull === null ? `assign:plan:${k}`
-    : run.pendingFeedback === null ? `mention:replan:${k}` : `mention:revise:${k}`;
+// Reserves the planner's assignment of Copilot to the parent issue, its request while the run has no pull request.
+function assignment(ctx: PhaseContext): SessionRecord {
   return reserve(ctx, {
-    role: 'planner', pieceId: null, subject, model: pull === null ? run.planner.model : autoModel,
-    headSha: pull?.headSha ?? null,
+    role: 'planner', pieceId: null, subject: `assign:plan:${plannerRows(ctx) + 1}`, model: ctx.run.planner.model, headSha: null,
   });
+}
+
+// The subject of the planner's next mention on the pull request, numbered by its attempt: a fix of the plan once it was found
+// missing or invalid, a revision with the requester's feedback, or the plan written again. mention() reserves the row once it
+// posts, so a mention that waits for a running session leaves no row and keeps its subject.
+function nextMention(ctx: PhaseContext): string {
+  const { planCorrectionUsed, pendingFeedback } = ctx.run;
+  const k = plannerRows(ctx) + 1;
+  if (planCorrectionUsed) return `mention:plan-fix:${k}`;
+  return pendingFeedback === null ? `mention:replan:${k}` : `mention:revise:${k}`;
 }
 
 // Performs an effect of the assignment and reports whether it confirmed. A refused one ends the request and holds the run.
@@ -58,8 +62,9 @@ async function performed(ctx: PhaseContext, row: SessionRecord, kind: EffectKind
 
 // Assigns Copilot to the parent issue with the planner's instructions and model. Copilot already assigned there starts no new
 // task, so it is unassigned first, but never once the run's own assignment was attempted: that may have landed.
-async function assign(ctx: PhaseContext, row: SessionRecord, subject: string): Promise<void> {
+async function assign(ctx: PhaseContext, row: SessionRecord): Promise<void> {
   const { run, effects, ports: { github } } = ctx;
+  const subject = row.pendingTurnId as string;
   const unassign = subject.replace('assign:', 'unassign:');
   const assigned = async () =>
     (await github.issue(run.parentIssueNumber))?.assigneeLogins.some((login) => isCopilotLogin(login)) === true;
@@ -88,7 +93,7 @@ async function post(ctx: PhaseContext, pull: PullInfo, subject: string, body: st
 // Asks Copilot on the pull request, with the mention's body built afresh each time. A plan fix names the problem with the plan
 // at the head. A plan that reads valid there by now needs no fix while the request was never attempted; once it was, the
 // ledger never posts it again, so any problem's body will do.
-async function ask(ctx: PhaseContext, row: SessionRecord, pull: PullInfo, subject: string): Promise<void> {
+async function ask(ctx: PhaseContext, pull: PullInfo, subject: string): Promise<void> {
   const { run } = ctx;
   const issueNumber = run.parentIssueNumber;
   if (subject.startsWith('mention:revise:')) {
@@ -96,7 +101,7 @@ async function ask(ctx: PhaseContext, row: SessionRecord, pull: PullInfo, subjec
   }
   if (subject.startsWith('mention:replan:')) return post(ctx, pull, subject, replanMention({ issueNumber }));
   const read = await readPlan(ctx, pull.headSha);
-  if (read.ok && !ctx.effects.attempted(ctx, 'post_comment', subject)) return accept(ctx, row, pull, read.plan);
+  if (read.ok && !ctx.effects.attempted(ctx, 'post_comment', subject)) return accept(ctx, pull, read.plan);
   await post(ctx, pull, subject, planFixMention({ issueNumber, problem: read.ok ? 'PLAN_FILE_MISSING' : read.problem }));
 }
 
@@ -127,15 +132,16 @@ async function discover(ctx: PhaseContext, row: SessionRecord): Promise<{ row: S
 }
 
 // The plan becomes the next revision, read at the head, with how many files outside the plan documents the pull request
-// changes; the run then awaits approval.
-async function accept(ctx: PhaseContext, row: SessionRecord, pull: PullInfo, plan: Plan): Promise<void> {
+// changes. The planner's request ends, if it has a row, and the run awaits approval.
+async function accept(ctx: PhaseContext, pull: PullInfo, plan: Plan): Promise<void> {
   const { run, store } = ctx;
   const { files } = await ctx.ports.github.pullFiles(pull.number);
   const outsideFiles = classifyChanges(files, run.parentIssueNumber).other.length;
   store.atomic(() => {
     store.appendRevision(run.id, plan, { headSha: pull.headSha, outsideFiles });
     recordHead(ctx, pull);
-    retire(ctx, row);
+    const row = store.activeSession(run.id, 'planner', null);
+    if (row !== undefined) retire(ctx, row);
     store.transition(run.id, planningStates, 'awaiting_approval', cleared);
   });
 }
@@ -149,20 +155,21 @@ async function planChanged(ctx: PhaseContext, row: SessionRecord, pull: PullInfo
 }
 
 // Reads the plan at the head once the request's session ended. A revise request whose session left plan.md as it was gives no
-// revision. A missing or invalid plan gets one request to fix it, posted at once; a second problem holds the run.
+// revision. A missing or invalid plan gets one request to fix it, asked for at once; a second problem holds the run. Once the
+// run is planning with its correction used, nextMention names the fix, so the fix keeps its subject while it waits to be
+// posted.
 async function conclude(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<void> {
   const { run, store } = ctx;
   if ((row.pendingTurnId as string).startsWith('mention:revise:') && !(await planChanged(ctx, row, pull))) {
     return giveUp(ctx, row, 'PLAN_UNCHANGED', null);
   }
   const read = await readPlan(ctx, pull.headSha);
-  if (read.ok) return accept(ctx, row, pull, read.plan);
+  if (read.ok) return accept(ctx, pull, read.plan);
   if (run.planCorrectionUsed) return giveUp(ctx, row, 'PLAN_INVALID', planProblemNote(read.problem));
   const subject = `mention:plan-fix:${plannerRows(ctx) + 1}`;
   store.atomic(() => {
     retire(ctx, row);
     store.transition(run.id, planningStates, 'planning', { ...cleared, planCorrectionUsed: true });
-    reserve(ctx, { role: 'planner', pieceId: null, subject, model: autoModel, headSha: pull.headSha });
   });
   await post(ctx, pull, subject, planFixMention({ issueNumber: run.parentIssueNumber, problem: read.problem }));
 }
@@ -187,13 +194,14 @@ export const githubPlanning: Phase = async (ctx) => {
   const watched = await watchPull(ctx);
   if (watched.status === 'settled') return;
   const pull = watched.status === 'open' ? watched.pull : null;
-  const row = ctx.store.activeSession(ctx.run.id, 'planner', null) ?? begin(ctx, pull);
+  const row = ctx.store.activeSession(ctx.run.id, 'planner', null);
+  if (row === undefined) return pull === null ? assign(ctx, assignment(ctx)) : ask(ctx, pull, nextMention(ctx));
   const subject = row.pendingTurnId as string;
   const { kind } = requestEffect(subject);
   const requestedAt = ctx.effects.confirmedAt(ctx, kind, subject);
   if (requestedAt === null) {
     // A mention's row is only ever reserved once the run has its pull request.
-    return kind === 'assign_copilot' ? assign(ctx, row, subject) : ask(ctx, row, pull as PullInfo, subject);
+    return kind === 'assign_copilot' ? assign(ctx, row) : ask(ctx, pull as PullInfo, subject);
   }
   if (pull !== null) return follow(ctx, row, pull);
   const found = await discover(ctx, row);
