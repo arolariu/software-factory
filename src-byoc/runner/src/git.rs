@@ -13,10 +13,13 @@ use std::{
     collections::HashSet,
     env,
     ffi::OsStr,
-    fs, io,
+    fmt::{self, Write as _},
+    fs,
+    io::{self, Read},
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::atomic::AtomicBool,
+    thread,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -47,6 +50,13 @@ const NO_HOOKS: &str = "no-hooks";
 const MAX_GIT_ENTRIES: usize = 200_000;
 /// The largest file under a checkout's `.git` that gitoxide may read whole during a copy.
 const MAX_GIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// The most text an error message holds when it's built from gitoxide's errors or the host git's
+/// output, which can quote whatever the agent wrote, such as a whole ref.
+const MAX_ERROR_TEXT: usize = 4096;
+/// What ends an error message cut at [`MAX_ERROR_TEXT`].
+const TRUNCATED: &str = "… (truncated)";
+/// The most that the runner keeps of what the host's git prints on each stream.
+const MAX_GIT_OUTPUT: u64 = 64 * 1024;
 
 /// The only environment variables that the host's git inherits.
 #[cfg(windows)]
@@ -252,10 +262,11 @@ fn seed_push_repo(
     base: ObjectId,
 ) -> Result<(), GitError> {
     let failed = |err: gix::Error| {
-        GitError::Gitoxide(format!(
-            "could not seed the push repository: {}",
-            describe(&err)
-        ))
+        gitoxide_error(
+            &Secrets::default(),
+            "could not seed the push repository",
+            &err,
+        )
     };
     let push_repo = gix::ThreadSafeRepository::init_opts(
         &paths.push_repo,
@@ -535,14 +546,32 @@ pub fn copy_new_objects(
     base_commit: &str,
     limits: PushLimits,
 ) -> Result<Copied, GitError> {
-    check_checkout(&paths.checkout)?;
+    copy_new_objects_within(
+        paths,
+        session_branch,
+        base_commit,
+        limits,
+        MAX_GIT_FILE_BYTES,
+    )
+}
+
+/// [`copy_new_objects`], allowing files that gitoxide reads whole up to `max_file_bytes`.
+fn copy_new_objects_within(
+    paths: &SessionPaths,
+    session_branch: &str,
+    base_commit: &str,
+    limits: PushLimits,
+    max_file_bytes: u64,
+) -> Result<Copied, GitError> {
+    check_checkout_within(&paths.checkout, MAX_GIT_ENTRIES, max_file_bytes)?;
     let branch = branch_ref(session_branch)?;
     let base = object_id(base_commit)?;
     let failed = |err: gix::Error| {
-        GitError::Gitoxide(format!(
-            "could not copy the session's commits: {}",
-            describe(&err)
-        ))
+        gitoxide_error(
+            &Secrets::default(),
+            "could not copy the session's commits",
+            &err,
+        )
     };
     let checkout = open_checkout(&paths.checkout, limits).map_err(failed)?;
     let push_repo = gix::open::Options::isolated()
@@ -584,10 +613,11 @@ pub fn copy_new_objects(
 /// commit: gitoxide peels tags without a limit, and checks no object against its ID.
 fn session_head(checkout: &gix::Repository, branch: &FullName) -> Result<ObjectId, GitError> {
     let failed = |err: gix::Error| {
-        GitError::Gitoxide(format!(
-            "could not read the session branch: {}",
-            describe(&err)
-        ))
+        gitoxide_error(
+            &Secrets::default(),
+            "could not read the session branch",
+            &err,
+        )
     };
     // gitoxide has no lookup of one exact loose ref: every lookup tries the exact name, loose then
     // packed, and guesses at others only when it's missing (gix-ref `store/file/find.rs:146-212`),
@@ -718,10 +748,11 @@ impl Copier<'_> {
     /// Writes an object that [`Self::read`] checked.
     fn write(&self, id: ObjectId, kind: Kind, data: &[u8]) -> Result<(), GitError> {
         self.target.objects.write_buf(kind, data).map_err(|err| {
-            GitError::Gitoxide(format!(
-                "could not write {id} into the push repository: {}",
-                describe(&err)
-            ))
+            gitoxide_error(
+                &Secrets::default(),
+                &format!("could not write {id} into the push repository"),
+                &err,
+            )
         })?;
         Ok(())
     }
@@ -774,10 +805,11 @@ impl Copier<'_> {
 }
 
 fn read_failed(err: gix::Error) -> GitError {
-    GitError::Gitoxide(format!(
-        "could not read the checkout's objects: {}",
-        describe(&err)
-    ))
+    gitoxide_error(
+        &Secrets::default(),
+        "could not read the checkout's objects",
+        &err,
+    )
 }
 
 fn corrupt(id: ObjectId, kind: Kind) -> GitError {
@@ -841,37 +873,105 @@ pub fn push(
         .arg(push_repo)
         .args(["push", "--porcelain", "--no-verify", url])
         .arg(format!("{head}:{branch}"))
-        .env("GIT_CONFIG_COUNT", config.len().to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("GIT_CONFIG_COUNT", config.len().to_string());
     for (index, (key, value)) in config.iter().enumerate() {
         command
             .env(format!("GIT_CONFIG_KEY_{index}"), key)
             .env(format!("GIT_CONFIG_VALUE_{index}"), value);
     }
 
-    let output = command
-        .output()
+    let (status, stdout, stderr) = run_keeping_output(&mut command)
         .map_err(|err| GitError::HostGit(format!("could not run git push: {err}")))?;
-    let stdout = secrets.redact(&String::from_utf8_lossy(&Zeroizing::new(output.stdout)));
-    let stderr = secrets.redact(&String::from_utf8_lossy(&Zeroizing::new(output.stderr)));
-    if let Some(reason) = rejection(&stdout) {
-        return Err(GitError::Rejected(reason));
+    if let Some(reason) = rejection(stdout.whole_lines()) {
+        return Err(GitError::Rejected(bounded_text(&secrets, |out| {
+            write_lossy(out, reason)
+        })));
     }
-    if !output.status.success() {
-        return Err(GitError::Push(stderr.trim().to_owned()));
+    if !status.success() {
+        return Err(GitError::Push(bounded_text(&secrets, |out| {
+            stderr.write_to(out)
+        })));
     }
     Ok(())
 }
 
 /// git's reason from the first porcelain line that starts with `!`: `!`, a tab, `<from>:<to>`, a
 /// tab, then the summary and the reason.
-fn rejection(porcelain: &str) -> Option<String> {
-    porcelain.lines().find_map(|line| {
-        let rest = line.strip_prefix('!')?;
-        let reason = rest.splitn(3, '\t').nth(2).unwrap_or(rest);
-        Some(reason.trim().to_owned())
+fn rejection(porcelain: &[u8]) -> Option<&[u8]> {
+    porcelain.split(|byte| *byte == b'\n').find_map(|line| {
+        let rest = line.strip_prefix(b"!")?;
+        let reason = rest.splitn(3, |byte| *byte == b'\t').nth(2).unwrap_or(rest);
+        Some(reason.trim_ascii())
     })
+}
+
+/// The first [`MAX_GIT_OUTPUT`] bytes of a stream, and whether it held more.
+struct Kept {
+    bytes: Zeroizing<Vec<u8>>,
+    cut: bool,
+}
+
+impl Kept {
+    /// The bytes up to the end of the last whole line, if the stream was cut: a line cut short
+    /// might end in part of a secret, which redaction can't recognize.
+    fn whole_lines(&self) -> &[u8] {
+        if !self.cut {
+            return &self.bytes;
+        }
+        let end = self
+            .bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |newline| newline + 1);
+        &self.bytes[..end]
+    }
+
+    /// Writes the whole lines as text, trimmed, failing if the stream held more.
+    fn write_to(&self, out: &mut Bounded) -> fmt::Result {
+        write_lossy(out, self.whole_lines().trim_ascii())?;
+        if self.cut { Err(fmt::Error) } else { Ok(()) }
+    }
+}
+
+/// Runs `command`, keeping the first [`MAX_GIT_OUTPUT`] bytes of each stream that it prints.
+fn run_keeping_output(command: &mut Command) -> io::Result<(ExitStatus, Kept, Kept)> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let stderr = thread::spawn(move || keep_first(stderr));
+    let stdout = keep_first(stdout);
+    let stderr = stderr
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("reading git's errors panicked")));
+    let status = child.wait()?;
+    Ok((status, stdout?, stderr?))
+}
+
+/// Reads `stream` to its end, keeping only its first [`MAX_GIT_OUTPUT`] bytes: git never blocks on
+/// a full pipe, and the runner never holds more.
+fn keep_first(mut stream: impl Read) -> io::Result<Kept> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    stream
+        .by_ref()
+        .take(MAX_GIT_OUTPUT)
+        .read_to_end(&mut bytes)?;
+    let cut = io::copy(&mut stream, &mut io::sink())? > 0;
+    Ok(Kept { bytes, cut })
+}
+
+/// Writes `bytes` as text, with U+FFFD for each run that isn't UTF-8, as
+/// `String::from_utf8_lossy` does, without building the whole string first.
+fn write_lossy(out: &mut Bounded, bytes: &[u8]) -> fmt::Result {
+    for chunk in bytes.utf8_chunks() {
+        out.write_str(chunk.valid())?;
+        if !chunk.invalid().is_empty() {
+            out.write_char(char::REPLACEMENT_CHARACTER)?;
+        }
+    }
+    Ok(())
 }
 
 /// Reads `git --version` output, such as `git version 2.47.1.windows.2`, as `(2, 47, 1)`.
@@ -888,22 +988,26 @@ pub fn parse_git_version(output: &str) -> Option<(u32, u32, u32)> {
 
 /// The version of the git on `PATH`, which pushes.
 pub fn host_git_version() -> Result<(u32, u32, u32), GitError> {
-    let output = inherited_git_command()
-        .arg("--version")
-        .output()
+    let (status, stdout, stderr) = run_keeping_output(inherited_git_command().arg("--version"))
         .map_err(|err| GitError::HostGit(format!("could not run git: {err}")))?;
-    let printed = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() {
-        return Err(GitError::HostGit(format!(
-            "git --version failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+    if !status.success() {
+        return Err(GitError::HostGit(bounded_text(
+            &Secrets::default(),
+            |out| {
+                out.write_str("git --version failed: ")?;
+                stderr.write_to(out)
+            },
         )));
     }
+    let printed = String::from_utf8_lossy(&stdout.bytes);
     parse_git_version(&printed).ok_or_else(|| {
-        GitError::HostGit(format!(
-            "could not read git's version from {:?}",
-            printed.trim()
-        ))
+        GitError::HostGit(bounded_text(&Secrets::default(), |out| {
+            write!(
+                out,
+                "could not read git's version from {:?}",
+                printed.trim()
+            )
+        }))
     })
 }
 
@@ -928,6 +1032,7 @@ fn object_id(hex: &str) -> Result<ObjectId, GitError> {
 }
 
 /// The token and its Base64 header form, to remove from anything captured before it's used.
+#[derive(Default)]
 struct Secrets<'a> {
     token: Option<&'a str>,
     /// `base64("x-access-token:" + token)`, for an `Authorization: Basic` header.
@@ -950,35 +1055,116 @@ impl<'a> Secrets<'a> {
         Secrets { token, basic }
     }
 
-    fn redact(&self, text: &str) -> String {
-        let mut text = text.to_owned();
-        for secret in [self.basic.as_deref().map(String::as_str), self.token]
+    /// The Base64 form first: it's the longer one.
+    fn all(&self) -> Vec<&str> {
+        [self.basic.as_deref().map(String::as_str), self.token]
             .into_iter()
             .flatten()
-        {
-            text = text.replace(secret, "***");
-        }
-        text
+            .collect()
     }
 }
 
-fn gitoxide_error(secrets: &Secrets, action: &str, err: &gix::Error) -> GitError {
-    GitError::Gitoxide(secrets.redact(&format!("{action}: {}", describe(err))))
+/// Text written up to `limit` bytes, cut on a character boundary. Past the limit it refuses
+/// everything, so whatever formats into it stops instead of building the rest.
+struct Bounded {
+    text: String,
+    limit: usize,
+    cut: bool,
 }
 
-/// An error and its causes, on one line, skipping a cause that the line already holds.
-fn describe(err: &(dyn std::error::Error + 'static)) -> String {
-    let mut described = err.to_string();
+impl Bounded {
+    fn new(limit: usize) -> Bounded {
+        Bounded {
+            text: String::new(),
+            limit,
+            cut: false,
+        }
+    }
+}
+
+impl fmt::Write for Bounded {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.cut {
+            return Err(fmt::Error);
+        }
+        let room = self.limit - self.text.len();
+        if text.len() <= room {
+            self.text.push_str(text);
+            return Ok(());
+        }
+        let mut end = room;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.text.push_str(&text[..end]);
+        self.cut = true;
+        Err(fmt::Error)
+    }
+}
+
+/// The text that `write` makes, at most [`MAX_ERROR_TEXT`] bytes of it, with every secret
+/// replaced by `***`. Past the bound, or if `write` fails because its text was cut short, it ends
+/// with [`TRUNCATED`], after a cut on a character boundary. Writing stops shortly after the bound,
+/// so the rest is never built. Secrets are replaced before the cut: one that starts before the
+/// cut is whole in what was kept.
+fn bounded_text(secrets: &Secrets, write: impl FnOnce(&mut Bounded) -> fmt::Result) -> String {
+    let secrets = secrets.all();
+    let longest = secrets.iter().map(|secret| secret.len()).max().unwrap_or(0);
+    // Room for a secret that starts just before the cut, and for a character cut short.
+    let mut kept = Bounded::new(MAX_ERROR_TEXT + longest + 4);
+    let failed = write(&mut kept).is_err();
+    let text = kept.text.as_str();
+    let mut bounded = String::with_capacity(MAX_ERROR_TEXT + TRUNCATED.len());
+    let mut cut = kept.cut || failed;
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let (piece, used) = match secrets.iter().find(|secret| rest.starts_with(**secret)) {
+            Some(secret) => ("***", secret.len()),
+            None => {
+                let next = rest.chars().next().map_or(1, char::len_utf8);
+                (&rest[..next], next)
+            }
+        };
+        if at >= MAX_ERROR_TEXT || bounded.len() + piece.len() > MAX_ERROR_TEXT {
+            cut = true;
+            break;
+        }
+        bounded.push_str(piece);
+        at += used;
+    }
+    if cut {
+        bounded.push_str(TRUNCATED);
+    }
+    bounded
+}
+
+/// A gitoxide error, after `action`, as [`bounded_text`] with `secrets` makes it.
+fn gitoxide_error(
+    secrets: &Secrets,
+    action: &str,
+    err: &(dyn std::error::Error + 'static),
+) -> GitError {
+    GitError::Gitoxide(bounded_text(secrets, |out| {
+        write!(out, "{action}: ")?;
+        describe(out, err)
+    }))
+}
+
+/// Writes an error and its causes on one line, skipping a cause that the line already holds.
+fn describe(out: &mut Bounded, err: &(dyn std::error::Error + 'static)) -> fmt::Result {
+    write!(out, "{err}")?;
     let mut source = err.source();
     while let Some(cause) = source {
-        let cause_text = cause.to_string();
-        if !described.contains(&cause_text) {
-            described.push_str(": ");
-            described.push_str(&cause_text);
+        let mut cause_text = Bounded::new(out.limit);
+        // An error only means that the cause was cut, and then it can't fit anyway.
+        let _ = write!(cause_text, "{cause}");
+        if !out.text.contains(cause_text.text.as_str()) {
+            write!(out, ": {}", cause_text.text)?;
         }
         source = cause.source();
     }
-    described
+    Ok(())
 }
 
 /// Makes sure `git_home` holds an empty global configuration file and an empty hook directory.

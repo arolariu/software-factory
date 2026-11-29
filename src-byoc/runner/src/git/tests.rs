@@ -1,4 +1,5 @@
 use std::{
+    fmt::Write as _,
     fs,
     net::TcpListener,
     path::{Path, PathBuf},
@@ -11,9 +12,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use tempfile::TempDir;
 
 use super::{
-    Cloned, Copied, GitError, MAX_GIT_ENTRIES, MAX_GIT_FILE_BYTES, Protocol, PushLimits,
-    check_checkout, check_checkout_within, clone, copy_new_objects, git_command, object_id,
-    parse_git_version, prepare_git_home, push, session_branch,
+    Cloned, Copied, GitError, MAX_ERROR_TEXT, MAX_GIT_ENTRIES, MAX_GIT_FILE_BYTES, Protocol,
+    PushLimits, Secrets, TRUNCATED, bounded_text, check_checkout, check_checkout_within, clone,
+    copy_new_objects, copy_new_objects_within, git_command, object_id, parse_git_version,
+    prepare_git_home, push, session_branch,
 };
 use crate::{
     paths::{SessionPaths, session_paths},
@@ -876,6 +878,55 @@ fn reports_a_deleted_session_branch_instead_of_a_look_alike() {
     assert!(deleted(&result), "{result:?}");
 }
 
+/// Asserts that `message` holds no more than the bound, and ends with the marker that says so.
+fn assert_cut_short(message: &str) {
+    assert!(
+        message.len() <= MAX_ERROR_TEXT + TRUNCATED.len(),
+        "the message is {} bytes",
+        message.len()
+    );
+    assert!(
+        message.ends_with(TRUNCATED),
+        "the message ends {:?}",
+        message.get(message.len().saturating_sub(40)..)
+    );
+}
+
+#[test]
+fn bounds_an_error_that_quotes_an_unparseable_session_ref() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let max_file_bytes = 64 * 1024;
+    // gitoxide quotes a loose ref that it can't parse in its error, whole.
+    let unparseable = "not a ref ".repeat(max_file_bytes / 10 + 1);
+    fs::write(
+        fixture
+            .paths
+            .checkout
+            .join(format!(".git/refs/heads/{BRANCH}")),
+        &unparseable[..max_file_bytes],
+    )
+    .unwrap();
+    let paths = fixture.paths.clone();
+
+    let result = without_hanging(move || {
+        copy_new_objects_within(
+            &paths,
+            BRANCH,
+            &base,
+            PushLimits::default(),
+            max_file_bytes as u64,
+        )
+    });
+
+    assert!(
+        matches!(result, Err(GitError::Gitoxide(_))),
+        "{:?}",
+        result.as_ref().map(|_| ())
+    );
+    assert_cut_short(&result.unwrap_err().to_string());
+}
+
 #[test]
 fn refuses_a_multi_pack_index_that_names_a_pack_outside_dot_git() {
     let fixture = Fixture::new();
@@ -1117,4 +1168,26 @@ fn errors_never_contain_the_token() {
             );
         }
     }
+}
+
+#[test]
+fn redacts_the_token_before_cutting_an_error_short() {
+    let token = SecretToken::new("not-a-real-repository-token".to_owned(), 3600);
+    let secrets = Secrets::new(Some(&token));
+    // The token starts 5 bytes before the cut, and ends after it.
+    let printed = format!(
+        "{}{}{}",
+        "x".repeat(MAX_ERROR_TEXT - 5),
+        token.expose(),
+        "y".repeat(100)
+    );
+
+    let message = bounded_text(&secrets, |out| out.write_str(&printed));
+
+    assert_cut_short(&message);
+    assert!(
+        !message.contains(&token.expose()[..5]),
+        "the cut left part of the token: {:?}",
+        message.get(message.len().saturating_sub(40)..)
+    );
 }
