@@ -56,6 +56,7 @@ function fixtures() {
   const repositories = {
     closeIssue: vi.fn(() => ({ issue: { ...issue, state: 'closed' as const } })),
     connections: vi.fn(() => ({ items: [] })),
+    checkAccess: vi.fn(() => ({ items: [] })),
     issues: vi.fn(() => ({ freshness: 'not_synced' as const, items: null, nextCursor: null, fetchedAt: null })),
     issue: vi.fn(() => ({
       issue, description: { format: 'text' as const, content: 'Details' }, fields: [], related: [],
@@ -275,6 +276,21 @@ it('returns stable task and Sync receipts delegated to the durable ports, then d
   f.operations.authorizeEffect.mockImplementationOnce(() => { throw new ApiFailure('ACCESS_DENIED'); });
   expect((await post()).statusCode).toBe(403);
   expect(f.tasks.start).toHaveBeenCalledTimes(2);
+});
+
+it('checks access only as a verified command', async () => {
+  const f = fixtures();
+  const app = await server(f);
+  const post = (payload: object, requestHeaders: Record<string, string> = headers) =>
+    app.inject({ method: 'POST', url: '/api/access-checks', headers: requestHeaders, payload });
+  expect((await post({}, { cookie })).statusCode).toBe(403);
+  const all = await post({});
+  expect(all.statusCode).toBe(200);
+  expect(all.json()).toEqual({ items: [] });
+  expect(f.repositories.checkAccess).toHaveBeenLastCalledWith(requester, null);
+  await post({ connectionId: 'c' });
+  expect(f.repositories.checkAccess).toHaveBeenLastCalledWith(requester, 'c');
+  expect((await post({ connectionId: 'c', extra: true })).statusCode).toBe(400);
 });
 
 it('requires confirmation and delegates stale question and normalized-request conflicts', async () => {

@@ -1,0 +1,105 @@
+import { expect, it, vi } from 'vitest';
+import type { ApiDto } from '../../shared/api/schemas.js';
+import type { Requester } from '../http/portal-modules.js';
+import { ApiFailure } from '../http/problems.js';
+import { createAccessChecks } from './access-checks.js';
+import type { RepositoryAccess } from './provider.js';
+
+type Connection = ApiDto<'connections'>['items'][number];
+const requester = { id: 'user' };
+const minute = 60_000;
+const listed = (id: string, access: Connection['access'], state: Connection['state'] = 'connected'): Connection => ({
+  id, repoId: `repo-${id}`, name: `org/${id}`, provider: 'github', host: 'github.com',
+  repositoryUrl: `https://github.com/org/${id}`, accountLabel: 'me', state, access,
+});
+
+// The requester's connections: a was checked a minute ago, b twenty minutes ago and c never. Each resolves at its own
+// generation, and the connections listed after a check show what it recorded.
+function world(extra: Connection[] = []) {
+  const items = [listed('a', 'checked'), listed('b', 'unchecked'), listed('c', 'unchecked'), ...extra];
+  const checkedAt: Record<string, number> = { a: 1_800_000 - minute, b: 1_800_000 - 20 * minute };
+  const generations: Record<string, number> = { a: 1, b: 2, c: 3 };
+  const record = (id: string, change: Partial<Connection>) => {
+    const index = items.findIndex((item) => item.id === id);
+    items[index] = { ...items[index]!, ...change };
+  };
+  const ports = {
+    connections: vi.fn(() => ({ items: [...items] })),
+    resolve: vi.fn((id: string): RepositoryAccess | undefined => ({
+      id, repoId: `repo-${id}`, generation: generations[id] ?? 1, grantId: `grant-${id}`, provider: 'github',
+      repositoryId: id, scope: 'org', target: { host: 'github.com', scope: 'org', project: null, name: id },
+    })),
+    checkedAt: vi.fn((id: string) => checkedAt[id] ?? null),
+    verify: vi.fn(async (_connection: RepositoryAccess, _requester: Requester) => undefined),
+    deny: vi.fn((id: string) => record(id, { state: 'needs_auth', access: 'denied' })),
+    recordVerification: vi.fn((id: string) => record(id, { access: 'checked' })),
+    now: () => 1_800_000,
+  };
+  const verified = () => ports.verify.mock.calls.map(([{ id }]) => id);
+  return { ports, verified, checkAccess: createAccessChecks(ports) };
+}
+
+it("checks only connections that weren't checked recently", async () => {
+  const { ports, verified, checkAccess } = world();
+  const answer = await checkAccess(requester, null);
+  expect(verified()).toEqual(['b', 'c']);
+  expect(ports.recordVerification.mock.calls).toEqual([['b', requester, 2], ['c', requester, 3]]);
+  expect(answer).toEqual({ items: [listed('a', 'checked'), listed('b', 'checked'), listed('c', 'checked')] });
+});
+
+it('checks a named connection whatever its age', async () => {
+  const { ports, verified, checkAccess } = world();
+  await checkAccess(requester, 'a');
+  expect(verified()).toEqual(['a']);
+  expect(ports.recordVerification).toHaveBeenCalledExactlyOnceWith('a', requester, 1);
+});
+
+it('marks a denied repository, and leaves a failed check as it was', async () => {
+  const { ports, checkAccess } = world();
+  ports.verify.mockImplementation(async ({ id }) => {
+    throw new ApiFailure(id === 'b' ? 'ACCESS_DENIED' : 'PROVIDER_ERROR');
+  });
+  const answer = await checkAccess(requester, null);
+  expect(ports.verify).toHaveBeenCalledTimes(2);
+  expect(ports.deny).toHaveBeenCalledExactlyOnceWith('b', requester, 2);
+  expect(ports.recordVerification).not.toHaveBeenCalled();
+  expect(answer.items.map(({ id, access }) => [id, access])).toEqual([['a', 'checked'], ['b', 'denied'], ['c', 'unchecked']]);
+});
+
+it('skips denied and removing connections', async () => {
+  const { verified, checkAccess } = world([listed('d', 'denied', 'needs_auth'), listed('e', 'unchecked', 'removing')]);
+  await checkAccess(requester, null);
+  expect(verified()).toEqual(['b', 'c']);
+});
+
+it("refuses a connection that isn't the requester's", async () => {
+  const { ports, checkAccess } = world();
+  await expect(checkAccess(requester, 'missing')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(ports.resolve).not.toHaveBeenCalled();
+  expect(ports.verify).not.toHaveBeenCalled();
+});
+
+it('checks connections concurrently', async () => {
+  const { ports, checkAccess } = world();
+  const release: (() => void)[] = [];
+  ports.verify.mockImplementation(() => new Promise((resolve) => { release.push(() => resolve(undefined)); }));
+  const checking = checkAccess(requester, null);
+  await vi.waitFor(() => expect(ports.verify).toHaveBeenCalledTimes(2));
+  release.forEach((done) => done());
+  await checking;
+  expect(ports.recordVerification).toHaveBeenCalledTimes(2);
+});
+
+it("keeps checking the others when a connection can't be resolved", async () => {
+  const { ports, verified, checkAccess } = world([listed('d', 'unchecked')]);
+  const resolve = ports.resolve.getMockImplementation()!;
+  ports.resolve.mockImplementation((id) => {
+    if (id === 'b') throw new Error('Unreadable connection');
+    return id === 'c' ? undefined : resolve(id);
+  });
+  const answer = await checkAccess(requester, null);
+  expect(verified()).toEqual(['d']);
+  expect(ports.recordVerification).toHaveBeenCalledExactlyOnceWith('d', requester, 1);
+  expect(ports.deny).not.toHaveBeenCalled();
+  expect(answer.items.map(({ access }) => access)).toEqual(['checked', 'unchecked', 'unchecked', 'checked']);
+});

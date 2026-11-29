@@ -303,6 +303,12 @@ export function createIdentity({ db, vault, origin, registry, redeem, refresh, n
       };
     },
     markConnectionVerified: store.markConnectionVerified,
+    // When the connection's access was last verified for its current generation; null if it never was, or it's denied.
+    accessCheckedAt(connectionId: string, requester: Requester): number | null {
+      const row = getConnection(connectionId, requester.id);
+      if (!row || row.verified_generation !== row.generation || row.denied_at !== null) return null;
+      return row.access_verified_at;
+    },
     connections(requester: Requester): ApiDto<'connections'> {
       return {
         items: store.listConnections(requester.id).map((row) => {

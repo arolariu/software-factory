@@ -418,7 +418,7 @@ const teamRunPlan: Plan = {
 };
 
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
-// open and #19 closed; every other GitHub read answers 404.
+// open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
 async function teamRunPortal(settings: () => TeamRunSettings) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
   const data = openDatabase(join(root, 'factory.sqlite'));
@@ -426,8 +426,16 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true }]);
+  const verification = new Map<string, unknown>([
+    ['/repos/me/disposable', { id: 91, name: 'disposable', owner: { id: 42, login: 'me' } }],
+    ['/user/installations', {
+      installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } }],
+    }],
+    ['/user/installations/13/repositories', { repositories: [{ id: 91 }] }],
+  ]);
   const transport = vi.fn<typeof fetch>(async (url) => {
     const path = new URL(String(url)).pathname;
+    if (verification.has(path)) return Response.json(verification.get(path));
     const [, number, comments] = /^\/repositories\/91\/issues\/(17|19)(\/comments)?$/.exec(path) ?? [];
     if (number === undefined) return new Response('', { status: 404 });
     if (comments) return Response.json([]);
@@ -547,6 +555,28 @@ it('names the run on issue rows and details where runs are offered, and reads ru
     expect((await server.inject({ url: `/api/operations/${operationId}`, headers })).json())
       .toEqual({ id: operationId, kind: 'plan_decision', state: 'completed', problemCode: null });
     expect((await server.inject({ url: '/api/operations/unknown', headers })).statusCode).toBe(404);
+  } finally {
+    await world.close();
+  }
+});
+
+it("checks a lapsed repository's access and brings it back", async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, data } = world;
+    const read = async (url: string) => (await server.inject({ url, headers })).json();
+    data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(connection.id);
+    expect((await read('/api/connections')).items).toMatchObject([{ id: connection.id, access: 'unchecked' }]);
+    expect(await read('/api/active-sessions')).toEqual({
+      repositories: [], sessions: [],
+      unchecked: [{ id: connection.repoId, connectionId: connection.id, name: 'disposable', provider: 'github' }],
+    });
+    const checked = await server.inject({ method: 'POST', url: '/api/access-checks', headers, payload: {} });
+    expect(checked.statusCode).toBe(200);
+    expect(checked.json().items).toMatchObject([{ id: connection.id, access: 'checked' }]);
+    expect(await read('/api/active-sessions')).toEqual({
+      repositories: [{ id: connection.repoId, name: 'disposable', provider: 'github' }], unchecked: [], sessions: [],
+    });
   } finally {
     await world.close();
   }

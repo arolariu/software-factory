@@ -166,6 +166,7 @@ export const ApiSchemas = {
     id, repoId: id, name: nonempty, provider, host: nonempty, repositoryUrl: url, accountLabel: nonempty,
     state: names('connected', 'needs_auth', 'removing'), access: names('checked', 'unchecked', 'denied'),
   })),
+  accessCheck: object({ connectionId: Type.Optional(id) }),
   issues: snapshot(issueRow),
   issue: object({
     issue: issueRow, description: bodyText, fields: Type.Array(object({ label: text, value: text })),

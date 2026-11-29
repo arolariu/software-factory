@@ -10,6 +10,7 @@ import { openCredentialVault, type CredentialVault } from './credentials.js';
 import { parseIdentityConfig } from './github-hosts.js';
 import { createIdentity } from './module.js';
 import { createOAuthTransport } from './oauth.js';
+import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import { createRepositoryService } from '../repositories/sync.js';
@@ -83,6 +84,10 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       const tokens = await identity.readTokens(connection.grantId, requester);
       return createRepositoryProvider(connection, tokens.accessToken, request);
     },
+  });
+  const checkAccess = createAccessChecks({
+    connections: identity.connections, resolve: identity.repositoryContext, checkedAt: identity.accessCheckedAt,
+    verify: verifyConnection, deny: identity.markConnectionDenied, recordVerification: identity.markConnectionVerified,
   });
   const taskReads = createTaskReads(db, cursorKey, identity.readGrant);
   const trialTarget = launch && 'approvedTarget' in launch ? launch.approvedTarget : undefined;
@@ -207,6 +212,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       identity: { ...identity, ...(catalog && { copilotCatalog: catalog }) },
       repositories: {
         connections: identity.connections,
+        checkAccess,
         issues(requester, id, query) {
           const snapshot = repositories.issues(requester, id, query);
           return snapshot.items === null ? snapshot : { ...snapshot, items: snapshot.items.map(withRuns(requester, id)) };
