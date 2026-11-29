@@ -471,8 +471,11 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
       }).immediate();
     },
 
-    // The only place a secret value leaves the vault inside the factory: the headers of its own tool listing.
-    listingEndpoint(requester: Requester, id: string): { url: string; headers: Record<string, string>; timeoutMs: number } {
+    // The only place a secret value leaves the vault inside the factory: the headers of its own tool listing. `version` is the latest
+    // version, which the endpoint is read from.
+    listingEndpoint(requester: Requester, id: string): {
+      url: string; headers: Record<string, string>; timeoutMs: number; version: number;
+    } {
       assertInstanceOwner(db, requester);
       const server = find(id);
       if (server.transport !== 'http') {
@@ -494,13 +497,17 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
       if (invalid.length > 0) {
         throw new ApiFailure('INVALID_SERVER', undefined, invalid.map(([key]) => ({ field: `headers.${key}`, code: 'HEADER_INVALID' })));
       }
-      return { url, headers: Object.fromEntries(resolved), timeoutMs: server.timeout_ms };
+      return { url, headers: Object.fromEntries(resolved), timeoutMs: server.timeout_ms, version: server.version };
     },
 
-    recordListing(requester: Requester, id: string, tools: readonly ListedToolInput[], source: ListingSource = 'listed'): ToolListing {
+    // `listedVersion` is the version the tools were listed from. A version before the latest target's run listed another target, so
+    // its listing is refused, and nothing is recorded.
+    recordListing(requester: Requester, id: string, tools: readonly ListedToolInput[], source: ListingSource = 'listed',
+      listedVersion?: number): ToolListing {
       return db.transaction(() => {
         assertInstanceOwner(db, requester);
         const server = editable(id);
+        if (listedVersion !== undefined && listedVersion < server.run_start) throw new ApiFailure('SERVER_CHANGED');
         const listed = listedTools(tools);
         const { accepted, pending } = listingsOf(server);
         const unchanged = accepted !== undefined && canonicalJson(toolsOf(accepted)) === canonicalJson(listed);

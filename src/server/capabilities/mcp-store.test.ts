@@ -159,7 +159,7 @@ it('requires re-confirming secrets when a version changes the target, and keeps 
   expect(store.detail(owner, id)).toMatchObject({ server: { incomplete: false, secrets: { total: 1, ready: 1 } },
     secrets: [{ name: 'AUTHORIZATION', state: 'set', confirmedTarget: 'https://evil.example', changedAt: iso(1) }] });
   expect(store.listingEndpoint(owner, id))
-    .toEqual({ url: 'https://evil.example/mcp', headers: { Authorization: 'Bearer sk-1' }, timeoutMs: 60_000 });
+    .toEqual({ url: 'https://evil.example/mcp', headers: { Authorization: 'Bearer sk-1' }, timeoutMs: 60_000, version: 4 });
   expect(audit().map(({ action, object_version }) => [action, object_version])).toEqual([
     ['SERVER_IMPORTED', 1], ['LISTING_RECORDED', 1], ['LISTING_ACCEPTED', 1], ['SERVER_VERSION_ADDED', 2], ['SERVER_VERSION_ADDED', 3],
     ['SERVER_VERSION_ADDED', 4], ['SECRET_CONFIRMED', 4],
@@ -310,6 +310,25 @@ it('refuses a listing it cannot review safely, and records nothing', () => {
   expect(count('mcp_tool_listings')).toBe(0);
   expect(store.recordListing(owner, id, tools(500)).tools).toHaveLength(500);
   expect(() => store.recordListing(owner, 'missing', [])).toThrow('NOT_FOUND');
+});
+
+it('refuses a listing read before the server moved to another target, and records nothing', () => {
+  const store = createMcpServerStore(db, vault, { clock: () => 1, newId: ids() });
+  const id = store.create(owner, { name: 'sentry', ...remote('https://mcp.sentry.dev/mcp') }).detail.server.id;
+  const listed = store.listingEndpoint(owner, id).version;
+  // A version that changes only the timeout keeps the target, so a listing read from the version before it still records.
+  store.addVersion(owner, id, { baseVersion: 1, ...remote('https://mcp.sentry.dev/mcp'), timeoutMs: 30_000 });
+  expect(store.recordListing(owner, id, [{ name: 'get_issue' }], 'listed', listed))
+    .toMatchObject({ target: 'https://mcp.sentry.dev', changes: { added: ['get_issue'] } });
+  store.addVersion(owner, id, { baseVersion: 2, ...remote('https://mcp.sentry.io/mcp') });
+  const before = [count('mcp_tool_listings'), count('management_audit')];
+  for (const stale of [listed, 2]) {
+    expect(() => store.recordListing(owner, id, [{ name: 'search' }], 'listed', stale)).toThrow('SERVER_CHANGED');
+  }
+  expect([count('mcp_tool_listings'), count('management_audit')]).toEqual(before);
+  expect(store.detail(owner, id).pendingListing).toBeNull();
+  expect(store.recordListing(owner, id, [{ name: 'search' }], 'listed', store.listingEndpoint(owner, id).version))
+    .toMatchObject({ target: 'https://mcp.sentry.io', changes: { added: ['search'] } });
 });
 
 it('seeds the software-factory server with role-scoped declared tools and keeps it read-only', () => {
@@ -545,7 +564,7 @@ it('hands out the listing endpoint only for http servers whose secrets are ready
     fields: [{ field: 'headers.Authorization', code: 'HEADER_INVALID' }, { field: 'headers.X-Team', code: 'HEADER_INVALID' }] });
   expect(`${(failure as Error).stack} ${JSON.stringify(failure)}`).not.toContain('sk-');
   store.setSecret(owner, id, 'AUTHORIZATION', 'sk-1');
-  expect(store.listingEndpoint(owner, id)).toEqual({ url: 'https://mcp.sentry.dev/mcp', timeoutMs: 30_000,
+  expect(store.listingEndpoint(owner, id)).toEqual({ url: 'https://mcp.sentry.dev/mcp', timeoutMs: 30_000, version: 1,
     headers: { Authorization: 'Bearer sk-1', 'X-Team': 'é-$&-team/sk-1', Accept: 'application/json' } });
   expect(() => store.listingEndpoint(owner, 'missing')).toThrow('NOT_FOUND');
 });

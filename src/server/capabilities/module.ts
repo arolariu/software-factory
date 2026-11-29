@@ -14,7 +14,7 @@ export interface CapabilityStores {
   skills: SkillStore;
   servers: McpServerStore;
   loadouts: LoadoutStore;
-  // Lists a remote server's tools now and records the listing.
+  // Lists a remote server's tools now and records the listing, unless the server moved to another target meanwhile.
   listTools(requester: Requester, serverId: string): Promise<ToolListing>;
 }
 
@@ -45,11 +45,12 @@ export function createCapabilityStores(options: {
     loadouts,
     async listTools(requester, serverId) {
       const endpoint = servers.listingEndpoint(requester, serverId);
-      // A transport's own error counts as a network error, as it does in the guarded transport.
+      // Only a listing failure is the server's or the network's doing. Any other error is a fault in the factory: it propagates
+      // unchanged and reports as an internal error.
       const tools = await listRemoteTools(endpoint, transport).catch((error: unknown) => {
-        throw listingProblem(error instanceof ListingFailure ? error.reason : 'NETWORK_ERROR');
+        throw error instanceof ListingFailure ? listingProblem(error.reason) : error;
       });
-      return servers.recordListing(requester, serverId, tools);
+      return servers.recordListing(requester, serverId, tools, 'listed', endpoint.version);
     },
   };
 }

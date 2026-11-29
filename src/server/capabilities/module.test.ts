@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
+import Fastify from 'fastify';
 import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ToolListing } from '../../shared/api/capability-schemas.js';
-import { ApiFailure } from '../http/problems.js';
+import { ApiFailure, sendProblem } from '../http/problems.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { ListingFailure, supportedProtocolVersions, type HttpTransport, type ListingReason } from './mcp-listing.js';
@@ -90,13 +91,24 @@ it('maps each listing failure to a safe problem and records no listing', async (
     expect(problem, reason).toBeInstanceOf(ApiFailure);
     expect(problem, reason).toMatchObject({ code, fields: [{ field: 'listing', code: reason }] });
   }
-  // A transport's own error is a network error, as the guarded transport has it, and its message goes no further.
-  failure = new Error('connect ECONNREFUSED 203.0.113.7:443');
-  const problem = await failureOf(stores.listTools(owner, id));
-  expect(problem).toBeInstanceOf(ApiFailure);
-  expect(problem).toMatchObject({
-    code: 'TEMPORARILY_UNAVAILABLE', message: 'TEMPORARILY_UNAVAILABLE', fields: [{ field: 'listing', code: 'NETWORK_ERROR' }],
-  });
+  expect(count('mcp_tool_listings')).toBe(0);
+});
+
+it('lets any other error through, so it reports as an internal error that says nothing about it', async () => {
+  // What Node throws for a header it can't send: a fault in the factory, not the server's or the network's.
+  const fault = new TypeError('Invalid character in header content ["Authorization"]');
+  const stores = createCapabilityStores({ db, vault, release: 'rev-1', transport: async () => { throw fault; } });
+  const id = stores.servers.create(owner, remote('sentry', 'https://mcp.sentry.dev/mcp')).detail.server.id;
+  expect(await failureOf(stores.listTools(owner, id))).toBe(fault);
+  const app = Fastify();
+  app.get('/', { errorHandler: sendProblem }, () => stores.listTools(owner, id));
+  try {
+    const response = await app.inject('/');
+    expect([response.statusCode, response.json().code]).toEqual([500, 'INTERNAL_ERROR']);
+    expect(response.body).not.toMatch(/Invalid character|Authorization/);
+  } finally {
+    await app.close();
+  }
   expect(count('mcp_tool_listings')).toBe(0);
 });
 
@@ -137,6 +149,32 @@ it('passes store failures through and records the tools a server lists', async (
   });
   expect(server.methods).toEqual(['initialize', 'notifications/initialized', 'tools/list']);
   expect(stores.servers.detail(owner, sentry).pendingListing?.id).toBe(listing.id);
+});
+
+it('refuses the listing of a server that moved to another target while it was listed', async () => {
+  const { server, transport } = scripted();
+  const requested = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  // Holds every reply until the test lets them through.
+  const held: HttpTransport = async (request) => {
+    requested.resolve();
+    await answer.promise;
+    return transport(request);
+  };
+  const stores = createCapabilityStores({ db, vault, release: 'rev-1', transport: held });
+  const id = stores.servers.create(owner, remote('sentry', 'https://mcp.sentry.dev/mcp')).detail.server.id;
+  server.tools = [{ name: 'get_issue' }];
+  const listing = failureOf(stores.listTools(owner, id));
+  await requested.promise;
+  stores.servers.addVersion(owner, id, {
+    baseVersion: 1, transport: 'http', settings: { url: 'https://mcp.sentry.io/mcp', headers: {} },
+  });
+  answer.resolve();
+  const problem = await listing;
+  expect(problem).toBeInstanceOf(ApiFailure);
+  expect(problem).toMatchObject({ code: 'SERVER_CHANGED' });
+  expect(server.methods).toEqual(['initialize', 'notifications/initialized', 'tools/list']);
+  expect(count('mcp_tool_listings')).toBe(0);
 });
 
 it('lists through the guarded transport unless another is given', async () => {
