@@ -2,9 +2,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import {
-  AddSkillVersion, CreateSkill, DuplicateSkill, SkillDetail, SkillListQuery, SkillPage, SkillSaved, SkillVersionFiles,
+  AddServerVersion, AddSkillVersion, CreateServer, CreateSkill, DefaultLoadouts, DuplicateSkill, ImportResult, ImportServers,
+  LoadoutPreview, McpServerDetail, McpServerListQuery, McpServerPage, McpServerSaved, SetSecret, SkillDetail, SkillListQuery,
+  SkillPage, SkillSaved, SkillVersionFiles, ToolListing,
 } from '../../shared/api/capability-schemas.js';
 import { ApiSchemas, strictObject } from '../../shared/api/schemas.js';
+import { secretNamePattern } from '../capabilities/mcp-format.js';
 import type { CapabilityStores } from '../capabilities/module.js';
 import type { Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
@@ -15,7 +18,7 @@ export interface CapabilityGuard {
   write(request: FastifyRequest): Promise<Requester>;
 }
 
-type Method = 'GET' | 'POST' | 'DELETE';
+type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 type Request<P extends TSchema, Q extends TSchema, B extends TSchema> =
   FastifyRequest<{ Params: Static<P>; Querystring: Static<Q>; Body: Static<B> }>;
 interface Parts<P extends TSchema, Q extends TSchema, B extends TSchema> {
@@ -30,8 +33,14 @@ const empty: TSchema = ApiSchemas.empty;
 const byId = { params: ApiSchemas.byId };
 const versionNumber = Type.String({ pattern: '^[1-9][0-9]{0,8}$' });
 const byVersion = { params: strictObject({ ...ApiSchemas.byId.properties, version: versionNumber }) };
+const bySecret = { params: strictObject({ ...ApiSchemas.byId.properties, name: Type.String({ pattern: secretNamePattern.source }) }) };
+const byListing = { params: strictObject({ ...ApiSchemas.byId.properties, listingId: ApiSchemas.byId.properties.id }) };
 // A skill version holds up to 5 MiB, which grows by a third as base64. The skill parser enforces the real limit.
 const skillBodyLimit = 8 * 1024 * 1024;
+// An import's JSON holds up to 1 MiB of text, which grows when it's escaped into the request. Other server and loadout bodies are
+// small.
+const importBodyLimit = 1.5 * 1024 * 1024;
+const smallBodyLimit = 256 * 1024;
 
 // Registers a route that is never cached and answers every failure with a problem. It takes a query only when it declares one.
 function route<P extends TSchema, Q extends TSchema, B extends TSchema>(
@@ -64,16 +73,17 @@ function send<S extends TSchema>(reply: FastifyReply, status: number, schema: S,
   return reply.code(status).send(output);
 }
 
-// The guard identifies the requester, and the skill store serves only the instance owner.
+// `archived=true` lists only archived entries. `false`, or no value, lists only active ones.
+const listOptions = ({ archived, cursor, limit }: SkillListQuery) => ({
+  archived: archived === 'true', ...(cursor !== undefined && { cursor }), ...(limit !== undefined && { limit: Number(limit) }),
+});
+
+// The guard identifies the requester. The skill and server stores serve only the instance owner, and default loadouts belong to
+// the requester.
 export function registerCapabilityRoutes(app: FastifyInstance, stores: CapabilityStores, guard: CapabilityGuard): void {
-  const { skills } = stores;
-  route(app, 'GET', '/api/settings/skills', { querystring: SkillListQuery }, async (request, reply) => {
-    const requester = await guard.read(request);
-    const { archived, cursor, limit } = request.query;
-    return send(reply, 200, SkillPage, skills.list(requester, {
-      archived: archived === 'true', ...(cursor !== undefined && { cursor }), ...(limit !== undefined && { limit: Number(limit) }),
-    }));
-  });
+  const { skills, servers, loadouts } = stores;
+  route(app, 'GET', '/api/settings/skills', { querystring: SkillListQuery }, async (request, reply) =>
+    send(reply, 200, SkillPage, skills.list(await guard.read(request), listOptions(request.query))));
   route(app, 'POST', '/api/settings/skills', { body: CreateSkill, bodyLimit: skillBodyLimit }, async (request, reply) =>
     send(reply, 201, SkillSaved, skills.create(await guard.write(request), request.body)));
   route(app, 'GET', '/api/settings/skills/:id', byId, async (request, reply) =>
@@ -97,4 +107,57 @@ export function registerCapabilityRoutes(app: FastifyInstance, stores: Capabilit
     skills.remove(await guard.write(request), request.params.id);
     return reply.code(204).send();
   });
+
+  route(app, 'GET', '/api/settings/mcp-servers', { querystring: McpServerListQuery }, async (request, reply) =>
+    send(reply, 200, McpServerPage, servers.list(await guard.read(request), listOptions(request.query))));
+  route(app, 'POST', '/api/settings/mcp-servers', { body: CreateServer, bodyLimit: smallBodyLimit }, async (request, reply) =>
+    send(reply, 201, McpServerSaved, servers.create(await guard.write(request), request.body)));
+  route(app, 'POST', '/api/settings/mcp-servers/import', { body: ImportServers, bodyLimit: importBodyLimit }, async (request, reply) =>
+    send(reply, 200, ImportResult, servers.importServers(await guard.write(request), request.body)));
+  route(app, 'GET', '/api/settings/mcp-servers/:id', byId, async (request, reply) =>
+    send(reply, 200, McpServerDetail, servers.detail(await guard.read(request), request.params.id)));
+  route(app, 'POST', '/api/settings/mcp-servers/:id/versions', { ...byId, body: AddServerVersion, bodyLimit: smallBodyLimit },
+    async (request, reply) => {
+      const saved = servers.addVersion(await guard.write(request), request.params.id, request.body);
+      return send(reply, saved.created ? 201 : 200, McpServerSaved, saved);
+    });
+  // A secret's value is only ever written: no response carries it.
+  route(app, 'PUT', '/api/settings/mcp-servers/:id/secrets/:name', { ...bySecret, body: SetSecret, bodyLimit: smallBodyLimit },
+    async (request, reply) => {
+      servers.setSecret(await guard.write(request), request.params.id, request.params.name, request.body.value);
+      return reply.code(204).send();
+    });
+  route(app, 'DELETE', '/api/settings/mcp-servers/:id/secrets/:name', { ...bySecret, bodyLimit: smallBodyLimit },
+    async (request, reply) => {
+      servers.deleteSecret(await guard.write(request), request.params.id, request.params.name);
+      return reply.code(204).send();
+    });
+  route(app, 'POST', '/api/settings/mcp-servers/:id/secrets/:name/confirm', { ...bySecret, body: empty, bodyLimit: smallBodyLimit },
+    async (request, reply) => {
+      servers.confirmSecret(await guard.write(request), request.params.id, request.params.name);
+      return reply.code(204).send();
+    });
+  route(app, 'POST', '/api/settings/mcp-servers/:id/tool-listing', { ...byId, body: empty, bodyLimit: smallBodyLimit },
+    async (request, reply) => send(reply, 200, ToolListing, await stores.listTools(await guard.write(request), request.params.id)));
+  route(app, 'POST', '/api/settings/mcp-servers/:id/tool-listings/:listingId/accept',
+    { ...byListing, body: empty, bodyLimit: smallBodyLimit }, async (request, reply) => {
+      const requester = await guard.write(request);
+      return send(reply, 200, McpServerDetail, servers.acceptListing(requester, request.params.id, request.params.listingId));
+    });
+  for (const action of ['archive', 'restore'] as const) {
+    route(app, 'POST', `/api/settings/mcp-servers/:id/${action}`, { ...byId, body: empty, bodyLimit: smallBodyLimit },
+      async (request, reply) => send(reply, 200, McpServerDetail, servers[action](await guard.write(request), request.params.id)));
+  }
+  route(app, 'DELETE', '/api/settings/mcp-servers/:id', { ...byId, bodyLimit: smallBodyLimit }, async (request, reply) => {
+    servers.remove(await guard.write(request), request.params.id);
+    return reply.code(204).send();
+  });
+
+  // Each requester reads and changes only their own defaults, so the loadout store needs no owner check.
+  route(app, 'GET', '/api/copilot/default-loadouts', {}, async (request, reply) =>
+    send(reply, 200, DefaultLoadouts, loadouts.read(await guard.read(request))));
+  route(app, 'PUT', '/api/copilot/default-loadouts', { body: DefaultLoadouts, bodyLimit: smallBodyLimit }, async (request, reply) =>
+    send(reply, 200, DefaultLoadouts, loadouts.update(await guard.write(request), request.body)));
+  route(app, 'GET', '/api/copilot/default-loadouts/preview', {}, async (request, reply) =>
+    send(reply, 200, LoadoutPreview, loadouts.preview(await guard.read(request))));
 }
