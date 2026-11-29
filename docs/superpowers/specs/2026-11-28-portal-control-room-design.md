@@ -6,21 +6,21 @@
 
 The portal was designed for one Copilot session per issue. Team runs (#17) turn each issue into a run: a plan with revisions, pieces filed as sub-issues, implementer and reviewer sessions with their own models, review rounds, held CI and measured cost. Today's four screens can't carry that, and they already feel thin. A session row shows only a repository, a title and a state, and Statistics is five numbers and two tables.
 
-**Who it's for.** One persona: a developer, architect or team lead who starts and supervises their own Copilot work across a few repositories. They always use a laptop at 1080 × 720 CSS pixels or larger. On a typical day they have 5 to 10 runs in flight across 3 repositories; on a busy day, about 30. At up to 6 pieces per run, plus planner and reviewer sessions, that can be more than 100 sessions.
+**Who it's for.** One persona: a developer, architect or team lead who starts and supervises their own Copilot work across a few repositories. In the proof of concept, an instance has exactly one such person: its instance owner, who is also its only requester. They always use a laptop at 1080 × 720 CSS pixels or larger. On a typical day they have 5 to 10 runs in flight across 3 repositories; on a busy day, about 30. At up to 6 pieces per run, plus planner and reviewer sessions, that can be more than 100 sessions.
 
 **What they need to see at a glance:**
 
 - which runs are in flight, on which issues and in what state;
 - which PRs opened and closed;
 - how many AI credits went where;
-- which models and skills were used;
+- which models were used, and in BYOC runs, which skills;
 - what worked, and what confused the agents.
 
 **What they need to control:**
 
 - create issues and start runs;
 - approve plans, answer questions, steer, retry and stop running work;
-- create, edit and remove their own skills and MCP servers;
+- keep the instance's skills and MCP servers, and each role's default loadout for BYOC runs;
 - manage connections, Copilot accounts and run defaults.
 
 **Success looks like this:**
@@ -44,9 +44,9 @@ The portal was designed for one Copilot session per issue. Team runs (#17) turn 
 | Run page | As sketched below |
 | Access checks | Run automatically while the portal is open. A repository whose access lapses drops out on its own; the rest of the page stays. |
 | Sequencing | #17 ships first, including its own screens. This design replaces those screens later and adds the data it needs in follow-up migrations. |
-| Skills and MCP servers | Personal: each person owns their own, and only their own runs use them |
+| Skills and MCP servers | The instance's own, edited by its owner. In the proof of concept an instance has one person, who is both its owner and its only requester (#21) |
 
-The requester made each decision above; the last three came after a builder review of the first draft. Points marked *(designer's call)* are proposals the requester saw and didn't correct.
+The requester made each decision above. Access checks and sequencing came after a builder review of the first draft, and the ownership of skills and MCP servers after reviewing #21. Points marked *(designer's call)* are proposals the requester saw and didn't correct.
 
 ## Goals, non-goals and anti-goals
 
@@ -62,13 +62,14 @@ The requester made each decision above; the last three came after a builder revi
 **Non-goals**
 
 - Views of other people's runs, team dashboards, roles or multiple approvers.
-- Shared skill or MCP server libraries.
+- Skills or MCP servers per person, per repository or with team permissions. An instance has one person (#21).
+- Skills or MCP servers in GitHub-managed or factory-managed runs. Those runs keep #17's role instructions (#21).
 - A dark theme, theme picker, custom branding or designed mobile layouts. Zoom reflow still applies; see Accessibility.
 - Push notifications, email or chat integrations.
 - A kanban board, canvas or chat as the main surface.
 - Agent transcripts. GitHub keeps the full log; the portal shows event summaries.
 - Enforced budgets.
-- Azure DevOps runs, which #17 defers. Azure DevOps repositories still appear in Issues and Pull requests.
+- Azure DevOps runs, which #17 defers. Azure DevOps repositories still appear in Issues and Pull requests. BYOC (#21) is how they'll run later.
 
 **Anti-goals.** The redesign has failed, however polished it looks, if it does any of these:
 
@@ -310,7 +311,7 @@ A piece that has used every review round isn't blocked: #17 makes it "ready with
 
 - **Cost:** the total marked "≥", per-role bars, and how many sessions haven't reported.
 - **Capacity:** implementer slots, review rounds per piece and plan revisions.
-- **Skills and tools** attached to the run.
+- **Loadouts,** for BYOC runs only: each role's pinned skill and tool versions, with declared tools marked "declared, not verified" (#21). Other runs have no loadouts, so the block is absent.
 
 **Actions on a working run:**
 
@@ -323,7 +324,8 @@ A piece that has used every review round isn't blocked: #17 makes it "ready with
 
 - **The list:** every issue in scope, with search and filters (assignee: anyone, me or unassigned; has a run; label). Under All there's a Repository column, and Closed is a state filter rather than a separate page.
 - **Open in place:** a row opens in place (the violet open row) to show the description, comments and the issue's run, if any. The identity's signature interaction stays here.
-- **Starting a run:** Start run uses the defaults. The gear opens Configure run (#17): work mode, a model and effort for each of the planner, the implementers and the reviewer, and the run's skills. The planner starts on the implementer's model unless a default says otherwise. The reviewer is offered models from another family; when the account has none enabled, the dialog says the reviewer will use the same family, and the run page keeps saying so. Only models valid for the work mode and account are offered. Unavailable choices are disabled, with the reason.
+- **Starting a run:** Start run uses the defaults. The gear opens Configure run (#17): work mode, then a model and effort for each of the planner, the implementers and the reviewer. The planner starts on the implementer's model unless a default says otherwise. The reviewer is offered models from another family; when the account has none enabled, the dialog says the reviewer will use the same family, and the run page keeps saying so. Only models valid for the work mode and account are offered. Unavailable choices are disabled, with the reason.
+- **BYOC** is the third work mode. Until a runner exists, it's shown disabled with "Needs a runner, which isn't available yet" (#21). Once it's available, choosing it shows each role's loadout, filled in from the defaults and editable for this run only. GitHub-managed and factory-managed runs show no loadouts (#21).
 - **No second run:** an issue with a run in flight, or that is a piece of one, shows "Run #43 in flight" or "Piece of run #43", linking the run, where Start run would be (#17's `RUN_ALREADY_ACTIVE` and `PIECE_OF_ACTIVE_RUN`).
 - **New issue:** repository (preselected when scoped), title, body (Markdown) and labels. Choose Create, or Create and start run. The issue is created with the person's own grant *(designer's call; needs the Issues: write permission #17 adds)*.
 - **Sync:** for one repository when scoped, otherwise for every repository in scope. Each repository's last sync time is shown.
@@ -360,36 +362,43 @@ Insights replaces Statistics. Statistics' current numbers move here, labelled by
   - failed checks on agent PRs;
   - retries;
   - time spent waiting on the person, which doesn't count as agent time.
-- **Models and skills:** each model's share of runs and credits, by role. Skills attached to runs, with those runs' outcomes, shown as counts. The page never claims a skill caused an outcome.
+- **Models and skills:** each model's share of runs and credits, by role. Skills in BYOC runs' loadouts, with those runs' outcomes, shown as counts; until a BYOC run exists, the module says no run has used a skill yet. The page never claims a skill caused an outcome.
 - **Display rules:** every chart has a table view. Partial periods are shaded, and missing data shows "—".
 
 ## Skills
 
-- **Ownership:** each person has their own skills. Only their own runs use them, and nobody else can see or attach them.
-- **What a skill is:** an instruction package with a name, a description and Markdown instructions. It is attached to roles (planner, implementer, reviewer) and to repositories (all, or a selection). Each run records the version it used *(designer's call; #17 keeps role instructions in the factory)*.
-- **List:** name, description, roles, repositories, enabled, runs that used it this week, last edited.
-- **Actions:** create, edit, duplicate, disable and delete. Delete is confirmed and names the runs that used the skill; runs already in flight keep the version they started with.
-- **Per run:** Configure run can add or remove skills for one run. Settings holds the defaults.
-- **Capability:** skills reach sessions as part of the role instructions. Loading skills natively in a cloud session isn't proven, so the UI doesn't claim it.
+#21 designs the skill store; this design gives it its pages. #21 places them in Settings; here they're a rail page in the Factory group, at `/settings/skills` *(designer's call)*.
+
+- **Ownership:** the instance's skills, which only the instance owner edits (#21). In the proof of concept, that's the one person who uses the instance.
+- **Where skills go:** only into BYOC runs, through loadouts. GitHub-managed and factory-managed runs keep #17's role instructions and get nothing from the store (#21). Until a runner exists, the page says so at the top.
+- **What a skill is:** an [Agent Skills](https://agentskills.io/specification) package: a `SKILL.md` with a name and a description, plus optional files. The name never changes. A save that changes anything makes a new version, and versions never change; saving unchanged content keeps the existing version (#21).
+- **Built-ins:** `factory-planner`, `factory-implementer` and `factory-reviewer` ship with each release, marked "built-in · release 0.3.0". They're read-only: they can't be edited, deleted or given a version by upload, and a release only adds versions to them. Duplicate makes an editable copy (#21).
+- **List:** name, description, "built-in" or the latest version ("v4 · edited 2 h ago"), the default loadouts that use it, and whether it's archived. Upload… and New skill sit in the page header.
+- **Detail:** a version picker, the files, and the history, with each version's note, author and time. Compare shows two versions side by side. Archive, or Restore once archived, is always offered, as #21's routes allow; a built-in offers Duplicate in place of Edit and Delete. For the instance's own skills, Edit is always offered, and Delete only while no default loadout references the skill and no run has pinned it; otherwise Delete is disabled and names what holds it.
+- **Upload:** a single `SKILL.md`, or a folder picked in the browser. Uploading a name that already exists adds a version, after the owner confirms. A built-in's name is refused, with the reason: the owner renames the uploaded skill, or duplicates the built-in.
+- **Editor:** the frontmatter fields, the body with a sanitized Markdown preview, and the file list. `allowed-tools` shows as advisory, because only a loadout grants tools. A save based on an older version is refused (`409 SKILL_CHANGED`), and the editor offers to compare.
+- **Untrusted text:** skill text never renders as HTML. Invisible and bidirectional-control characters are flagged, because they can hide instructions from a reader (#21).
 
 ## MCP servers
 
-- **Ownership:** each person has their own MCP servers, with their own secrets. Only their own runs use them.
-- **List:** name, transport (HTTP or a local command), endpoint, tools found at the last test, roles and repositories, enabled, and the last test result.
-- **Actions:** create, edit, test connection, disable and delete (confirmed).
-- **Test connection** runs a bounded MCP handshake over HTTPS: `initialize`, then the `initialized` notification, then `tools/list`, each with a short timeout and a response size limit. It then lists the tools found *(designer's call)*.
-  - **Destinations:** public addresses only. The factory resolves the host once and rejects loopback, link-local, private and other non-public ranges. It then pins the connection to the address it validated, so a later DNS answer can't send it elsewhere. A server on a private network can't be tested from the factory.
-  - **Redirects** are refused. Credentials are attached only after the destination passes validation.
-  - **No local commands:** the factory never runs repository or tool code on its own host. A local-command server is stored for cloud sessions and shows "Can't be tested here".
-- **Secrets** go into the factory's credential store under the person's account. They're never shown again after saving and never reach the browser.
-- **Availability:** until cloud sessions are proven to accept per-session MCP servers, the page says so at the top. Attaching a server to a run stays disabled and shows that reason.
+#21 designs the MCP server store. Here it's a rail page in the Factory group, at `/settings/mcp-servers` *(designer's call)*.
+
+- **Ownership:** the instance's servers, which only the instance owner edits (#21). Like skills, they reach only BYOC runs.
+- **What a server is:** a versioned definition, either **local** (a command, its arguments, environment and timeout, started only inside a runner's microVM) or **remote** (an HTTPS URL, headers and a timeout). The built-in `software-factory` server holds the factory's own tools for agents, which a runner will serve.
+- **List:** name, local or remote with its target, tools ("12 tools · 1 changed, review"), secrets ("1 of 1 set"), and "Incomplete" when a server can't be chosen. Import JSON… and New server sit in the page header.
+- **Import:** `mcpServers` JSON, as the Copilot CLI and SDK write it. Before anything is saved, a preview shows each server, the values that will become secrets, and any name clashes.
+- **Secrets:** settings hold `${NAME}` references, and the values go into the vault. A value is never shown again and never reaches the browser. The page shows whether each secret is set, the target it's confirmed for and when it changed. When a new version changes the target, each secret must be confirmed again, or replaced, before it's sent anywhere. Until then the server is incomplete.
+- **List tools,** for remote servers only, reads the server's tools now. It follows #21's guard: HTTPS only, no redirects, no private, loopback or link-local destination (checked on the address it actually connects to), and bounded in time and size. Secrets are attached only after that check passes. The result lists the tools added, removed or changed since the accepted listing, and **Accept listing** makes them choosable. A server on a private network can't be listed from the factory.
+- **Declared tools:** for a local server, or a remote one the factory can't reach, the owner types the tool names, shown as "declared, not verified".
+- **No local commands:** the factory never starts a local server or runs a skill's script on its own host, not even to list tools.
 
 ## Settings
 
 Existing flows keep their behavior. Their routes may move under `/settings`.
 
 - **Connections:** connect, reconnect or disconnect a repository; its last sync; and the GitHub App permissions each work mode needs (#17). This replaces "Manage connections" in today's workbench.
-- **Copilot:** linked accounts, the default account, the model catalog and quota, and run defaults: work mode, a model and effort for the planner, implementers and reviewer, and default skills. Models are picked from the default account's enabled models, and the planner can stay "Same as the implementer". A saved model that the catalog no longer lists stays selectable, marked "Not in the catalog". An account that needs reauthorization says so, with Reconnect (#22).
+- **Copilot:** linked accounts, the default account, the model catalog and quota, and run defaults: work mode, and a model and effort for the planner, implementers and reviewer. Models are picked from the default account's enabled models, and the planner can stay "Same as the implementer". A saved model that the catalog no longer lists stays selectable, marked "Not in the catalog". An account that needs reauthorization says so, with Reconnect (#22).
+- **Default loadouts (BYOC),** after the run defaults: each role's skills and tools. The `software-factory` tools a role can't work without are locked. A role with more than 25 tools gets a warning. **Preview resolved loadouts** shows the exact versions, tools and secret status a BYOC run would get now, or what would stop it (#21).
 - **Account:** identity, keyboard shortcuts and sign out.
 - **Factory** (owner only): setup, browser pairing, the GitHub App, and **Team runs**: off, factory-managed only, or both work modes, which is the default. Turning them off holds the runs in flight, which resume where they were once they're back on (#17, #22).
 
@@ -546,8 +555,7 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 | Every plan revision, with its decision and feedback, in the run detail (#17's `GET /api/runs/{id}` returns only the current and previous revisions) | Plan tab, revision comparison |
 | A stored run event log with stable IDs, roles, kinds and timestamps | Activity tab and its permalinks, friction counts, time waiting on the person |
 | Usage samples over time, per session | Credits by day, Insights, cost per merged PR |
-| Skills on run start, with the skill version recorded; default skills in run defaults. Effort and the planner's model already come with #17 and #22. | Configure run, Skills, Settings |
-| Personal skill and MCP server stores, with MCP secrets in the credential store | Skills, MCP servers |
+| #21's skill and MCP server stores, default loadouts and their preview, with MCP secrets in the vault | Skills, MCP servers, Settings › Copilot |
 | An answer effect that resumes a session the factory created (a planner, a reviewer or a factory-managed implementer), plus Steer in the same family | Question card, Send guidance |
 | Access checks while a portal tab is open, and availability per connection in cross-repository reads | Every scope-aware page |
 | GitHub's pending deployments for a held workflow run, including whether the person can approve them (Actions: read, within #17's Actions: write) | Deployment approval items |
@@ -561,8 +569,8 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 | New issue and filed sub-issues | Issues: write (in #17's permission set) | New issue is disabled, with the reason |
 | Event stream | The new endpoint | Visible pages poll the existing reads |
 | Overview and Insights aggregates (median per merged PR, friction counts) | The runs read model and the event log | The module shows "—" and "Not measured yet" |
-| Skills | Role instructions (#17) and the skill store | Available as instructions; native loading isn't claimed |
-| MCP servers in cloud sessions | A proof that cloud sessions accept them | The library is editable; attaching a server is disabled, with the reason |
+| Skills and MCP servers in runs | BYOC, and a runner, in its own design after #21 | The libraries and default loadouts can be edited and previewed. No run receives them |
+| BYOC work mode | A runner | Configure run shows BYOC disabled, with the reason. Runner setup and health pages come with the runner design |
 | Answers and Steer | The answer effect, for sessions the factory created | Implementers in GitHub-managed runs link to GitHub |
 
 ## Delivery order
@@ -575,10 +583,10 @@ Building starts after #17 merges, so the two efforts never rewrite the same comp
 | 2 | The shell: rail, top bar, scope picker, command palette and freshness. Settings moves under the rail. Today's pages and #17's screens render inside it, and the needs-you pill waits for step 3 | Access checks and availability per connection | The header tabs |
 | 3 | Runs and the run page together, with the needs-you pill. Question cards link to GitHub until step 7 | The runs read model, every plan revision in the run detail, and the stored event log | Active Sessions and #17's Active runs pane |
 | 4 | The Overview. A module without data shows "Not measured yet" | Step 3, plus usage samples over time | The home view |
-| 5 | Issues and Pull requests as scope-aware lists, New issue, and Configure run without skills | Issues: write for New issue | Today's workbench and #17's launch control |
+| 5 | Issues and Pull requests as scope-aware lists, New issue, and Configure run | Issues: write for New issue | Today's workbench and #17's launch control |
 | 6 | Insights | Usage samples over time and the friction counts | Statistics |
 | 7 | Answers to sessions the factory created, and Steer for factory-managed runs | The answer effect | The links to GitHub on those question cards |
-| 8 | Skills and MCP servers. Skill choices join Configure run and the Settings defaults; attaching MCP servers stays gated | Personal skill and MCP stores, and skills recorded on run start | Nothing |
+| 8 | Skills, MCP servers and default loadouts, as #21 defines them, in this design's look. BYOC stays disabled in Configure run | #21's stores and their routes | #21's own Settings screens, if they shipped first |
 | 9 | Finish: the finish review, then DESIGN.md regenerated from the built portal | Steps 1–8 | Nothing |
 
 ## Acceptance checks
@@ -596,6 +604,8 @@ Building starts after #17 merges, so the two efforts never rewrite the same comp
 - A run held only by deployment gates that other people must approve shows as Waiting, and neither Needs you nor the pill counts it.
 - Every reason code in the reason table shows in its family, with its words and way out. An unrecognized code shows as Unknown and never in amber.
 - An issue with a run in flight, or that is a piece of one, never offers Start run. Its row links the run instead.
+- No GitHub-managed or factory-managed run shows skills, MCP servers or loadouts. Until a runner exists, BYOC appears only disabled, with its reason.
+- No MCP server secret value appears anywhere once it's saved.
 - The keyboard alone can find a run, open it, answer a question from a session the factory created, and approve a plan. No single key performs a consequential action.
 - A live update changes a value in place within 1 s and never moves a row that is under the focus or the pointer.
 - Contrast, focus and reduced-motion checks pass for every status family, and every meaningful mark reaches 3:1.
