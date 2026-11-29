@@ -8,7 +8,7 @@ These diagrams show how the factory keeps skills and MCP servers, and how they w
 | **Planned** | Designed in the [team runs design](../../superpowers/specs/2026-11-28-github-team-runs-design.md), not built yet. | Dashed border; the title ends in "[planned]". |
 | **Deferred** | Waits for the runner, which has its own design. | Gray, with a dashed border; the title ends in "[deferred]". |
 
-The decision behind the diagrams is recorded in [ADR 0006](../../adr/0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md). The [whole-system diagrams](../software-factory/README.md) show the factory these stores live in, and [GitHub team runs](../github-team-runs/README.md) shows the two GitHub-hosted work modes.
+The decision behind the diagrams is recorded in [ADR 0006](../../adr/0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md), and the Built elements implement the [stores design](../../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md). The [whole-system diagrams](../software-factory/README.md) show the factory these stores live in, and [GitHub team runs](../github-team-runs/README.md) shows the two GitHub-hosted work modes.
 
 The editable source is [`skill-and-mcp-stores-c4.excalidraw`](skill-and-mcp-stores-c4.excalidraw), which the Excalidraw extension for VS Code opens directly. Each PNG renders one frame of that file, so update the PNGs whenever you change the source.
 
@@ -36,7 +36,7 @@ The editable source is [`skill-and-mcp-stores-c4.excalidraw`](skill-and-mcp-stor
 
 ## 3. Store components
 
-The `src/server/capabilities` module:
+The capability stores' components:
 
 1. the HTTP routes;
 2. the skill store, the MCP server store and default loadouts;
