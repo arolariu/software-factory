@@ -13,7 +13,7 @@ export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_f
 export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
-  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run'] as const;
+  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
 export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
@@ -114,6 +114,12 @@ export interface GitHubPort {
   pull(pullNumber: number): Promise<PullInfo | null>;
   pullFiles(pullNumber: number): Promise<{ files: PullFile[]; complete: boolean }>;
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
+  // Leaves a pull request that isn't a draft as it is.
+  markReadyForReview(pullNumber: number): Promise<void>;
+  // A file's text at a commit; null when the commit has no file at the path.
+  fileAt(path: string, ref: string): Promise<string | null>;
+  // The files changed from base to head. GitHub lists at most 300, and a comparison it can't make lists none: neither is complete.
+  compare(base: string, head: string): Promise<{ files: PullFile[]; complete: boolean }>;
   checkRuns(sha: string): Promise<CheckRun[]>;
   statuses(sha: string): Promise<CommitStatus[]>;
   workflowRuns(sha: string): Promise<WorkflowRunInfo[]>;

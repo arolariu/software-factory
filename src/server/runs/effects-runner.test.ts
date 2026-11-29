@@ -5,12 +5,12 @@ import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import { createEffectsRunner, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
-import { createFakePorts, seedRun } from './fake-ports.js';
+import { createFakePorts, seedRun, type FakePull } from './fake-ports.js';
 import { createGitHubPort } from './github/github-port.js';
 import { createGitHubRest } from './github/rest.js';
 import { marker } from './instructions.js';
 import type { PhaseContext, WorkModeStrategy } from './phase.js';
-import { RunAccessLost, type EffectKind, type Plan } from './types.js';
+import { RunAccessLost, type EffectKind, type Plan, type WorkMode } from './types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -26,8 +26,14 @@ const plan: Plan = {
 const unused = () => Promise.reject(new Error('Effects never use the work mode.'));
 const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 const issueInput = { pieceId: null, kind: 'create_issue', subject: 'issue:p1' } as const;
+// Copilot's draft pull request for the parent issue.
+const draftPull = (number: number): FakePull => ({
+  number, url: `https://github.com/org/repo/pull/${number}`, headSha: 'abc', headRef: `copilot/pull-${number}`, headRepoId: '7',
+  baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot', files: [], complete: true,
+  closingIssueNumbers: [42],
+});
 
-function fixture() {
+function fixture(mode: WorkMode = 'factory_managed') {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -38,7 +44,7 @@ function fixture() {
   const effects = createRunEffects(db, now);
   const ports = createFakePorts();
   ports.state.now = now;
-  const run = seedRun(db, store);
+  const run = seedRun(db, store, { workMode: mode });
   const runner = createEffectsRunner({ effects, store, now });
   const ctx: PhaseContext = { run, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined };
   const createIssue = (subject = 'issue:p1') => async () => {
@@ -313,6 +319,26 @@ it("looks for a findings comment on the piece's pull request", async () => {
   expect(find('post_comment', subject)).toMatchObject({ state: 'confirmed', providerRef: '9001' });
 });
 
+it("reconciles a GitHub-managed comment by its marker on the run's pull request", async () => {
+  const { ctx, runner, ports, store, run, clock, find, uncertain } = fixture('github_managed');
+  ports.state.pulls.push(draftPull(50));
+  store.setPull(run.id, { number: 50, url: 'https://github.com/org/repo/pull/50', headSha: 'abc' });
+  const pulled = { ...ctx, run: store.run(run.id)! };
+  const input = { pieceId: 'p1', kind: 'post_comment', subject: 'mention:implement:p1:1' } as const;
+  const act = vi.fn(async () =>
+    (await ports.github.createComment(50, `@copilot Implement piece p1.\n\n${marker(run.id, input.subject)}`)).id);
+  await uncertain('github.createComment', true, input, act);
+  const lookup = vi.spyOn(ports.github, 'findCommentByMarker');
+
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(pulled)).resolves.toEqual([]);
+  expect(lookup).toHaveBeenCalledExactlyOnceWith(50, marker(run.id, input.subject), 700_000);
+  expect(find('post_comment', input.subject)).toMatchObject({ state: 'confirmed', providerRef: '9001' });
+  await expect(runner.perform(pulled, input, act)).resolves.toEqual({ status: 'confirmed', ref: '9001' });
+  expect(act).toHaveBeenCalledOnce();
+  expect(ports.state.comments).toEqual([expect.objectContaining({ id: '9001', issueNumber: 50 })]);
+});
+
 it('leaves an uncertain comment unresolved until a complete search of the comments since its reservation settles it', async () => {
   const { ctx, runner, ports, clock, run, find } = fixture();
   const input = { pieceId: null, kind: 'post_comment', subject: 'comment:plan' } as const;
@@ -539,6 +565,30 @@ it('confirms an unassignment once no Copilot assignee remains', async () => {
   expect(find('unassign_copilot', 'unassign:p2:1')?.state).toBe('reserved');
 });
 
+it("reconciles the planner's assignment on the parent issue", async () => {
+  const { ports, store, run, find, uncertain, settleLater } = fixture('github_managed');
+  const assignment = { baseBranch: 'main', instructions: 'Write the plan documents.', model: 'gpt-5' };
+  // An earlier run left Copilot assigned to the parent issue.
+  await ports.github.assignCopilot(42, assignment);
+  const lookup = vi.spyOn(ports.github, 'issue');
+  await uncertain('github.unassignCopilot', true, { pieceId: null, kind: 'unassign_copilot', subject: 'unassign:plan:1' }, async () => {
+    await ports.github.unassignCopilot(42);
+    return 'unassigned';
+  });
+  await settleLater();
+  expect(find('unassign_copilot', 'unassign:plan:1')).toMatchObject({ state: 'confirmed', providerRef: 'unassigned' });
+
+  await uncertain('github.assignCopilot', true, { pieceId: null, kind: 'assign_copilot', subject: 'assign:plan:1' }, async () => {
+    await ports.github.assignCopilot(42, assignment);
+    return 'copilot';
+  });
+  await settleLater();
+  expect(find('assign_copilot', 'assign:plan:1')).toMatchObject({ state: 'confirmed', providerRef: 'copilot' });
+  expect(lookup.mock.calls).toEqual([[42], [42]]);
+  expect(store.activity(run.id, 10).map(({ label, pieceId }) => [label, pieceId]))
+    .toEqual([['Assigned Copilot', null], ['Unassigned Copilot', null]]);
+});
+
 it('confirms an approval once the workflow run is no longer held', async () => {
   const { ports, find, uncertain, settleLater } = fixture();
   const held = (id: string) => ({
@@ -557,8 +607,36 @@ it('confirms an approval once the workflow run is no longer held', async () => {
   expect(find('approve_workflow_run', 'approve:902:abc')?.state).toBe('reserved');
 });
 
+it('reconciles marking the pull request ready', async () => {
+  const { ports, store, run, find, uncertain, settleLater } = fixture('github_managed');
+  ports.state.pulls.push(draftPull(12));
+  const input = { pieceId: null, kind: 'mark_ready', subject: 'ready:12' } as const;
+  const act = vi.fn(async () => {
+    await ports.github.markReadyForReview(12);
+    return 'ready';
+  });
+  // The request failed before GitHub acted, so the pull request is still a draft.
+  await uncertain('github.markReadyForReview', false, input, act);
+  await settleLater();
+  expect(find('mark_ready', 'ready:12')).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  await uncertain('github.markReadyForReview', true, input, act);
+  await settleLater();
+  expect(ports.state.pulls[0]?.draft).toBe(false);
+  expect(find('mark_ready', 'ready:12')).toMatchObject({ state: 'confirmed', providerRef: 'ready', attempts: 2 });
+  expect(store.activity(run.id, 1)).toMatchObject([
+    { kind: 'effect', label: 'Marked the pull request ready for review', pieceId: null },
+  ]);
+});
+
 it('names an effect by its kind and piece', () => {
   expect(describeEffect({ kind: 'create_issue', subject: 'issue:p2', pieceId: null })).toBe('create issue for piece p2');
   expect(describeEffect({ kind: 'post_comment', subject: 'comment:plan', pieceId: null })).toBe('post comment');
   expect(describeEffect({ kind: 'resume_session', subject: 'turn:row-1:turn-2', pieceId: 'p3' })).toBe('resume session for piece p3');
+});
+
+it('names no piece for run-wide GitHub-managed subjects', () => {
+  expect(describeEffect({ kind: 'assign_copilot', subject: 'assign:plan:1', pieceId: null })).toBe('assign Copilot');
+  expect(describeEffect({ kind: 'post_comment', subject: 'mention:revise:2', pieceId: null })).toBe('post comment');
+  expect(describeEffect({ kind: 'mark_ready', subject: 'ready:12', pieceId: null })).toBe('mark the pull request ready for review');
 });

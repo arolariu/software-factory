@@ -49,16 +49,19 @@ const readAccessLosses: Partial<Record<ApiFailure['code'], AccessLostCode>> = {
   AUTH_REQUIRED: 'REAUTH_REQUIRED', COPILOT_REAUTH_REQUIRED: 'REAUTH_REQUIRED', ACCESS_DENIED: 'ACCESS_LOST',
   ACCESS_UNVERIFIED: 'ACCOUNT_CHANGED',
 };
-const pieceSubject = /^(?:issue|sub|dep|findings|mention|assign|unassign):([^:]+)/;
+// These subjects name the piece they concern. A piece's mentions and assignments carry its pieceId instead.
+const pieceSubject = /^(?:issue|sub|dep|findings):([^:]+)/;
 const doneLabels: Record<EffectKind, string> = {
   create_session: 'Started a session', resume_session: 'Resumed a session', create_issue: 'Created an issue',
   link_sub_issue: 'Linked a sub-issue', add_dependency: 'Added a dependency', post_comment: 'Posted a comment',
   assign_copilot: 'Assigned Copilot', unassign_copilot: 'Unassigned Copilot', approve_workflow_run: 'Approved a workflow run',
+  mark_ready: 'Marked the pull request ready for review',
 };
 const actions: Record<EffectKind, string> = {
   create_session: 'create session', resume_session: 'resume session', create_issue: 'create issue',
   link_sub_issue: 'link sub-issue', add_dependency: 'add dependency', post_comment: 'post comment',
   assign_copilot: 'assign Copilot', unassign_copilot: 'unassign Copilot', approve_workflow_run: 'approve workflow run',
+  mark_ready: 'mark the pull request ready for review',
 };
 
 // An effect on the whole run has no piece of its own, but its subject may still name the piece it concerns.
@@ -99,6 +102,8 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
   const piece = (pieceId: string) => known(store.pieces(run.id).find((candidate) => candidate.pieceId === pieceId));
   const sessionId = () => known(known(store.sessions(run.id).find(({ id }) => id === first)).sessionId);
   const tag = () => marker(run.id, effect.subject);
+  // The planner is assigned to the parent issue, and a piece's implementer to the piece's issue.
+  const assignedIssue = () => first === 'plan' ? run.parentIssueNumber : known(piece(first).issueNumber);
   switch (effect.kind) {
     case 'create_session': {
       const id = sessionId();
@@ -119,15 +124,18 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       return (await github.blockedByIds(known(piece(first).issueNumber))).includes(prerequisite) ? prerequisite : null;
     }
     case 'post_comment': {
-      const target = prefix === 'comment' ? run.parentIssueNumber : known(piece(first).prNumber);
+      // A GitHub-managed run posts every comment on its pull request.
+      const target = run.pull?.number ?? (prefix === 'comment' ? run.parentIssueNumber : known(piece(first).prNumber));
       return (await github.findCommentByMarker(target, tag(), effect.reservedAt - markerWindowMs))?.id ?? null;
     }
     case 'assign_copilot':
-      return await copilotAssigned(github, known(piece(first).issueNumber)) ? 'copilot' : null;
+      return await copilotAssigned(github, assignedIssue()) ? 'copilot' : null;
     case 'unassign_copilot':
-      return await copilotAssigned(github, known(piece(first).issueNumber)) ? null : 'unassigned';
+      return await copilotAssigned(github, assignedIssue()) ? null : 'unassigned';
     case 'approve_workflow_run':
       return (await github.workflowRuns(second)).some((candidate) => candidate.id === first && isHeldRun(candidate)) ? null : first;
+    case 'mark_ready':
+      return (await github.pull(Number(first)))?.draft === false ? 'ready' : null;
   }
 }
 

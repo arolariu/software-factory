@@ -107,3 +107,65 @@ it("holds a hung call until the call's signal, or else the state's signal, abort
   await expect(bounded).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
   await expect(github.issue(42)).resolves.toMatchObject({ number: 42 });
 });
+
+it("simulates Copilot's pull request, commits and tasks", async () => {
+  const { github, tasks, copilot, state, calls } = createFakePorts();
+  let now = 1_000;
+  state.now = () => now;
+  const plan = 'docs/plans/issue-42/plan.md';
+  const adr = 'docs/plans/issue-42/adr.md';
+  const { pullNumber, taskId } = copilot.openPull({ closes: 42, files: { [plan]: '# Plan', [adr]: '# Decisions' } });
+  expect(pullNumber).toBe(43);
+  const opened = await github.pull(43);
+  expect(opened).toEqual({
+    number: 43, url: 'https://github.com/org/repo/pull/43', headSha: expect.any(String), headRef: expect.any(String),
+    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+  });
+  await expect(github.closingIssueNumbers(43)).resolves.toEqual([42]);
+  await expect(github.pullFiles(43)).resolves.toEqual({
+    files: [{ path: plan, previousPath: null }, { path: adr, previousPath: null }], complete: true,
+  });
+  await expect(tasks.task(taskId)).resolves.toEqual({
+    id: taskId, state: 'in_progress', createdAt: 1_000, updatedAt: 1_000, creatorId: '14', pullNumbers: [43],
+    url: `https://github.com/org/repo/copilot/tasks/${taskId}`, usage: null, error: null,
+  });
+
+  const first = opened!.headSha;
+  const head = copilot.commit(43, { 'src/cursor.ts': 'export const cursor = 1;', [adr]: null, [plan]: '# Plan' });
+  expect(head).not.toBe(first);
+  await expect(github.pull(43)).resolves.toMatchObject({ headSha: head });
+  await expect(github.fileAt('src/cursor.ts', head)).resolves.toBe('export const cursor = 1;');
+  await expect(github.fileAt(plan, head)).resolves.toBe('# Plan');
+  await expect(github.fileAt(adr, first)).resolves.toBe('# Decisions');
+  await expect(github.fileAt(adr, head)).resolves.toBeNull();
+  await expect(github.fileAt('src/cursor.ts', first)).resolves.toBeNull();
+  await expect(github.fileAt(plan, 'unknown')).resolves.toBeNull();
+  await expect(github.compare(first, head)).resolves.toEqual({
+    files: [{ path: adr, previousPath: null }, { path: 'src/cursor.ts', previousPath: null }], complete: true,
+  });
+  const next = copilot.commit(43, { 'src/cursor.ts': 'export const cursor = 2;' });
+  await expect(github.compare(head, next)).resolves.toEqual({ files: [{ path: 'src/cursor.ts', previousPath: null }], complete: true });
+  await expect(github.compare('unknown', next)).resolves.toEqual({ files: [], complete: false });
+  await expect(github.compare(first, 'unknown')).resolves.toEqual({ files: [], complete: false });
+  await expect(github.pullFiles(43)).resolves.toEqual({
+    files: [plan, adr, 'src/cursor.ts'].map((path) => ({ path, previousPath: null })), complete: true,
+  });
+
+  now = 3_000;
+  copilot.task(taskId, 'completed');
+  await expect(tasks.task(taskId)).resolves.toMatchObject({ state: 'completed', createdAt: 1_000, updatedAt: 3_000 });
+  const followUp = copilot.newTask(43, 'queued');
+  expect(followUp).not.toBe(taskId);
+  await expect(tasks.task(followUp)).resolves.toEqual({
+    id: followUp, state: 'queued', createdAt: 3_000, updatedAt: 3_000, creatorId: '14', pullNumbers: [43],
+    url: `https://github.com/org/repo/copilot/tasks/${followUp}`, usage: null, error: null,
+  });
+
+  await github.markReadyForReview(43);
+  await expect(github.pull(43)).resolves.toMatchObject({ draft: false });
+  // Copilot's own actions aren't calls of the ports.
+  expect(new Set(calls)).toEqual(new Set([
+    'github.pull', 'github.closingIssueNumbers', 'github.pullFiles', 'tasks.task', 'github.fileAt', 'github.compare',
+    'github.markReadyForReview',
+  ]));
+});

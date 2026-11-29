@@ -306,6 +306,73 @@ it('keeps only closing issues in this repository', async () => {
   }]);
 });
 
+it('marks a draft pull request ready for review', async () => {
+  const { fetcher, port } = github(
+    Response.json({ node_id: 'PR_x', draft: true }),
+    Response.json({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } }),
+    Response.json({ node_id: 'PR_x', draft: false }),
+  );
+  await port.markReadyForReview(12);
+  await port.markReadyForReview(12);
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/pulls/12` },
+    {
+      method: 'POST', url: `${api}/graphql`,
+      body: {
+        query: expect.stringContaining('markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId })'),
+        variables: { pullRequestId: 'PR_x' },
+      },
+    },
+    { method: 'GET', url: `${repo}/pulls/12` },
+  ]);
+});
+
+it('reads a file at a commit', async () => {
+  const text = '# Plan — pagination\n\n```json\n{ "summary": "Encode the cursor, then document large imports." }\n```\n';
+  // GitHub wraps the base64 content at 60 characters.
+  const content = Buffer.from(text).toString('base64').replace(/.{60}/g, '$&\n');
+  const { fetcher, port } = github(
+    Response.json({ type: 'file', encoding: 'base64', content, name: 'plan.md' }),
+    new Response('', { status: 404 }),
+    Response.json([{ type: 'file', name: 'plan.md' }]),
+    Response.json({ type: 'symlink', target: '../../outside.md' }),
+    Response.json({ type: 'file', encoding: 'none', content: '' }),
+  );
+  expect(await port.fileAt('docs/plans/issue-4/plan.md', 'abc')).toBe(text);
+  expect(await port.fileAt('docs/plans/issue-4/adr.md', 'abc')).toBeNull();
+  expect(await port.fileAt('docs/plans/issue-4', 'abc')).toBeNull();
+  expect(await port.fileAt('docs/plans/issue-4/link.md', 'abc')).toBeNull();
+  expect(await port.fileAt('docs/big data/plan #1.md', 'def')).toBe('');
+  expect(sent(fetcher).map(({ url }) => url)).toEqual([
+    `${repo}/contents/docs/plans/issue-4/plan.md?ref=abc`, `${repo}/contents/docs/plans/issue-4/adr.md?ref=abc`,
+    `${repo}/contents/docs/plans/issue-4?ref=abc`, `${repo}/contents/docs/plans/issue-4/link.md?ref=abc`,
+    `${repo}/contents/docs/big%20data/plan%20%231.md?ref=def`,
+  ]);
+});
+
+it('lists the files changed between two commits', async () => {
+  const { fetcher, port } = github(
+    Response.json({ status: 'ahead', files: [
+      { filename: 'docs/plans/issue-4/plan.md', status: 'modified' },
+      { filename: 'src/cursor.ts', previous_filename: 'src/page.ts', status: 'renamed' },
+    ] }),
+    Response.json({ status: 'ahead', files: Array.from({ length: 300 }, (_, index) => ({ filename: `src/file-${index}.ts` })) }),
+    new Response('', { status: 404 }),
+  );
+  expect(await port.compare('abc', 'def')).toEqual({
+    files: [{ path: 'docs/plans/issue-4/plan.md', previousPath: null }, { path: 'src/cursor.ts', previousPath: 'src/page.ts' }],
+    complete: true,
+  });
+  const listing = await port.compare('abc', 'def');
+  expect(listing.files).toHaveLength(300);
+  expect(listing.complete).toBe(false);
+  expect(await port.compare('abc', 'gone')).toEqual({ files: [], complete: false });
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/compare/abc...def` }, { method: 'GET', url: `${repo}/compare/abc...def` },
+    { method: 'GET', url: `${repo}/compare/abc...gone` },
+  ]);
+});
+
 it('lists the latest check runs for a commit', async () => {
   const { fetcher, port } = github(Response.json({ total_count: 2, check_runs: [
     { id: 1, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/octo-org/widgets/runs/1' },

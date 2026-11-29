@@ -4,8 +4,8 @@ import { ApiFailure } from '../http/problems.js';
 import type { NewRun, RunStore } from '../persistence/run-store.js';
 import { isCopilotLogin } from './evidence.js';
 import type {
-  AgentTask, AgentTasksPort, CheckRun, CommitStatus, GitHubPort, IssueInfo, IssueRef, PullFile, PullInfo, RunPorts, RunRecord,
-  SessionPort, TurnRead, WorkflowRunInfo,
+  AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, GitHubPort, IssueInfo, IssueRef, PullFile, PullInfo, RunPorts,
+  RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
 } from './types.js';
 
 export type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
@@ -34,13 +34,29 @@ export interface FakeState {
   // never edits one.
   commentTimes: Map<string, number>;
   pulls: FakePull[];
+  // File text by commit SHA, then by path: each commit holds the whole tree.
+  files: Map<string, Map<string, string>>;
   checkRuns: Map<string, CheckRun[]>;
   statuses: Map<string, CommitStatus[]>;
   workflowRuns: WorkflowRunInfo[];
   tasks: AgentTask[];
   sessions: FakeSession[];
 }
-export type FakePorts = RunPorts & { state: FakeState; fault(target: string, mode: FaultMode, code?: string): void; calls: string[] };
+// Copilot's side of a GitHub-managed run. Times come from state.now.
+export interface FakeCopilot {
+  // Opens Copilot's draft pull request closing `closes`, at a first commit holding `files`, with an in-progress task by the
+  // requester that lists it. The task URL is https://github.com/org/repo/copilot/tasks/<taskId>.
+  openPull(input: { closes: number; files: Record<string, string> }): { pullNumber: number; taskId: string };
+  // Commits changes (null deletes a file) on the pull request's head, adds the paths to its file list, returns the new SHA.
+  commit(pullNumber: number, changes: Record<string, string | null>): string;
+  // Sets the task's state and moves its updatedAt to now.
+  task(taskId: string, state: AgentTaskState): void;
+  // A follow-up session that GitHub reports as a new task for the pull request; returns its ID.
+  newTask(pullNumber: number, state: AgentTaskState): string;
+}
+export type FakePorts = RunPorts & {
+  state: FakeState; copilot: FakeCopilot; fault(target: string, mode: FaultMode, code?: string): void; calls: string[];
+};
 
 const pending = (): TurnRead => ({ status: 'pending', activity: [] });
 const issueRef = ({ number, id, url }: IssueRef): IssueRef => ({ number, id, url });
@@ -60,7 +76,8 @@ function hang(signal: AbortSignal | undefined): Promise<never> {
 
 // In-memory GitHub, agent tasks and cloud sessions for org/repo, as the requester alice (user 14) sees them, matching
 // seedRun's defaults. Parent issue #42 exists. A started session gets an in-progress task with the same ID and a pending
-// first turn. Each fault applies to the next call of its target, such as 'github.createIssue' or 'sessions.start'.
+// first turn. Each fault applies to the next call of its target, such as 'github.createIssue' or 'sessions.start'. What
+// Copilot does through `copilot` isn't a call.
 export function createFakePorts(): FakePorts {
   const state: FakeState = {
     now: Date.now,
@@ -79,6 +96,7 @@ export function createFakePorts(): FakePorts {
     comments: [],
     commentTimes: new Map(),
     pulls: [],
+    files: new Map(),
     checkRuns: new Map(),
     statuses: new Map(),
     workflowRuns: [],
@@ -171,6 +189,18 @@ export function createFakePorts(): FakePorts {
       return { files: structuredClone(files), complete };
     }),
     closingIssueNumbers: (pullNumber) => call('github.closingIssueNumbers', () => [...pullOf(pullNumber).closingIssueNumbers]),
+    markReadyForReview: (pullNumber) => call('github.markReadyForReview', () => { pullOf(pullNumber).draft = false; }),
+    fileAt: (path, ref) => call('github.fileAt', () => state.files.get(ref)?.get(path) ?? null),
+    compare: (base, head) => call('github.compare', () => {
+      const before = state.files.get(base);
+      const after = state.files.get(head);
+      if (!before || !after) return { files: [], complete: false };
+      const paths = new Set([...before.keys(), ...after.keys()]);
+      return {
+        files: [...paths].filter((path) => before.get(path) !== after.get(path)).sort().map((path) => ({ path, previousPath: null })),
+        complete: true,
+      };
+    }),
     checkRuns: (sha) => call('github.checkRuns', () => structuredClone(state.checkRuns.get(sha) ?? [])),
     statuses: (sha) => call('github.statuses', () => structuredClone(state.statuses.get(sha) ?? [])),
     workflowRuns: (sha) => call('github.workflowRuns', () =>
@@ -213,8 +243,57 @@ export function createFakePorts(): FakePorts {
       structuredClone(state.sessions.find(({ id }) => id === sessionId)?.turns.get(turnId) ?? { status: 'missing' }), signal),
   };
 
+  let commits = 0;
+  let copilotTasks = 0;
+  // Keeps the tree a new commit holds, under a new SHA.
+  function snapshot(files: Map<string, string>): string {
+    const sha = `commit-${++commits}`;
+    state.files.set(sha, files);
+    return sha;
+  }
+  function addTask(pullNumber: number, taskState: AgentTaskState): string {
+    const id = `copilot-task-${++copilotTasks}`;
+    const at = state.now();
+    const { owner, name } = state.repository;
+    state.tasks.push({
+      id, state: taskState, createdAt: at, updatedAt: at, creatorId: state.viewer.id, pullNumbers: [pullNumber],
+      url: `https://github.com/${owner}/${name}/copilot/tasks/${id}`, usage: null, error: null,
+    });
+    return id;
+  }
+  const copilot: FakeCopilot = {
+    openPull({ closes, files }) {
+      const number = Math.max(0, ...numbers()) + 1;
+      const { owner, name, id, defaultBranch } = state.repository;
+      state.pulls.push({
+        number, url: `https://github.com/${owner}/${name}/pull/${number}`, headSha: snapshot(new Map(Object.entries(files))),
+        headRef: `copilot/pull-${number}`, headRepoId: id, baseRef: defaultBranch, state: 'open', merged: false, draft: true,
+        authorLogin: 'Copilot', files: Object.keys(files).map((path) => ({ path, previousPath: null })), complete: true,
+        closingIssueNumbers: [closes],
+      });
+      return { pullNumber: number, taskId: addTask(number, 'in_progress') };
+    },
+    commit(pullNumber, changes) {
+      const pull = pullOf(pullNumber);
+      const files = new Map(state.files.get(pull.headSha));
+      for (const [path, text] of Object.entries(changes)) {
+        if (text === null) files.delete(path);
+        else files.set(path, text);
+        if (!pull.files.some((file) => file.path === path)) pull.files.push({ path, previousPath: null });
+      }
+      pull.headSha = snapshot(files);
+      return pull.headSha;
+    },
+    task(taskId, taskState) {
+      const task = existing(state.tasks.find(({ id }) => id === taskId));
+      task.state = taskState;
+      task.updatedAt = state.now();
+    },
+    newTask: addTask,
+  };
+
   return {
-    github, tasks, sessions, state, calls,
+    github, tasks, sessions, state, copilot, calls,
     fault(target, mode, code) {
       const queue = faults.get(target) ?? [];
       queue.push({ mode, code });

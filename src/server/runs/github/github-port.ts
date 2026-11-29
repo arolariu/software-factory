@@ -2,13 +2,14 @@ import Type, { type TSchema } from 'typebox';
 import { ApiFailure } from '../../http/problems.js';
 import { publicHttpsUrl } from '../../provider-http.js';
 import { numeric } from '../../repositories/client.js';
-import type { GitHubPort, IssueRef } from '../types.js';
+import type { GitHubPort, IssueRef, PullFile } from '../types.js';
 import { lookup, payload, type GitHubRest, type Query } from './rest.js';
 
 const copilotLogin = 'copilot-swe-agent';
 const copilotAssignee = `${copilotLogin}[bot]`;
 const maxRequesterComments = 20;
 const maxListedFiles = 3_000;
+const maxComparedFiles = 300;
 
 const databaseId = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const text = Type.String({ minLength: 1 });
@@ -34,6 +35,13 @@ const pullDetail = Type.Object({
   head: Type.Object({ sha: text, ref: text, repo: Type.Optional(Type.Union([identified, Type.Null()])) }),
 });
 const pullFile = Type.Object({ filename: text, previous_filename: Type.Optional(Type.String()) });
+const readiness = Type.Object({ node_id: text, draft: Type.Optional(Type.Boolean()) });
+// A file comes with its content inlined; a directory lists its entries, and a symlink or submodule describes itself.
+const contents = Type.Union([
+  Type.Object({ type: Type.Literal('file'), encoding: Type.String(), content: Type.String() }),
+  Type.Object({ type: Type.Enum(['symlink', 'submodule']) }), Type.Array(Type.Unknown()),
+]);
+const comparison = Type.Object({ files: Type.Array(pullFile) });
 const checkRun = Type.Object({ name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText });
 const combinedStatus = Type.Object({
   statuses: Type.Array(Type.Object({
@@ -64,9 +72,14 @@ const closingQuery = `query($owner: String!, $name: String!, $number: Int!) {
     }
   }
 }`;
+const readyMutation = `mutation($pullRequestId: ID!) {
+  markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) { pullRequest { isDraft } }
+}`;
 
 const refOf = ({ number, id, html_url }: { number: number; id: number; html_url: string }): IssueRef =>
   ({ number, id: String(id), url: html_url });
+const changedFile = (file: { filename: string; previous_filename?: string }): PullFile =>
+  ({ path: file.filename, previousPath: file.previous_filename ?? null });
 
 export function createGitHubPort({ rest, owner, name, repoId }: {
   rest: GitHubRest; owner: string; name: string; repoId: string;
@@ -170,7 +183,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     async pullFiles(pullNumber) {
       const { items, complete } = await list(pullFile, `${base}/pulls/${pullNumber}/files`, 30);
       return {
-        files: items.map((file) => ({ path: file.filename, previousPath: file.previous_filename ?? null })),
+        files: items.map(changedFile),
         // GitHub stops listing a pull request's files at 3,000, so a listing that reaches it may be truncated.
         complete: complete && items.length < maxListedFiles,
       };
@@ -179,6 +192,22 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       const data = payload(closing, await rest.graphql(closingQuery, { owner, name, number: pullNumber }));
       return data.repository.pullRequest.closingIssuesReferences.nodes
         .filter((node) => String(node.repository.databaseId) === repoId).map((node) => node.number);
+    },
+    async markReadyForReview(pullNumber) {
+      const data = await read(readiness, `${base}/pulls/${pullNumber}`);
+      if (data.draft === true) await rest.graphql(readyMutation, { pullRequestId: data.node_id });
+    },
+    async fileAt(path, ref) {
+      const data = await lookup(read(contents, `${base}/contents/${path.split('/').map(encodeURIComponent).join('/')}`, { ref }));
+      if (!data || Array.isArray(data) || data.type !== 'file') return null;
+      // GitHub inlines a file only up to 1 MB: a larger one comes with encoding "none" and no content.
+      return data.encoding === 'base64' ? Buffer.from(data.content, 'base64').toString('utf8') : '';
+    },
+    async compare(baseSha, headSha) {
+      const data = await lookup(read(comparison, `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
+      if (!data) return { files: [], complete: false };
+      // GitHub lists at most 300 of the files a comparison changes.
+      return { files: data.files.map(changedFile), complete: data.files.length < maxComparedFiles };
     },
     async checkRuns(sha) {
       const { items } = await list(checkRun, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 3,
