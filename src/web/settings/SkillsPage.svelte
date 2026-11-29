@@ -2,7 +2,10 @@
   import { onMount } from 'svelte';
   import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved } from '../../shared/api/capability-schemas.js';
   import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
-  import { fieldMessage, hiddenCharactersLabel, readSelection, readStore, sendStore, toSkillFiles } from './capability-client.js';
+  import {
+    fieldMessage, hiddenCharactersLabel, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles,
+    type PickedFile,
+  } from './capability-client.js';
   import SkillDetail from './SkillDetail.svelte';
   import SkillEditor from './SkillEditor.svelte';
 
@@ -99,10 +102,28 @@
     });
   }
 
-  function upload(input: HTMLInputElement) {
-    const selection = readSelection(input.files!);
+  // A selection over the skill limits is refused as the server would refuse it, before any file is read.
+  async function upload(picked: PickedFile[]) {
+    const limit = selectionProblem(picked);
+    if (limit !== undefined) {
+      alert = problems['INVALID_SKILL']!;
+      fields = [fieldMessage({ field: 'files', code: limit })];
+      return;
+    }
+    await create(toSkillFiles(await readSelection(picked)), '');
+  }
+
+  // A single file is the skill's SKILL.md, whatever its name on disk.
+  function uploadSkillMd(input: HTMLInputElement) {
+    const [file] = input.files!;
     input.value = '';
-    void perform(async () => create(toSkillFiles(await selection), ''));
+    void perform(() => upload([{ path: 'SKILL.md', file: file! }]));
+  }
+
+  function uploadFolder(input: HTMLInputElement) {
+    const picked = pickSkillFiles(input.files!);
+    input.value = '';
+    void perform(() => upload(picked));
   }
 
   function back() {
@@ -125,9 +146,9 @@
       {#if !creating}
         <div class="controls">
           <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
-            onchange={(event) => upload(event.currentTarget)} /></label>
+            onchange={(event) => uploadSkillMd(event.currentTarget)} /></label>
           <label class="control-link upload">Upload folder…<input type="file" webkitdirectory multiple disabled={busy}
-            onchange={(event) => upload(event.currentTarget)} /></label>
+            onchange={(event) => uploadFolder(event.currentTarget)} /></label>
           <button class="primary" type="button" disabled={busy} onclick={() => (creating = true)}>New skill</button>
         </div>
       {/if}

@@ -245,7 +245,7 @@ it('explains that a built-in skill holds the name of an upload', async () => {
 it('shows field messages for an invalid skill', async () => {
   const text = '---\nname: Bad Skill\ndescription: Shouting\n---\nBody.\n';
   const bodies: unknown[] = [];
-  const fields = [{ field: 'name', code: 'NAME_INVALID' }, { field: 'files[1]', code: 'TEXT_INVALID' }];
+  const fields = [{ field: 'name', code: 'NAME_INVALID' }, { field: 'files[1]', code: 'PATH_INVALID' }];
   serve({
     'GET /api/settings/skills?archived=false': () => listing(planner),
     'POST /api/settings/skills': (body) => {
@@ -260,13 +260,79 @@ it('shows field messages for an invalid skill', async () => {
     'bad-skill/.DS_Store': new Uint8Array([0, 0, 0, 1]),
     'bad-skill/Thumbs.db': 'thumbnails',
     'bad-skill/.git/HEAD': 'ref: refs/heads/main',
-    'bad-skill/notes.txt': 'bell \u0007',
+    'bad-skill/notes:draft.txt': 'bell \u0007',
   });
   await vi.waitFor(() => expect(alertText(root)).toContain(fieldMessage({ field: 'name', code: 'NAME_INVALID' })));
-  const sent = [{ path: 'SKILL.md', text }, { path: 'notes.txt', text: 'bell \u0007' }];
+  // Text the server would refuse for its control character goes as base64.
+  const sent = [{ path: 'SKILL.md', text }, { path: 'notes:draft.txt', base64: btoa('bell \u0007') }];
   expect(bodies).toEqual([{ files: sent }]);
-  expect(alertText(root)).toContain(fieldMessage({ field: 'files[1]', code: 'TEXT_INVALID' }, sent));
-  expect(alertText(root)).toContain("notes.txt isn't valid text");
+  expect(alertText(root)).toContain(fieldMessage({ field: 'files[1]', code: 'PATH_INVALID' }, sent));
+  expect(alertText(root)).toContain("notes:draft.txt has a path the factory can't store");
+});
+
+it('uploads a single file as SKILL.md, whatever its name', async () => {
+  const bodies: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills': (body) => {
+      bodies.push(body);
+      return saved(conventions, 1);
+    },
+  });
+  const root = mountSkills();
+  await vi.waitFor(() => expect(rowOf(root, 'factory-planner')).toBeDefined());
+  await page.getByLabelText('Upload SKILL.md').upload(new File([tabs], 'my-skill.md', { type: 'text/markdown' }));
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v1.'));
+  expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text: tabs }] }]);
+});
+
+it('drops clutter from an uploaded folder without reading it', async () => {
+  const bodies: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills': (body) => {
+      bodies.push(body);
+      return saved(conventions, 1);
+    },
+  });
+  const read = vi.spyOn(Blob.prototype, 'arrayBuffer');
+  try {
+    const root = mountSkills();
+    await vi.waitFor(() => expect(rowOf(root, 'factory-planner')).toBeDefined());
+    chooseFolder({
+      'repo-conventions/SKILL.md': tabs,
+      'repo-conventions/.git/HEAD': 'ref: refs/heads/main',
+      'repo-conventions/.git/objects/pack/pack-1.pack': new Uint8Array(1_024),
+      'repo-conventions/.DS_Store': new Uint8Array([0, 0, 0, 1]),
+      'repo-conventions/scripts/check.sh': 'exit 0',
+    });
+    await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v1.'));
+    expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text: tabs }, { path: 'scripts/check.sh', text: 'exit 0' }] }]);
+    expect(read.mock.contexts.filter((blob) => blob instanceof File).map((file) => (file as File).webkitRelativePath))
+      .toEqual(['repo-conventions/SKILL.md', 'repo-conventions/scripts/check.sh']);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it.each([
+  ['more than 100 files', () => Object.fromEntries(Array.from({ length: 101 }, (_, index) => [`many/notes-${index}.md`, 'Notes.'])),
+    'TOO_MANY_FILES'],
+  ['more than 5 MiB', () => ({ 'big/SKILL.md': tabs, 'big/data.bin': new Uint8Array(6 * 1_048_576) }), 'TOTAL_TOO_LARGE'],
+])('refuses a folder of %s before reading or sending it', async (_, entries, code) => {
+  const wire = serve({ 'GET /api/settings/skills?archived=false': () => listing(planner) });
+  const read = vi.spyOn(Blob.prototype, 'arrayBuffer');
+  try {
+    const root = mountSkills();
+    await vi.waitFor(() => expect(rowOf(root, 'factory-planner')).toBeDefined());
+    chooseFolder(entries());
+    await vi.waitFor(() => expect(alertText(root)).toContain('The skill wasn\'t saved. Fix these problems, then try again.'));
+    expect(texts(root.querySelector('[role=alert]'), 'li')).toEqual([fieldMessage({ field: 'files', code })]);
+    expect(wire.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([]);
+    expect(read.mock.contexts.filter((blob) => blob instanceof File)).toEqual([]);
+  } finally {
+    read.mockRestore();
+  }
 });
 
 it('creates a skill from the template and previews its body without running it', async () => {
@@ -322,9 +388,11 @@ it('compares two versions and saves an edit against the latest version', async (
     'GET /api/settings/skills/repo-conventions-id/versions/1': () => json(versionOf(1, [{ path: 'SKILL.md', text: spaces }], 'Use spaces.\n', {
       license: 'MIT', compatibility: 'Node 24', metadata: { team: 'platform' }, allowedTools: 'Bash Read',
     })),
+    'GET /api/settings/skills/repo-conventions-id/versions/3': () =>
+      json(versionOf(3, [{ path: 'SKILL.md', text: edited }], 'Use tabs and early returns.\n')),
     'POST /api/settings/skills/repo-conventions-id/versions': (body) => {
       posts.push(body);
-      return problem(409, 'SKILL_CHANGED');
+      return saved(conventions, 3);
     },
   });
   const root = mountSkills();
@@ -359,9 +427,103 @@ it('compares two versions and saves an edit against the latest version', async (
   await expect.element(page.getByLabelText('SKILL.md')).toHaveValue(tabs);
   await page.getByLabelText('SKILL.md').fill(edited);
   await page.getByRole('button', { name: 'Save' }).click();
-  await vi.waitFor(() => expect(alertText(root)).toBe('A newer version was saved. Compare it, then edit again.'));
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v3.'));
   expect(posts).toEqual([{ baseVersion: 2, files: [{ path: 'SKILL.md', text: edited }] }]);
-  await expect.element(page.getByLabelText('SKILL.md')).toHaveValue(edited);
+});
+
+// repo-conventions as the editor opens it, at v2. `saveElsewhere` adds v3, with another SKILL.md and a notes file, as another save
+// would while the draft is open.
+function serveConflict(posts: unknown[]) {
+  let latest = 2;
+  const stored = new Map<number, SkillFile[]>([
+    [2, [{ path: 'SKILL.md', text: tabs }]],
+    [3, [{ path: 'SKILL.md', text: conventionsMd('Use tabs and short functions.\n') }, { path: 'notes.md', text: 'Keep it short.\n' }]],
+  ]);
+  const current = () =>
+    detailOf({ ...conventions, latestVersion: latest }, Array.from({ length: latest }, (_, index) => summary(latest - index)));
+  const version = (number: number) => () => json(versionOf(number, stored.get(number)!, 'Use tabs.\n'));
+  const wire = serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(current()),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': version(2),
+    'GET /api/settings/skills/repo-conventions-id/versions/3': version(3),
+    'GET /api/settings/skills/repo-conventions-id/versions/4': version(4),
+    'POST /api/settings/skills/repo-conventions-id/versions': (body) => {
+      posts.push(body);
+      const { baseVersion, files } = body as { baseVersion: number; files: SkillFile[] };
+      if (baseVersion !== latest) return problem(409, 'SKILL_CHANGED');
+      if (!JSON.stringify(files).includes('name: repo-conventions')) {
+        return problem(422, 'INVALID_SKILL', { fields: [{ field: 'name', code: 'NAME_MISMATCH' }] });
+      }
+      latest += 1;
+      stored.set(latest, files);
+      return json({ detail: current(), version: latest, created: true }, 201);
+    },
+  });
+  return { wire, saveElsewhere: () => { latest = 3; } };
+}
+
+it('compares a draft with the version saved meanwhile, and saves the draft on top of it', async () => {
+  const posts: unknown[] = [];
+  const { saveElsewhere } = serveConflict(posts);
+  const draft = conventionsMd('Use tabs and early returns.\n');
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(draft);
+  await page.getByLabelText('Note').fill('Early returns');
+  saveElsewhere();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await vi.waitFor(() => expect(alertText(root)).toBe('A newer version (v3) was saved.'));
+  // The comparison runs from v3 to the draft: saving it would replace v3's line, and drop the file v3 added.
+  expect(texts(change(root, 'SKILL.md'), 'del')).toEqual(['Use tabs and short functions.']);
+  expect(texts(change(root, 'SKILL.md'), 'ins')).toEqual(['Use tabs and early returns.']);
+  expect(texts(change(root, 'notes.md'), 'del')).toEqual(['Keep it short.']);
+  await expect.element(page.getByRole('button', { name: 'Discard draft' })).toBeVisible();
+  await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue(draft);
+  await page.getByRole('button', { name: 'Save on top of v3' }).click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v4.'));
+  const sent = { files: [{ path: 'SKILL.md', text: draft }], note: 'Early returns' };
+  expect(posts).toEqual([{ baseVersion: 2, ...sent }, { baseVersion: 3, ...sent }]);
+  await expect.element(page.getByRole('combobox', { name: 'Version' })).toHaveValue('v4');
+  expect(root.querySelector('textarea')).toBeNull();
+  expect(root.textContent).not.toContain('Save on top of');
+});
+
+it('discards a draft after a newer version was saved, and sends nothing more', async () => {
+  const posts: unknown[] = [];
+  const { wire, saveElsewhere } = serveConflict(posts);
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(conventionsMd('Use tabs and early returns.\n'));
+  saveElsewhere();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect.element(page.getByRole('button', { name: 'Save on top of v3' })).toBeVisible();
+  await page.getByRole('button', { name: 'Discard draft' }).click();
+  await expect.element(page.getByRole('combobox', { name: 'Version' })).toHaveValue('v3');
+  expect(root.querySelector('textarea')).toBeNull();
+  expect(root.textContent).not.toContain('A newer version');
+  expect(posts).toHaveLength(1);
+  expect(wire.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+});
+
+it('keeps a draft in the editor when saving it on top of the newer version is refused', async () => {
+  const posts: unknown[] = [];
+  const { saveElsewhere } = serveConflict(posts);
+  const renamed = tabs.replace('name: repo-conventions', 'name: conventions');
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(renamed);
+  saveElsewhere();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save on top of v3' }).click();
+  await vi.waitFor(() => expect(alertText(root)).toContain('The skill wasn\'t saved. Fix these problems, then try again.'));
+  expect(texts(root.querySelector('[role=alert]'), 'li')).toEqual([fieldMessage({ field: 'name', code: 'NAME_MISMATCH' })]);
+  expect(posts.map((post) => (post as { baseVersion: number }).baseVersion)).toEqual([2, 3]);
+  expect(root.textContent).not.toContain('Save on top of');
+  await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue(renamed);
 });
 
 it('saves an edit as a new version, says when nothing changed and reloads after cancelling', async () => {
@@ -492,6 +654,50 @@ it('posts a CRLF SKILL.md unchanged after a character is typed and deleted', asy
   await page.getByRole('button', { name: 'Save' }).click();
   await vi.waitFor(() => expect(root.textContent).toContain('Nothing changed: repo-conventions v2 already has these files.'));
   expect(posts).toEqual([{ baseVersion: 2, files: [{ path: 'SKILL.md', text: opened }] }]);
+});
+
+// Serves one version of repo-conventions with the given SKILL.md, and saves a post as a new version only when its text differs.
+function serveEditable(stored: string, posts: unknown[]) {
+  const textOf = (body: unknown) => (body as { files: { text: string }[] }).files[0]!.text;
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: stored }], 'Use tabs.\n')),
+    'GET /api/settings/skills/repo-conventions-id/versions/3': () =>
+      json(versionOf(3, [{ path: 'SKILL.md', text: textOf(posts.at(-1)) }], 'Use tabs.\n')),
+    'POST /api/settings/skills/repo-conventions-id/versions': (body) => {
+      posts.push(body);
+      const changed = textOf(body) !== stored;
+      return saved(conventions, changed ? 3 : 2, changed);
+    },
+  });
+}
+
+it('posts an untouched SKILL.md with mixed line endings exactly as it came', async () => {
+  const opened = '---\r\nname: repo-conventions\r\ndescription: Coding conventions for acme services\n---\nUse tabs.\n';
+  const posts: unknown[] = [];
+  serveEditable(opened, posts);
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Nothing changed: repo-conventions v2 already has these files.'));
+  expect(posts).toEqual([{ baseVersion: 2, files: [{ path: 'SKILL.md', text: opened }] }]);
+});
+
+it('gives an edited SKILL.md the line ending most of its line breaks had', async () => {
+  // Every line break but one is LF.
+  const mostlyLf = '---\nname: repo-conventions\ndescription: Coding conventions for acme services\n---\r\nUse tabs.\n';
+  const edited = conventionsMd('Use tabs and early returns.\n');
+  const posts: unknown[] = [];
+  serveEditable(mostlyLf, posts);
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(edited);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v3.'));
+  expect(posts).toEqual([{ baseVersion: 2, files: [{ path: 'SKILL.md', text: edited }] }]);
 });
 
 it('says when two versions differ only in line endings', async () => {
@@ -652,6 +858,51 @@ it('explains why a copy could not be made', async () => {
   await page.getByLabelText('Name for the copy').fill('Repo Conventions');
   await page.getByRole('button', { name: 'Duplicate' }).click();
   await vi.waitFor(() => expect(alertText(root)).toContain(fieldMessage({ field: 'name', code: 'NAME_INVALID' })));
+});
+
+it('checks a copy\'s name before asking for the copy, and explains a name the server refuses', async () => {
+  const duplicates: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.\n')),
+    'POST /api/settings/skills/repo-conventions-id/duplicate': (body) => {
+      duplicates.push(body);
+      return problem(400, 'INVALID_REQUEST');
+    },
+  });
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  const nameInvalid = fieldMessage({ field: 'name', code: 'NAME_INVALID' });
+  for (const name of ['My Copy', 'copy-', 'my--copy', '-copy']) {
+    await page.getByLabelText('Name for the copy').fill(name);
+    await page.getByRole('button', { name: 'Duplicate' }).click();
+    await vi.waitFor(() => expect(alertText(root)).toBe(nameInvalid));
+  }
+  // The server's own check of the name gives the same sentence, not a session problem. Only this name was ever sent.
+  await page.getByLabelText('Name for the copy').fill('my-copy');
+  await page.getByRole('button', { name: 'Duplicate' }).click();
+  await vi.waitFor(() => expect(duplicates).toEqual([{ name: 'my-copy' }]));
+  await vi.waitFor(() => expect(alertText(root)).toBe(nameInvalid));
+});
+
+it('closes a delete confirmation when editing starts', async () => {
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.\n')),
+  });
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  const prompt = 'Delete repo-conventions and all its versions? This can\'t be undone.';
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect.element(page.getByText(prompt)).toBeVisible();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(page.getByRole('button', { name: 'Edit' })).toBeEnabled();
+  expect(root.textContent).not.toContain(prompt);
+  await expect.element(page.getByRole('button', { name: 'Delete', exact: true })).toHaveAttribute('aria-expanded', 'false');
 });
 
 it.each([

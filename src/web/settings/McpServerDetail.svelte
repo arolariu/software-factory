@@ -3,6 +3,7 @@
   import type { McpServerDetail, McpServerSaved, McpServerVersion, ToolDto, ToolListing } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { fieldMessage, hiddenCharactersLabel, listingMessage, readStore, sendStore } from './capability-client.js';
+  import { lineDiff, type DiffLine } from './line-diff.js';
   import McpServerEditor from './McpServerEditor.svelte';
 
   const { id, onback }: { id: string; onback: () => void } = $props();
@@ -55,9 +56,25 @@
       case 'PROVIDER_ERROR':
       case 'TEMPORARILY_UNAVAILABLE':
         return { alert: listingMessage(reasons[0]!.code), fields: [] };
+      // A listing refuses only the header values its secrets fill in, so each field is a header whose secret can't be sent.
+      case 'INVALID_SERVER':
+        return {
+          alert: reasons.map(({ field }) => `A secret used in header ${field.replace(/^headers\./, '')} can't be sent: set it again ` +
+            'without line breaks or characters outside Latin-1.').join(' '),
+          fields: [],
+        };
       default:
         return explain(error, listingProblems);
     }
+  }
+
+  // A refused value is about what the owner typed, and a header takes only one line of Latin-1.
+  function explainSecret(error: unknown): Explanation {
+    return {
+      alert: explain(error, secretProblems).alert,
+      fields: problemFields(error).map((field) => field.field === 'value' && field.code === 'HEADER_INVALID'
+        ? 'This secret is used in a header, so it can\'t contain line breaks or characters outside Latin-1.' : fieldMessage(field)),
+    };
   }
 
   async function perform(action: () => Promise<void>, describe: (error: unknown) => Explanation = explain) {
@@ -159,7 +176,7 @@
       settingSecret = undefined;
       await load();
       status = `Saved ${name}. Its value won't be shown again.`;
-    }, (error) => explain(error, secretProblems));
+    }, explainSecret);
   }
 
   function confirmSecret(name: string, target: string) {
@@ -194,22 +211,54 @@
       status = 'Accepted the listing. Loadouts can use these tools now.';
     });
   }
+
+  // A schema comes from the server, so it only ever shows as text.
+  const schemaText = (schema: unknown) => JSON.stringify(schema, null, 2);
+
+  // The setting lines that reference a secret, as `headers.Authorization: Bearer ${TOKEN}`, `env.API_KEY: ${API_KEY}` or
+  // `args[3]: --key=${API_KEY}`. Arguments are listed, environment values and headers are keyed, and a command or URL holds none.
+  function referencingLines(settings: McpServerVersion['settings'], name: string): string[] {
+    const reference = `\${${name}}`;
+    return Object.entries(settings).flatMap(([key, value]) => {
+      const entries: [string, string][] = Array.isArray(value) ? value.map((item, index) => [`${key}[${index}]`, item])
+        : typeof value === 'object' ? Object.entries(value).map(([field, item]) => [`${key}.${field}`, item]) : [];
+      return entries.filter(([, item]) => item.includes(reference)).map(([place, item]) => `${place}: ${item}`);
+    });
+  }
+
+  // What the model sees of a tool, and the hint a client may act on without asking, as lines to compare.
+  function definitionText({ description, readOnly, inputSchema }: ToolDto): string {
+    const hint = readOnly === null ? 'not given' : readOnly ? 'yes' : 'no';
+    return `Description: ${description}\nRead-only hint: ${hint}\nInput schema: ${schemaText(inputSchema)}`;
+  }
+
+  // How each tool the pending listing changes differs from its accepted definition.
+  function definitionChanges(pending: ToolListing, accepted: ToolListing | null): { name: string; lines: DiffLine[] | null }[] {
+    const before = new Map(accepted?.tools.map((tool) => [tool.name, tool] as const));
+    return pending.tools.flatMap((tool) => {
+      const old = before.get(tool.name);
+      return old && pending.changes.changed.includes(tool.name)
+        ? [{ name: tool.name, lines: lineDiff(definitionText(old), definitionText(tool)) }] : [];
+    });
+  }
 </script>
 
 {#snippet toolTable(tools: ToolDto[])}
   <table class="tools">
-    <thead><tr><th scope="col">Tool</th><th scope="col">Description</th></tr></thead>
+    <thead><tr><th scope="col">Tool</th><th scope="col">Description</th><th scope="col">Input schema</th></tr></thead>
     <tbody>
       {#each tools as tool (tool.name)}
         <tr>
           <td>
             <code>{tool.name}</code>
+            {#if tool.readOnly}<span class="chip">read-only</span>{/if}
             {#if tool.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(tool.hiddenCharacters)}</span>{/if}
           </td>
           <td>{tool.description}</td>
+          <td><pre class="schema">{schemaText(tool.inputSchema)}</pre></td>
         </tr>
       {:else}
-        <tr><td colspan="2" class="muted">No tools.</td></tr>
+        <tr><td colspan="3" class="muted">No tools.</td></tr>
       {/each}
     </tbody>
   </table>
@@ -319,9 +368,13 @@
               {#if settingSecret === secret.name}
                 <form class="secret-form" onsubmit={(event) => saveSecret(event, secret.name)}>
                   <label for={`${uid}-secret`}>{`Value for ${secret.name}`}</label>
-                  <input id={`${uid}-secret`} type="password" bind:value={secretValue} required autocomplete="off" spellcheck="false"
-                    aria-describedby={`${uid}-secret-hint`} />
-                  <p class="muted" id={`${uid}-secret-hint`}>Enter the whole value as the server expects it, including any prefix such as <code>{'Bearer '}</code>.</p>
+                  <input id={`${uid}-secret`} type="password" bind:value={secretValue} required maxlength="16384" autocomplete="new-password"
+                    spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore aria-describedby={`${uid}-secret-hint`} />
+                  <div class="muted secret-hint" id={`${uid}-secret-hint`}>
+                    <p>Used in the latest version:</p>
+                    <ul>{#each referencingLines(latest.settings, secret.name) as line, index (index)}<li><code>{line}</code></li>{/each}</ul>
+                    <p>{`The value replaces \${${secret.name}} exactly.`}</p>
+                  </div>
                   <div class="controls">
                     <button class="primary" type="submit" disabled={busy}>Save secret</button>
                     <button type="button" onclick={closeSecret}>Cancel</button>
@@ -354,6 +407,20 @@
               <dt>Removed</dt><dd>{pending.changes.removed.join(', ') || 'None'}</dd>
               <dt>Changed</dt><dd>{pending.changes.changed.join(', ') || 'None'}</dd>
             </dl>
+            {#each definitionChanges(pending, detail.acceptedListing) as change (change.name)}
+              <div class="change">
+                <h5>{`Changes to ${change.name}`}</h5>
+                {#if change.lines === null}
+                  <p class="muted">Too large to compare.</p>
+                {:else}
+                  <div class="diff">
+                    {#each change.lines as line, index (index)}
+                      {#if line.kind === 'added'}<ins>{line.text}</ins>{:else if line.kind === 'removed'}<del>{line.text}</del>{:else}<span>{line.text}</span>{/if}
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/each}
             {@render toolTable(pending.tools)}
             <button class="primary" type="button" disabled={busy} onclick={() => accept(pending.id)}>Accept listing</button>
           </div>
@@ -428,6 +495,8 @@
   .secret-form { display: grid; gap: .35rem; max-inline-size: 30rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
   .secret-form label { color: var(--muted); font-weight: 600; }
   .secret-form p { font-size: .86rem; }
+  .secret-hint { display: grid; gap: .2rem; font-size: .86rem; }
+  .secret-hint ul { margin: 0; padding-inline-start: 1.2rem; }
   .flag { border-color: var(--question); color: var(--question); background: var(--question-surface); }
   .listing { margin-block-start: .4rem; }
   .listing > p { margin: 0 0 .4rem; }
@@ -437,6 +506,14 @@
   .tools th { color: var(--muted); font-size: .86rem; }
   .tools td:first-child { white-space: nowrap; }
   .tools td:first-child .chip { margin-inline-start: .4rem; }
+  .schema, .diff { margin: 0; font: .85rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  h5 { margin: .6rem 0 .3rem; font: 650 .9rem/1.4 var(--mono); }
+  .change { margin-block-end: .6rem; }
+  .change > p { margin: 0; }
+  .diff { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+  .diff > * { display: block; min-block-size: 1.5em; padding-inline: .6rem; }
+  .diff ins { background: var(--selection); }
+  .diff del { background: var(--danger-surface); color: var(--danger); }
   .declared li { display: flex; flex-wrap: wrap; gap: .25rem .6rem; padding-block: .3rem; border-top: 1px solid var(--line); }
   .history li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; padding-block: .35rem; border-top: 1px solid var(--line); }
   .history time { color: var(--muted); font-size: .86rem; }

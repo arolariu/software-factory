@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { SkillFile } from '../../shared/api/capability-schemas.js';
   import { safeMarkdown } from '../markdown.js';
-  import { readSelection, toSkillFiles } from './capability-client.js';
+  import { pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
 
   const { files, saving, onsave, oncancel }: {
     files: SkillFile[];
@@ -17,8 +17,11 @@
   // base64.
   // svelte-ignore state_referenced_locally
   const opened = files.flatMap((file) => file.path === 'SKILL.md' && 'text' in file ? [file.text] : []).join('');
-  // A text area gives its text back with LF line breaks, so a SKILL.md that came with CRLF gets them back when it's saved.
-  const crlf = opened.includes('\r\n');
+  // A text area gives its text back with LF line breaks. When only the line breaks differ from the opened SKILL.md, it goes back byte
+  // for byte; otherwise it gets the line ending most of the opened file's breaks had: CRLF only if most were CRLF.
+  const asLf = (text: string) => text.replace(/\r\n?/g, '\n');
+  const count = (text: string, part: string) => text.split(part).length - 1;
+  const crlf = 2 * count(opened, '\r\n') > count(opened, '\n');
   let skillMd = $state(opened);
   // svelte-ignore state_referenced_locally
   let others = $state(files.filter((file) => file.path !== 'SKILL.md'));
@@ -27,15 +30,21 @@
 
   // A file added under a path the skill already has replaces it.
   async function add(input: HTMLInputElement) {
-    const added = toSkillFiles(await readSelection(input.files!));
+    const picked = pickSkillFiles(input.files!);
     input.value = '';
+    const added = toSkillFiles(await readSelection(picked));
     others = [...others.filter((file) => !added.some((next) => next.path === file.path)), ...added];
+  }
+
+  function skillMdText(): string {
+    if (asLf(skillMd) === asLf(opened)) return opened;
+    return crlf ? asLf(skillMd).replaceAll('\n', '\r\n') : asLf(skillMd);
   }
 </script>
 
 <form class="editor" onsubmit={(event) => {
   event.preventDefault();
-  onsave([{ path: 'SKILL.md', text: crlf ? skillMd.replace(/\r?\n/g, '\r\n') : skillMd }, ...others], note);
+  onsave([{ path: 'SKILL.md', text: skillMdText() }, ...others], note);
 }}>
   <label for={`${id}-skill-md`}>SKILL.md</label>
   <textarea id={`${id}-skill-md`} bind:value={skillMd} rows="16" spellcheck="false"></textarea>

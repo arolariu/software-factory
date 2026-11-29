@@ -15,6 +15,7 @@ src/shared/**
 src/shared/api/**
 !src/shared/api/schemas.ts
 !src/shared/api/opaque-id.ts
+!src/shared/api/skill-name.ts
 !src/shared/api/management-schemas.ts
 !src/shared/api/capability-schemas.ts
 !src/shared/api/capability-schemas.test.ts

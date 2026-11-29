@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { PortalReadError, problemFields } from '../portal-read.js';
-import { fieldMessage, listingMessage, readSelection, readStore, sendStore, toSkillFiles } from './capability-client.js';
+import {
+  fieldMessage, listingMessage, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles, type PickedFile,
+} from './capability-client.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -11,61 +13,76 @@ const csrf = () => Response.json({ csrfToken: 'fixture' });
 const problem = (status: number, body: object) =>
   Response.json({ type: 'about:blank', title: 'Problem', status, requestId: 'request', ...body },
     { status, headers: { 'Content-Type': 'application/problem+json' } });
+// A file as a folder picker gives it: with its path below the picked folder's parent.
+function inFolder(path: string, content: BlobPart = ''): File {
+  const file = new File([content], path.slice(path.lastIndexOf('/') + 1));
+  Object.defineProperty(file, 'webkitRelativePath', { value: path });
+  return file;
+}
+const paths = (picked: readonly PickedFile[]) => picked.map(({ path }) => path);
 
-it('strips the shared top folder, skips OS clutter and keeps binary files as base64', () => {
+it('strips the shared top folder and skips OS, archive and version control clutter at any depth', () => {
+  const skillMd = inFolder('pdf/SKILL.md', '---\nname: pdf\n---');
+  const picked = pickSkillFiles([
+    skillMd, inFolder('pdf/.DS_Store'), inFolder('pdf/.git/HEAD'), inFolder('pdf/assets/logo.png'), inFolder('pdf/Thumbs.db'),
+    inFolder('pdf/docs/desktop.ini'), inFolder('pdf/__MACOSX/._SKILL.md'), inFolder('pdf/docs/.git/config'), inFolder('pdf/.gitignore'),
+  ]);
+  expect(paths(picked)).toEqual(['SKILL.md', 'assets/logo.png', '.gitignore']);
+  expect(picked[0]?.file).toBe(skillMd);
+});
+
+it('keeps paths as chosen unless every one sits in the same top folder', () => {
+  expect(paths(pickSkillFiles([new File(['a'], 'SKILL.md')]))).toEqual(['SKILL.md']);
+  expect(paths(pickSkillFiles([inFolder('one/SKILL.md'), inFolder('two/notes.md')]))).toEqual(['one/SKILL.md', 'two/notes.md']);
+  expect(paths(pickSkillFiles([inFolder('pdf'), inFolder('pdf/SKILL.md')]))).toEqual(['pdf', 'pdf/SKILL.md']);
+});
+
+it('checks the number of files and their total size against the skill limits, after dropping clutter', () => {
+  const files = (count: number, size = 1) => Array.from({ length: count }, (_, index) =>
+    inFolder(`many/file-${index}.md`, new Uint8Array(size)));
+  expect(selectionProblem(pickSkillFiles([...files(100), inFolder('many/.git/HEAD'), inFolder('many/.DS_Store')]))).toBeUndefined();
+  expect(selectionProblem(pickSkillFiles(files(101)))).toBe('TOO_MANY_FILES');
+  expect(selectionProblem(pickSkillFiles(files(5, 1_048_576)))).toBeUndefined();
+  expect(selectionProblem(pickSkillFiles([...files(5, 1_048_576), inFolder('many/one-more.bin', 'x')]))).toBe('TOTAL_TOO_LARGE');
+});
+
+it('sends text as text, and binary files or text holding NUL as base64', () => {
   expect(toSkillFiles([
-    { relativePath: 'pdf/SKILL.md', bytes: bytes('---\nname: pdf\n---') },
-    { relativePath: 'pdf/.DS_Store', bytes: new Uint8Array([0, 1]) },
-    { relativePath: 'pdf/.git/HEAD', bytes: bytes('ref') },
-    { relativePath: 'pdf/assets/logo.png', bytes: new Uint8Array([0x89, 0x50, 0x00]) },
+    { path: 'SKILL.md', bytes: bytes('---\nname: pdf\n---') },
+    { path: 'assets/logo.png', bytes: new Uint8Array([0x89, 0x50, 0x00]) },
+    { path: 'data.bin', bytes: bytes('a\u0000b') },
   ])).toEqual([
     { path: 'SKILL.md', text: '---\nname: pdf\n---' },
     { path: 'assets/logo.png', base64: 'iVAA' },
-  ]);
-});
-
-it('skips Windows and archive clutter at any depth and sends text holding NUL as base64', () => {
-  expect(toSkillFiles([
-    { relativePath: 'skill/SKILL.md', bytes: bytes('body') },
-    { relativePath: 'skill/Thumbs.db', bytes: bytes('thumbs') },
-    { relativePath: 'skill/docs/desktop.ini', bytes: bytes('[.ShellClassInfo]') },
-    { relativePath: 'skill/__MACOSX/._SKILL.md', bytes: bytes('fork') },
-    { relativePath: 'skill/docs/.git/config', bytes: bytes('[core]') },
-    { relativePath: 'skill/.gitignore', bytes: bytes('node_modules') },
-    { relativePath: 'skill/data.bin', bytes: bytes('a\u0000b') },
-  ])).toEqual([
-    { path: 'SKILL.md', text: 'body' },
-    { path: '.gitignore', text: 'node_modules' },
     { path: 'data.bin', base64: 'YQBi' },
   ]);
 });
 
-it('keeps paths as chosen unless every one sits in the same top folder', () => {
-  expect(toSkillFiles([{ relativePath: 'SKILL.md', bytes: bytes('a') }])).toEqual([{ path: 'SKILL.md', text: 'a' }]);
+it('sends text holding a control character the server refuses as base64, and keeps tabs, line breaks and DEL as text', () => {
   expect(toSkillFiles([
-    { relativePath: 'one/SKILL.md', bytes: bytes('a') },
-    { relativePath: 'two/notes.md', bytes: bytes('b') },
-  ])).toEqual([{ path: 'one/SKILL.md', text: 'a' }, { path: 'two/notes.md', text: 'b' }]);
-  expect(toSkillFiles([
-    { relativePath: 'pdf', bytes: bytes('a') },
-    { relativePath: 'pdf/SKILL.md', bytes: bytes('b') },
-  ])).toEqual([{ path: 'pdf', text: 'a' }, { path: 'pdf/SKILL.md', text: 'b' }]);
+    { path: 'colors.sh', bytes: bytes('echo \u001b[31mred') },
+    { path: 'bell.txt', bytes: bytes('ding \u0007') },
+    { path: 'page.txt', bytes: bytes('one\u000ctwo') },
+    { path: 'notes.md', bytes: bytes('a\tb\r\nc\nd\u007f') },
+  ])).toEqual([
+    { path: 'colors.sh', base64: btoa('echo \u001b[31mred') },
+    { path: 'bell.txt', base64: btoa('ding \u0007') },
+    { path: 'page.txt', base64: btoa('one\u000ctwo') },
+    { path: 'notes.md', text: 'a\tb\r\nc\nd\u007f' },
+  ]);
 });
 
 it('encodes binary files larger than one encoding chunk', () => {
-  expect(toSkillFiles([{ relativePath: 'blob.bin', bytes: new Uint8Array(70_000).fill(0xff) }]))
+  expect(toSkillFiles([{ path: 'blob.bin', bytes: new Uint8Array(70_000).fill(0xff) }]))
     .toEqual([{ path: 'blob.bin', base64: `${'////'.repeat(23_333)}/w==` }]);
 });
 
-it('reads each chosen file with its folder path, or with its name outside a folder', async () => {
-  const inFolder = new File(['# Skill'], 'SKILL.md');
-  Object.defineProperty(inFolder, 'webkitRelativePath', { value: 'pdf/SKILL.md' });
-  const transfer = new DataTransfer();
-  transfer.items.add(inFolder);
-  transfer.items.add(new File([new Uint8Array([1, 2])], 'logo.png'));
-  expect(await readSelection(transfer.files)).toEqual([
-    { relativePath: 'pdf/SKILL.md', bytes: bytes('# Skill') },
-    { relativePath: 'logo.png', bytes: new Uint8Array([1, 2]) },
+it('reads the bytes of each picked file under its skill path', async () => {
+  expect(await readSelection([
+    { path: 'SKILL.md', file: inFolder('pdf/SKILL.md', '# Skill') }, { path: 'logo.png', file: new File([new Uint8Array([1, 2])], 'logo.png') },
+  ])).toEqual([
+    { path: 'SKILL.md', bytes: bytes('# Skill') },
+    { path: 'logo.png', bytes: new Uint8Array([1, 2]) },
   ]);
 });
 

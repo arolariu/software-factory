@@ -41,10 +41,12 @@
     }));
   }
 
+  // A tool name holds no spaces, so the first " — ", " – " or " - " ends it, and what follows is its description.
   function declaredTool(line: string): DeclaredToolDto {
-    const [toolName, ...rest] = line.split(' — ') as [string, ...string[]];
-    const description = rest.join(' — ').trim();
-    return description ? { name: toolName.trim(), description } : { name: toolName.trim() };
+    const separator = / [—–-] /.exec(line);
+    const toolName = (separator ? line.slice(0, separator.index) : line).trim();
+    const description = separator ? line.slice(separator.index + separator[0].length).trim() : '';
+    return description ? { name: toolName, description } : { name: toolName };
   }
 
   function submit(event: SubmitEvent) {

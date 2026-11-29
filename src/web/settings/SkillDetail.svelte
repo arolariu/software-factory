@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { SkillDetail, SkillFile, SkillSaved, SkillVersionFiles } from '../../shared/api/capability-schemas.js';
+  import { skillNamePattern } from '../../shared/api/skill-name.js';
   import { safeMarkdown } from '../markdown.js';
-  import { problemCode, problemFields } from '../portal-read.js';
+  import { PortalReadError, problemCode, problemFields } from '../portal-read.js';
   import { fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import SkillEditor from './SkillEditor.svelte';
@@ -10,13 +11,15 @@
   const { id, onback, onopen }: { id: string; onback: () => void; onopen: (id: string) => void } = $props();
 
   interface FileChange { path: string; lines: DiffLine[] | null | 'binary' | 'endings' }
+  // A draft whose save found a newer version: the files and note it sent, and that latest version.
+  interface Conflict { latest: SkillVersionFiles; files: SkillFile[]; note: string }
 
   const problems: Record<string, string> = {
     INVALID_SKILL: 'The skill wasn\'t saved. Fix these problems, then try again.',
-    SKILL_CHANGED: 'A newer version was saved. Compare it, then edit again.',
     SKILL_IN_USE: 'Remove it from your default loadouts first.',
     SKILL_NAME_TAKEN: 'A skill with this name already exists. Choose another name.',
   };
+  const skillName = new RegExp(skillNamePattern);
   const lifetime = new AbortController();
   const uid = $props.id();
   const path = $derived(`/api/settings/skills/${encodeURIComponent(id)}`);
@@ -24,6 +27,7 @@
   let shown = $state<SkillVersionFiles>();
   let comparison = $state<{ before: SkillVersionFiles; after: SkillVersionFiles }>();
   let editing = $state<{ baseVersion: number; files: SkillFile[] }>();
+  let conflict = $state<Conflict>();
   let confirmingDelete = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
   let copyName = $state('');
@@ -89,17 +93,30 @@
 
   // An edit starts from the latest version, whichever version is shown, and names it as the base of the save.
   function edit(latest: number) {
+    confirmingDelete = false;
+    conflict = undefined;
     void perform(async () => {
       const { files } = await readStore<SkillVersionFiles>(`${path}/versions/${latest}`, lifetime.signal);
       editing = { baseVersion: latest, files };
     });
   }
 
+  // A save based on an older version keeps its draft and compares it with the latest version, which it can then be saved on top of.
   function save(baseVersion: number, files: SkillFile[], note: string) {
+    conflict = undefined;
     void perform(async () => {
       sent = files;
-      const saved = (await sendStore<SkillSaved>(`${path}/versions`, 'POST', { baseVersion, files, ...(note ? { note } : {}) },
-        lifetime.signal))!;
+      let saved: SkillSaved;
+      try {
+        saved = (await sendStore<SkillSaved>(`${path}/versions`, 'POST', { baseVersion, files, ...(note ? { note } : {}) },
+          lifetime.signal))!;
+      } catch (error) {
+        if (problemCode(error) !== 'SKILL_CHANGED') throw error;
+        const { skill } = await readStore<SkillDetail>(path, lifetime.signal);
+        conflict = { latest: await readStore<SkillVersionFiles>(`${path}/versions/${skill.latestVersion}`, lifetime.signal), files, note };
+        alert = `A newer version (v${skill.latestVersion}) was saved.`;
+        return;
+      }
       editing = undefined;
       detail = saved.detail;
       await show(saved.version);
@@ -108,9 +125,10 @@
     });
   }
 
-  // Reloads, so that a version saved elsewhere meanwhile shows up and can be compared.
+  // Reloads, so that a version saved elsewhere meanwhile shows up and can be compared. Discarding a draft does the same.
   function cancelEdit() {
     editing = undefined;
+    conflict = undefined;
     void perform(load);
   }
 
@@ -134,14 +152,50 @@
     deleteButton!.focus();
   }
 
+  // The name goes into the copy's SKILL.md, so it's checked against the skill-name rule before it's sent. The server checks it too:
+  // its 400 means the same.
   function duplicate(event: SubmitEvent) {
     event.preventDefault();
+    const name = copyName;
     void perform(async () => {
-      const saved = (await sendStore<SkillSaved>(`${path}/duplicate`, 'POST', { name: copyName }, lifetime.signal))!;
+      const nameInvalid = fieldMessage({ field: 'name', code: 'NAME_INVALID' });
+      if (name.length > 64 || !skillName.test(name)) {
+        alert = nameInvalid;
+        return;
+      }
+      let saved: SkillSaved;
+      try {
+        saved = (await sendStore<SkillSaved>(`${path}/duplicate`, 'POST', { name }, lifetime.signal))!;
+      } catch (error) {
+        if (!(error instanceof PortalReadError) || error.status !== 400) throw error;
+        alert = nameInvalid;
+        return;
+      }
       onopen(saved.detail.skill.id);
     });
   }
 </script>
+
+{#snippet changes(before: SkillFile[], after: SkillFile[])}
+  {#each fileChanges(before, after) as change (change.path)}
+    <div class="change">
+      <h4>{change.path}</h4>
+      {#if change.lines === 'binary'}
+        <p class="muted">Binary file changed.</p>
+      {:else if change.lines === 'endings'}
+        <p class="muted">Line endings changed.</p>
+      {:else if change.lines === null}
+        <p class="muted">Too large to compare</p>
+      {:else}
+        <div class="diff">
+          {#each change.lines as line, index (index)}
+            {#if line.kind === 'added'}<ins>{line.text}</ins>{:else if line.kind === 'removed'}<del>{line.text}</del>{:else}<span>{line.text}</span>{/if}
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/each}
+{/snippet}
 
 <section class="sheet skill" aria-labelledby="skill-heading">
   <div class="skill-head">
@@ -166,6 +220,18 @@
       {@const base = editing.baseVersion}
       <div class="group">
         <h3>{`Edit ${skill.name}`}</h3>
+        {#if conflict}
+          {@const draft = conflict}
+          <div class="conflict">
+            <p>{`Changes from v${draft.latest.version} to your draft:`}</p>
+            {@render changes(draft.latest.files, draft.files)}
+            <div class="controls">
+              <button class="primary" type="button" disabled={busy}
+                onclick={() => save(draft.latest.version, draft.files, draft.note)}>{`Save on top of v${draft.latest.version}`}</button>
+              <button type="button" disabled={busy} onclick={cancelEdit}>Discard draft</button>
+            </div>
+          </div>
+        {/if}
         <SkillEditor files={editing.files} saving={busy} onsave={(files, note) => save(base, files, note)} oncancel={cancelEdit} />
       </div>
     {:else}
@@ -234,24 +300,7 @@
       {#if comparison}
         <div class="group comparison">
           <h3>{`Changes from v${comparison.before.version} to v${comparison.after.version}`}</h3>
-          {#each fileChanges(comparison.before.files, comparison.after.files) as change (change.path)}
-            <div class="change">
-              <h4>{change.path}</h4>
-              {#if change.lines === 'binary'}
-                <p class="muted">Binary file changed.</p>
-              {:else if change.lines === 'endings'}
-                <p class="muted">Line endings changed.</p>
-              {:else if change.lines === null}
-                <p class="muted">Too large to compare</p>
-              {:else}
-                <div class="diff">
-                  {#each change.lines as line, index (index)}
-                    {#if line.kind === 'added'}<ins>{line.text}</ins>{:else if line.kind === 'removed'}<del>{line.text}</del>{:else}<span>{line.text}</span>{/if}
-                  {/each}
-                </div>
-              {/if}
-            </div>
-          {/each}
+          {@render changes(comparison.before.files, comparison.after.files)}
         </div>
       {/if}
       <div class="group">
@@ -289,6 +338,9 @@
   .toolbar p { flex-basis: 100%; margin: 0; color: var(--muted); }
   .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; flex-basis: 100%; padding: .6rem .8rem; border: 1px solid var(--danger); border-radius: var(--radius); background: var(--danger-surface); }
   .confirm p { color: var(--danger); font-weight: 600; }
+  .conflict { display: grid; gap: .4rem; margin-block-end: 1rem; }
+  .conflict p { margin: 0; }
+  .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: .4rem; }
   .version, form label { display: grid; gap: .25rem; color: var(--muted); font-weight: 600; }
   form { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-inline-start: auto; }
   .files, .history { margin: 0; padding: 0; list-style: none; }

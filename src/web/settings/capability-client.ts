@@ -3,8 +3,14 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { PortalReadError, readPortal } from '../portal-read.js';
 
 export interface SelectedFile {
-  relativePath: string;
+  path: string;
   bytes: Uint8Array;
+}
+
+// A file chosen for a skill, under the path it gets in the skill. It isn't read yet.
+export interface PickedFile {
+  path: string;
+  file: File;
 }
 
 interface FieldProblem {
@@ -44,22 +50,40 @@ export async function sendStore<T>(
   return response.status === 204 ? undefined : await response.json() as T;
 }
 
-// A folder picked in the browser gives each file's path below the folder's parent; a single file gives only its name.
-export function readSelection(files: FileList): Promise<SelectedFile[]> {
-  return Promise.all([...files].map(async (file) => ({
-    relativePath: file.webkitRelativePath || file.name,
-    bytes: new Uint8Array(await file.arrayBuffer()),
-  })));
-}
-
 // What operating systems and version control leave in a folder. None of it belongs to a skill.
 const clutter = new Set(['.git', '.DS_Store', 'Thumbs.db', 'desktop.ini', '__MACOSX']);
+// The server's skill limits that the files' sizes can show before any is read.
+const skillLimits = { files: 100, totalBytes: 5_242_880 } as const;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
+// A folder picked in the browser gives each file's path below the folder's parent; a single file gives only its name. The picked
+// folder itself isn't part of the skill, so a top folder that every path shares is dropped, and so is clutter, before anything is
+// read.
+export function pickSkillFiles(files: Iterable<File>): PickedFile[] {
+  const chosen = [...files].map((file) => ({ file, relativePath: file.webkitRelativePath || file.name }));
+  const tops = new Set(chosen.map(({ relativePath }) => relativePath.split('/', 1)[0]));
+  const shared = tops.size === 1 && chosen.every(({ relativePath }) => relativePath.includes('/'));
+  return chosen.flatMap(({ file, relativePath }) => {
+    const path = shared ? relativePath.slice(relativePath.indexOf('/') + 1) : relativePath;
+    return path.split('/').some((segment) => clutter.has(segment)) ? [] : [{ path, file }];
+  });
+}
+
+// The limit a selection exceeds, judged by the files' sizes, so files the server would refuse are never read.
+export function selectionProblem(picked: readonly PickedFile[]): 'TOO_MANY_FILES' | 'TOTAL_TOO_LARGE' | undefined {
+  if (picked.length > skillLimits.files) return 'TOO_MANY_FILES';
+  return picked.reduce((total, { file }) => total + file.size, 0) > skillLimits.totalBytes ? 'TOTAL_TOO_LARGE' : undefined;
+}
+
+export function readSelection(picked: readonly PickedFile[]): Promise<SelectedFile[]> {
+  return Promise.all(picked.map(async ({ path, file }) => ({ path, bytes: new Uint8Array(await file.arrayBuffer()) })));
+}
+
+// Text the server takes as text: UTF-8 without a C0 control other than tab, LF and CR.
 function textOf(bytes: Uint8Array): string | undefined {
   try {
     const text = decoder.decode(bytes);
-    return text.includes('\u0000') ? undefined : text;
+    return /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text) ? undefined : text;
   } catch {
     return undefined;
   }
@@ -72,16 +96,12 @@ function base64Of(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-// The picked folder itself isn't part of the skill, so a top folder that every path shares is dropped. Files that decode as UTF-8
-// without NUL go as text, which the server checks for hidden characters; anything else goes as base64.
+// Files that decode as UTF-8 text the server takes go as text, which the server checks for hidden characters; anything else goes as
+// base64.
 export function toSkillFiles(selection: readonly SelectedFile[]): SkillFile[] {
-  const tops = new Set(selection.map(({ relativePath }) => relativePath.split('/', 1)[0]));
-  const shared = tops.size === 1 && selection.every(({ relativePath }) => relativePath.includes('/'));
-  return selection.flatMap(({ relativePath, bytes }) => {
-    const path = shared ? relativePath.slice(relativePath.indexOf('/') + 1) : relativePath;
-    if (path.split('/').some((segment) => clutter.has(segment))) return [];
+  return selection.map(({ path, bytes }) => {
     const text = textOf(bytes);
-    return [text === undefined ? { path, base64: base64Of(bytes) } : { path, text }];
+    return text === undefined ? { path, base64: base64Of(bytes) } : { path, text };
   });
 }
 

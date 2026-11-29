@@ -1,11 +1,12 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import { at, id, page, pagination, strictObject } from './schemas.js';
+import { skillNamePattern } from './skill-name.js';
 
 const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null()]);
 const count = Type.Integer({ minimum: 0 });
 const version = Type.Integer({ minimum: 1 });
 const sha256 = Type.String({ pattern: '^[0-9a-f]{64}$' });
-const skillName = Type.String({ pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', maxLength: 64 });
+const skillName = Type.String({ pattern: skillNamePattern, maxLength: 64 });
 // Server names follow the skill-name rule.
 const serverName = skillName;
 const note = Type.String({ maxLength: 500, pattern: '^[^\\u0000]*$' });
