@@ -23,6 +23,10 @@ RUN --mount=type=secret,id=npm_config,required=true \
     npm ci --omit=dev --include=optional --ignore-scripts --strict-peer-deps --no-audit --no-fund
 
 FROM ${NODE_IMAGE} AS runtime
+# The Copilot SDK's native Linux runtime verifies TLS against the OS trust store through the system OpenSSL.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000
 COPY --from=prod-deps /app/node_modules ./node_modules
