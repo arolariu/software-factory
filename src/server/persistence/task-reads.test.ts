@@ -151,6 +151,19 @@ it('uses terminal timestamps and preserves unknown usage instead of counting it 
   } finally { db.close(); }
 });
 
+it('falls back to the canonical repository URL when a legacy repository row has no name', () => {
+  const { db, reads } = fixture();
+  try {
+    db.exec("UPDATE repositories SET name='' WHERE id='r'");
+    const stats = reads.statistics(requester);
+    expect(Value.Check(ApiSchemas.statistics, stats)).toBe(true);
+    expect(stats.repositories).toMatchObject([{ repoId: 'r', name: 'https://github.com/org/public' }]);
+    expect(reads.activeSessions(requester).repositories).toEqual([
+      { id: 'r', name: 'https://github.com/org/public', provider: 'github' },
+    ]);
+  } finally { db.close(); }
+});
+
 it('projects exact SDK usage separately from legacy credit totals, only for the current requester and session', () => {
   const { db, grants, reads } = fixture();
   try {
