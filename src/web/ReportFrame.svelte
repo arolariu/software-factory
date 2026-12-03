@@ -15,7 +15,7 @@
   {#if report.notice}
     <div class="state-panel" role="status">
       <p class="state-heading">{report.notice}</p>
-      {#if report.needsSync}<a href="/">Open Repositories</a>{/if}
+      {#if report.needsSync}<a class="control-link" href="/">Open Repositories</a>{/if}
     </div>
   {/if}
   {#if report.pending}<p class="notice" role="status">Reading from Factory...</p>{/if}
@@ -23,8 +23,8 @@
 </section>
 
 <style>
-  .report-header, .read-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; }
-  .report-header { justify-content: space-between; padding: .8rem 1rem; border-bottom: 1px solid var(--line); }
-  .read-controls span { font-size: .86rem; }
+  .report-header, .read-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .report-header { justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .read-controls span { font-size: 12px; }
   .state-panel { border-bottom: 1px solid var(--line); }
 </style>
