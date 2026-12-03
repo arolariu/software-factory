@@ -116,7 +116,7 @@ export interface GitHubPort {
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
   // Leaves a pull request that isn't a draft as it is.
   markReadyForReview(pullNumber: number): Promise<void>;
-  // A file's text at a commit; null when the commit has no file at the path.
+  // A file's text at a commit; null when the commit has no file at the path, and '' when GitHub doesn't inline its content.
   fileAt(path: string, ref: string): Promise<string | null>;
   // The files changed from base to head. A listing that reaches GitHub's limit of 300 files is incomplete, and so is the empty
   // one given when GitHub can't compare the commits or leaves the file list out.

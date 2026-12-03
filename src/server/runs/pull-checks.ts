@@ -14,7 +14,7 @@ export const gateNotes: Record<Gate, string> = {
   workflow_approval: 'Workflow changes need your approval on GitHub',
   deployment_approval: 'A deployment is waiting for approval on GitHub',
 };
-export const gates = new Set<PieceBlocker | null>(['workflow_approval', 'deployment_approval']);
+export const gates: ReadonlySet<PieceBlocker | null> = new Set<PieceBlocker | null>(['workflow_approval', 'deployment_approval']);
 
 // Performs a piece effect and returns its ref, or null while the piece waits. A refused effect goes to `refused`, with a note
 // that names the effect and the provider's code.

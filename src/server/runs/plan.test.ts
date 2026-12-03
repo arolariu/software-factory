@@ -113,6 +113,7 @@ it("refuses a plan document that breaks the block's rules", () => {
   const seven = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'].map((id) => piece(id));
   refuses(reply('Specification.', { pieces: [piece('p1')] }), 'PLAN_SCHEMA_INVALID');
   refuses(reply('Specification.', { summary: '', pieces: [piece('p1')] }), 'PLAN_SCHEMA_INVALID');
+  refuses(reply('Specification.', { summary: ' \n\t ', pieces: [piece('p1')] }), 'SUMMARY_MISSING');
   refuses(reply('Specification.', { summary: 'S'.repeat(4_001), pieces: [piece('p1')] }), 'PLAN_SCHEMA_INVALID');
   refuses(reply('Specification.', { summary: 'S', pieces: [piece('p1')], notes: 'Extra' }), 'PLAN_SCHEMA_INVALID');
   refuses(reply('Specification.', { summary: 'S', pieces: seven }), 'PLAN_PIECE_COUNT');

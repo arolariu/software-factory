@@ -42,8 +42,8 @@ function assignment(ctx: PhaseContext): SessionRecord {
 }
 
 // The subject of the planner's next mention on the pull request, numbered by its attempt: a fix of the plan once it was found
-// missing or invalid, a revision with the requester's feedback, or the plan written again. mention() reserves the row once it
-// posts, so a mention that waits for a running session leaves no row and keeps its subject.
+// missing or invalid, a revision with the requester's feedback, or the plan written again. mention() reserves a row only once
+// it posts, so waiting for a running session leaves no row.
 function nextMention(ctx: PhaseContext): string {
   const { planCorrectionUsed, pendingFeedback } = ctx.run;
   const k = plannerRows(ctx) + 1;
@@ -158,8 +158,7 @@ async function planChanged(ctx: PhaseContext, row: SessionRecord, pull: PullInfo
 
 // Reads the plan at the head once the request's session ended. A revise request whose session left plan.md as it was gives no
 // revision. A missing or invalid plan gets one request to fix it, asked for at once; a second problem holds the run. Once the
-// run is planning with its correction used, nextMention names the fix, so the fix keeps its subject while it waits to be
-// posted.
+// run is planning with its correction used, nextMention asks for the fix while it waits to be posted.
 async function conclude(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<void> {
   const { store } = ctx;
   const run = store.run(ctx.run.id) as RunRecord;

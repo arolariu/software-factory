@@ -81,5 +81,8 @@ export function parsePlanDocument(text: string): { ok: true; plan: Plan } | { ok
   const block = lastJsonBlock(text);
   if (!block) return { ok: false, reason: 'NO_PLAN_BLOCK' };
   const read = readBlock(block.json, documentBlock);
-  return read.ok ? { ok: true, plan: { summary: read.block.summary, pieces: read.block.pieces } } : read;
+  if (!read.ok) return read;
+  const summary = read.block.summary.trim();
+  if (summary === '') return { ok: false, reason: 'SUMMARY_MISSING' };
+  return { ok: true, plan: { summary, pieces: read.block.pieces } };
 }

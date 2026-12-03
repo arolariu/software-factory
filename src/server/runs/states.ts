@@ -17,8 +17,10 @@ const availability = (...reasons: (string | null)[]): Availability => {
 const terminalReason = (state: RunState) => check(!isTerminal(state), 'TERMINAL');
 const haltReason = (state: RunState) => terminalReason(state) ?? check(state !== 'stopping', 'ALREADY_STOPPING');
 // A run held because its pull request was closed without merging can only be stopped.
-const pullClosedReason = ({ state, attentionCode }: RunRecord) =>
-  check(!(state === 'needs_attention' && attentionCode === 'PULL_CLOSED'), 'PULL_CLOSED');
+export function isPullClosed({ state, attentionCode }: Pick<RunRecord, 'state' | 'attentionCode'>): boolean {
+  return state === 'needs_attention' && attentionCode === 'PULL_CLOSED';
+}
+const pullClosedReason = (run: RunRecord) => check(!isPullClosed(run), 'PULL_CLOSED');
 
 export function isTerminal(state: RunState): boolean {
   return terminal.has(state);
