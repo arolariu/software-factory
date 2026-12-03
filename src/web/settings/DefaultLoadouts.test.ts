@@ -45,8 +45,10 @@ const problem = (status: number, code: string, extra: object = {}) => Response.j
 const settingsPage: Routes = {
   'GET /api/setup/status': () => json({ state: 'claimed', pairingAvailable: false, signInAvailable: false }),
   'GET /api/me': () => json({ user: { displayName: 'Owner' } }),
-  'GET /api/settings/instance': () => json({ version: 0, repositoryEnabled: true, githubClientId: 'app' }),
+  'GET /api/settings/instance': () => json({ version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all' }),
   'GET /api/connections': () => json({ items: [] }),
+  'GET /api/copilot/accounts': () => json({ items: [], defaultAccountId: null }),
+  'POST /api/access-checks': () => json({ items: [] }),
 };
 
 // Answers `METHOD path` routes, with the build and CSRF reads every page makes. A write without the CSRF token, or a request no
@@ -194,7 +196,7 @@ const texts = (element: Element | null | undefined, selector: string) =>
 const servers = (role: string) =>
   texts(roleGroup(role).getByRole('group', { name: 'Tools', exact: true }).element(), ':scope fieldset > legend');
 const resolvedRole = (root: HTMLElement, label: string) =>
-  [...root.querySelectorAll('h5')].find((heading) => heading.textContent === label)?.closest('.resolved') ?? undefined;
+  [...root.querySelectorAll('h4')].find((heading) => heading.textContent === label)?.closest('.resolved') ?? undefined;
 const term = (element: Element | undefined, name: string) =>
   [...element?.querySelectorAll('dt') ?? []].find((entry) => entry.textContent === name)?.nextElementSibling ?? undefined;
 const entries = (element: Element | undefined) =>
@@ -208,8 +210,8 @@ it('shows each role with its required tools locked', async () => {
   await expect.element(submitPlan).toBeDisabled();
   await expect.element(submitPlan).toHaveAccessibleName('submit_plan declared Required');
   // The section follows Copilot access.
-  const headings = texts(root, 'h3');
-  expect(headings.slice(headings.indexOf('Copilot access'))).toEqual(['Copilot access', 'Default loadouts', 'Agent capabilities']);
+  const headings = texts(root, 'h2');
+  expect(headings.slice(headings.indexOf('Copilot access'))).toEqual(['Copilot access', 'Default loadouts', 'Agent capabilities', 'Team runs']);
   expect(texts(region().element(), 'form > fieldset > legend')).toEqual(['Planner', 'Implementer', 'Reviewer']);
   for (const [role, name] of [['Planner', 'get_run_context'], ['Implementer', 'get_run_context'], ['Reviewer', 'get_run_context'],
     ['Reviewer', 'submit_review']] as const) {
@@ -374,7 +376,7 @@ it('previews blocked roles with one sentence per problem', async () => {
   expect(texts(planner, '.chip')).toEqual(['Ready']);
   expect(planner?.querySelector('.problems')).toBeNull();
   expect(term(planner, 'Secrets')?.textContent?.trim()).toBe('None');
-  expect(texts(root, '.resolved h5')).toEqual(['Planner', 'Implementer', 'Reviewer']);
+  expect(texts(root, '.resolved h4')).toEqual(['Planner', 'Implementer', 'Reviewer']);
   // The preview resolves the defaults again when asked.
   expect(wire.mock.calls.filter(([url]) => url === previewUrl)).toHaveLength(2);
 });
@@ -684,7 +686,7 @@ it('keeps the rest of the settings working while the loadouts can\'t be read, an
   const failure = region().getByRole('alert');
   await expect.element(failure).toHaveTextContent('Default loadouts couldn\'t be loaded. Check your session, then try again.');
   expect(root.querySelectorAll('[role=alert]')).toHaveLength(1);
-  expect(root.querySelector('a[href="/settings/skills"]')?.textContent).toBe('Skills');
+  expect(root.querySelector('main a[href="/settings/skills"]')?.textContent).toBe('Skills');
   expect(root.textContent).toContain('Signed in as Owner');
   expect(roleGroup('Planner').query()).toBeNull();
   await page.getByRole('button', { name: 'Retry' }).click();

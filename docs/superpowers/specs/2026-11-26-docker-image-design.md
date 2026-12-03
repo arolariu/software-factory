@@ -16,7 +16,7 @@ The [dependency baseline](2026-11-26-npm-dependencies.md) owns package pins. The
 
 ## Containerfile
 
-The [Containerfile](../../../Containerfile) uses a digest-pinned Debian/glibc Node 24.22.3 slim base, with npm 12.2.3 in the install stages only. Build for the target Linux architecture with Podman, not with host `node_modules`. The Bash smoke imports the same image into Rancher Desktop Moby without passing it feed credentials. The healthy probe uses a bounded Bash request to the local HTTP listener.
+The [Containerfile](../../../Containerfile) uses a digest-pinned Debian/glibc Node 24.22.3 slim base, with npm 12.2.3 in the install stages only. The runtime stage adds Debian's `ca-certificates` and `libssl3`, which the slim base omits. The Copilot SDK's native Linux runtime checks TLS against the OS trust store through the system OpenSSL; Node bundles its own, so the portal works without them but the runtime refuses every token as not authenticated. Their versions follow Debian's security updates at build time. Build for the target Linux architecture with Podman, not with host `node_modules`. The Bash smoke imports the same image into Rancher Desktop Moby without passing it feed credentials. The healthy probe uses a bounded Bash request to the local HTTP listener.
 
 ### Stage and artifact rules
 

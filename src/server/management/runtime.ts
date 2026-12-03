@@ -79,10 +79,12 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     const fetchWhileOpen: typeof fetch = (input, options) => fetcher(input, {
       ...options, signal: AbortSignal.any([lifecycle.signal, ...(options?.signal ? [options.signal] : [])]),
     });
-    const configured = githubClientId ? createConfiguredPortal(db, { origin, registry }, vault, cursorKey, fetchWhileOpen, inspectCopilot,
-      trialTarget && { approvedTarget: trialTarget }) : undefined;
     const settings = githubClientId ? createManagementSettings(db, githubClientId, copilotEnabled) : undefined;
     const stores = githubClientId ? createCapabilityStores({ db, vault, release: options.release ?? 'development' }) : undefined;
+    // Team runs follow the owner's setting; the cloud trial never serves them.
+    const teamRuns = settings && !trialTarget ? { settings: settings.teamRuns } : undefined;
+    const configured = githubClientId ? createConfiguredPortal(db, { origin, registry }, vault, cursorKey, fetchWhileOpen, inspectCopilot,
+      trialTarget && { approvedTarget: trialTarget }, teamRuns) : undefined;
     const authorization = configured && settings ? createAuthorizationService({
       db, vault, setup, registry, identity: configured.identity, transport: configured.transport, device: createGitHubDeviceFlow(fetchWhileOpen),
       repositoryAllowed: settings.repositoryAllowed, copilotEnabled,

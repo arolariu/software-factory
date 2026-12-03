@@ -87,12 +87,12 @@
     padding: .55rem .65rem;
     border: 1px solid var(--stroke);
     border-radius: var(--radius);
-    font: .9rem/1.5 var(--mono);
+    font: var(--text-body)/1.5 var(--mono);
     resize: vertical;
   }
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
   .preview { padding: .65rem .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); overflow-wrap: anywhere; }
-  h4 { margin: .5rem 0 0; font-size: .95rem; }
+  h4 { margin: .5rem 0 0; font-size: var(--text-roomy); }
   .files { margin: 0; padding: 0; list-style: none; }
   .files li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding-block: .3rem; border-top: 1px solid var(--line); font-family: var(--mono); overflow-wrap: anywhere; }
   .upload { position: relative; cursor: pointer; color: var(--ink); }

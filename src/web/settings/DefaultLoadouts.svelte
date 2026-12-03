@@ -246,7 +246,7 @@
 </script>
 
 <section class="loadouts" aria-labelledby={`${uid}-heading`}>
-  <h3 id={`${uid}-heading`}>Default loadouts</h3>
+  <h2 id={`${uid}-heading`}>Default loadouts</h2>
   <p>The skills and tools each role starts with in a BYOC run.</p>
   {#if failed}
     <div class="notice" role="alert"><p>Default loadouts couldn't be loaded. Check your session, then try again.</p></div>
@@ -326,13 +326,13 @@
     </form>
     {#if previewing}
       <section class="preview" aria-labelledby={`${uid}-preview`}>
-        <h4 id={`${uid}-preview`}>Resolved loadouts</h4>
+        <h3 id={`${uid}-preview`}>Resolved loadouts</h3>
         <p class="muted">What a BYOC run starting now would get from your saved defaults.</p>
         {#each roles as { role, label } (role)}
           {@const resolved = resolution.roles[role]}
           <div class="resolved">
             <div class="row-head">
-              <h5>{label}</h5>
+              <h4>{label}</h4>
               <span class="chip" class:flag={!resolved.ready}>{resolved.ready ? 'Ready' : 'Blocked'}</span>
             </div>
             {#if resolved.problems.length > 0}
@@ -374,7 +374,7 @@
 
 <style>
   .loadouts { padding: 1rem 1.25rem; border-top: 1px solid var(--line); }
-  h3 { margin: 0 0 .4rem; font-size: 1rem; font-weight: 700; }
+  h2 { margin: 0 0 .4rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   .loadouts > p { margin: .25rem 0 .65rem; max-inline-size: 68ch; }
   .notice { margin-block-end: .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
   .notice p { margin: 0; }
@@ -385,25 +385,25 @@
   .role { padding: .55rem .9rem .8rem; border: 1px solid var(--line); border-radius: var(--radius); }
   .role > legend { padding-inline: .35rem; font-weight: 700; }
   .part { display: grid; gap: .25rem; margin-block-start: .5rem; }
-  .part > legend { margin-block-end: .2rem; color: var(--muted); font-size: .86rem; font-weight: 650; }
+  .part > legend { margin-block-end: .2rem; color: var(--muted); font-size: var(--text-label); font-weight: 650; }
   .server { display: grid; gap: .1rem; margin-block-start: .2rem; }
-  .server > legend { font: 650 .9rem/1.5 var(--mono); }
+  .server > legend { font: var(--text-body)/1.5 var(--mono); font-weight: 650; }
   .choice { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .6rem; }
   .choice label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
   .choice label:has(input:enabled) { cursor: pointer; }
   .choice input { min-height: auto; margin: 0; }
   .name, code { font-family: var(--mono); }
-  .note { color: var(--question); font-size: .86rem; }
-  .count { margin: 0; color: var(--muted); font-size: .86rem; }
+  .note { color: var(--question); font-size: var(--text-label); }
+  .count { margin: 0; color: var(--muted); font-size: var(--text-label); }
   .warning { margin: 0; padding: .35rem .6rem; border: 1px solid var(--question); border-radius: var(--radius); color: var(--question); background: var(--question-surface); }
   .flag { border-color: var(--question); color: var(--question); background: var(--question-surface); }
   .controls { display: flex; flex-wrap: wrap; gap: .5rem; }
   .preview { margin-block-start: 1rem; padding-block-start: .75rem; border-top: 1px solid var(--line); }
-  h4 { margin: 0; font-size: .95rem; }
+  h3 { margin: 0; font-size: var(--text-roomy); }
   .preview > p { margin: .2rem 0 .5rem; }
   .resolved { padding-block: .55rem; border-top: 1px solid var(--line); }
   .row-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-  h5 { margin: 0; font-size: .9rem; }
+  h4 { margin: 0; font-size: var(--text-body); }
   .problems { margin: .35rem 0 0; padding-inline-start: 1.2rem; color: var(--danger); }
   dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1rem; margin: .4rem 0 0; }
   dt { color: var(--muted); font-weight: 600; }

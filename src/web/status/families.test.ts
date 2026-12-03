@@ -1,0 +1,125 @@
+import { expect, it } from 'vitest';
+import { agentStatus, pieceStatus, reasonStatus, runStatus, taskStatus } from './families.js';
+
+// Every value the API sends today, copied from src/shared/api/schemas.ts.
+const taskStates = ['queued', 'starting', 'running', 'waiting_input', 'publishing', 'stopping', 'needs_auth', 'needs_recovery',
+  'unverified', 'completed', 'stopped', 'failed'];
+const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review', 'completed',
+  'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed'];
+const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged', 'closed', 'failed',
+  'needs_recovery'];
+const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain', 'prerequisite_closed',
+  'workflow_approval', 'deployment_approval'];
+const agentStates = ['queued', 'in_progress', 'completed', 'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled'];
+// Every held run's reason that the reason table names.
+const reasons = ['PLANNER_WAITING', 'PLAN_INVALID', 'PLANNING_FAILED', 'PIECES_BLOCKED', 'RUNS_DISABLED', 'EFFECT_FAILED',
+  'EFFECT_UNCERTAIN', 'PULL_CLOSED', 'PLAN_UNCHANGED', 'REAUTH_REQUIRED', 'ACCESS_LOST', 'ACCOUNT_CHANGED', 'GENERATION_ADVANCED',
+  'CONNECTION_REMOVED', 'ISSUE_GONE', 'REPOSITORY_GONE'];
+
+const read = {
+  task: taskStatus,
+  run: (state: string) => runStatus(state),
+  piece: (state: string) => pieceStatus({ state, blocker: null }),
+  blocker: (blocker: string) => pieceStatus({ state: 'filed', blocker }),
+  agent: agentStatus,
+  reason: (code: string) => reasonStatus(code, []),
+};
+type Kind = keyof typeof read;
+const values = (kind: Kind, list: readonly string[]) => list.map((value): [Kind, string] => [kind, value]);
+const known = [
+  ...values('task', taskStates), ...values('run', runStates), ...values('piece', pieceStates),
+  ...values('blocker', pieceBlockers), ...values('agent', agentStates), ...values('reason', reasons),
+];
+
+it.each(known)('reads the %s value %s in words', (kind, value) => {
+  const { family, label } = read[kind](value);
+  expect(family === 'unknown').toBe(value === 'unverified');
+  expect(label).not.toContain('_');
+});
+
+it('keeps amber for the decisions a person owes', () => {
+  expect(known.filter(([kind, value]) => read[kind](value).family === 'decision')).toEqual([
+    ['task', 'waiting_input'], ['run', 'awaiting_approval'], ['run', 'waiting_for_merge'], ['blocker', 'agent_waiting'],
+    ['blocker', 'workflow_approval'], ['blocker', 'deployment_approval'], ['agent', 'waiting_for_user'], ['reason', 'PLANNER_WAITING'],
+  ]);
+});
+
+it('reads a merge as a decision, and a held run in a list as the neutral Needs you', () => {
+  expect(runStatus('waiting_for_merge')).toEqual({ family: 'decision', label: 'Merge needed' });
+  expect(runStatus('waiting_for_merge', { attention: null, pieces: [] })).toEqual({ family: 'decision', label: 'Merge needed' });
+  expect(runStatus('needs_attention')).toEqual({ family: 'action', label: 'Needs you' });
+});
+
+it('reads a held run as a decision when any of its pieces is one', () => {
+  const pieces = [{ state: 'in_review', blocker: 'deployment_approval' }, { state: 'failed', blocker: 'implementer_failed' }];
+  expect(runStatus('needs_attention', { attention: { code: 'PIECES_BLOCKED' }, pieces }))
+    .toEqual({ family: 'decision', label: 'Needs your decision' });
+});
+
+it('reads a held run as Waiting when only others can move it', () => {
+  const pieces = [{ state: 'blocked', blocker: null }];
+  expect(runStatus('needs_attention', { attention: { code: 'PIECES_BLOCKED' }, pieces }))
+    .toEqual({ family: 'waiting', label: 'Waiting' });
+  expect(reasonStatus('PIECES_BLOCKED', pieces)).toEqual({ family: 'waiting', label: 'Waiting for others on GitHub' });
+});
+
+it('keeps a held run in Needs you while one of its pieces is unknown', () => {
+  const pieces = [{ state: 'blocked', blocker: null }, { state: 'archived', blocker: null }];
+  expect(reasonStatus('PIECES_BLOCKED', pieces)).toEqual({ family: 'action', label: 'The piece in progress needs you' });
+  expect(runStatus('needs_attention', { attention: { code: 'PIECES_BLOCKED' }, pieces }))
+    .toEqual({ family: 'action', label: 'Needs you' });
+});
+
+it('reads a run catching up after a reconnect as Waiting', () => {
+  expect(runStatus('needs_auth', { attention: { code: 'GENERATION_ADVANCED' }, pieces: [] }))
+    .toEqual({ family: 'waiting', label: 'Waiting' });
+});
+
+it('reads a run that ended as failed or stopped', () => {
+  expect(reasonStatus('ISSUE_GONE', [])).toEqual({ family: 'failed', label: 'The issue no longer exists' });
+  expect(reasonStatus('CONNECTION_REMOVED', []))
+    .toEqual({ family: 'stopped', label: 'The repository was disconnected, so the run stopped' });
+});
+
+it('reads the GitHub-native reasons as actions', () => {
+  expect(reasonStatus('PULL_CLOSED', [])).toEqual({ family: 'action', label: 'The pull request was closed without merging' });
+  expect(reasonStatus('PLAN_UNCHANGED', [])).toEqual({ family: 'action', label: "Copilot didn't change the plan" });
+});
+
+it.each([
+  ...values('task', ['archiving', 'constructor', 'toString']), ...values('run', ['paused', 'constructor', 'toString']),
+  ...values('piece', ['archived', 'constructor', 'toString']), ...values('blocker', ['constructor', 'toString']),
+  ...values('agent', ['suspended', 'constructor', 'toString']),
+])('reads the %s value %s, which no table lists, as Unknown state', (kind, value) => {
+  expect(read[kind](value)).toEqual({ family: 'unknown', label: 'Unknown state' });
+});
+
+it.each(['NEW_REASON', 'constructor', 'toString'])('reads the reason %s as not recognized', (code) => {
+  expect(reasonStatus(code, [])).toEqual({ family: 'unknown', label: 'Needs you · reason not recognized' });
+});
+
+it("reads a held run without a reason it knows as unknown, in the table's words", () => {
+  expect(runStatus('needs_attention', { attention: { code: 'NEW_REASON' }, pieces: [] }))
+    .toEqual({ family: 'unknown', label: 'Needs you' });
+  expect(runStatus('needs_recovery', { attention: null, pieces: [] })).toEqual({ family: 'unknown', label: 'Needs recovery' });
+});
+
+it('reads a Copilot task not observed yet as unknown', () => {
+  expect(agentStatus(null)).toEqual({ family: 'unknown', label: 'Not observed yet' });
+});
+
+it("keeps the server's words for a piece, and reads a failed piece as failed", () => {
+  const label = 'A deployment is waiting for approval on GitHub';
+  expect(pieceStatus({ state: 'pending', blocker: null })).toEqual({ family: 'waiting', label: 'Not started' });
+  expect(pieceStatus({ state: 'in_review', blocker: 'deployment_approval', label })).toEqual({ family: 'decision', label });
+  expect(pieceStatus({ state: 'failed', blocker: 'implementer_failed' })).toEqual({ family: 'failed', label: 'Failed' });
+  expect(pieceStatus({ state: 'failed', blocker: 'new_blocker' })).toEqual({ family: 'failed', label: 'Failed' });
+});
+
+it('reads a piece with a state or blocker it does not know as Unknown state, never amber', () => {
+  expect(pieceStatus({ state: 'in_review', blocker: 'new_blocker' })).toEqual({ family: 'unknown', label: 'Unknown state' });
+  expect(pieceStatus({ state: 'needs_recovery', blocker: 'new_blocker' })).toEqual({ family: 'unknown', label: 'Unknown state' });
+  expect(pieceStatus({ state: 'archived', blocker: 'agent_waiting' })).toEqual({ family: 'unknown', label: 'Unknown state' });
+  expect(pieceStatus({ state: 'archived', blocker: null, label: 'Archived on GitHub' }))
+    .toEqual({ family: 'unknown', label: 'Archived on GitHub' });
+});

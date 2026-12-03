@@ -1,0 +1,82 @@
+---
+status: proposed
+---
+
+# Runners reach the factory over one runner link, made with iroh
+
+Everything between a runner and its instance travels over one **runner link**:
+
+- pairing, heartbeats and capacity;
+- session leases, with their loadouts and secrets;
+- tokens, on demand;
+- normalized activity, usage and states;
+- questions and answers, and the `software-factory` tools;
+- pushes, stops and unpairing.
+
+The link is a QUIC connection made with **iroh**. The runner dials the instance's **gateway** by its key, and both ends verify each other's keys. The link goes directly when the two share a computer or a network, hole-punches across the internet when the routers allow it, and otherwise falls back to a **relay** that sees only ciphertext.
+
+- **Pairing** binds a runner's key to a requester, with a single-use ticket that expires in 10 minutes.
+- **The gateway** is a small Rust program that the factory starts. It forwards each runner's link to a loopback-only endpoint in the factory, so the factory's HTTP API is never exposed.
+- **The protocol** is JSON-RPC 2.0, with leases and epochs, events stored before they're acknowledged, idempotent commands, and versions negotiated in `hello`.
+- **The relay.** There's none on one computer. n0's public relays serve while building. Then the operator runs a self-hosted `iroh-relay` on the smallest Azure Linux VM. It's open to any key, with a per-client rate limit, because the gateway decides who gets in. An access check that admits only paired keys can follow, with a one-time pairing key in each ticket.
+
+## Why
+
+- **Desktop instances sit behind NAT and listen only on loopback** ([desktop management plane](../superpowers/specs/2026-11-27-desktop-management-plane-design.md)). With iroh, neither side opens a port, and a remote runner reaches a desktop instance without a VPN or tunnel.
+- **Keys are identity.** After pairing, no password travels on the wire, and unpairing a key ends that runner's access at once.
+- **The relay can't read anything,** because the encryption is end to end between the two keys.
+- **Direct paths keep it fast.** Nothing leaves the computer or the LAN when it doesn't need to.
+- **One protocol for every network shape** keeps the factory's side simple. It speaks to the gateway on loopback, whatever path a runner took.
+
+## Considered options
+
+- **A WebSocket from the runner to the factory's address,** with an opt-in LAN listener on desktops, and the requester's own VPN or tunnel across the internet.
+  - For: one standard transport.
+  - Against: a desktop behind NAT needs a VPN or tunnel for every remote runner.
+  - Rejected by the requester.
+- **The factory dials the runner.**
+  - Against: it fails for runners behind NAT, which is the usual case.
+  - Rejected.
+- **AHP for the conversation, plus a smaller link.**
+  - Against: two protocols, and an experimental host API.
+  - Rejected (see [ADR 0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md)).
+- **Azure Web PubSub or SignalR as the relay.**
+  - For: managed.
+  - Against:
+    - everything is relayed, even on a LAN;
+    - Azure can read it unless we encrypt it again;
+    - the factory must hold an Azure key;
+    - the free tier's 20,000 messages of 2 KB a day is spent by one busy runner, and Standard costs about $49 a month.
+  - Rejected.
+- **Table Storage as a mailbox.**
+  - Against: polling is slow and chatty for live progress and questions.
+  - Rejected.
+- **Tailscale, Cloudflare Tunnel or Dev Tunnels.**
+  - For: mature.
+  - Against: an account and setup per requester, and the factory would depend on a third party's control plane.
+  - Not needed.
+
+## Consequences
+
+- **Rust on the factory's side.** The gateway ships in the desktop runtime stage and in the container image. iroh's Node binding isn't used.
+- **A young dependency.** iroh reached 1.0 in June 2026. The protocol doesn't depend on it, so another transport can replace it behind the gateway.
+- **The operator runs a relay for remote runners:** a small VM with a DNS name, a certificate, TCP 443 and UDP 7842, and a per-client rate limit. n0's relays have no SLA, and are for development only.
+- **Outbound UDP** makes direct connections more likely. Without it, traffic goes through the relay.
+- **This amends ADR 0005 for runners.** The factory gains a second listener, on loopback, which only its own gateway uses.
+
+```mermaid
+flowchart LR
+    subgraph H[Requester's computer]
+      R[Runner]
+    end
+    subgraph I[Factory host]
+      G[Gateway, Rust] -->|loopback WebSocket| F[Factory server]
+    end
+    RL[(Relay<br/>ciphertext only)]
+    R -->|direct: same computer or LAN| G
+    R -.->|hole-punched across the internet| G
+    R -.->|fallback| RL
+    RL -.-> G
+```
+
+See the [design](../superpowers/specs/2026-11-29-byoc-runner-design.md#the-runner-link) and the [diagrams](../architecture/byoc-runner/README.md).

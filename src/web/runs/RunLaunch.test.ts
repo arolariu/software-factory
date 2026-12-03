@@ -1,0 +1,330 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import type { ApiDto } from '../../shared/api/schemas.js';
+import { accessProblem } from '../portal-read.js';
+import RunLaunch from './RunLaunch.svelte';
+
+type Options = ApiDto<'runOptions'>;
+type Reply = (init: RequestInit) => Response | Promise<Response>;
+
+let target: HTMLDivElement;
+let app: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  vi.unstubAllGlobals();
+  target.remove();
+});
+
+const issue: ApiDto<'issue'>['issue'] = {
+  key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
+  createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+  launch: { available: true }, run: null,
+};
+const available = { available: true } as const;
+const unavailable = (reasonCode: string) => ({ available: false, reasonCode }) as const;
+const models: Options['models']['items'] = [
+  { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low', 'high'], workModes: ['github_managed', 'factory_managed'] },
+  { id: 'gpt-5-mini', name: 'GPT-5 mini', family: 'openai', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
+  { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
+  { id: 'assign-only', name: 'Assignment-only model', family: 'other', supportedEfforts: [], workModes: ['github_managed'] },
+];
+
+function runOptions(patch: Partial<Options> = {}): Options {
+  return {
+    copilotAccountId: 'copilot-1', start: available,
+    workModes: { github_managed: available, factory_managed: available },
+    models: { availability: available, items: models },
+    defaults: {
+      workMode: 'factory_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+      reviewer: { model: 'claude-sonnet-4.5' },
+    },
+    limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
+    ...patch,
+  };
+}
+
+function launch(options: Options | Response, reply?: Reply, accessLost = false) {
+  const onStarted = vi.fn((_runId: string) => {});
+  const onAccessLost = vi.fn((_error: unknown) => accessLost);
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections/r.1/run-options') return options instanceof Response ? options : Response.json(options);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url === '/api/connections/r.1/runs' && init?.method === 'POST' && reply) return reply(init);
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  app = mount(RunLaunch, {
+    target, props: { issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost },
+  });
+  return { onStarted, onAccessLost, fetcher };
+}
+
+const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
+const startButton = () => page.getByRole('button', { name: 'Start run', exact: true });
+const configureButton = () => page.getByRole('button', { name: 'Configure run' });
+
+it('starts a run with the defaults, planner included', async () => {
+  const requests: RequestInit[] = [];
+  const { onStarted } = launch(runOptions(), (init) => {
+    requests.push(init);
+    return Response.json({ runId: 'run-1', state: 'planning' }, { status: 202 });
+  });
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-1'));
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.headers).toMatchObject({ 'X-CSRF-Token': 'token' });
+  expect(JSON.parse(String(requests[0]?.body))).toEqual({
+    startRequestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+    workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed', planner: { model: 'gpt-5-mini' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
+  });
+});
+
+it('disables Start run with the reason runs cannot start', async () => {
+  launch(runOptions({ start: unavailable('RUNS_DISABLED') }));
+  await expect.element(startButton()).toBeDisabled();
+  await expect.element(startButton()).toHaveAccessibleDescription('Team runs are turned off for this Factory.');
+});
+
+it('asks for models in Configure run when there are no defaults', async () => {
+  launch(runOptions({ models: { availability: unavailable('MODELS_UNAVAILABLE'), items: [] }, defaults: null }));
+  await expect.element(startButton()).toBeDisabled();
+  await expect.element(startButton()).toHaveAccessibleDescription('Choose models in Configure run.');
+  await configureButton().click();
+  await expect.element(page.getByText("Copilot models couldn't be loaded.")).toBeVisible();
+  await expect.element(startButton()).toBeDisabled();
+});
+
+it('disables an unavailable work mode with its reason', async () => {
+  launch(runOptions({ workModes: { github_managed: unavailable('MODE_DISABLED'), factory_managed: available } }));
+  await configureButton().click();
+  await expect.element(configureButton()).toHaveAttribute('aria-expanded', 'true');
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  await expect.element(github).toBeDisabled();
+  await expect.element(github).toHaveAccessibleDescription("The Factory owner hasn't enabled this work mode.");
+  const factory = page.getByRole('radio', { name: 'Factory-managed (live sessions)' });
+  await expect.element(factory).toBeEnabled();
+  await expect.element(factory).toBeChecked();
+  await configureButton().click();
+  await expect.element(configureButton()).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(github).not.toBeInTheDocument();
+});
+
+it('cancels Configure run back to the defaults', async () => {
+  const { fetcher } = launch(runOptions());
+  await configureButton().click();
+  await page.getByRole('radio', { name: 'GitHub-managed (@copilot)' }).click();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(configureButton()).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(configureButton()).toHaveFocus();
+  await configureButton().click();
+  await expect.element(page.getByRole('radio', { name: 'Factory-managed (live sessions)' })).toBeChecked();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/connections/r.1/run-options']);
+});
+
+it('seeds the planner from the defaults and offers only factory-managed planners', async () => {
+  launch(runOptions({
+    defaults: {
+      workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' }, implementer: { model: 'claude-sonnet-4.5' },
+      reviewer: { model: 'gpt-5-mini' },
+    },
+  }));
+  await configureButton().click();
+  const planner = page.getByLabelText('Planner model');
+  const plannerEffort = page.getByLabelText('Planner effort');
+  await vi.waitFor(() => expect(optionNames(planner.element())).toEqual(['Choose a model', 'GPT-5', 'GPT-5 mini', 'Claude Sonnet 4.5']));
+  await expect.element(planner).toHaveValue('gpt-5');
+  await expect.element(plannerEffort).toHaveValue('low');
+  // A new planner model starts at its default effort.
+  await planner.selectOptions('claude-sonnet-4.5');
+  await vi.waitFor(() => expect(optionNames(plannerEffort.element())).toEqual(['Default']));
+  await planner.selectOptions('gpt-5');
+  await vi.waitFor(() => expect(optionNames(plannerEffort.element())).toEqual(['Default', 'low', 'high']));
+  await expect.element(plannerEffort).toHaveValue('');
+  await expect.element(startButton()).toBeEnabled();
+  await planner.selectOptions('Choose a model');
+  await expect.element(startButton()).toBeDisabled();
+});
+
+it('starts a configured factory-managed run with the chosen models and efforts', async () => {
+  const bodies: unknown[] = [];
+  const { onStarted } = launch(runOptions({
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'assign-only' }, reviewer: { model: 'gpt-5' },
+    },
+  }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'run-2', state: 'planning' }, { status: 202 });
+  });
+  await configureButton().click();
+  await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
+  await page.getByRole('radio', { name: 'Factory-managed (live sessions)' }).click();
+  await page.getByLabelText('Planner model').selectOptions('gpt-5');
+  const plannerEffort = page.getByLabelText('Planner effort');
+  await vi.waitFor(() => expect(optionNames(plannerEffort.element())).toEqual(['Default', 'low', 'high']));
+  await plannerEffort.selectOptions('high');
+  const implementer = page.getByLabelText('Implementer model');
+  await vi.waitFor(() => expect(optionNames(implementer.element())).toEqual(['Choose a model', 'GPT-5', 'GPT-5 mini', 'Claude Sonnet 4.5']));
+  await implementer.selectOptions('gpt-5');
+  const effort = page.getByLabelText('Implementer effort');
+  await vi.waitFor(() => expect(optionNames(effort.element())).toEqual(['Default', 'low', 'high']));
+  await effort.selectOptions('low');
+  await page.getByLabelText('Reviewer model').selectOptions('claude-sonnet-4.5');
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-2'));
+  expect(bodies).toEqual([{
+    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: 'high' }, implementer: { model: 'gpt-5', reasoningEffort: 'low' },
+    reviewer: { model: 'claude-sonnet-4.5' },
+  }]);
+});
+
+it('notes a same-family reviewer', async () => {
+  launch(runOptions());
+  await configureButton().click();
+  const reviewer = page.getByLabelText('Reviewer model');
+  const note = page.getByText('Same family as the implementer.');
+  await vi.waitFor(() => expect(optionNames(reviewer.element())).toEqual(['Choose a model', 'Claude Sonnet 4.5', 'GPT-5', 'GPT-5 mini']));
+  await expect.element(reviewer).toHaveValue('claude-sonnet-4.5');
+  await expect.element(note).not.toBeInTheDocument();
+  await reviewer.selectOptions('gpt-5-mini');
+  await expect.element(reviewer).toHaveAccessibleDescription('Same family as the implementer.');
+  await page.getByLabelText('Implementer model').selectOptions('claude-sonnet-4.5');
+  await vi.waitFor(() => expect(optionNames(reviewer.element())).toEqual(['Choose a model', 'GPT-5', 'GPT-5 mini', 'Claude Sonnet 4.5']));
+  await expect.element(note).not.toBeInTheDocument();
+});
+
+it.each([
+  ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['a receipt without a runId', () => Response.json({ state: 'planning' }, { status: 202 })],
+  ['a receipt with a null runId', () => Response.json({ runId: null, state: 'planning' }, { status: 202 })],
+  ['a receipt with a numeric runId', () => Response.json({ runId: 42, state: 'planning' }, { status: 202 })],
+  ['a receipt with an unsafe runId', () => Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })],
+  ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
+])('retries with the same startRequestId after %s', async (_outcome, unconfirmed: () => Response | Promise<Response>) => {
+  const bodies: string[] = [];
+  const { onStarted } = launch(runOptions(), (init) => {
+    bodies.push(String(init.body));
+    return bodies.length === 1 ? unconfirmed() : Response.json({ runId: 'run-3', state: 'planning' }, { status: 202 });
+  });
+  await startButton().click();
+  await vi.waitFor(() => {
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(target.textContent).toContain("Start wasn't confirmed. Retrying uses the same request.");
+  });
+  await page.getByRole('button', { name: 'Retry start' }).click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-3'));
+  expect(onStarted).toHaveBeenCalledOnce();
+  expect(bodies).toHaveLength(2);
+  expect(bodies[1]).toBe(bodies[0]);
+});
+
+it.each([
+  ['RUN_ALREADY_ACTIVE', 'A run is already active for this issue.'],
+  ['PIECE_OF_ACTIVE_RUN', 'This issue is a piece of an active run.'],
+] as const)('shows %s as text', async (code, text) => {
+  const { onStarted } = launch(runOptions(), () => Response.json({ code }, { status: 409 }));
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent(text);
+  expect(target.textContent).not.toContain(code);
+  expect(target.textContent).not.toContain('Retry start');
+  expect(onStarted).not.toHaveBeenCalled();
+});
+
+it.each(['loading run options', 'starting'] as const)('hands an access problem while %s to onAccessLost', async (phase) => {
+  const denied = () => Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+  const { onAccessLost, onStarted } = launch(phase === 'starting' ? runOptions() : denied(), denied, true);
+  if (phase === 'starting') await startButton().click();
+  await vi.waitFor(() => expect(onAccessLost).toHaveBeenCalledOnce());
+  expect(accessProblem(onAccessLost.mock.calls[0]?.[0])).toBe('ACCESS_DENIED');
+  expect(target.querySelector('[role="alert"]')).toBeNull();
+  expect(onStarted).not.toHaveBeenCalled();
+});
+
+it('explains when run options cannot be loaded', async () => {
+  const { onAccessLost } = launch(new Response(null, { status: 502 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options. Reopen this issue to try again.');
+  expect(onAccessLost).toHaveBeenCalledOnce();
+});
+
+it('does not report a start that finishes after the launcher closes', async () => {
+  const receipt = Promise.withResolvers<Response>();
+  const posted = Promise.withResolvers<void>();
+  const { onStarted } = launch(runOptions(), () => {
+    posted.resolve();
+    return receipt.promise;
+  });
+  await startButton().click();
+  await posted.promise;
+  if (app) await unmount(app);
+  app = undefined;
+  const response = Response.json({ runId: 'run-4', state: 'planning' }, { status: 202 });
+  const parsed = Promise.withResolvers<void>();
+  const json = response.json.bind(response);
+  vi.spyOn(response, 'json').mockImplementation(async () => {
+    const body: unknown = await json();
+    parsed.resolve();
+    return body;
+  });
+  receipt.resolve(response);
+  await parsed.promise;
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  expect(onStarted).not.toHaveBeenCalled();
+});
+
+it('offers only the planner model for GitHub-managed work and sends no implementer or reviewer', async () => {
+  const bodies: unknown[] = [];
+  const { onStarted } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+    },
+  }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'run-5', state: 'planning' }, { status: 202 });
+  });
+  await configureButton().click();
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (live sessions)' });
+  await expect.element(github).toBeChecked();
+  await expect.element(factory).toBeDisabled();
+  await expect.element(factory).toHaveAccessibleDescription("GitHub doesn't let Software Factory start Copilot cloud sessions yet.");
+  await expect.element(page.getByText("Copilot's work in the pull request uses GitHub's Auto model.")).toBeVisible();
+  expect(page.getByLabelText('Planner effort').query()).toBeNull();
+  expect(page.getByLabelText('Implementer model').query()).toBeNull();
+  expect(page.getByLabelText('Reviewer model').query()).toBeNull();
+  await page.getByLabelText('Planner model').selectOptions('gpt-5');
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-5'));
+  expect(bodies).toEqual([{
+    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
+    workMode: 'github_managed', planner: { model: 'gpt-5' },
+  }]);
+});
+
+it('defaults to the first available work mode when defaults are absent or unavailable', async () => {
+  const bodies: unknown[] = [];
+  const { onStarted } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+    },
+  }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'run-6', state: 'planning' }, { status: 202 });
+  });
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-6'));
+  expect(bodies).toEqual([{
+    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
+    workMode: 'github_managed', planner: { model: 'gpt-5' },
+  }]);
+});

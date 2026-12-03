@@ -1,27 +1,63 @@
 :root {
   color-scheme: light;
-  --canvas: #f7f6fa;
-  --rail: #f0edf7;
-  --chrome: #ebe5f5;
+  --canvas: #f7f8fd;
+  --rail: #f0f1fa;
+  --chrome: #eef0fb;
   --surface: #fff;
-  --quiet: #f5f2f9;
-  --ink: #242036;
-  --muted: #564d66;
-  --line: #ded8e8;
-  --stroke: #8b809b;
-  --action: #583796;
-  --action-hover: #452775;
-  --selection: #e9dff8;
-  --link: #16598f;
-  --danger: #88273f;
-  --danger-surface: #fff3f5;
-  --question: #663d00;
-  --question-surface: #fff2d6;
+  --quiet: #f4f4fa;
+  --ink: #242949;
+  --muted: #535b76;
+  --line: #d4d7e8;
+  --stroke: #8387a8;
+  --action: #413a9d;
+  --action-hover: #352e82;
+  --selection: #e9e7fb;
+  --link: #2456a5;
+  --amber-fill: #fff0d7;
+  --amber-ink: #81410e;
+  --amber-mark: #c27a1a;
+  --blue-fill: #e8eefa;
+  --blue-ink: #234a8c;
+  --blue-mark: #2f5fa7;
+  --green-fill: #e3f1e7;
+  --green-ink: #1d6738;
+  --green-mark: #2f7d4a;
+  --slate-fill: #eef0f5;
+  --slate-ink: #4b5370;
+  --slate-mark: #6c7390;
+  --red-fill: #fce8ea;
+  --red-ink: #bc2634;
+  --red-mark: #bc2634;
+  --question: var(--amber-ink);
+  --question-surface: var(--amber-fill);
+  --danger: var(--red-ink);
+  --danger-surface: var(--red-fill);
+  --chart-1: #413a9d;
+  --chart-2: #2f5fa7;
+  --chart-3: #7c74d6;
+  --chart-4: #737a96;
+  --font-ui: 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif;
+  --mono: Consolas, 'Courier New', Courier, monospace;
+  --text-title: 20px;
+  --text-figure: 22px;
+  --text-section: 14px;
+  --text-body: 13px;
+  --text-roomy: 14px;
+  --text-label: 12px;
+  --control: 28px;
+  --control-roomy: 32px;
+  --target: 24px;
+  --space-1: 4px;
+  --space-2: 6px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
   --radius: 4px;
-  --mono: Consolas, 'Courier New', monospace;
+  --motion: 140ms ease-out;
   background: var(--canvas);
   color: var(--ink);
-  font: 14px/1.5 'Segoe UI', Aptos, Calibri, system-ui, sans-serif;
+  font: var(--text-body)/1.4 var(--font-ui);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -29,9 +65,9 @@ body { margin: 0; }
 ::selection { color: var(--ink); background: var(--selection); }
 a { color: var(--link); text-underline-offset: .18em; }
 a:hover { text-decoration-thickness: 2px; }
-:where(a, button, input, select):focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+:where(a, button, input, select, [tabindex='0']):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 :where(button, input, select) {
-  min-height: 34px;
+  min-height: var(--control);
   max-inline-size: 100%;
   border: 1px solid var(--stroke);
   border-radius: var(--radius);
@@ -52,7 +88,7 @@ a:hover { text-decoration-thickness: 2px; }
   align-items: center;
   justify-content: center;
   gap: .45rem;
-  min-height: 34px;
+  min-height: var(--control);
   padding: .3rem .7rem;
   border-radius: var(--radius);
   text-decoration: none;
@@ -66,6 +102,13 @@ a:hover { text-decoration-thickness: 2px; }
 .quiet-action { border-color: transparent; background: transparent; color: var(--action-hover); }
 .danger-action { color: var(--danger); }
 .danger-action:hover:not(:disabled) { background: var(--danger-surface); }
+.compact-list :where(button, .primary, .control-link, .quiet-action) { min-height: var(--target); padding-block: 0; }
+/* After .compact-list, so a roomy region inside a list, like an issue opened in place, keeps its roomy controls. */
+.roomy { font-size: var(--text-roomy); line-height: 1.5; }
+.roomy :where(button, input, select, .primary, .control-link, .quiet-action) { min-height: var(--control-roomy); }
+.roomy :where(button, .primary, .control-link, .quiet-action) { padding-block: .3rem; }
+.roomy :where(p:not(.notice), li) { max-inline-size: 72ch; }
+.roomy :where(td, th) { padding: var(--space-3) var(--space-4); }
 
 .sheet {
   min-width: 0;
@@ -73,27 +116,49 @@ a:hover { text-decoration-thickness: 2px; }
   border: 1px solid var(--line);
   border-radius: var(--radius);
 }
-.sheet-title { margin: 0; font-size: 1.18rem; font-weight: 700; line-height: 1.25; letter-spacing: -.015em; }
 .muted { color: var(--muted); }
 .chip {
   display: inline-flex;
   align-items: center;
   gap: .35rem;
   max-inline-size: 100%;
-  padding: .1rem .42rem;
+  padding: 0 .42rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   color: var(--muted);
   background: var(--quiet);
-  font-size: .86rem;
+  font-size: var(--text-label);
   font-weight: 600;
+  line-height: 1.4;
 }
+.status {
+  display: inline-flex;
+  max-inline-size: 100%;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-size: var(--text-label);
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  transition: background-color var(--motion), border-color var(--motion), color var(--motion);
+}
+.status[data-family='decision'] { background: var(--amber-fill); color: var(--amber-ink); }
+.status[data-family='action'] { border-color: var(--stroke); background: var(--surface); color: var(--ink); }
+.status[data-family='working'] { background: var(--blue-fill); color: var(--blue-ink); }
+.status[data-family='ready'] { background: var(--green-fill); color: var(--green-ink); }
+.status[data-family='done'] { color: var(--green-ink); }
+.status[data-family='waiting'] { background: var(--slate-fill); color: var(--slate-ink); }
+.status[data-family='stopped'] { color: var(--slate-ink); }
+.status[data-family='failed'] { background: var(--red-fill); color: var(--red-ink); }
+.status[data-family='unknown'] { border-style: dashed; border-color: currentColor; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .status { transition: none; } }
 .state-panel { display: grid; align-content: center; justify-items: start; gap: .65rem; padding: 1.5rem; min-block-size: 9rem; }
 .state-panel p { margin: 0; max-inline-size: 66ch; }
 .state-heading { margin: 0; font-weight: 650; color: var(--ink); }
 .notice {
   margin: 0;
-  padding: .7rem 1rem;
+  padding: .7rem var(--space-4);
   background: var(--quiet);
   color: var(--muted);
   border-block-end: 1px solid var(--line);

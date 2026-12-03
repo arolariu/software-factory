@@ -1,0 +1,53 @@
+import type { ApiDto } from '../../shared/api/schemas.js';
+
+export const workModeLabel = { github_managed: 'GitHub-managed', factory_managed: 'Factory-managed' } as const;
+
+const reasons = new Map(Object.entries({
+  RUNS_DISABLED: 'Team runs are turned off for this Factory.',
+  NOT_GITHUB_COM: 'Team runs need a repository on github.com.',
+  APP_NOT_INSTALLED: "The GitHub App isn't installed on this repository.",
+  PERMISSIONS_MISSING: 'The GitHub App needs more permissions on this repository.',
+  WRITE_ACCESS_REQUIRED: 'You need write access to this repository.',
+  COPILOT_NOT_ASSIGNABLE: "Copilot can't be assigned issues in this repository.",
+  COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
+  COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
+  CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
+  CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
+  MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
+  MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
+  ISSUE_CLOSED: 'The issue is closed.',
+  RUN_ALREADY_ACTIVE: 'A run is already active for this issue.',
+  PIECE_OF_ACTIVE_RUN: 'This issue is a piece of an active run.',
+  PLAN_REVISION_CHANGED: 'The plan changed. Review the new revision.',
+  PLAN_DECISION_CLOSED: "This plan can't be decided anymore.",
+  ACTION_UNAVAILABLE: "That action isn't available anymore.",
+  PIECE_BUSY: "Wait for the piece's current session to finish.",
+  REVISION_LIMIT: 'A plan can have at most 3 revisions. Approve or reject this one.',
+}));
+
+const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const counted = (count: number, one: string, many: string) => `${amount.format(count)} ${count === 1 ? one : many}`;
+
+export function reasonText(code: string): string {
+  return reasons.get(code) ?? 'Unavailable · reason not recognized';
+}
+
+export function workModeText(mode: string): string {
+  return mode === 'github_managed' || mode === 'factory_managed' ? workModeLabel[mode] : 'Unknown work mode';
+}
+
+export function pullStatus(state: ApiDto<'runDetail'>['run']['state'], attentionCode: string | null):
+  'Draft' | 'Ready for review' | 'Merged' | 'Closed' {
+  if (state === 'completed') return 'Merged';
+  if (state === 'needs_attention' && attentionCode === 'PULL_CLOSED') return 'Closed';
+  if (state === 'ready_for_review') return 'Ready for review';
+  return 'Draft';
+}
+
+// Unmeasured sessions are counted, never shown as zero credits.
+export function usageText(usage: ApiDto<'runs'>['items'][number]['usage']): string {
+  const sessions = counted(usage.unmeasuredSessions, 'session', 'sessions');
+  if (usage.measured === null) return `Usage not measured (${sessions})`;
+  const measured = counted(usage.measured, 'credit', 'credits');
+  return usage.unmeasuredSessions ? `${measured} (${sessions} not measured)` : measured;
+}

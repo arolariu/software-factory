@@ -1,0 +1,99 @@
+import {
+  runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
+  type RunState,
+} from './types.js';
+
+export type Availability = { available: true } | { available: false; reasonCode: string };
+
+const terminal = new Set<RunState>(terminalRunStates);
+const progressing = new Set<PieceState>(['pending', 'filed', 'implementing', 'in_review', 'revising']);
+const planningAttention = new Set<string | null>(['PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING', 'PLAN_UNCHANGED']);
+const check = (passes: boolean, reasonCode: string) => passes ? null : reasonCode;
+// The first failing check names the reason.
+const availability = (...reasons: (string | null)[]): Availability => {
+  const reasonCode = reasons.find((reason) => reason !== null);
+  return reasonCode === undefined ? { available: true } : { available: false, reasonCode };
+};
+const terminalReason = (state: RunState) => check(!isTerminal(state), 'TERMINAL');
+const haltReason = (state: RunState) => terminalReason(state) ?? check(state !== 'stopping', 'ALREADY_STOPPING');
+// A run held because its pull request was closed without merging can only be stopped.
+export function isPullClosed({ state, attentionCode }: Pick<RunRecord, 'state' | 'attentionCode'>): boolean {
+  return state === 'needs_attention' && attentionCode === 'PULL_CLOSED';
+}
+const pullClosedReason = (run: RunRecord) => check(!isPullClosed(run), 'PULL_CLOSED');
+
+export function isTerminal(state: RunState): boolean {
+  return terminal.has(state);
+}
+
+export function deriveWorkingState(pieces: readonly PieceRecord[]):
+  'working' | 'waiting_for_merge' | 'ready_for_review' | 'completed' | 'needs_attention' {
+  const stateOf = new Map(pieces.map(({ pieceId, state }) => [pieceId, state]));
+  const waitsOnlyForMerges = ({ state, blocker, dependsOn }: PieceRecord) => {
+    const unmerged = dependsOn.filter((id) => stateOf.get(id) !== 'merged');
+    return state === 'blocked' && blocker === null && unmerged.length > 0 && unmerged.every((id) => stateOf.get(id) === 'ready');
+  };
+  const remaining = pieces.filter(({ state }) => state !== 'merged' && state !== 'closed');
+  if (remaining.length === 0) return 'completed';
+  if (remaining.every(({ state }) => state === 'ready')) return 'ready_for_review';
+  if (remaining.some(({ state, blocker }) => progressing.has(state) && blocker === null)) return 'working';
+  if (remaining.some(waitsOnlyForMerges)) return 'waiting_for_merge';
+  return 'needs_attention';
+}
+
+export function runActions(input: { run: RunRecord; revisions: readonly RevisionRecord[]; pieces: readonly PieceRecord[] }):
+  Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'recheck' | 'stop', Availability> {
+  const { run, revisions, pieces } = input;
+  const ended = terminalReason(run.state);
+  const halted = haltReason(run.state);
+  const awaiting = check(run.state === 'awaiting_approval', 'NOT_AWAITING_APPROVAL');
+  const latestRevision = Math.max(0, ...revisions.map(({ revision }) => revision));
+  const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
+  return {
+    approve: availability(ended, awaiting),
+    requestChanges: availability(ended, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),
+    reject: availability(ended, awaiting),
+    retryPlanning: availability(halted, check(run.state === 'needs_attention' && planningAttention.has(run.attentionCode), 'NOT_NEEDED')),
+    recheck: availability(halted, pullClosedReason(run), check(run.state === 'needs_recovery' || uncertain, 'NOTHING_TO_RECHECK')),
+    stop: availability(halted),
+  };
+}
+
+export function pieceActions(input: { run: RunRecord; piece: PieceRecord; implementerActive: boolean; reviewerActive: boolean }):
+  Record<'retryPiece' | 'retryReview', Availability> {
+  const { run, piece, implementerActive, reviewerActive } = input;
+  const halted = haltReason(run.state);
+  const pullClosed = pullClosedReason(run);
+  const retryable = piece.state === 'failed' || piece.state === 'closed' || piece.blocker === 'implementer_failed' ||
+    piece.blocker === 'prerequisite_closed';
+  return {
+    retryPiece: availability(halted, pullClosed, check(!implementerActive, 'SESSION_ACTIVE'), check(retryable, 'NOT_NEEDED')),
+    retryReview: availability(halted, pullClosed, check(!reviewerActive, 'SESSION_ACTIVE'),
+      check(piece.blocker === 'reviewer_failed', 'NOT_NEEDED')),
+  };
+}
+
+function waitingLabel(piece: PieceRecord, pieces: readonly PieceRecord[]): string | null {
+  const prerequisite = piece.dependsOn.map((id) => pieces.find(({ pieceId }) => pieceId === id))
+    .find((other) => other !== undefined && other.state !== 'merged');
+  if (prerequisite === undefined || prerequisite.issueNumber === null) return null;
+  const merge = prerequisite.prNumber === null || prerequisite.state === 'closed' ? '' : ` (merge PR #${prerequisite.prNumber})`;
+  return `Waiting · blocked by #${prerequisite.issueNumber}${merge}`;
+}
+
+// Why a blocked piece waits. A piece whose Copilot session waits for the requester links that session instead.
+const blockerLabels: Partial<Record<PieceBlocker, string>> = {
+  implementer_failed: 'The implementer failed', reviewer_failed: 'The reviewer failed',
+  effect_uncertain: "A change on GitHub couldn't be confirmed", prerequisite_closed: 'A prerequisite PR was closed without merging',
+  workflow_approval: 'Workflow changes need your approval on GitHub',
+  deployment_approval: 'A deployment is waiting for approval on GitHub',
+};
+
+export function pieceLabel(piece: PieceRecord, pieces: readonly PieceRecord[]): string | null {
+  const blocked = piece.blocker === null ? undefined : blockerLabels[piece.blocker];
+  if (blocked !== undefined) return blocked;
+  if (piece.state === 'blocked') return waitingLabel(piece, pieces);
+  if (piece.state === 'ready' && piece.checks === 'none') return 'No checks';
+  if (piece.state === 'ready' && piece.checks === 'pending') return 'Checks pending';
+  return null;
+}

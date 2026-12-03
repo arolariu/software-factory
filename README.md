@@ -81,7 +81,7 @@ The result reports SDK authentication, model count, and models disabled by polic
 
 On a hosted GitHub.com instance, `FACTORY_COPILOT_ACCESS=1` enables the opt-in Copilot section in Settings. Provide a writable temporary directory for the server user (normally `/tmp`); the SDK runs in an isolated temporary directory using the explicit Copilot grant, with no CLI-login or repository-grant fallback. Link Copilot through a separate device approval using the same GitHub App, then check the account's model catalog and quota. Account quota is reported as requests, not as an AI-credit balance. Missing quota, an unlimited allowance and a zero allowance are different states. The check never creates a session, sends a prompt or starts a cloud task.
 
-Model prices appear in the SDK-reported unit per token batch only if the catalog and its pricing-unit response agree on the model. Prices are rates, not charges. Active Sessions can display the latest verified sample for a mapped task (nano-AI units and premium request cost reported separately). The task usage store has no live sampler yet; incomplete SDK credit totals do not appear as zero or get added to aggregate credits.
+Model prices appear in the SDK-reported unit per token batch only if the catalog and its pricing-unit response agree on the model. Prices are rates, not charges. Active Sessions can display the latest verified sample for a mapped task, in AI credits (one AI credit is a billion nano-AI units) with premium request cost reported separately. The task usage store has no live sampler yet; incomplete SDK credit totals do not appear as zero or get added to aggregate credits.
 
 The supervised task worker can reserve and dispatch an exact requester/account/repository binding through an injected runtime. Where launch and account options are available, an open issue offers **Start task**. Retries reuse the original request, and the portal reports acceptance as queued rather than running. Its GitHub Cloud handshake requires worker readiness and a matching consumed-turn event; the SDK returning a message ID is not a delivery confirmation. Neither hosted nor desktop startup registers the cloud launcher. Enablement requires verified cloud entitlement, repository association, and correlated events on an approved disposable GitHub repository. No permission request is automatically approved.
 
@@ -125,6 +125,90 @@ Ctrl+C drains Factory and removes its temporary database; it does not stop upstr
 
 The portal's Active Sessions and Statistics screens distinguish an unavailable backend from a verified empty result. They do not discover sessions, launch work, or estimate unmeasured usage.
 
+## Team runs
+
+A GitHub-managed team run delivers one open GitHub issue as **one pull request**, driven through GitHub's REST and GraphQL APIs:
+
+1. **Plan:** Factory assigns Copilot to the issue with the planner model you choose. Copilot opens a draft pull request with the plan documents under `docs/plans/issue-<N>/` (`plan.md`, `adr.md`, and later `reviews/piece-<id>-round-<r>.md`).
+2. **Approve:** you approve, request changes to, or reject the plan in Software Factory. Requesting changes mentions `@copilot` in the same pull request to revise the plan documents.
+3. **Implement and review:** once approved, Factory posts an audit comment (without mentioning Copilot) and drives Copilot through the plan's pieces one at a time in dependency order using `@copilot` mentions to implement, review, and fix findings or failing checks.
+4. **Ready for review:** once every piece is ready, Factory marks the pull request ready for review; merging it completes the run.
+
+Factory-managed runs keep their runtime code, but are currently unavailable because GitHub doesn't let Software Factory start Copilot cloud sessions yet. See [GitHub-native team runs](docs/superpowers/specs/2026-11-29-github-native-runs-design.md) and [GitHub team runs](docs/superpowers/specs/2026-11-28-github-team-runs-design.md). Runs are available in the normal hosted and desktop startup, not in the developer trials.
+
+### Turn team runs off or limit them
+
+Team runs default to **GitHub-managed and factory-managed** for connected GitHub.com repositories (which offers GitHub-managed runs while cloud sessions are unavailable). In Settings, the Factory owner can set **Team runs** to **Off** or **Factory-managed only (no runs until GitHub allows cloud sessions)**. Turning team runs off, or turning off GitHub-managed work, holds each affected active run in Needs attention. A held run resumes where it was once runs are offered again, and **Stop run** stays available.
+
+### Choose models
+
+For GitHub-managed runs, only the **planner model** is chosen (it sets the model on Copilot's initial issue assignment). Follow-up `@copilot` mentions in the pull request run on GitHub's **Auto** model (recorded as `auto`). In Settings, under Copilot access, **Run defaults** sets your default work mode and models; **Configure run**, the gear next to **Start run**, overrides the planner model for one run.
+
+### GitHub App permissions
+
+Add these repository permissions to the GitHub App, then accept them on each installation:
+
+- Contents: read and write;
+- Issues: read and write;
+- Pull requests: read and write;
+- Actions: read and write, to approve the workflow runs that GitHub holds on Copilot's pushes;
+- Checks: read;
+- Commit statuses: read;
+- Agent tasks: read;
+- Metadata: read.
+
+### Run the proofs
+
+Team runs rely on GitHub and Copilot behavior that only a live repository can confirm. Run the ten proofs described in [Proving team runs](#proving-team-runs) to confirm it on a disposable repository.
+
+### Known limits
+
+- GitHub has no API to stop a cloud session, so a stopping run waits for its sessions to end. Proof 8 records whether the SDK's `abort()` stops one.
+- Starting a new session on an existing pull request waits for Proof 9. Until then, a piece whose session can't take a follow-up stays blocked and links its pull request.
+- Only Proof 5 checks the model that GitHub-managed work runs on.
+- A run only advances while the Factory runs. Its sessions keep working on GitHub meanwhile.
+- Copilot entitlement is only known when a session starts, so an account without it fails at its first planner session.
+- A renamed repository fails its runs.
+- There is no flow to remove a connection yet, and disconnecting holds its runs in Needs auth.
+- Polling costs GitHub API quota: an active run polls every 30 seconds, and a run that waits on you, on reviews or on merges polls every minute. Conditional requests (ETags) are a follow-up.
+- Only the Podman container smoke has run for this change; the Rancher Desktop Moby path hasn't.
+
+## Proving team runs
+
+Team runs rely on GitHub and Copilot behavior that only a live repository can confirm. On a development host, run `npm run build`, then run the ten proofs from the design against one disposable repository. You need:
+
+- a disposable personal GitHub.com repository that you own and can push to, with a CI workflow on its default branch. The proofs create issues, sub-issues, comments and pull requests in it, and approve the workflow runs that GitHub holds on Copilot's pushes;
+- Copilot cloud agent enabled for your account and that repository, including assigning issues to Copilot;
+- the GitHub App installed on the repository with these permissions: Issues, Pull requests, Actions and Contents (read and write); Checks, Commit statuses, Agent tasks and Metadata (read).
+
+With the App's public Client ID in `FACTORY_GITHUB_CLIENT_ID`, run:
+
+```bash
+bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/REPOSITORY --repo-id REPOSITORY_ID \
+  --user-id GITHUB_USER_ID --proofs all --receipt team-run-proofs.json
+```
+
+`--proofs` takes `all` or a list such as `1,2,3`, and the proofs always run in order. Proofs 3, 4 and 9 continue Proof 2's pull request, Proof 6 reads the usage of the sessions from Proofs 1 to 5 and needs Proof 5 and at least one of Proofs 1 to 3, and Proof 10 uses the pull request from Proof 5 (or else Proof 2), so run those in the same invocation. `--model` and `--reviewer-model` choose the implementer and reviewer models. Without them, the implementer is the first model the Copilot catalog enables, and the reviewer comes from another model family when one is enabled.
+
+The terminal asks you to type `run proofs on OWNER/REPOSITORY`, then to approve a fresh device code. That one token serves both GitHub and Copilot, because they are the same user. Nothing runs unless GitHub grants a GitHub App user token, the approved account is `--user-id`, and the repository is `--repo-id`, belongs to that account and lets it push.
+
+| Proof | Passes when |
+| --- | --- |
+| 1 | A planner session ends with a valid plan, and its agent task, found under the session's ID, lists no pull request or branch. |
+| 2 | A factory-managed implementer's task lists a draft pull request that closes its sub-issue. If the session only pushes a branch, the proof fails and says so. |
+| 3 | A reviewer session on the pull request's branch returns a valid verdict, leaves the head unchanged, and its task lists no pull request or branch. |
+| 4 | Resuming the implementer with findings moves the head of the same pull request. |
+| 5 | Sub-issues and a dependency are created, Copilot is assigned with a model and instructions, its task links to a pull request that closes the sub-issue, and an `@copilot` comment moves that pull request's head. When the agent tasks API reports the models of the task's sessions, the requested model must be among them; the receipt says whether they were reported, and whether the comment was taken up in the same task (`sameTask`). |
+| 6 | In both work modes, the agent tasks API reports usage for the sessions of Proofs 1 to 5, in the same credit units as the SDK's samples. At least one session must report usage from both sources, so the units are compared. |
+| 7 | Three implementer sessions are in progress at once within 10 minutes. |
+| 8 | Aborting a running session through the SDK brings its task to a terminal state within 5 minutes. |
+| 9 | A new session started on the pull request's head branch commits to it, and its task lists no other pull request. |
+| 10 | A held workflow run is approved and leaves the held state, and the checks read awaiting approval before the approval, then pending (even before the approved runs create their check runs), then the runs' outcome. The receipt records which signal held the run; a run that only waits as a deployment, which Factory never approves, fails the proof. |
+
+Every proof that waits for a turn also checks how polling behaves: each read resumes the session from a fresh SDK runtime, so the session's events must gain no `session.resume` events, and a later read must show the same final reply. The receipt also records the turn's shape: split assistant messages, missing interaction IDs and out-of-order events. Proof 10 never approves a run on a pull request that changes `.github/workflows/` or whose file list is incomplete.
+
+Each proof waits for up to 30 minutes. A full run starts about ten billable cloud sessions, and they can go on working, and open pull requests, after their proof ends. The receipt file is a JSON array, rewritten after each proof. Each receipt holds the proof's number, title, `passed`, `observedAt` and `problem`, and evidence made only of IDs, URLs, states, counts, SHAs and credit amounts, never tokens or prompt text. The command exits 0 when every selected proof passed; 1 when any proof failed, or the token, account, repository or model was refused; and 2 for a usage error, a declined confirmation or an unwritable receipt. A failed proof disables only what depends on it. The proof entry point is left out of the production image and the staged Windows runtime.
+
 ## Test coverage
 
 Colocate `<module>.test.ts` with its production module. Run `npm exec -- playwright install chromium` once, then `npm run coverage`. The separate server and UI reports enforce 95% lines, statements, branches, and functions. The container smoke checks the built application, not the Bash helpers themselves.
@@ -147,7 +231,7 @@ On Windows, run `cargo test --locked --manifest-path src-tauri/vault-key/Cargo.t
 
 ## Verify the Linux image
 
-Supply an npm config scoped to the approved registry outside this repository. The smoke script builds the `Containerfile` with Podman and tests non-root startup, replacement, and online SQLite backup/restore. `both` additionally loads the exact image into an already-running Rancher Desktop **Moby** engine through `rdctl`, without switching engines or invoking a Docker CLI. The Windows path uses the running Podman machine and the shared Windows drive. Do not point either test at a production engine.
+Supply an npm config scoped to the approved registry outside this repository. The smoke script builds the `Containerfile` with Podman and tests non-root startup, the OS trust store and OpenSSL that the Copilot runtime needs, replacement, and online SQLite backup/restore. `both` additionally loads the exact image into an already-running Rancher Desktop **Moby** engine through `rdctl`, without switching engines or invoking a Docker CLI. The Windows path uses the running Podman machine and the shared Windows drive. Do not point either test at a production engine.
 
 ```bash
 bash scripts/container-smoke.sh podman "$npm_config_path"
@@ -155,3 +239,84 @@ bash scripts/container-smoke.sh both "$npm_config_path" --browser
 ```
 
 `--browser` uses the pinned Chromium to check the Podman-hosted app at 1080 × 720. For deployment, provision host-local `/data` owned by UID/GID `1000:1000` with mode `0700`. The container accepts ext4, XFS, Btrfs, and ZFS mounts; network shares, memory-backed mounts, and unrecognized filesystems are rejected before SQLite opens. Update `.containerignore` when adding build inputs. See the [container specification](docs/superpowers/specs/2026-11-26-docker-image-design.md) for ingress and recovery requirements.
+
+## BYOC runner (development)
+
+`src-byoc/` is the Rust workspace of the [BYOC runner](docs/superpowers/specs/2026-11-29-byoc-runner-design.md). It holds the `factory-runner` building blocks and binary, the `factory-link` transport for the runner link, and the `byoc-proofs` proof program. Building and testing it needs:
+
+- Rust 1.95 or later;
+- a Docker-compatible engine;
+- git 2.31 or later;
+- on Linux, the OpenSSL 3 development files.
+
+Run the format check, Clippy and the tests with Bash (Git Bash on Windows):
+
+```bash
+bash scripts/test-byoc.sh
+```
+
+The tests that need a container engine are ignored by default. To run them too, on `DOCKER_HOST` or else on the first engine that answers:
+
+```bash
+FACTORY_TEST_ENGINE=1 bash scripts/test-byoc.sh -- --include-ignored
+```
+
+The runner keeps its data in the per-user local data directory, or in `FACTORY_RUNNER_HOME`, which must be an absolute path. A `settings.json` file there can set `capacity` (1 to 256 sessions; without it, the capacity follows the cores, memory and free disk), `cpusPerSession` (0.5 to 64, 2 by default), `memoryGibPerSession` (1 to 256, 3 by default) and `mountPaths` (`native`, or `wsl-mnt` to mount `C:\x` as `/mnt/c/x`; by default `wsl-mnt` for Podman on Windows, and `native` for every other engine).
+
+`factory-runner doctor` checks whether this computer can host sessions, and prints one `ok`, `warn` or `fail` line for each check: the data directory and `settings.json`; the container engine, and whether it can enforce the sessions' CPU, memory and process limits; git 2.31 or later; the cores, memory and free disk; the session image; and HTTPS to `ghcr.io` and `api.github.com`. Then it shows the capacity that the runner would report. `--build` builds the session image when it's missing, after pulling the Copilot base image (about 540 MB), and `--json` prints the report as JSON. The exit code is 0 when no check failed (a missing image is only a warning), 1 when any failed, and 2 on a usage error.
+
+```bash
+cargo run --locked --manifest-path src-byoc/Cargo.toml -p factory-runner -- doctor
+```
+
+### Proving the BYOC runner
+
+`byoc-proofs` proves the design's [platform assumptions](docs/superpowers/specs/2026-11-29-byoc-runner-design.md#proofs-before-building-the-rest) with real engines, a real Copilot runtime and a disposable repository, and records a receipt for each proof. It's for development only. It needs:
+
+- `FACTORY_GITHUB_CLIENT_ID`, the client ID (`Iv…`) of a GitHub App with the device flow and expiring user authorization tokens enabled, the Copilot Requests permission, and Contents: write on a disposable repository;
+- on Windows, Podman and Rancher Desktop; on a Mac, Podman or Rancher Desktop; and a Linux computer or WSL distribution with Docker Engine or Podman;
+- for Proof 5, a second network, such as a phone hotspot, and for its self-hosted relay scenario, `iroh-relay --dev` from `cargo install iroh-relay --version 1.5.0 --locked`, reachable from both computers on TCP 3340.
+
+Run it from an interactive terminal. The script runs from the repository's root, so relative paths are relative to the root:
+
+```bash
+bash scripts/prove-byoc.sh run --proofs all --repo https://github.com/OWNER/DISPOSABLE \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-windows-podman.json
+bash scripts/prove-byoc.sh run --proofs 6 --engine npipe:////./pipe/docker_engine \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-windows-rancher-desktop.json
+```
+
+- `--proofs` takes `all`, or numbers such as `1,4,9`, which run in that order.
+- `--engine` takes an engine's endpoint, and the proofs use that engine alone. Without it, they use the first engine that answers: `DOCKER_HOST`, `CONTAINER_HOST`, then the platform's defaults. They use the runner's data directory and its `settings.json`.
+- `--model` sets the sessions' model, and `--parallel` the numbers of sessions that Proof 7 runs at once (`3,6,9` by default).
+- Proof 8 needs `--repo`. Before anything runs, you type `run proofs on OWNER/NAME` to let it push a branch there and delete it again.
+- Every proof but 5 and 6 needs a Copilot grant, so before the first proof, the program shows a verification URL and a code: approve it with the account to test. Proof 10 asks for a second approval.
+
+Proof 5 runs between two computers, or on one for its `same-computer` scenario, which `run` also runs by itself, in one process on loopback. Its other scenarios are `lan`, `internet`, `relay-n0` and `relay-self-hosted`. The `relay-*` scenarios take `--relay-only`, `relay-n0` uses n0's relays (the default `--relay`), and `relay-self-hosted` takes `--relay` with the relay's URL; a relay that contradicts the scenario is a usage error. The `same-computer` scenario binds to `127.0.0.1` alone. The listener writes its address beside its receipt, in `<receipt>.addr.json`, for the dialer's `--to`; it holds the listener's IP addresses, so don't commit it:
+
+```bash
+bash scripts/prove-byoc.sh link-listen --scenario lan --key-file "$HOME/byoc-listener.key" \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-lan-listen.json
+bash scripts/prove-byoc.sh link-dial --scenario lan --firewall-prompt no \
+  --to src-byoc/proofs/receipts/YYYY-MM-DD-lan-listen.json.addr.json \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-lan-dial.json
+```
+
+The dialer measures the link, then asks you to restart the listener: stop it with Ctrl+C, and run the same `link-listen` command again with the same `--key-file`, which keeps its ID. The restarted listener has a new port, so if it runs on another computer than the dialer, copy its new address file over the dialer's `--to`. The dialer reconnects within 5 minutes, to the same ID only, then tells the listener that it has finished, and both write their receipts.
+
+The receipt file is a JSON array, rewritten after each proof. Each receipt has the proof's number and title, whether it passed, when it was observed, the platform, the evidence and the problem. A receipt never holds a token: one that holds a secret that the run has seen, or a string shaped like a GitHub token, is recorded as failed, without its evidence. Nor does it name the computer or its user: it says `<this computer>` for the computer's host name where it stands alone, in any case, and `~` for the home directory where it stands as a path (including Windows, WSL, MSYS and Docker Desktop forms). Still, search the receipts before committing them: `grep -REn 'gh[opusr]_[A-Za-z0-9]{20,}|github_pat_' src-byoc/proofs/receipts` should print nothing. The exit code is 0 when every selected proof passed, 1 when any failed, and 2 on a usage error.
+
+Each prompt uses Copilot premium requests at the model's rate. Roughly:
+
+| Proof | Takes about | Copilot use |
+| --- | --- | --- |
+| 1. The Rust SDK in a container | 5 minutes, plus the image's first pull | 1 session, 1 prompt |
+| 2. Token refresh | 60 to 80 minutes: it waits up to 75 minutes for the runtime to refresh its token | 2 sessions, 3 prompts |
+| 3. Hooks fail closed | 10 minutes | 2 sessions, 2 prompts |
+| 4. Resuming in a new container | 5 minutes | 1 session, 1 prompt |
+| 5. iroh paths | 10 minutes for each scenario | None |
+| 6. Engines | 15 minutes, most of it bind-mount I/O | None |
+| 7. One account in parallel | Up to 10 minutes for each number of sessions | 1 prompt for each session: 18 with `3,6,9` |
+| 8. Safe git | 5 minutes | None: git makes the commit in the container |
+| 9. Pinned MCP tools | 5 minutes | 1 session, 1 prompt |
+| 10. A runner's Copilot grant | 10 minutes, and a second approval | 2 sessions, 2 prompts |

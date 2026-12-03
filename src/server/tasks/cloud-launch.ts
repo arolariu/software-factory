@@ -5,14 +5,14 @@ import { readCopilotUsage } from '../persistence/task-usage.js';
 import { verifiedCloudSessionUrl } from './cloud-session-link.js';
 
 export type CloudEvent = {
-  type: string; agentId?: string; data?: {
+  type: string; agentId?: string; timestamp?: string; data?: {
     producer?: string; clientTurnId?: string; turnId?: string; interactionId?: string; parentToolCallId?: string;
-    infoType?: string; url?: string;
+    infoType?: string; url?: string; content?: string; toolName?: string; toolRequests?: readonly unknown[];
   };
 };
 type CloudRequest = {
   requestedSessionId: string;
-  repository: { owner: string; name: string };
+  repository: { owner: string; name: string; branch?: string };
   expectedLogin?: string;
   turnId: string;
   prompt: string;
@@ -126,6 +126,12 @@ export async function dispatchCloudTask(client: CloudLaunchClient, request: Clou
 
 export function probeCloudTask(client: CloudLaunchClient, request: CloudRequest, signal?: AbortSignal) {
   return dispatch(client, request, true, signal);
+}
+
+export async function startCloudSession(client: CloudLaunchClient, request: CloudRequest, signal?: AbortSignal):
+  Promise<{ sessionId: string; sessionUrl?: string }> {
+  const { sessionId, sessionUrl } = await dispatch(client, request, false, signal);
+  return { sessionId, ...(sessionUrl && { sessionUrl }) };
 }
 
 export function probeCloudTaskWithSdk(token: string, request: CloudRequest, signal?: AbortSignal) {

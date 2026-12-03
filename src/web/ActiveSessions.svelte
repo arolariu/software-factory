@@ -1,25 +1,30 @@
 <script lang="ts">
   import type { ApiDto } from '../shared/api/schemas.js';
+  import { formatAiCredits, formatUsage } from './format/units.js';
+  import When from './format/When.svelte';
   import { readPortal, requestVersion } from './portal-read.js';
   import { readReport } from './report-read.svelte.js';
   import ReportFrame from './ReportFrame.svelte';
+  import Coverage from './shell/Coverage.svelte';
+  import { useShell } from './shell/context.js';
+  import { listKeys } from './shell/keys.js';
+  import { pageTitles } from './shell/routes.js';
+  import { agentStatus, taskStatus } from './status/families.js';
+  import StatusChip from './status/StatusChip.svelte';
+
+  const shell = useShell();
 
   type Session = ApiDto<'activeSessions'>['sessions'][number];
   const attention = ['waiting_input', 'needs_auth', 'needs_recovery'] as const;
-  const labels: Record<Session['state'], string> = {
-    waiting_input: 'Needs your answer', needs_auth: 'Reconnect required', needs_recovery: 'Needs recovery',
-    queued: 'Queued', starting: 'Starting', running: 'Running', publishing: 'Publishing',
-    stopping: 'Stopping', unverified: 'Unverified',
-  };
-  const cloudLabels = new Map([
-    ['queued', 'Queued'], ['in_progress', 'In progress'], ['completed', 'Completed'], ['failed', 'Failed'],
-    ['idle', 'Idle'], ['waiting_for_user', 'Waiting for you'], ['timed_out', 'Timed out'], ['cancelled', 'Cancelled'],
-  ]);
+  const states: readonly Session['state'][] = [...attention, 'queued', 'starting', 'running', 'publishing', 'stopping', 'unverified'];
   const cloudUnavailable = 'GitHub status unavailable.';
-  const usageLabels = new Map([['ai_credits', 'AI credits'], ['premium_requests', 'premium requests']]);
+  const roles = new Map([['planner', 'Planner'], ['implementer', 'Implementer'], ['reviewer', 'Reviewer']]);
+  const blockers = new Map([
+    ['plan_approval', 'Plan awaiting your approval'], ['checks_approval', 'Workflow approval needed on GitHub'],
+    ['deployment_approval', 'Deployment approval needed on GitHub'], ['agent_waiting', 'Copilot is waiting for you'],
+  ]);
   const sections = [true, false] as const;
   const initial = new URLSearchParams(location.search);
-  let repository = $state(initial.get('repository') ?? '');
   let status = $state(initial.get('status') ?? '');
   let detail = $state<ApiDto<'task'>>();
   let taskId = $state('');
@@ -32,12 +37,26 @@
   const report = readReport<'activeSessions'>('/api/active-sessions', 'Active Sessions are unavailable. Try again later.', closeTask);
   const results = $derived(report.data);
   const repositories = $derived(new Map(results?.repositories.map((repo) => [repo.id, repo.name])));
-  const effectiveRepository = $derived(repositories.has(repository) ? repository : '');
-  const effectiveStatus = $derived(Object.hasOwn(labels, status) ? status : '');
-  const scoped = $derived((results?.sessions ?? []).filter((session) => !effectiveRepository || session.repoId === effectiveRepository));
-  const visible = $derived(scoped.filter((session) => !effectiveStatus || session.state === effectiveStatus));
+  const unchecked = $derived(results?.unchecked ?? []);
+  const checkedCount = $derived(results?.repositories.length ?? 0);
+  const scopedUnchecked = $derived(shell.scope !== null && unchecked.some((repo) => repo.id === shell.scope));
+  const effectiveStatus = $derived(states.some((state) => state === status) ? status : '');
+  const scopeLabel = $derived(shell.scope === null ? null
+    : shell.scopeName ?? repositories.get(shell.scope) ?? unchecked.find((repo) => repo.id === shell.scope)?.name ?? shell.scope);
+  const context = $derived(scopeLabel !== null ? `${scopeLabel} only`
+    : unchecked.length > 0 ? `${checkedCount} of ${checkedCount + unchecked.length} repositories` : 'All repositories');
+  const scoped = $derived((results?.sessions ?? []).filter((session) =>
+    shell.scope === null || (repositories.has(shell.scope) && session.repoId === shell.scope)));
+  const planApproval = (session: Session) => session.blocker === 'plan_approval';
+  // Plans awaiting approval lead the attention group; other rows keep the server's order.
+  const visible = $derived(scoped.filter((session) => !effectiveStatus || session.state === effectiveStatus)
+    .toSorted((left, right) => Number(planApproval(right)) - Number(planApproval(left))));
   const counts = $derived(attention.map((state) => ({ state, count: scoped.filter((session) => session.state === state).length })));
-  const isAttention = (session: Session) => attention.some((state) => state === session.state);
+  const isAttention = (session: Session) => planApproval(session) || attention.some((state) => state === session.state);
+  const otherAttention = $derived(shell.scope === null ? 0
+    : (results?.sessions ?? []).filter((session) => session.repoId !== shell.scope && isAttention(session)).length);
+  const runHref = (connectionId: string, runId: string) =>
+    `/connections/${encodeURIComponent(connectionId)}/runs?run=${encodeURIComponent(runId)}`;
   function clearCloud() {
     cloudNote = '';
     cloudUsage = undefined;
@@ -54,12 +73,12 @@
   }
 
   function updateFilters() {
-    const query = new URLSearchParams({ repository: effectiveRepository, status: effectiveStatus });
-    for (const name of ['repository', 'status']) {
-      if (!query.get(name)) query.delete(name);
-    }
+    const query = new URLSearchParams(location.search);
+    if (effectiveStatus) query.set('status', effectiveStatus);
+    else query.delete('status');
     const search = query.toString();
-    history.replaceState(history.state, '', `/active-sessions${search ? `?${search}` : ''}`);
+    history.replaceState(history.state, '', `${location.pathname}${search ? `?${search}` : ''}`);
+    shell.locationChanged();
   }
 
   async function viewTask(id: string) {
@@ -89,8 +108,7 @@
       const { state, usage, recordableOutcome: outcome } = await readPortal<ApiDto<'cloudTaskStatus'>>(
         `/api/tasks/${encodeURIComponent(id)}/cloud-status`, report.signal);
       if (!detailVersion.current(version)) return;
-      const label = cloudLabels.get(state ?? '');
-      cloudNote = label ? `GitHub status: ${label}` : cloudUnavailable;
+      cloudNote = state === null ? cloudUnavailable : `GitHub status: ${agentStatus(state).label}`;
       cloudUsage = usage;
       recordableOutcome = outcome;
     } catch (error) {
@@ -124,109 +142,119 @@
   }
 </script>
 
-<ReportFrame title="Active Sessions" {report}>
+<ReportFrame title={pageTitles['active-sessions']} {context} {report}>
   {#if results}
-    <div class="attention" role="group" aria-label="Attention filters">
-      {#each counts as { state, count } (state)}
-        <button type="button" aria-pressed={effectiveStatus === state} class:question={state === 'waiting_input' && count > 0}
-          onclick={() => { status = state; updateFilters(); }}>{`${labels[state]} ${count}`}</button>
-      {/each}
-    </div>
-    <div class="filters">
-      <div class="filter">
-        <label for="report-repository">Repository</label>
-        <select id="report-repository" bind:value={() => effectiveRepository, (value) => { repository = value; updateFilters(); }}>
-          <option value="">All repositories</option>
-          {#each results.repositories as repo (repo.id)}
-            <option value={repo.id}>{repo.name}</option>
-          {/each}
-        </select>
-      </div>
-      <div class="filter">
-        <label for="report-status">Status</label>
-        <select id="report-status" bind:value={() => effectiveStatus, (value) => { status = value; updateFilters(); }}>
-          <option value="">All statuses</option>
-          {#each Object.entries(labels) as [state, label] (state)}
-            <option value={state}>{label}</option>
-          {/each}
-        </select>
-      </div>
-      <span class="result-count muted" data-numeric>{`${visible.length} of ${scoped.length} sessions`}</span>
-    </div>
-    {#if !visible.length}
-      <div class="state-panel"><p class="state-heading">{scoped.length ? 'No sessions match this status.' : 'No active sessions in this repository scope.'}</p></div>
+    {#if otherAttention > 0}
+      <p class="notice other-attention">
+        {otherAttention === 1 ? '1 more needs you in other repositories.' : `${otherAttention} more need you in other repositories.`}
+        <button class="quiet-action" type="button" onclick={() => shell.setScope(null)}>Show all repositories</button>
+      </p>
     {/if}
-    {#each sections as priority (priority)}
-      {@const rows = visible.filter((session) => isAttention(session) === priority)}
-      {#if rows.length}
-        <h3>{priority ? 'Needs attention' : 'Other sessions'}</h3>
-        <ul>
-          {#each rows as session (session.taskId)}
-            <li>
-              <div class="session">
-                <span class="muted">{repositories.get(session.repoId)}</span>
-                <strong>{`#${session.workItemKey} ${session.title ?? 'Untitled task'}`}</strong>
-                <span class="chip">{labels[session.state]}</span>
-                {#if session.issueUrl}<a href={session.issueUrl}>View issue</a>{/if}
-                <button type="button" aria-expanded={taskId === session.taskId} onclick={() => void viewTask(session.taskId)}>View task</button>
-              </div>
-              {#if taskId === session.taskId}
-                <div class="inset">
-                  {#if detail}
-                    <p>{`Task state: ${detail.task.state}`}</p>
-                    {#if detail.pendingQuestion}<p>{detail.pendingQuestion.text}</p>{/if}
-                    {#if detail.sessionUrl}
-                      <p><a href={detail.sessionUrl} target="_blank" rel="noreferrer">Open in GitHub Copilot</a></p>
-                    {/if}
-                    {#if detail.cloudStatusAvailable}
-                      <div class="cloud-status">
-                        <button type="button" disabled={checkingCloud} onclick={() => void checkCloudStatus(session.taskId)}>Check GitHub status</button>
-                        {#if recordableOutcome}
-                          <button type="button" onclick={() => void recordOutcome(session.taskId)}>Record outcome</button>
-                        {/if}
-                        <span class="muted" role="status">{cloudNote}</span>
-                        {#if cloudUsage}
-                          <span class="muted">{`GitHub-reported usage: ${cloudUsage.amount} ${usageLabels.get(cloudUsage.unit)}`}</span>
-                        {/if}
-                      </div>
-                    {/if}
-                    {#if detail.sdkUsage}
-                      <p>
-                        Last usage sample:
-                        {detail.sdkUsage.nanoAiu === null ? 'AI units not measured' : `${detail.sdkUsage.nanoAiu} nano-AI units`};
-                        {detail.sdkUsage.premiumRequests === null ? 'premium requests not measured' : `${detail.sdkUsage.premiumRequests} premium requests`}.
-                        <time datetime={detail.sdkUsage.observedAt}>{detail.sdkUsage.observedAt}</time>
-                      </p>
-                    {/if}
-                  {:else}
-                    <p role="status">{detailNote || 'Loading task details...'}</p>
+    <Coverage {unchecked} checked={checkedCount} onChecked={report.refresh} />
+    {#if !scopedUnchecked}
+      <div class="attention" role="group" aria-label="Attention filters">
+        {#each counts as { state, count } (state)}
+          <button type="button" aria-pressed={effectiveStatus === state} class:question={state === 'waiting_input' && count > 0}
+            onclick={() => { status = state; updateFilters(); }}>{`${taskStatus(state).label} ${count}`}</button>
+        {/each}
+      </div>
+      <div class="filters">
+        <div class="filter">
+          <label for="report-status">Status</label>
+          <select id="report-status" bind:value={() => effectiveStatus, (value) => { status = value; updateFilters(); }}>
+            <option value="">All statuses</option>
+            {#each states as state (state)}
+              <option value={state}>{taskStatus(state).label}</option>
+            {/each}
+          </select>
+        </div>
+        <span class="result-count muted" data-numeric>{`${visible.length} of ${scoped.length} sessions`}</span>
+      </div>
+      {#if !visible.length}
+        <div class="state-panel"><p class="state-heading">{scoped.length ? 'No sessions match this status.' : 'No active sessions in this repository scope.'}</p></div>
+      {/if}
+      {#each sections as priority (priority)}
+        {@const rows = visible.filter((session) => isAttention(session) === priority)}
+        {#if rows.length}
+          <h2>{priority ? 'Needs attention' : 'Other sessions'}</h2>
+          <ul class="compact-list" use:listKeys>
+            {#each rows as session (session.sessionId)}
+              {@const owner = session.owner}
+              {@const task = owner.kind === 'task' ? owner.taskId : undefined}
+              {@const role = owner.kind === 'run' ? roles.get(owner.role) : undefined}
+              {@const blocker = blockers.get(session.blocker ?? '')}
+              <li>
+                <div class="session">
+                  <span class="muted">{repositories.get(session.repoId)}</span>
+                  <strong>{`#${session.workItemKey} ${session.title ?? 'Untitled task'}`}</strong>
+                  {#if role}<span class="chip">{role}</span>{/if}
+                  <StatusChip status={taskStatus(session.state)} />
+                  {#if blocker}<StatusChip status={{ family: 'decision', label: blocker }} />{/if}
+                  {#if session.issueUrl}<a href={session.issueUrl}>View issue</a>{/if}
+                  {#if task !== undefined}
+                    <button type="button" data-row-primary aria-expanded={taskId === task} onclick={() => void viewTask(task)}>View task</button>
+                  {:else if owner.kind === 'run' && session.connectionId}
+                    <a class="control-link" data-row-primary href={runHref(session.connectionId, owner.runId)}>{planApproval(session) ? 'Review plan' : 'View run'}</a>
                   {/if}
                 </div>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    {/each}
+                {#if task !== undefined && taskId === task}
+                  <div class="inset">
+                    {#if detail}
+                      <p>State <StatusChip status={taskStatus(detail.task.state)} /></p>
+                      {#if detail.pendingQuestion}<p>{detail.pendingQuestion.text}</p>{/if}
+                      {#if detail.sessionUrl}
+                        <p><a href={detail.sessionUrl} target="_blank" rel="noreferrer">Open in GitHub Copilot</a></p>
+                      {/if}
+                      {#if detail.cloudStatusAvailable}
+                        <div class="cloud-status">
+                          <button type="button" disabled={checkingCloud} onclick={() => void checkCloudStatus(task)}>Check GitHub status</button>
+                          {#if recordableOutcome}
+                            <button type="button" onclick={() => void recordOutcome(task)}>Record outcome</button>
+                          {/if}
+                          <span class="muted" role="status">{cloudNote}</span>
+                          {#if cloudUsage}
+                            <span class="muted">{`GitHub-reported usage: ${formatUsage(cloudUsage.amount, cloudUsage.unit)}`}</span>
+                          {/if}
+                        </div>
+                      {/if}
+                      {#if detail.sdkUsage}
+                        <p>
+                          Last usage sample:
+                          {detail.sdkUsage.nanoAiu === null ? 'AI credits not measured' : formatAiCredits(detail.sdkUsage.nanoAiu)};
+                          {detail.sdkUsage.premiumRequests === null ? 'premium requests not measured' : formatUsage(detail.sdkUsage.premiumRequests, 'premium_requests')}.
+                          <When at={detail.sdkUsage.observedAt} ago />
+                        </p>
+                      {/if}
+                    {:else}
+                      <p role="status">{detailNote || 'Loading task details...'}</p>
+                    {/if}
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/each}
+    {/if}
   {/if}
 </ReportFrame>
 
 <style>
-  .attention, .filters, .session { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; min-width: 0; }
+  .attention, .filters, .session, .other-attention { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; min-width: 0; }
   .filter { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; min-width: 0; }
   .filter select { min-width: 0; }
   .filter label { color: var(--muted); font-weight: 600; }
-  .attention, .filters { padding: .65rem 1rem; border-bottom: 1px solid var(--line); }
+  .attention, .filters { padding: .65rem var(--space-4); border-bottom: 1px solid var(--line); }
   .attention { background: var(--quiet); }
-  .result-count { margin-inline-start: auto; font-size: .88rem; }
-  h3 { margin: 0; font-size: .94rem; padding: .55rem 1rem; background: var(--rail); }
+  .result-count { margin-inline-start: auto; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; padding: .55rem var(--space-4); background: var(--rail); }
   button.question { color: var(--question); background: var(--question-surface); }
   button[aria-pressed="true"] { color: var(--action-hover); background: var(--selection); border-color: var(--action); }
   .inset p { margin: 0; padding: .55rem .8rem; }
   .cloud-status { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; padding: .2rem .8rem .55rem; }
   ul { margin: 0; padding: 0; list-style: none; }
   li { border-top: 1px solid var(--line); }
-  .session { padding: .55rem 1rem; overflow-wrap: anywhere; }
+  .session { padding: 5px var(--space-4); overflow-wrap: anywhere; }
   .session strong { flex: 1 1 12rem; }
-  .inset { margin: 0 1rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
+  .inset { margin: 0 var(--space-4) .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
 </style>

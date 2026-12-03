@@ -1,21 +1,46 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+
+const scrollsSideways = () => document.documentElement.scrollWidth > innerWidth;
+
+async function fitsEachWidth(page: Page, name: string) {
+  for (const width of [1080, 390, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    expect(await page.evaluate(scrollsSideways), `${name} at ${width} CSS px`).toBe(false);
+  }
+}
 
 test('serves the signed-out shell at a direct link without fixtures or horizontal overflow', async ({ page }) => {
   const response = await page.goto('/connections/example/issues');
   expect(response?.status()).toBe(200);
-  await expect(page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Repositories' })).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByRole('heading', { name: 'Software Factory' })).toBeVisible();
-  await expect(page.getByText('Signed out. Use Setup and settings to sign in.')).toBeVisible();
+  const rail = page.getByRole('navigation', { name: 'Factory' });
+  await expect(rail.getByRole('link', { name: 'Issues', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('heading', { level: 1, name: 'Issues', exact: true })).toBeVisible();
+  await expect(page.getByText('Signed out. Use Settings to sign in.')).toBeVisible();
+  await expect(page.getByRole('banner')).toBeVisible();
+  await expect(page.getByRole('contentinfo')).toBeVisible();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to workspace' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('main')).toBeFocused();
-  const setup = page.getByRole('link', { name: 'Setup and settings' });
-  await setup.focus();
-  await expect(setup).toBeFocused();
-  await expect(page.getByRole('contentinfo')).toBeVisible();
+  await fitsEachWidth(page, 'The workbench');
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await rail.getByRole('link', { name: 'Insights', exact: true }).click();
+  await expect(page).toHaveURL(/\/statistics$/);
+  await expect(page).toHaveTitle('Statistics · Software Factory');
   await expect(page.locator('body')).not.toContainText('Welcome to Vite');
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await fitsEachWidth(page, 'Statistics');
   await page.setViewportSize({ width: 390, height: 720 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const menu = page.getByRole('button', { name: 'Menu' });
+  await menu.click();
+  await expect(rail.getByRole('link', { name: 'Overview', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(rail).toBeHidden();
+  await expect(menu).toBeFocused();
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.goto('/overview');
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('combobox', { name: 'Go to a page or repository' })).toBeFocused();
+  await page.keyboard.type('ins');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/statistics$/);
 });

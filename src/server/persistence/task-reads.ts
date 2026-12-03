@@ -9,7 +9,7 @@ import { verifiedCloudSessionUrl } from '../tasks/cloud-session-link.js';
 type Summary = ApiDto<'activeSessions'>;
 type Task = ApiDto<'task'>;
 type Statistics = ApiDto<'statistics'>;
-type Outcomes = Omit<Statistics, 'repositories' | 'weekly'>;
+type Outcomes = Omit<Statistics, 'repositories' | 'unchecked' | 'weekly'>;
 type State = Task['task']['state'];
 type Connection = Summary['repositories'][number] & { connection_id: string; generation: number };
 type Row = {
@@ -113,12 +113,17 @@ export function createTaskReads(db: SQLite.Database, cursorKey: Uint8Array, read
     return connection;
   }
 
+  // Cross-repository reads show the connections whose access is valid, and name those whose access is unverified.
   function authorized(requester: Requester) {
-    return connections.all(requester.id).filter((row) => {
-      const access = readAccess(row.connection_id, requester);
-      if (access === 'unverified') throw new ApiFailure('ACCESS_UNVERIFIED');
-      return access === 'valid';
-    });
+    const visible: Connection[] = [];
+    const unchecked: Summary['unchecked'] = [];
+    for (const row of connections.all(requester.id)) {
+      const { connection_id: connectionId, id, name, provider } = row;
+      const access = readAccess(connectionId, requester);
+      if (access === 'valid') visible.push(row);
+      else if (access === 'unverified') unchecked.push({ id, connectionId, name, provider });
+    }
+    return { visible, unchecked };
   }
 
   return {
@@ -137,15 +142,21 @@ export function createTaskReads(db: SQLite.Database, cursorKey: Uint8Array, read
       return { items: rows.slice(from, end), nextCursor: end < rows.length ? cursor.encode(scope, revision, end) : null };
     }),
     activeSessions: db.transaction((requester: Requester): Summary => {
-      const visible = authorized(requester);
+      const { visible, unchecked } = authorized(requester);
       const rows = mappedActive.all(requester.id, JSON.stringify(visible.map(({ connection_id }) => connection_id)));
       const at = now();
       return {
         repositories: visible.map(({ id, name, provider }) => ({ id, name, provider })),
+        unchecked,
         sessions: rows.map((row) => {
           const observed = currentObservation(row, at);
           const state = row.state === 'needs_auth' || row.state === 'needs_recovery' ? row.state : observed ?? 'unverified';
-          return { ...fields(row), state, blocker: state === 'needs_recovery' ? 'recovery' : observed === state ? row.blocker : null };
+          // A trial task has the one session, which the task's ID names.
+          return {
+            sessionId: row.id, owner: { kind: 'task' as const, taskId: row.id }, repoId: row.repo_id, workItemKey: row.work_item_key,
+            title: row.title, issueUrl: row.issue_url, state,
+            blocker: state === 'needs_recovery' ? 'recovery' : observed === state ? row.blocker : null,
+          };
         }),
       };
     }),
@@ -173,12 +184,13 @@ export function createTaskReads(db: SQLite.Database, cursorKey: Uint8Array, read
       };
     }),
     statistics: db.transaction((requester: Requester): Statistics => {
-      const visible = authorized(requester);
+      const { visible, unchecked } = authorized(requester);
       const connectionIds = new Set(visible.map((row) => row.connection_id));
       const rows = byRequester.all(requester.id).filter((row) => connectionIds.has(row.connection_id));
       return {
         ...outcomes(rows), weekly: weeklyOutcomes(rows),
-        repositories: visible.map(({ id }) => ({ repoId: id, ...outcomes(rows.filter((row) => row.repo_id === id)) })),
+        repositories: visible.map(({ id, name }) => ({ repoId: id, name, ...outcomes(rows.filter((row) => row.repo_id === id)) })),
+        unchecked,
       };
     }),
   };

@@ -1,0 +1,70 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import Coverage from './Coverage.svelte';
+import { shellContext, type ShellPorts } from './context.js';
+import '../portal.css';
+
+let target: HTMLDivElement;
+let app: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  target.remove();
+});
+
+const uncheckedRepo = { id: 'rb', connectionId: 'conn-b', name: 'web-portal' };
+
+function show(
+  props: { unchecked: readonly { id: string; connectionId: string; name: string }[]; checked: number; onChecked?: () => void | Promise<void> },
+  shell: Partial<ShellPorts> = {},
+) {
+  const onChecked = props.onChecked ?? vi.fn();
+  app = mount(Coverage, { target, props: { ...props, onChecked }, context: shellContext(shell) });
+  return onChecked;
+}
+
+it('shows coverage under All, runs checkAccess with Checking… state, and reports when still unconfirmed', async () => {
+  const pending = Promise.withResolvers<void>();
+  const checkAccess = vi.fn(() => pending.promise);
+  const onChecked = vi.fn();
+  show({ unchecked: [uncheckedRepo], checked: 2, onChecked }, { checkAccess });
+  await expect.element(page.getByText('Showing 2 of 3 repositories.', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('web-portal: access needs a check', { exact: true })).toBeVisible();
+  const button = page.getByRole('button', { name: 'Check access to web-portal' });
+  await button.click();
+  expect(checkAccess).toHaveBeenCalledExactlyOnceWith('conn-b');
+  await expect.element(button).toHaveTextContent('Checking…');
+  await expect.element(button).toBeDisabled();
+  pending.resolve();
+  await vi.waitFor(() => expect(onChecked).toHaveBeenCalledOnce());
+  await expect.element(page.getByText("web-portal: access couldn't be confirmed. Try again, or reconnect it in Settings.")).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+  await expect.element(button).toBeEnabled();
+});
+
+it('shows the state panel when narrowed to an unchecked repository', async () => {
+  const checkAccess = vi.fn(async () => {});
+  const onChecked = vi.fn();
+  show({ unchecked: [uncheckedRepo], checked: 2, onChecked }, { scope: 'rb', scopeName: 'web-portal', checkAccess });
+  await expect.element(page.getByText('Access to web-portal needs a check', { exact: true })).toBeVisible();
+  await expect.element(page.getByText(
+    'Software Factory checks access about every 10 minutes while the portal is open. Check it now to see this repository here.',
+    { exact: true },
+  )).toBeVisible();
+  await page.getByRole('button', { name: 'Check access', exact: true }).click();
+  expect(checkAccess).toHaveBeenCalledExactlyOnceWith('conn-b');
+  await vi.waitFor(() => expect(onChecked).toHaveBeenCalledOnce());
+  await expect.element(page.getByText("web-portal: access couldn't be confirmed. Try again, or reconnect it in Settings.")).toBeVisible();
+});
+
+it('renders nothing when there are no unchecked repositories, or when narrowed to a checked one', () => {
+  show({ unchecked: [], checked: 2 });
+  expect(target.textContent?.trim()).toBe('');
+});

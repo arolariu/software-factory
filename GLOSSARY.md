@@ -27,7 +27,7 @@ The session role that proposes a run's plan without changing code.
 The session role that delivers one piece as a draft pull request.
 
 **Reviewer**:
-The session role that checks one pull request, using a model from a different family than the implementer's.
+The session role that checks one pull request, using a model from a different family than the implementer's when the account has one.
 _Avoid_: Auditor, checker
 
 **Review round**:
@@ -46,7 +46,7 @@ The work mode in which the factory creates and manages Copilot cloud sessions it
 _Avoid_: Factory sessions, live mode
 
 **BYOC**:
-Bring your own compute: the work mode in which a runner on the requester's own compute runs all of a run's sessions, each with its loadout. It works for any git repository.
+Bring your own compute: the work mode in which a runner on the requester's own computer runs all of a run's sessions, each in its own session container with its loadout. It works for any git repository.
 _Avoid_: Self-hosted mode, runner mode
 
 ## People
@@ -109,5 +109,39 @@ Where sessions run and where their branches and pull requests live: GitHub-hoste
 _Avoid_: Compute layer
 
 **Runner**:
-A program defined by Software Factory, installed on compute the requester provides and connected to the instance, that runs BYOC sessions in microVMs.
+A program Software Factory ships, written in Rust, that a requester installs on their own computer and pairs with one instance. It runs that requester's BYOC sessions, each in its own session container.
 _Avoid_: Worker, agent host
+
+## Runners
+
+**Session container**:
+The container in which one BYOC session runs: the Copilot runtime, the session's checkout and its loadout, and nothing else from the host.
+_Avoid_: Sandbox, VM, worker
+
+**Parked session**:
+A BYOC session between turns, or one that has waited 10 minutes for an answer. Its container is gone, and its checkout and Copilot home stay on the runner. A follow-up or an answer resumes it in a new container.
+_Avoid_: Idle session, suspended session
+
+**Runner link**:
+The one connection between a runner and its instance, authenticated by both their keys. Everything between them travels over it.
+_Avoid_: Tunnel, channel, socket
+
+**Pairing**:
+Binding a runner's key to a requester on an instance, with a single-use ticket from Settings.
+_Avoid_: Registration, enrollment
+
+**Gateway**:
+The factory's own program that accepts runner links and hands each to the factory server on loopback.
+_Avoid_: Proxy, broker
+
+**Relay**:
+A server that forwards a runner link's encrypted traffic when the runner and its instance can't reach each other directly. It can't read what it forwards.
+_Avoid_: Tunnel server, gateway
+
+**Lease**:
+The factory's grant of one session to one runner, renewed by the runner's heartbeats. Its epoch grows each time it's granted again.
+_Avoid_: Claim, job, assignment
+
+**BYOC grant**:
+A Copilot grant of the instance's GitHub App that only one runner uses. The factory rotates it whenever none of that runner's sessions is running, when a run on it stops, and when it's unpaired.
+_Avoid_: Runner token

@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import type { ImportResult, McpServerPage, McpServerRow, McpServerSaved } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
+  import PageHeader from '../shell/PageHeader.svelte';
+  import { pageTitles } from '../shell/routes.js';
   import { fieldMessage, readStore, sendStore } from './capability-client.js';
   import McpServerDetail from './McpServerDetail.svelte';
   import McpServerEditor from './McpServerEditor.svelte';
@@ -10,7 +12,7 @@
   interface KeptPlain { server: string; kind: Literal['kind']; key: string }
 
   const problems: Record<string, string> = {
-    AUTH_REQUIRED: 'Signed out. Use Setup and settings to sign in.',
+    AUTH_REQUIRED: 'Signed out. Use Settings to sign in.',
     ACCESS_DENIED: 'Only the instance owner can manage MCP servers.',
     INVALID_SERVER: 'The server wasn\'t saved. Fix these problems, then try again.',
     SERVER_NAME_TAKEN: 'A server with this name already exists. Choose another name.',
@@ -136,24 +138,21 @@
   }
 </script>
 
+<PageHeader title={pageTitles['mcp-servers']} context="Servers whose tools agents can use. Every save adds a version, secret values are write-only, and the built-in server is read-only.">
+  {#snippet actions()}
+    {#if !selected && !panel}
+      <button type="button" disabled={busy} onclick={() => (panel = 'import')}>Import JSON…</button>
+      <button class="primary" type="button" disabled={busy} onclick={() => (panel = 'create')}>New server</button>
+    {/if}
+  {/snippet}
+</PageHeader>
+
 {#if selected}
   {#key selected}
     <McpServerDetail id={selected} onback={back} />
   {/key}
 {:else}
-  <section class="sheet servers" aria-labelledby="servers-heading">
-    <div class="servers-head">
-      <div>
-        <h2 class="sheet-title" id="servers-heading">MCP servers</h2>
-        <p class="muted">Servers whose tools agents can use. Every save adds a version, secret values are write-only, and the built-in server is read-only.</p>
-      </div>
-      {#if !panel}
-        <div class="controls">
-          <button type="button" disabled={busy} onclick={() => (panel = 'import')}>Import JSON…</button>
-          <button class="primary" type="button" disabled={busy} onclick={() => (panel = 'create')}>New server</button>
-        </div>
-      {/if}
-    </div>
+  <section class="sheet servers roomy">
     {#if status}<p class="notice" role="status">{status}</p>{/if}
     {#if alert}
       <div class="notice" role="alert">
@@ -266,16 +265,15 @@
 
 <style>
   .servers { max-inline-size: 64rem; overflow-wrap: anywhere; }
-  .servers-head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .75rem 1rem; padding: 1rem 1.25rem; background: var(--quiet); border-radius: var(--radius) var(--radius) 0 0; }
-  .servers-head p { margin: .25rem 0 0; max-inline-size: 60ch; }
   .controls { display: flex; flex-wrap: wrap; gap: .5rem; }
   .upload { position: relative; cursor: pointer; }
   .upload:focus-within { outline: 2px solid var(--link); outline-offset: 3px; }
   .upload input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none; }
   .notice p { margin: 0; }
   .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
-  .group { padding: .8rem 1.25rem; border-top: 1px solid var(--line); }
-  h3 { margin: 0 0 .6rem; font-size: 1rem; }
+  .group { padding: .8rem 1.25rem; }
+  .group:not(:first-child) { border-top: 1px solid var(--line); }
+  h3 { margin: 0 0 .6rem; font-size: var(--text-section); }
   .import { display: grid; gap: .5rem; }
   .import > p, .import > h3 { margin: 0; max-inline-size: 70ch; }
   .import > label { color: var(--muted); font-weight: 600; }
@@ -284,7 +282,7 @@
     padding: .55rem .65rem;
     border: 1px solid var(--stroke);
     border-radius: var(--radius);
-    font: .9rem/1.5 var(--mono);
+    font: var(--text-body)/1.5 var(--mono);
     resize: vertical;
   }
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
@@ -292,7 +290,7 @@
   table { inline-size: 100%; border-collapse: collapse; }
   caption { padding-block-end: .4rem; color: var(--muted); font-weight: 600; text-align: start; }
   th, td { padding: .4rem .5rem; border-top: 1px solid var(--line); text-align: start; vertical-align: top; }
-  thead th { color: var(--muted); font-size: .86rem; }
+  thead th { color: var(--muted); font-size: var(--text-label); }
   tbody th { font-weight: 600; }
   tbody th .chip { margin-inline-start: .35rem; }
   .literal { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .5rem; padding-block: .15rem; }
@@ -302,9 +300,9 @@
   .server-list li { padding: .65rem 1.25rem; border-top: 1px solid var(--line); }
   .row-head, .facts { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; }
   .facts { margin: .25rem 0 0; color: var(--muted); }
-  .server-name { padding: 0; min-height: auto; border: 0; background: none; color: var(--link); font: 650 1rem/1.4 var(--mono); text-decoration: underline; text-underline-offset: .18em; }
+  .server-name { padding: 0; min-height: auto; border: 0; background: none; color: var(--link); font: var(--text-roomy)/1.4 var(--mono); font-weight: 650; text-decoration: underline; text-underline-offset: .18em; }
   .server-name:hover { text-decoration-thickness: 2px; }
-  .target { font-size: .86rem; color: var(--muted); }
+  .target { font-size: var(--text-label); color: var(--muted); }
   .flag { border-color: var(--question); color: var(--question); background: var(--question-surface); }
-  @media (max-width: 480px) { .servers-head, .group, .server-list li { padding-inline: .85rem; } }
+  @media (max-width: 480px) { .group, .server-list li { padding-inline: .85rem; } }
 </style>

@@ -230,9 +230,10 @@
 </div>
 
 <style>
-  .task-launch { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; border-block-start: 1px solid var(--line); margin-block: .65rem; padding-block-start: .65rem; }
-  .model-options { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
-  .model-field { display: grid; gap: .2rem; min-inline-size: 0; max-inline-size: 100%; }
-  .model-options select { min-inline-size: 0; }
+  .task-launch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; border-block-start: 1px solid var(--line); margin-block: 10px; padding-block-start: 10px; }
+  .model-options { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; padding: 10px 12px; margin-top: 2px; background: var(--quiet); border: 1px solid var(--line); border-radius: var(--radius); }
+  .model-field { display: grid; gap: 3px; min-inline-size: 0; max-inline-size: 100%; }
+  .model-field label { font-size: var(--text-label); font-weight: 600; color: var(--muted); }
+  .model-options select { min-inline-size: 11rem; }
   p { margin: 0; overflow-wrap: anywhere; }
 </style>

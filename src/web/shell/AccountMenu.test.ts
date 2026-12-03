@@ -1,0 +1,92 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import type { ApiDto } from '../../shared/api/schemas.js';
+import AccountMenu from './AccountMenu.svelte';
+import '../portal.css';
+
+let target: HTMLDivElement;
+let app: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  target.remove();
+});
+
+const person = (displayName: string): ApiDto<'me'> => ({
+  user: { id: 'u1', displayName, avatarUrl: null },
+  accounts: [],
+});
+const copilotItem = (id: string, accountLabel: string): ApiDto<'copilotAccounts'>['items'][number] => ({
+  id, host: 'github.com', accountLabel, state: 'connected', entitlement: 'active',
+});
+
+it('shows initials for two-word and one-word names, opens on Settings, and closes on Escape', async () => {
+  const onSignOut = vi.fn();
+  app = mount(AccountMenu, { target, props: { me: person('Test User'), copilot: null, onSignOut } });
+  const trigger = page.getByRole('button', { name: 'Account: Test User', exact: true });
+  await expect.element(trigger).toHaveTextContent('TU');
+  await trigger.click();
+  await expect.element(page.getByText('Signed in as Test User', { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('Copilot:');
+  const settings = page.getByRole('link', { name: 'Settings', exact: true });
+  await expect.element(settings).toHaveAttribute('href', '/settings');
+  await expect.element(settings).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(trigger).toHaveFocus();
+
+  await unmount(app);
+  app = mount(AccountMenu, { target, props: { me: person('me'), copilot: null, onSignOut } });
+  await expect.element(page.getByRole('button', { name: 'Account: me', exact: true })).toHaveTextContent('ME');
+});
+
+it('shows the default Copilot account, falls back to the first account, shows not linked when empty, and signs out', async () => {
+  const onSignOut = vi.fn();
+  app = mount(AccountMenu, {
+    target,
+    props: {
+      me: person('Test User'),
+      copilot: { items: [copilotItem('c1', 'personal'), copilotItem('c2', 'work')], defaultAccountId: 'c2' },
+      onSignOut,
+    },
+  });
+  await page.getByRole('button', { name: 'Account: Test User' }).click();
+  await expect.element(page.getByText('Copilot: work', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  expect(onSignOut).toHaveBeenCalledOnce();
+
+  await unmount(app);
+  app = mount(AccountMenu, {
+    target,
+    props: {
+      me: person('Test User'),
+      copilot: { items: [copilotItem('c1', 'personal')], defaultAccountId: null },
+      onSignOut,
+    },
+  });
+  await page.getByRole('button', { name: 'Account: Test User' }).click();
+  await expect.element(page.getByText('Copilot: personal', { exact: true })).toBeVisible();
+
+  await unmount(app);
+  app = mount(AccountMenu, {
+    target,
+    props: { me: person('Test User'), copilot: { items: [], defaultAccountId: null }, onSignOut },
+  });
+  await page.getByRole('button', { name: 'Account: Test User' }).click();
+  await expect.element(page.getByText('Copilot: not linked', { exact: true })).toBeVisible();
+});
+
+it('shows only a Sign in link to /settings when signed out', async () => {
+  app = mount(AccountMenu, { target, props: { me: null, copilot: null, onSignOut: vi.fn() } });
+  const signIn = page.getByRole('link', { name: 'Sign in', exact: true });
+  await expect.element(signIn).toBeVisible();
+  await expect.element(signIn).toHaveAttribute('href', '/settings');
+  expect(target.querySelector('button')).toBeNull();
+});

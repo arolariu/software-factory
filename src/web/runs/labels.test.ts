@@ -1,0 +1,64 @@
+import { expect, it } from 'vitest';
+import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
+
+it('maps every reason code', () => {
+  const reasons = {
+    RUNS_DISABLED: 'Team runs are turned off for this Factory.',
+    NOT_GITHUB_COM: 'Team runs need a repository on github.com.',
+    APP_NOT_INSTALLED: "The GitHub App isn't installed on this repository.",
+    PERMISSIONS_MISSING: 'The GitHub App needs more permissions on this repository.',
+    WRITE_ACCESS_REQUIRED: 'You need write access to this repository.',
+    COPILOT_NOT_ASSIGNABLE: "Copilot can't be assigned issues in this repository.",
+    COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
+    COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
+    CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
+    CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
+    MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
+    MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
+    ISSUE_CLOSED: 'The issue is closed.',
+    RUN_ALREADY_ACTIVE: 'A run is already active for this issue.',
+    PIECE_OF_ACTIVE_RUN: 'This issue is a piece of an active run.',
+    PLAN_REVISION_CHANGED: 'The plan changed. Review the new revision.',
+    PLAN_DECISION_CLOSED: "This plan can't be decided anymore.",
+    ACTION_UNAVAILABLE: "That action isn't available anymore.",
+    PIECE_BUSY: "Wait for the piece's current session to finish.",
+    REVISION_LIMIT: 'A plan can have at most 3 revisions. Approve or reject this one.',
+  };
+  expect(Object.fromEntries(Object.keys(reasons).map((code) => [code, reasonText(code)]))).toEqual(reasons);
+});
+
+it('says when it does not recognize a reason or a work mode, without the raw value', () => {
+  expect([reasonText('PROVIDER_ERROR'), reasonText('constructor')])
+    .toEqual(['Unavailable · reason not recognized', 'Unavailable · reason not recognized']);
+  expect([workModeText('github_managed'), workModeText('factory_managed'), workModeText('byoc'), workModeText('toString')])
+    .toEqual(['GitHub-managed', 'Factory-managed', 'Unknown work mode', 'Unknown work mode']);
+});
+
+it('reports measured credits apart from the sessions without a measurement', () => {
+  expect([
+    usageText({ measured: 41.2, unmeasuredSessions: 0 }),
+    usageText({ measured: 1, unmeasuredSessions: 1 }),
+    usageText({ measured: null, unmeasuredSessions: 3 }),
+    usageText({ measured: null, unmeasuredSessions: 1 }),
+    usageText({ measured: 0, unmeasuredSessions: 0 }),
+    usageText({ measured: 1234.56789, unmeasuredSessions: 2 }),
+  ]).toEqual([
+    '41.2 credits',
+    '1 credit (1 session not measured)',
+    'Usage not measured (3 sessions)',
+    'Usage not measured (1 session)',
+    '0 credits',
+    '1,234.57 credits (2 sessions not measured)',
+  ]);
+});
+it('describes a pull request status from the run state and attention code', () => {
+  expect([
+    pullStatus('planning', null),
+    pullStatus('awaiting_approval', null),
+    pullStatus('working', null),
+    pullStatus('ready_for_review', null),
+    pullStatus('completed', null),
+    pullStatus('needs_attention', 'PULL_CLOSED'),
+    pullStatus('needs_attention', 'PLAN_UNCHANGED'),
+  ]).toEqual(['Draft', 'Draft', 'Draft', 'Ready for review', 'Merged', 'Closed', 'Draft']);
+});

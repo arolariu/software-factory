@@ -1,0 +1,4 @@
+[env]
+# The BYOC runner attaches to the Copilot runtime inside each session
+# container, so copilot-sdk's build script needn't download a local runtime.
+COPILOT_SKIP_CLI_DOWNLOAD = "1"

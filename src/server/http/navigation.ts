@@ -2,7 +2,7 @@ import type { FastifyRequest } from 'fastify';
 import { opaqueIdSegment } from '../../shared/api/schemas.js';
 
 const portalPath = new RegExp(
-  `^/(?:setup|connections(?:/${opaqueIdSegment}(?:/(?:issues|pull-requests|tasks))?)?|settings(?:/(?:factory|copilot|repository))?|active-sessions|statistics)?$`,
+  `^/(?:setup|connections(?:/${opaqueIdSegment}(?:/(?:issues|pull-requests|tasks|runs))?)?|settings(?:/(?:factory|copilot|repository|skills|mcp-servers))?|active-sessions|statistics)?$`,
 );
 
 export function isPortalPath(path: string): boolean {

@@ -1,0 +1,107 @@
+import { railEntries, type RailId } from './routes.js';
+import { repositoryLabel, type Connection } from './scope.js';
+
+export type CommandAction =
+  | { kind: 'navigate'; href: string }
+  | { kind: 'scope'; repoId: string | null }
+  | { kind: 'check-access'; connectionId: string }
+  | { kind: 'shortcuts' };
+
+export interface Command {
+  id: string;
+  group: 'Pages' | 'Repositories' | 'Actions';
+  label: string;
+  detail: string | null;
+  keywords: string;
+  action: CommandAction;
+}
+
+const pageKeywords: Partial<Record<RailId, string>> = {
+  runs: 'active sessions',
+  insights: 'statistics',
+  settings: 'setup connections copilot account',
+};
+
+export function buildCommands({ hrefs, connections, scope }: {
+  hrefs: Record<RailId, string>;
+  connections: readonly Connection[] | null;
+  scope: string | null;
+}): Command[] {
+  const pages: Command[] = railEntries.map(({ id, label }) => ({
+    id: `page:${id}`,
+    group: 'Pages',
+    label,
+    detail: null,
+    keywords: pageKeywords[id] ?? '',
+    action: { kind: 'navigate', href: hrefs[id] },
+  }));
+  const listed = connections ?? [];
+  const currentRepo = listed.some((connection) => connection.repoId === scope) ? scope : null;
+  const repositories: Command[] = [
+    {
+      id: 'scope:all',
+      group: 'Repositories',
+      label: 'All repositories',
+      detail: currentRepo === null ? 'Current' : null,
+      keywords: '',
+      action: { kind: 'scope', repoId: null },
+    },
+    ...listed.map((connection) => ({
+      id: `scope:${connection.id}`,
+      group: 'Repositories' as const,
+      label: repositoryLabel(connection),
+      detail: currentRepo === connection.repoId ? 'Current' : null,
+      keywords: connection.name,
+      action: { kind: 'scope' as const, repoId: connection.repoId },
+    })),
+  ];
+  const actions: Command[] = [
+    ...listed
+      .filter((connection) => connection.access === 'unchecked')
+      .map((connection) => ({
+        id: `check:${connection.id}`,
+        group: 'Actions' as const,
+        label: `Check access to ${repositoryLabel(connection)}`,
+        detail: null,
+        keywords: connection.name,
+        action: { kind: 'check-access' as const, connectionId: connection.id },
+      })),
+    {
+      id: 'connect',
+      group: 'Actions',
+      label: 'Connect a repository',
+      detail: null,
+      keywords: 'settings',
+      action: { kind: 'navigate', href: '/settings' },
+    },
+    {
+      id: 'shortcuts',
+      group: 'Actions',
+      label: 'Keyboard shortcuts',
+      detail: null,
+      keywords: 'keys help',
+      action: { kind: 'shortcuts' },
+    },
+  ];
+  return [...pages, ...repositories, ...actions];
+}
+
+export function matchCommands(commands: readonly Command[], query: string): Command[] {
+  const trimmed = query.trim().toLowerCase();
+  if (!trimmed) return [...commands];
+  const terms = trimmed.split(/\s+/);
+  const first = terms[0]!;
+  const score = (command: Command): number | null => {
+    const label = command.label.toLowerCase();
+    const text = `${label} ${command.keywords.toLowerCase()}`;
+    if (!terms.every((term) => text.includes(term))) return null;
+    if (label.startsWith(trimmed)) return 0;
+    if (label.split(/[\s/._-]+/).some((word) => word.startsWith(first))) return 1;
+    return 2;
+  };
+  return commands
+    .map((command, index) => ({ command, index, rank: score(command) }))
+    .filter((entry): entry is { command: Command; index: number; rank: number } => entry.rank !== null)
+    .toSorted((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ command }) => command);
+}

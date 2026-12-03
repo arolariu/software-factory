@@ -40,7 +40,7 @@ const problem = (status: number, code: string, extra: object = {}) => Response.j
   { status, headers: { 'Content-Type': 'application/problem+json' } },
 );
 
-// Answers `METHOD path` routes, with the build and CSRF reads every page makes. A write without the CSRF token, or a request no
+// Answers `METHOD path` routes, with the shell and CSRF reads every page makes. A write without the CSRF token, or a request no
 // route expects, is recorded and fails the test.
 function serve(routes: Record<string, (body: unknown) => Response | Promise<Response>>) {
   const wire = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -48,6 +48,9 @@ function serve(routes: Record<string, (body: unknown) => Response | Promise<Resp
     const method = init?.method ?? 'GET';
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
+    if (method === 'GET' && ['/api/me', '/api/copilot/accounts', '/api/connections'].includes(path)) {
+      return new Response(null, { status: 401 });
+    }
     const route = routes[`${method} ${path}`];
     if (!route || (method !== 'GET' && new Headers(init?.headers).get('X-CSRF-Token') !== 'fixture')) {
       unexpected.push(`${method} ${path}`);
@@ -177,7 +180,7 @@ it('lists each server with its transport, target, tools, secrets and flags', asy
   expect(chips(rowOf(root, 'notes')!)).toEqual(['sse']);
   expect(rowOf(root, 'tracker')!.textContent).toContain('No tools');
   expect(rowOf(root, 'tracker')!.textContent).not.toContain('secrets');
-  expect(root.querySelector('header a[aria-current="page"]')?.textContent?.trim()).toBe('Setup and settings');
+  expect(root.querySelector('#rail a[aria-current="page"]')?.textContent?.trim()).toBe('MCP servers');
 });
 
 it('pages through servers and lists only archived ones when asked', async () => {
@@ -304,7 +307,7 @@ it('explains an import that can\'t be read, has problems or would take a name', 
   await keepPlain('docs env LOG_LEVEL').click();
   // Only a taken name sends a new dry run.
   await page.getByRole('button', { name: 'Import' }).click();
-  await vi.waitFor(() => expect(alertText(root)).toBe('Signed out. Use Setup and settings to sign in.'));
+  await vi.waitFor(() => expect(alertText(root)).toBe('Signed out. Use Settings to sign in.'));
   expect(bodies).toHaveLength(5);
   // The server refuses the whole import. A new dry run marks the names that are taken now, and the owner's choices stay.
   await page.getByRole('button', { name: 'Import' }).click();
@@ -1051,7 +1054,7 @@ it('reloads a listing that a newer one replaced, and says when the tools match t
 });
 
 it.each([
-  ['signed out', () => problem(401, 'AUTH_REQUIRED'), 'Signed out. Use Setup and settings to sign in.'],
+  ['signed out', () => problem(401, 'AUTH_REQUIRED'), 'Signed out. Use Settings to sign in.'],
   ['not the instance owner', () => problem(403, 'ACCESS_DENIED'), 'Only the instance owner can manage MCP servers.'],
   ['offline', () => {
     throw new TypeError('Failed to fetch');

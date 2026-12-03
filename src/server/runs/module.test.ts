@@ -1,0 +1,388 @@
+import SQLite from 'better-sqlite3';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ApiDto } from '../../shared/api/schemas.js';
+import { ApiFailure } from '../http/problems.js';
+import type { TeamRunSettings } from '../management/settings.js';
+import { migrate } from '../persistence/migrations.js';
+import { createRunEffects } from '../persistence/run-effects.js';
+import { createRunStore } from '../persistence/run-store.js';
+import type { RunConnection } from './capabilities.js';
+import { reconcileDelayMs } from './effects-runner.js';
+import { pollMs } from './engine.js';
+import { createFakePorts, seedRun } from './fake-ports.js';
+import { marker } from './instructions.js';
+import { createRuns } from './module.js';
+import type { Plan } from './types.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+const alice = { id: 'alice' };
+const active = { state: 'active' } as const;
+const offered: TeamRunSettings = { mode: 'all' };
+const plan: Plan = {
+  summary: 'Encode the cursor, then document large imports.',
+  pieces: [
+    { id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [] },
+    { id: 'p2', title: 'Docs for large imports', scope: 'Document the cursor.', acceptanceChecks: ['Docs name it'], dependsOn: ['p1'] },
+  ],
+};
+const catalogModel = (id: string, policy: 'enabled' | 'disabled', reasoning: string[] = []) =>
+  ({ id, name: id.toUpperCase(), policy, reasoning, defaultReasoning: null });
+const startRun = (patch: Partial<ApiDto<'startRun'>> = {}): ApiDto<'startRun'> => ({
+  startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot', workMode: 'github_managed', planner: { model: 'gpt-5' },
+  ...patch,
+});
+const reply = ({ summary, pieces }: Plan) => `${summary}\n\n\`\`\`json\n${JSON.stringify({ pieces })}\n\`\`\``;
+const connection: RunConnection = {
+  id: 'conn', repoId: 'repo', generation: 1, grantId: 'grant', provider: 'github', repositoryId: '7', scope: '5',
+  target: { host: 'github.com', scope: 'org', project: null, name: 'repo' }, identityId: 'identity',
+};
+
+function problem(read: () => unknown): string | undefined {
+  try {
+    read();
+  } catch (error) {
+    if (error instanceof ApiFailure) return error.code;
+    throw error;
+  }
+  return undefined;
+}
+
+// The runs module over a real store and the fake GitHub, agent tasks and sessions of alice's org/repo (#42 is open). Without
+// the access seam it opens ports with the identity's grants, of which this one has no Copilot account.
+function fixture(settings: TeamRunSettings = offered, seams: { access?: false; catalog?: false } = {}) {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  const state = {
+    settings,
+    entitlement: 'verified' as ApiDto<'copilotAccounts'>['items'][number]['entitlement'],
+    catalog: { models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('claude-sonnet-4', 'enabled'),
+      catalogModel('gemini-2.5-pro', 'disabled')] } as ApiDto<'copilotCatalog'>,
+  };
+  const identity = {
+    repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+    readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+    readTokens: () => Promise.reject(new Error('The fake ports need no tokens.')),
+    readCopilotToken: () => Promise.reject(new Error('The fake ports need no tokens.')),
+    copilotLaunchAccount: () => undefined,
+    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: state.entitlement }],
+      defaultAccountId: 'copilot',
+    }),
+  };
+  const catalog = vi.fn(async () => state.catalog);
+  const runs = createRuns({
+    db, options: { settings: () => state.settings }, fetcher: vi.fn<typeof fetch>(), cursorKey: new Uint8Array(32).fill(3), identity,
+    now: () => clock.now,
+    ...(seams.catalog !== false && { catalog }),
+    ...(seams.access !== false && { access: { open: async () => ports, forRequester: async () => ports } }),
+  });
+  return { db, clock, ports, state, catalog, runs };
+}
+
+// A factory-managed run on #42. GitHub refuses the cloud sessions it needs, so none can be started now, but one started before
+// still runs.
+function factoryRun({ db, clock }: ReturnType<typeof fixture>): string {
+  return seedRun(db, createRunStore(db, () => clock.now), { planner: { model: 'gpt-5', reasoningEffort: 'low' } }).id;
+}
+
+// A factory-managed run on #42 whose planner proposed the plan.
+async function awaitingApproval(world: ReturnType<typeof fixture>) {
+  const { runs, ports, clock } = world;
+  const runId = factoryRun(world);
+  await runs.runNext();
+  const [planner] = ports.state.sessions;
+  const [turnId] = [...planner?.turns.keys() ?? []];
+  if (!planner || turnId === undefined) throw new Error('The planner did not start.');
+  planner.turns.set(turnId, { status: 'ended', text: reply(plan), activity: [], usage: null });
+  clock.now += pollMs.active;
+  await runs.runNext();
+  return runId;
+}
+
+it('takes a factory-managed run from planning to awaiting approval', async () => {
+  const world = fixture();
+  const { runs, ports } = world;
+  const runId = await awaitingApproval(world);
+  expect(ports.state.sessions).toEqual([expect.objectContaining({ branch: 'main', model: 'gpt-5', reasoningEffort: 'low' })]);
+  const detail = await runs.port.detail(alice, runId);
+  expect(detail).toMatchObject({
+    run: { runId, workItemKey: '42', state: 'awaiting_approval', workMode: 'factory_managed' },
+    planner: { model: 'gpt-5', reasoningEffort: 'low' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    plan: { revision: 1, summary: plan.summary, pieces: plan.pieces, decision: null },
+    actions: { approve: { available: true }, requestChanges: { available: true }, reject: { available: true } },
+  });
+  expect(await runs.port.list(alice, 'conn', active)).toMatchObject({ items: [{ runId, state: 'awaiting_approval' }], nextCursor: null });
+  expect(runs.activeSessions(alice)).toEqual([expect.objectContaining({
+    sessionId: `${runId}:plan`, owner: { kind: 'run', runId, pieceId: null, role: 'planner' }, connectionId: 'conn', repoId: 'repo',
+    state: 'waiting_input', blocker: 'plan_approval',
+  })]);
+  expect(runs.statistics(alice)).toMatchObject({ active: 1, completed: 0, deliveredPrs: 0 });
+});
+
+// The identity module reports every Copilot account's cloud agent entitlement as unverified (R76).
+it('starts a run end to end for an account whose entitlement is unverified', async () => {
+  const world = fixture();
+  const { runs, state, ports } = world;
+  state.entitlement = 'unverified';
+  expect((await runs.port.options(alice, 'conn', {})).start).toEqual({ available: true });
+  const accepted = await runs.port.start(alice, 'conn', startRun());
+  expect(accepted).toEqual({ runId: expect.any(String), state: 'planning' });
+  await runs.runNext();
+  expect(ports.state.issues[0]?.assignment).toMatchObject({ baseBranch: 'main', model: 'gpt-5' });
+  expect(ports.state.sessions).toEqual([]);
+  expect(await runs.port.detail(alice, accepted.runId)).toMatchObject({
+    run: { runId: accepted.runId, workItemKey: '42', state: 'planning', workMode: 'github_managed' }, attention: null,
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+  });
+  // A replayed start returns the same receipt, and the request ID can't start anything else.
+  expect(await runs.port.start(alice, 'conn', startRun())).toEqual(accepted);
+  await expect(runs.port.start(alice, 'conn', startRun({ workItemKey: '43' }))).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+});
+
+it('files pieces after approval', async () => {
+  const world = fixture();
+  const { runs, ports } = world;
+  const runId = await awaitingApproval(world);
+  expect(await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' }))
+    .toEqual({ operationId: expect.any(String) });
+  await runs.runNext();
+  const detail = await runs.port.detail(alice, runId);
+  expect(detail.run.state).toBe('working');
+  expect(detail.pieces).toMatchObject([
+    { id: 'p1', state: 'filed', issue: { number: 43, url: 'https://github.com/org/repo/issues/43' } },
+    { id: 'p2', state: 'blocked', issue: { number: 44, url: 'https://github.com/org/repo/issues/44' } },
+  ]);
+  const issue = (number: number) => ports.state.issues.find((candidate) => candidate.number === number);
+  expect(issue(42)?.subIssueIds).toEqual(['100043', '100044']);
+  expect(issue(44)?.blockedByIds).toEqual(['100043']);
+  expect(ports.state.comments).toEqual([expect.objectContaining({ issueNumber: 42, authorLogin: 'alice' })]);
+  expect(await runs.port.stop(alice, runId)).toEqual({ operationId: expect.any(String) });
+  expect((await runs.port.detail(alice, runId)).run.state).toBe('stopping');
+});
+
+it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
+  const world = fixture({ mode: 'off' });
+  const { runs, state } = world;
+  expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
+  state.settings = offered;
+  expect(problem(() => runs.port.list(alice, 'gone', active))).toBe('CAPABILITY_UNAVAILABLE');
+  expect(await runs.port.list(alice, 'conn', active)).toEqual({ items: [], nextCursor: null });
+  const runId = await awaitingApproval(world);
+  // The requester's own runs stay listed, so they can still be stopped once runs are turned off.
+  state.settings = { mode: 'off' };
+  expect(await runs.port.list(alice, 'conn', active)).toMatchObject({ items: [{ runId }] });
+  await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'reject' });
+  expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
+});
+
+it('holds active runs while team runs are off for them, and resumes them once they are back on', async () => {
+  const world = fixture();
+  const { runs, state, ports, clock } = world;
+  const factory = factoryRun(world);
+  state.settings = { mode: 'off' };
+  await runs.runNext();
+  const held = await runs.port.detail(alice, factory);
+  expect(held).toMatchObject({ run: { state: 'needs_attention' }, attention: { code: 'RUNS_DISABLED', note: null } });
+  expect(held.actions.stop).toEqual({ available: true });
+  expect(ports.state.sessions).toEqual([]);
+
+  state.settings = offered;
+  clock.now += pollMs.parked;
+  await runs.runNext();
+  expect((await runs.port.detail(alice, factory)).run.state).toBe('planning');
+  expect(ports.state.sessions).toHaveLength(1);
+
+  // Only factory-managed work is enabled now, so a GitHub-managed run is held too.
+  await runs.port.stop(alice, factory);
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43' });
+  const github = await runs.port.start(alice, 'conn', startRun({ startRequestId: 'start-2', workItemKey: '43' }));
+  state.settings = { mode: 'factory_managed' };
+  await runs.runNext();
+  await runs.runNext();
+  expect((await runs.port.detail(alice, factory)).run.state).toBe('stopping');
+  expect(await runs.port.detail(alice, github.runId)).toMatchObject({ run: { state: 'needs_attention' }, attention: { code: 'RUNS_DISABLED' } });
+});
+
+it("names an issue's run and closes Start run on it, and leaves issues alone where runs aren't offered", async () => {
+  const world = fixture({ mode: 'off' });
+  const { runs, state } = world;
+  const row = (key: string) => ({
+    key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const, author: null,
+    createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+    launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+  });
+  expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual(row('42'));
+  expect(runs.issueRows(alice, 'gone')(row('42'))).toEqual(row('42'));
+  state.settings = { mode: 'factory_managed' };
+  expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual({ ...row('42'), run: null });
+  const runId = await awaitingApproval(world);
+  await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
+  await runs.runNext();
+  const relate = runs.issueRows(alice, 'conn');
+  expect(relate(row('42'))).toEqual({
+    ...row('42'), run: { runId, relation: 'parent' }, launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
+  });
+  expect(relate(row('44'))).toEqual({
+    ...row('44'), run: { runId, relation: 'piece' }, launch: { available: false, reasonCode: 'PIECE_OF_ACTIVE_RUN' },
+  });
+  expect(relate(row('45'))).toEqual({ ...row('45'), run: null });
+  // Turning runs off still names the requester's run on its issues.
+  state.settings = { mode: 'off' };
+  expect(runs.issueRows(alice, 'conn')(row('43'))).toMatchObject({ run: { runId, relation: 'piece' } });
+  expect(runs.issueRows(alice, 'conn')(row('45'))).toEqual(row('45'));
+});
+
+it("reads the requester's run commands as completed operations", async () => {
+  const world = fixture();
+  const { runs } = world;
+  const runId = await awaitingApproval(world);
+  const decision = await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
+  const stop = await runs.port.stop(alice, runId);
+  expect(runs.operation(alice, decision.operationId))
+    .toEqual({ id: decision.operationId, kind: 'plan_decision', state: 'completed', problemCode: null });
+  expect(runs.operation(alice, stop.operationId)).toMatchObject({ kind: 'stop_run', state: 'completed' });
+  expect(runs.operation({ id: 'mallory' }, stop.operationId)).toBeUndefined();
+  expect(runs.operation(alice, 'missing')).toBeUndefined();
+});
+
+// Acceptance: an account with models from only one family.
+it('offers a reviewer of the same family when the account enables no other, but starts no factory-managed run', async () => {
+  const world = fixture();
+  const { runs, state } = world;
+  state.catalog = {
+    models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('gpt-5-mini', 'enabled'),
+      catalogModel('claude-sonnet-4', 'disabled')],
+  } as ApiDto<'copilotCatalog'>;
+  const options = await runs.port.options(alice, 'conn', {});
+  expect(options.models.items.map(({ id, family }) => [id, family])).toEqual([['gpt-5', 'openai'], ['gpt-5-mini', 'openai']]);
+  expect(options.defaults).toEqual({
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+  });
+  // Only factory-managed work takes a reviewer, and GitHub refuses the cloud sessions it needs.
+  const reviewed = startRun({ workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5-mini' } });
+  await expect(runs.port.start(alice, 'conn', reviewed)).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+});
+
+it('starts a reopened piece on the next tick, whatever its closed pull request left uncertain', async () => {
+  const world = fixture();
+  const { runs, db, clock } = world;
+  const runId = await awaitingApproval(world);
+  await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
+  await runs.runNext();
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  // The first piece's pull request was closed while the outcome of its findings comment was unknown.
+  store.updatePiece(runId, 'p1', { state: 'closed', prNumber: 61, prUrl: 'https://github.com/org/repo/pull/61', headSha: 'sha-61' });
+  const findings = effects.reserve({ runId, pieceId: 'p1', kind: 'post_comment', subject: 'findings:p1:1', generation: 1 });
+  effects.begin(findings.id);
+  effects.uncertain(findings.id, 'PROVIDER_ERROR');
+  await runs.port.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
+  // Late enough that the tick would reconcile the comment if it were still uncertain.
+  clock.now += reconcileDelayMs;
+  await runs.runNext();
+  const [piece] = (await runs.port.detail(alice, runId)).pieces;
+  expect(piece).toMatchObject({ id: 'p1', state: 'implementing', blocker: null, pr: null, previousPrs: [{ number: 61 }] });
+  expect(effects.find(runId, 'post_comment', 'findings:p1:1')).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+  expect(world.ports.state.sessions).toHaveLength(2);
+});
+
+// Acceptance: a start on an issue that is a piece of an active run.
+it("refuses a start on a piece of an active run, by the run's records and by the piece's marker", async () => {
+  const world = fixture();
+  const { runs, ports } = world;
+  const runId = await awaitingApproval(world);
+  await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
+  // Before filing, the second piece's issue already exists with its marker, but the run hasn't recorded it.
+  const marked = ports.state.issues.find(({ number }) => number === 42)!;
+  ports.state.issues.push({ ...marked, number: 50, id: '100050', url: 'https://github.com/org/repo/issues/50',
+    body: `Document the cursor.\n\n${marker(runId, 'issue:p2')}` });
+  const start = (requestId: string, workItemKey: string) =>
+    Promise.resolve(runs.port.start(alice, 'conn', startRun({ startRequestId: requestId, workItemKey }))).catch((error: unknown) => error);
+  expect(await start('start-2', '50')).toMatchObject({ code: 'PIECE_OF_ACTIVE_RUN' });
+  await runs.runNext();
+  const filed = (await runs.port.detail(alice, runId)).pieces.map(({ id, issue }) => [id, issue?.number]);
+  expect(filed).toEqual([['p1', 51], ['p2', 52]]);
+  // Once filed, the run's records name the piece even if its issue no longer carries the marker.
+  const recorded = ports.state.issues.find(({ number }) => number === 51)!;
+  recorded.body = 'The marker was edited out.';
+  expect(await start('start-3', '51')).toMatchObject({ code: 'PIECE_OF_ACTIVE_RUN' });
+  expect(await start('start-4', '42')).toMatchObject({ code: 'RUN_ALREADY_ACTIVE' });
+  expect((await runs.port.list(alice, 'conn', active)).items.map(({ runId: id }) => id)).toEqual([runId]);
+  // A piece of a run that ended is free to start its own run.
+  await runs.port.stop(alice, runId);
+  createRunStore(world.db, () => world.clock.now).transition(runId, ['stopping'], 'stopped');
+  expect(await start('start-5', '51')).toMatchObject({ runId: expect.any(String), state: 'planning' });
+});
+
+it('offers only the enabled catalog models, and saves run defaults', async () => {
+  const { runs, state, catalog } = fixture();
+  const options = await runs.port.options(alice, 'conn', {});
+  expect(options.models).toEqual({
+    availability: { available: true },
+    items: [
+      { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low', 'high'], workModes: ['github_managed', 'factory_managed'] },
+      { id: 'claude-sonnet-4', name: 'CLAUDE-SONNET-4', family: 'anthropic', supportedEfforts: [],
+        workModes: ['github_managed', 'factory_managed'] },
+    ],
+  });
+  expect(catalog).toHaveBeenCalledWith(alice, 'copilot');
+  expect(options.defaults).toEqual({
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+  });
+  expect(await runs.port.defaults(alice)).toEqual({ workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null });
+  const saved = { workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'claude-sonnet-4', reviewerModel: 'gpt-5' } as const;
+  expect(await runs.port.saveDefaults(alice, saved)).toEqual(saved);
+  expect(await runs.port.defaults(alice)).toEqual(saved);
+  expect((await runs.port.options(alice, 'conn', {})).defaults).toEqual({
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'claude-sonnet-4' }, reviewer: { model: 'gpt-5' },
+  });
+  state.catalog = { models: null, quota: null };
+  expect((await runs.port.options(alice, 'conn', {})).models).toEqual({
+    availability: { available: false, reasonCode: 'MODELS_UNAVAILABLE' }, items: [],
+  });
+});
+
+it('lists no models without a catalog', async () => {
+  const { runs } = fixture(offered, { catalog: false });
+  expect((await runs.port.options(alice, 'conn', {})).models.availability).toEqual({ available: false, reasonCode: 'MODELS_UNAVAILABLE' });
+});
+
+it('opens runs with the requester grants when no access is given', async () => {
+  const world = fixture(offered, { access: false });
+  const { runs, db, clock } = world;
+  // The identity names no Copilot account for the connection's identity, so neither a start nor a run can act.
+  expect((await runs.port.options(alice, 'conn', {})).start).toEqual({ available: false, reasonCode: 'ACCOUNT_CHANGED' });
+  const runId = createRunStore(db, () => clock.now).createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main', requesterLogin: 'alice',
+    requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42, title: 'Fix pagination on large imports',
+    issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null },
+    implementer: { model: 'gpt-5', reasoningEffort: null }, reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+  });
+  const effects = createRunEffects(db, () => clock.now);
+  const effect = effects.reserve({ runId, pieceId: null, kind: 'create_issue', subject: 'issue:p1', generation: 1 });
+  effects.begin(effect.id);
+  runs.recoverInterrupted();
+  expect(effects.find(runId, 'create_issue', 'issue:p1')?.state).toBe('uncertain');
+  await runs.runNext();
+  expect(await runs.port.detail(alice, runId)).toMatchObject({
+    run: { state: 'needs_auth' }, attention: { code: 'ACCOUNT_CHANGED', note: null },
+  });
+});

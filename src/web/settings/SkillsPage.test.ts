@@ -39,7 +39,7 @@ const problem = (status: number, code: string, extra: object = {}) => Response.j
   { status, headers: { 'Content-Type': 'application/problem+json' } },
 );
 
-// Answers `METHOD path` routes, with the build and CSRF reads every page makes. A write without the CSRF token, or a request no
+// Answers `METHOD path` routes, with the shell and CSRF reads every page makes. A write without the CSRF token, or a request no
 // route expects, is recorded and fails the test.
 function serve(routes: Record<string, (body: unknown) => Response>) {
   const wire = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -47,6 +47,9 @@ function serve(routes: Record<string, (body: unknown) => Response>) {
     const method = init?.method ?? 'GET';
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
+    if (method === 'GET' && ['/api/me', '/api/copilot/accounts', '/api/connections'].includes(path)) {
+      return new Response(null, { status: 401 });
+    }
     const route = routes[`${method} ${path}`];
     if (!route || (method !== 'GET' && new Headers(init?.headers).get('X-CSRF-Token') !== 'fixture')) {
       unexpected.push(`${method} ${path}`);
@@ -125,7 +128,7 @@ it('lists skills with built-in and hidden-character badges', async () => {
   expect(plannerRow.textContent).toContain('Plans one piece of work');
   expect(conventionsRow.textContent).toContain('Coding conventions for acme services');
   expect(conventionsRow.querySelector('time')?.dateTime).toBe(at);
-  expect(root.querySelector('header a[aria-current="page"]')?.textContent?.trim()).toBe('Setup and settings');
+  expect(root.querySelector('#rail a[aria-current="page"]')?.textContent?.trim()).toBe('Skills');
 });
 
 it('pages through skills and lists only archived ones when asked', async () => {
@@ -976,7 +979,7 @@ it('closes a delete confirmation when editing starts', async () => {
 });
 
 it.each([
-  ['signed out', () => problem(401, 'AUTH_REQUIRED'), 'Signed out. Use Setup and settings to sign in.'],
+  ['signed out', () => problem(401, 'AUTH_REQUIRED'), 'Signed out. Use Settings to sign in.'],
   ['not the instance owner', () => problem(403, 'ACCESS_DENIED'), 'Only the instance owner can manage skills.'],
   ['offline', () => { throw new TypeError('Failed to fetch'); }, 'That action could not be completed. Check your session or try again.'],
 ])('explains why skills cannot be listed when %s', async (_, reply, message) => {

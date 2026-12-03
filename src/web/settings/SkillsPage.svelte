@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved } from '../../shared/api/capability-schemas.js';
   import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
+  import PageHeader from '../shell/PageHeader.svelte';
+  import { pageTitles } from '../shell/routes.js';
   import {
     fieldMessage, hiddenCharactersLabel, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles,
     type PickedFile,
@@ -13,7 +15,7 @@
 
   const template = '---\nname: \ndescription: \n---\n\n';
   const problems: Record<string, string> = {
-    AUTH_REQUIRED: 'Signed out. Use Setup and settings to sign in.',
+    AUTH_REQUIRED: 'Signed out. Use Settings to sign in.',
     ACCESS_DENIED: 'Only the instance owner can manage skills.',
     INVALID_SKILL: 'The skill wasn\'t saved. Fix these problems, then try again.',
     SKILL_CHANGED: 'That skill changed while you were uploading. Upload again to add your version.',
@@ -132,27 +134,24 @@
   }
 </script>
 
+<PageHeader title={pageTitles.skills} context="Instructions agents can load. Every save adds a version, and built-in skills are read-only.">
+  {#snippet actions()}
+    {#if !selected && !creating}
+      <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
+        onchange={(event) => uploadSkillMd(event.currentTarget)} /></label>
+      <label class="control-link upload">Upload folder…<input type="file" webkitdirectory multiple disabled={busy}
+        onchange={(event) => uploadFolder(event.currentTarget)} /></label>
+      <button class="primary" type="button" disabled={busy} onclick={() => (creating = true)}>New skill</button>
+    {/if}
+  {/snippet}
+</PageHeader>
+
 {#if selected}
   {#key selected}
     <SkillDetail id={selected} onback={back} onopen={(id) => (selected = id)} />
   {/key}
 {:else}
-  <section class="sheet skills" aria-labelledby="skills-heading">
-    <div class="skills-head">
-      <div>
-        <h2 class="sheet-title" id="skills-heading">Skills</h2>
-        <p class="muted">Instructions agents can load. Every save adds a version, and built-in skills are read-only.</p>
-      </div>
-      {#if !creating}
-        <div class="controls">
-          <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
-            onchange={(event) => uploadSkillMd(event.currentTarget)} /></label>
-          <label class="control-link upload">Upload folder…<input type="file" webkitdirectory multiple disabled={busy}
-            onchange={(event) => uploadFolder(event.currentTarget)} /></label>
-          <button class="primary" type="button" disabled={busy} onclick={() => (creating = true)}>New skill</button>
-        </div>
-      {/if}
-    </div>
+  <section class="sheet skills roomy">
     {#if status}<p class="notice" role="status">{status}</p>{/if}
     {#if alert}
       <div class="notice" role="alert">
@@ -211,8 +210,6 @@
 
 <style>
   .skills { max-inline-size: 60rem; overflow-wrap: anywhere; }
-  .skills-head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .75rem 1rem; padding: 1rem 1.25rem; background: var(--quiet); border-radius: var(--radius) var(--radius) 0 0; }
-  .skills-head p { margin: .25rem 0 0; max-inline-size: 60ch; }
   .controls { display: flex; flex-wrap: wrap; gap: .5rem; }
   .upload { position: relative; cursor: pointer; }
   .upload:focus-within { outline: 2px solid var(--link); outline-offset: 3px; }
@@ -220,17 +217,18 @@
   .notice p { margin: 0; }
   .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
   .conflict { display: grid; gap: .5rem; }
-  .group { padding: .8rem 1.25rem; border-top: 1px solid var(--line); }
-  h3 { margin: 0 0 .6rem; font-size: 1rem; }
+  .group { padding: .8rem 1.25rem; }
+  .group:not(:first-child) { border-top: 1px solid var(--line); }
+  h3 { margin: 0 0 .6rem; font-size: var(--text-section); }
   .toggle { display: inline-flex; align-items: center; gap: .4rem; font-weight: 600; }
   .toggle input { min-height: auto; }
   .skill-list { margin: 0; padding: 0; list-style: none; }
   .skill-list li { padding: .65rem 1.25rem; border-top: 1px solid var(--line); }
   .skill-list p { margin: .2rem 0 0; color: var(--muted); }
   .row-head { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; }
-  .skill-name { padding: 0; min-height: auto; border: 0; background: none; color: var(--link); font: 650 1rem/1.4 var(--mono); text-decoration: underline; text-underline-offset: .18em; }
+  .skill-name { padding: 0; min-height: auto; border: 0; background: none; color: var(--link); font: var(--text-roomy)/1.4 var(--mono); font-weight: 650; text-decoration: underline; text-underline-offset: .18em; }
   .skill-name:hover { text-decoration-thickness: 2px; }
   .flag { border-color: var(--question); color: var(--question); background: var(--question-surface); }
-  .updated { font-size: .86rem; }
-  @media (max-width: 480px) { .skills-head, .group, .skill-list li { padding-inline: .85rem; } }
+  .updated { font-size: var(--text-label); }
+  @media (max-width: 480px) { .group, .skill-list li { padding-inline: .85rem; } }
 </style>

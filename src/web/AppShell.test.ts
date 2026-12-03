@@ -1,17 +1,27 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
 import AppShell from './AppShell.svelte';
+import { shortcuts, shortcutStorageKey } from './shell/preferences.svelte.js';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let originalUrl: string;
+let originalTitle: string;
 const revision = 'c'.repeat(40);
 const builtAt = '2026-11-26T22:00:00.000Z';
 const runUrl = 'https://github.com/arolariu/software-factory/actions/runs/13/attempts/2';
+type Reply = (url: string, init?: RequestInit) => Response | Promise<Response>;
+const signedOut: Reply = () => new Response(null, { status: 401 });
 
-beforeEach(() => {
+beforeEach(async () => {
   originalUrl = location.href;
+  originalTitle = document.title;
   sessionStorage.removeItem('factory.last-workbench');
+  sessionStorage.removeItem('factory.scope');
+  shortcuts.set('on');
+  localStorage.removeItem(shortcutStorageKey);
+  await page.viewport(1080, 720);
   target = document.createElement('div');
   document.body.append(target);
 });
@@ -19,89 +29,809 @@ beforeEach(() => {
 afterEach(async () => {
   if (app) await unmount(app);
   app = undefined;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
+  document.title = originalTitle;
   sessionStorage.removeItem('factory.last-workbench');
+  sessionStorage.removeItem('factory.scope');
+  shortcuts.set('on');
+  localStorage.removeItem(shortcutStorageKey);
   target.remove();
 });
 
-function show(response: Response) {
-  vi.stubGlobal('fetch', vi.fn(async (url) => url === '/api/build' ? response : new Response(null, { status: 401 })));
+function show(path: string, build = Response.json({ revision: null, builtAt: null, runUrl: null }), reply = signedOut) {
+  history.replaceState(null, '', path);
+  const wire = vi.fn(async (url: string, init?: RequestInit) => url === '/api/build' ? build : reply(url, init));
+  vi.stubGlobal('fetch', wire);
   app = mount(AppShell, { target });
+  return wire;
 }
 
+// Three hours after the build, its time reads relative, with the exact UTC time in the title.
+const later = Date.parse(builtAt) + 3 * 3_600_000;
+function expectBuildTime(selector: string) {
+  const time = footer()?.querySelector(selector);
+  expect([time?.textContent, time?.getAttribute('datetime'), time?.getAttribute('title')])
+    .toEqual(['3 h ago', builtAt, '2026-11-26 22:00:00 UTC']);
+}
+
+const rail = () => page.getByRole('navigation', { name: 'Factory' });
+const railLink = (name: string) => rail().getByRole('link', { name, exact: true });
+const current = () => rail().getByRole('link').elements()
+  .filter((link) => link.getAttribute('aria-current') === 'page').map((link) => link.textContent?.trim());
+const footer = () => target.querySelector('#rail footer');
+const main = () => target.querySelector('main');
+const reads = (wire: ReturnType<typeof show>, url: string) => wire.mock.calls.filter(([called]) => called === url).length;
+
+it("lists the rail's entries in order", async () => {
+  show('/settings');
+  await expect.element(rail()).toBeVisible();
+  expect(rail().getByRole('link').elements().map((link) => link.textContent?.trim()))
+    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Skills', 'MCP servers', 'Settings']);
+  expect(rail().element().textContent?.replace(/\s+/g, ' ').trim())
+    .toBe('Overview Runs Issues Pull requests Insights Factory Skills MCP servers Settings');
+});
+
 it.each([
-  ['/active-sessions', 'Active Sessions', '/connections/github%3A123/pull-requests?state=active', '/connections/github%3A123/pull-requests?state=active'],
-  ['/statistics', 'Statistics', '/connections/github:123/pull-requests?state=closed', '/connections/github%3A123/pull-requests?state=closed'],
-  ['/statistics', 'Statistics', '/connections/github%2F123/pull-requests?state=closed', '/'],
-] as const)(
-  'routes %s to its report and validates the saved repository pane (%s, %s)', async (path, title, saved, href) => {
-    history.replaceState(null, '', path);
-    sessionStorage.setItem('factory.last-workbench', saved);
-    show(Response.json({ revision, builtAt, runUrl: null }));
-    await vi.waitFor(() => expect(target.querySelector('main h2')?.textContent).toBe(title));
-    expect(target.querySelector('header a')?.getAttribute('href')).toBe(href);
-  },
-);
+  ['/', 'Issues', 'Issues'],
+  ['/connections/r.1/pull-requests?state=active', 'Pull requests', 'Pull requests'],
+  ['/connections/r.1/runs', 'Runs', 'Active runs'],
+  ['/active-sessions', 'Runs', 'Active Sessions'],
+  ['/statistics', 'Insights', 'Statistics'],
+  ['/setup', 'Settings', 'Settings'],
+  ['/settings/copilot', 'Settings', 'Settings'],
+  ['/overview', 'Overview', 'Overview'],
+  ['/settings/skills', 'Skills', 'Skills'],
+  ['/settings/mcp-servers', 'MCP servers', 'MCP servers'],
+  ['/nowhere', null, 'Page not found'],
+] as const)('marks the rail entry for %s, and titles the page and the document', async (path, entry, title) => {
+  show(path);
+  await expect.element(rail()).toBeVisible();
+  expect(current()).toEqual(entry ? [entry] : []);
+  await expect.poll(() => page.getByRole('heading', { level: 1 }).elements().map((heading) => heading.textContent)).toEqual([title]);
+  await expect.poll(() => document.title).toBe(`${title} · Software Factory`);
+});
+
+it('moves between pages without reloading', async () => {
+  const wire = show('/active-sessions');
+  await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();
+  expect(document.activeElement).not.toBe(main());
+  await railLink('Insights').click();
+  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  expect(location.pathname).toBe('/statistics');
+  expect(current()).toEqual(['Insights']);
+  expect(document.title).toBe('Statistics · Software Factory');
+  expect(document.activeElement).toBe(main());
+  history.back();
+  await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();
+  expect(location.pathname).toBe('/active-sessions');
+  expect(current()).toEqual(['Runs']);
+  expect(reads(wire, '/api/build')).toBe(1);
+});
+
+it("follows the workbench's own view links", async () => {
+  const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected' };
+  const wire = show('/connections/r.1/issues?state=open', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (/^\/api\/connections\/r\.1\/runs\?/.test(url)) return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
+    return Response.json({ items: [], fetchedAt: builtAt, freshness: 'current', nextCursor: null });
+  });
+  await expect.element(railLink('Issues')).toHaveAttribute('aria-current', 'page');
+  const pulls = page.getByRole('link', { name: 'Active PRs' });
+  await expect.element(pulls).toBeVisible();
+  const connectionReads = reads(wire, '/api/connections');
+  await pulls.click();
+  await expect.element(railLink('Pull requests')).toHaveAttribute('aria-current', 'page');
+  expect(current()).toEqual(['Pull requests']);
+  expect(`${location.pathname}${location.search}`).toBe('/connections/r.1/pull-requests?state=active');
+  expect(document.title).toBe('Pull requests · Software Factory');
+  // The workbench stays mounted, so it doesn't read its connections again.
+  expect(reads(wire, '/api/connections')).toBe(connectionReads);
+});
+
+it.each([
+  ['/overview', 'Overview', "What needs you, what's moving and what it cost", "The Overview isn't here yet",
+    "It will show what needs you, what's moving and what it cost, once runs are tracked across repositories. Until then, Runs lists the sessions that need you, and Insights shows outcomes and credits.",
+    [['Runs', '/active-sessions'], ['Insights', '/statistics']]],
+  ['/nowhere', 'Page not found', 'This address has no page', "There's no page at this address", 'Check the link, or choose a page from the rail.',
+    [['Issues', '/']]],
+] as const)('shows the placeholders and the missing page (%s)', async (path, title, context, heading, text, links) => {
+  show(path);
+  const workspace = page.getByRole('main');
+  await expect.element(workspace.getByRole('heading', { level: 1 })).toHaveTextContent(title);
+  await expect.element(workspace.getByText(context, { exact: true })).toBeVisible();
+  await expect.element(workspace.getByText(heading, { exact: true })).toBeVisible();
+  await expect.element(workspace.getByText(text, { exact: true })).toBeVisible();
+  expect(workspace.getByRole('link').elements().map((link) => [link.textContent?.trim(), link.getAttribute('href')])).toEqual(links);
+});
+
+it('collapses the rail behind Menu below 768 CSS px', async () => {
+  await page.viewport(700, 720);
+  show('/settings');
+  const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
+  const overview = page.getByRole('link', { name: 'Overview', includeHidden: true });
+  await expect.element(menu).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(overview).not.toBeVisible();
+  await menu.click();
+  await expect.element(overview).toBeVisible();
+  await expect.element(overview).toHaveFocus();
+  await expect.element(menu).toHaveAttribute('aria-expanded', 'true');
+  await userEvent.tab();
+  await expect.element(page.getByRole('link', { name: 'Runs', includeHidden: true })).toHaveFocus();
+  await expect.element(overview).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(overview).not.toBeVisible();
+  await expect.element(menu).toHaveFocus();
+  await expect.element(menu).toHaveAttribute('aria-expanded', 'false');
+  await page.viewport(768, 720);
+  await expect.element(menu).not.toBeVisible();
+  await expect.element(overview).toBeVisible();
+});
+
+it('closes the narrow-window rail on navigation, from its backdrop, and when focus leaves it', async () => {
+  await page.viewport(700, 720);
+  show('/settings');
+  const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
+  const insights = page.getByRole('link', { name: 'Insights', includeHidden: true });
+  await menu.click();
+  await insights.click();
+  await expect.element(insights).not.toBeVisible();
+  expect(location.pathname).toBe('/statistics');
+  expect(document.activeElement).toBe(main());
+  await menu.click();
+  await expect.element(insights).toBeVisible();
+  await page.elementLocator(target.querySelector('.backdrop') as Element).click();
+  await expect.element(insights).not.toBeVisible();
+  await expect.element(menu).toHaveFocus();
+  await menu.click();
+  await expect.element(insights).toBeVisible();
+  main()?.focus();
+  await expect.element(insights).not.toBeVisible();
+  expect(document.activeElement).toBe(main());
+});
+
+it('leaves modified, targeted, download, same-page, server and other-origin links to the browser', async () => {
+  show('/settings');
+  await expect.element(rail()).toBeVisible();
+  const prevented: boolean[] = [];
+  const guard = (event: MouseEvent) => {
+    prevented.push(event.defaultPrevented);
+    event.preventDefault();
+  };
+  const clicks: [Record<string, string>, MouseEventInit][] = [
+    [{ href: '/statistics' }, { ctrlKey: true }],
+    [{ href: '/statistics' }, { metaKey: true }],
+    [{ href: '/statistics' }, { shiftKey: true }],
+    [{ href: '/statistics' }, { altKey: true }],
+    [{ href: '/statistics' }, { button: 1 }],
+    [{ href: '/statistics', target: '_blank' }, {}],
+    [{ href: '/statistics', download: '' }, {}],
+    [{ href: '/api/build' }, {}],
+    [{ href: '/auth/github/callback' }, {}],
+    [{ href: '/assets/index.js' }, {}],
+    [{ href: 'https://elsewhere.invalid/statistics' }, {}],
+    [{ href: 'http://[' }, {}],
+  ];
+  const failures: unknown[] = [];
+  const failed = (event: ErrorEvent) => {
+    failures.push(event.error);
+    event.preventDefault();
+  };
+  addEventListener('error', failed);
+  addEventListener('click', guard);
+  try {
+    for (const [attributes, init] of clicks) {
+      const link = document.createElement('a');
+      for (const [name, value] of Object.entries(attributes)) link.setAttribute(name, value);
+      target.append(link);
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
+      link.remove();
+    }
+    page.getByRole('link', { name: 'Skip to workspace' }).element().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  } finally {
+    removeEventListener('click', guard);
+    removeEventListener('error', failed);
+  }
+  expect(failures).toEqual([]);
+  expect(prevented).toEqual([...clicks.map(() => false), false, false]);
+  expect(location.pathname).toBe('/settings');
+});
 
 it('links the exact full revision and producing run for a stamped artifact', async () => {
-  show(Response.json({ revision, builtAt, runUrl }));
+  vi.setSystemTime(later);
+  show('/', Response.json({ revision, builtAt, runUrl }));
   await vi.waitFor(() => {
-    expect(target.querySelector(`a[href="https://github.com/arolariu/software-factory/commit/${revision}"]`)?.textContent).toBe('ccccccc');
-    expect(target.querySelector(`a[href="${runUrl}"] time`)?.getAttribute('datetime')).toBe(builtAt);
+    expect(footer()?.querySelector(`a[href="https://github.com/arolariu/software-factory/commit/${revision}"]`)?.textContent).toBe('ccccccc');
+    expectBuildTime(`a[href="${runUrl}"] time`);
   });
 });
 
 it('renders local provenance as plain text instead of inventing links', async () => {
-  show(Response.json({ revision, builtAt, runUrl: null }));
+  vi.setSystemTime(later);
+  show('/', Response.json({ revision, builtAt, runUrl: null }));
   await vi.waitFor(() => {
-    expect(target.querySelector('footer time')?.textContent).toBe(builtAt);
-    expect(target.querySelector('footer')?.textContent).toContain('ccccccc');
-    expect(target.querySelector('footer a')).toBeNull();
+    expectBuildTime('time');
+    expect(footer()?.textContent).toContain('ccccccc');
+    expect(footer()?.querySelector('a')).toBeNull();
   });
 });
 
 it('shows signed-out state and unavailable provenance when the artifact is unstamped', async () => {
-  show(Response.json({ revision: null, builtAt: null, runUrl: null }));
-  await vi.waitFor(() => expect(target.textContent).toContain('Signed out'));
-  expect(target.querySelector('footer')?.textContent).toContain('Build provenance unavailable');
-  expect(target.querySelector('footer a')).toBeNull();
+  show('/');
+  await vi.waitFor(() => expect(main()?.textContent).toContain('Signed out. Use Settings to sign in.'));
+  expect(footer()?.textContent).toContain('Build provenance unavailable');
+  expect(footer()?.querySelector('a')).toBeNull();
 });
 
 it('does not render a time link if the producing run has no timestamp', async () => {
-  show(Response.json({ revision, builtAt: null, runUrl }));
+  show('/', Response.json({ revision, builtAt: null, runUrl }));
   await vi.waitFor(() => {
-    expect(target.querySelector('footer a')?.textContent).toBe('ccccccc');
-    expect(target.querySelector('footer time')).toBeNull();
-    expect(target.querySelector('footer')?.textContent).toContain('Build provenance unavailable');
+    expect(footer()?.querySelector('a')?.textContent).toBe('ccccccc');
+    expect(footer()?.querySelector('time')).toBeNull();
+    expect(footer()?.textContent).toContain('Build provenance unavailable');
   });
 });
 
 it('links known build time even if the revision is unavailable', async () => {
-  show(Response.json({ revision: null, builtAt, runUrl }));
+  show('/', Response.json({ revision: null, builtAt, runUrl }));
   await vi.waitFor(() => {
-    expect(target.querySelector(`a[href="${runUrl}"] time`)?.textContent).toBe(builtAt);
-    expect(target.querySelectorAll('footer a')).toHaveLength(1);
+    expect(footer()?.querySelector(`a[href="${runUrl}"] time`)?.getAttribute('datetime')).toBe(builtAt);
+    expect(footer()?.querySelectorAll('a')).toHaveLength(1);
   });
 });
 
 it('keeps the shell available when build metadata returns an HTTP error', async () => {
-  show(new Response(null, { status: 503 }));
+  show('/', new Response(null, { status: 503 }));
   await tick();
-  expect(target.querySelector('main h1')?.textContent).toBe('Software Factory');
-  expect(target.querySelector('footer')?.textContent).toContain('Build provenance unavailable');
+  await expect.element(rail()).toBeVisible();
+  expect(footer()?.textContent).toContain('Build provenance unavailable');
 });
 
 it('cancels its request on removal without surfacing a metadata transport failure', async () => {
   let signal: AbortSignal | undefined;
-  vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
-    signal = init.signal ?? undefined;
+  history.replaceState(null, '', '/overview');
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    if (url === '/api/build') signal = init.signal ?? undefined;
     return Promise.reject(new Error('offline'));
   });
   app = mount(AppShell, { target });
   await tick();
-  expect(target.querySelector('footer')?.textContent).toContain('Build provenance unavailable');
+  expect(footer()?.textContent).toContain('Build provenance unavailable');
   await unmount(app);
   app = undefined;
   expect(signal?.aborted).toBe(true);
+});
+
+const catalog = {
+  id: 'a', repoId: 'ra', name: 'catalog-api', provider: 'github', host: 'github.com',
+  repositoryUrl: 'https://github.com/contoso/catalog-api', accountLabel: 'me', state: 'connected', access: 'checked',
+};
+const portal = { ...catalog, id: 'b:1', repoId: 'rb', name: 'web-portal', repositoryUrl: 'https://github.com/contoso/web-portal' };
+const unknownRepository = "That link's repository isn't one of your connections, so all repositories are shown.";
+
+// Signed in with these connections, each with an empty repository list; the reports stay signed out.
+const connected = (items: object[] = [catalog, portal]): Reply => (url) => {
+  if (url === '/api/connections') return Response.json({ items });
+  if (/^\/api\/connections\/[^/]+\/runs\?/.test(url)) return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
+  if (url.startsWith('/api/connections/')) return Response.json({ items: [], fetchedAt: builtAt, freshness: 'current', nextCursor: null });
+  return new Response(null, { status: 401 });
+};
+const where = () => `${location.pathname}${location.search}`;
+const scopeLabel = () => target.querySelector('header [aria-haspopup="dialog"]')?.textContent?.trim();
+const picker = () => page.getByRole('dialog', { name: 'Repository scope' });
+
+async function choose(name: string) {
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  await picker().getByRole('button', { name, exact: true }).click();
+}
+
+it('narrows to ?repo= and remembers it', async () => {
+  show('/statistics?repo=rb', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  await expect.poll(() => sessionStorage.getItem('factory.scope')).toBe('rb');
+  await expect.element(railLink('Runs')).toHaveAttribute('href', '/active-sessions?repo=rb');
+  await expect.element(railLink('Issues')).toHaveAttribute('href', '/connections/b%3A1/issues?state=open');
+  expect(where()).toBe('/statistics?repo=rb');
+});
+
+it('falls back to All for an unknown ?repo=, with a notice', async () => {
+  sessionStorage.setItem('factory.scope', 'ra');
+  show('/statistics?repo=nope', undefined, connected());
+  const notice = page.getByText(unknownRepository, { exact: true });
+  await expect.element(notice).toBeVisible();
+  expect(notice.element().matches('main > p.notice[role="status"]')).toBe(true);
+  expect(where()).toBe('/statistics');
+  expect(sessionStorage.getItem('factory.scope')).toBeNull();
+  expect(scopeLabel()).toBe('All repositories');
+  await railLink('Runs').click();
+  await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();
+  await expect.element(notice).not.toBeInTheDocument();
+  const shared = document.createElement('a');
+  shared.href = '/statistics?repo=nope';
+  shared.textContent = 'A shared link';
+  main()?.append(shared);
+  await page.elementLocator(shared).click();
+  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await expect.element(notice).toBeVisible();
+  expect(where()).toBe('/statistics');
+});
+
+it('applies the remembered scope to a link without ?repo=', async () => {
+  sessionStorage.setItem('factory.scope', 'rb');
+  const entries = history.length;
+  show('/statistics', undefined, connected());
+  await expect.poll(where).toBe('/statistics?repo=rb');
+  expect(scopeLabel()).toBe('contoso/web-portal');
+  // The canonical address replaces the entry it corrects.
+  expect(history.length).toBe(entries);
+});
+
+it("drops a remembered repository that's gone, silently", async () => {
+  sessionStorage.setItem('factory.scope', 'gone');
+  const wire = show('/statistics', undefined, connected());
+  await expect.poll(() => sessionStorage.getItem('factory.scope')).toBeNull();
+  expect(reads(wire, '/api/connections')).toBe(1);
+  expect(scopeLabel()).toBe('All repositories');
+  expect(where()).toBe('/statistics');
+  await expect.element(railLink('Runs')).toHaveAttribute('href', '/active-sessions');
+  expect(page.getByText(unknownRepository).elements()).toEqual([]);
+});
+
+it('moves the workbench when the scope changes, keeping its view', async () => {
+  const wire = show('/connections/a/pull-requests?state=closed', undefined, connected());
+  const tabs = page.getByRole('navigation', { name: 'Repositories' });
+  await expect.element(tabs).toBeVisible();
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/connections/b%3A1/pull-requests?state=closed');
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  expect(sessionStorage.getItem('factory.scope')).toBe('rb');
+  await vi.waitFor(() => expect(reads(wire, '/api/connections/b%3A1/pull-requests?state=closed')).toBe(1));
+  await expect.element(page.getByText('web-portal only', { exact: true })).toBeVisible();
+  await expect.element(tabs).not.toBeInTheDocument();
+  await choose('All repositories');
+  await expect.element(tabs).toBeVisible();
+  expect(where()).toBe('/connections/b%3A1/pull-requests?state=closed');
+  expect(sessionStorage.getItem('factory.scope')).toBeNull();
+  await expect.element(page.getByText('All repositories · showing web-portal', { exact: true })).toBeVisible();
+});
+
+it('follows a workbench path into another repository while narrowed', async () => {
+  sessionStorage.setItem('factory.scope', 'ra');
+  show('/connections/b%3A1/issues?state=open', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  await expect.poll(() => sessionStorage.getItem('factory.scope')).toBe('rb');
+  expect(where()).toBe('/connections/b%3A1/issues?state=open');
+});
+
+it("restores the workbench's repository and the scope with Back", async () => {
+  sessionStorage.setItem('factory.scope', 'ra');
+  show('/connections/a/issues?state=open', undefined, connected());
+  await expect.element(page.getByText('catalog-api only', { exact: true })).toBeVisible();
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/connections/b%3A1/issues?state=open');
+  await expect.element(page.getByText('web-portal only', { exact: true })).toBeVisible();
+  history.back();
+  await expect.poll(where).toBe('/connections/a/issues?state=open');
+  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
+  await expect.element(page.getByText('catalog-api only', { exact: true })).toBeVisible();
+  expect(sessionStorage.getItem('factory.scope')).toBe('ra');
+});
+
+it('restores the scope with Back', async () => {
+  show('/statistics?repo=ra', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/statistics?repo=rb');
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  history.back();
+  await expect.poll(where).toBe('/statistics?repo=ra');
+  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
+  expect(sessionStorage.getItem('factory.scope')).toBe('ra');
+  await choose('All repositories');
+  await expect.poll(where).toBe('/statistics');
+  expect(scopeLabel()).toBe('All repositories');
+});
+
+it('brings All back with Back, and the repository with Forward', async () => {
+  show('/statistics', undefined, connected());
+  await expect.element(railLink('Issues')).toHaveAttribute('href', '/connections/a/issues?state=open');
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/statistics?repo=rb');
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  history.back();
+  await expect.poll(scopeLabel).toBe('All repositories');
+  expect(where()).toBe('/statistics');
+  expect(sessionStorage.getItem('factory.scope')).toBeNull();
+  history.forward();
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  expect(where()).toBe('/statistics?repo=rb');
+  expect(sessionStorage.getItem('factory.scope')).toBe('rb');
+});
+
+it('brings back All on a workbench page seen under All', async () => {
+  show('/connections/a/issues?state=open', undefined, connected());
+  const tabs = page.getByRole('navigation', { name: 'Repositories' });
+  await expect.element(tabs).toBeVisible();
+  await expect.element(railLink('Issues')).toHaveAttribute('href', '/connections/a/issues?state=open');
+  await railLink('Insights').click();
+  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/statistics?repo=rb');
+  history.back();
+  await expect.poll(where).toBe('/statistics');
+  history.back();
+  await expect.poll(where).toBe('/connections/a/issues?state=open');
+  await expect.element(tabs).toBeVisible();
+  await expect.element(page.getByText('All repositories · showing catalog-api', { exact: true })).toBeVisible();
+  expect(scopeLabel()).toBe('All repositories');
+});
+
+it('keeps the narrow-window rail open while the scope settles', async () => {
+  await page.viewport(700, 720);
+  const reply = connected();
+  let answer: (response: Response) => void = () => {};
+  show('/statistics', undefined, (url) => url === '/api/connections' ? new Promise<Response>((resolve) => { answer = resolve; }) : reply(url));
+  const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
+  const insights = page.getByRole('link', { name: 'Insights', includeHidden: true });
+  await menu.click();
+  await expect.element(insights).toBeVisible();
+  answer(Response.json({ items: [catalog, portal] }));
+  await expect.poll(() => history.state).toEqual({ scope: null });
+  await expect.element(insights).toBeVisible();
+});
+
+it('remembers a scope chosen on a page the scope does not narrow', async () => {
+  show('/settings/skills', undefined, connected());
+  await expect.poll(scopeLabel).toBe('All repositories');
+  await choose('contoso/catalog-api · GitHub');
+  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
+  expect(where()).toBe('/settings/skills');
+  expect(sessionStorage.getItem('factory.scope')).toBe('ra');
+  await expect.element(railLink('Insights')).toHaveAttribute('href', '/statistics?repo=ra');
+});
+
+it('stays usable signed out', async () => {
+  show('/statistics?repo=x');
+  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  await expect.element(picker()).toBeVisible();
+  expect(picker().getByRole('button').elements().map((button) => button.textContent?.trim())).toEqual(['All repositories']);
+  expect(picker().getByRole('link').elements().map((link) => link.textContent?.trim())).toEqual(['Connect a repository']);
+  expect(page.getByText(unknownRepository).elements()).toEqual([]);
+  expect(where()).toBe('/statistics?repo=x');
+});
+
+it('stays usable when reading connections fails without 401', async () => {
+  show('/statistics?repo=x', undefined, () => new Response(null, { status: 503 }));
+  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  await expect.element(picker()).toBeVisible();
+  expect(picker().getByRole('button').elements().map((button) => button.textContent?.trim())).toEqual(['All repositories']);
+  expect(picker().getByRole('link').elements().map((link) => link.textContent?.trim())).toEqual(['Connect a repository']);
+  expect(page.getByText(unknownRepository).elements()).toEqual([]);
+  expect(where()).toBe('/statistics?repo=x');
+});
+
+it('clears the unknown-repository notice on scope change and same-page Back', async () => {
+  show('/statistics?repo=ra', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
+  // Navigate to an unknown ?repo= on the same page.
+  const link = document.createElement('a');
+  link.href = '/statistics?repo=nope';
+  target.append(link);
+  link.click();
+  link.remove();
+  await expect.element(page.getByText(unknownRepository, { exact: true })).toBeVisible();
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  expect(page.getByText(unknownRepository).elements()).toEqual([]);
+  // Return to an unknown ?repo=, then go Back to the earlier valid entry.
+  const link2 = document.createElement('a');
+  link2.href = '/statistics?repo=nope';
+  target.append(link2);
+  link2.click();
+  link2.remove();
+  await expect.element(page.getByText(unknownRepository, { exact: true })).toBeVisible();
+  history.back();
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  expect(page.getByText(unknownRepository).elements()).toEqual([]);
+});
+
+it('closes the narrow-window rail across the 768px breakpoint and restores focus to Menu on same-page Back', async () => {
+  await page.viewport(700, 720);
+  show('/statistics?repo=ra', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/statistics?repo=rb');
+  const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
+  const overview = page.getByRole('link', { name: 'Overview', includeHidden: true });
+  await menu.click();
+  await expect.element(overview).toHaveFocus();
+  history.back();
+  await expect.poll(where).toBe('/statistics?repo=ra');
+  await expect.element(overview).not.toBeVisible();
+  await expect.element(menu).toHaveFocus();
+  await menu.click();
+  await expect.element(menu).toHaveAttribute('aria-expanded', 'true');
+  await page.viewport(768, 720);
+  await expect.element(menu).toHaveAttribute('aria-expanded', 'false');
+  await page.viewport(700, 720);
+  await expect.element(overview).not.toBeVisible();
+});
+
+it('rewrites legacy ?repository= on Active Sessions to ?repo=', async () => {
+  show('/active-sessions?repository=rb', undefined, connected());
+  await expect.poll(where).toBe('/active-sessions?repo=rb');
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  expect(sessionStorage.getItem('factory.scope')).toBe('rb');
+});
+
+it('checks access on load and every 10 minutes', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const posts: string[] = [];
+    const reply = connected();
+    show('/statistics', undefined, (url, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      if (url === '/api/access-checks') {
+        posts.push(String(init?.body ?? ''));
+        return Response.json({ items: [catalog, portal] });
+      }
+      return reply(url);
+    });
+    await vi.waitFor(() => expect(posts).toEqual(['{}']));
+    await vi.advanceTimersByTimeAsync(600_000);
+    await vi.waitFor(() => expect(posts).toEqual(['{}', '{}']));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('refreshes Active Sessions when a check changes access', async () => {
+  let checks = 0;
+  let sessionReads = 0;
+  const uncheckedCatalog = { ...catalog, access: 'unchecked' };
+  show('/active-sessions', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog, portal] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/access-checks') {
+      checks += 1;
+      return Response.json({ items: [catalog, portal] });
+    }
+    if (url === '/api/active-sessions') {
+      sessionReads += 1;
+      return Response.json({
+        repositories: sessionReads === 1 ? [{ id: 'rb', name: 'web-portal', provider: 'github' }]
+          : [{ id: 'ra', name: 'catalog-api', provider: 'github' }, { id: 'rb', name: 'web-portal', provider: 'github' }],
+        unchecked: sessionReads === 1 ? [{ id: 'ra', connectionId: 'a', name: 'catalog-api', provider: 'github' }] : [],
+        sessions: [],
+      });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(checks).toBe(1));
+  await vi.waitFor(() => expect(sessionReads).toBe(2));
+  await expect.element(page.getByText('All repositories', { exact: true }).first()).toBeVisible();
+});
+
+it('stops checking when signed out and leaves connections intact after a failed check', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    let posts = 0;
+    const reply = connected();
+    show('/statistics', undefined, (url) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      if (url === '/api/access-checks') {
+        posts += 1;
+        return new Response(null, { status: posts === 1 ? 503 : 401 });
+      }
+      return reply(url);
+    });
+    await vi.waitFor(() => expect(posts).toBe(1));
+    await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+    await expect.element(picker().getByRole('button', { name: 'contoso/catalog-api · GitHub', exact: true })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(600_000);
+    await vi.waitFor(() => expect(posts).toBe(2));
+    await vi.advanceTimersByTimeAsync(600_000 * 2);
+    expect(posts).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('checks one connection from the repository picker', async () => {
+  const bodies: string[] = [];
+  const uncheckedCatalog = { ...catalog, access: 'unchecked' };
+  show('/statistics', undefined, (url, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog, portal] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/access-checks') {
+      const body = String(init?.body ?? '');
+      bodies.push(body);
+      return Response.json({ items: body === '{}' ? [uncheckedCatalog, portal] : [catalog, portal] });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(bodies).toEqual(['{}']));
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  const check = picker().getByRole('button', { name: 'Check access to contoso/catalog-api', exact: true });
+  await check.click();
+  await vi.waitFor(() => expect(bodies).toEqual(['{}', '{"connectionId":"a"}']));
+  await expect.element(check).not.toBeInTheDocument();
+});
+
+it('shows freshness in the top bar for Active Sessions, marks Stale on failed refresh, and omits it on Settings', async () => {
+  let reads = 0;
+  show('/active-sessions', undefined, (url) => {
+    if (url === '/api/active-sessions') {
+      return reads++ === 0 ? Response.json({ repositories: [], unchecked: [], sessions: [] }) : new Response(null, { status: 503 });
+    }
+    return new Response(null, { status: 401 });
+  });
+  const header = page.getByRole('banner');
+  await expect.element(header.getByText('Read at', { exact: true })).toBeVisible();
+  const time = target.querySelector('header time');
+  expect(time?.getAttribute('title')).toMatch(/ UTC$/);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(header.getByText('Stale since', { exact: true })).toBeVisible();
+  await railLink('Settings').click();
+  await expect.element(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  expect(target.querySelector('header .freshness')).toBeNull();
+});
+
+it('opens and closes the command palette on Ctrl+K and the search button, and runs page, scope, and check-access commands', async () => {
+  const checked: string[] = [];
+  const uncheckedCatalog = { ...catalog, access: 'unchecked' };
+  show('/settings/skills', undefined, (url, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog, portal] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/access-checks') {
+      const body = String(init?.body ?? '');
+      checked.push(body);
+      return Response.json({ items: body === '{}' ? [uncheckedCatalog, portal] : [catalog, portal] });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(checked).toEqual(['{}']));
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(dialog).toBeVisible();
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  await page.getByRole('button', { name: /Go to a page or repository/ }).click();
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole('option', { name: 'contoso/web-portal' }).click();
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await dialog.getByRole('option', { name: 'Check access to contoso/catalog-api' }).click();
+  await vi.waitFor(() => expect(checked).toEqual(['{}', '{"connectionId":"a"}']));
+
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await dialog.getByRole('option', { name: 'Insights' }).click();
+  await expect.poll(where).toBe('/statistics?repo=rb');
+});
+
+it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt mode', async () => {
+  show('/settings/skills', undefined, connected());
+  await expect.poll(scopeLabel).toBe('All repositories');
+
+  // R opens the scope picker.
+  await userEvent.keyboard('r');
+  await expect.element(picker()).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(picker()).not.toBeInTheDocument();
+
+  // ? lists the shortcuts.
+  await userEvent.keyboard('?');
+  const shortcutsDialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect.element(shortcutsDialog).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(shortcutsDialog).not.toBeInTheDocument();
+
+  // Typing in the palette doesn't navigate.
+  await userEvent.keyboard('/');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await expect.element(palette).toBeVisible();
+  await userEvent.keyboard('gi');
+  expect(where()).toBe('/settings/skills');
+  await userEvent.keyboard('{Escape}');
+  await expect.element(palette).not.toBeInTheDocument();
+
+  // G then I goes to Issues.
+  await userEvent.keyboard('gi');
+  await expect.poll(where).toBe('/connections/a/issues?state=open');
+
+  // Turning single keys off still leaves Ctrl K.
+  shortcuts.set('off');
+  await userEvent.keyboard('r');
+  await expect.element(picker()).not.toBeInTheDocument();
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(palette).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+
+  // Requiring Alt ignores R alone, and opens on Alt+R.
+  shortcuts.set('modifier');
+  await userEvent.keyboard('r');
+  await expect.element(picker()).not.toBeInTheDocument();
+  await userEvent.keyboard('{Alt>}r{/Alt}');
+  await expect.element(picker()).toBeVisible();
+});
+
+it('summarises the connections and Copilot accounts in the rail foot', async () => {
+  const third = { ...catalog, id: 'c', repoId: 'rc', name: 'import-service', repositoryUrl: 'https://github.com/contoso/import-service' };
+  show('/settings/skills', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog, portal, third] });
+    if (url === '/api/copilot/accounts') {
+      return Response.json({ items: [{ id: 'cp1', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'active' }], defaultAccountId: 'cp1' });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(footer()?.textContent).toContain('3 repositories · 1 Copilot account'));
+
+  await unmount(app!);
+  show('/settings/skills', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog, portal, third] });
+    return new Response(null, { status: 503 });
+  });
+  await vi.waitFor(() => expect(footer()?.textContent).toContain('3 repositories'));
+  expect(footer()?.textContent).not.toContain('Copilot');
+
+  await unmount(app!);
+  show('/settings/skills');
+  await tick();
+  expect(footer()?.querySelector('.summary')).toBeNull();
+});
+
+it('signs out through the account menu, stops access checks, and goes to Settings', async () => {
+  const logouts: (HeadersInit | undefined)[] = [];
+  show('/settings/skills', undefined, (url, init?: RequestInit) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'logout-tok' });
+    if (url === '/api/auth/logout') {
+      logouts.push(init?.headers);
+      return new Response(null, { status: 204 });
+    }
+    return new Response(null, { status: 401 });
+  });
+  const account = page.getByRole('button', { name: 'Account: Test User', exact: true });
+  await expect.element(account).toBeVisible();
+  await vi.waitFor(() => expect(footer()?.textContent).toContain('1 repository · 0 Copilot accounts'));
+  await account.click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await vi.waitFor(() => expect(logouts).toEqual([{ 'X-CSRF-Token': 'logout-tok' }]));
+  await expect.poll(where).toBe('/settings');
+  await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+  expect(footer()?.querySelector('.summary')).toBeNull();
+});
+
+it('shows an alert when signing out fails', async () => {
+  show('/overview', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'logout-tok' });
+    if (url === '/api/auth/logout') return new Response(null, { status: 503 });
+    return new Response(null, { status: 401 });
+  });
+  await page.getByRole('button', { name: 'Account: Test User', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent("Sign out didn't go through. Try again.");
+});
+
+it('keeps a long repository name inside 320 CSS px', async () => {
+  await page.viewport(320, 640);
+  const name = 'catalog'.repeat(9).slice(0, 60);
+  show('/statistics?repo=rl', undefined, connected([{ ...catalog, id: 'l', repoId: 'rl', name, repositoryUrl: `https://github.com/contoso/${name}` }]));
+  await expect.poll(scopeLabel).toBe(`contoso/${name}`);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  await expect.element(picker()).toBeVisible();
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+  const box = picker().element().getBoundingClientRect();
+  expect(box.left).toBeGreaterThanOrEqual(0);
+  expect(box.right).toBeLessThanOrEqual(320);
 });

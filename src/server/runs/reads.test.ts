@@ -1,0 +1,741 @@
+import SQLite from 'better-sqlite3';
+import Value from 'typebox/value';
+import { afterEach, expect, it } from 'vitest';
+import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
+import { migrate } from '../persistence/migrations.js';
+import { createRunEffects } from '../persistence/run-effects.js';
+import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from '../persistence/run-store.js';
+import { createCursorCodec } from '../repositories/cursors.js';
+import { pieceNotes } from './github-managed/pieces.js';
+import { gateNotes } from './pull-checks.js';
+import { createRunReads } from './reads.js';
+import type { Plan, SessionRecord } from './types.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+const alice = { id: 'alice' };
+const cursorKey = new Uint8Array(32).fill(3);
+const plan: Plan = {
+  summary: 'Encode the cursor, then document large imports.',
+  pieces: [
+    { id: 'p1', title: 'Page cursor encoding', scope: 'import cursor', acceptanceChecks: ['tests over 10k rows'], dependsOn: [] },
+    { id: 'p2', title: 'Docs for large imports', scope: 'docs', acceptanceChecks: [], dependsOn: ['p1'] },
+  ],
+};
+const revised: Plan = { summary: 'Encode the cursor only.', pieces: plan.pieces.slice(0, 1) };
+const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
+  requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+  copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+  requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issue), parentIssueNumber: issue,
+  title: `Issue ${issue}`, issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'factory_managed',
+  planner: { model: 'claude-opus-4', reasoningEffort: 'medium' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+  reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+  ...patch,
+});
+const bob = { requesterId: 'bob', connectionId: 'bob-conn', identityId: 'bob-identity', requesterLogin: 'bob', requesterGithubId: '15' };
+const elsewhere = { connectionId: 'conn-other', repoId: 'other' };
+const emptyStatistics = {
+  activeTasks: 0, completed: 0, stopped: 0, failed: 0, draftPrs: 0, credits: { measured: null, unmeasuredTasks: 0 },
+  repositories: [], unchecked: [], weekly: [],
+};
+
+function fixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice'), ('bob');
+    INSERT INTO identities (id,user_id,provider,issuer,subject)
+      VALUES ('identity','alice','github','github.com','14'), ('bob-identity','bob','github','github.com','15');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo'),
+        ('other','github','github.com','5','8','https://github.com/org/other');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
+      VALUES ('conn','repo','alice','identity',1), ('conn-other','other','alice','identity',1), ('bob-conn','repo','bob','bob-identity',1);
+  `);
+  const clock = { now: 1_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const grants = new Map<string, 'valid' | 'denied' | 'unverified'>([['conn', 'valid'], ['conn-other', 'valid'], ['bob-conn', 'valid']]);
+  const reads = createRunReads({
+    store, effects, access: (connectionId) => grants.get(connectionId) ?? 'denied', cursorKey, now: () => clock.now,
+  });
+  const create = (issue: number, at: number, patch: Partial<NewRun> = {}) => {
+    clock.now = at;
+    return store.createRun(newRun(issue, patch));
+  };
+  return { clock, store, grants, reads, create };
+}
+
+const session = (runId: string, pieceId: string | null, role: 'planner' | 'implementer' | 'reviewer', sessionId: string): NewSession => ({
+  runId, pieceId, role, workMode: 'factory_managed', model: role === 'reviewer' ? 'claude-sonnet-4' : 'gpt-5', reasoningEffort: null,
+  sessionId, headSha: role === 'reviewer' ? 'abc123' : null, pendingTurnId: null,
+});
+
+// A run working on two filed pieces: p1 has a pull request in review, and p2 waits for it.
+function working(store: RunStore, runId: string) {
+  store.appendRevision(runId, plan);
+  store.decideRevision(runId, 1, 'approve', null);
+  store.createPieces(runId, plan);
+  store.updatePiece(runId, 'p1', {
+    state: 'in_review', issueNumber: 57, issueId: 'I_57', issueUrl: 'https://github.com/org/repo/issues/57',
+    prNumber: 61, prUrl: 'https://github.com/org/repo/pull/61', headSha: 'abc123', headRef: 'copilot/p1', checks: 'pending',
+  });
+  store.updatePiece(runId, 'p2', { state: 'blocked', issueNumber: 58, issueId: 'I_58', issueUrl: 'https://github.com/org/repo/issues/58' });
+  store.transition(runId, ['planning'], 'working');
+}
+
+it('pages active runs with a signed cursor', () => {
+  const { store, reads, create } = fixture();
+  const oldest = create(41, 1_000);
+  const tied = [create(42, 2_000), create(43, 2_000)].sort();
+  const newest = create(44, 3_000);
+  store.transition(create(45, 4_000), ['planning'], 'stopped');
+  create(46, 5_000, elsewhere);
+  create(47, 6_000, bob);
+
+  const first = reads.list(alice, 'conn', { state: 'active', limit: '2' });
+  expect(Value.Check(ApiSchemas.runs, first)).toBe(true);
+  expect(first.items.map(({ runId }) => runId)).toEqual([newest, tied[0]]);
+  expect(first.items[0]).toEqual({
+    runId: newest, workItemKey: '44', title: 'Issue 44', issueUrl: 'https://github.com/org/repo/issues/44', state: 'planning',
+    workMode: 'factory_managed', pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 },
+    updatedAt: '1970-01-01T00:00:03.000Z',
+  });
+  const cursor = first.nextCursor;
+  expect(cursor).toEqual(expect.any(String));
+  const second = reads.list(alice, 'conn', { state: 'active', limit: '2', ...(cursor && { cursor }) });
+  expect(second).toMatchObject({ nextCursor: null });
+  expect(second.items.map(({ runId }) => runId)).toEqual([tied[1], oldest]);
+  expect(reads.list(alice, 'conn', { state: 'active' }).items).toHaveLength(4);
+});
+
+it('rejects a tampered cursor', () => {
+  const { reads, create } = fixture();
+  create(41, 1_000);
+  create(42, 2_000);
+  const cursor = reads.list(alice, 'conn', { state: 'active', limit: '1' }).nextCursor ?? '';
+  const [payload, signature] = cursor.split('.');
+  const forged = Buffer.from(JSON.stringify({ createdAt: 9_999, id: 'other' })).toString('base64url');
+  for (const tampered of [
+    `${forged}.${signature}`, `${payload}.${forged}`, `${payload}`, `${payload}.`, `${cursor}.${signature}`,
+    createCursorCodec(cursorKey).encode('active-runs', 'revision', 1),
+  ]) {
+    expect(() => reads.list(alice, 'conn', { state: 'active', cursor: tampered })).toThrow('INVALID_REQUEST');
+  }
+});
+
+it('hides runs the requester cannot see', () => {
+  const { store, grants, reads, create } = fixture();
+  const theirs = create(43, 1_000, bob);
+  const mine = create(42, 2_000);
+  expect(() => reads.detail(alice, theirs)).toThrow('NOT_FOUND');
+  expect(() => reads.detail(alice, 'missing')).toThrow('NOT_FOUND');
+  expect(reads.list(alice, 'bob-conn', { state: 'active' }).items).toEqual([]);
+
+  grants.set('conn', 'denied');
+  expect(() => reads.list(alice, 'conn', { state: 'active' })).toThrow('NOT_FOUND');
+  expect(() => reads.detail(alice, mine)).toThrow('NOT_FOUND');
+  store.transition(mine, ['planning'], 'awaiting_approval');
+  expect(reads.activeSessions(alice)).toEqual([]);
+  expect(reads.statistics(alice)).toMatchObject({ active: 0 });
+  // The run still keeps its issue from starting another one, but no longer names itself there.
+  expect(reads.issueRuns(alice, 'conn', 'repo')('42')).toEqual({ reasonCode: 'RUN_ALREADY_ACTIVE', run: null });
+
+  grants.set('conn', 'unverified');
+  expect(reads.detail(alice, mine).run.runId).toBe(mine);
+  expect(reads.list(alice, 'conn', { state: 'active' }).items).toHaveLength(1);
+});
+
+it('leaves a run on an unchecked connection out of the cross-repository reads', () => {
+  const { store, grants, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  store.transition(runId, ['planning'], 'awaiting_approval');
+  expect(reads.activeSessions(alice)).toHaveLength(1);
+  grants.set('conn', 'unverified');
+  expect(reads.activeSessions(alice)).toEqual([]);
+  expect(reads.statistics(alice)).toMatchObject({ active: 0 });
+  expect(reads.detail(alice, runId).run.runId).toBe(runId);
+});
+
+it("relates issues to their repository's nonterminal runs, and names only the requester's own runs", () => {
+  const { store, reads, create } = fixture();
+  const mine = create(42, 1_000);
+  working(store, mine);
+  const theirs = create(43, 2_000, bob);
+  store.createPieces(theirs, plan);
+  store.updatePiece(theirs, 'p1', { issueNumber: 60, issueId: 'I_60', issueUrl: 'https://github.com/org/repo/issues/60' });
+  store.transition(create(44, 3_000), ['planning'], 'stopped');
+  create(45, 4_000, elsewhere);
+  const relate = reads.issueRuns(alice, 'conn', 'repo');
+  expect(relate('42')).toEqual({ reasonCode: 'RUN_ALREADY_ACTIVE', run: { runId: mine, relation: 'parent' } });
+  expect(relate('57')).toEqual({ reasonCode: 'PIECE_OF_ACTIVE_RUN', run: { runId: mine, relation: 'piece' } });
+  expect(relate('58')).toEqual({ reasonCode: 'PIECE_OF_ACTIVE_RUN', run: { runId: mine, relation: 'piece' } });
+  // Another requester's run keeps its issues from starting a run too, without naming itself.
+  expect(relate('43')).toEqual({ reasonCode: 'RUN_ALREADY_ACTIVE', run: null });
+  expect(relate('60')).toEqual({ reasonCode: 'PIECE_OF_ACTIVE_RUN', run: null });
+  for (const key of ['44', '45', '59', '057', 'abc']) expect(relate(key), key).toBeNull();
+  // The portal shows a run under its own connection only.
+  expect(reads.issueRuns(alice, 'conn-other', 'repo')('42')).toEqual({ reasonCode: 'RUN_ALREADY_ACTIVE', run: null });
+  store.transition(mine, ['working'], 'completed');
+  expect(reads.issueRuns(alice, 'conn', 'repo')('57')).toBeNull();
+});
+
+it('shows the latest and previous plan revisions', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  const fresh = reads.detail(alice, runId);
+  expect(fresh).toMatchObject({ plan: null, previousPlan: null, revisionsLeft: 3, pieces: [], sessions: [], observedAt: null });
+
+  store.appendRevision(runId, plan);
+  store.decideRevision(runId, 1, 'request_changes', 'Drop the docs piece.');
+  store.appendRevision(runId, revised);
+  store.transition(runId, ['planning'], 'awaiting_approval');
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail).toMatchObject({
+    planner: { model: 'claude-opus-4', reasoningEffort: 'medium' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    attention: null,
+    plan: { revision: 2, summary: 'Encode the cursor only.', pieces: revised.pieces, decision: null, feedback: null },
+    previousPlan: { revision: 1, summary: plan.summary, pieces: plan.pieces, decision: 'request_changes', feedback: 'Drop the docs piece.' },
+    revisionsLeft: 1,
+    actions: {
+      approve: { available: true }, requestChanges: { available: true }, reject: { available: true },
+      retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' }, recheck: { available: false, reasonCode: 'NOTHING_TO_RECHECK' },
+      stop: { available: true },
+    },
+  });
+});
+
+it('shows pieces waiting to be filed without an issue or a pull request', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  store.appendRevision(runId, plan);
+  store.decideRevision(runId, 1, 'approve', null);
+  store.createPieces(runId, plan);
+  store.transition(runId, ['planning'], 'filing');
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail).toMatchObject({ plan: { revision: 1, decision: 'approve' }, previousPlan: null, revisionsLeft: 2 });
+  expect(detail.pieces.map(({ id, state, issue, pr, label, round }) => ({ id, state, issue, pr, label, round }))).toEqual([
+    { id: 'p1', state: 'pending', issue: null, pr: null, label: null, round: 0 },
+    { id: 'p2', state: 'pending', issue: null, pr: null, label: null, round: 0 },
+  ]);
+});
+
+it('describes the pieces with their labels, review rounds and actions', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  const reviewer = store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
+  store.addRound({ runId, pieceId: 'p1', headSha: 'abc123', reviewerSession: reviewer.id });
+  const pieces = () => reads.detail(alice, runId).pieces;
+  expect(pieces()).toEqual([
+    {
+      id: 'p1', ordinal: 1, title: 'Page cursor encoding', state: 'in_review', blocker: null, dependsOn: [], label: null,
+      issue: { number: 57, url: 'https://github.com/org/repo/issues/57' },
+      pr: { number: 61, url: 'https://github.com/org/repo/pull/61', headSha: 'abc123' }, checks: 'pending', checkCounts: null,
+      round: 1, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
+      actions: { retryPiece: { available: false, reasonCode: 'NOT_NEEDED' }, retryReview: { available: false, reasonCode: 'SESSION_ACTIVE' } },
+    },
+    {
+      id: 'p2', ordinal: 2, title: 'Docs for large imports', state: 'blocked', blocker: null, dependsOn: ['p1'],
+      label: 'Waiting · blocked by #57 (merge PR #61)', issue: { number: 58, url: 'https://github.com/org/repo/issues/58' },
+      pr: null, checks: null, checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
+      actions: { retryPiece: { available: false, reasonCode: 'NOT_NEEDED' }, retryReview: { available: false, reasonCode: 'NOT_NEEDED' } },
+    },
+  ]);
+
+  store.updateRound(runId, 'p1', 1, { state: 'followed_up', counted: true });
+  store.updatePiece(runId, 'p1', { state: 'revising', roundsUsed: 1 });
+  store.updateSession(reviewer.id, { active: false });
+  expect(pieces()[0]).toMatchObject({ round: 1, actions: { retryReview: { available: false, reasonCode: 'NOT_NEEDED' } } });
+  store.addRound({ runId, pieceId: 'p1', headSha: 'def456', reviewerSession: reviewer.id });
+  store.updatePiece(runId, 'p1', { state: 'in_review', headSha: 'def456' });
+  expect(pieces()[0]?.round).toBe(2);
+  store.updateRound(runId, 'p1', 2, { state: 'followed_up', counted: true });
+  store.addRound({ runId, pieceId: 'p1', headSha: 'fed789', reviewerSession: reviewer.id });
+  store.updatePiece(runId, 'p1', { roundsUsed: 2, headSha: 'fed789', blocker: 'reviewer_failed' });
+  store.updateRound(runId, 'p1', 3, { state: 'posted' });
+  expect(pieces()[0]).toMatchObject({ round: 2, actions: { retryReview: { available: true } } });
+
+  store.addSession(session(runId, 'p2', 'implementer', 'implementer-2'));
+  store.updatePiece(runId, 'p2', { state: 'failed', blocker: 'implementer_failed' });
+  expect(pieces()[1]?.actions.retryPiece).toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
+});
+
+it("shows a piece's check counts, its latest verdict with up to 20 findings, and why it failed", () => {
+  const { store, reads, create, clock } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  store.updatePiece(runId, 'p1', { checks: 'failed', checksPassed: 3, checksTotal: 4 });
+  const reviewer = store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
+  store.addRound({ runId, pieceId: 'p1', headSha: 'abc123', reviewerSession: reviewer.id });
+  const findings = Array.from({ length: 21 }, (_, index) => ({
+    severity: 'low' as const, path: `src/file-${index}.ts`, ...(index === 0 && { line: 7 }), summary: `Finding ${index}`,
+    suggestion: 'Fix it.',
+  }));
+  store.updateRound(runId, 'p1', 1, { state: 'concluded', verdict: { verdict: 'changes_requested', findings } });
+  // A later round that hasn't reached a verdict yet leaves the latest one in place.
+  store.addRound({ runId, pieceId: 'p1', headSha: 'def456', reviewerSession: reviewer.id });
+  const pieces = () => reads.detail(alice, runId).pieces;
+  expect(Value.Check(ApiSchemas.runDetail, reads.detail(alice, runId))).toBe(true);
+  expect(pieces()[0]).toMatchObject({ checkCounts: { passed: 3, total: 4 }, review: { verdict: 'changes_requested' }, blockerNote: null });
+  expect(pieces()[0]?.review?.findings).toHaveLength(20);
+  expect(pieces()[0]?.review?.findings.slice(0, 2)).toEqual([
+    { severity: 'low', path: 'src/file-0.ts', line: 7, summary: 'Finding 0' }, { severity: 'low', path: 'src/file-1.ts', summary: 'Finding 1' },
+  ]);
+  expect(pieces()[1]).toMatchObject({ checkCounts: null, review: null, blockerNote: null });
+
+  // A note from an earlier attempt doesn't explain the current failure; one from this attempt does.
+  clock.now = 2_000;
+  store.addActivity(runId, 'note', 'Ended without a pull request', 'p2');
+  clock.now = 3_000;
+  store.addSession(session(runId, 'p2', 'implementer', 'implementer-2'));
+  store.updatePiece(runId, 'p2', { state: 'failed', blocker: 'implementer_failed' });
+  expect(pieces()[1]).toMatchObject({ label: 'The implementer failed', blockerNote: null });
+  clock.now = 4_000;
+  store.addActivity(runId, 'note', 'The session timed out.', 'p2');
+  expect(pieces()[1]?.blockerNote).toBe('The session timed out.');
+  store.addActivity(runId, 'note', 'Refused: create session for piece p1 (PROVIDER_ERROR)', 'p1');
+  store.updatePiece(runId, 'p1', { blocker: 'reviewer_failed' });
+  expect(pieces()[0]).toMatchObject({
+    label: 'The reviewer failed', blockerNote: 'Refused: create session for piece p1 (PROVIDER_ERROR)',
+  });
+  store.updatePiece(runId, 'p1', { blocker: 'workflow_approval' });
+  expect(pieces()[0]?.blockerNote).toBeNull();
+});
+
+it("explains a failure only with a note about that failure, never with a wait's note or another session's", () => {
+  const { clock, store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  clock.now = 1_500;
+  store.addSession(session(runId, 'p1', 'implementer', 'implementer-1'));
+  clock.now = 2_000;
+  const reviewer = store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
+  store.addRound({ runId, pieceId: 'p1', headSha: 'abc123', reviewerSession: reviewer.id });
+  const piece = () => reads.detail(alice, runId).pieces[0];
+  // While the reviewer works, the piece waits on a deployment, then on workflow changes; then the reviewer fails without a note.
+  clock.now = 3_000;
+  store.updatePiece(runId, 'p1', { blocker: 'deployment_approval' });
+  store.addActivity(runId, 'note', gateNotes.deployment_approval, 'p1');
+  expect(piece()?.blockerNote).toBeNull();
+  store.updatePiece(runId, 'p1', { blocker: 'reviewer_failed' });
+  expect(piece()).toMatchObject({ label: 'The reviewer failed', blockerNote: null });
+  store.updatePiece(runId, 'p1', { blocker: 'workflow_approval' });
+  store.addActivity(runId, 'note', gateNotes.workflow_approval, 'p1');
+  store.updatePiece(runId, 'p1', { blocker: 'reviewer_failed' });
+  expect(piece()?.blockerNote).toBeNull();
+  clock.now = 4_000;
+  store.addActivity(runId, 'note', 'The review task failed.', 'p1');
+  expect(piece()?.blockerNote).toBe('The review task failed.');
+
+  // The follow-up starts the implementer's turn, so the review's note doesn't explain the implementer failing afterwards.
+  clock.now = 5_000;
+  store.updateRound(runId, 'p1', 1, { state: 'followed_up', counted: true });
+  store.updateSession(reviewer.id, { active: false });
+  store.updatePiece(runId, 'p1', { state: 'revising', blocker: null });
+  clock.now = 6_000;
+  store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+  expect(piece()).toMatchObject({ label: 'The implementer failed', blockerNote: null });
+  store.addActivity(runId, 'note', 'Ended without a pull request', 'p1');
+  expect(piece()?.blockerNote).toBe('Ended without a pull request');
+});
+
+it('lists the pull requests a piece had closed without merging, oldest first', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  expect(reads.detail(alice, runId).pieces.map(({ previousPrs }) => previousPrs)).toEqual([[], []]);
+  const closed = [59, 61].map((number) => ({ number, url: `https://github.com/org/repo/pull/${number}` }));
+  for (const pr of closed) store.appendClosedPr(runId, 'p1', pr);
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.pieces.map(({ previousPrs }) => previousPrs)).toEqual([closed, []]);
+});
+
+it("reads a run command's operation for its requester only", () => {
+  const { store, grants, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  const theirs = create(43, 1_000, bob);
+  const record = (kind: RequestKind, requesterId = 'alice', run = runId) =>
+    store.recordRequest(requesterId, `${kind}-${run}`, kind, 'fingerprint', run).operationId;
+  const views = [['plan_decision', 'plan_decision'], ['action', 'run_action'], ['stop', 'stop_run']] as const;
+  const ids = views.map(([kind, view]) => {
+    const id = record(kind);
+    const operation = reads.operation(alice, id);
+    expect(operation).toEqual({ id, kind: view, state: 'completed', problemCode: null });
+    expect(Value.Check(ApiSchemas.operation, operation)).toBe(true);
+    return id;
+  });
+  // A start is read as its run, and another requester's command not at all.
+  expect(reads.operation(alice, record('start'))).toBeUndefined();
+  expect(reads.operation(alice, record('stop', 'bob', theirs))).toBeUndefined();
+  expect(reads.operation(alice, 'missing')).toBeUndefined();
+  grants.set('conn', 'denied');
+  for (const id of ids) expect(reads.operation(alice, id)).toBeUndefined();
+});
+
+it("shows a session URL only once it is verified for the run's repository", () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  working(store, runId);
+  const planner = store.addSession(session(runId, null, 'planner', 'planner-1'));
+  store.updateSession(planner.id, { sessionUrl: 'https://github.com/copilot/tasks/planner-1', active: false });
+  const tasks = [
+    ['task-1', 'https://github.com/Org/REPO/copilot/tasks/task-1'],
+    ['task-2', 'https://github.com/org/other/copilot/tasks/task-2'],
+  ] as const;
+  for (const [sessionId, sessionUrl] of tasks) {
+    const added = store.addSession({ ...session(runId, 'p1', 'implementer', sessionId), workMode: 'github_managed' });
+    store.updateSession(added.id, { sessionUrl, active: false });
+  }
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.sessions.map(({ url }) => url)).toEqual([
+    'https://github.com/copilot/tasks/planner-1', 'https://github.com/Org/REPO/copilot/tasks/task-1', null,
+  ]);
+});
+
+it('reports unmeasured sessions instead of zero credits', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  const planner = store.addSession(session(runId, null, 'planner', 'planner-1'));
+  expect(reads.detail(alice, runId)).toMatchObject({
+    run: { usage: { measured: null, unmeasuredSessions: 1 } }, sessions: [{ usage: null }],
+  });
+  store.updateSession(planner.id, { active: false, usageSource: 'tasks_api', usage: { aiCredits: 2.5, premiumRequests: null } });
+  store.addSession(session(runId, null, 'planner', 'planner-2'));
+  const detail = reads.detail(alice, runId);
+  expect(detail.run.usage).toEqual({ measured: 2.5, unmeasuredSessions: 1 });
+  expect(detail.sessions.map(({ usage }) => usage)).toEqual([{ source: 'tasks_api', aiCredits: 2.5, premiumRequests: null }, null]);
+  expect(reads.list(alice, 'conn', { state: 'active' }).items[0]?.usage).toEqual(detail.run.usage);
+  // A session measured only in premium requests has no credits to add, so it counts as unmeasured.
+  const premium = store.sessions(runId)[1] as SessionRecord;
+  store.updateSession(premium.id, { active: false, usageSource: 'sdk', usage: { aiCredits: null, premiumRequests: 3 } });
+  const third = store.addSession(session(runId, null, 'planner', 'planner-3'));
+  store.updateSession(third.id, { usageSource: 'sdk', usage: { aiCredits: 0.5, premiumRequests: 1 } });
+  expect(reads.detail(alice, runId).run.usage).toEqual({ measured: 3, unmeasuredSessions: 1 });
+});
+
+it('counts the pieces by state and the sessions still live on GitHub', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  const add = (pieceId: string | null, role: 'planner' | 'implementer' | 'reviewer', sessionId: string,
+    providerState: 'queued' | 'in_progress' | 'idle' | null, active = true) => {
+    const added = store.addSession(session(runId, pieceId, role, sessionId));
+    store.updateSession(added.id, { providerState, active });
+  };
+  add(null, 'planner', 'planner-1', 'in_progress', false);
+  add('p1', 'implementer', 'implementer-1', 'idle');
+  add('p1', 'reviewer', 'reviewer-1', 'in_progress');
+  add('p2', 'implementer', 'implementer-2', 'queued');
+  add(null, 'planner', 'planner-2', null);
+  const [row] = reads.list(alice, 'conn', { state: 'active' }).items;
+  expect(row).toMatchObject({ pieceCounts: { in_review: 1, blocked: 1 }, liveSessions: 2 });
+  expect(Value.Check(ApiSchemas.runs, { items: [row], nextCursor: null })).toBe(true);
+  store.updatePiece(runId, 'p2', { state: 'in_review' });
+  expect(reads.detail(alice, runId).run.pieceCounts).toEqual({ in_review: 2 });
+});
+
+it('shows the newest 30 activity rows and the latest observation', () => {
+  const { clock, store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  for (let index = 1; index <= 35; index++) store.addActivity(runId, 'tool', `Step ${index}`, index % 2 === 0 ? 'p1' : null);
+  const first = store.addSession(session(runId, null, 'planner', 'planner-1'));
+  store.updateSession(first.id, { active: false, providerState: 'completed', observedAt: 9_000 });
+  const second = store.addSession(session(runId, null, 'planner', 'planner-2'));
+  store.updateSession(second.id, { providerState: 'in_progress', observedAt: 7_000 });
+  clock.now = 10_000;
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.activity).toHaveLength(30);
+  expect(detail.activity.slice(0, 2)).toEqual([
+    { at: '1970-01-01T00:00:01.000Z', kind: 'tool', label: 'Step 35', pieceId: null },
+    { at: '1970-01-01T00:00:01.000Z', kind: 'tool', label: 'Step 34', pieceId: 'p1' },
+  ]);
+  expect(detail.activity.at(-1)?.label).toBe('Step 6');
+  expect(detail.observedAt).toBe('1970-01-01T00:00:09.000Z');
+  expect(detail.sessions.map(({ state, observedAt }) => [state, observedAt])).toEqual([
+    ['completed', '1970-01-01T00:00:09.000Z'], ['in_progress', '1970-01-01T00:00:07.000Z'],
+  ]);
+});
+
+it('shows attention only while the run needs the requester', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  store.block(runId, 'needs_recovery', 'EFFECT_UNCERTAIN', "Couldn't confirm: create issue for piece p2");
+  const blocked = reads.detail(alice, runId);
+  expect(blocked).toMatchObject({
+    attention: { code: 'EFFECT_UNCERTAIN', note: "Couldn't confirm: create issue for piece p2" },
+    actions: { recheck: { available: true } },
+  });
+  expect(Value.Check(ApiSchemas.runDetail, blocked)).toBe(true);
+  store.resume(runId);
+  store.transition(runId, ['working'], 'failed', { attentionCode: 'ISSUE_GONE' });
+  expect(reads.detail(alice, runId).attention).toBeNull();
+});
+
+it('lists a plan awaiting approval as attention', () => {
+  const { store, reads, create } = fixture();
+  const busy = create(41, 1_000);
+  working(store, busy);
+  const implementer = store.addSession(session(busy, 'p1', 'implementer', 'implementer-1'));
+  store.updateSession(implementer.id, { providerState: 'in_progress' });
+  const awaiting = create(42, 2_000);
+  store.addSession(session(awaiting, null, 'planner', 'planner-1'));
+  store.appendRevision(awaiting, plan);
+  store.transition(awaiting, ['planning'], 'awaiting_approval');
+
+  const sessions = reads.activeSessions(alice);
+  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions })).toBe(true);
+  expect(sessions.map(({ owner, connectionId, state, blocker }) => [owner, connectionId, state, blocker])).toEqual([
+    [{ kind: 'run', runId: awaiting, pieceId: null, role: 'planner' }, 'conn', 'waiting_input', 'plan_approval'],
+    [{ kind: 'run', runId: busy, pieceId: 'p1', role: 'implementer' }, 'conn', 'running', null],
+  ]);
+  expect(sessions[0]).toEqual({
+    sessionId: `${awaiting}:plan`, owner: { kind: 'run', runId: awaiting, pieceId: null, role: 'planner' }, repoId: 'repo',
+    connectionId: 'conn', workItemKey: '42', title: 'Issue 42', issueUrl: 'https://github.com/org/repo/issues/42',
+    state: 'waiting_input', blocker: 'plan_approval',
+  });
+  expect(sessions[1]?.sessionId).toBe(implementer.id);
+});
+
+it('maps active planner, implementer and reviewer sessions to Active Sessions rows', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  store.updatePiece(runId, 'p1', { blocker: 'workflow_approval' });
+  const add = (pieceId: string | null, role: 'planner' | 'implementer' | 'reviewer', sessionId: string,
+    providerState: 'queued' | 'in_progress' | 'waiting_for_user' | 'idle' | null, active = true) => {
+    const added = store.addSession(session(runId, pieceId, role, sessionId));
+    store.updateSession(added.id, { providerState, active });
+    return added.id;
+  };
+  const planner = add(null, 'planner', 'planner-1', 'in_progress');
+  add('p1', 'implementer', 'implementer-old', 'in_progress', false);
+  const implementer = add('p1', 'implementer', 'implementer-1', 'in_progress');
+  const reviewer = add('p1', 'reviewer', 'reviewer-1', 'queued');
+  const waiting = add('p2', 'implementer', 'implementer-2', 'waiting_for_user');
+  store.updatePiece(runId, 'p2', { state: 'implementing' });
+  const rows: ApiDto<'activeSessions'>['sessions'] = reads.activeSessions(alice);
+  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
+  const piece1 = {
+    repoId: 'repo', connectionId: 'conn', workItemKey: '57', title: 'Page cursor encoding', issueUrl: 'https://github.com/org/repo/issues/57',
+  };
+  const owner = (pieceId: string | null, role: 'planner' | 'implementer' | 'reviewer') => ({ kind: 'run', runId, pieceId, role });
+  // The working planner names the run's parent issue.
+  const plannerRow = {
+    sessionId: planner, owner: owner(null, 'planner'), repoId: 'repo', connectionId: 'conn', workItemKey: '42', title: 'Issue 42',
+    issueUrl: 'https://github.com/org/repo/issues/42', state: 'running', blocker: null,
+  };
+  expect(rows).toEqual([
+    { sessionId: `${runId}:p1:checks`, owner: owner('p1', 'implementer'), ...piece1, state: 'waiting_input', blocker: 'checks_approval' },
+    plannerRow,
+    { sessionId: reviewer, owner: owner('p1', 'reviewer'), ...piece1, state: 'queued', blocker: null },
+    {
+      sessionId: waiting, owner: owner('p2', 'implementer'), repoId: 'repo', connectionId: 'conn', workItemKey: '58',
+      title: 'Docs for large imports', issueUrl: 'https://github.com/org/repo/issues/58', state: 'waiting_input', blocker: 'agent_waiting',
+    },
+  ]);
+
+  store.updatePiece(runId, 'p1', { blocker: null });
+  expect(reads.activeSessions(alice).slice(0, 3)).toEqual([
+    plannerRow,
+    { sessionId: implementer, owner: owner('p1', 'implementer'), ...piece1, state: 'running', blocker: null },
+    { sessionId: reviewer, owner: owner('p1', 'reviewer'), ...piece1, state: 'queued', blocker: null },
+  ]);
+  for (const id of [planner, implementer, reviewer]) store.updateSession(id, { providerState: 'idle' });
+  store.updateSession(waiting, { providerState: null });
+  expect(reads.activeSessions(alice)).toEqual([]);
+});
+
+it('lists a planner waiting for the requester as attention, but never beside its plan awaiting approval', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  const planner = store.addSession(session(runId, null, 'planner', 'planner-1'));
+  store.updateSession(planner.id, { providerState: 'waiting_for_user' });
+  store.block(runId, 'needs_attention', 'PLANNER_WAITING');
+  const parent = {
+    repoId: 'repo', connectionId: 'conn', workItemKey: '42', title: 'Issue 42', issueUrl: 'https://github.com/org/repo/issues/42',
+  };
+  const owner = { kind: 'run', runId, pieceId: null, role: 'planner' };
+  const rows = reads.activeSessions(alice);
+  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
+  expect(rows).toEqual([{ sessionId: planner.id, owner, ...parent, state: 'waiting_input', blocker: 'agent_waiting' }]);
+  store.updateSession(planner.id, { providerState: 'queued' });
+  expect(reads.activeSessions(alice)).toEqual([{ sessionId: planner.id, owner, ...parent, state: 'queued', blocker: null }]);
+  store.updateSession(planner.id, { providerState: 'idle' });
+  expect(reads.activeSessions(alice)).toEqual([]);
+
+  // A plan awaiting approval stands alone, even while its planner's task still reads as busy or waiting.
+  store.resume(runId);
+  store.appendRevision(runId, plan);
+  store.transition(runId, ['planning'], 'awaiting_approval');
+  for (const providerState of ['in_progress', 'waiting_for_user'] as const) {
+    store.updateSession(planner.id, { providerState });
+    expect(reads.activeSessions(alice), providerState).toEqual([
+      { sessionId: `${runId}:plan`, owner, ...parent, state: 'waiting_input', blocker: 'plan_approval' },
+    ]);
+  }
+});
+
+it('hides a planner whose run gave up on planning, and keeps one that waits for the requester', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  const planner = store.addSession(session(runId, null, 'planner', 'planner-1'));
+  const rows = () => reads.activeSessions(alice).map(({ owner, state, blocker }) => [owner.kind === 'run' && owner.role, state, blocker]);
+  for (const providerState of ['in_progress', 'waiting_for_user'] as const) {
+    store.updateSession(planner.id, { providerState });
+    expect(rows(), providerState).toHaveLength(1);
+    // The planner's last read state goes stale once the run needs the requester for anything but its waiting planner.
+    for (const code of ['PLAN_INVALID', 'PLANNING_FAILED', 'RUNS_DISABLED']) {
+      store.block(runId, 'needs_attention', code);
+      expect(rows(), `${providerState} ${code}`).toEqual([]);
+      store.resume(runId);
+    }
+  }
+  store.block(runId, 'needs_attention', 'PLANNER_WAITING');
+  expect(rows()).toEqual([['planner', 'waiting_input', 'agent_waiting']]);
+});
+
+it('shows one approval row for each piece waiting on workflow or deployment approval, each with its own blocker', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  working(store, runId);
+  store.updatePiece(runId, 'p1', { blocker: 'workflow_approval' });
+  const implementer = store.addSession({ ...session(runId, 'p1', 'implementer', 'task-1'), workMode: 'github_managed' });
+  store.updateSession(implementer.id, { providerState: 'idle' });
+  store.updatePiece(runId, 'p2', { state: 'in_review', blocker: 'deployment_approval', prNumber: 62, headSha: 'def456' });
+  const rows = reads.activeSessions(alice);
+  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
+  const waiting = { repoId: 'repo', connectionId: 'conn', state: 'waiting_input' };
+  expect(rows).toEqual([
+    {
+      sessionId: `${runId}:p1:checks`, owner: { kind: 'run', runId, pieceId: 'p1', role: 'implementer' }, ...waiting,
+      blocker: 'checks_approval', workItemKey: '57', title: 'Page cursor encoding', issueUrl: 'https://github.com/org/repo/issues/57',
+    },
+    {
+      sessionId: `${runId}:p2:checks`, owner: { kind: 'run', runId, pieceId: 'p2', role: 'implementer' }, ...waiting,
+      blocker: 'deployment_approval', workItemKey: '58', title: 'Docs for large imports',
+      issueUrl: 'https://github.com/org/repo/issues/58',
+    },
+  ]);
+});
+
+it('counts merged pieces as delivered PRs', () => {
+  const { store, grants, reads, create } = fixture();
+  const done = create(41, 1_000);
+  working(store, done);
+  store.updatePiece(done, 'p1', { state: 'merged' });
+  store.updatePiece(done, 'p2', { state: 'closed' });
+  store.transition(done, ['working'], 'completed');
+  const measured = store.addSession(session(done, 'p1', 'implementer', 'implementer-1'));
+  store.updateSession(measured.id, { active: false, usageSource: 'sdk', usage: { aiCredits: 1.5, premiumRequests: 2 } });
+  store.addSession(session(done, 'p2', 'implementer', 'implementer-2'));
+
+  const active = create(42, 2_000);
+  working(store, active);
+  store.updatePiece(active, 'p1', { state: 'merged' });
+  store.transition(create(43, 3_000), ['planning'], 'stopped');
+
+  const hidden = create(44, 4_000, elsewhere);
+  working(store, hidden);
+  store.updatePiece(hidden, 'p1', { state: 'merged' });
+  grants.set('conn-other', 'denied');
+  const theirs = create(45, 5_000, bob);
+  working(store, theirs);
+  store.updatePiece(theirs, 'p1', { state: 'merged' });
+
+  const runs = reads.statistics(alice);
+  expect(runs).toEqual({
+    active: 1, completed: 1, deliveredPrs: 2, usage: { aiCredits: 1.5, premiumRequests: 2, unmeasuredSessions: 1 },
+  });
+  expect(Value.Check(ApiSchemas.statistics, { ...emptyStatistics, runs })).toBe(true);
+  expect(reads.list(alice, 'conn', { state: 'active' }).items[0]?.pieceCounts).toEqual({ merged: 1, blocked: 1 });
+});
+
+it("shows a GitHub-managed run's pull request and plan documents", () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  store.appendRevision(runId, plan, { headSha: 'abc', outsideFiles: 2 });
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.pull).toEqual({ number: 43, url: 'https://github.com/org/repo/pull/43' });
+  expect(detail.plan).toMatchObject({
+    revision: 1, outsideFiles: 2,
+    documents: {
+      headSha: 'abc',
+      plan: 'https://github.com/org/repo/blob/abc/docs/plans/issue-42/plan.md',
+      adr: 'https://github.com/org/repo/blob/abc/docs/plans/issue-42/adr.md',
+    },
+  });
+});
+
+it("shows a piece's latest note only when it's informational", () => {
+  const { clock, store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  store.appendRevision(runId, plan, { headSha: 'abc', outsideFiles: 0 });
+  store.decideRevision(runId, 1, 'approve', null);
+  store.createPieces(runId, plan);
+  store.transition(runId, ['planning'], 'working');
+
+  clock.now = 2_000;
+  store.addActivity(runId, 'note', pieceNotes.planChanged, 'p1');
+  store.addActivity(runId, 'note', pieceNotes.noChanges, 'p2');
+  expect(reads.detail(alice, runId).pieces.map(({ id, note }) => [id, note])).toEqual([
+    ['p1', pieceNotes.planChanged], ['p2', null],
+  ]);
+
+  clock.now = 3_000;
+  store.addActivity(runId, 'note', pieceNotes.reviewChangedCode, 'p2');
+  expect(reads.detail(alice, runId).pieces.map(({ id, note }) => [id, note])).toEqual([
+    ['p1', pieceNotes.planChanged], ['p2', pieceNotes.reviewChangedCode],
+  ]);
+  expect(Value.Check(ApiSchemas.runDetail, reads.detail(alice, runId))).toBe(true);
+});
+
+it("counts a Copilot task's usage once across the rows that share it", () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  store.createPieces(runId, plan);
+  const first = store.addSession({ ...session(runId, null, 'planner', 'task-1'), workMode: 'github_managed' });
+  store.updateSession(first.id, {
+    active: false, observedAt: 2_000, usageSource: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: null },
+  });
+  const second = store.addSession({ ...session(runId, 'p1', 'implementer', 'task-1'), workMode: 'github_managed' });
+  store.updateSession(second.id, {
+    active: false, observedAt: 3_000, usageSource: 'tasks_api', usage: { aiCredits: 2.5, premiumRequests: null },
+  });
+  // A reserved row without a task yet is not counted as unmeasured.
+  store.addSession({
+    runId, pieceId: 'p1', role: 'reviewer', workMode: 'github_managed', model: 'auto', reasoningEffort: null,
+    sessionId: null, headSha: 'abc', pendingTurnId: 'mention:review:p1:1',
+  });
+  expect(reads.detail(alice, runId).run.usage).toEqual({ measured: 2.5, unmeasuredSessions: 0 });
+  expect(reads.statistics(alice).usage).toEqual({ aiCredits: 2.5, premiumRequests: null, unmeasuredSessions: 0 });
+});
+
+it('counts a completed GitHub-managed run as a delivered pull request', () => {
+  const { store, reads, create } = fixture();
+  const done = create(42, 1_000, { workMode: 'github_managed' });
+  store.appendRevision(done, plan, { headSha: 'abc', outsideFiles: 0 });
+  store.decideRevision(done, 1, 'approve', null);
+  store.createPieces(done, plan);
+  for (const id of ['p1', 'p2']) store.updatePiece(done, id, { state: 'ready', openFindings: 0 });
+  store.transition(done, ['planning'], 'ready_for_review');
+  store.transition(done, ['ready_for_review'], 'completed');
+
+  const active = create(43, 2_000, { workMode: 'github_managed' });
+  store.transition(active, ['planning'], 'ready_for_review');
+
+  expect(reads.statistics(alice)).toMatchObject({ active: 1, completed: 1, deliveredPrs: 1 });
+});

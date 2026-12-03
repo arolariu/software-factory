@@ -109,7 +109,7 @@
   label { color: var(--muted); font-weight: 600; }
   label:not(:first-child) { margin-block-start: .35rem; }
   .transport { display: grid; gap: .25rem; justify-items: start; }
-  .hint { margin: 0; color: var(--muted); font-size: .86rem; }
+  .hint { margin: 0; color: var(--muted); font-size: var(--text-label); }
   .secrets { margin: .35rem 0 0; color: var(--muted); }
   input:not([type=number]) { inline-size: 100%; }
   input[type=number] { inline-size: 8rem; }
@@ -118,7 +118,7 @@
     padding: .45rem .65rem;
     border: 1px solid var(--stroke);
     border-radius: var(--radius);
-    font: .9rem/1.5 var(--mono);
+    font: var(--text-body)/1.5 var(--mono);
     resize: vertical;
   }
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
