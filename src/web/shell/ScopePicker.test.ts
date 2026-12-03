@@ -31,7 +31,13 @@ const imports: Connection = {
   repositoryUrl: 'https://dev.azure.com/contoso/imports/_git/import-service',
 };
 
-function show(props: { connections?: readonly Connection[] | null; scope?: string | null; open?: boolean } = {}) {
+function show(props: {
+  connections?: readonly Connection[] | null;
+  scope?: string | null;
+  open?: boolean;
+  checking?: ReadonlySet<string>;
+  onCheckAccess?: (connectionId: string) => void;
+} = {}) {
   const onChoose = vi.fn();
   app = mount(ScopePicker, { target, props: { connections: [catalog, portal, imports], scope: null, onChoose, ...props } });
   return onChoose;
@@ -193,4 +199,22 @@ it('opens when its owner sets open, on the current option', async () => {
   show({ scope: 'ra', open: true });
   await expect.element(dialog()).toBeVisible();
   await expect.element(option('contoso/catalog-api · GitHub')).toHaveFocus();
+});
+
+it('offers Check access for an unchecked connection, and shows Checking… while busy', async () => {
+  const onCheckAccess = vi.fn();
+  show({ connections: [{ ...catalog, access: 'unchecked' }, portal], onCheckAccess });
+  await open();
+  const check = dialog().getByRole('button', { name: 'Check access to contoso/catalog-api', exact: true });
+  await expect.element(check).toHaveTextContent('Check access');
+  await expect.element(check).toBeEnabled();
+  await check.click();
+  expect(onCheckAccess).toHaveBeenCalledExactlyOnceWith('a');
+
+  await unmount(app!);
+  show({ connections: [{ ...catalog, access: 'unchecked' }, portal], checking: new Set(['a']), onCheckAccess });
+  await open();
+  const busy = dialog().getByRole('button', { name: 'Check access to contoso/catalog-api', exact: true });
+  await expect.element(busy).toHaveTextContent('Checking…');
+  await expect.element(busy).toBeDisabled();
 });

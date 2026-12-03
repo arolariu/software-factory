@@ -10,7 +10,7 @@ let originalTitle: string;
 const revision = 'c'.repeat(40);
 const builtAt = '2026-11-26T22:00:00.000Z';
 const runUrl = 'https://github.com/arolariu/software-factory/actions/runs/13/attempts/2';
-type Reply = (url: string) => Response | Promise<Response>;
+type Reply = (url: string, init?: RequestInit) => Response | Promise<Response>;
 const signedOut: Reply = () => new Response(null, { status: 401 });
 
 beforeEach(async () => {
@@ -37,7 +37,7 @@ afterEach(async () => {
 
 function show(path: string, build = Response.json({ revision: null, builtAt: null, runUrl: null }), reply = signedOut) {
   history.replaceState(null, '', path);
-  const wire = vi.fn(async (url: string) => url === '/api/build' ? build : reply(url));
+  const wire = vi.fn(async (url: string, init?: RequestInit) => url === '/api/build' ? build : reply(url, init));
   vi.stubGlobal('fetch', wire);
   app = mount(AppShell, { target });
   return wire;
@@ -567,6 +567,100 @@ it('rewrites legacy ?repository= on Active Sessions to ?repo=', async () => {
   await expect.poll(where).toBe('/active-sessions?repo=rb');
   await expect.poll(scopeLabel).toBe('contoso/web-portal');
   expect(sessionStorage.getItem('factory.scope')).toBe('rb');
+});
+
+it('checks access on load and every 10 minutes', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const posts: string[] = [];
+    const reply = connected();
+    show('/statistics', undefined, (url, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      if (url === '/api/access-checks') {
+        posts.push(String(init?.body ?? ''));
+        return Response.json({ items: [catalog, portal] });
+      }
+      return reply(url);
+    });
+    await vi.waitFor(() => expect(posts).toEqual(['{}']));
+    await vi.advanceTimersByTimeAsync(600_000);
+    await vi.waitFor(() => expect(posts).toEqual(['{}', '{}']));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('refreshes Active Sessions when a check changes access', async () => {
+  let checks = 0;
+  let sessionReads = 0;
+  const uncheckedCatalog = { ...catalog, access: 'unchecked' };
+  show('/active-sessions', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog, portal] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/access-checks') {
+      checks += 1;
+      return Response.json({ items: [catalog, portal] });
+    }
+    if (url === '/api/active-sessions') {
+      sessionReads += 1;
+      return Response.json({
+        repositories: sessionReads === 1 ? [{ id: 'rb', name: 'web-portal', provider: 'github' }]
+          : [{ id: 'ra', name: 'catalog-api', provider: 'github' }, { id: 'rb', name: 'web-portal', provider: 'github' }],
+        unchecked: sessionReads === 1 ? [{ id: 'ra', connectionId: 'a', name: 'catalog-api', provider: 'github' }] : [],
+        sessions: [],
+      });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(checks).toBe(1));
+  await vi.waitFor(() => expect(sessionReads).toBe(2));
+  await expect.element(page.getByText('All repositories', { exact: true }).first()).toBeVisible();
+});
+
+it('stops checking when signed out and leaves connections intact after a failed check', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    let posts = 0;
+    const reply = connected();
+    show('/statistics', undefined, (url) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      if (url === '/api/access-checks') {
+        posts += 1;
+        return new Response(null, { status: posts === 1 ? 503 : 401 });
+      }
+      return reply(url);
+    });
+    await vi.waitFor(() => expect(posts).toBe(1));
+    await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+    await expect.element(picker().getByRole('button', { name: 'contoso/catalog-api · GitHub', exact: true })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(600_000);
+    await vi.waitFor(() => expect(posts).toBe(2));
+    await vi.advanceTimersByTimeAsync(600_000 * 2);
+    expect(posts).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('checks one connection from the repository picker', async () => {
+  const bodies: string[] = [];
+  const uncheckedCatalog = { ...catalog, access: 'unchecked' };
+  show('/statistics', undefined, (url, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog, portal] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/access-checks') {
+      const body = String(init?.body ?? '');
+      bodies.push(body);
+      return Response.json({ items: body === '{}' ? [uncheckedCatalog, portal] : [catalog, portal] });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(bodies).toEqual(['{}']));
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  const check = picker().getByRole('button', { name: 'Check access to contoso/catalog-api', exact: true });
+  await check.click();
+  await vi.waitFor(() => expect(bodies).toEqual(['{}', '{"connectionId":"a"}']));
+  await expect.element(check).not.toBeInTheDocument();
 });
 
 it('keeps a long repository name inside 320 CSS px', async () => {

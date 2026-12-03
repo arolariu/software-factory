@@ -199,3 +199,23 @@ it('narrows the figures to the scoped repository', async () => {
   await expect.element(page.getByText('No statistics for this repository scope.', { exact: true })).toBeVisible();
   expect(target.querySelector('dl')).toBeNull();
 });
+
+it('shows coverage notes under All and the check-access panel when narrowed to an unchecked repository', async () => {
+  const payload = {
+    ...noTasks,
+    repositories: [
+      { repoId: 'r1', activeTasks: 0, completed: 1, stopped: 0, failed: 0, draftPrs: 0, credits: { measured: null, unmeasuredTasks: 0 } },
+      { repoId: 'r2', activeTasks: 0, completed: 2, stopped: 0, failed: 0, draftPrs: 0, credits: { measured: null, unmeasuredTasks: 0 } },
+    ],
+    unchecked: [{ id: 'r3', connectionId: 'c3', name: 'Hidden', provider: 'github' }],
+  };
+  browse('/statistics', () => Response.json(payload));
+  await expect.element(page.getByText('2 of 3 repositories', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Showing 2 of 3 repositories.', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Hidden: access needs a check', { exact: true })).toBeVisible();
+
+  await unmount(app!);
+  browse('/statistics', () => Response.json(payload), { scope: 'r3', scopeName: 'Hidden' });
+  await expect.element(page.getByText('Access to Hidden needs a check', { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('No statistics for this repository scope.');
+});

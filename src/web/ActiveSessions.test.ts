@@ -143,7 +143,7 @@ it('shows scoped attention and keeps last-good sessions only for transient failu
   await vi.waitFor(() => expect(target.textContent).toContain('Showing the last successful read'));
   expect(target.textContent).toContain('Answer me');
   await press('Refresh');
-  await vi.waitFor(() => expect(target.textContent).toContain('Open Repositories and run Sync'));
+  await vi.waitFor(() => expect(target.textContent).toContain('Check access from the repository picker.'));
   expect(target.textContent).not.toContain('Answer me');
 });
 
@@ -214,6 +214,23 @@ it('has no Repository filter', async () => {
   }));
   await expect.element(page.getByLabelText('Status')).toBeVisible();
   expect(page.getByLabelText('Repository').elements()).toEqual([]);
+});
+
+it('shows coverage notes under All and replaces the empty state when narrowed to an unchecked repository', async () => {
+  const payload = {
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }, { id: 'r2', name: 'Portal', provider: 'github' }],
+    unchecked: [{ id: 'r3', connectionId: 'c3', name: 'Hidden', provider: 'github' }],
+    sessions: [],
+  };
+  browse('/active-sessions', () => Response.json(payload));
+  await expect.element(page.getByText('2 of 3 repositories', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Showing 2 of 3 repositories.', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Hidden: access needs a check', { exact: true })).toBeVisible();
+
+  await unmount(app!);
+  browse('/active-sessions', () => Response.json(payload), { scope: 'r3', scopeName: 'Hidden' });
+  await expect.element(page.getByText('Access to Hidden needs a check', { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('No active sessions in this repository scope.');
 });
 
 it.each([200, 409, 403])('verifies a recorded outcome before changing the active list (%i)', async (status) => {
@@ -373,7 +390,7 @@ it.each([401, 403, 503])('clears reporting rows when a task read loses access (%
     await press('View task');
     pending.resolve(Response.json({ code: status === 503 ? 'ACCESS_UNVERIFIED' : 'ACCESS_DENIED' }, { status }));
     await vi.waitFor(() => expect(target.textContent).not.toContain('Private session'));
-    if (status === 503) expect(target.textContent).toContain('Sync');
+    if (status === 503) expect(target.textContent).toContain('Check access from the repository picker.');
     expect(target.textContent).not.toContain('No active sessions');
   });
 
@@ -609,7 +626,7 @@ it('cannot restore a late summary after a detail read reports unverified access'
     await vi.waitFor(() => expect(target.textContent).toContain('Private session'));
     await press('Refresh');
     await press('View task');
-    await vi.waitFor(() => expect(target.textContent).toContain('Open Repositories and run Sync'));
+    await vi.waitFor(() => expect(target.textContent).toContain('Check access from the repository picker.'));
     pending.resolve(Response.json(summary));
     await pending.promise;
     await tick();

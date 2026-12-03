@@ -236,6 +236,8 @@ src/web/**
 !src/web/type-floor.test.ts
 !src/web/shell/
 src/web/shell/**
+!src/web/shell/Coverage.svelte
+!src/web/shell/Coverage.test.ts
 !src/web/shell/PageHeader.svelte
 !src/web/shell/PageHeader.test.ts
 !src/web/shell/PlaceholderPage.svelte
@@ -243,6 +245,8 @@ src/web/shell/**
 !src/web/shell/ScopePicker.svelte
 !src/web/shell/ScopePicker.test.ts
 !src/web/shell/TopBar.svelte
+!src/web/shell/access.test.ts
+!src/web/shell/access.ts
 !src/web/shell/context.ts
 !src/web/shell/icons.ts
 !src/web/shell/navigation.svelte.ts

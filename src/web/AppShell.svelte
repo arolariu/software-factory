@@ -9,6 +9,8 @@
   import Rail from './shell/Rail.svelte';
   import ScopePicker from './shell/ScopePicker.svelte';
   import TopBar from './shell/TopBar.svelte';
+  import { accessProblem } from './portal-read.js';
+  import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { provideShell } from './shell/context.js';
   import { createNavigation } from './shell/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
@@ -40,18 +42,49 @@
   let build = $state<ApiDto<'build'> | null>(null);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
+  let accessVersion = $state(0);
+  let checking = $state<ReadonlySet<string>>(new Set());
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
   let menu = $state<HTMLButtonElement>();
   let main: HTMLElement;
   let shownKey: string | undefined;
+  let shellController: AbortController | null = null;
+  let stopAccessChecks: (() => void) | null = null;
 
   provideShell({
     locationChanged: navigation.sync,
     get scope() { return scope; },
     get scopeName() { return scopeName; },
     setScope,
+    get accessVersion() { return accessVersion; },
+    checkAccess,
   });
+
+  function applyConnections(next: readonly Connection[]) {
+    if (connections !== null && (
+      next.length !== connections.length ||
+      next.some((item) => connections?.find((prev) => prev.id === item.id)?.access !== item.access)
+    )) {
+      accessVersion += 1;
+    }
+    connections = next;
+  }
+
+  async function checkAccess(connectionId: string): Promise<void> {
+    if (!shellController || shellController.signal.aborted) return;
+    checking = new Set([...checking, connectionId]);
+    try {
+      const answer = await requestAccessCheck(connectionId, shellController.signal);
+      if (Array.isArray(answer?.items)) applyConnections(answer.items);
+    } catch (error) {
+      if (accessProblem(error) === 'AUTH_REQUIRED') stopAccessChecks?.();
+    } finally {
+      const next = new Set(checking);
+      next.delete(connectionId);
+      checking = next;
+    }
+  }
 
   function remember(repoId: string | null) {
     remembered = repoId;
@@ -135,6 +168,7 @@
 
   onMount(() => {
     const controller = new AbortController();
+    shellController = controller;
     const wide = matchMedia('(min-width: 768px)');
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
@@ -145,11 +179,22 @@
     fetch('/api/connections', { signal: controller.signal })
       .then(async (response) => {
         const { items } = response.ok ? await response.json() as Partial<ApiDto<'connections'>> : {};
-        if (Array.isArray(items)) connections = items;
+        if (!Array.isArray(items) || controller.signal.aborted) return;
+        connections = items;
+        stopAccessChecks = startAccessChecks(async () => {
+          try {
+            const answer = await requestAccessCheck(null, controller.signal);
+            if (Array.isArray(answer?.items)) applyConnections(answer.items);
+          } catch (error) {
+            if (accessProblem(error) === 'AUTH_REQUIRED') stopAccessChecks?.();
+          }
+        });
       })
       .catch(() => {});
     return () => {
       wide.removeEventListener('change', syncWide);
+      stopAccessChecks?.();
+      stopAccessChecks = null;
       controller.abort();
       navigation.dispose();
     };
@@ -164,7 +209,7 @@
   <Rail {route} {hrefs} {build} open={railOpen} onClose={closeRail} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
-      <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} />
+      <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess} />
     {/snippet}
   </TopBar>
   <main id="workspace" tabindex="-1" bind:this={main}>

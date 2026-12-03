@@ -1,17 +1,18 @@
 import { onMount } from 'svelte';
 import type { ApiDto } from '../shared/api/schemas.js';
 import { accessProblem, readPortal, requestVersion } from './portal-read.js';
+import { useShell } from './shell/context.js';
 
 export function readReport<K extends 'activeSessions' | 'statistics'>(
   path: string, unavailable: string, onRefresh?: () => void,
 ) {
+  const shell = useShell();
   const controller = new AbortController();
   const version = requestVersion();
   let data = $state<ApiDto<K>>();
   let checkedAt = $state('');
   let notice = $state('');
   let pending = $state(true);
-  let needsSync = $state(false);
 
   function clearAccess(error: unknown) {
     const problem = accessProblem(error);
@@ -20,8 +21,8 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
     data = undefined;
     checkedAt = '';
     pending = false;
-    needsSync = problem === 'ACCESS_UNVERIFIED';
-    notice = needsSync ? 'Repository access could not be verified. Open Repositories and run Sync.'
+    notice = problem === 'ACCESS_UNVERIFIED'
+      ? 'Repository access could not be verified. Check access from the repository picker.'
       : 'Access to this view is no longer authorized. Check your sign-in and repository connections.';
     onRefresh?.();
     return true;
@@ -31,7 +32,6 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
     const ticket = version.next();
     pending = true;
     notice = '';
-    needsSync = false;
     onRefresh?.();
     try {
       const current = await readPortal<ApiDto<K>>(path, controller.signal);
@@ -46,6 +46,13 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
     } finally { if (version.current(ticket)) pending = false; }
   }
 
+  let seenAccess: number | undefined;
+  $effect(() => {
+    const current = shell.accessVersion;
+    if (seenAccess !== undefined && seenAccess !== current) void refresh();
+    seenAccess = current;
+  });
+
   onMount(() => {
     void refresh();
     return () => controller.abort();
@@ -55,7 +62,6 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
     get checkedAt() { return checkedAt; },
     get notice() { return notice; },
     get pending() { return pending; },
-    get needsSync() { return needsSync; },
     signal: controller.signal, refresh, clearAccess,
   };
 }

@@ -18,7 +18,6 @@
   {#if report.notice}
     <div class="state-panel" role="status">
       <p class="state-heading">{report.notice}</p>
-      {#if report.needsSync}<a href="/">Open Repositories</a>{/if}
     </div>
   {/if}
   {#if report.pending}<p class="notice" role="status">Reading from Factory...</p>{/if}

@@ -2,8 +2,13 @@
   import { icons } from './icons.js';
   import { repositoryLabel, type Connection } from './scope.js';
 
-  let { connections, scope, open = $bindable(false), onChoose }: {
-    connections: readonly Connection[] | null; scope: string | null; open?: boolean; onChoose: (repoId: string | null) => void;
+  let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {} }: {
+    connections: readonly Connection[] | null;
+    scope: string | null;
+    open?: boolean;
+    onChoose: (repoId: string | null) => void;
+    checking?: ReadonlySet<string>;
+    onCheckAccess?: (connectionId: string) => void;
   } = $props();
   const uid = $props.id();
   const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps' };
@@ -88,6 +93,11 @@
             <a class="state" href="/settings" aria-label={`Reconnect ${repositoryLabel(connection)}`}>Reconnect</a>
           {:else if connection.state === 'removing'}
             <span class="state removing">Removing</span>
+          {:else if connection.access === 'unchecked'}
+            {@const busy = checking.has(connection.id)}
+            <button class="check-access" type="button" disabled={busy}
+              aria-label={`Check access to ${repositoryLabel(connection)}`}
+              onclick={() => onCheckAccess(connection.id)}>{busy ? 'Checking…' : 'Check access'}</button>
           {/if}
         </li>
       {/each}
@@ -134,6 +144,7 @@
   .name { min-inline-size: 0; overflow-wrap: anywhere; }
   .provider { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .state { display: inline-flex; flex: none; align-items: center; min-block-size: var(--target); padding-inline-end: var(--space-3); }
+  .check-access { flex: none; min-block-size: var(--target); margin-inline-end: var(--space-2); padding: 0 var(--space-3); font-size: var(--text-label); }
   .removing { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .foot { margin-block-start: var(--space-2); padding-block-start: var(--space-2); border-block-start: 1px solid var(--line); }
   .connect { display: flex; align-items: center; gap: var(--space-3); min-block-size: var(--control); padding-inline: var(--space-3); border-radius: var(--radius); color: var(--ink); text-decoration: none; transition: background-color var(--motion); }

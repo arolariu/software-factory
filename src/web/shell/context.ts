@@ -5,10 +5,15 @@ export interface ShellPorts {
   readonly scope: string | null;        // a repository ID, or null for all repositories
   readonly scopeName: string | null;    // the scoped connection's name
   setScope(repoId: string | null): void;
+  readonly accessVersion: number;       // increases whenever a check changes any connection's access
+  checkAccess(connectionId: string): Promise<void>;
 }
 
 const key = Symbol('shell');
-const standalone: ShellPorts = { locationChanged() {}, scope: null, scopeName: null, setScope() {} };
+const standalone: ShellPorts = {
+  locationChanged() {}, scope: null, scopeName: null, setScope() {},
+  accessVersion: 0, checkAccess: () => Promise.resolve(),
+};
 
 export function provideShell(ports: ShellPorts): void {
   setContext(key, ports);

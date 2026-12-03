@@ -1,14 +1,19 @@
 <script lang="ts">
   import ReportFrame from './ReportFrame.svelte';
   import { readReport } from './report-read.svelte.js';
+  import Coverage from './shell/Coverage.svelte';
   import { useShell } from './shell/context.js';
   import { pageTitles } from './shell/routes.js';
   const uid = $props.id();
   const shell = useShell();
   const report = readReport<'statistics'>('/api/statistics', 'Statistics are unavailable. Try again later.');
   const stats = $derived(report.data);
+  const unchecked = $derived(stats?.unchecked ?? []);
+  const checkedCount = $derived(stats?.repositories.length ?? 0);
   const scopedRepo = $derived(shell.scope === null ? null : stats?.repositories.find((repo) => repo.repoId === shell.scope) ?? null);
-  const context = $derived(shell.scope !== null ? `${shell.scopeName ?? shell.scope} only` : 'All repositories');
+  const scopedUnchecked = $derived(shell.scope !== null && unchecked.some((repo) => repo.id === shell.scope));
+  const context = $derived(shell.scope !== null ? `${shell.scopeName ?? shell.scope} only`
+    : unchecked.length > 0 ? `${checkedCount} of ${checkedCount + unchecked.length} repositories` : 'All repositories');
 </script>
 
 <ReportFrame title={pageTitles.statistics} {context} {report}>
@@ -24,10 +29,13 @@
         </dl>
         <p class="muted">{`Measured credits: ${scopedRepo.credits.measured ?? 'Not measured'}. ${scopedRepo.credits.unmeasuredTasks} tasks have no recorded credits.`}</p>
         <p class="muted">Weekly outcomes and team runs aren't split by repository, so they show under All repositories.</p>
+      {:else if scopedUnchecked}
+        <Coverage {unchecked} checked={checkedCount} onChecked={report.refresh} />
       {:else}
         <div class="state-panel"><p class="state-heading">No statistics for this repository scope.</p></div>
       {/if}
     {:else}
+      <Coverage {unchecked} checked={checkedCount} onChecked={report.refresh} />
       {@const weeks = stats.weekly.toSorted((left, right) => left.weekStart.localeCompare(right.weekStart))}
       {@const largest = Math.max(1, ...stats.repositories.map((repo) => repo.completed))}
       {@const range = weeks.map((week) => week.weekStart).slice(0, 1).concat(weeks.slice(-1).map((week) => week.weekStart)).join(' through ')}
