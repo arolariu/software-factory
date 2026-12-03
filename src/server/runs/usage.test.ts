@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { pickUsage, totalUsage } from './usage.js';
+import { countedSessions, pickUsage, totalUsage } from './usage.js';
 
 it('prefers tasks API usage and never adds the SDK sample', () => {
   expect(pickUsage({ aiCredits: 2, premiumRequests: null }, { aiCredits: 5, premiumRequests: 3 }))
@@ -32,4 +32,17 @@ it('counts unmeasured sessions instead of zero', () => {
     .toEqual({ aiCredits: null, premiumRequests: null, unmeasuredSessions: 2 });
   expect(totalUsage([{ usage: null }, { usage: { aiCredits: 0, premiumRequests: null } }]))
     .toEqual({ aiCredits: 0, premiumRequests: null, unmeasuredSessions: 1 });
+});
+
+it('counts each Copilot task once by the row observed last, and skips rows without a task', () => {
+  const rows = [
+    { id: 'r1', sessionId: 'task-1', observedAt: 1_000, usage: { aiCredits: 1.5, premiumRequests: null } },
+    { id: 'r2', sessionId: 'task-1', observedAt: 2_000, usage: { aiCredits: 2.5, premiumRequests: null } },
+    { id: 'r3', sessionId: 'task-1', observedAt: 1_500, usage: { aiCredits: 1.0, premiumRequests: null } },
+    { id: 'r4', sessionId: null, observedAt: null, usage: null },
+    { id: 'r5', sessionId: 'task-2', observedAt: null, usage: null },
+    { id: 'r6', sessionId: 'task-2', observedAt: 500, usage: { aiCredits: 0.5, premiumRequests: 1 } },
+  ];
+  expect(countedSessions(rows).map(({ id }) => id)).toEqual(['r2', 'r6']);
+  expect(totalUsage(countedSessions(rows))).toEqual({ aiCredits: 3, premiumRequests: 1, unmeasuredSessions: 0 });
 });

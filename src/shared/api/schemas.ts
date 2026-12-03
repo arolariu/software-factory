@@ -86,6 +86,7 @@ const planRevision = object({
   revision: revisionNumber, summary: text,
   pieces: Type.Array(object({ id, title: text, scope: text, acceptanceChecks: Type.Array(text), dependsOn: Type.Array(id) })),
   decision: nullable(names('approve', 'request_changes', 'reject')), feedback: nullable(text),
+  documents: nullable(object({ headSha: nonempty, plan: url, adr: url })), outsideFiles: nullable(count),
 });
 const runUsage = object({ aiCredits: nullable(credits), premiumRequests: nullable(credits), unmeasuredSessions: count });
 // A run's pieces counted by state; a state no piece is in may be left out.
@@ -268,6 +269,7 @@ export const ApiSchemas = {
   runs: page(runRow),
   runDetail: object({
     run: runRow,
+    pull: nullable(object({ number: count, url })),
     planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     implementer: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     reviewer: object({ model: modelName, reasoningEffort: nullable(nonempty), sameFamily: Type.Boolean() }),
@@ -289,6 +291,8 @@ export const ApiSchemas = {
       })),
       // What the factory noted about why the implementer or the reviewer failed, such as the error GitHub reported.
       blockerNote: nullable(text),
+      // An informational note on the piece, such as plan documents changed after approval or a review that changed code.
+      note: nullable(text),
       // The piece's pull requests that were closed without merging, oldest first; a replacement closes the same sub-issue.
       previousPrs: Type.Array(object({ number: count, url })),
       actions: object({ retryPiece: availability, retryReview: availability }),

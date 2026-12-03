@@ -47,6 +47,7 @@ function runDetail(patch: Partial<Detail> = {}, run: Partial<Detail['run']> = {}
       state: 'working', workMode: 'factory_managed', pieceCounts: {}, liveSessions: 0, usage: { measured: 41.2, unmeasuredSessions: 0 },
       updatedAt: at, ...run,
     },
+    pull: null,
     planner: { model: 'gpt-5', reasoningEffort: null },
     implementer: { model: 'gpt-5', reasoningEffort: null },
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
@@ -63,7 +64,7 @@ function planRevision(revision: number, decision: string | null = null): NonNull
       { id: 'p2', title: 'Import batching', scope: 'batched writes of 500', acceptanceChecks: ['Batches'], dependsOn: [] },
       { id: 'p3', title: 'Docs for large imports', scope: 'import guide', acceptanceChecks: ['Documented'], dependsOn: ['p1', 'p2'] },
     ],
-    decision, feedback: decision ? 'Split the docs.' : null,
+    decision, feedback: decision ? 'Split the docs.' : null, documents: null, outsideFiles: null,
   };
 }
 
@@ -77,7 +78,7 @@ function awaiting(revision: number, requestChanges: Availability = available): D
 function piece(id: string, title: string, patch: Partial<Piece> = {}): Piece {
   return {
     id, ordinal: 1, title, state: 'filed', blocker: null, dependsOn: [], label: null, issue: null, pr: null, checks: null,
-    checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null, previousPrs: [],
+    checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
     actions: { retryPiece: unavailable('NOT_NEEDED'), retryReview: unavailable('NOT_NEEDED') }, ...patch,
   };
 }

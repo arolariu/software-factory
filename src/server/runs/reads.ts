@@ -5,6 +5,8 @@ import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RequestKind, RunStore } from '../persistence/run-store.js';
 import { pieceOfActiveRun } from './capabilities.js';
+import { documentPaths, documentUrl } from './github-managed/documents.js';
+import { pieceNotes } from './github-managed/pieces.js';
 import { gateNotes } from './pull-checks.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
@@ -12,7 +14,7 @@ import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
   type RunRecord, type RunState, type SessionRecord, type SessionRole,
 } from './types.js';
-import { totalUsage } from './usage.js';
+import { countedSessions, totalUsage } from './usage.js';
 
 type Detail = ApiDto<'runDetail'>;
 type Row = ApiDto<'runs'>['items'][number];
@@ -40,6 +42,8 @@ const failedRoles: Partial<Record<PieceBlocker, SessionRole>> = { implementer_fa
 // The notes a piece records when it starts waiting for workflow or deployment approval on GitHub. They say why the piece waits,
 // so they never explain a failure.
 const waitNotes = new Set<string>(Object.values(gateNotes));
+// Informational piece notes shown on the piece card even when it isn't blocked.
+const informationalNotes = new Set<string>([pieceNotes.planChanged, pieceNotes.reviewChangedCode]);
 // A piece waiting for approval on GitHub stands in for its implementer in Active Sessions.
 const approvalBlockers: Partial<Record<PieceBlocker, 'checks_approval' | 'deployment_approval'>> = {
   workflow_approval: 'checks_approval', deployment_approval: 'deployment_approval',
@@ -50,10 +54,15 @@ const operationKinds: Partial<Record<RequestKind, ApiDto<'operation'>['kind']>> 
 };
 const iso = (at: number) => new Date(at).toISOString();
 
-function planView({ revision, plan, decision, feedback }: RevisionRecord): NonNullable<Detail['plan']> {
+function planView(run: RunRecord, { revision, plan, headSha, outsideFiles, decision, feedback }: RevisionRecord):
+  NonNullable<Detail['plan']> {
   const pieces = plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
     ({ id, title, scope, acceptanceChecks, dependsOn }));
-  return { revision, summary: plan.summary, pieces, decision, feedback };
+  const paths = documentPaths(run.parentIssueNumber);
+  const documents = headSha === null ? null : {
+    headSha, plan: documentUrl(run, headSha, paths.plan), adr: documentUrl(run, headSha, paths.adr),
+  };
+  return { revision, summary: plan.summary, pieces, decision, feedback, documents, outsideFiles };
 }
 
 // The latest verdict on the piece, with its findings but not their suggestions.
@@ -145,7 +154,7 @@ export function createRunReads(deps: {
       pieceCounts,
       liveSessions: sessions.filter(({ active, providerState }) => active && providerState !== null && liveStates.has(providerState))
         .length,
-      usage: creditUsage(sessions), updatedAt: iso(run.updatedAt),
+      usage: creditUsage(countedSessions(sessions)), updatedAt: iso(run.updatedAt),
     };
   }
 
@@ -157,6 +166,7 @@ export function createRunReads(deps: {
     const rounds = store.rounds(run.id, piece.pieceId);
     const reviewing = rounds.some(({ state }) => openRounds.has(state));
     const { checksPassed: passed, checksTotal: total } = piece;
+    const latestNote = notes.get(piece.pieceId);
     return {
       id: piece.pieceId, ordinal: piece.ordinal, title: piece.title, state: piece.state, blocker: piece.blocker,
       dependsOn: piece.dependsOn, label: pieceLabel(piece, pieces),
@@ -168,7 +178,8 @@ export function createRunReads(deps: {
       round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
       openFindings: piece.openFindings,
       review: reviewView(rounds),
-      blockerNote: blockerNote(piece, sessions, rounds, notes.get(piece.pieceId)),
+      blockerNote: blockerNote(piece, sessions, rounds, latestNote),
+      note: latestNote !== undefined && informationalNotes.has(latestNote.label) ? latestNote.label : null,
       previousPrs: closedPrs.get(piece.pieceId) ?? [],
       actions: pieceActions({ run, piece, implementerActive: active('implementer'), reviewerActive: active('reviewer') }),
     };
@@ -199,13 +210,14 @@ export function createRunReads(deps: {
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
       return {
         run: row(run, pieces, sessions),
+        pull: run.pull === null ? null : { number: run.pull.number, url: run.pull.url },
         planner: run.planner,
         implementer: run.implementer,
         reviewer: run.reviewer,
         attention: needsRequester.has(run.state) && run.attentionCode !== null
           ? { code: run.attentionCode, note: run.attentionNote } : null,
-        plan: latest ? planView(latest) : null,
-        previousPlan: previous ? planView(previous) : null,
+        plan: latest ? planView(run, latest) : null,
+        previousPlan: previous ? planView(run, previous) : null,
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
         pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs)),
         sessions: sessions.map((session) => sessionView(run, session)),
@@ -287,11 +299,12 @@ export function createRunReads(deps: {
     },
     statistics(requester: Requester): NonNullable<ApiDto<'statistics'>['runs']> {
       const runs = visibleRuns(requester, false);
+      const deliveredGithub = runs.filter(({ state, workMode }) => state === 'completed' && workMode === 'github_managed').length;
       return {
         active: runs.filter(({ state }) => !isTerminal(state)).length,
         completed: runs.filter(({ state }) => state === 'completed').length,
-        deliveredPrs: runs.flatMap((run) => store.pieces(run.id)).filter(({ state }) => state === 'merged').length,
-        usage: totalUsage(runs.flatMap((run) => store.sessions(run.id))),
+        deliveredPrs: runs.flatMap((run) => store.pieces(run.id)).filter(({ state }) => state === 'merged').length + deliveredGithub,
+        usage: totalUsage(countedSessions(runs.flatMap((run) => store.sessions(run.id)))),
       };
     },
   };

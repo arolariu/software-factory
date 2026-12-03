@@ -41,7 +41,7 @@ const searchRun = row('run-2', {
 
 function detailOf(run: Row): ApiDto<'runDetail'> {
   return {
-    run, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+    run, pull: null, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
     attention: null, plan: null, previousPlan: null, revisionsLeft: 3, pieces: [], sessions: [],
     actions: { approve: closed, requestChanges: closed, reject: closed, retryPlanning: closed, recheck: closed, stop: { available: true } },

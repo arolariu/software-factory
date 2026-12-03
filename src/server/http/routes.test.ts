@@ -433,7 +433,7 @@ function runFixtures() {
     start: vi.fn((): ApiDto<'runAccepted'> => ({ runId: 'run:1', state: 'planning' })),
     list: vi.fn(() => ({ items: [runRow], nextCursor: null })),
     detail: vi.fn(() => ({
-      run: runRow, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+      run: runRow, pull: null, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
       reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, attention: null, plan: null,
       previousPlan: null, revisionsLeft: 3, pieces: [], sessions: [], activity: [], observedAt: null,
       actions: { approve: closed, requestChanges: closed, reject: closed, retryPlanning: closed, recheck: closed, stop: ready },

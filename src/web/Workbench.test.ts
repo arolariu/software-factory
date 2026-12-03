@@ -624,10 +624,10 @@ const runRow = {
 };
 const decided = { available: false, reasonCode: 'NOT_NEEDED' };
 const runDetail = {
-  run: runRow, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+  run: runRow, pull: null, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, attention: null,
   plan: {
-    revision: 1, summary: 'Document the startup path.', decision: null, feedback: null,
+    revision: 1, summary: 'Document the startup path.', decision: null, feedback: null, documents: null, outsideFiles: null,
     pieces: [{ id: 'p1', title: 'Startup guide', scope: 'docs', acceptanceChecks: ['A guide exists'], dependsOn: [] }],
   },
   previousPlan: null, revisionsLeft: 2, pieces: [], sessions: [], activity: [], observedAt: null,

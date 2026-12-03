@@ -63,6 +63,11 @@ it('run schemas accept the documented shapes', () => {
       { id: 'ui', title: 'Search UI', scope: 'Web page', acceptanceChecks: [], dependsOn: ['api'] },
     ],
     decision: null, feedback: null,
+    documents: {
+      headSha: 'abc123', plan: 'https://github.com/org/repo/blob/abc123/docs/plans/issue-42/plan.md',
+      adr: 'https://github.com/org/repo/blob/abc123/docs/plans/issue-42/adr.md',
+    },
+    outsideFiles: 1,
   };
   const runDetail = {
     run: {
@@ -70,12 +75,13 @@ it('run schemas accept the documented shapes', () => {
       workMode: 'factory_managed', pieceCounts: { in_review: 1, ready: 1 }, liveSessions: 1,
       usage: { measured: 1.5, unmeasuredSessions: 1 }, updatedAt: '2026-11-28T10:05:00Z',
     },
+    pull: { number: 44, url: 'https://github.com/org/repo/pull/44' },
     planner: { model: 'claude-opus-4.5', reasoningEffort: null },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
     attention: null,
     plan: { ...plan, decision: 'approve' },
-    previousPlan: { ...plan, revision: 1, decision: 'request_changes', feedback: 'Split the UI out.' },
+    previousPlan: { ...plan, revision: 1, decision: 'request_changes', feedback: 'Split the UI out.', documents: null, outsideFiles: null },
     revisionsLeft: 1,
     pieces: [{
       id: 'api', ordinal: 1, title: 'Search API', state: 'in_review', blocker: null, dependsOn: [], label: 'Reviewing',
@@ -83,7 +89,8 @@ it('run schemas accept the documented shapes', () => {
       pr: { number: 44, url: 'https://github.com/org/repo/pull/44', headSha: 'a1b2c3' },
       checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: null,
       review: { verdict: 'approve', findings: [{ severity: 'low', path: 'src/search.ts', line: 3, summary: 'Rename the route.' }] },
-      blockerNote: null, previousPrs: [{ number: 41, url: 'https://github.com/org/repo/pull/41' }],
+      blockerNote: null, note: 'The plan documents changed after approval.',
+      previousPrs: [{ number: 41, url: 'https://github.com/org/repo/pull/41' }],
       actions: { retryPiece: { available: false, reasonCode: 'PIECE_BUSY' }, retryReview: available },
     }],
     sessions: [{

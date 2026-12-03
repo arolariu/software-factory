@@ -6,6 +6,7 @@ import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from '../persistence/run-store.js';
 import { createCursorCodec } from '../repositories/cursors.js';
+import { pieceNotes } from './github-managed/pieces.js';
 import { gateNotes } from './pull-checks.js';
 import { createRunReads } from './reads.js';
 import type { Plan, SessionRecord } from './types.js';
@@ -227,13 +228,13 @@ it('describes the pieces with their labels, review rounds and actions', () => {
       id: 'p1', ordinal: 1, title: 'Page cursor encoding', state: 'in_review', blocker: null, dependsOn: [], label: null,
       issue: { number: 57, url: 'https://github.com/org/repo/issues/57' },
       pr: { number: 61, url: 'https://github.com/org/repo/pull/61', headSha: 'abc123' }, checks: 'pending', checkCounts: null,
-      round: 1, openFindings: null, review: null, blockerNote: null, previousPrs: [],
+      round: 1, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
       actions: { retryPiece: { available: false, reasonCode: 'NOT_NEEDED' }, retryReview: { available: false, reasonCode: 'SESSION_ACTIVE' } },
     },
     {
       id: 'p2', ordinal: 2, title: 'Docs for large imports', state: 'blocked', blocker: null, dependsOn: ['p1'],
       label: 'Waiting · blocked by #57 (merge PR #61)', issue: { number: 58, url: 'https://github.com/org/repo/issues/58' },
-      pr: null, checks: null, checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null, previousPrs: [],
+      pr: null, checks: null, checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
       actions: { retryPiece: { available: false, reasonCode: 'NOT_NEEDED' }, retryReview: { available: false, reasonCode: 'NOT_NEEDED' } },
     },
   ]);
@@ -648,4 +649,82 @@ it('counts merged pieces as delivered PRs', () => {
   });
   expect(Value.Check(ApiSchemas.statistics, { ...emptyStatistics, runs })).toBe(true);
   expect(reads.list(alice, 'conn', { state: 'active' }).items[0]?.pieceCounts).toEqual({ merged: 1, blocked: 1 });
+});
+
+it("shows a GitHub-managed run's pull request and plan documents", () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  store.appendRevision(runId, plan, { headSha: 'abc', outsideFiles: 2 });
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.pull).toEqual({ number: 43, url: 'https://github.com/org/repo/pull/43' });
+  expect(detail.plan).toMatchObject({
+    revision: 1, outsideFiles: 2,
+    documents: {
+      headSha: 'abc',
+      plan: 'https://github.com/org/repo/blob/abc/docs/plans/issue-42/plan.md',
+      adr: 'https://github.com/org/repo/blob/abc/docs/plans/issue-42/adr.md',
+    },
+  });
+});
+
+it("shows a piece's latest note only when it's informational", () => {
+  const { clock, store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  store.appendRevision(runId, plan, { headSha: 'abc', outsideFiles: 0 });
+  store.decideRevision(runId, 1, 'approve', null);
+  store.createPieces(runId, plan);
+  store.transition(runId, ['planning'], 'working');
+
+  clock.now = 2_000;
+  store.addActivity(runId, 'note', pieceNotes.planChanged, 'p1');
+  store.addActivity(runId, 'note', pieceNotes.noChanges, 'p2');
+  expect(reads.detail(alice, runId).pieces.map(({ id, note }) => [id, note])).toEqual([
+    ['p1', pieceNotes.planChanged], ['p2', null],
+  ]);
+
+  clock.now = 3_000;
+  store.addActivity(runId, 'note', pieceNotes.reviewChangedCode, 'p2');
+  expect(reads.detail(alice, runId).pieces.map(({ id, note }) => [id, note])).toEqual([
+    ['p1', pieceNotes.planChanged], ['p2', pieceNotes.reviewChangedCode],
+  ]);
+  expect(Value.Check(ApiSchemas.runDetail, reads.detail(alice, runId))).toBe(true);
+});
+
+it("counts a Copilot task's usage once across the rows that share it", () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  store.createPieces(runId, plan);
+  const first = store.addSession({ ...session(runId, null, 'planner', 'task-1'), workMode: 'github_managed' });
+  store.updateSession(first.id, {
+    active: false, observedAt: 2_000, usageSource: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: null },
+  });
+  const second = store.addSession({ ...session(runId, 'p1', 'implementer', 'task-1'), workMode: 'github_managed' });
+  store.updateSession(second.id, {
+    active: false, observedAt: 3_000, usageSource: 'tasks_api', usage: { aiCredits: 2.5, premiumRequests: null },
+  });
+  // A reserved row without a task yet is not counted as unmeasured.
+  store.addSession({
+    runId, pieceId: 'p1', role: 'reviewer', workMode: 'github_managed', model: 'auto', reasoningEffort: null,
+    sessionId: null, headSha: 'abc', pendingTurnId: 'mention:review:p1:1',
+  });
+  expect(reads.detail(alice, runId).run.usage).toEqual({ measured: 2.5, unmeasuredSessions: 0 });
+  expect(reads.statistics(alice).usage).toEqual({ aiCredits: 2.5, premiumRequests: null, unmeasuredSessions: 0 });
+});
+
+it('counts a completed GitHub-managed run as a delivered pull request', () => {
+  const { store, reads, create } = fixture();
+  const done = create(42, 1_000, { workMode: 'github_managed' });
+  store.appendRevision(done, plan, { headSha: 'abc', outsideFiles: 0 });
+  store.decideRevision(done, 1, 'approve', null);
+  store.createPieces(done, plan);
+  for (const id of ['p1', 'p2']) store.updatePiece(done, id, { state: 'ready', openFindings: 0 });
+  store.transition(done, ['planning'], 'ready_for_review');
+  store.transition(done, ['ready_for_review'], 'completed');
+
+  const active = create(43, 2_000, { workMode: 'github_managed' });
+  store.transition(active, ['planning'], 'ready_for_review');
+
+  expect(reads.statistics(alice)).toMatchObject({ active: 1, completed: 1, deliveredPrs: 1 });
 });
