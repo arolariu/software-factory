@@ -39,7 +39,8 @@ Both work modes started the planner (and later the reviewer) as an SDK cloud ses
 - SDK cloud sessions in GitHub-managed runs. The factory-managed mode keeps its code and shows as unavailable until GitHub allows them.
 - Sub-issues per piece, and a pull request per piece.
 - Running pieces in parallel: one pull request means one Copilot session at a time.
-- Choosing models for the `@copilot` mentions: GitHub doesn't take a model there. Only the assignment that writes the plan takes the run's planner model.
+- Choosing models for the `@copilot` mentions: GitHub doesn't take a model there, so mention sessions run on GitHub's Auto model (recorded as `auto`, as are the run's implementer and reviewer models). Only the assignment that writes the plan takes the run's planner model.
+- Admitting new factory-managed runs while cloud sessions are unavailable: `admit` accepts only GitHub-managed runs while keeping the factory-managed runtime code.
 - Rendering diagrams in Factory. GitHub renders the Mermaid diagrams in the documents.
 
 ## Anti-goals
@@ -71,13 +72,13 @@ The plan block uses the existing schema in `src/server/runs/plan.ts` (a summary 
    - Missing or invalid: Factory mentions `@copilot` once to fix only the plan documents, naming the problem. A second failure for the same revision holds the run in Needs attention (`PLAN_INVALID`).
 4. A task that fails, times out or is cancelled holds the run in Needs attention (`PLANNING_FAILED`). A task waiting for input (`waiting_for_user`) holds it with `PLANNER_WAITING` and links the pull request. No pull request found within 10 minutes of the assignment also holds it with `PLANNING_FAILED` and the note "Copilot's pull request wasn't found."
 
-**Starting over.** Assigning Copilot to an issue it's already assigned to starts no new task, so the assignment first unassigns Copilot when it's assigned (`unassign_copilot`, subject `unassign:plan:<attempt>`), then assigns it (`assign:plan:<attempt>`). A pull request left by an earlier stopped or rejected run stays open for the developer, and the new assignment opens a new one. **Retry planning** reuses what the run has: with a pull request, it mentions `@copilot` on it to write or fix the plan documents (`mention:replan:<attempt>`); without one, it reassigns.
+**Starting over.** Assigning Copilot to an issue it's already assigned to starts no new task, so the assignment first unassigns Copilot when it's assigned (`unassign_copilot`, subject `unassign:plan:<attempt>`), then assigns it (`assign:plan:<attempt>`), except it never unassigns once the run's own assignment was attempted. A pull request left by an earlier stopped or rejected run stays open for the developer, discovery never adopts a pull request recorded by any run of the repository, and the new assignment opens a new one. Planning reads `plan.md` at the pull request's current head commit. **Retry planning** reuses what the run has: with a pull request, it mentions `@copilot` on it to write or fix the plan documents (`mention:replan:<attempt>`); without one, it reassigns.
 
 ### Approval
 
 The run view shows the plan's summary and pieces, links to `plan.md` and `adr.md` at the revision's head commit, and the pull request. The developer:
 
-- **approves:** Factory comments on the pull request that the revision was approved in Software Factory, without mentioning Copilot, and starts the pieces;
+- **approves:** Factory comments on the pull request that the revision was approved in Software Factory, without mentioning Copilot, and starts the pieces (a refused decision comment is skipped without a note, since it is only an audit trail);
 - **requests changes:** Factory mentions `@copilot` to revise only the plan documents, quoting the feedback, and the run returns to planning for the next revision;
 - **rejects:** the run ends as rejected and leaves the pull request to the developer. Factory posts nothing: a rejected run is finished, so the engine never acts on it again.
 
@@ -107,11 +108,11 @@ Instructions alone don't bind Copilot, so after each session Factory compares th
 | Session | Expected | When it isn't |
 | --- | --- | --- |
 | Planning or plan fix | Only files under `docs/plans/issue-<N>/` change | The revision is still shown for approval, with a warning naming how many other files the pull request changes. |
-| Revise | `plan.md` changes | The run is held in Needs attention (`PLAN_UNCHANGED`), and Retry planning mentions Copilot again. An unchanged plan doesn't count as a revision. |
+| Revise | `plan.md` changes since the last revision's head | The run is held in Needs attention (`PLAN_UNCHANGED`), and Retry planning mentions Copilot again. An unchanged plan doesn't count as a revision. |
 | Implement or fix | At least one file changes, and none under `docs/plans/issue-<N>/` other than the reviews | No change blocks the piece (`implementer_failed`, "Copilot made no changes"). A changed plan document adds a note to the piece: "The plan documents changed after approval." |
-| Review | Only that round's review file changes | The verdict doesn't count, the round is used, and the next review round is requested. With no round left, the piece is `ready` with the note "The last review also changed code." |
+| Review | Only that round's review file changes | The verdict doesn't count; when a round is left, the round is used and the next review round is requested. With no round left, the piece is `ready` with the note "The last review also changed code." |
 
-The review file must be among the session's changes, so a retried round can't be satisfied by an earlier attempt's file.
+The review file must be among the session's changes, so a retried round can't be satisfied by an earlier attempt's file. A comparison response without a file list reads as incomplete, and change classification counts a renamed file under both its new and previous paths (once per category touched). Every finished request retires its session row, and after recording a new head the phase re-reads the run before comparing heads.
 
 ### Blocked pieces
 
@@ -119,7 +120,7 @@ Pieces never run past a blocked piece: the next piece starts only when every ear
 
 ### Completion
 
-When every piece is `ready`, Factory marks the pull request ready for review (the GraphQL `markPullRequestReadyForReview` mutation, effect `mark_ready`), and the run is `ready_for_review`. A merged pull request completes the run. A pull request closed without merging, at any point, holds the run in Needs attention (`PULL_CLOSED`), where only Stop is offered.
+When every piece is `ready`, Factory marks the pull request ready for review (the GraphQL `markPullRequestReadyForReview` mutation, effect `mark_ready`), and the run is `ready_for_review`. A refused `mark_ready` adds a run note and still moves the run to `ready_for_review`. A merged pull request completes the run. A pull request closed without merging, or one GitHub no longer returns, holds the run in Needs attention (`PULL_CLOSED`), where only Stop is offered.
 
 ### Stop
 
@@ -131,8 +132,8 @@ As today: Stop posts no further mentions, waits for a running session to end, an
 | --- | --- | --- |
 | Assign the planner | `DELETE`, then `POST /issues/{parent}/assignees` with `agent_assignment` | `unassign_copilot`, `unassign:plan:<attempt>`; `assign_copilot`, `assign:plan:<attempt>` |
 | Mention Copilot to rewrite the plan on Retry planning | `POST /issues/{pull}/comments` | `post_comment`, `mention:replan:<attempt>` |
-| Mention Copilot to fix the plan block | same | `post_comment`, `mention:plan-fix:<revision>` |
-| Mention Copilot to revise the plan | same | `post_comment`, `mention:revise:<revision>` |
+| Mention Copilot to fix the plan block | same | `post_comment`, `mention:plan-fix:<attempt>` |
+| Mention Copilot to revise the plan | same | `post_comment`, `mention:revise:<attempt>` |
 | Note a plan decision | same, without a mention | `post_comment`, `comment:decision:<revision>` |
 | Implement a piece | same | `post_comment`, `mention:implement:<piece>:<attempt>` |
 | Review a piece | same | `post_comment`, `mention:review:<piece>:<round>` |
@@ -142,7 +143,7 @@ As today: Stop posts no further mentions, waits for a running session to end, an
 | Read a document | `GET /contents/{path}?ref={sha}` | none (a read) |
 | See what a session changed | `GET /compare/{base}...{head}` | none (a read) |
 
-Every comment carries the existing run marker, so an uncertain comment is reconciled by finding its marker on the pull request. A mention's session is "taken up" when a task linked to the pull request shows activity after the mention was confirmed, and "ended" when that task is then `idle` or `completed`. A task listed with a newer session counts too: GitHub may report follow-up sessions in the same task or in a new one.
+Every comment carries the existing run marker, so an uncertain comment is reconciled by finding its marker on the pull request. Factory never posts a mention while any Copilot session on the pull request is `queued`, `in_progress` or `waiting_for_user`; it waits and records a visible note instead. Session activity counts from the request row's reservation, while the 10-minute take-up limit counts from the request's confirmation. A request follows its task in priority order: a running task (`queued`/`in_progress`) first, then the row's own task once seen working, then the most recently updated task. Each tick reads at most the 3 most recently observed task IDs plus tasks listed since the row. A task is "ended" once it is `idle` or `completed` after being seen working, moving the head, or passing the take-up limit. GitHub may report follow-up sessions in the same task or in a new one.
 
 ## Records
 
@@ -150,7 +151,7 @@ Migration 011 hasn't shipped, so it changes in place:
 
 - `runs` gains the run's pull request: `pull_number`, `pull_url` and `pull_head_sha`, all null until the planner's pull request is found.
 - `run_plan_revisions` gains `head_sha`, the head commit the plan was read at, and `outside_files`, how many files outside the plan documents the pull request changed then (both null for factory-managed revisions).
-- `run_sessions` drops the rule that only implementers can be GitHub-managed, so GitHub-managed planner and reviewer rows can record their tasks.
+- `run_sessions` drops the rule that only implementers can be GitHub-managed, so GitHub-managed planner and reviewer rows can record their tasks. Its unique index `run_session_ids` applies only to factory-managed rows, since GitHub-managed rows may share one Copilot task.
 - `run_effects.kind` gains `mark_ready`.
 - Pieces in GitHub-managed runs have no sub-issue and no pull request of their own.
 

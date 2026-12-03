@@ -249,7 +249,7 @@ expect(describeEffect({ kind: 'post_comment', subject: 'mention:revise:2', piece
     - `documentUrl(run: Pick<RunRecord, 'repoOwner' | 'repoName'>, headSha: string, path: string): string`.
     - `readPlan(ctx: PhaseContext, headSha: string): Promise<{ ok: true; plan: Plan } | { ok: false; problem: PlanDocumentProblem }>`.
     - `readVerdict(ctx: PhaseContext, path: string, headSha: string): Promise<{ ok: true; verdict: Verdict } | { ok: false; problem: VerdictProblem | 'REVIEW_FILE_MISSING' }>`.
-    - `classifyChanges(files: readonly PullFile[], issueNumber: number): { planDocuments: string[]; reviews: string[]; other: string[] }`. Plan documents are the paths in the directory outside `reviews/`. A rename counts by `path`.
+    - `classifyChanges(files: readonly PullFile[], issueNumber: number): { planDocuments: string[]; reviews: string[]; other: string[] }`. Plan documents are the paths in the directory outside `reviews/`. A renamed file counts once in each category that its `path` or `previousPath` falls in (listed under the path in that category, or `path` when both fall in the same category).
   - In `instructions.ts`, each returning a string. The bodies carry no marker; Task 4 appends it.
     - `plannerAssignment({ issueNumber })`: the assignment's custom instructions. They name both documents and the plan block's rules with an example. They require a Mermaid diagram in `plan.md`, say the session writes only the directory, and say to keep the pull request a draft whose description includes `Closes #<N>`.
     - `replanMention({ issueNumber })`, `planFixMention({ issueNumber, problem })` and `reviseMention({ issueNumber, feedback })`.

@@ -98,24 +98,31 @@ The portal's Active Sessions and Statistics screens distinguish an unavailable b
 
 ## Team runs
 
-A team run hands one open GitHub issue to a team of Copilot cloud agents. A planner proposes pieces, you approve the plan, implementers open one draft pull request per piece, and a reviewer from another model family checks each one. Each role runs on the model you choose. Runs are available in the normal hosted and desktop startup, not in the developer trials. The [design](docs/superpowers/specs/2026-11-28-github-team-runs-design.md) describes them in full.
+A GitHub-managed team run delivers one open GitHub issue as **one pull request**, driven through GitHub's REST and GraphQL APIs:
+
+1. **Plan:** Factory assigns Copilot to the issue with the planner model you choose. Copilot opens a draft pull request with the plan documents under `docs/plans/issue-<N>/` (`plan.md`, `adr.md`, and later `reviews/piece-<id>-round-<r>.md`).
+2. **Approve:** you approve, request changes to, or reject the plan in Software Factory. Requesting changes mentions `@copilot` in the same pull request to revise the plan documents.
+3. **Implement and review:** once approved, Factory posts an audit comment (without mentioning Copilot) and drives Copilot through the plan's pieces one at a time in dependency order using `@copilot` mentions to implement, review, and fix findings or failing checks.
+4. **Ready for review:** once every piece is ready, Factory marks the pull request ready for review; merging it completes the run.
+
+Factory-managed runs keep their runtime code, but are currently unavailable because GitHub doesn't let Software Factory start Copilot cloud sessions yet. See [GitHub-native team runs](docs/superpowers/specs/2026-11-29-github-native-runs-design.md) and [GitHub team runs](docs/superpowers/specs/2026-11-28-github-team-runs-design.md). Runs are available in the normal hosted and desktop startup, not in the developer trials.
 
 ### Turn team runs off or limit them
 
-Team runs are on for every connected GitHub.com repository, in both work modes. In Settings, the Factory owner can set **Team runs** to **Off** or to **Factory-managed only**. Turning team runs off, or turning off GitHub-managed work, holds each affected active run in Needs attention. A held run resumes where it was once runs are offered again, and **Stop run** stays available.
+Team runs default to **GitHub-managed and factory-managed** for connected GitHub.com repositories (which offers GitHub-managed runs while cloud sessions are unavailable). In Settings, the Factory owner can set **Team runs** to **Off** or **Factory-managed only (no runs until GitHub allows cloud sessions)**. Turning team runs off, or turning off GitHub-managed work, holds each affected active run in Needs attention. A held run resumes where it was once runs are offered again, and **Stop run** stays available.
 
 ### Choose models
 
-In Settings, under Copilot access, **Run defaults** sets the default work mode and the planner, implementer and reviewer models. Each model is picked from the models your default Copilot account can use. **Configure run**, the gear next to **Start run**, overrides them for one run. Without a planner default, the planner uses the implementer's model. Without a reviewer default, the reviewer comes from another model family when one is enabled.
+For GitHub-managed runs, only the **planner model** is chosen (it sets the model on Copilot's initial issue assignment). Follow-up `@copilot` mentions in the pull request run on GitHub's **Auto** model (recorded as `auto`). In Settings, under Copilot access, **Run defaults** sets your default work mode and models; **Configure run**, the gear next to **Start run**, overrides the planner model for one run.
 
 ### GitHub App permissions
 
 Add these repository permissions to the GitHub App, then accept them on each installation:
 
+- Contents: read and write;
 - Issues: read and write;
 - Pull requests: read and write;
 - Actions: read and write, to approve the workflow runs that GitHub holds on Copilot's pushes;
-- Contents: read and write, for GitHub-managed work;
 - Checks: read;
 - Commit statuses: read;
 - Agent tasks: read;
