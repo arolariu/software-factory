@@ -62,6 +62,9 @@ pub enum EngineError {
     /// The engine published the runtime's port on these addresses instead of on 127.0.0.1 alone.
     #[error("the engine published the runtime's port on [{}], not on 127.0.0.1 alone", .0.join(", "))]
     NotLoopback(Vec<String>),
+    /// The engine dropped one or more requested resource limits when creating the container.
+    #[error("the engine discarded container limits: {}", .0.join("; "))]
+    LimitsDiscarded(Vec<String>),
     #[error("the engine didn't report the command's exit code")]
     NoExitCode,
     /// The engine's reason, then the last lines of the failing build step's output, which the
@@ -121,6 +124,7 @@ pub struct Inspected {
     /// As the engine reports it: Docker gives `ALL`, and Podman the capabilities that it dropped.
     pub cap_drop: Vec<String>,
     pub security_opt: Vec<String>,
+    pub init: bool,
     pub pids_limit: i64,
     pub nano_cpus: i64,
     pub memory_bytes: i64,
@@ -155,6 +159,7 @@ pub struct Engine {
     /// The engine's release, from `/version`.
     version: String,
     mount_style: MountPathStyle,
+    rootless: bool,
     reported: Reported,
 }
 
@@ -211,6 +216,11 @@ impl Engine {
         self.mount_style
     }
 
+    /// Whether `/info`'s security options report the engine as running rootless.
+    pub fn is_rootless(&self) -> bool {
+        self.rootless
+    }
+
     /// What the engine reported about itself when it was classified.
     pub fn reported(&self) -> &Reported {
         &self.reported
@@ -257,12 +267,12 @@ impl Engine {
         let options = CreateContainerOptionsBuilder::new()
             .name(&plan.name)
             .build();
-        let id = match self
+        let created = match self
             .docker
             .create_container(Some(options), to_bollard(&plan))
             .await
         {
-            Ok(created) => created.id,
+            Ok(created) => created,
             Err(error) => {
                 // Docker refuses a name in use with 409 and Podman with 500, so the name decides.
                 if status(&error).is_some()
@@ -274,9 +284,15 @@ impl Engine {
                 return Err(error.into());
             }
         };
+        let dropped = limit_warnings(&created.warnings);
+        if !dropped.is_empty() {
+            let _ = self.force_remove(&created.id).await;
+            return Err(EngineError::LimitsDiscarded(dropped));
+        }
+        let id = created.id;
         if let Err(error) = self.docker.start_container(&id, None).await {
             // The reason it didn't start matters more than a failed cleanup.
-            let _ = self.stop_and_remove(&id).await;
+            let _ = self.force_remove(&id).await;
             return Err(error.into());
         }
         let checked = match self.docker.inspect_container(&id, None).await {
@@ -286,7 +302,8 @@ impl Engine {
         match checked {
             Ok(port) => Ok(Started { id, port }),
             Err(error) => {
-                self.stop_and_remove(&id).await?;
+                // Force-remove without waiting for the stop grace period, and keep the main error.
+                let _ = self.force_remove(&id).await;
                 Err(error)
             }
         }
@@ -344,6 +361,7 @@ impl Engine {
             host_port: bindings.first().map_or(0, |(_, port)| *port),
             cap_drop: host.cap_drop.unwrap_or_default(),
             security_opt: host.security_opt.unwrap_or_default(),
+            init: host.init.unwrap_or(false),
             pids_limit: host.pids_limit.unwrap_or_default(),
             nano_cpus: host.nano_cpus.unwrap_or_default(),
             memory_bytes: host.memory.unwrap_or_default(),
@@ -392,6 +410,12 @@ impl Engine {
         {
             return Ok(());
         }
+        self.force_remove(container).await
+    }
+
+    /// Removes the container by force without waiting for it to stop. A container that's already
+    /// gone counts as removed.
+    async fn force_remove(&self, container: &str) -> Result<(), EngineError> {
         let remove = RemoveContainerOptionsBuilder::new()
             .force(true)
             .v(true)
@@ -434,6 +458,11 @@ async fn probe(
     let docker = Docker::connect_with_host(uri)?.negotiate_version().await?;
     let version = docker.version().await?;
     let info = docker.info().await?;
+    let rootless = info.security_options.as_deref().is_some_and(|options| {
+        options
+            .iter()
+            .any(|option| option.split(',').next() == Some("name=rootless"))
+    });
     let reported = Reported {
         components: version
             .components
@@ -459,6 +488,7 @@ async fn probe(
         ),
         version: version.version.unwrap_or_default(),
         mount_style: mount_paths.unwrap_or_else(|| default_style(os, kind)),
+        rootless,
         endpoint: uri.to_owned(),
         kind,
         reported,
@@ -509,6 +539,19 @@ fn published(container: &ContainerInspectResponse) -> Vec<(String, u16)> {
                 port.unwrap_or(0),
             )
         })
+        .collect()
+}
+
+/// Warnings from container creation that indicate the engine dropped a resource limit.
+fn limit_warnings(warnings: &[String]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|warning| {
+            let lower = warning.to_ascii_lowercase();
+            lower.contains("limitation discarded")
+                || lower.contains("resource limits are not supported")
+        })
+        .cloned()
         .collect()
 }
 
@@ -584,6 +627,7 @@ fn to_bollard(plan: &CreatePlan) -> ContainerCreateBody {
             mounts: Some(mounts),
             cap_drop: Some(owned(&plan.cap_drop)),
             security_opt: Some(owned(&plan.security_opt)),
+            init: Some(plan.init),
             pids_limit: Some(plan.pids_limit),
             nano_cpus: Some(plan.nano_cpus),
             memory: Some(plan.memory_bytes),

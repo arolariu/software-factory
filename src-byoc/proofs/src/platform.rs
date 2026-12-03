@@ -69,6 +69,8 @@ const NO_CAPABILITIES: &str = "0000000000000000";
 const NETWORK: &str = "factory-runner";
 const LOOPBACK: &str = "127.0.0.1";
 /// A session container's mounts, by their targets, and whether each is read-only.
+/// `init: true` injects `docker-init` / `catatonit` into the OCI spec rather than adding a user
+/// bind mount, so `inspect` still reports these three mounts alone.
 const MOUNTS: [(&str, bool); 3] = [
     ("/copilot-home", false),
     ("/loadout", true),
@@ -625,6 +627,7 @@ fn judge_inspected(verdict: &mut Verdict, inspected: Option<&Inspected>) {
     let Some(inspected) = inspected else {
         for key in [
             "capDrop",
+            "init",
             "memoryBytes",
             "mounts",
             "nanoCpus",
@@ -651,6 +654,12 @@ fn judge_inspected(verdict: &mut Verdict, inspected: Option<&Inspected>) {
         text(&inspected.security_opt.join(", ")),
         no_new_privileges,
         || "inspect doesn't show no-new-privileges".to_owned(),
+    );
+    verdict.require(
+        "init",
+        Evidence::Flag(inspected.init),
+        inspected.init,
+        || "inspect doesn't show init enabled".to_owned(),
     );
     for (key, what, value, expected) in [
         ("pidsLimit", "a PID limit", inspected.pids_limit, PIDS_LIMIT),

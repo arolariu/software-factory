@@ -318,6 +318,7 @@ fn inspected() -> Inspected {
         host_port: 49_153,
         cap_drop: vec!["ALL".to_owned()],
         security_opt: vec!["no-new-privileges".to_owned()],
+        init: true,
         pids_limit: 512,
         nano_cpus: 2_000_000_000,
         memory_bytes: 3 << 30,
@@ -406,6 +407,7 @@ fn proof_6_passes_when_the_container_is_hardened_and_found_again() {
             "engineVersion",
             "hostIp",
             "imageTag",
+            "init",
             "kind",
             "listedAfterRestart",
             "loadoutReadOnly",
@@ -441,6 +443,7 @@ fn proof_6_passes_when_the_container_is_hardened_and_found_again() {
         text("/copilot-home rw, /loadout ro, /workspace rw")
     );
     assert_eq!(receipt.evidence["memoryMax"], text("3221225472"));
+    assert_eq!(receipt.evidence["init"], Evidence::Flag(true));
     assert_eq!(receipt.evidence["pidsLimit"], Evidence::Number(512.0));
     assert_eq!(receipt.evidence["bindIoRatio"], Evidence::Number(1.5));
     assert_eq!(receipt.evidence["bindIoAcceptable"], Evidence::Flag(true));
@@ -515,6 +518,10 @@ fn proof_6_fails_when_inspect_shows_a_weaker_container() {
     weaker.host_ip = "0.0.0.0".to_owned();
     weaker.privileged = true;
     weaker.security_opt = Vec::new();
+    weaker.init = false;
+    weaker.pids_limit = 0;
+    weaker.memory_bytes = 0;
+    weaker.nano_cpus = 0;
     weaker.network_mode = "bridge".to_owned();
     weaker.mounts.push((
         "/var/run/docker.sock".to_owned(),
@@ -533,6 +540,10 @@ fn proof_6_fails_when_inspect_shows_a_weaker_container() {
         "0.0.0.0",
         "privileged",
         "no-new-privileges",
+        "init enabled",
+        "PID limit",
+        "memory limit",
+        "nano-CPUs",
         "bridge",
         "/var/run/docker.sock",
         "/loadout",
@@ -540,7 +551,15 @@ fn proof_6_fails_when_inspect_shows_a_weaker_container() {
     ] {
         assert!(reason.contains(named), "{named}: {reason}");
     }
+    assert_eq!(receipt.evidence["init"], Evidence::Flag(false));
     assert_eq!(receipt.evidence["privileged"], Evidence::Flag(true));
+
+    let missing = judge_6(&P6Observed {
+        inspected: None,
+        ..passing_6()
+    });
+    assert!(problem(&missing).contains("inspected"), "{missing:?}");
+    assert_eq!(missing.evidence["init"], Evidence::Missing);
 }
 
 #[test]

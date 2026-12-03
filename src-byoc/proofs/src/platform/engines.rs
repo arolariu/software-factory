@@ -188,7 +188,7 @@ impl<'a> ProofContainer<'a> {
             cpus: CPUS,
             memory_bytes: MEMORY_GIB * GIB,
             connection_token: connection_token(),
-            keep_id: user.is_some() && engine.kind() == EngineKind::Podman,
+            keep_id: user.is_some() && engine.kind() == EngineKind::Podman && engine.is_rootless(),
             user,
         };
         ctx.secrets.remember(&spec.connection_token);

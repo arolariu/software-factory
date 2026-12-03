@@ -37,7 +37,7 @@ pub struct ContainerSpec {
     /// container writes. `None` elsewhere, where the image's user, 10001, applies.
     pub user: Option<String>,
     /// Podman's `keep-id` user namespace, which maps `user` to the same host user. Set it for
-    /// Podman on Linux.
+    /// rootless Podman on Linux.
     pub keep_id: bool,
 }
 
@@ -84,6 +84,7 @@ pub struct CreatePlan {
     pub labels: BTreeMap<String, String>,
     pub cap_drop: Vec<&'static str>,
     pub security_opt: Vec<&'static str>,
+    pub init: bool,
     pub pids_limit: i64,
     pub nano_cpus: i64,
     pub memory_bytes: i64,
@@ -133,6 +134,7 @@ pub fn create_plan(spec: &ContainerSpec, style: MountPathStyle) -> Result<Create
         ]),
         cap_drop: vec!["ALL"],
         security_opt: vec!["no-new-privileges"],
+        init: true,
         pids_limit: PIDS_LIMIT,
         nano_cpus: (spec.cpus * 1e9).round() as i64,
         memory_bytes: i64::try_from(spec.memory_bytes).unwrap_or(i64::MAX),

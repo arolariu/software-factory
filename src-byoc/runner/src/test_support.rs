@@ -50,7 +50,7 @@ pub(crate) fn live_spec(engine: &Engine, data: &Path, image: &str) -> ContainerS
         cpus: settings.cpus(),
         memory_bytes: u64::from(settings.memory_gib()) * GIB,
         connection_token: Zeroizing::new(hex::encode(token)),
-        keep_id: user.is_some() && engine.kind() == EngineKind::Podman,
+        keep_id: user.is_some() && engine.kind() == EngineKind::Podman && engine.is_rootless(),
         user,
         session_id,
     }

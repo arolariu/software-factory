@@ -217,7 +217,7 @@ impl<'a> SessionRig<'a> {
             cpus: settings.cpus(),
             memory_bytes: u64::from(settings.memory_gib()) * GIB,
             connection_token: connection_token(),
-            keep_id: user.is_some() && engine.kind() == EngineKind::Podman,
+            keep_id: user.is_some() && engine.kind() == EngineKind::Podman && engine.is_rootless(),
             user,
         };
         ctx.secrets.remember(&spec.connection_token);

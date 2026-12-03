@@ -266,6 +266,33 @@ fn definition_hashes_are_distinct_hex() {
 }
 
 #[test]
+fn definition_hashes_match_the_pinned_contract() {
+    for tool in FactoryTool::ALL {
+        let expected = match tool {
+            FactoryTool::GetRunContext => {
+                "912e87cab50c56233f26ea225cb72c8d8b1d4d8f2dad691c8856216c1ace849e"
+            }
+            FactoryTool::SubmitPlan => {
+                "c195c14a079f2093880e1d3def30bda8db01f54aee6cbc8c889c394818ebb8c8"
+            }
+            FactoryTool::SubmitReview => {
+                "a62fae7509b7324f6bf3795715e3237d7ea86f4fe4220b776eceb9594d185f99"
+            }
+            FactoryTool::ReportProgress => {
+                "3cdaf7105c248ef75efa8110dd604b23f2423fe3f4c23ec680403ecb48a6f717"
+            }
+            FactoryTool::AskRequester => {
+                "cd4efda4dd8ac871606425f128f1065e1fc44437b92197e6c1e3be65ca86188c"
+            }
+            FactoryTool::ReportFinding => {
+                "9d78ce2e71975f43a0db0424058abde4e395d6b6402ffe851c3554736c7d1396"
+            }
+        };
+        assert_eq!(tool.definition_hash(), expected, "{tool:?}");
+    }
+}
+
+#[test]
 fn schemas_forbid_extra_properties() {
     for tool in FactoryTool::ALL {
         let mut objects = Vec::new();

@@ -80,12 +80,27 @@ impl Engine {
         let mut log = BuildLog::new(progress);
         while let Some(info) = build.next().await {
             match info {
-                Ok(info) => log.take(info.stream.as_deref().unwrap_or_default()),
+                Ok(info) => {
+                    log.take(info.stream.as_deref().unwrap_or_default());
+                    if let Some(message) = info
+                        .error_detail
+                        .and_then(|detail| detail.message)
+                        .filter(|message| !message.is_empty())
+                    {
+                        return Err(log.failed(message));
+                    }
+                }
                 Err(ApiError::DockerStreamError { error }) => return Err(log.failed(error)),
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(tag)
+        match self.client().inspect_image(&tag).await {
+            Ok(_) => Ok(tag),
+            Err(ApiError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Err(log.failed("the build ended without creating the image".to_owned())),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
