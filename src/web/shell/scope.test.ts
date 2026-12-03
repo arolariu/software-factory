@@ -12,6 +12,9 @@ const at = (path: string) => routeOf(url(path));
 
 it.each([
   ['/statistics?repo=rb', 'rb'],
+  ['/active-sessions?repository=rb', 'rb'],
+  ['/active-sessions?repo=ra&repository=rb', 'ra'],
+  ['/statistics?repository=rb', undefined],
   ['/connections/a/issues?state=open&repo=b%3A1', 'b:1'],
   ['/statistics?repo=', undefined],
   ['/statistics', undefined],
@@ -40,6 +43,8 @@ it.each([
   ['adds', '/statistics', 'rb', '/statistics?repo=rb'],
   ['replaces', '/statistics?repo=x', 'rb', '/statistics?repo=rb'],
   ['removes', '/statistics?repo=x', null, '/statistics'],
+  ['rewrites legacy repository on Active Sessions', '/active-sessions?repository=rb', 'rb', '/active-sessions?repo=rb'],
+  ['removes legacy repository on Active Sessions under All', '/active-sessions?repository=rb', null, '/active-sessions'],
   ['removes on a page the scope does not narrow', '/connections/a/issues?state=open&repo=x', 'ra', '/connections/a/issues?state=open'],
   ['encodes', '/statistics?repo=x', 'github:9', '/statistics?repo=github%3A9'],
 ] as const)('%s repo in the canonical URL of %s', (_, path, repoId, expected) => {

@@ -2,6 +2,7 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import Statistics from './Statistics.svelte';
+import { shellContext, type ShellPorts } from './shell/context.js';
 import './portal.css';
 
 let target: HTMLDivElement;
@@ -26,12 +27,14 @@ afterEach(async () => {
   }
 });
 
-function browse(path: string, handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
-  const previous = location.href;
+function browse(
+  path: string,
+  handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
+  shell?: Partial<ShellPorts>,
+) {
   history.replaceState(null, '', path);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => handler(url, init)));
-  try { app = mount(Statistics, { target }); }
-  finally { history.replaceState(null, '', previous); }
+  app = mount(Statistics, { target, ...(shell ? { context: shellContext(shell) } : {}) });
 }
 
 async function press(label: string) {
@@ -167,4 +170,32 @@ it('keeps column heads whole when a table is tight, without scrolling the page s
     expect(document.activeElement).toBe(wrap.element());
   }
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+});
+
+it('narrows the figures to the scoped repository', async () => {
+  const payload = {
+    activeTasks: 5, completed: 19, failed: 2, stopped: 3, draftPrs: 6,
+    credits: { measured: 40, unmeasuredTasks: 4 },
+    weekly: [{ weekStart: '2026-11-30', completed: 19, credits: 40 }],
+    repositories: [
+      { repoId: 'r-catalog', name: 'catalog-api', activeTasks: 2, completed: 11, stopped: 1, failed: 0, draftPrs: 4, credits: { measured: 24, unmeasuredTasks: 1 } },
+      { repoId: 'r-portal', name: 'portal', activeTasks: 3, completed: 8, stopped: 2, failed: 2, draftPrs: 2, credits: { measured: 16, unmeasuredTasks: 3 } },
+    ],
+    runs: { active: 2, completed: 5, deliveredPrs: 3, usage: { aiCredits: 41.2, premiumRequests: null, unmeasuredSessions: 0 } },
+  };
+  browse('/statistics', () => Response.json(payload), { scope: 'r-catalog', scopeName: 'catalog-api' });
+  await expect.element(page.getByText('catalog-api only', { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Weekly outcomes and team runs aren't split by repository, so they show under All repositories.", { exact: true })).toBeVisible();
+  expect([...target.querySelectorAll('dl div')].map((row) => row.textContent)).toEqual([
+    'Active tasks2', 'Completed11', 'Stopped1', 'Failed0', 'Draft PRs4',
+  ]);
+  expect(target.textContent).toContain('Measured credits: 24. 1 tasks have no recorded credits.');
+  expect(target.querySelector('table')).toBeNull();
+  expect(target.textContent).not.toContain('Team runs');
+  expect(target.textContent).not.toContain('Week starts:');
+
+  await unmount(app!);
+  browse('/statistics', () => Response.json(payload), { scope: 'r-missing', scopeName: 'other-repo' });
+  await expect.element(page.getByText('No statistics for this repository scope.', { exact: true })).toBeVisible();
+  expect(target.querySelector('dl')).toBeNull();
 });

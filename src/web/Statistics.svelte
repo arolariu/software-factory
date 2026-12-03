@@ -1,73 +1,93 @@
 <script lang="ts">
   import ReportFrame from './ReportFrame.svelte';
   import { readReport } from './report-read.svelte.js';
+  import { useShell } from './shell/context.js';
   import { pageTitles } from './shell/routes.js';
   const uid = $props.id();
+  const shell = useShell();
   const report = readReport<'statistics'>('/api/statistics', 'Statistics are unavailable. Try again later.');
   const stats = $derived(report.data);
+  const scopedRepo = $derived(shell.scope === null ? null : stats?.repositories.find((repo) => repo.repoId === shell.scope) ?? null);
+  const context = $derived(shell.scope !== null ? `${shell.scopeName ?? shell.scope} only` : 'All repositories');
 </script>
 
-<ReportFrame title={pageTitles.statistics} context="All repositories" {report}>
+<ReportFrame title={pageTitles.statistics} {context} {report}>
   {#if stats}
-    {@const weeks = stats.weekly.toSorted((left, right) => left.weekStart.localeCompare(right.weekStart))}
-    {@const largest = Math.max(1, ...stats.repositories.map((repo) => repo.completed))}
-    {@const range = weeks.map((week) => week.weekStart).slice(0, 1).concat(weeks.slice(-1).map((week) => week.weekStart)).join(' through ')}
-    <dl data-numeric>
-      <div><dt>Active tasks</dt><dd>{stats.activeTasks}</dd></div>
-      <div><dt>Completed</dt><dd>{stats.completed}</dd></div>
-      <div><dt>Stopped</dt><dd>{stats.stopped}</dd></div>
-      <div><dt>Failed</dt><dd>{stats.failed}</dd></div>
-      <div><dt>Draft PRs</dt><dd>{stats.draftPrs}</dd></div>
-    </dl>
-    <p class="muted">{`Measured credits: ${stats.credits.measured ?? 'Not measured'}. ${stats.credits.unmeasuredTasks} tasks have no recorded credits.`}</p>
-    {#if weeks.length}
-      <p class="muted">{`Week starts: ${range}`}</p>
-    {/if}
-    <div class="statistics-grid">
-    <!-- Scrollable table wrapper needs keyboard focus so overflowing columns can be scrolled without a pointer. -->
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="table-wrap" tabindex="0" role="region" aria-labelledby={`${uid}-weekly`}>
-    <table>
-      <caption id={`${uid}-weekly`}>Weekly outcomes</caption>
-      <thead><tr><th scope="col">Week</th><th scope="col">Completed</th><th scope="col">Credits</th></tr></thead>
-      <tbody>
-        {#each weeks as week (week.weekStart)}
-          <tr><th scope="row">{week.weekStart}</th><td>{week.completed ?? 'Not measured'}</td><td>{week.credits ?? 'Not measured'}</td></tr>
-        {/each}
-      </tbody>
-    </table>
-    </div>
-    {#if stats.repositories.length}
+    {#if shell.scope !== null}
+      {#if scopedRepo}
+        <dl data-numeric>
+          <div><dt>Active tasks</dt><dd>{scopedRepo.activeTasks}</dd></div>
+          <div><dt>Completed</dt><dd>{scopedRepo.completed}</dd></div>
+          <div><dt>Stopped</dt><dd>{scopedRepo.stopped}</dd></div>
+          <div><dt>Failed</dt><dd>{scopedRepo.failed}</dd></div>
+          <div><dt>Draft PRs</dt><dd>{scopedRepo.draftPrs}</dd></div>
+        </dl>
+        <p class="muted">{`Measured credits: ${scopedRepo.credits.measured ?? 'Not measured'}. ${scopedRepo.credits.unmeasuredTasks} tasks have no recorded credits.`}</p>
+        <p class="muted">Weekly outcomes and team runs aren't split by repository, so they show under All repositories.</p>
+      {:else}
+        <div class="state-panel"><p class="state-heading">No statistics for this repository scope.</p></div>
+      {/if}
+    {:else}
+      {@const weeks = stats.weekly.toSorted((left, right) => left.weekStart.localeCompare(right.weekStart))}
+      {@const largest = Math.max(1, ...stats.repositories.map((repo) => repo.completed))}
+      {@const range = weeks.map((week) => week.weekStart).slice(0, 1).concat(weeks.slice(-1).map((week) => week.weekStart)).join(' through ')}
+      <dl data-numeric>
+        <div><dt>Active tasks</dt><dd>{stats.activeTasks}</dd></div>
+        <div><dt>Completed</dt><dd>{stats.completed}</dd></div>
+        <div><dt>Stopped</dt><dd>{stats.stopped}</dd></div>
+        <div><dt>Failed</dt><dd>{stats.failed}</dd></div>
+        <div><dt>Draft PRs</dt><dd>{stats.draftPrs}</dd></div>
+      </dl>
+      <p class="muted">{`Measured credits: ${stats.credits.measured ?? 'Not measured'}. ${stats.credits.unmeasuredTasks} tasks have no recorded credits.`}</p>
+      {#if weeks.length}
+        <p class="muted">{`Week starts: ${range}`}</p>
+      {/if}
+      <div class="statistics-grid">
+      <!-- Scrollable table wrapper needs keyboard focus so overflowing columns can be scrolled without a pointer. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="table-wrap" tabindex="0" role="region" aria-labelledby={`${uid}-repositories`}>
-        <table>
-          <caption id={`${uid}-repositories`}>Repository outcomes</caption>
-          <thead><tr><th scope="col">Repository</th><th scope="col">Completed</th><th scope="col">Stopped</th><th scope="col">Failed</th><th scope="col">Draft PRs</th></tr></thead>
-          <tbody>
-            {#each stats.repositories as repo (repo.repoId)}
-              <tr>
-                <th scope="row">{repo.name}</th>
-                <td>{repo.completed} <meter aria-label={`Completed tasks for ${repo.name}`} min="0" max={largest} value={repo.completed}></meter></td>
-                <td>{repo.stopped}</td><td>{repo.failed}</td><td>{repo.draftPrs}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby={`${uid}-weekly`}>
+      <table>
+        <caption id={`${uid}-weekly`}>Weekly outcomes</caption>
+        <thead><tr><th scope="col">Week</th><th scope="col">Completed</th><th scope="col">Credits</th></tr></thead>
+        <tbody>
+          {#each weeks as week (week.weekStart)}
+            <tr><th scope="row">{week.weekStart}</th><td>{week.completed ?? 'Not measured'}</td><td>{week.credits ?? 'Not measured'}</td></tr>
+          {/each}
+        </tbody>
+      </table>
       </div>
-    {/if}
-    </div>
-    {#if stats.runs}
-      {@const runs = stats.runs}
-      {@const usage = runs.usage}
-      <section class="team-runs" aria-labelledby="team-runs-heading" data-numeric>
-        <h2 id="team-runs-heading">Team runs</h2>
-        <ul>
-          <li>{`Active ${runs.active} · Completed ${runs.completed}`}</li>
-          <li>{`Delivered PRs ${runs.deliveredPrs}`}</li>
-          <li>{`Credits ${usage.aiCredits ?? 'Not measured'}`}{#if usage.unmeasuredSessions}<span class="muted">{` (${usage.unmeasuredSessions} sessions not measured)`}</span>{/if}</li>
-          {#if usage.premiumRequests !== null}<li>{`Premium requests ${usage.premiumRequests}`}</li>{/if}
-        </ul>
-      </section>
+      {#if stats.repositories.length}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="table-wrap" tabindex="0" role="region" aria-labelledby={`${uid}-repositories`}>
+          <table>
+            <caption id={`${uid}-repositories`}>Repository outcomes</caption>
+            <thead><tr><th scope="col">Repository</th><th scope="col">Completed</th><th scope="col">Stopped</th><th scope="col">Failed</th><th scope="col">Draft PRs</th></tr></thead>
+            <tbody>
+              {#each stats.repositories as repo (repo.repoId)}
+                <tr>
+                  <th scope="row">{repo.name}</th>
+                  <td>{repo.completed} <meter aria-label={`Completed tasks for ${repo.name}`} min="0" max={largest} value={repo.completed}></meter></td>
+                  <td>{repo.stopped}</td><td>{repo.failed}</td><td>{repo.draftPrs}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      </div>
+      {#if stats.runs}
+        {@const runs = stats.runs}
+        {@const usage = runs.usage}
+        <section class="team-runs" aria-labelledby="team-runs-heading" data-numeric>
+          <h2 id="team-runs-heading">Team runs</h2>
+          <ul>
+            <li>{`Active ${runs.active} · Completed ${runs.completed}`}</li>
+            <li>{`Delivered PRs ${runs.deliveredPrs}`}</li>
+            <li>{`Credits ${usage.aiCredits ?? 'Not measured'}`}{#if usage.unmeasuredSessions}<span class="muted">{` (${usage.unmeasuredSessions} sessions not measured)`}</span>{/if}</li>
+            {#if usage.premiumRequests !== null}<li>{`Premium requests ${usage.premiumRequests}`}</li>{/if}
+          </ul>
+        </section>
+      {/if}
     {/if}
   {/if}
 </ReportFrame>

@@ -4,9 +4,9 @@ import type { Route } from './routes.js';
 export const scopeStorageKey = 'factory.scope';
 export type Connection = ApiDto<'connections'>['items'][number];
 
-// The repository a link asks for: a nonempty ?repo=.
-export function requestedScope(url: URL, _route: Route): string | undefined {
-  return url.searchParams.get('repo') || undefined;
+// The repository a link asks for: a nonempty ?repo=, or ?repository= on Active Sessions.
+export function requestedScope(url: URL, route: Route): string | undefined {
+  return url.searchParams.get('repo') || (route.page === 'active-sessions' ? url.searchParams.get('repository') : null) || undefined;
 }
 
 // The scope a page shows: a repository ID, or null for all repositories. `unknown` says a link asked for a repository that isn't
@@ -27,8 +27,10 @@ export function resolveScope({ route, requested, stored, connections }: {
 export function canonicalUrl(url: URL, route: Route, repoId: string | null): URL | null {
   const wanted = route.scoped ? repoId : null;
   const present = url.searchParams.getAll('repo');
-  if (wanted === null ? present.length === 0 : present.length === 1 && present[0] === wanted) return null;
+  const legacy = route.page === 'active-sessions' && url.searchParams.has('repository');
+  if (!legacy && (wanted === null ? present.length === 0 : present.length === 1 && present[0] === wanted)) return null;
   const canonical = new URL(url);
+  if (legacy) canonical.searchParams.delete('repository');
   if (wanted === null) canonical.searchParams.delete('repo');
   else canonical.searchParams.set('repo', wanted);
   return canonical;

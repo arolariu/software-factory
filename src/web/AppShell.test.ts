@@ -562,6 +562,13 @@ it('closes the narrow-window rail across the 768px breakpoint and restores focus
   await expect.element(overview).not.toBeVisible();
 });
 
+it('rewrites legacy ?repository= on Active Sessions to ?repo=', async () => {
+  show('/active-sessions?repository=rb', undefined, connected());
+  await expect.poll(where).toBe('/active-sessions?repo=rb');
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  expect(sessionStorage.getItem('factory.scope')).toBe('rb');
+});
+
 it('keeps a long repository name inside 320 CSS px', async () => {
   await page.viewport(320, 640);
   const name = 'catalog'.repeat(9).slice(0, 60);

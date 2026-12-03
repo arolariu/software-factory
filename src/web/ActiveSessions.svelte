@@ -5,9 +5,12 @@
   import { readPortal, requestVersion } from './portal-read.js';
   import { readReport } from './report-read.svelte.js';
   import ReportFrame from './ReportFrame.svelte';
+  import { useShell } from './shell/context.js';
   import { pageTitles } from './shell/routes.js';
   import { agentStatus, taskStatus } from './status/families.js';
   import StatusChip from './status/StatusChip.svelte';
+
+  const shell = useShell();
 
   type Session = ApiDto<'activeSessions'>['sessions'][number];
   const attention = ['waiting_input', 'needs_auth', 'needs_recovery'] as const;
@@ -20,7 +23,6 @@
   ]);
   const sections = [true, false] as const;
   const initial = new URLSearchParams(location.search);
-  let repository = $state(initial.get('repository') ?? '');
   let status = $state(initial.get('status') ?? '');
   let detail = $state<ApiDto<'task'>>();
   let taskId = $state('');
@@ -33,15 +35,18 @@
   const report = readReport<'activeSessions'>('/api/active-sessions', 'Active Sessions are unavailable. Try again later.', closeTask);
   const results = $derived(report.data);
   const repositories = $derived(new Map(results?.repositories.map((repo) => [repo.id, repo.name])));
-  const effectiveRepository = $derived(repositories.has(repository) ? repository : '');
   const effectiveStatus = $derived(states.some((state) => state === status) ? status : '');
-  const scoped = $derived((results?.sessions ?? []).filter((session) => !effectiveRepository || session.repoId === effectiveRepository));
+  const scopeLabel = $derived(shell.scope === null ? null : shell.scopeName ?? repositories.get(shell.scope) ?? shell.scope);
+  const scoped = $derived((results?.sessions ?? []).filter((session) =>
+    shell.scope === null || (repositories.has(shell.scope) && session.repoId === shell.scope)));
   const planApproval = (session: Session) => session.blocker === 'plan_approval';
   // Plans awaiting approval lead the attention group; other rows keep the server's order.
   const visible = $derived(scoped.filter((session) => !effectiveStatus || session.state === effectiveStatus)
     .toSorted((left, right) => Number(planApproval(right)) - Number(planApproval(left))));
   const counts = $derived(attention.map((state) => ({ state, count: scoped.filter((session) => session.state === state).length })));
   const isAttention = (session: Session) => planApproval(session) || attention.some((state) => state === session.state);
+  const otherAttention = $derived(shell.scope === null ? 0
+    : (results?.sessions ?? []).filter((session) => session.repoId !== shell.scope && isAttention(session)).length);
   const runHref = (connectionId: string, runId: string) =>
     `/connections/${encodeURIComponent(connectionId)}/runs?run=${encodeURIComponent(runId)}`;
   function clearCloud() {
@@ -60,12 +65,12 @@
   }
 
   function updateFilters() {
-    const query = new URLSearchParams({ repository: effectiveRepository, status: effectiveStatus });
-    for (const name of ['repository', 'status']) {
-      if (!query.get(name)) query.delete(name);
-    }
+    const query = new URLSearchParams(location.search);
+    if (effectiveStatus) query.set('status', effectiveStatus);
+    else query.delete('status');
     const search = query.toString();
-    history.replaceState(history.state, '', `/active-sessions${search ? `?${search}` : ''}`);
+    history.replaceState(history.state, '', `${location.pathname}${search ? `?${search}` : ''}`);
+    shell.locationChanged();
   }
 
   async function viewTask(id: string) {
@@ -129,8 +134,14 @@
   }
 </script>
 
-<ReportFrame title={pageTitles['active-sessions']} context="All repositories" {report}>
+<ReportFrame title={pageTitles['active-sessions']} context={scopeLabel !== null ? `${scopeLabel} only` : 'All repositories'} {report}>
   {#if results}
+    {#if otherAttention > 0}
+      <p class="notice other-attention">
+        {otherAttention === 1 ? '1 more needs you in other repositories.' : `${otherAttention} more need you in other repositories.`}
+        <button class="quiet-action" type="button" onclick={() => shell.setScope(null)}>Show all repositories</button>
+      </p>
+    {/if}
     <div class="attention" role="group" aria-label="Attention filters">
       {#each counts as { state, count } (state)}
         <button type="button" aria-pressed={effectiveStatus === state} class:question={state === 'waiting_input' && count > 0}
@@ -138,15 +149,6 @@
       {/each}
     </div>
     <div class="filters">
-      <div class="filter">
-        <label for="report-repository">Repository</label>
-        <select id="report-repository" bind:value={() => effectiveRepository, (value) => { repository = value; updateFilters(); }}>
-          <option value="">All repositories</option>
-          {#each results.repositories as repo (repo.id)}
-            <option value={repo.id}>{repo.name}</option>
-          {/each}
-        </select>
-      </div>
       <div class="filter">
         <label for="report-status">Status</label>
         <select id="report-status" bind:value={() => effectiveStatus, (value) => { status = value; updateFilters(); }}>
@@ -227,7 +229,7 @@
 </ReportFrame>
 
 <style>
-  .attention, .filters, .session { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; min-width: 0; }
+  .attention, .filters, .session, .other-attention { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; min-width: 0; }
   .filter { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; min-width: 0; }
   .filter select { min-width: 0; }
   .filter label { color: var(--muted); font-weight: 600; }

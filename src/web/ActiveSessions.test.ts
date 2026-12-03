@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import ActiveSessions from './ActiveSessions.svelte';
+import { shellContext, type ShellPorts } from './shell/context.js';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
@@ -26,12 +27,14 @@ afterEach(async () => {
   }
 });
 
-function browse(path: string, handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
-  const previous = location.href;
+function browse(
+  path: string,
+  handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
+  shell?: Partial<ShellPorts>,
+) {
   history.replaceState(null, '', path);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => handler(url, init)));
-  try { app = mount(ActiveSessions, { target }); }
-  finally { history.replaceState(null, '', previous); }
+  app = mount(ActiveSessions, { target, ...(shell ? { context: shellContext(shell) } : {}) });
 }
 
 async function press(label: string) {
@@ -87,7 +90,7 @@ it('shows scoped attention and keeps last-good sessions only for transient failu
   const cloud = vi.fn()
     .mockReturnValueOnce(Response.json({ state: 'completed', usage: { unit: 'ai_credits', amount: 0 } }))
     .mockReturnValueOnce(Response.json({ state: null }));
-  browse('/active-sessions?repository=r1', (url) => {
+  browse('/active-sessions', (url) => {
     if (url === '/api/tasks/a/cloud-status') return cloud() as Response;
     if (url === '/api/tasks/a') return Response.json({
       task: { state: 'waiting_input' }, pendingQuestion: { text: 'Which approach?' },
@@ -105,8 +108,9 @@ it('shows scoped attention and keeps last-good sessions only for transient failu
     });
     return calls === 2 ? new Response(null, { status: 503 })
       : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
-  });
+  }, { scope: 'r1', scopeName: 'Factory' });
   await vi.waitFor(() => expect(target.textContent).toContain('Answer me'));
+  await expect.element(page.getByText('Factory only', { exact: true })).toBeVisible();
   expect(target.textContent).not.toContain('Other repo');
   await press('Needs your answer 1');
   expect(target.textContent).not.toContain('Already running');
@@ -145,7 +149,7 @@ it('shows scoped attention and keeps last-good sessions only for transient failu
 
 it('recovers from invalid filters and does not describe a failed task read as successful', async () => {
   let taskReads = 0;
-  browse('/active-sessions?repository=unknown&status=unknown', (url) => {
+  browse('/active-sessions?status=unknown', (url) => {
     if (url === '/api/tasks/a') return taskReads++ === 0 ? new Response(null, { status: 503 })
       : Response.json({ task: { state: 'starting' }, pendingQuestion: null });
     return Response.json({
@@ -158,10 +162,58 @@ it('recovers from invalid filters and does not describe a failed task read as su
   await press('View task');
   await press('View task');
   await vi.waitFor(() => expect(target.textContent).toContain('State Starting'));
-  await page.getByLabelText('Repository').selectOptions('r1', { timeout: 1500 });
   expect(target.textContent).toContain('Untitled task');
-  await page.getByLabelText('Repository').selectOptions('');
+  await page.getByLabelText('Status').selectOptions('starting', { timeout: 1500 });
+  expect(location.search).toBe('?status=starting');
+  await page.getByLabelText('Status').selectOptions('');
   expect(location.search).toBe('');
+});
+
+it('points to work that needs you elsewhere', async () => {
+  const setScope = vi.fn();
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }, { id: 'r2', name: 'Other', provider: 'github' }],
+    sessions: [
+      { repoId: 'r1', workItemKey: '4', sessionId: 'b', owner: { kind: 'task', taskId: 'b' }, title: 'Running here', state: 'running' },
+      { repoId: 'r2', workItemKey: '1', sessionId: 'c', owner: { kind: 'task', taskId: 'c' }, title: 'Broken there', state: 'needs_recovery' },
+    ],
+  }), { scope: 'r1', scopeName: 'Factory', setScope });
+  await expect.element(page.getByText('1 more needs you in other repositories.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Show all repositories' }).click();
+  expect(setScope).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+it('pluralises when multiple sessions need you elsewhere, and handles an unlisted scope', async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [
+      { repoId: 'r1', workItemKey: '1', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'One', state: 'waiting_input' },
+      { repoId: 'r1', workItemKey: '2', sessionId: 'b', owner: { kind: 'task', taskId: 'b' }, title: 'Two', state: 'needs_auth' },
+    ],
+  }), { scope: 'r-other', scopeName: 'Elsewhere' });
+  await expect.element(page.getByText('2 more need you in other repositories.', { exact: false })).toBeVisible();
+  await expect.element(page.getByText('No active sessions in this repository scope.', { exact: true })).toBeVisible();
+});
+
+it('keeps the scope when the status filter changes', async () => {
+  const locationChanged = vi.fn();
+  browse('/active-sessions?repo=r1', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Answer me', state: 'waiting_input' }],
+  }), { scope: 'r1', scopeName: 'Factory', locationChanged });
+  await expect.element(page.getByText('Answer me', { exact: false })).toBeVisible();
+  await page.getByLabelText('Status').selectOptions('waiting_input');
+  expect(location.search).toBe('?repo=r1&status=waiting_input');
+  expect(locationChanged).toHaveBeenCalledTimes(1);
+});
+
+it('has no Repository filter', async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [],
+  }));
+  await expect.element(page.getByLabelText('Status')).toBeVisible();
+  expect(page.getByLabelText('Repository').elements()).toEqual([]);
 });
 
 it.each([200, 409, 403])('verifies a recorded outcome before changing the active list (%i)', async (status) => {
