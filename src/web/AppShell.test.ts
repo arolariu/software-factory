@@ -767,6 +767,67 @@ it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt
   await expect.element(picker()).toBeVisible();
 });
 
+it('summarises the connections and Copilot accounts in the rail foot', async () => {
+  const third = { ...catalog, id: 'c', repoId: 'rc', name: 'import-service', repositoryUrl: 'https://github.com/contoso/import-service' };
+  show('/settings/skills', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog, portal, third] });
+    if (url === '/api/copilot/accounts') {
+      return Response.json({ items: [{ id: 'cp1', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'active' }], defaultAccountId: 'cp1' });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(footer()?.textContent).toContain('3 repositories · 1 Copilot account'));
+
+  await unmount(app!);
+  show('/settings/skills', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog, portal, third] });
+    return new Response(null, { status: 503 });
+  });
+  await vi.waitFor(() => expect(footer()?.textContent).toContain('3 repositories'));
+  expect(footer()?.textContent).not.toContain('Copilot');
+
+  await unmount(app!);
+  show('/settings/skills');
+  await tick();
+  expect(footer()?.querySelector('.summary')).toBeNull();
+});
+
+it('signs out through the account menu, stops access checks, and goes to Settings', async () => {
+  const logouts: (HeadersInit | undefined)[] = [];
+  show('/settings/skills', undefined, (url, init?: RequestInit) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'logout-tok' });
+    if (url === '/api/auth/logout') {
+      logouts.push(init?.headers);
+      return new Response(null, { status: 204 });
+    }
+    return new Response(null, { status: 401 });
+  });
+  const account = page.getByRole('button', { name: 'Account: Test User', exact: true });
+  await expect.element(account).toBeVisible();
+  await vi.waitFor(() => expect(footer()?.textContent).toContain('1 repository · 0 Copilot accounts'));
+  await account.click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await vi.waitFor(() => expect(logouts).toEqual([{ 'X-CSRF-Token': 'logout-tok' }]));
+  await expect.poll(where).toBe('/settings');
+  await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+  expect(footer()?.querySelector('.summary')).toBeNull();
+});
+
+it('shows an alert when signing out fails', async () => {
+  show('/settings/skills', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'logout-tok' });
+    if (url === '/api/auth/logout') return new Response(null, { status: 503 });
+    return new Response(null, { status: 401 });
+  });
+  await page.getByRole('button', { name: 'Account: Test User', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent("Sign out didn't go through. Try again.");
+});
+
 it('keeps a long repository name inside 320 CSS px', async () => {
   await page.viewport(320, 640);
   const name = 'catalog'.repeat(9).slice(0, 60);

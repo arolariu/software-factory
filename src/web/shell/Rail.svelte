@@ -4,8 +4,8 @@
   import { icons } from './icons.js';
   import { railEntries, type RailEntry, type RailId, type Route } from './routes.js';
 
-  const { route, hrefs, build, open, onClose }: {
-    route: Route; hrefs: Record<RailId, string>; build: ApiDto<'build'> | null; open: boolean; onClose: () => void;
+  const { route, hrefs, build, open, onClose, summary = null }: {
+    route: Route; hrefs: Record<RailId, string>; build: ApiDto<'build'> | null; open: boolean; onClose: () => void; summary?: string | null;
   } = $props();
   const uid = $props.id();
   const work = railEntries.filter((entry) => entry.group === 'work');
@@ -55,6 +55,7 @@
         <span>Build provenance unavailable</span>
       {/if}
     </div>
+    {#if summary}<p class="summary">{summary}</p>{/if}
   </footer>
 </div>
 {#if open}<div class="backdrop" aria-hidden="true" onclick={onClose}></div>{/if}
@@ -84,6 +85,7 @@
   footer { display: grid; gap: var(--space-1); margin-block-start: auto; padding: var(--space-2) var(--space-3); }
   .build-label { color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
   .build-details { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); color: var(--muted); font: var(--text-label)/1.4 var(--mono); overflow-wrap: anywhere; }
+  .summary { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-label); line-height: 1.4; }
   .backdrop { display: none; }
   @media (max-width: 767.98px) {
     .rail { display: none; }

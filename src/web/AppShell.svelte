@@ -9,10 +9,11 @@
   import Rail from './shell/Rail.svelte';
   import ScopePicker from './shell/ScopePicker.svelte';
   import TopBar from './shell/TopBar.svelte';
+  import AccountMenu from './shell/AccountMenu.svelte';
   import CommandPalette from './shell/CommandPalette.svelte';
   import Freshness from './shell/Freshness.svelte';
   import ShortcutsDialog from './shell/ShortcutsDialog.svelte';
-  import { accessProblem } from './portal-read.js';
+  import { accessProblem, readPortal } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { buildCommands, type Command } from './shell/commands.js';
   import { provideShell } from './shell/context.js';
@@ -48,6 +49,8 @@
     return Object.fromEntries(railEntries.map(({ id }) => [id, railHref(id, targets)])) as Record<RailId, string>;
   });
   let build = $state<ApiDto<'build'> | null>(null);
+  let me = $state<ApiDto<'me'> | null>(null);
+  let copilot = $state<ApiDto<'copilotAccounts'> | null>(null);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
@@ -56,9 +59,17 @@
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
   const commands = $derived(buildCommands({ hrefs, connections, scope }));
+  const summary = $derived.by(() => {
+    if (connections === null) return null;
+    const repos = connections.length === 1 ? '1 repository' : `${connections.length} repositories`;
+    if (copilot === null) return repos;
+    const accounts = copilot.items.length === 1 ? '1 Copilot account' : `${copilot.items.length} Copilot accounts`;
+    return `${repos} · ${accounts}`;
+  });
   const readKey = createKeyReader(() => shortcuts.mode);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
+  let signOutError = $state(false);
   let menu = $state<HTMLButtonElement>();
   let main: HTMLElement;
   let shownKey: string | undefined;
@@ -97,6 +108,28 @@
       const next = new Set(checking);
       next.delete(connectionId);
       checking = next;
+    }
+  }
+
+  async function signOut() {
+    if (!shellController || shellController.signal.aborted) return;
+    signOutError = false;
+    try {
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal);
+      const response = await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrfToken },
+        signal: shellController.signal,
+      });
+      if (!response.ok) throw new Error('Sign out failed');
+      me = null;
+      connections = null;
+      copilot = null;
+      stopAccessChecks?.();
+      stopAccessChecks = null;
+      navigation.go('/settings');
+    } catch {
+      if (!shellController.signal.aborted) signOutError = true;
     }
   }
 
@@ -184,6 +217,7 @@
       main.focus({ preventScroll: true });
       scopeOpen = false;
       unknownRepository = false;
+      signOutError = false;
     }
     shownKey = pageKey;
   });
@@ -209,6 +243,18 @@
     wide.addEventListener('change', syncWide);
     fetch('/api/build', { signal: controller.signal })
       .then(async (response) => { if (response.ok) build = await response.json(); })
+      .catch(() => {});
+    fetch('/api/me', { signal: controller.signal })
+      .then(async (response) => {
+        const body = response.ok ? await response.json() as Partial<ApiDto<'me'>> : null;
+        if (body?.user && typeof body.user.displayName === 'string') me = body as ApiDto<'me'>;
+      })
+      .catch(() => {});
+    fetch('/api/copilot/accounts', { signal: controller.signal })
+      .then(async (response) => {
+        const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
+        if (Array.isArray(body?.items)) copilot = body as ApiDto<'copilotAccounts'>;
+      })
       .catch(() => {});
     // Any answer but a list of connections leaves them unknown.
     fetch('/api/connections', { signal: controller.signal })
@@ -241,7 +287,7 @@
 
 <div class="shell">
   <a class="skip" href="#workspace">Skip to workspace</a>
-  <Rail {route} {hrefs} {build} open={railOpen} onClose={closeRail} />
+  <Rail {route} {hrefs} {build} {summary} open={railOpen} onClose={closeRail} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
       <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
@@ -255,11 +301,15 @@
     {/snippet}
     {#snippet end()}
       <Freshness {freshness} />
+      <AccountMenu {me} {copilot} onSignOut={signOut} />
     {/snippet}
   </TopBar>
   <CommandPalette bind:open={paletteOpen} {commands} onRun={runCommand} />
   <ShortcutsDialog bind:open={shortcutsOpen} />
   <main id="workspace" tabindex="-1" bind:this={main}>
+    {#if signOutError}
+      <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
+    {/if}
     {#if unknownRepository}
       <p class="notice" role="status">That link's repository isn't one of your connections, so all repositories are shown.</p>
     {/if}
