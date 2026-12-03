@@ -49,7 +49,7 @@ Every state shows in one of nine status families, with colour and words:
 - An unverified or unrecognized state is Unknown: a dashed outline and muted ink, never amber and never a raw code.
 - A held run's family follows its pending items, so its chip, its Runs group, Needs you and the needs-you pill always agree. Any decision makes it Needs your decision; otherwise any action makes it Needs your action; with neither, it's Waiting, because only someone else can move it.
 - Each held run's reason maps to a family, one line of words and one way out, so a reason is never amber by default and never shows as a raw code.
-- A ready pull request that blocks nothing stays Ready and out of Needs you.
+- A run's ready pull request stays Ready and out of Needs you, to be reviewed and merged on GitHub at the team's pace.
 - Stale, unavailable and empty remain distinct states.
 - Chip ink reaches 4.5:1 on its fill, and marks that carry meaning reach 3:1. Shape and words carry state as well as colour.
 
