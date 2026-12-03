@@ -12,6 +12,7 @@
   import RunLaunch from './runs/RunLaunch.svelte';
   import { readRuns } from './runs/run-api.js';
   import { useShell } from './shell/context.js';
+  import { listKeys } from './shell/keys.js';
   import PageHeader from './shell/PageHeader.svelte';
   import { viewTitles } from './shell/routes.js';
 
@@ -338,13 +339,13 @@
         {#if kind === 'issues'}<span>Author</span><span>Opened</span><span>Assigned to</span>
         {:else}<span>Branch</span><span>Details</span><span>Checks</span>{/if}
       </div>
-      <ul class="records compact-list" aria-label="Repository records">
+      <ul class="records compact-list" aria-label="Repository records" use:listKeys>
         {#each snapshot.items as row (row.key)}
           <li class:expanded={expanded === row.key}>
             <div class="row" class:issue-columns={kind === 'issues'}>
               <span class="record-ref" id={`${uid}-ref-${row.key}`}>{`#${row.key}`}</span>
               {#if 'sourceBranch' in row}
-                <a class="pr-title" href={row.url} target="_blank" rel="noreferrer">{row.title}</a>
+                <a class="pr-title" data-row-primary href={row.url} target="_blank" rel="noreferrer">{row.title}</a>
                 <span class="meta">{`${row.sourceBranch} to ${row.targetBranch}`}</span>
                 <div class="badges">
                   <span class="chip">{origins[row.origin]}</span>
@@ -354,7 +355,7 @@
                 <span class="meta" data-numeric>{row.checks?.total == null ? 'Checks unavailable' : row.checks.total === 0 ? 'No checks' : `${row.checks.passed}/${row.checks.total} passed`}</span>
               {:else}
                 {@const block = runBlock(row)}
-                <button class="title" type="button" aria-expanded={expanded === row.key} onclick={() => void openIssue(repo, row.key)}>
+                <button class="title" data-row-primary type="button" aria-expanded={expanded === row.key} onclick={() => void openIssue(repo, row.key)}>
                   <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
                   <span id={`${uid}-issue-${row.key}`}>{row.title}</span>
                 </button>

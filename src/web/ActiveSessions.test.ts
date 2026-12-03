@@ -233,6 +233,24 @@ it('shows coverage notes under All and replaces the empty state when narrowed to
   expect(target.textContent).not.toContain('No active sessions in this repository scope.');
 });
 
+it('moves focus between session rows with J and K', async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    unchecked: [],
+    sessions: [
+      { repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'First task', state: 'waiting_input' },
+      { repoId: 'r1', workItemKey: '4', sessionId: 'b', owner: { kind: 'task', taskId: 'b' }, title: 'Second task', state: 'waiting_input' },
+    ],
+  }));
+  const buttons = page.getByRole('button', { name: 'View task' });
+  await expect.element(buttons.first()).toBeVisible();
+  (buttons.nth(0).element() as HTMLElement).focus();
+  await userEvent.keyboard('j');
+  await expect.element(buttons.nth(1)).toHaveFocus();
+  await userEvent.keyboard('k');
+  await expect.element(buttons.nth(0)).toHaveFocus();
+});
+
 it.each([200, 409, 403])('verifies a recorded outcome before changing the active list (%i)', async (status) => {
   let recorded = false;
   const updates = vi.fn((_options: RequestInit) => {

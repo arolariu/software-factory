@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest';
-import { createKeyReader, sequenceTimeout, shortcutLabel, type KeyInput } from './keys.js';
+import { expect, it, vi } from 'vitest';
+import { createKeyReader, listKeys, sequenceTimeout, shortcutLabel, type KeyInput } from './keys.js';
 import type { ShortcutMode } from './preferences.svelte.js';
 
 const press = (code: string, overrides: Partial<KeyInput> = {}): KeyInput => ({
@@ -103,4 +103,75 @@ it.each([
   ['/', 'modifier', 'Alt /'],
 ] as [('/' | 'R' | 'G' | '?'), ShortcutMode, string | null][])('labels %s in %s mode as %s', (key, mode, expected) => {
   expect(shortcutLabel(key, mode)).toBe(expected);
+});
+
+it('moves focus across list rows with J/K, collapses expanded rows on Escape, and ignores inputs and modifiers', () => {
+  const ul = document.createElement('ul');
+  ul.tabIndex = -1;
+  const toggles: ReturnType<typeof vi.fn>[] = [];
+  const buttons: HTMLButtonElement[] = [];
+  for (let i = 0; i < 3; i++) {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.setAttribute('data-row-primary', '');
+    button.textContent = `Row ${i + 1}`;
+    const clicked = vi.fn();
+    button.addEventListener('click', clicked);
+    li.append(button);
+    if (i === 1) {
+      const input = document.createElement('input');
+      li.append(input);
+    }
+    ul.append(li);
+    buttons.push(button);
+    toggles.push(clicked);
+  }
+  document.body.append(ul);
+  const action = listKeys(ul);
+  try {
+    const fire = (target: Element, key: string, init: KeyboardEventInit = {}) =>
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+
+    // From the list itself, J focuses the first row and K the last.
+    ul.focus();
+    fire(ul, 'j');
+    expect(document.activeElement).toBe(buttons[0]);
+    ul.focus();
+    fire(ul, 'k');
+    expect(document.activeElement).toBe(buttons[2]);
+    // At the end, J stays on the last row.
+    fire(buttons[2]!, 'j');
+    expect(document.activeElement).toBe(buttons[2]);
+    // K moves up, stopping at the first row.
+    fire(buttons[2]!, 'k');
+    expect(document.activeElement).toBe(buttons[1]);
+    fire(buttons[1]!, 'k');
+    expect(document.activeElement).toBe(buttons[0]);
+    fire(buttons[0]!, 'k');
+    expect(document.activeElement).toBe(buttons[0]);
+    // J moves down to the second row.
+    fire(buttons[0]!, 'j');
+    expect(document.activeElement).toBe(buttons[1]);
+
+    // Escape collapses an expanded row and focuses its control.
+    buttons[1]!.setAttribute('aria-expanded', 'true');
+    const input = ul.querySelector('input')!;
+    const inner = document.createElement('button');
+    buttons[1]!.parentElement!.append(inner);
+    inner.focus();
+    fire(inner, 'Escape');
+    expect(toggles[1]).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(buttons[1]);
+
+    // J typed in an input inside a row, and Alt+J, do nothing.
+    input.focus();
+    fire(input, 'j');
+    expect(document.activeElement).toBe(input);
+    buttons[0]!.focus();
+    fire(buttons[0]!, 'j', { altKey: true });
+    expect(document.activeElement).toBe(buttons[0]);
+  } finally {
+    action.destroy();
+    ul.remove();
+  }
 });

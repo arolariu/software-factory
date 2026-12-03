@@ -6,6 +6,7 @@
   import { usageText, workModeText } from './labels.js';
   import { readRuns } from './run-api.js';
   import RunView from './RunView.svelte';
+  import { listKeys } from '../shell/keys.js';
 
   type Row = ApiDto<'runs'>['items'][number];
 
@@ -53,12 +54,12 @@
 
 <div class="active-runs">
   {#if rows.length}
-    <ul class="runs compact-list" aria-label="Active runs">
+    <ul class="runs compact-list" aria-label="Active runs" use:listKeys>
       {#each rows as row (row.runId)}
         {@const open = expanded === row.runId}
         <li class:expanded={open}>
           <div class="row">
-            <button class="title" id={`${uid}-${row.runId}`} type="button" aria-expanded={open}
+            <button class="title" data-row-primary id={`${uid}-${row.runId}`} type="button" aria-expanded={open}
               onclick={() => { expanded = open ? null : row.runId; }}>
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
               <span>{`#${row.workItemKey} ${row.title}`}</span>

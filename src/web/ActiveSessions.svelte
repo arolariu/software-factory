@@ -7,6 +7,7 @@
   import ReportFrame from './ReportFrame.svelte';
   import Coverage from './shell/Coverage.svelte';
   import { useShell } from './shell/context.js';
+  import { listKeys } from './shell/keys.js';
   import { pageTitles } from './shell/routes.js';
   import { agentStatus, taskStatus } from './status/families.js';
   import StatusChip from './status/StatusChip.svelte';
@@ -176,7 +177,7 @@
         {@const rows = visible.filter((session) => isAttention(session) === priority)}
         {#if rows.length}
           <h2>{priority ? 'Needs attention' : 'Other sessions'}</h2>
-          <ul class="compact-list">
+          <ul class="compact-list" use:listKeys>
             {#each rows as session (session.sessionId)}
               {@const owner = session.owner}
               {@const task = owner.kind === 'task' ? owner.taskId : undefined}
@@ -191,9 +192,9 @@
                   {#if blocker}<StatusChip status={{ family: 'decision', label: blocker }} />{/if}
                   {#if session.issueUrl}<a href={session.issueUrl}>View issue</a>{/if}
                   {#if task !== undefined}
-                    <button type="button" aria-expanded={taskId === task} onclick={() => void viewTask(task)}>View task</button>
+                    <button type="button" data-row-primary aria-expanded={taskId === task} onclick={() => void viewTask(task)}>View task</button>
                   {:else if owner.kind === 'run' && session.connectionId}
-                    <a class="control-link" href={runHref(session.connectionId, owner.runId)}>{planApproval(session) ? 'Review plan' : 'View run'}</a>
+                    <a class="control-link" data-row-primary href={runHref(session.connectionId, owner.runId)}>{planApproval(session) ? 'Review plan' : 'View run'}</a>
                   {/if}
                 </div>
                 {#if task !== undefined && taskId === task}

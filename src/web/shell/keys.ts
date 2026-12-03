@@ -88,3 +88,30 @@ export function shortcutLabel(key: '/' | 'R' | 'G' | '?', mode: ShortcutMode): s
   if (mode === 'off') return null;
   return mode === 'modifier' ? `Alt ${key}` : key;
 }
+
+export function listKeys(node: HTMLElement): { destroy(): void } {
+  function onKeydown(event: KeyboardEvent) {
+    if (event.ctrlKey || event.metaKey || event.altKey || isEditable(event.target)) return;
+    const rows = [...node.children].filter((child): child is HTMLLIElement => child.tagName === 'LI');
+    if (!rows.length) return;
+    const currentRow = event.target instanceof Element ? rows.find((row) => row.contains(event.target as Node)) : undefined;
+    const key = event.key.toLowerCase();
+    if (key === 'j' || key === 'k') {
+      event.preventDefault();
+      const index = currentRow ? rows.indexOf(currentRow) : -1;
+      const next = index === -1
+        ? (key === 'j' ? 0 : rows.length - 1)
+        : Math.min(rows.length - 1, Math.max(0, index + (key === 'j' ? 1 : -1)));
+      rows[next]?.querySelector<HTMLElement>('[data-row-primary]')?.focus();
+    } else if (event.key === 'Escape' && currentRow) {
+      const expanded = currentRow.querySelector<HTMLElement>('[aria-expanded="true"]');
+      if (expanded) {
+        event.preventDefault();
+        expanded.click();
+        expanded.focus();
+      }
+    }
+  }
+  node.addEventListener('keydown', onKeydown);
+  return { destroy() { node.removeEventListener('keydown', onKeydown); } };
+}

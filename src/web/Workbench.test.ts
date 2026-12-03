@@ -814,6 +814,32 @@ it('reports synced, stale, unavailable, and null freshness to the shell', async 
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'unavailable' }));
 });
 
+it('moves through issues with J and K, and Esc closes the open one', async () => {
+  const second = { ...issue, key: '43', title: 'Index search' };
+  browse('/connections/r.1/issues?state=open', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue, second]));
+    if (url.endsWith('/issues/43')) return Response.json({
+      issue: second, description: { format: 'text', content: 'Build an index' }, comments: [], task: null,
+    });
+    return new Response(null, { status: 404 });
+  });
+  const firstBtn = page.getByRole('button', { name: 'Document startup' });
+  const secondBtn = page.getByRole('button', { name: 'Index search' });
+  await expect.element(firstBtn).toBeVisible();
+  (firstBtn.element() as HTMLElement).focus();
+  await userEvent.keyboard('j');
+  await expect.element(secondBtn).toHaveFocus();
+  await userEvent.keyboard(' ');
+  await expect.element(secondBtn).toHaveAttribute('aria-expanded', 'true');
+  await expect.element(page.getByText('Build an index')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(secondBtn).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(secondBtn).toHaveFocus();
+  await userEvent.keyboard('k');
+  await expect.element(firstBtn).toHaveFocus();
+});
+
 it('keeps Sync tracking when switching repository panes with the keyboard', async () => {
   const receipt = Promise.withResolvers<Response>();
   browse('/', (url) => {
