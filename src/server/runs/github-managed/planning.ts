@@ -146,10 +146,12 @@ async function accept(ctx: PhaseContext, pull: PullInfo, plan: Plan): Promise<vo
   });
 }
 
-// Whether the session changed plan.md since the head its request was reserved at. A comparison that GitHub can't list in full
-// can't tell, so it doesn't hold the plan back.
+// Whether plan.md changed since the last revision was read (falling back to the request row's head when no revision has one).
+// Comparing from the last revision lets a retry accept a plan that a late session already updated. A comparison that GitHub
+// can't list in full can't tell, so it doesn't hold the plan back.
 async function planChanged(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<boolean> {
-  const { files, complete } = await ctx.ports.github.compare(row.headSha as string, pull.headSha);
+  const base = ctx.store.revisions(ctx.run.id).at(-1)?.headSha ?? (row.headSha as string);
+  const { files, complete } = await ctx.ports.github.compare(base, pull.headSha);
   const { plan } = documentPaths(ctx.run.parentIssueNumber);
   return !complete || files.some(({ path, previousPath }) => path === plan || previousPath === plan);
 }
@@ -159,7 +161,8 @@ async function planChanged(ctx: PhaseContext, row: SessionRecord, pull: PullInfo
 // run is planning with its correction used, nextMention names the fix, so the fix keeps its subject while it waits to be
 // posted.
 async function conclude(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<void> {
-  const { run, store } = ctx;
+  const { store } = ctx;
+  const run = store.run(ctx.run.id) as RunRecord;
   if ((row.pendingTurnId as string).startsWith('mention:revise:') && !(await planChanged(ctx, row, pull))) {
     return giveUp(ctx, row, 'PLAN_UNCHANGED', null);
   }

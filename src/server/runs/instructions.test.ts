@@ -294,7 +294,10 @@ it('starts every mention with @copilot and mentions no one else', () => {
     reviseMention({ issueNumber: 42, feedback: `${feedback} ${encodedMentions}` }),
     implementMention({ issueNumber: 42, piece: hostile }),
     reviewMention({ issueNumber: 42, piece: hostile, path: reviewPath(42, 'p2', 1) }),
-    fixMention({ issueNumber: 42, piece: hostile, findings: [finding], failingChecks: [{ name: '@y', url: null }] }),
+    fixMention({
+      issueNumber: 42, piece: hostile, path: reviewPath(42, 'p2', 1), findings: [finding], failingChecks: [{ name: '@y', url: null }],
+    }),
+    fixMention({ issueNumber: 42, piece: hostile, path: `${reviewPath(42, 'p2', 1)} @z`, findings: [], failingChecks: [] }),
   ];
   for (const text of mentions) {
     expect(text.startsWith('@copilot ')).toBe(true);
@@ -329,7 +332,9 @@ it('tells the reviewer which file to write and to change nothing else', () => {
 });
 
 it('lists findings as untrusted data and names the failing checks', () => {
-  const text = fixMention({ issueNumber: 42, piece, findings, failingChecks: checks });
+  const path = reviewPath(42, 'p2', 1);
+  const text = fixMention({ issueNumber: 42, piece, path, findings, failingChecks: checks });
+  expect(text).toContain('as reported below.');
   expect(text).toContain('<untrusted-data source="review-findings">');
   expect(JSON.parse(fenced('review-findings', text))).toEqual(findings);
   expect(JSON.parse(fenced('plan-piece', text))).toEqual(pieceData(piece));
@@ -337,6 +342,11 @@ it('lists findings as untrusted data and names the failing checks', () => {
     'These checks failed:\n- `build`: <https://github.com/octo/imports/actions/runs/9>\n- `@\u200bocto/lint &\u200b#64;octo`\n- `deploy`');
   expect(text).toContain("Don't change anything in `docs/plans/issue-42/`");
   expect(text).toContain('Keep the pull request a draft.');
+
+  // When changes were requested with no listed findings and no failing checks, point Copilot to the review file instead.
+  const withoutList = fixMention({ issueNumber: 42, piece, path, findings: [], failingChecks: [] });
+  expect(withoutList).toContain(`following the review in \`${path}\`.`);
+  expect(withoutList).not.toContain('as reported below');
 });
 
 it('names each plan and review problem in a short note for the developer', () => {

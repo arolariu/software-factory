@@ -482,6 +482,35 @@ it('a retry after the take-up limit waits for a late session to end before askin
   expect(planner()).toMatchObject({ pendingTurnId: 'mention:revise:3', createdAt: clock.now });
 });
 
+it('accepts a revision already applied by a late session without looping on PLAN_UNCHANGED', async () => {
+  const { clock, ports, run, store, tick, current, planned, work, head, requestChanges, retryPlanning } = fixture();
+  await planned();
+  requestChanges('Leave paging for later.');
+  await tick();
+  clock.now += takeUpMs;
+  await tick();
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+
+  // A late session commits the revised plan before the developer retries planning.
+  clock.now += 60_000;
+  const late = ports.copilot.newTask(43, 'in_progress');
+  ports.copilot.commit(43, { [planPath]: planDocument(revised) });
+  ports.copilot.task(late, 'idle');
+
+  // On retry, Copilot sees the feedback is already applied and makes no further commit, yet the plan changed since revision 1.
+  clock.now += 60_000;
+  retryPlanning();
+  await tick();
+  const retryTask = ports.copilot.newTask(43, 'in_progress');
+  await tick();
+  await work(retryTask);
+  expect(store.revisions(run.id)).toEqual([
+    expect.objectContaining({ revision: 1, plan }),
+    expect.objectContaining({ revision: 2, plan: revised, headSha: head(), outsideFiles: 0 }),
+  ]);
+  expect(current()).toMatchObject({ state: 'awaiting_approval', attentionCode: null, pendingFeedback: null });
+});
+
 it('accepts a plan fixed by hand before Copilot was asked to fix it', async () => {
   const { clock, effects, ports, run, store, tick, current, planner, planned } = fixture();
   // GitHub rate-limits the request to fix the missing plan, so it waits to be posted.

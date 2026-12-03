@@ -251,7 +251,7 @@ it('asks Copilot to fix the findings with a round left, then reviews again', asy
   await tick();
   const subject = 'mention:fix:a:1';
   expect(posted(subject)).toEqual([
-    `${fixMention({ issueNumber: 42, piece: pieceA, findings, failingChecks: [] })}\n\n${marker(run.id, subject)}`,
+    `${fixMention({ issueNumber: 42, piece: pieceA, path: reviewPath(42, 'a', 1), findings, failingChecks: [] })}\n\n${marker(run.id, subject)}`,
   ]);
   expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checksWaitStartedAt: null, blocker: null });
   expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'followed_up', counted: true, verdict: changes })]);
@@ -277,7 +277,7 @@ it('treats failing checks with a round left as a fix round that names them', asy
   const subject = 'mention:fix:a:1';
   const failingChecks = [{ name: 'lint', url: 'https://github.com/org/repo/runs/5' }];
   expect(posted(subject)).toEqual([
-    `${fixMention({ issueNumber: 42, piece: pieceA, findings: [], failingChecks })}\n\n${marker(run.id, subject)}`,
+    `${fixMention({ issueNumber: 42, piece: pieceA, path: reviewPath(42, 'a', 1), findings: [], failingChecks })}\n\n${marker(run.id, subject)}`,
   ]);
   expect(posted(subject)[0]).toContain('lint');
   expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checks: 'failed', checksPassed: 1, checksTotal: 2 });

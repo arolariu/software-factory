@@ -376,14 +376,15 @@ export function reviewMention(input: { issueNumber: number; piece: PlanPiece; pa
 }
 
 export function fixMention(input: {
-  issueNumber: number; piece: PlanPiece; findings: Finding[]; failingChecks: FailingCheck[];
+  issueNumber: number; piece: PlanPiece; path: string; findings: Finding[]; failingChecks: FailingCheck[];
 }): string {
-  const { issueNumber, piece, findings, failingChecks } = input;
+  const { issueNumber, piece, path, findings, failingChecks } = input;
+  const reported = revisionParts(findings, failingChecks);
+  const target = reported.length > 0 ? 'as reported below.' : `following the review in ${code(inert(path))}.`;
   return mention(
-    `Fix piece ${pieceName(piece)} of the plan in \`${documentPaths(issueNumber).plan}\`, in this pull request, ` +
-      'as reported below.',
+    `Fix piece ${pieceName(piece)} of the plan in \`${documentPaths(issueNumber).plan}\`, in this pull request, ${target}`,
     ...pieceData(piece),
-    ...revisionParts(findings, failingChecks),
+    ...reported,
     codeRules(issueNumber),
   );
 }

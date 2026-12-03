@@ -183,9 +183,10 @@ async function requestFix(ctx: PhaseContext, piece: PieceRecord, round: Reviewed
   failingChecks: Checks['failing']): Promise<void> {
   const { run, store } = ctx;
   const { findings } = round.verdict;
+  const path = reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt);
   const posted = await mention(ctx, pull, {
     role: 'implementer', pieceId: piece.pieceId, subject: fixSubject(piece, round),
-    body: fixMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece), findings, failingChecks }),
+    body: fixMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece), path, findings, failingChecks }),
   });
   if (posted.status === 'failed') {
     // The round ends with its refused fix. Retry piece implements the piece again, and its next review waits for its own
