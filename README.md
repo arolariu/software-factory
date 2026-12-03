@@ -2,6 +2,13 @@
 
 A light, desktop-first portal for repository triage and Copilot task tracking. The Svelte workbench and its [Fastify API](docs/superpowers/specs/2026-11-26-internal-api-design.md) run in one Linux container. After signing in and connecting a repository, open the home page, choose the repository, and select **Sync** to load issues and pull requests. Task execution and repository writes remain disabled.
 
+The design records are:
+
+- the [architecture diagrams](docs/architecture/README.md);
+- the [architecture decision records](docs/adr/);
+- the [UI/UX vision](docs/ux/ui-ux-vision.md);
+- the [glossary](GLOSSARY.md).
+
 ## Run locally
 
 Use Node **24.22.3**, npm **12.2.3**, and the approved npm registry configured outside the repository. The build needs Bash (Git Bash on Windows); if running these commands from PowerShell, make sure Git Bash is available ahead of the Windows WSL `bash.exe` shim on `PATH`. Use `--ignore-scripts` to avoid native install hooks; the pinned SQLite package bundles its native binary.
