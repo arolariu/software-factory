@@ -183,7 +183,7 @@ export function createTaskReads(db: SQLite.Database, cursorKey: Uint8Array, read
       const rows = byRequester.all(requester.id).filter((row) => connectionIds.has(row.connection_id));
       return {
         ...outcomes(rows), weekly: weeklyOutcomes(rows),
-        repositories: visible.map(({ id }) => ({ repoId: id, ...outcomes(rows.filter((row) => row.repo_id === id)) })),
+        repositories: visible.map(({ id, name }) => ({ repoId: id, name, ...outcomes(rows.filter((row) => row.repo_id === id)) })),
       };
     }),
   };

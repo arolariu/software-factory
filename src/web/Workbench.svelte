@@ -5,6 +5,7 @@
   import { marked } from 'marked';
   import type { ApiDto } from '../shared/api/schemas.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from './portal-read.js';
+  import When from './format/When.svelte';
   import IssueTaskLaunch, { type StartAttempt } from './IssueTaskLaunch.svelte';
   import ActiveRuns from './runs/ActiveRuns.svelte';
   import { reasonText } from './runs/labels.js';
@@ -303,7 +304,7 @@
     </div>
     {#if syncNote}<p class="notice" role="status">{syncNote}</p>{/if}
     {#if snapshot?.fetchedAt}
-      <p class="freshness">{snapshot.freshness === 'stale' ? 'Stale snapshot' : 'Last synced'}: <time datetime={snapshot.fetchedAt}>{snapshot.fetchedAt.replace('T', ' ').slice(0, 19)} UTC</time></p>
+      <p class="freshness">{snapshot.freshness === 'stale' ? 'Stale snapshot' : 'Last synced'}: <When at={snapshot.fetchedAt} ago /></p>
     {/if}
     {#if kind === 'runs'}
       {#if runsOffered.get(repo.id) === false}
@@ -320,7 +321,7 @@
         {#if kind === 'issues'}<span>Author</span><span>Opened</span><span>Assigned to</span>
         {:else}<span>Branch</span><span>Details</span><span>Checks</span>{/if}
       </div>
-      <ul class="records" aria-label="Repository records">
+      <ul class="records compact-list" aria-label="Repository records">
         {#each snapshot.items as row (row.key)}
           <li class:expanded={expanded === row.key}>
             <div class="row" class:issue-columns={kind === 'issues'}>
@@ -340,9 +341,9 @@
                   <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
                   <span id={`${uid}-issue-${row.key}`}>{row.title}</span>
                 </button>
-                <span class="meta"><span class="metadata-term">Author: </span>{row.author?.displayName ?? 'Unknown author'}</span>
-                <span class="meta"><span class="metadata-term">Opened: </span><time datetime={row.createdAt}>{row.createdAt.slice(0, 10)}</time></span>
-                <span class="meta"><span class="metadata-term">Assigned to: </span>{row.assignees.map((person) => person.displayName).join(', ') || 'Unassigned'}</span>
+                <span class="meta"><span class="metadata-term">{'Author: '}</span>{row.author?.displayName ?? 'Unknown author'}</span>
+                <span class="meta"><span class="metadata-term">{'Opened: '}</span><When at={row.createdAt} ago /></span>
+                <span class="meta"><span class="metadata-term">{'Assigned to: '}</span>{row.assignees.map((person) => person.displayName).join(', ') || 'Unassigned'}</span>
                 {#if block}
                   <p class="row-run">
                     {reasonText(block.code)}
@@ -355,7 +356,7 @@
               {/if}
             </div>
             {#if expanded === row.key}
-              <div class="evidence">
+              <div class="evidence roomy">
                 <header class="evidence-heading"><strong>Issue details</strong><a href={row.url}>View source issue</a></header>
                 {#if detail}
                   {@render providerText(detail.description)}
@@ -409,28 +410,28 @@
 </section>
 
 <style>
-  .heading, .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: .8rem 1rem; border-bottom: 1px solid var(--line); }
+  .heading, .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: .8rem var(--space-4); border-bottom: 1px solid var(--line); }
   .heading p { margin: .25rem 0 0; }
   nav, .actions, .badges { display: flex; flex-wrap: wrap; gap: .3rem .5rem; align-items: center; }
-  .repos { padding: .5rem 1rem; background: var(--quiet); border-bottom: 1px solid var(--line); }
-  nav a { display: inline-flex; gap: .4rem; align-items: center; padding: .35rem .55rem; min-height: 32px; color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
+  .repos { padding: .5rem var(--space-4); background: var(--quiet); border-bottom: 1px solid var(--line); }
+  nav a { display: inline-flex; gap: .4rem; align-items: center; padding: .35rem .55rem; min-height: var(--control); color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
   nav a:hover, nav [aria-current] { color: var(--action-hover); background: var(--selection); font-weight: 600; }
   .repos a { border-radius: var(--radius); }
   .toolbar [aria-current] { box-shadow: inset 0 -2px var(--action); }
   svg { width: 16px; height: 16px; flex: none; }
   .records { list-style: none; padding: 0; margin: 0; }
   .records li { border-top: 1px solid var(--line); }
-  .row, .register-head { display: grid; align-items: center; grid-template-columns: 3.2rem minmax(0, 2fr) minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, .9fr); gap: .4rem .8rem; padding: .5rem 1rem; overflow-wrap: anywhere; }
+  .row, .register-head { display: grid; align-items: center; grid-template-columns: 3.2rem minmax(0, 2fr) minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, .9fr); gap: .4rem .8rem; padding: 5px var(--space-4); overflow-wrap: anywhere; }
   .issue-columns { grid-template-columns: 3.2rem minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, .9fr) minmax(0, 1fr); }
-  .register-head { background: var(--quiet); color: var(--muted); font-size: .82rem; font-weight: 650; }
-  .record-ref { color: var(--muted); font: .88rem/1.5 var(--mono); }
+  .register-head { background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
+  .record-ref { color: var(--muted); font: var(--text-label)/1.4 var(--mono); }
   .title, .pr-title { font-weight: 700; }
   .title { display: flex; gap: .35rem; align-items: center; min-width: 0; padding-inline: 0 .4rem; border-color: transparent; background: transparent; text-align: left; }
   .title span { min-width: 0; overflow-wrap: anywhere; }
-  .title svg { transition: transform 160ms ease-out; color: var(--action); }
+  .title svg { transition: transform var(--motion); color: var(--action); }
   .title[aria-expanded='true'] svg { transform: rotate(90deg); }
   .expanded { background: var(--selection); }
-  .evidence { margin: 0 1rem .7rem; padding: .75rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .evidence { margin: 0 var(--space-4) .7rem; padding: .75rem var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
   .evidence-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; padding-block-end: .45rem; border-block-end: 1px solid var(--line); }
   .description { max-inline-size: 72ch; overflow-wrap: anywhere; margin-block: .6rem; }
   p.description { white-space: pre-wrap; }
@@ -439,17 +440,17 @@
   .comment { border-block-start: 1px solid var(--line); }
   .run-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .75rem; margin-block: .65rem; padding-block-start: .65rem; border-block-start: 1px solid var(--line); }
   .run-notice p { margin: 0; }
-  .row-run { grid-column: 2 / -1; margin: 0; color: var(--muted); font-size: .86rem; }
-  .meta, .freshness { color: var(--muted); font-size: .86rem; }
+  .row-run { grid-column: 2 / -1; margin: 0; color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .meta, .freshness { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .metadata-term { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
-  .freshness { margin: 0; padding: .45rem 1rem; }
-  section > button { margin: .65rem 1rem; }
+  .freshness { margin: 0; padding: .45rem var(--space-4); }
+  section > button { margin: .65rem var(--space-4); }
   @media (max-width: 955px) {
     .register-head { display: none; }
     .row { display: flex; flex-wrap: wrap; }
     .title, .pr-title { flex: 1 0 calc(100% - 5rem); }
     .row-run { flex-basis: 100%; }
-    .metadata-term { position: static; width: auto; height: auto; clip-path: none; font-weight: 600; }
+    .metadata-term { position: static; width: auto; height: auto; clip-path: none; font-weight: 650; }
   }
   @media (prefers-reduced-motion: reduce) { .title svg { transition: none; } }
 </style>

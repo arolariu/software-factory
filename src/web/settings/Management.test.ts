@@ -12,6 +12,7 @@ let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -154,6 +155,7 @@ it('links Copilot separately and shows models and account quota in their reporte
     expect(root.textContent).toContain('Reconnect Copilot for former');
     expect(root.textContent).toContain('Unlimited');
     expect(root.querySelector('time')?.dateTime).toBe('2026-12-01T00:00:00.000Z');
+    expect(root.querySelector('time')?.title).toBe('2026-12-01 00:00:00 UTC');
   });
   expect(wire.mock.calls.find(([path]) => path === '/api/copilot/accounts/grant/catalog')?.[1])
     .toMatchObject({ method: 'POST', headers: { 'X-CSRF-Token': 'fixture' } });
@@ -168,6 +170,27 @@ it('links Copilot separately and shows models and account quota in their reporte
     expect(root.textContent).toContain('No models reported');
     expect(root.textContent).toContain('Account quota could not be read');
   });
+});
+
+it('says how long ago a quota reset passed, and gives a reset still ahead its date', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: Date.parse('2026-11-28T12:52:00.000Z') });
+  signedInOwner(() => Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 }), {
+    accounts: { items: [copilotAccount('work')], defaultAccountId: null },
+    catalog: () => json({ models: [], quota: [
+      { kind: 'chat', unit: 'requests', used: 0, limit: null, unlimited: true, resetsAt: '2026-11-28T09:52:00.000Z' },
+      { kind: 'premium_interactions', unit: 'requests', used: 12, limit: 100, unlimited: false, resetsAt: '2026-12-01T00:00:00.000Z' },
+    ] }),
+  });
+  const timers = vi.getTimerCount();
+  const root = mountSetup();
+  await click(root, 'Check Copilot catalog for work');
+  await vi.waitFor(() => expect([...root.querySelectorAll('time')].map((time) => time.parentElement?.textContent))
+    .toEqual(['Resets 3 h ago', expect.stringMatching(/^Resets [A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}$/)]));
+  // The snapshot sits inside aria-live="polite", so its Resets time stays at the check time instead of ticking.
+  const before = [...root.querySelectorAll('time')].map((time) => time.textContent);
+  expect(vi.getTimerCount()).toBe(timers);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect([...root.querySelectorAll('time')].map((time) => time.textContent)).toEqual(before);
 });
 
 it('pairs, completes GitHub sign-in, toggles settings and manages repository authorization', async () => {

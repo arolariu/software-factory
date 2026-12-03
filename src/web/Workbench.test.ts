@@ -2,10 +2,12 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import Workbench from './Workbench.svelte';
+import './portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let originalUrl: string;
+const defaultViewport = { width: window.innerWidth, height: window.innerHeight };
 const builtAt = '2026-11-26T22:00:00.000Z';
 
 beforeEach(() => {
@@ -17,9 +19,13 @@ beforeEach(() => {
 afterEach(async () => {
   if (app) await unmount(app);
   app = undefined;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   target.remove();
+  if (window.innerWidth !== defaultViewport.width || window.innerHeight !== defaultViewport.height) {
+    await page.viewport(defaultViewport.width, defaultViewport.height);
+  }
 });
 
 const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected' };
@@ -77,6 +83,44 @@ it('lists open issues by default and keeps inline evidence inert', async () => {
   expect(target.textContent).not.toContain('Instructions');
   await press('Load more');
   await vi.waitFor(() => expect(target.textContent).toContain('More evidence'));
+});
+
+it('keeps issue rows compact and wraps a long title without sideways scroll', async () => {
+  await page.viewport(1080, 720);
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([
+      issue, { ...issue, key: '43', title: 'Rename the import pipeline stages '.repeat(6) },
+    ]));
+    return new Response(null, { status: 404 });
+  });
+  await vi.waitFor(() => expect(target.querySelectorAll('.records > li')).toHaveLength(2));
+  const rows = [...target.querySelectorAll('.records > li')];
+  expect(rows[0]?.getBoundingClientRect().height).toBeLessThanOrEqual(36); // rows of about 32px
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1080);
+  await page.viewport(390, 720);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+});
+
+it('sets each metadata term apart from its value, as a column head, once the heads hide', async () => {
+  await page.viewport(900, 720);
+  browse('/', (url) => url === '/api/connections' ? Response.json({ items: [repo] }) : Response.json(snapshot([issue])));
+  await vi.waitFor(() => expect(target.querySelector('.metadata-term')).not.toBeNull());
+  const weight = (selector: string) => getComputedStyle(target.querySelector(selector)!).fontWeight;
+  expect(getComputedStyle(target.querySelector('.register-head')!).display).toBe('none');
+  expect(weight('.metadata-term')).toBe(weight('.register-head'));
+  expect(weight('.meta')).not.toBe(weight('.metadata-term'));
+  const facts = [...target.querySelectorAll('.row .meta')].map((meta) => meta.textContent);
+  expect([facts[0], facts[2]]).toEqual(['Author: Issue author', 'Assigned to: Unassigned']);
+  expect(facts[1]).toMatch(/^Opened: \S/);
+});
+
+it('says how long ago the list synced and each issue opened, with the exact UTC time in the title', async () => {
+  vi.setSystemTime(Date.parse(builtAt) + 72 * 60_000);
+  browse('/', (url) => url === '/api/connections' ? Response.json({ items: [repo] }) : Response.json(snapshot([issue])));
+  await vi.waitFor(() => expect(target.querySelector('.freshness')?.textContent).toBe('Last synced: 1 h 12 m ago'));
+  expect([...target.querySelectorAll('.freshness time, .row time')].map((time) => [time.textContent, time.getAttribute('title')]))
+    .toEqual([['1 h 12 m ago', '2026-11-26 22:00:00 UTC'], ['1 h 12 m ago', '2026-11-26 22:00:00 UTC']]);
 });
 
 const launchOptions = { launch: { available: true }, copilotAccountId: 'approved-account' };
@@ -484,6 +528,8 @@ it('shows Start run when the issue offers runs', async () => {
   await press('Document startup');
   await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
   await expect.element(page.getByRole('button', { name: 'Configure run' })).toBeVisible();
+  // The issue opened in place is roomy, though the list around it is compact.
+  expect(page.getByRole('button', { name: 'Start run', exact: true }).element().getBoundingClientRect().height).toBeGreaterThanOrEqual(32);
   expect(taskOptions).not.toHaveBeenCalled();
   expect(target.textContent).not.toContain('Start task');
 });

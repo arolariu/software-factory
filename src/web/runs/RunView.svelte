@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import When from '../format/When.svelte';
   import { problemCode, requestVersion } from '../portal-read.js';
-  import { attentionText, pieceStateLabel, pullStatus, reasonText, runStateLabel, usageText, workModeText } from './labels.js';
+  import { pieceStatus, reasonStatus, runStatus } from '../status/families.js';
+  import StatusChip from '../status/StatusChip.svelte';
+  import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
 
   type Detail = ApiDto<'runDetail'>;
@@ -234,7 +237,7 @@
     {@const activity = latest(detail.activity)}
     <div class="summary">
       <h3>{`#${run.workItemKey} ${run.title}`}</h3>
-      <p>{`${workModeText(run.workMode)} · ${runStateLabel(run.state)}`}</p>
+      <p><span>{workModeText(run.workMode)}</span> <StatusChip status={runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })} /></p>
       <p class="muted" data-numeric>{usageText(run.usage)}</p>
       {#if run.workMode === 'github_managed'}
         {#if detail.pull}
@@ -247,18 +250,21 @@
     </div>
     {#if detail.reviewer.sameFamily}<p class="note">The reviewer is from the same model family as the implementer.</p>{/if}
     {#if detail.attention}
-      {@const planner = detail.attention.code === 'PLANNER_WAITING'
+      {@const { code, note } = detail.attention}
+      {@const reason = reasonStatus(code, detail.pieces)}
+      {@const planner = code === 'PLANNER_WAITING'
         ? latestSession(detail.sessions, (session) => session.role === 'planner')?.url : null}
-      <div class="attention">
-        <p role="status">{attentionText(detail.attention.code, detail.attention.note)}</p>
+      <div class="attention" data-family={reason.family}>
+        <p role="status">{note ? `${reason.label}. ${note}` : `${reason.label}.`}{#if reason.family === 'unknown'}{' '}<code>{code}</code>{/if}</p>
         {#if planner}<a href={planner} target="_blank" rel="noreferrer">Open the planner session</a>{/if}
+        {#if code === 'RUNS_DISABLED'}<a href="/settings/factory">Open Settings</a>{/if}
       </div>
     {/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     {#if notice}<p class="muted" role="status">{notice}</p>{/if}
     {#if detail.plan && !detail.pieces.length}
       {@const plan = detail.plan}
-      <div class="part">
+      <div class="part roomy">
         <h4 id={`${uid}-plan`}>
           {`Plan v${plan.revision}`}{#if detail.previousPlan}<span class="muted">{` (v${detail.previousPlan.revision}: changes requested)`}</span>{/if}
         </h4>
@@ -305,9 +311,9 @@
       <div class="part">
         <h4 id={`${uid}-pieces`}>Pieces</h4>
         {#if detail.plan?.documents}{@render planDocuments(detail.plan.documents)}{/if}
-        <ul class="pieces" aria-labelledby={`${uid}-pieces`}>
+        <ul class="pieces compact-list" aria-labelledby={`${uid}-pieces`}>
           {#each detail.pieces as piece (piece.id)}
-            {@const state = piece.label ?? pieceStateLabel(piece.state)}
+            {@const status = pieceStatus(piece)}
             {@const checks = checksText(piece)}
             {@const review = reviewText(piece)}
             {@const open = unresolved(piece)}
@@ -316,7 +322,7 @@
                 {#if piece.issue}<a href={piece.issue.url} target="_blank" rel="noreferrer">{`#${piece.issue.number}`}</a>{/if}
                 <span>{piece.title}</span>
               </span>
-              <span class="chip">{state}</span>
+              <StatusChip {status} />
               {#if piece.blockerNote}<span class="note">{piece.blockerNote}</span>{/if}
               {#if piece.note}<span class="note">{piece.note}</span>{/if}
               {#if piece.blocker === 'agent_waiting'}
@@ -335,7 +341,7 @@
                 {/if}
                 {#if piece.round}<span>{`round ${piece.round} of ${maxReviewRounds}`}</span>{/if}
                 {#if review}<span>{review}</span>{/if}
-                {#if checks && checks !== state}<span>{checks}</span>{/if}
+                {#if checks && checks !== status.label}<span>{checks}</span>{/if}
                 {#if piece.openFindings}<span>{`${piece.openFindings} open ${piece.openFindings === 1 ? 'finding' : 'findings'}`}</span>{/if}
               </span>
               {#if piece.actions.retryPiece.available}
@@ -392,7 +398,7 @@
         <h4 id={`${uid}-activity`}>Activity</h4>
         <ol class="activity" aria-labelledby={`${uid}-activity`}>
           {#each activity as entry}
-            <li><time datetime={entry.at}>{`${entry.at.replace('T', ' ').slice(0, 19)} UTC`}</time> <span>{entry.label}</span></li>
+            <li><When at={entry.at} {now} /> <span>{entry.label}</span></li>
           {/each}
         </ol>
       </div>
@@ -403,14 +409,21 @@
 </div>
 
 <style>
-  .run-view { display: grid; gap: .65rem; margin: 0 1rem .75rem; padding: .75rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+  .run-view { display: grid; gap: .65rem; margin: 0 var(--space-4) .75rem; padding: .75rem var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
   p { margin: 0; }
-  h3 { flex-basis: 100%; margin: 0; font-size: 1rem; }
-  h4 { margin: 0 0 .35rem; font-size: .94rem; }
+  h3 { flex-basis: 100%; margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  h4 { margin: 0 0 .35rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   .summary, .problem, .buttons, .footer, .pieces li, .plan-pieces li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; }
   .summary { align-items: baseline; }
-  .note { color: var(--muted); font-size: .86rem; }
-  .attention { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; padding: .45rem .65rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--question-surface); color: var(--question); }
+  .note { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .attention { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; padding: .45rem .65rem; border: 1px solid transparent; border-radius: var(--radius); background: var(--surface); color: var(--ink); transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
+  .attention[data-family='action'] { border-color: var(--stroke); }
+  .attention[data-family='decision'] { background: var(--amber-fill); color: var(--amber-ink); }
+  .attention[data-family='waiting'] { background: var(--slate-fill); color: var(--slate-ink); }
+  .attention[data-family='stopped'] { background: none; color: var(--slate-ink); }
+  .attention[data-family='failed'] { background: var(--red-fill); color: var(--red-ink); }
+  .attention[data-family='unknown'] { border-style: dashed; border-color: currentColor; color: var(--muted); }
+  .attention code { font: var(--text-label)/1.4 var(--mono); }
   .problem { color: var(--danger); }
   .buttons { gap: .5rem; }
   .plan-summary { max-inline-size: 72ch; white-space: pre-wrap; }
@@ -420,18 +433,21 @@
   .feedback, .confirm { display: grid; gap: .45rem; max-inline-size: 48rem; padding: .65rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
   label { font-weight: 600; }
   textarea { min-block-size: 6rem; padding: .45rem .65rem; border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit; resize: vertical; }
-  textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+  textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
   .pieces, .activity, .live, .findings { margin: 0; padding: 0; list-style: none; }
-  .pieces li { padding-block: .4rem; border-block-start: 1px solid var(--line); }
-  .pieces .findings { flex-basis: 100%; display: grid; gap: .15rem; padding-inline-start: 1rem; color: var(--muted); font-size: .86rem; }
-  .pieces .findings li { padding-block: 0; border: 0; }
+  .pieces li { padding: 5px var(--space-4); border-block-start: 1px solid var(--line); }
+  .pieces .findings { flex-basis: 100%; display: grid; gap: .15rem; padding-inline-start: var(--space-4); color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .pieces .findings li { padding: 0; border: 0; }
   .piece-title { flex: 1 1 14rem; font-weight: 600; }
   .waiting { color: var(--question); font-weight: 600; }
   .live li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .65rem; }
-  .documents { display: flex; flex-wrap: wrap; gap: .75rem; margin-block-end: .35rem; font-size: .86rem; }
-  .facts { display: inline-flex; flex-wrap: wrap; gap: .25rem; color: var(--muted); font-size: .86rem; }
+  .documents { display: flex; flex-wrap: wrap; gap: .75rem; margin-block-end: .35rem; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .facts { display: inline-flex; flex-wrap: wrap; gap: .25rem; color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .facts > * + *::before { content: '·' / ''; margin-inline-end: .25rem; }
   .footer { justify-content: space-between; padding-block-start: .55rem; border-block-start: 1px solid var(--line); }
-  .activity li { display: flex; flex-wrap: wrap; gap: .1rem .65rem; font-size: .86rem; }
-  .activity time { color: var(--muted); font-family: var(--mono); }
+  /* One column of times, so every label starts at the same place whatever its time's length. */
+  .activity { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: .65rem; }
+  .activity li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .activity :global(time) { color: var(--muted); font: var(--text-label)/1.4 var(--mono); }
+  @media (prefers-reduced-motion: reduce) { .attention { transition: none; } }
 </style>

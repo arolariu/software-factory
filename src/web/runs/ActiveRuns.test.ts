@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem } from '../portal-read.js';
+import type { Family } from '../status/families.js';
 import ActiveRuns from './ActiveRuns.svelte';
 
 type Row = ApiDto<'runs'>['items'][number];
@@ -75,13 +76,20 @@ function list(pages: (Page | Response)[], focusRunId: string | null = null, acce
 const runButton = (name: string) => page.getByRole('button', { name, exact: true });
 const runItem = (name: string) => page.getByRole('listitem').filter({ hasText: name });
 
+// The row in this work mode shows the run's state in a chip of its family.
+async function expectState(mode: string, label: string, family: Family) {
+  const chip = page.getByRole('listitem').filter({ has: page.getByText(mode) }).getByText(label);
+  await expect.element(chip).toHaveClass('status');
+  await expect.element(chip).toHaveAttribute('data-family', family);
+}
+
 it('lists runs with work mode, state and usage', async () => {
   list([{ items: [row('run-1'), searchRun], nextCursor: null }]);
   const pagination = runItem('#42 Fix pagination on large imports');
-  await expect.element(pagination.getByText('Factory-managed · Working')).toBeVisible();
+  await expectState('Factory-managed', 'Working', 'working');
   await expect.element(pagination.getByText('41.2 credits')).toBeVisible();
   const search = runItem('#43 Index search');
-  await expect.element(search.getByText('GitHub-managed · Awaiting your approval')).toBeVisible();
+  await expectState('GitHub-managed', 'Awaiting your approval', 'decision');
   await expect.element(search.getByText('3 credits (1 session not measured)')).toBeVisible();
   await expect.element(runButton('#42 Fix pagination on large imports')).toHaveAttribute('aria-expanded', 'false');
   await expect.element(runButton('#43 Index search')).toHaveAttribute('aria-expanded', 'false');
@@ -93,6 +101,11 @@ it('shows Usage not measured instead of zero', async () => {
   list([{ items: [row('run-1', { usage: { measured: null, unmeasuredSessions: 2 } })], nextCursor: null }]);
   await expect.element(page.getByText('Usage not measured (2 sessions)')).toBeVisible();
   expect(target.textContent).not.toMatch(/\b0 credits/);
+});
+
+it('lists a run that needs attention as the neutral Needs you', async () => {
+  list([{ items: [row('run-1', { state: 'needs_attention' })], nextCursor: null }]);
+  await expectState('Factory-managed', 'Needs you', 'action');
 });
 
 it('expands a run inline', async () => {

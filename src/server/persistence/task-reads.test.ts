@@ -141,13 +141,26 @@ it('uses terminal timestamps and preserves unknown usage instead of counting it 
     expect(Value.Check(ApiSchemas.statistics, stats)).toBe(true);
     expect(stats).toMatchObject({
       activeTasks: 3, completed: 1, failed: 1, stopped: 0, credits: { measured: 4, unmeasuredTasks: 4 },
-      repositories: [{ repoId: 'r', completed: 1 }],
+      repositories: [{ repoId: 'r', name: 'Published', completed: 1 }],
       weekly: [{ weekStart: '2026-11-23', completed: 1, credits: 4 }],
     });
     db.exec("INSERT INTO task_observations (task_id,terminal_at) VALUES ('older',1795737600000)");
     expect(reads.statistics(requester)).toMatchObject({ credits: { measured: 4 }, weekly: [{ credits: null }] });
     db.exec("UPDATE task_observations SET credits=NULL WHERE task_id='done'");
     expect(reads.statistics(requester)).toMatchObject({ credits: { measured: null }, weekly: [{ credits: null }] });
+  } finally { db.close(); }
+});
+
+it('falls back to the canonical repository URL when a legacy repository row has no name', () => {
+  const { db, reads } = fixture();
+  try {
+    db.exec("UPDATE repositories SET name='' WHERE id='r'");
+    const stats = reads.statistics(requester);
+    expect(Value.Check(ApiSchemas.statistics, stats)).toBe(true);
+    expect(stats.repositories).toMatchObject([{ repoId: 'r', name: 'https://github.com/org/public' }]);
+    expect(reads.activeSessions(requester).repositories).toEqual([
+      { id: 'r', name: 'https://github.com/org/public', provider: 'github' },
+    ]);
   } finally { db.close(); }
 });
 

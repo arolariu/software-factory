@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { runStateLabel, usageText, workModeText } from './labels.js';
+  import { runStatus } from '../status/families.js';
+  import StatusChip from '../status/StatusChip.svelte';
+  import { usageText, workModeText } from './labels.js';
   import { readRuns } from './run-api.js';
   import RunView from './RunView.svelte';
 
@@ -51,7 +53,7 @@
 
 <div class="active-runs">
   {#if rows.length}
-    <ul class="runs" aria-label="Active runs">
+    <ul class="runs compact-list" aria-label="Active runs">
       {#each rows as row (row.runId)}
         {@const open = expanded === row.runId}
         <li class:expanded={open}>
@@ -61,7 +63,8 @@
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
               <span>{`#${row.workItemKey} ${row.title}`}</span>
             </button>
-            <span class="meta">{`${workModeText(row.workMode)} · ${runStateLabel(row.state)}`}</span>
+            <!-- One cell holds the mode and the chip, so the chip keeps its own width instead of filling a grid column. -->
+            <span class="meta"><span>{workModeText(row.workMode)}</span> <StatusChip status={runStatus(row.state)} /></span>
             <span class="meta" data-numeric>{usageText(row.usage)}</span>
           </div>
           {#if open}<RunView runId={row.runId} {lifetime} {onAccessLost} />{/if}
@@ -88,17 +91,17 @@
   .runs { margin: 0; padding: 0; list-style: none; }
   .runs li { border-top: 1px solid var(--line); }
   .runs li:first-child { border-top: 0; }
-  .row { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1fr); align-items: center; gap: .4rem .8rem; padding: .5rem 1rem; overflow-wrap: anywhere; }
+  .row { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1fr); align-items: center; gap: .4rem .8rem; padding: 5px var(--space-4); overflow-wrap: anywhere; }
   .title { display: flex; gap: .35rem; align-items: center; min-width: 0; padding-inline: 0 .4rem; border-color: transparent; background: transparent; font-weight: 700; text-align: left; }
   .title span { min-width: 0; overflow-wrap: anywhere; }
-  .title svg { width: 16px; height: 16px; flex: none; color: var(--action); transition: transform 160ms ease-out; }
+  .title svg { width: 16px; height: 16px; flex: none; color: var(--action); transition: transform var(--motion); }
   .title[aria-expanded='true'] svg { transform: rotate(90deg); }
   .expanded { background: var(--selection); }
-  .meta { color: var(--muted); font-size: .86rem; }
-  .problem { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .65rem 1rem; color: var(--danger); }
+  .meta { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .problem { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .65rem var(--space-4); color: var(--danger); }
   .problem p, .loading { margin: 0; }
-  .loading { padding: .65rem 1rem; }
-  .more { margin: .65rem 1rem; }
+  .loading { padding: .65rem var(--space-4); }
+  .more { margin: .65rem var(--space-4); }
   @media (max-width: 955px) {
     .row { display: flex; flex-wrap: wrap; }
     .title { flex: 1 0 calc(100% - 5rem); }

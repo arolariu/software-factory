@@ -2,10 +2,12 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import Statistics from './Statistics.svelte';
+import './portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let originalUrl: string;
+const defaultViewport = { width: window.innerWidth, height: window.innerHeight };
 
 beforeEach(() => {
   originalUrl = location.href;
@@ -19,6 +21,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   target.remove();
+  if (window.innerWidth !== defaultViewport.width || window.innerHeight !== defaultViewport.height) {
+    await page.viewport(defaultViewport.width, defaultViewport.height);
+  }
 });
 
 function browse(path: string, handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
@@ -68,6 +73,12 @@ it('shows team runs and delivered PRs', async () => {
     runs: { active: 2, completed: 5, deliveredPrs: 3, usage: { aiCredits: 41.2, premiumRequests: 0, unmeasuredSessions: 0 } },
   }));
   expect(await teamRunLines()).toEqual(['Active 2 · Completed 5', 'Delivered PRs 3', 'Credits 41.2', 'Premium requests 0']);
+  // Its title and lines start where the tables' text does.
+  const textStart = (selector: string) => {
+    const element = target.querySelector(selector)!;
+    return Math.round((element.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(element).paddingLeft)) * 10) / 10;
+  };
+  expect([textStart('.team-runs h3'), textStart('.team-runs ul')]).toEqual([textStart('caption'), textStart('caption')]);
 });
 
 it('shows not measured instead of zero credits', async () => {
@@ -95,7 +106,7 @@ it('shows measured outcomes without treating unknown usage as zero', async () =>
       activeTasks: 2, completed: 12, failed: 1, stopped: 2, draftPrs: 7,
       credits: { measured: calls++ ? 10 : null, unmeasuredTasks: 3 },
       repositories: calls === 1 ? [] : [{
-        repoId: 'factory', activeTasks: 2, completed: 8, stopped: 1, failed: 1, draftPrs: 3,
+        repoId: 'r-catalog', name: 'contoso/catalog-api', activeTasks: 2, completed: 8, stopped: 1, failed: 1, draftPrs: 3,
         credits: { measured: 10, unmeasuredTasks: 3 },
       }], weekly: [
         { weekStart: '2026-11-23', completed: null, credits: 10 },
@@ -104,13 +115,46 @@ it('shows measured outcomes without treating unknown usage as zero', async () =>
     });
   });
   await vi.waitFor(() => expect(target.querySelector('table td')?.textContent).toBe('Not measured'));
+  const cell = getComputedStyle(page.getByRole('cell').first().element());
+  expect([cell.paddingBlock, cell.paddingInline]).toEqual(['5px', '12px']);
   expect(target.textContent).toContain('3 tasks have no recorded credits');
   expect(target.textContent).toContain('12');
   await press('Refresh');
   await vi.waitFor(() => expect(target.textContent).toContain('Measured credits: 10'));
   expect(target.textContent).toContain('2026-11-23 through 2026-11-30');
   expect(target.querySelector('meter')?.value).toBe(8);
+  await expect.element(page.getByRole('rowheader', { name: 'contoso/catalog-api', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('meter', { name: 'Completed tasks for contoso/catalog-api', exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('r-catalog');
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1080);
   await page.viewport(390, 720);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+});
+
+it('keeps column heads whole when a table is tight, without scrolling the page sideways', async () => {
+  await page.viewport(390, 720);
+  browse('/statistics', () => Response.json({
+    ...noTasks,
+    repositories: [{
+      repoId: 'r-catalog', name: 'contoso/catalog-api', activeTasks: 2, completed: 8, stopped: 1, failed: 1, draftPrs: 3,
+      credits: { measured: 10, unmeasuredTasks: 3 },
+    }],
+  }));
+  const table = page.getByRole('table', { name: 'Repository outcomes' });
+  await expect.element(table).toBeVisible();
+  const lines = (element: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+  };
+  const heads = table.getByRole('columnheader').elements().filter((head) => !head.textContent?.includes(' '));
+  expect(heads.map((head) => [head.textContent, lines(head)]))
+    .toEqual([['Repository', 1], ['Completed', 1], ['Stopped', 1], ['Failed', 1]]);
+  for (const name of ['Weekly outcomes', 'Repository outcomes']) {
+    const wrap = page.getByRole('region', { name });
+    await expect.element(wrap).toHaveAttribute('tabindex', '0');
+    (wrap.element() as HTMLElement).focus();
+    expect(document.activeElement).toBe(wrap.element());
+  }
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
 });

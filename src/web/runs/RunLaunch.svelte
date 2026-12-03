@@ -234,8 +234,8 @@
   .run-launch { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; border-block-start: 1px solid var(--line); margin-block: .65rem; padding-block-start: .65rem; }
   p { margin: 0; overflow-wrap: anywhere; }
   .problem, .configure { flex-basis: 100%; }
-  .note { color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
-  .gear { display: inline-flex; align-items: center; justify-content: center; inline-size: 34px; padding: 0; }
+  .note { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+  .gear { display: inline-flex; align-items: center; justify-content: center; inline-size: var(--control-roomy); padding: 0; }
   .gear svg { width: 16px; height: 16px; }
   .gear[aria-expanded='true'] { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
   .configure { display: grid; gap: .65rem; padding: .65rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }

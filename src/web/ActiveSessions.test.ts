@@ -6,6 +6,7 @@ import ActiveSessions from './ActiveSessions.svelte';
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let originalUrl: string;
+const defaultViewport = { width: window.innerWidth, height: window.innerHeight };
 
 beforeEach(() => {
   originalUrl = location.href;
@@ -16,9 +17,13 @@ beforeEach(() => {
 afterEach(async () => {
   if (app) await unmount(app);
   app = undefined;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   target.remove();
+  if (window.innerWidth !== defaultViewport.width || window.innerHeight !== defaultViewport.height) {
+    await page.viewport(defaultViewport.width, defaultViewport.height);
+  }
 });
 
 function browse(path: string, handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
@@ -43,6 +48,9 @@ function row(title: string) {
   return item as HTMLLIElement;
 }
 
+const chips = (scope: ParentNode) =>
+  [...scope.querySelectorAll('.status')].map((chip) => [chip.textContent, chip.getAttribute('data-family')]);
+
 it('does not present unavailable session data as an empty queue, and lets users retry', async () => {
   let calls = 0;
   browse('/active-sessions', (url) => {
@@ -55,7 +63,17 @@ it('does not present unavailable session data as an empty queue, and lets users 
   await vi.waitFor(() => expect(target.textContent).toContain('No active sessions'));
 });
 
+it('says how long ago it last read, with the exact UTC time in the title', async () => {
+  vi.setSystemTime(Date.parse('2026-11-28T12:52:07.000Z'));
+  browse('/active-sessions', () => Response.json({ repositories: [], sessions: [] }));
+  await vi.waitFor(() => expect(target.textContent).toContain('No active sessions'));
+  const read = target.querySelector('.read-controls span');
+  expect([read?.textContent, read?.querySelector('time')?.getAttribute('title')])
+    .toEqual(['Last read: 0 s ago', '2026-11-28 12:52:07 UTC']);
+});
+
 it('shows scoped attention and keeps last-good sessions only for transient failures', async () => {
+  vi.setSystemTime(Date.parse('2026-11-28T03:00:00.000Z'));
   let calls = 0;
   const cloud = vi.fn()
     .mockReturnValueOnce(Response.json({ state: 'completed', usage: { unit: 'ai_credits', amount: 0 } }))
@@ -86,9 +104,11 @@ it('shows scoped attention and keeps last-good sessions only for transient failu
   await press('View task');
   await vi.waitFor(() => {
     expect(target.textContent).toContain('Which approach?');
-    expect(target.textContent).toContain('0 nano-AI units');
+    expect(target.textContent).toContain('0 AI credits');
     expect(target.textContent).toContain('1.25 premium requests');
   });
+  const sample = target.querySelector('.inset time');
+  expect([sample?.textContent, sample?.getAttribute('title')]).toEqual(['3 h ago', '2026-11-28 00:00:00 UTC']);
   const handoff = page.getByRole('link', { name: 'Open in GitHub Copilot' });
   await expect.element(handoff).toHaveAttribute('href', 'https://github.com/copilot/tasks/session-fixture');
   expect(cloud).not.toHaveBeenCalled();
@@ -96,7 +116,7 @@ it('shows scoped attention and keeps last-good sessions only for transient failu
   await vi.waitFor(() => expect(target.textContent).toContain('GitHub status: Completed'));
   expect(target.textContent).toContain('GitHub-reported usage: 0 AI credits');
   expect(target.textContent).toContain('1.25 premium requests');
-  expect(target.textContent).toContain('Task state: waiting_input');
+  expect(target.textContent).toContain('State Needs your answer');
   await press('Check GitHub status');
   await vi.waitFor(() => expect(target.textContent).toContain('GitHub status unavailable'));
   expect(target.textContent).not.toContain('GitHub status: Completed');
@@ -128,7 +148,7 @@ it('recovers from invalid filters and does not describe a failed task read as su
   await vi.waitFor(() => expect(target.textContent).toContain('Task details are unavailable'));
   await press('View task');
   await press('View task');
-  await vi.waitFor(() => expect(target.textContent).toContain('Task state: starting'));
+  await vi.waitFor(() => expect(target.textContent).toContain('State Starting'));
   await page.getByLabelText('Repository').selectOptions('r1', { timeout: 1500 });
   expect(target.textContent).toContain('Untitled task');
   await page.getByLabelText('Repository').selectOptions('');
@@ -156,7 +176,7 @@ it.each([200, 409, 403])('verifies a recorded outcome before changing the active
   await press('Check GitHub status');
   await vi.waitFor(() => expect(target.textContent).toContain('GitHub status: Completed'));
   expect(updates).not.toHaveBeenCalled();
-  expect(target.textContent).toContain('Task state: running');
+  expect(target.textContent).toContain('State Running');
   await vi.waitFor(() => {
     const button = [...target.querySelectorAll('button')].find((item) => item.textContent?.trim() === 'Record outcome');
     expect(button).toBeDefined();
@@ -166,11 +186,11 @@ it.each([200, 409, 403])('verifies a recorded outcome before changing the active
   if (status === 200) await vi.waitFor(() => expect(target.textContent).toContain('No active sessions'));
   else if (status === 409) {
     await vi.waitFor(() => expect(target.textContent).toContain('Outcome not recorded'));
-    expect(target.textContent).toContain('Task state: running');
+    expect(target.textContent).toContain('State Running');
     expect(target.textContent).not.toContain('Record outcome');
   } else {
     await vi.waitFor(() => expect(target.textContent).toContain('Access to this view is no longer authorized'));
-    expect(target.textContent).not.toContain('Task state: running');
+    expect(target.textContent).not.toContain('State Running');
   }
   expect(updates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     method: 'POST', headers: { 'X-CSRF-Token': 'token', 'Content-Type': 'application/json' },
@@ -255,9 +275,9 @@ it.each([502, 403])('distinguishes a provider status outage from lost Factory au
   await press('Check GitHub status');
   if (status === 502) {
     await vi.waitFor(() => expect(target.textContent).toContain('GitHub status unavailable'));
-    expect(target.textContent).toContain('Task state: running');
+    expect(target.textContent).toContain('State Running');
   } else {
-    await vi.waitFor(() => expect(target.textContent).not.toContain('Task state: running'));
+    await vi.waitFor(() => expect(target.textContent).not.toContain('State Running'));
     expect(target.textContent).not.toContain('Check GitHub status');
   }
 });
@@ -279,7 +299,7 @@ it('discards a task detail that resolves after access is revoked', async () => {
   await response.promise;
   await tick();
   expect(target.textContent).not.toContain('Factory task');
-  expect(target.textContent).not.toContain('Task state');
+  expect(target.textContent).not.toContain('State Running');
 });
 
 it.each([401, 403, 503])('clears reporting rows when a task read loses access (%s)', async (status) => {
@@ -312,6 +332,20 @@ it('keeps focus and fits the session filters and first row at 1080 by 720', asyn
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1080);
   });
 
+it('colours each session by its family', async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: ['waiting_input', 'needs_auth', 'running', 'unverified'].map((state, index) => ({
+      repoId: 'r1', workItemKey: `${index + 1}`, sessionId: `s${index + 1}`, owner: { kind: 'task', taskId: `t${index + 1}` },
+      title: `Session ${index + 1}`, state, issueUrl: null, blocker: null,
+    })),
+  }));
+  await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(4));
+  expect(chips(target)).toEqual([
+    ['Needs your answer', 'decision'], ['Reconnect required', 'action'], ['Running', 'working'], ['Unverified', 'unknown'],
+  ]);
+});
+
 const runOwner = (runId: string, role: string, pieceId: string | null) => ({ kind: 'run', runId, pieceId, role });
 
 it('lists plan approvals first with their text, and says which approval a piece waits for', async () => {
@@ -337,6 +371,8 @@ it('lists plan approvals first with their text, and says which approval a piece 
   ]);
   expect(row('Fix pagination').textContent).toContain('Plan awaiting your approval');
   expect(row('Import batching').textContent).toContain('Workflow approval needed on GitHub');
+  // A blocker the list names is a decision the person owes, beside the session's own state.
+  expect(chips(row('Import batching'))).toEqual([['Running', 'working'], ['Workflow approval needed on GitHub', 'decision']]);
   expect(row('Release notes').textContent).toContain('Deployment approval needed on GitHub');
   expect(row('Release notes').textContent).not.toContain('Workflow');
   expect(row('Docs for large imports').textContent).toContain('Copilot is waiting for you');
@@ -422,7 +458,7 @@ it('links run rows to their run in the portal, and opens a task row by its task'
   ]);
   expect(links('Single task')).toEqual([['View issue', 'https://github.com/octo/factory/issues/7']]);
   await press('View task');
-  await vi.waitFor(() => expect(row('Single task').textContent).toContain('Task state: running'));
+  await vi.waitFor(() => expect(row('Single task').textContent).toContain('State Running'));
   await expect.element(page.getByRole('button', { name: 'View task' })).toHaveAttribute('aria-expanded', 'true');
   expect(detail).toHaveBeenCalledOnce();
 });
@@ -438,9 +474,65 @@ it('shows an unmeasured usage sample as not measured rather than zero', async ()
       sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
     }));
   await press('View task');
-  await vi.waitFor(() => expect(target.textContent).toContain('AI units not measured'));
+  await vi.waitFor(() => expect(target.textContent).toContain('AI credits not measured'));
   expect(target.textContent).toContain('premium requests not measured');
-  expect(target.textContent).not.toMatch(/\b0 (nano-AI units|premium requests)/);
+  expect(target.textContent).not.toMatch(/\b0 (AI credits|premium requests)/);
+});
+
+it('formats singular AI credit and premium request usage without raw pluralization', async () => {
+  const cloud = vi.fn()
+    .mockReturnValueOnce(Response.json({ state: 'completed', usage: { unit: 'ai_credits', amount: 1 } }))
+    .mockReturnValueOnce(Response.json({ state: 'completed', usage: { unit: 'premium_requests', amount: 1 } }));
+  browse('/active-sessions', (url) => {
+    if (url === '/api/tasks/a/cloud-status') return cloud() as Response;
+    if (url === '/api/tasks/a') return Response.json({
+      task: { state: 'running' }, pendingQuestion: null, cloudStatusAvailable: true,
+      sdkUsage: { observedAt: '2026-11-28T00:00:00.000Z', nanoAiu: 1_000_000_000, premiumRequests: 1 },
+    });
+    return Response.json({
+      repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
+    });
+  });
+  await press('View task');
+  await vi.waitFor(() => {
+    expect(target.textContent).toContain('1 AI credit;');
+    expect(target.textContent).toContain('1 premium request.');
+  });
+  await press('Check GitHub status');
+  await vi.waitFor(() => expect(target.textContent).toContain('GitHub-reported usage: 1 AI credit'));
+  expect(target.textContent).not.toContain('1 AI credits');
+  await press('Check GitHub status');
+  await vi.waitFor(() => expect(target.textContent).toContain('GitHub-reported usage: 1 premium request'));
+  expect(target.textContent).not.toContain('1 premium requests');
+});
+
+it('shows a task state it does not know as Unknown state', async () => {
+  browse('/active-sessions', (url) => url === '/api/tasks/a'
+    ? Response.json({ task: { state: 'archiving' }, pendingQuestion: null })
+    : Response.json({
+      repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
+    }));
+  await press('View task');
+  await vi.waitFor(() => expect(target.textContent).toContain('State Unknown state'));
+  expect(chips(row('Review'))).toEqual([['Running', 'working'], ['Unknown state', 'unknown']]);
+  expect(target.innerHTML).not.toContain('archiving');
+});
+
+it('reads a GitHub status it does not know as Unknown state', async () => {
+  browse('/active-sessions', (url) => {
+    if (url === '/api/tasks/a/cloud-status') return Response.json({ state: 'archived' });
+    if (url === '/api/tasks/a') return Response.json({ task: { state: 'running' }, pendingQuestion: null, cloudStatusAvailable: true });
+    return Response.json({
+      repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
+    });
+  });
+  await press('View task');
+  await press('Check GitHub status');
+  await vi.waitFor(() => expect(target.textContent).toContain('GitHub status: Unknown state'));
+  expect(target.innerHTML).not.toContain('archived');
 });
 
 it('cannot restore a late summary after a detail read reports unverified access', async () => {

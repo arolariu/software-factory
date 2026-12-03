@@ -1,6 +1,7 @@
 <script lang="ts">
   import ReportFrame from './ReportFrame.svelte';
   import { readReport } from './report-read.svelte.js';
+  const uid = $props.id();
   const report = readReport<'statistics'>('/api/statistics', 'Statistics are unavailable. Try again later.');
   const stats = $derived(report.data);
 </script>
@@ -22,9 +23,11 @@
       <p class="muted">{`Week starts: ${range}`}</p>
     {/if}
     <div class="statistics-grid">
-    <div class="table-wrap">
+    <!-- Scrollable table wrapper needs keyboard focus so overflowing columns can be scrolled without a pointer. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby={`${uid}-weekly`}>
     <table>
-      <caption>Weekly outcomes</caption>
+      <caption id={`${uid}-weekly`}>Weekly outcomes</caption>
       <thead><tr><th scope="col">Week</th><th scope="col">Completed</th><th scope="col">Credits</th></tr></thead>
       <tbody>
         {#each weeks as week (week.weekStart)}
@@ -34,15 +37,16 @@
     </table>
     </div>
     {#if stats.repositories.length}
-      <div class="table-wrap">
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby={`${uid}-repositories`}>
         <table>
-          <caption>Repository outcomes</caption>
+          <caption id={`${uid}-repositories`}>Repository outcomes</caption>
           <thead><tr><th scope="col">Repository</th><th scope="col">Completed</th><th scope="col">Stopped</th><th scope="col">Failed</th><th scope="col">Draft PRs</th></tr></thead>
           <tbody>
             {#each stats.repositories as repo (repo.repoId)}
               <tr>
-                <th scope="row">{repo.repoId}</th>
-                <td>{repo.completed} <meter aria-label={`Completed tasks for ${repo.repoId}`} min="0" max={largest} value={repo.completed}></meter></td>
+                <th scope="row">{repo.name}</th>
+                <td>{repo.completed} <meter aria-label={`Completed tasks for ${repo.name}`} min="0" max={largest} value={repo.completed}></meter></td>
                 <td>{repo.stopped}</td><td>{repo.failed}</td><td>{repo.draftPrs}</td>
               </tr>
             {/each}
@@ -68,20 +72,21 @@
 </ReportFrame>
 
 <style>
-  dl { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem 1.65rem; margin: 0; padding: .8rem 1rem; border-bottom: 1px solid var(--line); background: var(--quiet); }
-  dt { color: var(--muted); font-size: .84rem; font-weight: 600; }
-  dd { margin: 0; font-size: 1.2rem; font-weight: 700; }
-  p { margin: 0; padding: .4rem 1rem; }
-  td, th { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  dl { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem 1.65rem; margin: 0; padding: .8rem var(--space-4); border-bottom: 1px solid var(--line); background: var(--quiet); }
+  dt { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  dd { margin: 0; font-size: var(--text-figure); font-weight: 680; line-height: 1.2; }
+  p { margin: 0; padding: .4rem var(--space-4); }
+  td, th { border-top: 1px solid var(--line); overflow-wrap: break-word; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; text-align: left; }
-  caption, td, th { padding: .45rem .7rem; }
-  caption { text-align: left; font-weight: 700; }
-  thead { color: var(--muted); background: var(--quiet); font-size: .84rem; }
-  .statistics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: .8rem; padding: .6rem 1rem 1rem; }
+  caption, td, th { padding: 5px var(--space-4); }
+  caption { text-align: left; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  thead { color: var(--muted); background: var(--quiet); font-size: var(--text-label); line-height: 1.4; }
+  thead th { font-weight: 650; }
+  .statistics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: .8rem; padding: .6rem var(--space-4) var(--space-4); }
   .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
-  .team-runs { margin: 0 1rem 1rem; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
-  .team-runs h3 { margin: 0; padding: .45rem .7rem; font-size: 1em; }
-  .team-runs ul { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0; padding: .45rem .7rem; border-top: 1px solid var(--line); list-style: none; }
+  .team-runs { margin: 0 var(--space-4) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+  .team-runs h3 { margin: 0; padding: 5px var(--space-4); font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  .team-runs ul { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0; padding: 5px var(--space-4); border-top: 1px solid var(--line); list-style: none; }
   .team-runs li { overflow-wrap: anywhere; }
   meter { display: block; width: 4rem; height: .45rem; }
   meter::-webkit-meter-bar { background: var(--quiet); border: 0; }
