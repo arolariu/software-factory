@@ -375,10 +375,10 @@ fn only_files_and_directories(
     let mut entries = 0_usize;
     while let Some(directory) = directories.pop() {
         let unreadable = |err: io::Error| {
-            GitError::UnsafeCheckout(format!(
-                "{} can't be read: {err}",
-                shown(checkout, &directory)
-            ))
+            unsafe_checkout(|out| {
+                write_shown(out, checkout, &directory)?;
+                write!(out, " can't be read: {err}")
+            })
         };
         for entry in fs::read_dir(&directory).map_err(unreadable)? {
             let entry = entry.map_err(unreadable)?;
@@ -391,15 +391,18 @@ fn only_files_and_directories(
             let path = entry.path();
             // A directory entry's metadata never follows a link, on any platform.
             let metadata = entry.metadata().map_err(|err| {
-                GitError::UnsafeCheckout(format!("{} can't be read: {err}", shown(checkout, &path)))
+                unsafe_checkout(|out| {
+                    write_shown(out, checkout, &path)?;
+                    write!(out, " can't be read: {err}")
+                })
             })?;
             if is_real_directory(&metadata) {
                 directories.push(path);
             } else if !is_regular_file(&metadata) {
-                return Err(GitError::UnsafeCheckout(format!(
-                    "{} is not a regular file or directory",
-                    shown(checkout, &path)
-                )));
+                return Err(unsafe_checkout(|out| {
+                    write_shown(out, checkout, &path)?;
+                    out.write_str(" is not a regular file or directory")
+                }));
             }
         }
     }
@@ -453,7 +456,10 @@ fn read_whole_files_fit(
     let mut entries = 0_usize;
     while let Some(path) = paths.pop() {
         let unreadable = |err: io::Error| {
-            GitError::UnsafeCheckout(format!("{} can't be read: {err}", shown(checkout, &path)))
+            unsafe_checkout(|out| {
+                write_shown(out, checkout, &path)?;
+                write!(out, " can't be read: {err}")
+            })
         };
         let metadata = match fs::symlink_metadata(&path) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
@@ -470,29 +476,38 @@ fn read_whole_files_fit(
                 paths.push(entry.map_err(unreadable)?.path());
             }
         } else if !is_regular_file(&metadata) {
-            return Err(GitError::UnsafeCheckout(format!(
-                "{} is not a regular file or directory",
-                shown(checkout, &path)
-            )));
+            return Err(unsafe_checkout(|out| {
+                write_shown(out, checkout, &path)?;
+                out.write_str(" is not a regular file or directory")
+            }));
         } else if metadata.len() > max_file_bytes {
-            return Err(GitError::UnsafeCheckout(format!(
-                "{} is larger than {max_file_bytes} bytes",
-                shown(checkout, &path)
-            )));
+            return Err(unsafe_checkout(|out| {
+                write_shown(out, checkout, &path)?;
+                write!(out, " is larger than {max_file_bytes} bytes")
+            }));
         }
     }
     Ok(())
 }
 
-/// `path` relative to the checkout, with `/` between its parts and any control characters
-/// escaped, since the agent chose the names.
-fn shown(checkout: &Path, path: &Path) -> String {
+/// Writes `path` relative to the checkout into `out`, with `/` between its parts and any control
+/// characters escaped, since the agent chose the names. Stops as soon as `out` fills.
+fn write_shown(out: &mut Bounded, checkout: &Path, path: &Path) -> fmt::Result {
     let relative = path.strip_prefix(checkout).unwrap_or(path);
-    let parts: Vec<_> = relative
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect();
-    parts.join("/").escape_debug().to_string()
+    for (index, part) in relative.components().enumerate() {
+        if index > 0 {
+            out.write_char('/')?;
+        }
+        let part = part.as_os_str().to_string_lossy();
+        for ch in part.escape_debug() {
+            out.write_char(ch)?;
+        }
+    }
+    Ok(())
+}
+
+fn unsafe_checkout(write: impl FnOnce(&mut Bounded) -> fmt::Result) -> GitError {
+    GitError::UnsafeCheckout(bounded_text(&Secrets::default(), write))
 }
 
 /// A directory itself, not a link to one, nor a junction.
@@ -585,6 +600,8 @@ fn copy_new_objects_within(
         limits,
         objects: 0,
         bytes: 0,
+        seen_trees: HashSet::new(),
+        seen_blobs: HashSet::new(),
     };
     copier.commits(head)?;
     // A refused copy leaves its objects in the push repository: checked, and unreachable.
@@ -675,6 +692,8 @@ struct Copier<'a> {
     limits: PushLimits,
     objects: u32,
     bytes: u64,
+    seen_trees: HashSet<ObjectId>,
+    seen_blobs: HashSet<ObjectId>,
 }
 
 impl Copier<'_> {
@@ -696,14 +715,19 @@ impl Copier<'_> {
         while let Some(step) = steps.pop() {
             match step {
                 Step::Visit(commit) => {
-                    if self.target.has_object(commit) || !visited.insert(commit) {
+                    if !visited.insert(commit) || self.target.has_object(commit) {
                         continue;
                     }
                     let data = self.read(commit, Kind::Commit)?;
                     let (tree, parents) = {
                         let decoded = CommitRef::from_bytes(&data, self.source.object_hash())
                             .map_err(read_failed)?;
-                        (decoded.tree(), decoded.parents().collect::<Vec<_>>())
+                        let mut unique = HashSet::new();
+                        let parents: Vec<_> = decoded
+                            .parents()
+                            .filter(|parent| !visited.contains(parent) && unique.insert(*parent))
+                            .collect();
+                        (decoded.tree(), parents)
                     };
                     steps.push(Step::Write { commit, tree, data });
                     steps.extend(parents.into_iter().rev().map(Step::Visit));
@@ -774,15 +798,21 @@ impl Copier<'_> {
                 }
                 Step::Visit(id) => id,
             };
-            if self.target.has_object(id) {
+            if !self.seen_trees.insert(id) || self.target.has_object(id) {
                 continue;
             }
             let data = self.read(id, Kind::Tree)?;
             let mut subtrees = Vec::new();
+            let mut unique_subtrees = HashSet::new();
             for entry in TreeRefIter::from_bytes(&data, self.source.object_hash()) {
                 let entry = entry.map_err(read_failed)?;
                 match entry.mode.kind() {
-                    EntryKind::Tree => subtrees.push(entry.oid.to_owned()),
+                    EntryKind::Tree => {
+                        let oid = entry.oid.to_owned();
+                        if !self.seen_trees.contains(&oid) && unique_subtrees.insert(oid) {
+                            subtrees.push(oid);
+                        }
+                    }
                     EntryKind::Blob | EntryKind::BlobExecutable | EntryKind::Link => {
                         self.blob(entry.oid.to_owned())?;
                     }
@@ -796,7 +826,7 @@ impl Copier<'_> {
     }
 
     fn blob(&mut self, id: ObjectId) -> Result<(), GitError> {
-        if self.target.has_object(id) {
+        if !self.seen_blobs.insert(id) || self.target.has_object(id) {
             return Ok(());
         }
         let data = self.read(id, Kind::Blob)?;
@@ -941,7 +971,17 @@ fn run_keeping_output(command: &mut Command) -> io::Result<(ExitStatus, Kept, Ke
         .spawn()?;
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
-    let stderr = thread::spawn(move || keep_first(stderr));
+    let stderr = match thread::Builder::new()
+        .name("git-stderr".to_owned())
+        .spawn(move || keep_first(stderr))
+    {
+        Ok(handle) => handle,
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    };
     let stdout = keep_first(stdout);
     let stderr = stderr
         .join()

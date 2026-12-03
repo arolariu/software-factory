@@ -9,13 +9,14 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use gix::objs::{Kind, Write as _};
 use tempfile::TempDir;
 
 use super::{
     Cloned, Copied, GitError, MAX_ERROR_TEXT, MAX_GIT_ENTRIES, MAX_GIT_FILE_BYTES, Protocol,
     PushLimits, Secrets, TRUNCATED, bounded_text, check_checkout, check_checkout_within, clone,
     copy_new_objects, copy_new_objects_within, git_command, object_id, parse_git_version,
-    prepare_git_home, push, session_branch,
+    prepare_git_home, push, session_branch, unsafe_checkout, write_shown,
 };
 use crate::{
     paths::{SessionPaths, session_paths},
@@ -1190,4 +1191,113 @@ fn redacts_the_token_before_cutting_an_error_short() {
         "the cut left part of the token: {:?}",
         message.get(message.len().saturating_sub(40)..)
     );
+}
+
+#[test]
+fn copies_a_commit_with_many_duplicate_parents() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let checkout = &fixture.paths.checkout;
+    let parent = fixture.commit(&[("parent.txt", "parent\n")], "parent");
+    let tree = fixture.git(checkout, &["rev-parse", &format!("{parent}^{{tree}}")]);
+
+    let mut raw = format!("tree {tree}\n");
+    for _ in 0..1_000 {
+        writeln!(raw, "parent {parent}").unwrap();
+    }
+    raw.push_str(
+        "author Fixture <fixture@example.invalid> 0 +0000\n\
+         committer Fixture <fixture@example.invalid> 0 +0000\n\n\
+         duplicate parents\n",
+    );
+
+    let repo = gix::open::Options::isolated()
+        .open(checkout.join(".git"))
+        .unwrap();
+    let head = repo
+        .objects
+        .write_buf(Kind::Commit, raw.as_bytes())
+        .unwrap()
+        .to_string();
+    fs::write(
+        checkout.join(format!(".git/refs/heads/{BRANCH}")),
+        format!("{head}\n"),
+    )
+    .unwrap();
+
+    let copied = copy_without_hanging(&fixture, &base).unwrap();
+
+    // `parent` adds its blob, root tree and commit; `head` reuses that tree and adds itself.
+    assert_eq!((copied.head.as_str(), copied.objects), (head.as_str(), 4));
+}
+
+#[test]
+fn copies_a_tree_with_many_duplicate_entries() {
+    let fixture = Fixture::new();
+    let base = fixture.clone().base_commit;
+    let checkout = &fixture.paths.checkout;
+    let repo = gix::open::Options::isolated()
+        .open(checkout.join(".git"))
+        .unwrap();
+    let write = |kind, data: &[u8]| repo.objects.write_buf(kind, data).unwrap();
+
+    let shared_blob = write(Kind::Blob, b"shared blob\n");
+    let inner_blob = write(Kind::Blob, b"inner blob\n");
+    let mut subtree = Vec::new();
+    subtree.extend_from_slice(b"100644 inner.txt\0");
+    subtree.extend_from_slice(inner_blob.as_bytes());
+    let shared_subtree = write(Kind::Tree, &subtree);
+
+    let mut root = Vec::new();
+    for i in 0..500 {
+        root.extend_from_slice(format!("100644 a{i:03}\0").as_bytes());
+        root.extend_from_slice(shared_blob.as_bytes());
+    }
+    for i in 0..500 {
+        root.extend_from_slice(format!("40000 d{i:03}\0").as_bytes());
+        root.extend_from_slice(shared_subtree.as_bytes());
+    }
+    let root_tree = write(Kind::Tree, &root);
+
+    let commit_raw = format!(
+        "tree {root_tree}\nparent {base}\n\
+         author Fixture <fixture@example.invalid> 0 +0000\n\
+         committer Fixture <fixture@example.invalid> 0 +0000\n\n\
+         duplicate tree entries\n"
+    );
+    let head = write(Kind::Commit, commit_raw.as_bytes()).to_string();
+    fs::write(
+        checkout.join(format!(".git/refs/heads/{BRANCH}")),
+        format!("{head}\n"),
+    )
+    .unwrap();
+
+    let copied = copy_without_hanging(&fixture, &base).unwrap();
+
+    // `head`, `root_tree`, `shared_blob`, `shared_subtree` and `inner_blob`.
+    assert_eq!((copied.head.as_str(), copied.objects), (head.as_str(), 5));
+    fixture.push(&copied.head).unwrap();
+    assert_eq!(fixture.remote_ref("refs/heads/factory/r1/p1"), head);
+}
+
+#[test]
+fn bounds_an_unsafe_checkout_path_error() {
+    let checkout = Path::new("checkout");
+    let mut long_path = checkout.join(".git").join("refs");
+    let segment = "a".repeat(200);
+    for _ in 0..50 {
+        long_path.push(&segment);
+    }
+    long_path.push("big");
+
+    let error = unsafe_checkout(|out| {
+        write_shown(out, checkout, &long_path)?;
+        write!(out, " is larger than {MAX_GIT_FILE_BYTES} bytes")
+    });
+
+    let GitError::UnsafeCheckout(reason) = error else {
+        panic!("expected UnsafeCheckout, got {error:?}");
+    };
+    assert!(reason.starts_with(".git/refs/"), "{reason}");
+    assert_cut_short(&reason);
 }

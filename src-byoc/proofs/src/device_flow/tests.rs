@@ -194,6 +194,35 @@ async fn authorize_reports_expiry() {
 }
 
 #[tokio::test]
+async fn authorize_explains_missing_expires_in() {
+    let github = ScriptedGitHub::new([
+        device_code(),
+        json!({
+            "access_token": "not-a-real-access-token",
+            "scope": "",
+            "token_type": "bearer"
+        }),
+    ]);
+
+    let result = authorize(
+        &github,
+        &RecordingSleeper::default(),
+        CLIENT_ID,
+        &|_: &str| {},
+    )
+    .await;
+
+    assert!(
+        matches!(
+            &result,
+            Err(FlowError::Unexpected(message))
+                if message.contains("expires_in") && message.contains("expiring user")
+        ),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn refresh_sends_no_client_secret() {
     let github = ScriptedGitHub::new([tokens(
         "not-a-real-access-token-2",

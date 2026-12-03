@@ -17,6 +17,8 @@ const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const DEFAULT_INTERVAL_SECS: u64 = 5;
 /// What each `slow_down` adds to the polling interval.
 const SLOW_DOWN: Duration = Duration::from_secs(5);
+const MISSING_EXPIRES_IN: &str =
+    "no expires_in: enable expiring user-to-server tokens on the GitHub App";
 
 /// A GitHub App user token, and the refresh token that replaces it. Refreshing ends both. A clone
 /// is wiped from memory too.
@@ -171,7 +173,7 @@ fn granted(answer: &Value) -> Result<Grant, FlowError> {
     let expires_in = answer
         .get("expires_in")
         .and_then(Value::as_u64)
-        .ok_or_else(|| FlowError::Unexpected("no expires_in".to_owned()))?;
+        .ok_or_else(|| FlowError::Unexpected(MISSING_EXPIRES_IN.to_owned()))?;
     Ok(Grant {
         access: SecretToken::new(
             text(answer, "access_token")?,

@@ -167,7 +167,7 @@ cargo run --locked --manifest-path src-byoc/Cargo.toml -p factory-runner -- doct
 
 `byoc-proofs` proves the design's [platform assumptions](docs/superpowers/specs/2026-11-29-byoc-runner-design.md#proofs-before-building-the-rest) with real engines, a real Copilot runtime and a disposable repository, and records a receipt for each proof. It's for development only. It needs:
 
-- `FACTORY_GITHUB_CLIENT_ID`, the client ID (`Iv…`) of a GitHub App with the device flow enabled, the Copilot Requests permission, and Contents: write on a disposable repository;
+- `FACTORY_GITHUB_CLIENT_ID`, the client ID (`Iv…`) of a GitHub App with the device flow and expiring user authorization tokens enabled, the Copilot Requests permission, and Contents: write on a disposable repository;
 - on Windows, Podman and Rancher Desktop; on a Mac, Podman or Rancher Desktop; and a Linux computer or WSL distribution with Docker Engine or Podman;
 - for Proof 5, a second network, such as a phone hotspot, and for its self-hosted relay scenario, `iroh-relay --dev` from `cargo install iroh-relay --version 1.5.0 --locked`, reachable from both computers on TCP 3340.
 
@@ -198,7 +198,7 @@ bash scripts/prove-byoc.sh link-dial --scenario lan --firewall-prompt no \
 
 The dialer measures the link, then asks you to restart the listener: stop it with Ctrl+C, and run the same `link-listen` command again with the same `--key-file`, which keeps its ID. The restarted listener has a new port, so if it runs on another computer than the dialer, copy its new address file over the dialer's `--to`. The dialer reconnects within 5 minutes, to the same ID only, then tells the listener that it has finished, and both write their receipts.
 
-The receipt file is a JSON array, rewritten after each proof. Each receipt has the proof's number and title, whether it passed, when it was observed, the platform, the evidence and the problem. A receipt never holds a token: one that holds a secret that the run has seen, or a string shaped like a GitHub token, is recorded as failed, without its evidence. Nor does it name the computer or its user: it says `<this computer>` for the computer's host name where it stands alone, in any case, and `~` for the home directory where a path starts with it. Still, search the receipts before committing them: `grep -REn 'gh[opusr]_[A-Za-z0-9]{20,}|github_pat_' src-byoc/proofs/receipts` should print nothing. The exit code is 0 when every selected proof passed, 1 when any failed, and 2 on a usage error.
+The receipt file is a JSON array, rewritten after each proof. Each receipt has the proof's number and title, whether it passed, when it was observed, the platform, the evidence and the problem. A receipt never holds a token: one that holds a secret that the run has seen, or a string shaped like a GitHub token, is recorded as failed, without its evidence. Nor does it name the computer or its user: it says `<this computer>` for the computer's host name where it stands alone, in any case, and `~` for the home directory where it stands as a path (including Windows, WSL, MSYS and Docker Desktop forms). Still, search the receipts before committing them: `grep -REn 'gh[opusr]_[A-Za-z0-9]{20,}|github_pat_' src-byoc/proofs/receipts` should print nothing. The exit code is 0 when every selected proof passed, 1 when any failed, and 2 on a usage error.
 
 Each prompt uses Copilot premium requests at the model's rate. Roughly:
 

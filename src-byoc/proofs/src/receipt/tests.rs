@@ -255,6 +255,59 @@ fn replaces_the_home_directory_where_a_path_starts_with_it() {
 }
 
 #[test]
+fn replaces_the_home_directory_at_token_boundaries() {
+    let mac = anas_computer("/Users/ana");
+    for (value, redacted) in [
+        ("/Users/ana:", "~:"),
+        ("\"/Users/ana\"", "\"~\""),
+        ("(/Users/ana)", "(~)"),
+        ("at /Users/ana.", "at ~."),
+        ("/Users/ana/foo", "~/foo"),
+    ] {
+        assert_eq!(mac.redact(value), redacted, "{value}");
+    }
+
+    for value in ["/Users/anabel/x", "/Users/ana-2/x", "/Users/ana_2/x"] {
+        assert_eq!(mac.redact(value), value, "{value}");
+    }
+}
+
+#[test]
+fn replaces_translated_and_escaped_windows_home_paths() {
+    let windows = anas_computer(r"C:\Users\ana\");
+    for (value, redacted) in [
+        ("/run/desktop/mnt/host/c/Users/ana/AppData", "~/AppData"),
+        ("/Run/Desktop/mnt/host/C/Users/ANA/AppData", "~/AppData"),
+        ("/host_mnt/c/Users/ana/AppData", "~/AppData"),
+        ("/HOST_MNT/C/USERS/Ana/AppData", "~/AppData"),
+        ("/c/Users/ana/AppData", "~/AppData"),
+        ("/C/users/ANA/AppData", "~/AppData"),
+        (r"C:\\Users\\ana\\AppData", r"~\\AppData"),
+        (r#""c:\\USERS\\Ana\\AppData""#, r#""~\\AppData""#),
+    ] {
+        assert_eq!(windows.redact(value), redacted, "{value}");
+    }
+
+    for value in [
+        "/run/desktop/mnt/host/c/Users/ana-2/AppData",
+        "/host_mnt/c/Users/anabel/AppData",
+        "/c/Users/ana_2/AppData",
+        r"C:\\Users\\Anabel\\AppData",
+    ] {
+        assert_eq!(windows.redact(value), value, "{value}");
+    }
+
+    let unc = anas_computer(r"\\fileserver\users\ana");
+    for (value, redacted) in [
+        (r"\\fileserver\users\ana\work", r"~\work"),
+        (r"\\\\FILESERVER\\Users\\ANA\\work", r"~\\work"),
+        ("//fileserver/users/ana/work", "~/work"),
+    ] {
+        assert_eq!(unc.redact(value), redacted, "{value}");
+    }
+}
+
+#[test]
 fn keeps_what_names_neither_the_computer_nor_its_user() {
     let identity = anas_computer("/Users/ana");
     for value in [

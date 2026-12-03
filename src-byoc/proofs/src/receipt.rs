@@ -98,9 +98,9 @@ struct Name {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum NameKind {
-    /// Replaced as a whole token: with no ASCII letter, digit, `-` or `_` on either side.
+    /// Replaced as a whole token: with no letter, digit, `-` or `_` on either side.
     Host,
-    /// Replaced where a path starts with it: followed by `/`, `\` or the end.
+    /// Replaced where a path starts with it: not followed by a letter, digit, `-` or `_`.
     Home,
 }
 
@@ -130,7 +130,7 @@ impl Name {
                 let before = text[..at].chars().next_back();
                 !before.is_some_and(in_token) && !after.is_some_and(in_token)
             }
-            NameKind::Home => after.is_none_or(|after| matches!(after, '/' | '\\')),
+            NameKind::Home => !after.is_some_and(in_token),
         }
     }
 
@@ -142,16 +142,18 @@ impl Name {
     }
 }
 
-/// Whether `character` can be part of the token that holds a host name.
+/// Whether `character` continues a token, such as a host name or the last segment of a home
+/// directory.
 fn in_token(character: char) -> bool {
-    character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
+    character.is_alphanumeric() || matches!(character, '-' | '_')
 }
 
 impl Identity {
     /// The identity whose `hosts`, and the first label of each, become `<this computer>`, in any
-    /// case, and whose `home`, as Windows, Git and WSL write it, becomes `~`. A Windows home, with
-    /// a drive letter or as a UNC path, ignores case, as Windows does; other homes don't. Empty
-    /// names, and a home at the root, which would replace too much, are left out.
+    /// case, and whose `home`, as Windows, Git, MSYS, WSL, Docker Desktop and Rust debug output
+    /// write it, becomes `~`. A Windows home, with a drive letter or as a UNC path, ignores case,
+    /// as Windows does; other homes don't. Empty names, and a home at the root, which would replace
+    /// too much, are left out.
     pub fn new(hosts: &[&str], home: Option<&Path>) -> Identity {
         let mut names = Vec::new();
         for host in hosts.iter().map(|host| host.trim()) {
@@ -167,11 +169,21 @@ impl Identity {
         {
             let wsl = host_path(Path::new(home), MountPathStyle::WslMnt).ok();
             let windows = wsl.is_some() || home.starts_with(r"\\");
-            let forms = [Some(home.to_owned()), Some(home.replace('\\', "/")), wsl];
+            let mut forms = vec![home.to_owned(), home.replace('\\', "/")];
+            if windows {
+                forms.push(home.replace('\\', r"\\"));
+            }
+            if let Some(wsl_path) = wsl {
+                if let Some(rest) = wsl_path.strip_prefix("/mnt/") {
+                    forms.push(format!("/run/desktop/mnt/host/{rest}"));
+                    forms.push(format!("/host_mnt/{rest}"));
+                    forms.push(format!("/{rest}"));
+                }
+                forms.push(wsl_path);
+            }
             names.extend(
                 forms
                     .into_iter()
-                    .flatten()
                     .map(|form| Name::new(&form, windows, NameKind::Home)),
             );
         }
@@ -203,8 +215,8 @@ impl Identity {
     }
 
     /// `text` with each name replaced where it stands alone: a host name as a whole token, and the
-    /// home where a path starts with it. At each position the longest such name wins, so that
-    /// `ana-devbox.example.com` doesn't leave `.example.com` behind.
+    /// home when not followed by a token character. At each position the longest such name wins,
+    /// so that `ana-devbox.example.com` doesn't leave `.example.com` behind.
     pub fn redact(&self, text: &str) -> String {
         // ASCII lowercase keeps each character's bytes where they were.
         let lower = text.to_ascii_lowercase();
