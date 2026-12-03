@@ -1,0 +1,33 @@
+import Type from 'typebox';
+import Value from 'typebox/value';
+import { strictObject } from '../../shared/api/schemas.js';
+import { lastJsonBlock } from './plan.js';
+import type { Verdict } from './types.js';
+
+export type VerdictProblem = 'NO_VERDICT_BLOCK' | 'VERDICT_TOO_LARGE' | 'VERDICT_JSON_INVALID' | 'VERDICT_SCHEMA_INVALID';
+
+const maxBlockBytes = 32_768;
+const bounded = (maxLength: number) => Type.String({ minLength: 1, maxLength });
+const verdictBlock = strictObject({
+  verdict: Type.Enum(['approve', 'changes_requested']),
+  findings: Type.Array(strictObject({
+    severity: Type.Enum(['high', 'medium', 'low']),
+    path: bounded(300),
+    line: Type.Optional(Type.Integer({ minimum: 1 })),
+    summary: bounded(500),
+    suggestion: bounded(1_000),
+  }), { maxItems: 20 }),
+});
+
+export function parseVerdict(text: string): { ok: true; verdict: Verdict } | { ok: false; reason: VerdictProblem } {
+  const block = lastJsonBlock(text);
+  if (!block) return { ok: false, reason: 'NO_VERDICT_BLOCK' };
+  if (Buffer.byteLength(block.json) > maxBlockBytes) return { ok: false, reason: 'VERDICT_TOO_LARGE' };
+  let value: unknown;
+  try {
+    value = JSON.parse(block.json);
+  } catch {
+    return { ok: false, reason: 'VERDICT_JSON_INVALID' };
+  }
+  return Value.Check(verdictBlock, value) ? { ok: true, verdict: value } : { ok: false, reason: 'VERDICT_SCHEMA_INVALID' };
+}

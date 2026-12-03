@@ -54,6 +54,17 @@ export interface PortalModules {
     archive: Read<'operationAccepted', [string]>;
     remove: Read<'operationAccepted', [string]>;
   };
+  runs?: {
+    options: Read<'runOptions', [string, ApiDto<'runOptionsQuery'>]>;
+    start: Read<'runAccepted', [string, ApiDto<'startRun'>]>;
+    list: Read<'runs', [string, ApiDto<'runQuery'>]>;
+    detail: Read<'runDetail', [string]>;
+    decide: Read<'operationAccepted', [string, ApiDto<'planDecision'>]>;
+    act: Read<'operationAccepted', [string, ApiDto<'runAction'>]>;
+    stop: Read<'operationAccepted', [string]>;
+    defaults: Read<'runDefaults'>;
+    saveDefaults: Read<'runDefaults', [ApiDto<'runDefaults'>]>;
+  };
 }
 
 export interface PortalOptions {

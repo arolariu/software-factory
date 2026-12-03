@@ -216,7 +216,9 @@ verify_engine() {
   done
   if [[ $engine == podman ]]; then
     podman exec "$token" sh -ec 'test "$(id -u)" != 0 && test ! -e /app/src && test ! -e /app/.npmrc &&
-      test ! -e "/app/dist/web/$1" && timeout 2 bash /app/healthcheck.sh' sh "$token.txt"
+      test ! -e "/app/dist/web/$1" && timeout 2 bash /app/healthcheck.sh &&
+      test -s /etc/ssl/certs/ca-certificates.crt && test -e "/usr/lib/$(uname -m)-linux-gnu/libssl.so.3" &&
+      test -e "/usr/lib/$(uname -m)-linux-gnu/libcrypto.so.3"' sh "$token.txt"
     if [[ $browser == --browser ]]; then FACTORY_SMOKE_URL=$origin npm run test:browser; fi
   fi
   stop_portal
@@ -230,7 +232,7 @@ verify_engine() {
   stop_portal
   mount_job "$restored" readonly
   expect_bad_storage "$restored"
-  printf '%s smoke passed: readiness, route boundaries, shutdown, replacement, and SQLite online backup/restore.\n' "$engine"
+  printf '%s smoke passed: readiness, route boundaries, Copilot runtime TLS prerequisites, shutdown, replacement, and SQLite online backup/restore.\n' "$engine"
 }
 
 engine=podman

@@ -30,10 +30,15 @@ export const FlowStatus = Type.Object({
 export type FlowStatus = Static<typeof FlowStatus>;
 
 const version = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const teamRunsMode = Type.Enum(['off', 'factory_managed', 'all']);
 export const InstanceSettings = Type.Object({
   version, repositoryEnabled: Type.Boolean(), githubClientId: Type.String(),
   copilotEnabled: Type.Optional(Type.Literal(true)),
+  teamRuns: teamRunsMode,
 }, { additionalProperties: false });
 export type InstanceSettings = Static<typeof InstanceSettings>;
-export const UpdateInstanceSettings = Type.Object({ version, repositoryEnabled: Type.Boolean() }, { additionalProperties: false });
+export const UpdateInstanceSettings = Type.Object({
+  version, repositoryEnabled: Type.Boolean(),
+  teamRuns: Type.Optional(teamRunsMode),
+}, { additionalProperties: false });
 export type UpdateInstanceSettings = Static<typeof UpdateInstanceSettings>;

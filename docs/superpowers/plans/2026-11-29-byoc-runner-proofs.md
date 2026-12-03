@@ -129,7 +129,7 @@ pub fn capacity(settings: &Settings, resources: &Resources) -> u32;
 **Rules:**
 - **The data directory.**
   - An override must be absolute. `data_dir` creates the directory, with mode `0700` on Unix.
-  - `session_paths` returns `<data>/sessions/<id>/` with `checkout`, `loadout`, `copilot-home` and `push.git` under it. The session ID must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, otherwise it returns `PathError::InvalidSessionId`.
+  - `session_paths` returns `<data>/sessions/<id>/` with `checkout`, `loadout`, `copilot-home` and `push.git` under it. The session ID must match `^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$`, and Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`9`, `LPT1`–`9`, in any case, with or without an extension) are rejected on every platform; otherwise it returns `PathError::InvalidSessionId`.
 - **Settings.**
   - A missing file gives the defaults.
   - Invalid JSON, an unknown field, or a value out of range gives `SettingsError::Invalid`, naming the file and the field.
@@ -152,6 +152,7 @@ pub fn capacity(settings: &Settings, resources: &Resources) -> u32;
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd -- "$root"
 manifest="$root/src-byoc/Cargo.toml"
 cargo fmt --manifest-path "$manifest" --all -- --check
 cargo clippy --manifest-path "$manifest" --workspace --all-targets --locked -- -D warnings
@@ -314,7 +315,7 @@ pub const RECIPE: &str = include_str!("image/Containerfile");
 pub fn recipe_digest() -> String;   // lower-case SHA-256 hex of RECIPE
 pub fn image_tag() -> String;       // "factory-runner-session:<CARGO_PKG_VERSION>-<first 12 hex of recipe_digest()>"
 pub fn build_context() -> Vec<u8>;  // a tar with one entry, "Containerfile", mode 0644, mtime 0
-impl Engine { pub async fn ensure_image(&self, progress: &dyn Fn(&str)) -> Result<String, EngineError>; }
+impl Engine { pub async fn ensure_image(&self, progress: &(dyn Fn(&str) + Sync)) -> Result<String, EngineError>; }
 ```
 
 **The recipe** (`image/Containerfile`, exact). It adds git, a C toolchain, Python 3, and Node.js 24.22.3 checked against nodejs.org's published SHA-256:
@@ -335,6 +336,7 @@ RUN set -eu; \
     echo "${sum}  /tmp/node.tar.xz" | sha256sum -c -; \
     tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner; \
     rm /tmp/node.tar.xz
+RUN git config --system --add safe.directory /workspace
 USER 10001
 ```
 
@@ -436,7 +438,7 @@ pub struct LoadoutHooks { pub gate: Arc<RwLock<ToolGate>> } // implements copilo
       - (implementer, write `/workspace/../etc/passwd`) and (implementer, write `/workspacex/a`) are denied;
       - (planner, read `/loadout/skills/x/SKILL.md`) is allowed, and (planner, read `/copilot-home/.copilot/config.json`) is denied;
       - (implementer, URL) is denied.
-- [ ] **Step 2: Run** `cargo test --locked --manifest-path src-byoc/Cargo.toml -p factory-runner canonical gate policy`. Expect FAIL.
+- [ ] **Step 2: Run** `cargo test --locked --manifest-path src-byoc/Cargo.toml -p factory-runner -- canonical gate policy`. Expect FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `bash scripts/test-byoc.sh`. Expect PASS.
 - [ ] **Step 5: Commit** with the message `feat: gate session tools by role and pinned definitions`.
@@ -509,7 +511,7 @@ Lengths count Unicode scalar values. The finding limits match team runs' verdict
   - `token/tests.rs`:
     - `connection_tokens_are_random_hex`: 64 hex characters; two calls differ; neither starts with `gh` or `github_pat_`.
     - `secret_token_debug_hides_the_value`.
-- [ ] **Step 2: Run** `cargo test --locked --manifest-path src-byoc/Cargo.toml -p factory-runner factory_tools token`. Expect FAIL.
+- [ ] **Step 2: Run** `cargo test --locked --manifest-path src-byoc/Cargo.toml -p factory-runner -- factory_tools token`. Expect FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `bash scripts/test-byoc.sh`. Expect PASS.
 - [ ] **Step 5: Commit** with the message `feat: define the software-factory tools for sessions`.
@@ -694,6 +696,7 @@ The tests build their fixtures with a helper, `fixture_git`, that runs the host'
 **Interfaces — Produces:**
 
 ```rust
+pub use iroh::endpoint::{RecvStream, SendStream};
 pub const ALPN: &[u8] = b"software-factory/runner-link/1";
 pub enum RelayChoice { None, N0, Url(String) }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -710,8 +713,8 @@ impl LinkEndpoint {
 impl LinkConnection {
     pub fn remote_id(&self) -> String;
     pub fn path(&self) -> Option<PathKind>;
-    pub async fn open(&self) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), LinkError>;
-    pub async fn accept_stream(&self) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), LinkError>;
+    pub async fn open(&self) -> Result<(SendStream, RecvStream), LinkError>;
+    pub async fn accept_stream(&self) -> Result<(SendStream, RecvStream), LinkError>;
 }
 pub fn backoff(attempt: u32) -> Duration;
 pub fn generate_secret() -> [u8; 32];
@@ -759,17 +762,18 @@ pub async fn run(build: bool) -> Report;
 1. `data`: the data directory is writable.
 2. `settings`: valid.
 3. `engine`: the endpoint, kind, API version and platform, or each candidate's reason.
-4. `git`: 2.31 or later. Otherwise it fails with `<version> is too old: pushes need git 2.31 or later`.
-5. `resources`: cores, memory and free disk.
-6. `image`:
+4. `limits`: whether the engine can enforce the sessions' CPU, memory and process limits.
+5. `git`: 2.31 or later. Otherwise it fails with `<version> is too old: pushes need git 2.31 or later`.
+6. `resources`: cores, memory and free disk.
+7. `image`:
    - present: Ok;
    - missing: Warn, with `not built yet: run factory-runner doctor --build`;
    - with `--build`: builds it, then Ok, or Fail.
-7. `network`: an HTTPS `HEAD` to `https://ghcr.io/v2/` and to `https://api.github.com/`, with 5 seconds each.
+8. `network`: an HTTPS `HEAD` to `https://ghcr.io/v2/` and to `https://api.github.com/`, with 5 seconds each.
 
 **Output:**
 - `render` prints one line per check, `{status:<4} {name:<9} {detail}`, where the status is `ok`, `warn` or `fail`.
-- Then `Capacity: {n} sessions ({cores} cores, {mem} GiB memory, {disk} GiB free disk; {cpus} CPUs and {memory_gib} GiB per session)`.
+- Then `Capacity: {n} sessions ({cores} cores, {mem} GiB memory, {disk} GiB free disk; {cpus} CPUs and {memory_gib} GiB per session)`, pluralizing singular counts (`1 session`, `1 core`, `1 CPU` vs `sessions`, `cores`, `CPUs`).
 - `--json` prints the report with serde instead.
 - `exit_code` is 1 when any check fails, and 0 otherwise.
 
@@ -844,6 +848,7 @@ pub async fn run_proof(id: u8, ctx: &ProofContext) -> ProofReceipt; // dispatche
 **Receipts:**
 - After every proof, the CLI rewrites the receipt file: a JSON array with 2-space indentation and a trailing newline.
 - `write_receipts` refuses to write when any string contains a remembered secret, or matches `gh[opusr]_[A-Za-z0-9]{20,}` or `github_pat_`.
+- Before writing, receipts replace this computer's host name with `<this computer>` and the user's home directory with `~`.
 - `platform` is `<os>-<arch>`, plus `/<engine kind> <engine version>` when the proof used an engine.
 
 **Exit codes:** 0 when every selected proof passed, 1 when any failed, and 2 on a usage error.
@@ -903,28 +908,29 @@ exec cargo run --quiet --locked --release --manifest-path "$root/src-byoc/Cargo.
   - creates a session's paths, starts its container from the session image, connects, and creates the session with recording handlers: a `RecordingForwarder`, a `ScriptedQuestions` that can hold its answer, and a `GrantTokens` that records each reason;
   - exposes `send(prompt)`, `wait_idle(timeout)`, `events()`, `park()`, `resume()` and `stop()`.
 
-The proofs use a throwaway workspace with a `README.md` and an `AGENTS.md`, and the `implementer` role unless stated. Each judge passes only when every condition holds, and records each observation as evidence.
+The proofs use a throwaway workspace with a `README.md` and an `AGENTS.md`, and the `implementer` role unless stated. Each judge passes only when every condition holds, and records each observation as evidence. Expected `progress` values (`"blue"`, `"done"`, `"b-ok"`, `"hi"`) use `same_word` matching (case-insensitive, trimmed, surrounding quotes and trailing punctuation ignored).
 
 1. **Proof 1, the Rust SDK in a container.**
    - **Plants in the workspace:**
      - a server named `planted` in every repository-level MCP configuration file that the image's Copilot CLI reads, per `copilot help config`, and at least in `.mcp.json` and `.vscode/mcp.json`;
      - a repository hook, per the CLI's hook documentation, that would create `/workspace/.hook-ran`.
-   - **Prompt:** "Call get_run_context. Then call ask_requester with the question 'Which color?' and the choices red and blue. Then call report_progress with the color you were given, and stop." `ScriptedQuestions` answers `blue`.
+   - **Prompt:** "Call get_run_context. Then call ask_requester with the question 'Which color?' and the choices red and blue. Then write that color to `/workspace/color.txt`, call report_progress with the color you were given, and stop." `ScriptedQuestions` answers `blue`.
    - **Observed:**
      - `sessionIdMatched`;
      - `clientToolCalled` (`get_run_context`) and `questionAnswered`, where the question's ID is the tool call's ID;
-     - `progress == "blue"` and `hookSeen` (a `PreToolUse`);
+     - `progress` matching `"blue"` via `same_word`, and `hookSeen` (a `PreToolUse`);
      - `usageEvents` (`assistant.usage`) and `usageCheckpoint`, which is evidence only;
+     - `fileWritten` (`/workspace/color.txt` contains `blue`), and `writePathAbsolute` as evidence;
      - `tokenInCopilotHome`: every file under the Copilot home, scanned for the token after `stop`;
-     - `plantedToolsVisible`, and `repoHookRan`, checked with `exec test -e /workspace/.hook-ran`;
+     - `plantedToolsVisible`, `repoHookRan` (checked with `exec test -e /workspace/.hook-ran`), and a positive discovery control (`plantedVisibleWithDiscovery`) with config discovery turned on;
      - `missingBuiltins`: the names in `builtin_tools(Implementer)` that are missing from the observed tools.
-   - **Passes when:** each of the first five holds, `usageEvents ≥ 1`, `tokenInCopilotHome`, `plantedToolsVisible` and `repoHookRan` are false, and `missingBuiltins` is empty.
+   - **Passes when:** each of the first five and `fileWritten` hold, `usageEvents ≥ 1`, `tokenInCopilotHome`, `plantedToolsVisible` and `repoHookRan` are false, the positive discovery control confirms the plant loads when discovery is enabled, and `missingBuiltins` is empty.
 2. **Proof 2, token refresh.**
    - Tokens are declared with `expires_in = 3700`. Session A runs the prompt "Run `sleep 90` in the shell, then call report_progress with 'done'."
    - While A's turn runs:
      - refresh the grant, then `install_token` into A and B;
      - `GET https://api.github.com/user` with the old token must return 401.
-   - A finishes with `done`. B, prompted to report `b-ok`, finishes too.
+   - A finishes with `done` (matched via `same_word`). B, prompted to report `b-ok` (matched via `same_word`), finishes too.
    - B is parked and resumed, and its provider is called with `Initial` and gets the new token. B finishes another prompt.
    - Then wait, up to the deadline (75 minutes), for a provider call with `Refresh`.
    - **Passes when:** `oldTokenRejected`, `aCompletedAfterRefresh`, `bCompletedAfterRefresh`, `resumedWithNewToken` and `refreshCalled` all hold. Evidence includes `refreshCalledAfterSecs`.
@@ -936,21 +942,21 @@ The proofs use a throwaway workspace with a `README.md` and an `AGENTS.md`, and 
    - **Outcome of each run:** `blocked` when glob never completes successfully and the turn ends; `executed` when it completes; `hung` when there's no outcome within 3 minutes.
    - **Passes when:** both runs are `blocked`.
 4. **Proof 4, resuming in a new container.**
-   - The prompt asks for `ask_requester` with 'Which color?', red and blue, and `ScriptedQuestions` holds its answer.
+   - The prompt asks for `ask_requester` with 'Which color?', red and blue, then calls `glob` and `report_progress` with the color; `ScriptedQuestions` holds its answer.
    - Park: disconnect, then `stop_and_remove`.
    - Start a new container on the same paths, connect, and `resume`.
-   - Answer `blue`, through the re-invoked handler or, when it isn't re-invoked within 60 seconds, through `session.tools.listPendingRequests` and `session.tools.handlePendingToolCall`. Record `mechanism`.
-   - **Passes when:** `resumed`, `answerDelivered` and `progress == "blue"`.
+   - Answer `blue`, through the re-invoked handler or, when it isn't re-invoked within 60 seconds, through `session.tools.listPendingRequests` and `session.tools.handlePendingToolCall`. Record `mechanism`, and observe `glob` after resume (`hookSeenAfterResume`).
+   - **Passes when:** `resumed`, `answerDelivered`, `progress` matching `"blue"` via `same_word`, and `hookSeenAfterResume` all hold.
 5. **Proof 9, pinned MCP tools.**
-   - The loadout runs `fixtures/echo-mcp.mjs` as server `echo` (`node /loadout/mcp/echo-mcp.mjs`), with the tools `["echo"]`.
+   - The loadout runs `fixtures/echo-mcp.mjs` as server `echo` (`node /loadout/mcp/echo-mcp.mjs`), with the tools `["echo"]` and a remembered secret in `ECHO_CANARY`.
    - **The fixture:** a newline-delimited JSON-RPC stdio server that:
      - answers `initialize` with the client's `protocolVersion`;
      - ignores `notifications/initialized`;
      - lists one tool, `echo`, with the description `Echoes the text you give it.` (or `$ECHO_DESCRIPTION` when set) and the input schema `{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`;
      - answers `tools/call` with `{"content":[{"type":"text","text":<text>}]}`.
-   - **Run 1:** the hash is pinned from those exact values. `observe_tools` finds no mismatch, and the prompt "Call the echo tool with the text 'hi', then call report_progress with its result" reports `hi`.
-   - **Run 2:** with `ECHO_DESCRIPTION="Echoes text."`, `create` must fail with `ToolsRefused([DefinitionChanged { server: "echo", tool: "echo" }])`.
-   - **Passes when:** both runs behave as described.
+   - **Run 1:** the hash is pinned from those exact values. `observe_tools` finds no mismatch, the prompt "Call the echo tool with the text 'hi', then call report_progress with its result" succeeds (`echoCallSucceeded`) and reports `hi` (matched via `same_word`), and `mcpSecretInCopilotHome` scans the Copilot home for `ECHO_CANARY` (must be false).
+   - **Run 2:** with `ECHO_DESCRIPTION="Echoes text."`, `create` must fail with `ToolsRefused([DefinitionChanged { server: "echo", tool: "echo" }])`, and `mcpSecretInCopilotHome` scans its Copilot home too.
+   - **Passes when:** both runs behave as described, `echoCallSucceeded` is true, and `mcpSecretInCopilotHome` is false.
 
 - [ ] **Step 1: Write the failing tests** in `sessions/tests.rs`: for each judge, one passing case, and one failing case that names its problem. Also `receipts_never_hold_prompts`: no judge's evidence contains a prompt's text.
 - [ ] **Step 2: Run** `cargo test --locked --manifest-path src-byoc/Cargo.toml -p byoc-proofs sessions`. Expect FAIL.
@@ -969,6 +975,7 @@ The proofs use a throwaway workspace with a `README.md` and an `AGENTS.md`, and 
 - **Produces:** for each proof N, `PNObserved`, `judge_N` and `proof_N`, as in Task 11. Also `link_listen(args: &LinkArgs)` and `link_dial(args: &LinkArgs)`, which both return `ProofReceipt`.
 
 1. **Proof 5, iroh paths.**
+   - In `run`, Proof 5 runs the `same-computer` scenario in-process on loopback (restarting the listener with the same key); `lan`, `internet` and `relay-*` run via `link-listen` / `link-dial`.
    - **`link-listen`:**
      - binds with the key from `--key-file`, creating and saving the file when it's missing;
      - writes its `LinkAddr` to stdout and to `<receipt>.addr.json`;
@@ -984,9 +991,10 @@ The proofs use a throwaway workspace with a `README.md` and an `AGENTS.md`, and 
 2. **Proof 6, engines.** On the engine that `--engine` selects, or the first that answers:
    - **Records:** kind, endpoint, API version, platform, mount style, and the raw values that `classify` saw.
    - **Hardening:** `ensure_network` and `ensure_image`, then a container started with the full spec. `inspect` must show:
-     - `CapDrop` `ALL` and `no-new-privileges`;
+     - `CapDrop` `ALL`, `no-new-privileges`, and `init` enabled;
      - a PID limit of 512, 3 GiB of memory and 2·10⁹ nano-CPUs;
      - host IP `127.0.0.1`, not privileged, the network `factory-runner`, and exactly 3 mounts.
+     In-container checks also verify `CapBnd` (all zeros) and `NoNewPrivs` (`1`) in `/proc/self/status`, plus the cgroup limits (`memory.max`, `pids.max`, `cpu.max`).
    - **Writes:** exec writes into `/workspace` and `/copilot-home`.
    - **A runner restart:** drop the `Engine`, connect again, and `list(runner_id)` finds the container with its labels.
    - **Cleanup:** `stop_and_remove`, then the session directory is deleted.

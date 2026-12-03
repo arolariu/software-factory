@@ -19,6 +19,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (app) await unmount(app);
   app = undefined;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   sessionStorage.removeItem('factory.last-workbench');
@@ -28,6 +29,14 @@ afterEach(async () => {
 function show(response: Response) {
   vi.stubGlobal('fetch', vi.fn(async (url) => url === '/api/build' ? response : new Response(null, { status: 401 })));
   app = mount(AppShell, { target });
+}
+
+// Three hours after the build, its time reads relative, with the exact UTC time in the title.
+const later = Date.parse(builtAt) + 3 * 3_600_000;
+function expectBuildTime(selector: string) {
+  const time = target.querySelector(selector);
+  expect([time?.textContent, time?.getAttribute('datetime'), time?.getAttribute('title')])
+    .toEqual(['3 h ago', builtAt, '2026-11-26 22:00:00 UTC']);
 }
 
 it.each([
@@ -45,17 +54,19 @@ it.each([
 );
 
 it('links the exact full revision and producing run for a stamped artifact', async () => {
+  vi.setSystemTime(later);
   show(Response.json({ revision, builtAt, runUrl }));
   await vi.waitFor(() => {
     expect(target.querySelector(`a[href="https://github.com/arolariu/software-factory/commit/${revision}"]`)?.textContent).toBe('ccccccc');
-    expect(target.querySelector(`a[href="${runUrl}"] time`)?.getAttribute('datetime')).toBe(builtAt);
+    expectBuildTime(`a[href="${runUrl}"] time`);
   });
 });
 
 it('renders local provenance as plain text instead of inventing links', async () => {
+  vi.setSystemTime(later);
   show(Response.json({ revision, builtAt, runUrl: null }));
   await vi.waitFor(() => {
-    expect(target.querySelector('footer time')?.textContent).toBe(builtAt);
+    expectBuildTime('footer time');
     expect(target.querySelector('footer')?.textContent).toContain('ccccccc');
     expect(target.querySelector('footer a')).toBeNull();
   });
@@ -80,7 +91,7 @@ it('does not render a time link if the producing run has no timestamp', async ()
 it('links known build time even if the revision is unavailable', async () => {
   show(Response.json({ revision: null, builtAt, runUrl }));
   await vi.waitFor(() => {
-    expect(target.querySelector(`a[href="${runUrl}"] time`)?.textContent).toBe(builtAt);
+    expect(target.querySelector(`a[href="${runUrl}"] time`)?.getAttribute('datetime')).toBe(builtAt);
     expect(target.querySelectorAll('footer a')).toHaveLength(1);
   });
 });

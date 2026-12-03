@@ -1,0 +1,19 @@
+//! The runner's building blocks: it runs Software Factory sessions in session containers on the
+//! requester's computer.
+
+pub mod canonical;
+pub mod capacity;
+pub mod doctor;
+pub mod engine;
+pub mod factory_tools;
+pub mod gate;
+pub mod git;
+pub mod image;
+pub mod paths;
+pub mod policy;
+pub mod session;
+pub mod settings;
+pub mod token;
+
+#[cfg(test)]
+mod test_support;

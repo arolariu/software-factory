@@ -2,15 +2,39 @@
   import { onMount } from 'svelte';
   import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
+  import When from '../format/When.svelte';
+  import { requestVersion } from '../portal-read.js';
+  import { workModeLabel } from '../runs/labels.js';
 
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
+  type RunDefaults = ApiDto<'runDefaults'>;
+  type CatalogModel = NonNullable<ApiDto<'copilotCatalog'>['models']>[number];
+  type RunModelsState = 'loading' | 'unlinked' | 'reauth' | 'failed' | 'ready';
   let setup = $state<SetupStatus>();
   let settings = $state<InstanceSettings>();
   let me = $state<ApiDto<'me'>>();
   let connections = $state<ApiDto<'connections'>['items']>([]);
   let copilotAccounts = $state<ApiDto<'copilotAccounts'>['items']>([]);
   let defaultCopilotAccount = $state<string | null>(null);
-  let catalog = $state<{ accountId: string; data: ApiDto<'copilotCatalog'> }>();
+  let catalog = $state<{ accountId: string; data: ApiDto<'copilotCatalog'>; checkedAt: number }>();
+  let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
+  let runWorkMode = $state('');
+  let plannerModel = $state('');
+  let implementerModel = $state('');
+  let reviewerModel = $state('');
+  let runModels = $state<CatalogModel[]>([]);
+  let runModelsState = $state<RunModelsState>('loading');
+  const runModelsHelp: Partial<Record<RunModelsState, string>> = {
+    loading: 'Loading models...',
+    unlinked: 'Link GitHub Copilot to list models.',
+    reauth: 'Reconnect GitHub Copilot to list models.',
+    failed: "Models couldn't be loaded. Reload this page to try again.",
+  };
+  const runModelsNote = $derived(runModelsHelp[runModelsState]);
+  const runModelLoads = requestVersion();
+  // Run defaults list the models of the default Copilot account, or else of the first account that doesn't need reauthorization.
+  const runModelsAccount = $derived(copilotAccounts.find((account) => account.id === defaultCopilotAccount)
+    ?? copilotAccounts.find((account) => account.state !== 'needs_auth') ?? copilotAccounts[0]);
   const quotaLabels = new Map([['chat', 'Chat'], ['completions', 'Completions'], ['premium_interactions', 'Premium interactions']]);
   let flow = $state<Flow>();
   let flowState = $state<FlowStatus['state']>('pending');
@@ -23,6 +47,7 @@
   const recovery = $derived(flowHelp[flowState]);
   let code = $state('');
   let repo = $state('');
+  let teamRunsMode = $state<InstanceSettings['teamRuns']>('all');
   let paired = $state(false);
   let busy = $state(false);
   let message = $state('');
@@ -61,6 +86,7 @@
     catalog = undefined;
     copilotAccounts = [];
     defaultCopilotAccount = null;
+    runDefaultsStatus = 'hidden';
     if ((await loadSetup()).signInAvailable) {
       const active = await read<{ flow: Flow | null }>('/api/authorization/flows');
       flow = active.flow ?? undefined;
@@ -70,11 +96,13 @@
     if (!identity.ok) throw new Error('Could not load identity.');
     me = await identity.json() as ApiDto<'me'>;
     settings = await read<InstanceSettings>('/api/settings/instance');
+    showTeamRuns(settings);
     connections = (await read<ApiDto<'connections'>>('/api/connections')).items;
     if (settings.copilotEnabled) {
       const { items, defaultAccountId } = await read<ApiDto<'copilotAccounts'>>('/api/copilot/accounts');
       copilotAccounts = items;
       defaultCopilotAccount = defaultAccountId;
+      await loadRunDefaults();
     }
   }
   onMount(() => {
@@ -127,11 +155,24 @@
     });
   }
 
+  function showTeamRuns(current: InstanceSettings) {
+    teamRunsMode = current.teamRuns;
+  }
+
+  function saveTeamRuns(previous: InstanceSettings) {
+    void perform(async () => {
+      settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
+        version: previous.version, repositoryEnabled: previous.repositoryEnabled, teamRuns: teamRunsMode,
+      });
+      showTeamRuns(settings);
+    });
+  }
+
   function checkCatalog(accountId: string) {
     void perform(async () => {
       catalog = undefined;
       const data = await mutate<ApiDto<'copilotCatalog'>>(`/api/copilot/accounts/${encodeURIComponent(accountId)}/catalog`, 'POST');
-      catalog = { accountId, data };
+      catalog = { accountId, data, checkedAt: Date.now() };
     });
   }
 
@@ -141,9 +182,64 @@
       defaultCopilotAccount = accountId;
     });
   }
+
+  async function loadRunDefaults() {
+    try {
+      const response = await fetch('/api/copilot/run-defaults', { signal: lifetime.signal });
+      // 409 means this Factory doesn't offer team runs, so there are no run defaults to set.
+      if (response.status === 409) return;
+      if (!response.ok) throw new Error(`Factory request failed (${response.status}).`);
+      showRunDefaults(await response.json() as RunDefaults);
+    } catch {
+      runDefaultsStatus = 'failed';
+    }
+  }
+
+  function showRunDefaults(defaults: RunDefaults) {
+    runWorkMode = defaults.workMode ?? '';
+    plannerModel = defaults.plannerModel ?? '';
+    implementerModel = defaults.implementerModel ?? '';
+    reviewerModel = defaults.reviewerModel ?? '';
+    runDefaultsStatus = 'ready';
+  }
+
+  function saveRunDefaults() {
+    void perform(async () => {
+      showRunDefaults(await mutate<RunDefaults>('/api/copilot/run-defaults', 'PUT', {
+        workMode: runWorkMode || null, plannerModel: plannerModel || null, implementerModel: implementerModel || null,
+        reviewerModel: reviewerModel || null,
+      }));
+    });
+  }
+
+  // Not through perform: the catalog takes a few seconds, and the rest of Settings stays usable meanwhile.
+  async function loadRunModels(account: ApiDto<'copilotAccounts'>['items'][number] | undefined) {
+    const ticket = runModelLoads.next();
+    runModels = [];
+    runModelsState = !account ? 'unlinked' : account.state === 'needs_auth' ? 'reauth' : 'loading';
+    if (!account || account.state === 'needs_auth') return;
+    const models = await mutate<ApiDto<'copilotCatalog'>>(`/api/copilot/accounts/${encodeURIComponent(account.id)}/catalog`, 'POST')
+      .then((data) => data.models, () => null);
+    if (!runModelLoads.current(ticket)) return;
+    runModels = models?.filter((model) => model.policy === 'enabled') ?? [];
+    runModelsState = models ? 'ready' : 'failed';
+  }
+
+  $effect(() => {
+    if (runDefaultsStatus === 'ready') void loadRunModels(runModelsAccount);
+  });
 </script>
 
-<section class="sheet settings" aria-labelledby="management-heading">
+{#snippet runModelOptions(value: string)}
+  <option value="">No default</option>
+  {#each runModels as model}<option value={model.id}>{model.name}</option>{/each}
+  <!-- A saved model the account doesn't list stays selectable, so saving keeps it. -->
+  {#if value && !runModels.some((model) => model.id === value)}
+    <option {value}>{runModelsState === 'ready' ? `${value} (not available)` : value}</option>
+  {/if}
+{/snippet}
+
+<section class="sheet settings roomy" aria-labelledby="management-heading">
   <div class="settings-head">
     <h2 class="sheet-title" id="management-heading">Factory setup and settings</h2>
     <p class="muted">Manage GitHub sign-in and the repositories this Factory can read.</p>
@@ -251,7 +347,7 @@
                         <strong>{quotaLabels.get(quota.kind)}</strong>
                         <span>{quota.limit === null ? `${quota.used} requests used` : `${quota.used} / ${quota.limit} requests used`}</span>
                         {#if quota.unlimited}<span class="chip">Unlimited</span>{/if}
-                        {#if quota.resetsAt}<span class="muted">Resets <time datetime={quota.resetsAt}>{new Date(quota.resetsAt).toLocaleDateString()}</time></span>{/if}
+                        {#if quota.resetsAt}<span class="muted">Resets <When at={quota.resetsAt} now={catalog.checkedAt} ago /></span>{/if}
                       </li>
                     {/each}
                   </ul>
@@ -262,10 +358,54 @@
             {/if}
           </div>
         {/each}
+        {#if runDefaultsStatus !== 'hidden'}
+          <div class="run-defaults">
+            <h4 id="run-defaults-heading">Run defaults</h4>
+            {#if runDefaultsStatus === 'failed'}
+              <p role="alert">Run defaults could not be read. Reload this page to try again.</p>
+            {:else}
+              <form aria-labelledby="run-defaults-heading" onsubmit={(event) => { event.preventDefault(); saveRunDefaults(); }}>
+                <label for="run-work-mode">Work mode</label>
+                <select id="run-work-mode" bind:value={runWorkMode}>
+                  <option value="">No default</option>
+                  <option value="github_managed">{workModeLabel.github_managed}</option>
+                  <option value="factory_managed">{workModeLabel.factory_managed}</option>
+                </select>
+                {#if runModelsNote}<p class="muted" id="run-models-note" role="status">{runModelsNote}</p>{/if}
+                <label for="run-planner-model">Planner model</label>
+                <select id="run-planner-model" bind:value={plannerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
+                  {@render runModelOptions(plannerModel)}
+                </select>
+                <label for="run-implementer-model">Implementer model</label>
+                <select id="run-implementer-model" bind:value={implementerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
+                  {@render runModelOptions(implementerModel)}
+                </select>
+                <label for="run-reviewer-model">Reviewer model</label>
+                <select id="run-reviewer-model" bind:value={reviewerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
+                  {@render runModelOptions(reviewerModel)}
+                </select>
+                <button class="primary" type="submit" disabled={busy}>Save</button>
+              </form>
+            {/if}
+          </div>
+        {/if}
       {:else}
         <p>Not verified in this portal. GitHub sign-in does not verify Copilot access or a Copilot plan.</p>
         <a href="https://github.com/arolariu/software-factory#check-copilot-access">Read about the operator access check</a>
       {/if}
+    </div>
+    <div class="group">
+      <h3>Team runs</h3>
+      <p>Choose whether teams of Copilot cloud agents can work on issues in the connected GitHub repositories.</p>
+      <form class="team-runs" onsubmit={(event) => { event.preventDefault(); saveTeamRuns(currentSettings); }}>
+        <label for="team-runs-mode">Team runs</label>
+        <select id="team-runs-mode" bind:value={teamRunsMode}>
+          <option value="off">Off</option>
+          <option value="factory_managed">Factory-managed only (no runs until GitHub allows cloud sessions)</option>
+          <option value="all">GitHub-managed and factory-managed</option>
+        </select>
+        <button class="primary" type="submit" disabled={busy}>Save team runs</button>
+      </form>
     </div>
   {:else if setup}
     <div class="group approval">
@@ -290,14 +430,14 @@
 <style>
   .settings { max-inline-size: 52rem; overflow-wrap: anywhere; }
   .settings-head { padding: 1rem 1.25rem; background: var(--quiet); border-radius: var(--radius) var(--radius) 0 0; }
-  h3 { margin: 0 0 .4rem; font-size: 1rem; font-weight: 700; }
+  h3 { margin: 0 0 .4rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   p:not(.notice) { margin: .25rem 0 .65rem; max-inline-size: 68ch; }
   .group { padding: 1rem 1.25rem; border-top: 1px solid var(--line); }
   .account { display: flex; align-items: center; justify-content: space-between; gap: .6rem 1rem; flex-wrap: wrap; }
   .account p:last-child, .settings-head p:last-child { margin-bottom: 0; }
   .controls, form, li { display: flex; flex-wrap: wrap; gap: .5rem; }
   .approval { min-block-size: 9rem; }
-  .device-code { display: inline-block; font: 650 1.18rem/1.5 var(--mono); letter-spacing: .05em; background: var(--selection); border: 1px solid var(--line); border-radius: var(--radius); padding: .3rem .6rem; }
+  .device-code { display: inline-block; font: var(--text-figure)/1.2 var(--mono); font-weight: 650; letter-spacing: .05em; background: var(--selection); border: 1px solid var(--line); border-radius: var(--radius); padding: .3rem .6rem; }
   .policy { margin-block: .2rem .7rem; }
   form { align-items: end; }
   label { display: grid; gap: .25rem; max-inline-size: 100%; color: var(--muted); font-weight: 600; }
@@ -305,10 +445,16 @@
   input { inline-size: 100%; }
   .approval label { max-inline-size: 21rem; margin-block-end: .55rem; }
   ul { margin: .8rem 0 0; padding: 0; list-style: none; }
-  li { align-items: center; border-top: 1px solid var(--line); padding-block: .55rem; }
+  /* Ruled rows span the group; the roomy measure is for running text. */
+  li { align-items: center; border-top: 1px solid var(--line); padding-block: .55rem; max-inline-size: none; }
   .connection-name { flex: 1 1 10rem; }
   .connection-name strong { margin-inline-end: .35rem; }
   .copilot-account { border-top: 1px solid var(--line); margin-block-start: .7rem; padding-block-start: .7rem; }
+  .run-defaults { border-top: 1px solid var(--line); margin-block-start: .7rem; }
   h4 { margin: .75rem 0 .25rem; }
+  .team-runs, .run-defaults form { display: grid; gap: .35rem; max-inline-size: 34rem; }
+  .team-runs select, .team-runs button, .run-defaults select, .run-defaults button { justify-self: start; }
+  .run-defaults form p { margin: 0; }
+  .team-runs button, .run-defaults button { margin-block-start: .35rem; }
   @media (max-width: 480px) { .settings-head, .group { padding-inline: .85rem; } }
 </style>

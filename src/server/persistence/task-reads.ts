@@ -145,7 +145,12 @@ export function createTaskReads(db: SQLite.Database, cursorKey: Uint8Array, read
         sessions: rows.map((row) => {
           const observed = currentObservation(row, at);
           const state = row.state === 'needs_auth' || row.state === 'needs_recovery' ? row.state : observed ?? 'unverified';
-          return { ...fields(row), state, blocker: state === 'needs_recovery' ? 'recovery' : observed === state ? row.blocker : null };
+          // A trial task has the one session, which the task's ID names.
+          return {
+            sessionId: row.id, owner: { kind: 'task' as const, taskId: row.id }, repoId: row.repo_id, workItemKey: row.work_item_key,
+            title: row.title, issueUrl: row.issue_url, state,
+            blocker: state === 'needs_recovery' ? 'recovery' : observed === state ? row.blocker : null,
+          };
         }),
       };
     }),
@@ -178,7 +183,7 @@ export function createTaskReads(db: SQLite.Database, cursorKey: Uint8Array, read
       const rows = byRequester.all(requester.id).filter((row) => connectionIds.has(row.connection_id));
       return {
         ...outcomes(rows), weekly: weeklyOutcomes(rows),
-        repositories: visible.map(({ id }) => ({ repoId: id, ...outcomes(rows.filter((row) => row.repo_id === id)) })),
+        repositories: visible.map(({ id, name }) => ({ repoId: id, name, ...outcomes(rows.filter((row) => row.repo_id === id)) })),
       };
     }),
   };

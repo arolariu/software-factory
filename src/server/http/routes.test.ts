@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ApiDto } from '../../shared/api/schemas.js';
 import { buildApp } from '../build-app.js';
 import { openDatabase } from '../persistence/open.js';
 import { ApiFailure } from './problems.js';
@@ -83,8 +84,8 @@ function fixtures() {
     })),
   };
   const operations = {
-    read: vi.fn(() => ({
-      id: 'remove-one', kind: 'remove_connection' as const, state: 'completed' as const, problemCode: null,
+    read: vi.fn((): ApiDto<'operation'> => ({
+      id: 'remove-one', kind: 'remove_connection', state: 'completed', problemCode: null,
     })),
     authorizeEffect: vi.fn((): void => undefined),
     sync: vi.fn(() => ({ operationId: 'sync-one' })),
@@ -336,6 +337,9 @@ it('follows a callback to a dotted connection ID but rejects dot-segment destina
   const done = await callback();
   expect(done.headers.location).toBe(path);
   expect((await app.inject({ url: path, headers: { accept: 'text/html' } })).body).toContain('<main>Portal</main>');
+  const runs = await app.inject({ url: '/connections/repo.one/runs?run=run-7', headers: { accept: 'text/html' } });
+  expect(runs.statusCode).toBe(200);
+  expect(runs.body).toContain('<main>Portal</main>');
   expect((await app.inject({ url: '/connections/repo.one/missing.js', headers: { accept: 'text/html' } })).statusCode).toBe(404);
   for (const invalid of ['/connections/../issues', '/connections/./tasks']) {
     f.identity.completeAuthorization.mockReturnValueOnce({ redirectTo: invalid });
@@ -399,4 +403,185 @@ it('never leaks invalid output, invalid receipts, or upstream error strings', as
   });
   expect(prototype.statusCode).toBe(400);
   expect(prototype.json().code).toBe('INVALID_REQUEST');
+});
+
+const noRunDefaults = { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null };
+const runRow = {
+  runId: 'run:1', workItemKey: '42', title: 'Sample', issueUrl: issue.url, state: 'planning' as const, workMode: 'factory_managed' as const,
+  pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 }, updatedAt: '2026-11-26T21:32:00Z',
+};
+const startRunBody = { startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed' };
+const approval = { requestId: 'decision-1', revision: 1, decision: 'approve' };
+const retry = { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' };
+const runCommands = [
+  { method: 'POST', url: '/api/connections/c/runs', payload: startRunBody },
+  { method: 'POST', url: '/api/runs/run%3A1/plan-decisions', payload: approval },
+  { method: 'POST', url: '/api/runs/run%3A1/actions', payload: retry },
+  { method: 'POST', url: '/api/runs/run%3A1/stop', payload: { confirmed: true } },
+  { method: 'PUT', url: '/api/copilot/run-defaults', payload: noRunDefaults },
+] as const satisfies readonly InjectOptions[];
+
+function runFixtures() {
+  const closed = { available: false as const, reasonCode: 'RUNS_DISABLED' };
+  const ready = { available: true as const };
+  return {
+    options: vi.fn(() => ({
+      copilotAccountId: null, start: closed, workModes: { github_managed: closed, factory_managed: closed },
+      models: { availability: closed, items: [] }, defaults: null,
+      limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
+    })),
+    start: vi.fn((): ApiDto<'runAccepted'> => ({ runId: 'run:1', state: 'planning' })),
+    list: vi.fn(() => ({ items: [runRow], nextCursor: null })),
+    detail: vi.fn(() => ({
+      run: runRow, pull: null, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, attention: null, plan: null,
+      previousPlan: null, revisionsLeft: 3, pieces: [], sessions: [], activity: [], observedAt: null,
+      actions: { approve: closed, requestChanges: closed, reject: closed, retryPlanning: closed, recheck: closed, stop: ready },
+    })),
+    decide: vi.fn(() => ({ operationId: 'decision-1' })),
+    act: vi.fn(() => ({ operationId: 'action-1' })),
+    stop: vi.fn(() => ({ operationId: 'stop-1' })),
+    defaults: vi.fn((): ApiDto<'runDefaults'> => noRunDefaults),
+    saveDefaults: vi.fn((_requester: { id: string }, saved: ApiDto<'runDefaults'>) => saved),
+  } satisfies NonNullable<PortalModules['runs']>;
+}
+
+it('answers run routes with CAPABILITY_UNAVAILABLE without a runs module', async () => {
+  const app = await server(fixtures());
+  for (const request of [
+    { method: 'GET', url: '/api/connections/c/run-options' },
+    { method: 'GET', url: '/api/connections/c/runs?state=active' },
+    { method: 'GET', url: '/api/runs/run%3A1' },
+    { method: 'GET', url: '/api/copilot/run-defaults' },
+    ...runCommands,
+  ] satisfies InjectOptions[]) {
+    const response = await app.inject({ ...request, headers });
+    expect(response.statusCode, request.url).toBe(409);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    expect(response.headers.location).toBeUndefined();
+  }
+});
+
+it('requires CSRF for run commands', async () => {
+  const runs = runFixtures();
+  const app = await server({ ...fixtures(), runs });
+  for (const command of runCommands) {
+    for (const invalid of [{ ...headers, origin: 'https://other.example' }, { ...headers, 'x-csrf-token': 'wrong' }, { cookie, origin }]) {
+      const response = await app.inject({ ...command, headers: invalid });
+      expect(response.statusCode, command.url).toBe(403);
+      expect(response.json()).toMatchObject({ code: 'CSRF_INVALID' });
+    }
+    expect((await app.inject({ ...command, headers: { origin, 'x-csrf-token': 'test-token' } })).statusCode).toBe(401);
+  }
+  for (const port of [runs.start, runs.decide, runs.act, runs.stop, runs.saveDefaults]) expect(port).not.toHaveBeenCalled();
+});
+
+it('returns 202 with Location for starts, decisions, actions and stop', async () => {
+  const runs = runFixtures();
+  const app = await server({ ...fixtures(), runs });
+  const send = (command: InjectOptions) => app.inject({ ...command, headers });
+  const [start, decision, action, stop] = runCommands;
+  const started = await send(start);
+  expect(started.statusCode).toBe(202);
+  expect(started.headers.location).toBe('/api/runs/run%3A1');
+  expect(started.json()).toEqual({ runId: 'run:1', state: 'planning' });
+  for (const [command, operationId] of [[decision, 'decision-1'], [action, 'action-1'], [stop, 'stop-1']] as const) {
+    const response = await send(command);
+    expect(response.statusCode, command.url).toBe(202);
+    expect(response.headers.location).toBe('/api/runs/run%3A1');
+    expect(response.json()).toEqual({ operationId });
+  }
+  expect(runs.start).toHaveBeenCalledExactlyOnceWith(requester, 'c', startRunBody);
+  expect(runs.decide).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', approval);
+  expect(runs.act).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', retry);
+  expect(runs.stop).toHaveBeenCalledExactlyOnceWith(requester, 'run:1');
+  const unconfirmed = await send({ ...stop, payload: { confirmed: false } });
+  expect(unconfirmed.statusCode).toBe(400);
+  runs.start.mockReturnValueOnce(JSON.parse('{"runId":"run:1","state":"queued"}'));
+  const unaccepted = await send(start);
+  expect(unaccepted.statusCode).toBe(500);
+  expect(unaccepted.headers.location).toBeUndefined();
+  runs.act.mockImplementationOnce(() => { throw new ApiFailure('PIECE_BUSY'); });
+  const busy = await send(action);
+  expect(busy.statusCode).toBe(409);
+  expect(busy.json()).toMatchObject({ code: 'PIECE_BUSY' });
+  expect(busy.headers.location).toBeUndefined();
+  runs.start.mockImplementationOnce(() => { throw new ApiFailure('PIECE_OF_ACTIVE_RUN'); });
+  const piece = await send(start);
+  expect(piece.statusCode).toBe(409);
+  expect(piece.json()).toMatchObject({ status: 409, code: 'PIECE_OF_ACTIVE_RUN', title: 'This issue is a piece of an active run' });
+  expect(piece.headers.location).toBeUndefined();
+});
+
+it('reads a run command as an operation of its own kind', async () => {
+  const f = fixtures();
+  const app = await server({ ...f, runs: runFixtures() });
+  for (const kind of ['plan_decision', 'run_action', 'stop_run'] as const) {
+    f.operations.read.mockReturnValueOnce({ id: 'op:1', kind, state: 'completed', problemCode: null });
+    const response = await app.inject({ url: '/api/operations/op%3A1', headers: { cookie } });
+    expect(response.statusCode, kind).toBe(200);
+    expect(response.json()).toEqual({ id: 'op:1', kind, state: 'completed', problemCode: null });
+  }
+  expect(f.operations.read).toHaveBeenCalledWith(requester, 'op:1');
+});
+
+it('rejects request_changes without feedback with 400', async () => {
+  const runs = runFixtures();
+  const app = await server({ ...fixtures(), runs });
+  const decide = (payload: object) => app.inject({ method: 'POST', url: '/api/runs/run%3A1/plan-decisions', headers, payload });
+  const changes = { requestId: 'decision-2', revision: 1, decision: 'request_changes' };
+  for (const payload of [changes, { ...changes, feedback: '' }, { ...changes, feedback: 'x'.repeat(4_001) }]) {
+    const response = await decide(payload);
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  expect(runs.decide).not.toHaveBeenCalled();
+  expect((await decide({ ...changes, feedback: 'Split the docs into their own piece.' })).statusCode).toBe(202);
+  expect(runs.decide).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', { ...changes, feedback: 'Split the docs into their own piece.' });
+});
+
+it('reads run options, active runs and their detail for the requester', async () => {
+  const runs = runFixtures();
+  const app = await server({ ...fixtures(), runs });
+  const read = (url: string) => app.inject({ url, headers: { cookie } });
+  const options = await read('/api/connections/c/run-options?copilotAccountId=copilot-1');
+  expect(options.statusCode).toBe(200);
+  expect(options.json()).toMatchObject({ start: { available: false, reasonCode: 'RUNS_DISABLED' } });
+  expect(runs.options).toHaveBeenCalledExactlyOnceWith(requester, 'c', { copilotAccountId: 'copilot-1' });
+  expect((await read('/api/connections/c/runs?state=active&limit=10')).json()).toEqual({ items: [runRow], nextCursor: null });
+  expect(runs.list).toHaveBeenCalledExactlyOnceWith(requester, 'c', { state: 'active', limit: '10' });
+  expect((await read('/api/runs/run%3A1')).json()).toMatchObject({ run: runRow, attention: null });
+  expect(runs.detail).toHaveBeenCalledExactlyOnceWith(requester, 'run:1');
+  expect((await read('/api/connections/c/runs?state=all')).statusCode).toBe(400);
+  expect((await app.inject('/api/runs/run%3A1')).statusCode).toBe(401);
+  // Runs not offered on a connection are a capability the Workbench hides, never lost repository access.
+  runs.list.mockImplementationOnce(() => { throw new ApiFailure('CAPABILITY_UNAVAILABLE'); });
+  const notOffered = await read('/api/connections/c/runs?state=active');
+  expect(notOffered.statusCode).toBe(409);
+  expect(notOffered.json()).toMatchObject({ status: 409, code: 'CAPABILITY_UNAVAILABLE' });
+});
+
+it('reads and saves run defaults', async () => {
+  const runs = runFixtures();
+  const app = await server({ ...fixtures(), runs });
+  const read = await app.inject({ url: '/api/copilot/run-defaults', headers: { cookie } });
+  expect(read.statusCode).toBe(200);
+  expect(read.json()).toEqual(noRunDefaults);
+  expect(runs.defaults).toHaveBeenCalledExactlyOnceWith(requester);
+  const saved = { workMode: 'github_managed', plannerModel: 'claude-opus-4', implementerModel: 'gpt-5', reviewerModel: 'claude-sonnet-4' };
+  const save = (payload: object) => app.inject({ method: 'PUT', url: '/api/copilot/run-defaults', headers, payload });
+  const updated = await save(saved);
+  expect(updated.statusCode).toBe(200);
+  expect(updated.headers['cache-control']).toBe('no-store');
+  expect(updated.json()).toEqual(saved);
+  expect(runs.saveDefaults).toHaveBeenCalledExactlyOnceWith(requester, saved);
+  for (const invalid of [
+    { ...saved, implementerModel: '' }, { ...saved, reviewerModel: 'x'.repeat(129) }, { ...saved, plannerModel: '' },
+    { ...saved, workMode: 'pairing' }, { workMode: null }, { ...saved, requesterId: 'user-two' },
+  ]) {
+    expect((await save(invalid)).statusCode).toBe(400);
+  }
+  expect(runs.saveDefaults).toHaveBeenCalledOnce();
+  expect((await app.inject('/api/copilot/run-defaults')).statusCode).toBe(401);
 });
