@@ -48,13 +48,8 @@ Handle any unrecognized or unverified state explicitly; do not count it as runni
 - Serve static Svelte assets and the same-origin API from the existing single Docker container. The frontend keeps only transient view state and URL filters. SQLite and Azure DevOps worktrees remain on host-local mounts; the installation is not stateless.
 - Use one shared request owner for the count and list, one request in flight per identity scope, and a modest interval while the sessions view is visible. Catch up when the tab regains focus. A refresh reads the API's task summary; it does not call GitHub or Azure DevOps directly, trigger provider **Sync**, or start any work.
 - On a transient refresh failure, retain last-good rows for the same authorized identity and mark them stale with the time of the last successful read. That timestamp is not proof of upstream session liveness. An initial error shows **Retry**, not an empty queue. Discard late results on account change and clear affected rows on access denial.
-- No new daemon, scheduler, message broker, telemetry store, or event log. No team-wide visibility, worker-fleet dashboard, cost estimation, or imported Uzi code.
+- No new daemon, scheduler, message broker, telemetry store, or event log. No team-wide visibility, worker-fleet dashboard, or cost estimation. If [ADR 0005](../../adr/0005-how-the-parts-connect.md) is accepted, each run keeps a bounded activity log for live updates.
 
 ## Acceptance checks
 
 At 1080 x 720 the strip, filters, and first task row fit without horizontal overflow. One row appears per eligible factory session; status filters change the list, not the header's all-repo count. An authorization failure clears affected data, and a transient error cannot be mistaken for zero sessions or no pending decisions. The design must work without starting a live agent or modifying provider data to demonstrate it.
-
-## Research references
-
-- Uzi [overview composition and calm-state guard](https://github.com/vtmocanu/uzi/blob/6783c9f783c3fe8fe5147923a33627cc10ada65b/web/src/pages/OverviewNext.tsx#L91-L109), [status buckets](https://github.com/vtmocanu/uzi/blob/6783c9f783c3fe8fe5147923a33627cc10ada65b/web/src/lib/overview.ts#L16-L53), and [run-list filters](https://github.com/vtmocanu/uzi/blob/6783c9f783c3fe8fe5147923a33627cc10ada65b/web/src/pages/RunsList.tsx#L835-L880).
-- Uzi [visibility-aware polling](https://github.com/vtmocanu/uzi/blob/6783c9f783c3fe8fe5147923a33627cc10ada65b/web/src/lib/usePollWhileVisible.ts#L1-L49) and [last-good refresh behavior](https://github.com/vtmocanu/uzi/blob/6783c9f783c3fe8fe5147923a33627cc10ada65b/web/src/lib/useOverviewData.ts#L162-L226). Our freshness label and restriction against triggering provider Sync are Software Factory proposals.

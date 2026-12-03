@@ -248,7 +248,7 @@ A state missing from the tables below returns `{ family: 'unknown', label: 'Unkn
 
    | Family | States and words |
    | --- | --- |
-   | waiting | `pending` "Waiting to be filed"; `filed` "Filed"; `blocked` "Blocked" |
+   | waiting | `pending` "Not started"; `filed` "Filed"; `blocked` "Blocked" |
    | working | `implementing` "Implementing"; `in_review` "In review"; `revising` "Revising" |
    | ready | `ready` "Ready" |
    | done | `merged` "Merged" |
@@ -283,7 +283,7 @@ A held run is one in `needs_attention`, `needs_auth` or `needs_recovery`:
 | --- | --- | --- |
 | `PLANNER_WAITING` | decision | The planner is asking you something |
 | `PLAN_INVALID`, `PLANNING_FAILED` | action | Planning needs a retry |
-| `PIECES_BLOCKED` | decision if any piece's `pieceStatus` is decision; otherwise action if any is action or failed; otherwise waiting | "Every remaining piece needs you", or "Waiting for others on GitHub" when the family is waiting |
+| `PIECES_BLOCKED` | decision if any piece's `pieceStatus` is decision; otherwise action if any is action or failed; otherwise waiting | "The piece in progress needs you", or "Waiting for others on GitHub" when the family is waiting |
 | `RUNS_DISABLED` | action | Team runs are turned off |
 | `EFFECT_FAILED` | action | GitHub refused a change |
 | `EFFECT_UNCERTAIN` | action | Software Factory couldn't confirm a change on GitHub |
@@ -600,7 +600,7 @@ The two impeccable files exist, untracked, in the main checkout. Copy them into 
 - [ ] **Step 1: Refresh `PRODUCT.md`** from the spec's Intent and "Decided in conversation", keeping its sections:
   - **Stack:** Svelte 5 with a same-origin Fastify backend and SQLite, shipped as a Docker image or a desktop install.
   - **Users:** one person per instance: its owner and only requester. They're a developer, architect or team lead on a laptop at 1080 × 720 or larger, with 5–10 runs across 3 repositories, up to about 30.
-  - **Product Purpose:** turn an issue into a team run, from an approved plan through pieces and reviews to draft PRs. Show at a glance what needs the person, what is moving and what it cost.
+  - **Product Purpose:** turn an issue into a team run, from an approved plan through pieces and reviews to one pull request ready for the team. Show at a glance what needs the person, what is moving and what it cost.
   - **Positioning:** a personal control room; decisions first; evidence, not narration; GitHub stays the home of code.
   - **Operating Context:** today's workbench shell until step 2; then the rail, the top bar with its scope picker, and the pages the spec names.
   - **Capabilities and Constraints:** the spec's anti-goals and status rules.
@@ -615,7 +615,7 @@ The two impeccable files exist, untracked, in the main checkout. Copy them into 
   - **FINISH:** verbatim, "unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance".
 
 - [ ] **Step 3: Point the other designs here.**
-  - Under the title of `docs/ux/ui-ux-vision.md`, add: "**Status:** Superseded for screens, states and the visual language by the [portal control room design](../superpowers/specs/2026-11-28-portal-control-room-design.md). Who it's for, What it's for and Principles still stand." If #19 already replaced those sections with a pointer, keep its pointer instead.
+  - Under the title of `docs/ux/ui-ux-vision.md`, add this line: `**Status:** Superseded for screens, states and the visual language by the [portal control room design](../superpowers/specs/2026-11-28-portal-control-room-design.md). Who it's for, What it's for and Principles still stand.` If #19 already replaced those sections with a pointer, keep its pointer instead.
   - In the stores design's Portal section, point "The visual design follows …" at `2026-11-28-portal-control-room-design.md`, and its default loadouts reference at `2026-11-28-portal-control-room-design.md#settings`.
 
 - [ ] **Step 4: Check the links.** Open each relative link added in Steps 1–3. Expected: every target file exists, and `#settings` matches the spec's `## Settings` heading.

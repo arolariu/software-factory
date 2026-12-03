@@ -1,12 +1,21 @@
 # Portal control room
 
-**Status:** Proposed for review. Replaces the portal's information architecture and grows the Production Proof visual identity. It is the portal's one source for UI, UX and look: it supersedes the screens in #19's UI/UX vision and replaces the interim screens from #17, #21 and #22 (see [Designs in flight](#designs-in-flight)). Building starts after #17 merges. Builds on the [portal design](2026-11-26-storage-and-container-design.md), [Active Sessions](2026-11-26-active-sessions-attention-design.md), and two open designs: [GitHub team runs](https://github.com/arolariu/software-factory/pull/17) (#17) and the [skill and MCP server stores](https://github.com/arolariu/software-factory/pull/21) (#21). Research input: the [UI benchmark](../research/2026-11-28-agent-factory-ui-benchmark.md).
+**Status:** Proposed for review. Replaces the portal's information architecture and grows the Production Proof visual identity. It is the portal's one source for UI, UX and look: it supersedes the screens in #19's UI/UX vision and replaces the interim screens from #17, #21 and #22 (see [Designs in flight](#designs-in-flight)). It's built as a stack of draft PRs on #22's branch, one per delivery step. Builds on the [portal design](2026-11-26-storage-and-container-design.md), [Active Sessions](2026-11-26-active-sessions-attention-design.md), and three open designs: [GitHub team runs](https://github.com/arolariu/software-factory/pull/17) (#17); [GitHub-native team runs](2026-11-29-github-native-runs-design.md), which revises #17's GitHub-managed work mode and lands with #22; and the [skill and MCP server stores](https://github.com/arolariu/software-factory/pull/21) (#21). Research input: the [UI benchmark](../research/2026-11-28-agent-factory-ui-benchmark.md).
 
 ## Intent
 
-The portal was designed for one Copilot session per issue. Team runs (#17) turn each issue into a run: a plan with revisions, pieces filed as sub-issues, implementer and reviewer sessions with their own models, review rounds, held CI and measured cost. Today's four screens can't carry that, and they already feel thin. A session row shows only a repository, a title and a state, and Statistics is five numbers and two tables.
+The portal was designed for one Copilot session per issue. Team runs (#17) turn each issue into a run, and [GitHub-native team runs](2026-11-29-github-native-runs-design.md) make each GitHub-managed run one pull request:
 
-**Who it's for.** One persona: a developer, architect or team lead who starts and supervises their own Copilot work across a few repositories. In the proof of concept, an instance has exactly one such person: its instance owner, who is also its only requester. They always use a laptop at 1080 × 720 CSS pixels or larger. On a typical day they have 5 to 10 runs in flight across 3 repositories; on a busy day, about 30. At up to 6 pieces per run, plus planner and reviewer sessions, that can be more than 100 sessions.
+- Copilot, assigned to the issue with the run's planner model, opens a draft PR holding a plan and an ADR: `docs/plans/issue-<N>/plan.md` and `adr.md`;
+- the person approves the plan, asks for changes or rejects it, here;
+- Software Factory then drives the pieces one at a time with `@copilot` mentions in that PR: implement, then review, then fix rounds, with held CI approved as #17 does;
+- once every piece is ready, the PR is marked ready for review, and merging it completes the run.
+
+Only the planner's model is chosen; GitHub picks the model for Copilot's other sessions. Factory-managed runs are unavailable until GitHub lets Software Factory start Copilot cloud sessions.
+
+Today's four screens can't carry runs, and they already feel thin. A session row shows only a repository, a title and a state, and Statistics is five numbers and two tables.
+
+**Who it's for.** One persona: a developer, architect or team lead who starts and supervises their own Copilot work across a few repositories. In the proof of concept, an instance has exactly one such person: its instance owner, who is also its only requester. They always use a laptop at 1080 × 720 CSS pixels or larger. On a typical day they have 5 to 10 runs in flight across 3 repositories; on a busy day, about 30. At up to 6 pieces per run, each with its own implement, review and fix sessions, that can be more than 100 sessions.
 
 **What they need to see at a glance:**
 
@@ -19,7 +28,7 @@ The portal was designed for one Copilot session per issue. Team runs (#17) turn 
 **What they need to control:**
 
 - create issues and start runs;
-- approve plans, answer questions, steer, retry and stop running work;
+- approve plans, answer questions, retry and stop running work, and steer it once GitHub allows;
 - keep the instance's skills and MCP servers, and each role's default loadout for BYOC runs;
 - manage connections, Copilot accounts and run defaults.
 
@@ -43,11 +52,12 @@ The portal was designed for one Copilot session per issue. Team runs (#17) turn 
 | Repository switching | One scope picker in the top bar |
 | Run page | As sketched below |
 | Access checks | Run automatically while the portal is open. A repository whose access lapses drops out on its own; the rest of the page stays. |
-| Sequencing | #17 ships first, including its own screens. This design replaces those screens later and adds the data it needs in follow-up migrations. |
+| Sequencing | Build now, as a stack of draft PRs on #22's branch, one per delivery step. Steps 1 and 2 start first; step 3 onward waits until GitHub-native team runs reach #22. This design replaces #22's screens and adds the data it needs in follow-up migrations. |
 | Skills and MCP servers | The instance's own, edited by its owner. In the proof of concept an instance has one person, who is both its owner and its only requester (#21) |
 | Precedence | This design overrides the portal design and UI in #17, #19, #21 and #22, and absorbs the behavior they decide |
+| Run model | GitHub-native team runs: one pull request per run |
 
-The requester made each decision above. Access checks and sequencing came after a builder review of the first draft. Precedence and the ownership of skills and MCP servers came after reviewing #17, #19, #21 and #22. Points marked *(designer's call)* are proposals the requester saw and didn't correct.
+The requester made each decision above. Access checks and the first sequencing came after a builder review of the first draft, and the sequencing was revised when the build began. Precedence and the ownership of skills and MCP servers came after reviewing #17, #19, #21 and #22. The run model was decided in the team runs redesign. Points marked *(designer's call)* are proposals. The requester saw the earlier ones and didn't correct them; the ones added for GitHub-native runs still await their review.
 
 ## Goals, non-goals and anti-goals
 
@@ -114,8 +124,8 @@ Four open PRs also design or build portal screens. Where they differ from this d
 
 | PR | What it brings to the portal | How this design treats it |
 | --- | --- | --- |
-| #17, GitHub team runs | Start run and Configure run in Open issues; an Active runs pane whose rows expand into the run view; roles and runs in Active Sessions; run counts in Statistics | Its rules are absorbed: run and piece states, blockers and ways out, models per role, the same-family reviewer, held checks and Team runs. Its screens are interim. |
-| #22, team runs, built | #17's screens, plus run defaults and the Team runs setting in Settings | Interim. They keep working until steps 3, 5 and 6 replace them. Two fixes before it merges, below. |
+| #17, GitHub team runs | Start run and Configure run in Open issues; an Active runs pane whose rows expand into the run view; roles and runs in Active Sessions; run counts in Statistics | Its rules are absorbed: run and piece states, blockers and ways out, held checks and Team runs. GitHub-native team runs, on #22, revise its GitHub-managed work mode. Its factory-managed rules, such as models per role, the same-family reviewer and filing sub-issues, wait until GitHub allows SDK cloud sessions. Its screens are interim. |
+| #22, team runs, built | #17's screens, plus run defaults and the Team runs setting in Settings. It now also carries [GitHub-native team runs](2026-11-29-github-native-runs-design.md): one PR per GitHub-managed run, the PR and plan documents in the run view, Configure run with only the planner's model, and factory-managed runs shown as unavailable | Interim. They keep working until steps 3, 5 and 6 replace them. Its GitHub-native rules are absorbed: one PR per run, pieces one at a time, the plan documents, the new held reasons and the piece notes. Two fixes before it merges, below. |
 | #19, factory architecture | `docs/ux/ui-ux-vision.md` and six mockups: header tabs (Home, Repositories, Active Sessions, Statistics, Settings), a workbench per repository with an Active runs view, an all-time credits metric, amber for retries, 14px text, 34px buttons and the drifted tokens | Superseded for screens, states and the visual language. Its stage rule, piece evidence, labels, copy rules, Configure run content and budgets are adopted, and credited where they're used. |
 | #21, skill and MCP server stores | Settings pages for skills, MCP servers and default loadouts; loadouts in Configure run once BYOC exists | Its model and rules are absorbed. Its screens take this design's look, with Skills and MCP servers in the rail's Factory group. |
 
@@ -126,13 +136,13 @@ Four open PRs also design or build portal screens. Where they differ from this d
 | Header tabs, and a rail for context | The rail carries navigation; the top bar carries scope, search and status | The requester chose the rail |
 | A workbench per repository, where Active runs expand in place | Runs, and a page per run, across repositories, narrowed by the scope picker | The requester chose the control room and the picker |
 | Active Sessions and Statistics stay | Runs, with each run's Sessions tab, and Insights replace them | One list of work and one place for measures |
-| Amber for retries, as well as for decisions | Amber only for decisions, so retries are neutral actions. Both make a merge amber only while other pieces wait for it, which this design takes from #19 | DESIGN.md's amber rule |
+| Amber for retries, as well as for decisions | Amber only for decisions, so retries are neutral actions. Both make a merge amber only while other pieces wait for it, which this design takes from #19. A GitHub-managed run's one PR never makes other pieces wait | DESIGN.md's amber rule |
 | An all-time credits metric in the header | Credits this week, which opens Insights | Matches the Overview's default range |
 | The shipped tokens: `#583796`, 14px body text, 34px buttons | The Nov 26 tokens, 13px compact and 14px roomy text, 28px controls | The recorded system; the drift is a bug |
 
 **Two fixes for #22 before it merges** *(designer's call)*. Its screens will be live before this design is built, and two of their choices break the identity in the meantime:
 
-- **The run's attention box is amber for every reason** (`.attention` in `src/web/runs/RunView.svelte`), including reconnects, rechecks and runs that have ended. `PLANNER_WAITING` is a decision. So is `PIECES_BLOCKED` while a piece's blocker is `agent_waiting`, `workflow_approval` or `deployment_approval`. The other reasons take the neutral outline, and `ISSUE_GONE` and `REPOSITORY_GONE` take the failed red, as the reason table under Status families says.
+- **The run's attention box is amber for every reason** (`.attention` in `src/web/runs/RunView.svelte`), including reconnects, rechecks and runs that have ended. `PLANNER_WAITING` is a decision. So is `PIECES_BLOCKED` while a piece's blocker is `agent_waiting`, `workflow_approval` or `deployment_approval`. The other reasons take the neutral outline, except where the reason table under Status families says otherwise: `GENERATION_ADVANCED` is Waiting, `CONNECTION_REMOVED` is Stopped, and `ISSUE_GONE` and `REPOSITORY_GONE` take the failed red.
 - **Unknown values fall back to raw codes** (`src/web/runs/labels.ts`). An unrecognized run or piece state shows its enum, and an unknown reason shows "Unavailable (CODE).". They should read "Unknown state" or "Reason not recognized", with the code kept out of the sentence.
 
 The rest of #22's look (0.86rem and 0.94rem text, UTC activity times, plain-text states) waits for step 1's tokens and step 3's run page.
@@ -232,25 +242,26 @@ There's no hero section and no repeated brand.
 The Overview answers three questions in one look: what needs me, what is moving, and what did it cost? It is a summary, never the full list. Its modules follow the chosen sketch *(designer's call)*:
 
 1. **Summary strip** of six cells:
-   - runs in flight, with a 7-day sparkline and how many sessions are working;
+   - runs in flight, with a 7-day sparkline and how many Copilot sessions are working, at most one per run;
    - runs that need you, with the oldest wait;
-   - PRs opened, with the change from the previous period;
+   - PRs opened, one per run, with the change from the previous period;
    - PRs merged, plus those closed unmerged;
    - credits, marked "≥" with the number of sessions that haven't reported;
-   - median credits per merged PR, with its sample size.
+   - median credits per merged PR, which is a whole run's cost, with its sample size.
 2. **Needs you** lists every pending item, so one run can appear more than once. The pill and the rail count runs instead. Item types:
-   - **Decisions:** Plan approval, Question, Merge needed, Checks approval and Deployment approval.
-   - **Actions:** Retry planning, Retry piece, Retry review, Recheck, Reconnect, Turn team runs on, and Check access, which appears once per repository whose access is unchecked.
+   - **Decisions:** Plan approval, Question, Checks approval and Deployment approval.
+   - **Actions:** Retry planning, Retry piece, Retry review, Recheck, Reconnect, Turn team runs on, Stop run for a run whose PR was closed without merging, and Check access, which appears once per repository whose access is unchecked.
 
-   Decisions come first, then actions, each oldest first *(designer's call)*. Each row shows the run, what is needed and its age, plus one primary action that opens that exact item on the run page (Review plan, Answer, Review PR, Recheck, and so on). The run page says which questions can be answered in place. Only decisions are amber; actions use the neutral outline with explicit words. When the scope hides items, a row says how many there are and links to them. When nothing needs the person, the module shrinks to one line, "Nothing needs you right now", shown only after a successful read (#19).
-3. **Runs in flight** shows up to 8 runs, closest to done first, with stage, a pieces bar, credits and age. "All runs" opens Runs. The cap keeps the Overview from becoming the list.
+   There's no merge item: a run's one PR never holds up another piece. Decisions come first, then actions, each oldest first *(designer's call)*. Each row shows the run, what is needed and its age, plus one primary action that opens that exact item. Items settled in Software Factory open on the run page (Review plan, Retry planning, Recheck, and so on). Questions, held checks and deployment gates are settled on GitHub, so their actions go there, marked ↗: Open in GitHub, Review checks and Review deployment *(designer's call)*. Only decisions are amber; actions use the neutral outline with explicit words. When the scope hides items, a row says how many there are and links to them. When nothing needs the person, the module shrinks to one line, "Nothing needs you right now", shown only after a successful read (#19).
+3. **Runs in flight** shows up to 8 runs, closest to done first, with stage, a pieces bar, the run's PR (draft or ready), credits and age. "All runs" opens Runs. The cap keeps the Overview from becoming the list.
 4. **Credits by day** for the period. Today is shaded as partial, with a note when totals are a lower bound.
-5. **Models used:** each model's share of measured credits, by role.
+5. **Models used:** each model's share of measured credits, by role, as GitHub reports it for each session. Only the planner's model is chosen, so the module marks it "chosen" and the others "picked by GitHub". A session whose model GitHub doesn't report counts as "Not reported", never as a guess *(designer's call)*.
 6. **Where agents struggled:** counts, each linking to a filtered Runs list:
    - runs that used every review round;
    - failed checks on agent PRs;
    - questions agents asked;
    - plans sent back for changes;
+   - sessions that strayed from their request: no changes, plan documents edited after approval, or a review that changed code *(designer's call)*;
    - retries;
    - stalls.
 
@@ -271,25 +282,25 @@ The Overview answers three questions in one look: what needs me, what is moving,
 
 Runs is the full list of the person's runs in scope. It replaces Active Sessions and the Active runs pane from #17 and #22. Active Sessions' attention counts become the Needs you group and the top bar pill.
 
-- **Groups:** Needs you, Ready for review, Working, Waiting, then Recently finished (collapsed): the runs that ended in the last 7 days, each with its outcome, such as "Completed · 3 PRs merged", "Stopped", "Plan rejected" or "Failed · the issue no longer exists" (#19). Within a group, runs closest to done come first, and their order stays stable between refreshes. A Finished filter shows the history of terminal runs.
-- **Stages:** above the list, one line of counts by station (Plan, Approve, File, Build, Review, Merge) doubles as a filter (#19). The run page defines which station a run is at.
+- **Groups:** Needs you, Ready for review, Working, Waiting, then Recently finished (collapsed): the runs that ended in the last 7 days, each with its outcome, such as "Completed · PR #79 merged", "Stopped", "Plan rejected" or "Failed · the issue no longer exists" (#19). Within a group, runs closest to done come first, and their order stays stable between refreshes. A Finished filter shows the history of terminal runs.
+- **Stages:** above the list, one line of counts by station (Plan, Approve, Build, Review, Merge) doubles as a filter (#19). The run page defines which station a run is at.
 - **Columns:**
   - the run's issue number and title;
   - the repository, under All;
   - state, with its family colour and words;
   - a pieces bar with one segment per piece, filled or outlined by state, beside a count of pieces that are ready or merged, such as "2/3";
-  - PRs open and merged;
-  - checks, as n of m;
+  - the run's PR, with Draft, Ready for review, Merged or Closed;
+  - checks on the PR's head, as n of m;
   - credits;
   - age;
   - one action.
 - **Filters,** each with a count: state family, repository (when the scope is All), work mode, model, "has failed checks" and "used every review round". Search by title or number. Sort by age, credits or last event.
 - **Saved views** keep a name, filters, sort and column choice. They're personal, stored in the browser for now, and shareable as a URL. A view shows a "modified" marker after changes *(designer's call)*.
 - **Bulk Stop:** selecting rows (X, or the checkbox column) shows a bulk bar with Stop runs. Its confirmation repeats the count, the filter and what stopping does, for example "Stop 4 runs matching Working · web-portal?" *(designer's call)*.
-- **Rows:** a row opens the run page. Rows in Needs you also show the primary action for their oldest pending item inline (Review plan, Answer, Review PR or Recheck), with "+1 more" when the run has others.
+- **Rows:** a row opens the run page. Rows in Needs you also show the primary action for their oldest pending item inline (Review plan, Open in GitHub, Recheck or Stop run), with "+1 more" when the run has others.
 - **Density:** compact rows of about 32px.
 
-Runs, the run page and the run modules on the Overview arrive after #17 merges. Today's tasks aren't shown as runs: they exist only in the developer trial, so a bridge isn't worth building *(designer's call)*.
+Runs, the run page and the run modules on the Overview arrive with step 3, once GitHub-native team runs are on #22's branch. Today's tasks aren't shown as runs: they exist only in the developer trial, so a bridge isn't worth building *(designer's call)*.
 
 ## Run page
 
@@ -297,63 +308,71 @@ Runs, the run page and the run modules on the Overview arrive after #17 merges. 
 
 The URL is `/runs/{runId}`, with `#piece-2`, `#session-…` and `#event-…` anchors.
 
-**Header.** A breadcrumb ("Runs / #43"), the issue number and title, and the state chip. Then the actions: Open issue, Open in GitHub (the session or the PR), and Stop run in red. GitHub-managed runs add Check GitHub status, which asks the factory to poll the run now, within the same rate budget (#19). The line beneath shows the repository, work mode, who started the run and when, and the planner, implementer and reviewer models. When the account had no other model family enabled, the reviewer shares the implementer's family, and the line says so: "reviewer Claude Sonnet 5 · same family as the implementer" (#17).
+**Header.** A breadcrumb ("Runs / #43"), the issue number and title, and the state chip. Then the actions: Open issue; Check GitHub status, which asks the factory to poll the run now, within the same rate budget (#19); and Stop run in red. Beneath them:
 
-**Station strip.** Plan, Approve, File, Build, Review, Merge.
+- **The run's line:** the repository, the work mode, who started the run and when, and the planner's model. Copilot's other sessions use the model GitHub picks, and the line says so.
+- **The pull request line:** the run's PR, with Draft, Ready for review, Merged or Closed, then the current revision's `plan.md` and `adr.md`, linked at the head commit they were read at ("Plan v2 at a41c9e2"). Until Copilot's PR is found, it reads "Waiting for Copilot's pull request" *(designer's call)*.
 
-- **Where a run is:** `planning` is at Plan, `awaiting_approval` at Approve and `filing` at File. A `working` run is at Review while at least one piece is in review and none is filed, implementing or revising; otherwise it's at Build. `ready_for_review` and `waiting_for_merge` are at Merge (#19's stage rule). A run that is held, stopping or finished shows its state instead.
-- Finished stations are green, with a short fact: "v2 approved", "by you · 1 h 4 m ago", "3 sub-issues".
+**Station strip.** Plan, Approve, Build, Review, Merge. Pieces aren't filed: Copilot does them one at a time in the run's PR, so there's no File station.
+
+- **Where a run is:** `planning` is at Plan and `awaiting_approval` at Approve. A `working` run is at Review while the piece in progress is in review, and otherwise at Build. `ready_for_review` is at Merge (#19's stage rule, one piece at a time). A run that is held, stopping or finished shows its state instead.
+- Finished stations are green, with a short fact: "v2 at a41c9e2", "by you · 1 h 48 m ago".
 - The current station is blue. A station waiting on the person is amber. Future stations are hollow.
-- Build, Review and Merge also show how many pieces are at that station.
+- Build and Review name the piece in progress, such as "piece 2 of 3", and Review adds its round. Merge names the PR and whether it's still a draft.
 
 **What needs you** is pinned above everything else. The run's pending items are listed oldest first, each with its own anchor (`#pending-…`), so a Needs you row opens the exact item. With one item, it is shown expanded. With several, the first is expanded and the rest show one line each.
 
 Decisions are amber:
 
-- **Plan approval:** the plan summary and revision ("Revision 2 of 3"), with Approve plan, Request changes… (which opens a note field in place, and requires a note) and Reject (red, confirmed). After the third revision, only Approve plan and Reject remain (#17, #19). Approve says what comes next: "Files 3 sub-issues as you, then starts up to 3 implementers." If the plan changed after the page loaded, the decision is refused and the page says "Plan changed, review again". This is #17's `409 PLAN_REVISION_CHANGED`.
-- **Question,** from a session the factory created and holds: every planner and reviewer, and the implementers of factory-managed runs. The card shows who is asking (the planner, or a piece and its role), the question, its age, a reply box and Send answer. The box says "Answering resumes the session and uses credits." Open session links to GitHub. The person types the answer, so this isn't the factory answering on their behalf, which #17 rules out *(designer's call)*. A waiting planner keeps being checked, so planning carries on by itself once its turn ends (#17).
-- **Question,** from an implementer in a GitHub-managed run: "Copilot is waiting for you on GitHub", with Open session. The agent tasks API returns no agent output, so the factory can't show the question.
-- **Merge needed:** the run is `waiting_for_merge`, so no piece can move until the person merges a PR that others depend on (#17). The card names the PR and who waits for it ("Merge PR #61 to continue: piece 3 starts after it merges"), with Review PR, which opens GitHub.
-- **Checks approval:** a workflow run is held for approval at the head of the piece's PR, and the factory won't approve it. Either the PR changes files under `.github/workflows/` (#17), its changed files couldn't all be read, or GitHub refused the factory's approval (#22). The card gives the reason, for example "Workflow changes need your approval on GitHub", and links the PR's checks. It clears once nothing on the head is held for approval.
-- **Deployment approval:** a workflow run on the piece's PR waits at a deployment gate, which the factory never approves (#17). It's a decision only when GitHub's pending-deployments read says the person can approve it; the card then names the environment and links the run. Otherwise the piece is Waiting, with "Waiting for production's reviewers on GitHub" *(designer's call)*.
+- **Plan approval:** the plan summary and revision ("Revision 2 of 3"), links to `plan.md` and `adr.md` at the revision's head commit, and Approve plan, Request changes… (which opens a note field in place, and requires a note) and Reject (red, confirmed). After the third revision, only Approve plan and Reject remain (#17, #19).
+  - Each button says what comes next. Approve: "Notes your approval on PR #84, then asks Copilot to implement piece 1 of 3." Request changes: Copilot revises the plan documents in the same PR. Reject: the run ends, and the PR is left to you.
+  - When the PR also changes files outside the plan documents, the card warns above the buttons, "This pull request also changes 2 files outside the plan documents", and links the PR's files (GitHub-native team runs).
+  - If the plan changed after the page loaded, the decision is refused and the page says "Plan changed, review again". This is #17's `409 PLAN_REVISION_CHANGED`.
+- **Question:** Copilot is waiting for you on GitHub, in the planner's session or a piece's. GitHub doesn't return the question to Software Factory, so the card can't show it. It names who is asking (the planner, or the piece) and when, and Open in GitHub links the PR or Copilot's session, where the person answers. A waiting planner keeps being checked, so planning carries on by itself once its turn ends (#17). Answering here waits for SDK cloud sessions; see [Dependencies and capability gates](#dependencies-and-capability-gates).
+- **Checks approval:** a workflow run is held for approval at the head of the run's PR, and the factory won't approve it. Either the PR changes files under `.github/workflows/` (#17), its changed files couldn't all be read, or GitHub refused the factory's approval (#22). The card names the piece in progress, gives the reason, for example "Workflow changes need your approval on GitHub", and links the PR's checks. It clears once nothing on the head is held for approval.
+- **Deployment approval:** a workflow run on the run's PR waits at a deployment gate, which the factory never approves (#17). It's a decision only when GitHub's pending-deployments read says the person can approve it; the card then names the environment and links the run. Otherwise the piece is Waiting, with "Waiting for production's reviewers on GitHub" *(designer's call)*.
 
-Actions use the neutral outline. They cover every blocker in #17:
+Actions use the neutral outline. They cover every blocker in #17 and in GitHub-native team runs:
 
-- **Planning needs a retry:** the planner failed, or returned an invalid plan twice. The card shows the planner's summary and offers Retry planning, which resumes the planner or starts a new one. Revision numbering continues, and the 3-revision limit still applies. Reject and Stop run stay available.
-- **Piece needs a retry:** the implementer failed (with the error GitHub reported), or a prerequisite PR was closed without merging, so the pieces that depend on it stay blocked. Retry piece acts only once the old session is terminal, and never leaves a piece with two open PRs (#17).
-- **Review needs a retry:** the reviewer session failed. Retry review starts a new reviewer on the current head.
+- **Planning needs a retry:** the planner failed, Copilot's PR wasn't found within 10 minutes, the plan was invalid twice, or Copilot left `plan.md` unchanged when asked to revise it. The card shows the reason and offers Retry planning, which asks Copilot again in the run's PR, or assigns it again when there's no PR. An unchanged plan isn't a revision. Revision numbering continues, and the 3-revision limit still applies. Reject and Stop run stay available.
+- **Piece needs a retry:** Copilot's session for the piece failed (with the error GitHub reported), no session took up the request within 10 minutes, or the session made no changes. Retry piece acts only once the old session is terminal, and asks Copilot to implement the piece again (#17). Later pieces wait, because a piece never starts past a blocked one.
+- **Review needs a retry:** the review session failed, or its review file was missing or invalid. Retry review asks Copilot for the review again, as a new round, on the current head.
 - **Reconnect:** the grant that expired or was revoked, with a link to Settings. When the connection now belongs to a different account, the card says "Reconnect the account that started this run".
-- **Recovery:** the change on GitHub, for a piece or for the whole run, that Software Factory couldn't confirm, with Recheck.
+- **Recovery:** the change on GitHub, such as a mention or marking the PR ready for review, that Software Factory couldn't confirm, for a piece or for the whole run, with Recheck.
 - **A change GitHub refused:** the factory tries a change at most three times, and only while it's proven not to have happened (#17). The card then names the change and GitHub's error, and offers the retry that applies.
 - **Team runs are turned off:** the instance owner turned off team runs, or this run's work mode, in Settings › Factory. The run is held and resumes where it was once they're back on (#17). The card links that setting.
+- **Pull request closed:** the run's PR was closed without merging. The run can't go on without it, so the card offers only Stop run (GitHub-native team runs).
 
-A piece that has used every review round isn't blocked: #17 makes it "ready with open findings". It shows as "Ready · 2 open findings" in Pieces, and the findings stay listed there for the person's PR review.
+A piece that has used every review round isn't blocked: #17 makes it "ready with open findings". It shows as "Ready · 2 open findings" in Pieces, and the findings stay listed there for the person's PR review. A piece whose last round's review also changed code is ready too, with that note.
 
 **Tabs.** Pieces is the default once pieces exist; Plan is the default while planning or waiting for approval.
 
-- **Pieces:** each piece's number, title and sub-issue, state, PR and checks, review state and round ("Changes requested · round 1 of 2"), credits, and one action (Open PR, Retry piece or Retry review). A blocked piece says what it waits for, such as "Starts after #62 merges". Checks read "4/4 passed", "3/4 · 1 pending", "Held: changes `.github/workflows/ci.yml`" or "Waiting for deployment approval". A piece that became ready without checks says "No checks", or "Checks pending" when the bounded wait ran out, so it never looks verified when CI never ran (#17). An unavailable action is disabled and gives the reason in visible text.
-  - **States in words:** Filed; Assigned, waiting for GitHub (GitHub-managed runs, until the PR is proven); Waiting for #62 to merge; Implementing; In review (round 1 of 2); Revising; Ready; Ready · 2 open findings; Merged; Closed; Failed; Needs recovery (#19).
-  - **Evidence in place:** a piece row opens in place, as the violet open row, to show its chain of evidence: the sub-issue, the implementer session, the PR and any closed PRs it replaced, the checks, each review round with its findings (severity, path and summary), and the follow-ups that were sent (#19).
+- **Pieces:** pieces have no sub-issue or PR of their own: Copilot does them one at a time, in plan order, in the run's PR. Each row shows the piece's number, title, state and note; its review state and round ("Changes requested · round 1 of 2"); the checks at its last head; credits; and one action (Open review, Open in GitHub, Retry piece or Retry review). Open review opens the piece's latest review file on GitHub *(designer's call)*. A waiting piece says what it waits for, such as "Waiting for piece 2". Checks read "4/4 passed", "3/4 · 1 pending", "Held: changes `.github/workflows/ci.yml`" or "Waiting for deployment approval". A piece that became ready without checks says "No checks", or "Checks pending" when the bounded wait ran out, so it never looks verified when CI never ran (#17). An unavailable action is disabled and gives the reason in visible text.
+  - **States in words:** Waiting for piece 2; Implementing; In review (round 1 of 2); Revising; Waiting for you on GitHub; Ready; Ready · 2 open findings; Failed; Needs recovery (#19).
+  - **Notes:** facts Software Factory found by comparing the PR's head before and after each session (GitHub-native team runs). "Copilot made no changes" blocks the piece, with Retry piece. "The plan documents changed after approval" and "The last review also changed code" are informational. A note sits on its own line under the piece, in muted text, and is never amber *(designer's call)*.
+  - **Evidence in place:** a piece row opens in place, as the violet open row, to show its chain of evidence: each request Software Factory posted to Copilot (implement, review or fix), each session with what it changed and a link to its task, the checks at each head, each review round with its review file, verdict and findings (severity, path and summary), and the piece's notes (#19).
 - **Plan:** every revision, with its pieces, scope, acceptance checks and dependencies, plus:
+  - the head commit it was read at, with `plan.md` and `adr.md` linked there;
+  - how many files outside the plan documents the PR changed by then, when any did;
   - the plan checks: at most 6 pieces, no dependency cycles, acceptance checks on every piece;
   - who decided each revision, and when;
   - the feedback that led to the next revision.
 
-  Plan text is model output, labelled as the planner's proposal. Comparing two revisions shows added, removed and changed pieces *(designer's call)*.
-- **Sessions:** role, model and effort, state, start time, last event, credits and a link to GitHub. States read Queued, Working, Idle, Waiting for you, Done, Failed, Timed out, Cancelled or Unverified (#19). Sessions that need the person, or are working, come first; the rest follow, newest first.
-- **Activity:** event summaries, newest first, each with a permalink. Events include turns starting and ending, tool categories, state changes, verdicts, checks, merges and your own actions. Filter by piece, role or kind. There are no transcripts or prompts. GitHub-managed runs show "Status from GitHub, 12 s ago" instead of a live feed.
-- **Cost:** credits by role, session and model, with premium requests listed separately. Each value names its source: GitHub's report, the SDK sample, or not reported.
+  Plan text is model output, labelled as the planner's proposal. The plan's Mermaid diagrams render on GitHub, so the tab links to them rather than drawing them. Comparing two revisions shows added, removed and changed pieces *(designer's call)*.
+- **Sessions:** Copilot's sessions, one row each: role and piece, the model as GitHub reports it, state, start time, last event, credits and a link to its Copilot task on GitHub. One task can hold several sessions. States read Queued, Working, Idle, Waiting for you, Done, Failed, Timed out, Cancelled or Unverified (#19). Sessions that need the person, or are working, come first; the rest follow, newest first.
+- **Activity:** event summaries, newest first, each with a permalink. Events include each request posted to Copilot, sessions starting and ending, what each session changed, state changes, verdicts, checks, the PR marked ready for review, its merge, and your own actions. Filter by piece, role or kind. There are no transcripts or prompts. GitHub-managed runs show "Status from GitHub, 12 s ago" instead of a live feed.
+- **Cost:** credits by role, session and model, with premium requests listed separately. Each value names its source: GitHub's report, or not reported. A task that holds several sessions counts once, as [Honest data](#honest-data) describes.
 
 **Side column** (300px):
 
 - **Cost:** the total marked "≥", per-role bars, and how many sessions haven't reported.
-- **Capacity:** implementer slots, review rounds per piece and plan revisions.
+- **Progress:** the piece in progress ("2 of 3"), the review rounds it has used, and the plan revisions used.
 - **Loadouts,** for BYOC runs only: each role's pinned skill and tool versions, with declared tools marked "declared, not verified" (#21). Other runs have no loadouts, so the block is absent.
 
 **Actions on a working run:**
 
-- **Steer** (factory-managed runs only): "Send guidance" on a working piece, with the same cost note *(designer's call; #17 resumes sessions for follow-ups)*.
-- **Stop run** opens a confirmation stating what stopping does: it stops scheduling, cancels queued work and asks active sessions to stop. It never closes issues or PRs (#17).
+- **Steer** isn't offered. Guiding a working session needs SDK cloud sessions, which GitHub doesn't allow yet; see [Dependencies and capability gates](#dependencies-and-capability-gates).
+- **Stop run** opens a confirmation stating what stopping does: Software Factory posts no further requests to Copilot, waits for a running session to end, and the run is stopped. It never closes issues or PRs, so the run's PR stays as it is (#17).
 
 **Narrow windows:** below a 1280px window, the side column moves below the tab content *(designer's call)*.
 
@@ -366,26 +385,24 @@ A piece that has used every review round isn't blocked: #17 makes it "ready with
 - **New issue:** repository (preselected when scoped), title, body (Markdown) and labels. Choose Create, or Create and start run. The issue is created with the person's own grant *(designer's call; needs the Issues: write permission #17 adds)*.
 - **Sync:** for one repository when scoped, otherwise for every repository in scope. Each repository's last sync time is shown.
 
-**Configure run** is a dialog. #17 and #19 fix its content and order; the layout follows the identity:
+**Configure run** is a dialog. #17, #19 and GitHub-native team runs fix its content and order; the layout follows the identity:
 
 ```text
 Configure run · #42 Fix pagination on large imports
-  Work mode    (•) Factory-managed   The factory starts, streams and resumes each session; they run on GitHub.
-               ( ) GitHub-managed    GitHub starts sessions from assigned sub-issues; follow-ups are @copilot mentions.
+  Work mode    (•) GitHub-managed    Copilot plans, builds and reviews in one pull request; you approve the plan here.
+               ( ) Factory-managed   GitHub doesn't let Software Factory start Copilot cloud sessions yet.
                ( ) BYOC              Needs a runner, which isn't available yet.
-  Planner      [Same as the implementer ▾]  [Medium ▾]
-  Implementer  [Claude Sonnet 5 ▾]          [High ▾]
-  Reviewer     [GPT-6 ▾]                    [Medium ▾]   another family
-  Limits       Up to 6 pieces, 3 at once, 3 plan revisions, 2 review rounds per piece
+  Planner      [Claude Sonnet 5 ▾]   Writes plan.md and adr.md in a draft pull request.
+               After the plan, Copilot's work in the pull request uses the model GitHub picks.
+  Limits       Up to 6 pieces, one at a time, 3 plan revisions, 2 review rounds per piece
   Usage        Uses your Copilot quota. Usage appears as it's measured.
                                                                     [Cancel]  [Start run]
 ```
 
-- **Work modes:** each carries its one-line trade-off. A disabled one says why in words, such as "Copilot can't be assigned in this repository" or "Turned off in Settings › Factory" (#19).
-- **Models:** a model and effort for each of the planner, the implementers and the reviewer. The planner starts on the implementer's model unless a default says otherwise. Only models valid for the work mode and account are offered, and everything is checked again at start (#17).
-- **Reviewer:** offered models from another family. When the account has none enabled, the dialog says the reviewer will use the same family, and the run page keeps saying so (#17).
+- **Work modes:** each carries its one-line trade-off. A disabled one says why in words, such as "Copilot can't be assigned in this repository" or "Turned off in Settings › Factory" (#19). Factory-managed stays disabled, with the words for `CLOUD_SESSIONS_UNAVAILABLE`, until GitHub allows SDK cloud sessions.
+- **Models:** only the planner's model is chosen, for the assignment that writes the plan. GitHub takes no model for `@copilot` mentions, so the effort, implementer and reviewer pickers are hidden, and a note says what GitHub uses instead. The picker starts on the run default from Settings › Copilot. Only models valid for the work mode and account are offered, and everything is checked again at start (#17).
 - **BYOC:** the third work mode, disabled with "Needs a runner, which isn't available yet" until a runner exists (#21). Once it's available, choosing it shows each role's loadout, filled in from the defaults and editable for this run only. GitHub-managed and factory-managed runs show no loadouts (#21).
-- **Limits** come from #17's run options, and they're enforced.
+- **Limits** come from #17's run options, and they're enforced. A GitHub-managed run does one piece at a time.
 - **Leaving:** Cancel or Escape discards the choices and returns focus to the gear (#19).
 
 ## Pull requests
@@ -393,13 +410,14 @@ Configure run · #42 Fix pagination on large imports
 - **The list:** every PR in scope, with:
   - the PR and its repository;
   - provenance (Mine, Factory or Others, as today);
-  - the run and piece behind it;
+  - the run behind it. A GitHub-managed run has exactly one PR, which holds its plan documents and every piece's work;
   - the branch;
   - checks as n of m;
-  - the review verdict at the current head commit, with the reviewer's model family, marked "same family" when it matched the implementer's;
+  - for a run's PR, its pieces' review state, such as "2 of 3 pieces approved";
   - held checks: workflow runs awaiting the person's approval, or a deployment gate;
-  - age, and merged or closed.
-- **Filters:** provenance, state (open, merged, closed unmerged), has failing checks and waiting on you.
+  - age, and draft, ready, merged or closed.
+- **Reviews are per piece, inside the PR:** each round is a review file Copilot commits under `docs/plans/issue-<N>/reviews/`, ending with its verdict. A run's PR row opens in place to list them by piece and round, each linked at the commit it reviewed *(designer's call)*.
+- **Filters:** provenance, state (draft, ready, merged, closed unmerged), has failing checks and waiting on you.
 - **Checks approval:** when a PR's held workflow runs need the person's approval, the row says why and links to GitHub.
 
 ## Insights
@@ -420,7 +438,7 @@ Insights replaces Statistics. Statistics' current numbers move here, labelled by
   - failed checks on agent PRs;
   - retries;
   - time spent waiting on the person, which doesn't count as agent time.
-- **Models and skills:** each model's share of runs and credits, by role. Skills in BYOC runs' loadouts, with those runs' outcomes, shown as counts; until a BYOC run exists, the module says no run has used a skill yet. The page never claims a skill caused an outcome.
+- **Models and skills:** each model's share of runs and credits, by role, as GitHub reports it, with the planner's chosen model marked. Skills in BYOC runs' loadouts, with those runs' outcomes, shown as counts; until a BYOC run exists, the module says no run has used a skill yet. The page never claims a skill caused an outcome.
 - **Display rules:** every chart has a table view. Partial periods are shaded, and missing data shows "—".
 
 ## Skills
@@ -455,10 +473,10 @@ Insights replaces Statistics. Statistics' current numbers move here, labelled by
 Existing flows keep their behavior. Their routes may move under `/settings`.
 
 - **Connections:** connect, reconnect or disconnect a repository; its last sync; and the GitHub App permissions each work mode needs (#17). This replaces "Manage connections" in today's workbench.
-- **Copilot:** linked accounts, the default account, the model catalog and quota, and run defaults: work mode, and a model and effort for the planner, implementers and reviewer. Models are picked from the default account's enabled models, and the planner can stay "Same as the implementer". A saved model that the catalog no longer lists stays selectable, marked "Not in the catalog". An account that needs reauthorization says so, with Reconnect (#22).
+- **Copilot:** linked accounts, the default account, the model catalog and quota, and run defaults: the work mode and the planner's model. Models are picked from the default account's enabled models. A saved model that the catalog no longer lists stays selectable, marked "Not in the catalog". An account that needs reauthorization says so, with Reconnect (#22). The implementer and reviewer defaults, and each role's effort, matter only to factory-managed runs, so they stay hidden while those are unavailable *(designer's call)*.
 - **Default loadouts (BYOC),** after the run defaults: each role's skills and tools. The `software-factory` tools a role can't work without are locked. A role with more than 25 tools gets a warning. **Preview resolved loadouts** shows the exact versions, tools and secret status a BYOC run would get now, or what would stop it (#21).
 - **Account:** identity, keyboard shortcuts and sign out.
-- **Factory** (owner only): setup, browser pairing, the GitHub App, and **Team runs**: off, factory-managed only, or both work modes, which is the default. Turning them off holds the runs in flight, which resume where they were once they're back on (#17, #22).
+- **Factory** (owner only): setup, browser pairing, the GitHub App, and **Team runs**: off, factory-managed only, or both work modes, which is the default. Turning them off holds the runs in flight, which resume where they were once they're back on (#17, #22). While GitHub doesn't allow SDK cloud sessions, the default offers GitHub-managed runs, and factory-managed only offers none and says so: "Factory-managed only (no runs until GitHub allows cloud sessions)".
 
 ## Live updates, freshness and access
 
@@ -483,32 +501,38 @@ Existing flows keep their behavior. Their routes may move under `/settings`.
 
 | Family | Look | Run states | Piece states | Session states |
 | --- | --- | --- | --- | --- |
-| Needs your decision | Amber fill and ink, with a label | `awaiting_approval`; `waiting_for_merge` ("Merge #61 to continue"); `needs_attention` while any of its pending items is a decision | A piece blocked on your answer (#17's `waiting_for_user` blocker), on checks you must approve, or on a deployment you can approve | `waiting_for_user` |
-| Needs your action | Neutral outline with explicit words | `needs_attention` while its pending items are all actions (for example "Planning needs a retry"); `needs_auth`; `needs_recovery` | `needs_recovery` | — |
-| Working | Blue fill and ink | `planning`, `filing`, `working` | `implementing`, `in_review`, `revising` | `queued`, `in_progress` |
+| Needs your decision | Amber fill and ink, with a label | `awaiting_approval`; `needs_attention` while any of its pending items is a decision | A piece whose Copilot session waits for you on GitHub (the `agent_waiting` blocker), or that waits on checks you must approve or a deployment you can approve | `waiting_for_user` |
+| Needs your action | Neutral outline with explicit words | `needs_attention` while its pending items are all actions (for example "Planning needs a retry" or "The pull request was closed without merging"); `needs_auth`; `needs_recovery` | `needs_recovery`, and a piece that needs a retry | — |
+| Working | Blue fill and ink | `planning`, `working` | `implementing`, `in_review`, `revising` | `queued`, `in_progress` |
 | Ready | Green fill and ink | `ready_for_review` | `ready`, including "Ready · 2 open findings", "Ready · No checks" and "Ready · Checks pending" | — |
-| Done | Green ink, no fill | `completed` | `merged` | `completed` |
-| Waiting | Slate fill and ink | `stopping` ("Stopping · 2 sessions still running on GitHub", linking each one); `needs_attention` with no pending item, because only someone else can move it | `filed`, `blocked` (with the reason, such as "Starts after #62 merges" or "Waiting for production's reviewers on GitHub") | `idle` |
-| Stopped | Slate ink, no fill | `stopped`, `rejected` | `closed` | `cancelled` |
+| Done | Green ink, no fill | `completed` | The pieces of a completed run, whose work merged with its PR *(designer's call)* | `completed` |
+| Waiting | Slate fill and ink | `stopping` ("Stopping · Copilot's session is still running on GitHub", linking it); `needs_auth` while it catches up after a reconnect; `needs_attention` with no pending item, because only someone else can move it | `pending` ("Waiting for piece 2"), and a piece that waits on others, such as "Waiting for production's reviewers on GitHub" | `idle` |
+| Stopped | Slate ink, no fill | `stopped`, `rejected` | — | `cancelled` |
 | Failed | Red fill and ink | `failed` | `failed` | `failed`, `timed_out` |
 | Unknown | Dashed outline, muted ink | Any unverified or unrecognized state | Same | Same |
 
-Both "needs your" families appear in Needs you, but only decisions are amber. That keeps DESIGN.md's rule that amber means a person owes an answer. Held checks the factory won't approve, and a deployment the person can approve, are decisions too. So is a merge that other pieces wait for: #17 makes `waiting_for_merge` a run that can't move until the person merges. A ready PR that blocks nothing stays Ready and out of Needs you, to be reviewed at the team's pace *(designer's call)*.
+Factory-managed runs, unavailable until GitHub allows SDK cloud sessions, add states that GitHub-managed runs never reach: `filing` (Working), `waiting_for_merge` (Needs your decision, as "Merge needed"), and pieces that are `filed` or `blocked` (Waiting), `merged` (Done) or `closed` (Stopped).
+
+Both "needs your" families appear in Needs you, but only decisions are amber. That keeps DESIGN.md's rule that amber means a person owes an answer. Held checks the factory won't approve, and a deployment the person can approve, are decisions too, and so is a question Copilot asks on GitHub. A run that's ready for review stays Ready and out of Needs you: its PR is reviewed and merged at the team's pace *(designer's call)*.
 
 **One rule for a held run's family.** A held run's family follows its pending items, so its chip, its Runs group, Needs you and the pill always agree. Any decision makes it Needs your decision; otherwise any action makes it Needs your action; with neither, it's Waiting, because only someone else can move it *(designer's call)*.
 
-**Why a run needs the person.** #17 and #22 give each held run a reason code. Each code maps to a family, one line of words and one way out, so a reason is never amber by default and never shows as a raw code. `PIECES_BLOCKED` follows the rule above:
+**Why a run needs the person.** #17, #22 and GitHub-native team runs give each held run a reason code, and some ended runs keep theirs. Each code maps to a family, one line of words and one way out, so a reason is never amber by default and never shows as a raw code. `PIECES_BLOCKED` follows the rule above:
 
 | Reason | Run state | Family | Words | Way out |
 | --- | --- | --- | --- | --- |
-| `PLANNER_WAITING` | `needs_attention` | Needs your decision | "The planner is asking you something" | Answer, or Open session until answers ship |
+| `PLANNER_WAITING` | `needs_attention` | Needs your decision | "The planner is asking you something" | Open in GitHub, and answer Copilot there |
 | `PLAN_INVALID`, `PLANNING_FAILED` | `needs_attention` | Needs your action | "Planning needs a retry" | Retry planning |
-| `PIECES_BLOCKED` | `needs_attention` | From its pieces' items, by the rule above | "Every remaining piece needs you", or "Waiting for others on GitHub" when no item is the person's | Each piece's own item |
+| `PLAN_UNCHANGED` | `needs_attention` | Needs your action | "Copilot didn't change the plan" | Retry planning, which asks Copilot again |
+| `PIECES_BLOCKED` | `needs_attention` | From its pieces' items, by the rule above | "The piece in progress needs you", or "Waiting for others on GitHub" when no item is the person's | The piece's own item |
 | `RUNS_DISABLED` | `needs_attention` | Needs your action | "Team runs are turned off" | Open Settings › Factory |
+| `PULL_CLOSED` | `needs_attention` | Needs your action | "The pull request was closed without merging" | Stop run, the only action offered |
 | `EFFECT_FAILED` | `needs_attention` | Needs your action | "GitHub refused a change", naming it | The retry that applies |
 | `EFFECT_UNCERTAIN` | `needs_recovery` | Needs your action | "Software Factory couldn't confirm a change on GitHub", naming it | Recheck |
 | `REAUTH_REQUIRED`, `ACCESS_LOST` | `needs_auth` | Needs your action | "Reconnect to continue this run" | Reconnect |
 | `ACCOUNT_CHANGED` | `needs_auth` | Needs your action | "Reconnect the account that started this run" | Reconnect |
+| `GENERATION_ADVANCED` | `needs_auth` | Waiting | "Catching up after the reconnect" | None needed; it clears by itself once the reconnect is verified |
+| `CONNECTION_REMOVED` | `stopped` | Stopped | "The repository was disconnected, so the run stopped" | None; the run has ended |
 | `ISSUE_GONE`, `REPOSITORY_GONE` | `failed` | Failed | "The issue no longer exists" or "The repository is no longer available" | None; the run has ended |
 | Any other code | As reported | Unknown | "Needs you · reason not recognized", with the code in small mono text for support | Open issue; Stop run stays available |
 
@@ -574,11 +598,12 @@ DESIGN.md will be regenerated from the built portal once the build finishes, so 
 ## Honest data
 
 - **Unknown is never zero.** Unreported usage shows "—", named "Not yet measured" on hover and to screen readers. A total that includes silent sessions reads "≥ 46.2 · 3 not reporting". A queued session has no usage yet, so it isn't counted as not reporting (#19).
-- **One source per session.** Each session's usage comes from GitHub's report when GitHub has one, otherwise from the SDK sample, and never from both, as #17 requires. Totals add sessions' values in the same unit and keep each value's source. Premium requests and AI credits remain separate units.
+- **Usage per task.** Usage comes from GitHub's report for each Copilot task. GitHub may run several of a run's sessions in one task, so that task's usage counts once. Where a figure is split by role, piece or session, a shared task's share reads "shared by 3 sessions" instead of a guessed split *(designer's call)*. Totals add values in the same unit and keep each value's source. Premium requests and AI credits remain separate units.
+- **Models say who chose them.** Only the planner's model is chosen. Every other session shows the model GitHub reports for it, marked as GitHub's pick, or "Not reported" *(designer's call)*.
 - **No estimates.** The portal never converts usage into money and never fills a gap (#19).
 - **Gaps stay visible.** Partial periods are shaded, and empty, stale and unavailable remain distinct. "No open issues" appears only after a successful empty read; a failed read says what failed and offers Retry (#19). A total that leaves out a repository says so, for example "2 of 3 repositories".
 - **Times:** relative under a day ("12 m", "1 h 12 m"), then "Nov 28, 12:52" in local time. Hovering shows the exact UTC time from the `time` element.
-- **Model output says so.** Plans, findings and questions are labelled, for example "Planner's proposal" or "Reviewer findings".
+- **Model output says so.** Plans and findings are labelled, for example "Planner's proposal" or "Reviewer findings".
 - **Errors say what happened and what to do next,** for example "Repository access was denied. Reconnect it in Settings." or "The plan changed while you were reading. Review v3." (#19).
 - **Limits** state whether they're enforced or advisory.
 
@@ -609,16 +634,16 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 
 ## What this design needs beyond #17 and #21
 
-#17 ships first, as designed, with the screens #22 builds. This design then replaces those screens: Start run and Configure run, the Active runs pane and its run view, and the changes to Active Sessions, Statistics and Settings. The data below comes in follow-up migrations and routes after #17 merges, under #17's rules for reserving, confirming and recovering effects.
+#22 builds #17's screens, as GitHub-native team runs revise them. This design then replaces those screens: Start run and Configure run, the Active runs pane and its run view, and the changes to Active Sessions, Statistics and Settings. The data below comes in follow-up migrations and routes on top of #22, under #17's rules for reserving, confirming and recovering effects.
 
 | Need | Used by |
 | --- | --- |
 | A runs read model across repositories, including finished runs, with needs-you counts and facets | Overview, Runs, the needs-you pill, Insights |
-| Every plan revision, with its decision and feedback, in the run detail (#17's `GET /api/runs/{id}` returns only the current and previous revisions) | Plan tab, revision comparison |
-| A stored run event log with stable IDs, roles, kinds and timestamps | Activity tab and its permalinks, friction counts, time waiting on the person |
-| Usage samples over time, per session | Credits by day, Insights, cost per merged PR |
+| Every plan revision in the run detail, with its decision, feedback, head commit and count of files outside the plan documents (#22's run detail returns only the current and previous revisions) | Plan tab, revision comparison |
+| A stored run event log with stable IDs, roles, kinds and timestamps, including each request posted to Copilot and what each session changed | Activity tab and its permalinks, friction counts, time waiting on the person |
+| Usage samples over time, per Copilot task | Credits by day, Insights, cost per merged PR |
+| Each session's model as GitHub's tasks API reports it, beside the model Software Factory asked for | Models used, the Sessions tab, Insights |
 | #21's skill and MCP server stores, default loadouts and their preview, with MCP secrets in the vault | Skills, MCP servers, Settings › Copilot |
-| An answer effect that resumes a session the factory created (a planner, a reviewer or a factory-managed implementer), plus Steer in the same family | Question card, Send guidance |
 | Access checks while a portal tab is open, and availability per connection in cross-repository reads | Every scope-aware page |
 | GitHub's pending deployments for a held workflow run, including whether the person can approve them (Actions: read, within #17's Actions: write) | Deployment approval items |
 | An event stream endpoint | Live updates |
@@ -627,48 +652,52 @@ These budgets are *designer's calls*, measured on a mid-range laptop over a loca
 
 | Capability | Depends on | Until it's available |
 | --- | --- | --- |
-| Runs, plans, pieces, review rounds, work modes | #17 merging, then the needs above | #17's screens, as #22 builds them |
-| New issue and filed sub-issues | Issues: write (in #17's permission set) | New issue is disabled, with the reason |
+| Runs, plans, pieces, review rounds, work modes | #17 merging, with GitHub-native team runs from #22, then the needs above | #17's screens, as #22 builds them |
+| New issue | Issues: write (in #17's permission set) | New issue is disabled, with the reason |
 | Event stream | The new endpoint | Visible pages poll the existing reads |
+| Models as GitHub reports them | Each session's model from the tasks API | Sessions after the plan show "Picked by GitHub", without a model name |
 | Overview and Insights aggregates (median per merged PR, friction counts) | The runs read model and the event log | The module shows "—" and "Not measured yet" |
 | Skills and MCP servers in runs | BYOC, and a runner, in its own design after #21 | The libraries and default loadouts can be edited and previewed. No run receives them |
 | BYOC work mode | A runner | Configure run shows BYOC disabled, with the reason. Runner setup and health pages come with the runner design |
-| Answers and Steer | The answer effect, for sessions the factory created | Implementers in GitHub-managed runs link to GitHub |
+| Factory-managed work mode | SDK cloud sessions, which GitHub doesn't allow yet | Configure run shows it disabled with "GitHub doesn't let Software Factory start Copilot cloud sessions yet" (`CLOUD_SESSIONS_UNAVAILABLE`), and Settings' factory-managed only offers no runs |
+| Answers and Steer | SDK cloud sessions, then an answer effect that resumes a session with the person's words | Every question links to GitHub, and Steer isn't offered |
 
 ## Delivery order
 
-Building starts after #17 merges, so the two efforts never rewrite the same components at once. Each step ships on its own, but only once what it needs exists. Every screen it replaces, including #22's, keeps working until then *(designer's call)*.
+The build is a stack of draft PRs on #22's branch, one per step, each based on the step it needs. Steps 1 and 2 go first. Step 3 onward waits until GitHub-native team runs reach #22, so the two efforts don't rewrite the run screens at once. Each step ships on its own, but only once what it needs exists. Every screen it replaces, including #22's, keeps working until then *(designer's call)*. Step 7 is deferred until GitHub allows SDK cloud sessions, and no other step waits for it.
 
 | Step | Ships | Needs first | Replaces |
 | --- | --- | --- | --- |
 | 1 | Product truth and identity: refresh PRODUCT.md, write the surface brief's direction contract, add the tokens, status families, density levels and type scale, fix the Statistics repository names, and mark #19's UI/UX vision as superseded for screens, states and look, pointing here | Nothing | Nothing; restyles today's pages |
 | 2 | The shell: rail, top bar, scope picker, command palette and freshness. Settings moves under the rail. Today's pages and #22's screens render inside it, and the needs-you pill waits for step 3 | Access checks and availability per connection | The header tabs |
-| 3 | Runs and the run page together, with the needs-you pill. Question cards link to GitHub until step 7 | The runs read model, every plan revision in the run detail, and the stored event log | Active Sessions, and #22's Active runs pane and run view |
+| 3 | Runs and the run page together, with the needs-you pill. The run page shows the run's PR and plan documents, and question cards link to GitHub | The runs read model, every plan revision in the run detail, and the stored event log | Active Sessions, and #22's Active runs pane and run view |
 | 4 | The Overview. A module without data shows "Not measured yet" | Step 3, plus usage samples over time | The home view |
-| 5 | Issues and Pull requests as scope-aware lists, New issue, and Configure run | Issues: write for New issue | Today's workbench, and #22's Start run and Configure run |
+| 5 | Issues, and Pull requests with one PR per run, as scope-aware lists; New issue; and Configure run with the planner's model | Issues: write for New issue | Today's workbench, and #22's Start run and Configure run |
 | 6 | Insights | Usage samples over time and the friction counts | Statistics, with #22's runs figures |
-| 7 | Answers to sessions the factory created, and Steer for factory-managed runs | The answer effect | The links to GitHub on those question cards |
+| 7 | Deferred until GitHub allows SDK cloud sessions: answers in place, and Steer, for sessions the factory creates | SDK cloud sessions, then the answer effect | The links to GitHub on question cards |
 | 8 | Skills, MCP servers and default loadouts, as #21 defines them, in this design's look. BYOC stays disabled in Configure run | #21's stores and their routes | #21's own Settings screens, if they shipped first |
-| 9 | Finish: the finish review, then DESIGN.md regenerated from the built portal | Steps 1–8 | Nothing |
+| 9 | Finish: the finish review, then DESIGN.md regenerated from the built portal | Steps 1–6 and 8 | Nothing |
 
 ## Acceptance checks
 
 - At 1080 × 720 and 1440 × 900, no page scrolls horizontally.
 - At 1080 × 720, the Overview's summary strip and Needs you are above the fold. At 1440 × 900, Needs you, Runs in flight and the charts are too.
 - From any page, every needs-you item opens in at most two clicks. The needs-you count is the same on every page and in every scope, and selecting the pill clears the scope.
-- When two pieces of one run wait at the same time, both items are pinned, and each Needs you row opens its own item.
+- When a run has more than one pending item, each is pinned, and each Needs you row opens its own item.
 - While a repository's access is unchecked, the pill reads "≥", and Needs you lists a Check access item for that repository.
 - With the scope narrowed, items in other repositories are counted and linked, never silent.
 - A repository whose access lapses drops out with "Check access", while the rest of the page and its totals ("2 of 3 repositories") remain.
 - No screen shows 0 for an unmeasured value. Totals that include silent sessions show "≥".
 - A plan decision made against a stale revision is refused, and the page explains why.
-- A run in `waiting_for_merge` shows Merge needed in amber in Needs you. A ready PR that blocks nothing doesn't appear there.
+- A GitHub-managed run's page links its one PR, and `plan.md` and `adr.md` at the revision's head commit. No piece shows a sub-issue or a PR of its own, and a revision whose PR changed files outside the plan documents says how many.
+- A run that is ready for review stays out of Needs you and the pill. A run whose PR was closed without merging offers only Stop run.
 - A run held only by deployment gates that other people must approve shows as Waiting, and neither Needs you nor the pill counts it.
 - Every reason code in the reason table shows in its family, with its words and way out. An unrecognized code shows as Unknown and never in amber.
 - An issue with a run in flight, or that is a piece of one, never offers Start run. Its row links the run instead.
 - No GitHub-managed or factory-managed run shows skills, MCP servers or loadouts. Until a runner exists, BYOC appears only disabled, with its reason.
+- Until GitHub allows SDK cloud sessions, the factory-managed work mode appears only disabled, with its reason, and no page offers Steer or a reply box.
 - No MCP server secret value appears anywhere once it's saved.
-- The keyboard alone can find a run, open it, answer a question from a session the factory created, and approve a plan. No single key performs a consequential action.
+- The keyboard alone can find a run, open it, follow a question's link to GitHub, and approve a plan. No single key performs a consequential action.
 - A live update changes a value in place within 1 s and never moves a row that is under the focus or the pointer.
 - Contrast, focus and reduced-motion checks pass for every status family, and every meaningful mark reaches 3:1.
 - At 320 CSS px wide, no page scrolls horizontally; wide tables scroll inside their own frames.
@@ -689,4 +718,4 @@ Building starts after #17 merges, so the two efforts never rewrite the same comp
 - **Sketches:** the [Overview](2026-11-28-portal-control-room/overview.png), the [scope picker](2026-11-28-portal-control-room/scope-picker.png) and the [run page](2026-11-28-portal-control-room/run-page.png). All of their data is synthetic. The Overview sketch is the composition the build matches.
 - **Seed:** the structure round is recorded as `seed:fe8c15524e5a3bca`, for the build's direction contract.
 - **Prior art:** the patterns adopted, and where they came from, are in the [UI benchmark](../research/2026-11-28-agent-factory-ui-benchmark.md).
-- **Designs in flight:** [#17](https://github.com/arolariu/software-factory/pull/17) (GitHub team runs), [#19](https://github.com/arolariu/software-factory/pull/19) (factory architecture and the UI/UX vision), [#21](https://github.com/arolariu/software-factory/pull/21) (skill and MCP server stores, and BYOC) and [#22](https://github.com/arolariu/software-factory/pull/22) (team runs, built).
+- **Designs in flight:** [#17](https://github.com/arolariu/software-factory/pull/17) (GitHub team runs), [#19](https://github.com/arolariu/software-factory/pull/19) (factory architecture and the UI/UX vision), [#21](https://github.com/arolariu/software-factory/pull/21) (skill and MCP server stores, and BYOC) and [#22](https://github.com/arolariu/software-factory/pull/22) (team runs, built, now carrying [GitHub-native team runs](2026-11-29-github-native-runs-design.md)).

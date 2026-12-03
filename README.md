@@ -2,6 +2,13 @@
 
 A light, desktop-first portal for repository triage and Copilot task tracking. The Svelte workbench and its [Fastify API](docs/superpowers/specs/2026-11-26-internal-api-design.md) run in one Linux container. After signing in and connecting a repository, open the home page, choose the repository, and select **Sync** to load issues and pull requests. Task execution and repository writes remain disabled.
 
+The design records are:
+
+- the [architecture diagrams](docs/architecture/README.md);
+- the [architecture decision records](docs/adr/);
+- the [UI/UX vision](docs/ux/ui-ux-vision.md);
+- the [glossary](GLOSSARY.md).
+
 ## Run locally
 
 Use Node **24.22.3**, npm **12.2.3**, and the approved npm registry configured outside the repository. The build needs Bash (Git Bash on Windows); if running these commands from PowerShell, make sure Git Bash is available ahead of the Windows WSL `bash.exe` shim on `PATH`. Use `--ignore-scripts` to avoid native install hooks; the pinned SQLite package bundles its native binary.
@@ -210,3 +217,84 @@ bash scripts/container-smoke.sh both "$npm_config_path" --browser
 ```
 
 `--browser` uses the pinned Chromium to check the Podman-hosted app at 1080 × 720. For deployment, provision host-local `/data` owned by UID/GID `1000:1000` with mode `0700`. The container accepts ext4, XFS, Btrfs, and ZFS mounts; network shares, memory-backed mounts, and unrecognized filesystems are rejected before SQLite opens. Update `.containerignore` when adding build inputs. See the [container specification](docs/superpowers/specs/2026-11-26-docker-image-design.md) for ingress and recovery requirements.
+
+## BYOC runner (development)
+
+`src-byoc/` is the Rust workspace of the [BYOC runner](docs/superpowers/specs/2026-11-29-byoc-runner-design.md). It holds the `factory-runner` building blocks and binary, the `factory-link` transport for the runner link, and the `byoc-proofs` proof program. Building and testing it needs:
+
+- Rust 1.95 or later;
+- a Docker-compatible engine;
+- git 2.31 or later;
+- on Linux, the OpenSSL 3 development files.
+
+Run the format check, Clippy and the tests with Bash (Git Bash on Windows):
+
+```bash
+bash scripts/test-byoc.sh
+```
+
+The tests that need a container engine are ignored by default. To run them too, on `DOCKER_HOST` or else on the first engine that answers:
+
+```bash
+FACTORY_TEST_ENGINE=1 bash scripts/test-byoc.sh -- --include-ignored
+```
+
+The runner keeps its data in the per-user local data directory, or in `FACTORY_RUNNER_HOME`, which must be an absolute path. A `settings.json` file there can set `capacity` (1 to 256 sessions; without it, the capacity follows the cores, memory and free disk), `cpusPerSession` (0.5 to 64, 2 by default), `memoryGibPerSession` (1 to 256, 3 by default) and `mountPaths` (`native`, or `wsl-mnt` to mount `C:\x` as `/mnt/c/x`; by default `wsl-mnt` for Podman on Windows, and `native` for every other engine).
+
+`factory-runner doctor` checks whether this computer can host sessions, and prints one `ok`, `warn` or `fail` line for each check: the data directory and `settings.json`; the container engine, and whether it can enforce the sessions' CPU, memory and process limits; git 2.31 or later; the cores, memory and free disk; the session image; and HTTPS to `ghcr.io` and `api.github.com`. Then it shows the capacity that the runner would report. `--build` builds the session image when it's missing, after pulling the Copilot base image (about 540 MB), and `--json` prints the report as JSON. The exit code is 0 when no check failed (a missing image is only a warning), 1 when any failed, and 2 on a usage error.
+
+```bash
+cargo run --locked --manifest-path src-byoc/Cargo.toml -p factory-runner -- doctor
+```
+
+### Proving the BYOC runner
+
+`byoc-proofs` proves the design's [platform assumptions](docs/superpowers/specs/2026-11-29-byoc-runner-design.md#proofs-before-building-the-rest) with real engines, a real Copilot runtime and a disposable repository, and records a receipt for each proof. It's for development only. It needs:
+
+- `FACTORY_GITHUB_CLIENT_ID`, the client ID (`Iv…`) of a GitHub App with the device flow and expiring user authorization tokens enabled, the Copilot Requests permission, and Contents: write on a disposable repository;
+- on Windows, Podman and Rancher Desktop; on a Mac, Podman or Rancher Desktop; and a Linux computer or WSL distribution with Docker Engine or Podman;
+- for Proof 5, a second network, such as a phone hotspot, and for its self-hosted relay scenario, `iroh-relay --dev` from `cargo install iroh-relay --version 1.5.0 --locked`, reachable from both computers on TCP 3340.
+
+Run it from an interactive terminal. The script runs from the repository's root, so relative paths are relative to the root:
+
+```bash
+bash scripts/prove-byoc.sh run --proofs all --repo https://github.com/OWNER/DISPOSABLE \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-windows-podman.json
+bash scripts/prove-byoc.sh run --proofs 6 --engine npipe:////./pipe/docker_engine \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-windows-rancher-desktop.json
+```
+
+- `--proofs` takes `all`, or numbers such as `1,4,9`, which run in that order.
+- `--engine` takes an engine's endpoint, and the proofs use that engine alone. Without it, they use the first engine that answers: `DOCKER_HOST`, `CONTAINER_HOST`, then the platform's defaults. They use the runner's data directory and its `settings.json`.
+- `--model` sets the sessions' model, and `--parallel` the numbers of sessions that Proof 7 runs at once (`3,6,9` by default).
+- Proof 8 needs `--repo`. Before anything runs, you type `run proofs on OWNER/NAME` to let it push a branch there and delete it again.
+- Every proof but 5 and 6 needs a Copilot grant, so before the first proof, the program shows a verification URL and a code: approve it with the account to test. Proof 10 asks for a second approval.
+
+Proof 5 runs between two computers, or on one for its `same-computer` scenario, which `run` also runs by itself, in one process on loopback. Its other scenarios are `lan`, `internet`, `relay-n0` and `relay-self-hosted`. The `relay-*` scenarios take `--relay-only`, `relay-n0` uses n0's relays (the default `--relay`), and `relay-self-hosted` takes `--relay` with the relay's URL; a relay that contradicts the scenario is a usage error. The `same-computer` scenario binds to `127.0.0.1` alone. The listener writes its address beside its receipt, in `<receipt>.addr.json`, for the dialer's `--to`; it holds the listener's IP addresses, so don't commit it:
+
+```bash
+bash scripts/prove-byoc.sh link-listen --scenario lan --key-file "$HOME/byoc-listener.key" \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-lan-listen.json
+bash scripts/prove-byoc.sh link-dial --scenario lan --firewall-prompt no \
+  --to src-byoc/proofs/receipts/YYYY-MM-DD-lan-listen.json.addr.json \
+  --receipt src-byoc/proofs/receipts/YYYY-MM-DD-lan-dial.json
+```
+
+The dialer measures the link, then asks you to restart the listener: stop it with Ctrl+C, and run the same `link-listen` command again with the same `--key-file`, which keeps its ID. The restarted listener has a new port, so if it runs on another computer than the dialer, copy its new address file over the dialer's `--to`. The dialer reconnects within 5 minutes, to the same ID only, then tells the listener that it has finished, and both write their receipts.
+
+The receipt file is a JSON array, rewritten after each proof. Each receipt has the proof's number and title, whether it passed, when it was observed, the platform, the evidence and the problem. A receipt never holds a token: one that holds a secret that the run has seen, or a string shaped like a GitHub token, is recorded as failed, without its evidence. Nor does it name the computer or its user: it says `<this computer>` for the computer's host name where it stands alone, in any case, and `~` for the home directory where it stands as a path (including Windows, WSL, MSYS and Docker Desktop forms). Still, search the receipts before committing them: `grep -REn 'gh[opusr]_[A-Za-z0-9]{20,}|github_pat_' src-byoc/proofs/receipts` should print nothing. The exit code is 0 when every selected proof passed, 1 when any failed, and 2 on a usage error.
+
+Each prompt uses Copilot premium requests at the model's rate. Roughly:
+
+| Proof | Takes about | Copilot use |
+| --- | --- | --- |
+| 1. The Rust SDK in a container | 5 minutes, plus the image's first pull | 1 session, 1 prompt |
+| 2. Token refresh | 60 to 80 minutes: it waits up to 75 minutes for the runtime to refresh its token | 2 sessions, 3 prompts |
+| 3. Hooks fail closed | 10 minutes | 2 sessions, 2 prompts |
+| 4. Resuming in a new container | 5 minutes | 1 session, 1 prompt |
+| 5. iroh paths | 10 minutes for each scenario | None |
+| 6. Engines | 15 minutes, most of it bind-mount I/O | None |
+| 7. One account in parallel | Up to 10 minutes for each number of sessions | 1 prompt for each session: 18 with `3,6,9` |
+| 8. Safe git | 5 minutes | None: git makes the commit in the container |
+| 9. Pinned MCP tools | 5 minutes | 1 session, 1 prompt |
+| 10. A runner's Copilot grant | 10 minutes, and a second approval | 2 sessions, 2 prompts |
