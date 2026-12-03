@@ -1,6 +1,6 @@
 # S5 · GitHub-managed run
 
-**Question it answers:** how does a GitHub-managed run go from the owner's start through the plan commit and the owner's decision to implementation, Copilot code review and fix passes, and `ready_for_review` (a run state, provisional, ADR 0018)?
+**Question it answers:** how does a GitHub-managed run go from the owner's start through the plan commit and the owner's decision to implementation, Copilot code review and fix passes, and `ready_for_review` (a run state proposed in ADR 0018)?
 
 ```mermaid
 sequenceDiagram
@@ -86,7 +86,7 @@ Every step is planned, so no arrow is styled as planned: nothing in this flow is
 
 ## Notes
 
-- Needs you kinds and effect kinds are provisional (ADR 0018); event kinds such as `plan.ready` are provisional (ADR 0020). "Issue 42" stands for any issue.
+- Needs you kinds and effect kinds are proposed in ADR 0018; event kinds such as `plan.ready` in ADR 0020 (proposed). "Issue 42" stands for any issue.
 - The run is created `queued` and passes straight through to `planning` once the assignment is confirmed. Polling runs for the whole run; the loop is drawn once. Each write is an effect: `assign_copilot`, `post_comment`, `request_copilot_review`, `approve_workflow_run`, `close_pull_request`, `unassign_copilot`.
 - A question can come in any pass. Steer works like an answer: an `@copilot` comment, offered in `planning` and `working`.
 - A held workflow run can follow any push by Copilot, plan commits included. A deployment review is never approved.

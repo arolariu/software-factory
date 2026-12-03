@@ -37,7 +37,7 @@ The owner installs a plugin once, from an archive or a Git commit, reviews it, a
 | Assumption: Rust SDK 2.0.4 exposes per-session plugin directories, and the runtime loads a plugin from a read-only directory | Confirmed by spike P-1 |
 | Assumption: the runtime knows a skill by the `name` in its `SKILL.md` (matching its directory) and a custom agent by its file name or a name field; an Agent Plugins 1.0 directory needs no manifest file | Confirmed by spike P-1 |
 | Assumption: a legacy `plugin.json` names the same kinds of parts, inline or by path, and `mcp.json` uses the `mcpServers` shape PR #23 already imports | Confirmed by spike P-2 |
-| Assumption: GitHub and common Git hosts serve one commit by its id to a shallow HTTPS fetch; a connection's grant can read its repository over HTTPS; and git can be held to the network guard's rules, for example through a guard-checked proxy in the factory, since git does its own networking | Confirmed by spike P-3 |
+| Assumption: GitHub and common Git hosts serve one commit by its id to a shallow HTTPS fetch; the owner grant can read a connected repository over HTTPS; and git can be held to the network guard's rules, for example through a guard-checked proxy in the factory, since git does its own networking | Confirmed by spike P-3 |
 
 ## Design
 
@@ -50,7 +50,7 @@ The owner installs a plugin once, from an archive or a Git commit, reviews it, a
 - **Loadout plugin**: the one Agent Plugins 1.0 directory a session receives, generated from the manifest.
 - **Blob**: file content stored once, named `sha256:<hex>` after its bytes.
 
-Shared names: run states are provisional (ADR 0018); the Needs you kinds `plugin_update` and `tool_changes` are provisional (ADR 0018); the event kind `tool.called` is provisional (ADR 0020). The stores, plugins and loadouts live in `src/server/customizations/`. PR #23 calls that module `src/server/capabilities/`; this spec proposes the rename, because *capabilities* means runtime capabilities in ADR 0010.
+Shared names: run states and the Needs you kinds `plugin_update` and `tool_changes` are proposed in ADR 0018; the event kind `tool.called` is proposed in ADR 0020. The stores, plugins and loadouts live in `src/server/customizations/`. PR #23 calls that module `src/server/capabilities/`; this spec proposes the rename, because *capabilities* means runtime capabilities in ADR 0010.
 
 ### Sources
 
@@ -59,7 +59,7 @@ Shared names: run states are provisional (ADR 0018); the Needs you kinds `plugin
 | Archive | A `.zip` or `.tar.gz` upload and a name | The upload's bytes; the archive's SHA-256 is kept as provenance |
 | Git | An HTTPS URL, a ref (branch, tag or commit), an optional path inside the repository, and a name | It resolves the ref to a commit once, then fetches that commit's tree: shallow, hooks off (`core.hooksPath` to an empty directory), no submodules, no LFS, held to PR #23's network guard rules (HTTPS, public connected address, no redirects). The commit id is the version's provenance; an update resolves the ref again |
 
-Credentials (proposed): a GitHub repository covered by one of the owner's connections is read with that connection's grant, through the GitHub connector's `gitCredentials(purpose)` ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) with a read-only purpose, in memory, for one git command. Any other repository must be public and is read anonymously. Reading a private repository with another grant waits for ADR 0022.
+Credentials (proposed): a GitHub repository covered by one of the owner's connections is read with the owner grant ([ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), proposed), through the GitHub connector's `gitCredentials(purpose)` ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) with a read-only purpose, in memory, for one git command. Any other repository must be public and is read anonymously; ADR 0022 adds no other grant for it, so a private repository that no connection covers is refused (`NOT_PUBLIC`).
 
 Limits (proposed, tunable, never zero): archive 10 MiB; unpacked 25 MiB; 500 files; 5 MiB per file; paths up to 200 bytes; each skill within PR #21's skill limits; a fetch or an upload is abandoned after 60 s.
 
@@ -205,7 +205,7 @@ Nothing. GitHub-managed runs get the repository's own customizations from GitHub
 
 ## Records and invariants
 
-Everything here is proposed. Migration: one timestamped migration under ADR 0021 (name illustrative: `20261129120000_plugins_and_loadouts.sql`), which also retires PR #23's serial name `011-capability-stores.sql`.
+Everything here is proposed. Migration: one timestamped migration under ADR 0021, `20261129120000-customizations-plugins-and-loadouts.sql`, which also retires PR #23's serial name `011-capability-stores.sql`.
 
 ### Tables
 
@@ -306,7 +306,7 @@ interface BlobGetResult {
 }
 ```
 
-Errors carry a code in the JSON-RPC error's `data`: `LEASE_NOT_CURRENT`, `RUN_NOT_ACTIVE`, `BLOB_NOT_IN_LOADOUT`.
+Errors carry a code in the JSON-RPC error's `data`: `LEASE_NOT_CURRENT` for a lease the runner no longer holds at the current epoch, with detail `LAPSED`, `REVOKED`, `MOVED` or `EPOCH_STALE`, as for every link message ([gateway spec](2026-11-29-factory-mcp-gateway-design.md)); `RUN_NOT_ACTIVE`; `BLOB_NOT_IN_LOADOUT`.
 
 ### Problem codes
 

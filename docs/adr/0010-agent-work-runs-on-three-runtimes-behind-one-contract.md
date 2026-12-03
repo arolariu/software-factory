@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: ["0001"]
 superseded_by: []
 amends: ["0005 point 4", "0005 point 5"]
-amended_by: []
+amended_by: ["0018"]
 ---
 
 # Agent work runs on one of three runtimes behind one run contract
@@ -123,6 +123,13 @@ interface RuntimeAdapter {
 - **ADR 0005** points 4 and 5 are overridden now, and its amendment (Wave 3) rewrites them. Its "never falling back between work modes" survives as rule 6.
 - **ADR 0006**'s rule that customizations reach agents only through BYOC runners stands. ADRs 0016 and 0017 replace its delivery details: plugins, and MCP servers that run outside the session container.
 - **Follow-ups:** ADRs 0012–0019 and 0024; the runtime contract spec; diagrams S4–S9 and L1–L5.
+
+## Amendments
+
+Proposed with Wave 3; each takes effect when the ADR it cites is accepted.
+
+- 2026-11-29, proposed with [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md): Rule 5's lifecycle gains two owner operations: `decidePlan`, which approves, requests changes to or rejects a plan revision on runtimes with a plan phase, and `retry`, which names its target (`plan`, `piece`, `review`, `session` or `recheck`); `cancel` stays the adapter's name for the owner's Stop. `advance`, the run engine's internal tick, at most one in flight per run, joins the contract on the engine's side and is never an owner operation.
+- 2026-11-29, proposed with [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md): Rule 5's "idempotent on the run's id" becomes idempotent on the run's id and the owner's request id: `(run_id, request_id)` is unique, a repeat returns the stored receipt, and the same id with another body answers `409 REQUEST_ID_REUSED`. `reconcile` and `advance`, which the engine calls on its own, carry no request id: they read and settle, so repeating them is safe.
 
 ## References
 

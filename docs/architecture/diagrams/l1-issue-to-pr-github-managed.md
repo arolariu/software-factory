@@ -72,7 +72,7 @@ flowchart TB
 
 ## Notes
 
-- `ready_for_review` is a run state, provisional (ADR 0018). Needs you items are provisional too.
+- `ready_for_review` is a run state proposed in ADR 0018, and so are the Needs you kinds.
 - Every factory step that writes to GitHub (2, 7, 10, 11, 13 and the reject path) is an effect in the ledger, reserved first and confirmed by GitHub's reference; every comment carries a hidden marker.
 - Step 9 can follow any push by Copilot, plan commits included, and the run doesn't wait for checks. The factory never approves a held run when the pull request changes `.github/workflows/` or `copilot-setup-steps`, a deployment review, a moved head or an incomplete file list.
 - A review round is steps 11 to 14. Without findings the fix pass is skipped. After the last round's fix pass the run is ready, and that fix isn't reviewed again.

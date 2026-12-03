@@ -73,7 +73,7 @@ flowchart TB
 - Nothing reaches the platform before step 7 ([ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) rule 7). Step 9 runs through the connector, as the `create_work_item` effect.
 - 9b covers a timeout and a factory restart during `publishing`: the connector searches the owner's work items created since the reservation for the marker. A draft whose outcome stays unclear waits in `publishing` for the owner's **Recheck**, and never returns to `open` meanwhile.
 - The sync queued at step 10 makes the new work item appear in the Workbench.
-- Effect kinds are provisional (ADR 0018).
+- Effect kinds are proposed in ADR 0018.
 
 ## Sources
 

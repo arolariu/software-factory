@@ -1,6 +1,6 @@
 # M2 · GitHub agent-task states
 
-**Question it answers:** in each phase of a GitHub-managed run, which state of GitHub's agent task moves the run to which run state (run states and phases provisional, ADR 0018)?
+**Question it answers:** in each phase of a GitHub-managed run, which state of GitHub's agent task moves the run to which run state (run states and phases proposed in ADR 0018)?
 
 ```mermaid
 stateDiagram-v2
@@ -26,9 +26,9 @@ stateDiagram-v2
   working_review --> working_review : review pending, or fix task queued, in_progress, waiting_for_user
   working_review --> ready_for_review : no findings, last fix pass ended, or review skipped
   working_review --> needs_attention : fix task failed, timed_out or cancelled outside
-  needs_attention --> planning : Retry in phase plan
-  needs_attention --> working_implement : Retry in phase implement
-  needs_attention --> working_review : Retry in phase review
+  needs_attention --> planning : Retry, target plan
+  needs_attention --> working_implement : Retry, target session
+  needs_attention --> working_review : Retry, target session or review
   ready_for_review --> completed : PR merged or closed
   planning --> stopping : Stop
   awaiting_approval --> stopping : Stop
@@ -70,7 +70,7 @@ The whole mapping, by phase. Transition labels in the diagram name agent-task st
 - **`idle`**: read as "Copilot ended its turn and accepts another `@copilot` comment", like `completed`. That reading is an assumption until Spikes 1 and 2 confirm it.
 - **`timed_out`**: GitHub ended the task. Retry posts a `retry` comment, or assigns Copilot again if no pull request exists yet.
 - **`cancelled` outside the factory**: someone stopped the task on GitHub. The run waits in `needs_attention` for Retry or Stop; it never treats that as the owner's Stop.
-- Not task-driven, so not drawn: a refused assignment (to `needs_attention`, `ASSIGNMENT_REFUSED`); Stop while `queued`; Copilot code review's `422` (to `ready_for_review`, "not reviewed"), `403 ACTOR_FLAGGED` and long `429` or `503` (to `needs_attention`); a pull request merged at any time (to `completed`) or closed unmerged before `ready_for_review` (to `needs_attention`, `PULL_CLOSED`); `needs_auth`, `needs_recovery` and `failed`, which come from grants, uncertain effects and a lost issue or repository. M1 (Wave 3) draws every runtime's run states.
+- Not task-driven, so not drawn: a refused assignment (to `needs_attention`, `ASSIGNMENT_REFUSED`); Stop while `queued`; Copilot code review's `422` (to `ready_for_review`, "not reviewed"), `403 ACTOR_FLAGGED` and long `429` or `503` (to `needs_attention`); a pull request merged at any time (to `completed`) or closed unmerged before `ready_for_review` (to `needs_attention`, `PULL_CLOSED`); `needs_auth`, `needs_recovery` and `failed`, which come from grants, uncertain effects and a lost issue or repository. [M1](m1-run-states.md) draws every runtime's run states.
 - In `awaiting_approval` and `ready_for_review` no task of the run is active. A push by anyone moves the head: while awaiting approval, the plan revision is recorded again at the new head.
 - Reason codes are proposed in the spec; the API spec fixes them.
 

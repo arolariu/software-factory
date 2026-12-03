@@ -21,7 +21,7 @@ A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud
 
 Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a default the owner accepted on 29 November 2026 · _[proposed]_ new here, open for the owner's decision.
 
-Run states, Needs you kinds and effect kinds are provisional (ADR 0018); event kinds are provisional (ADR 0020); reason codes are illustrative until the API spec fixes them.
+Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md); event kinds are proposed in [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md); reason codes are illustrative until the API spec fixes them.
 
 ### Shape of a run
 

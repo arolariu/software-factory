@@ -31,6 +31,9 @@ The head commit of a GitHub-managed run's draft pull request when Copilot finish
 One approved unit of a BYOC plan, delivered as one draft pull request; on GitHub it is filed as a sub-issue of the run's issue. Up to 6 per run by default.
 _Avoid_: Subtask, chunk, work package
 
+**Filing**:
+Creating a BYOC run's approved pieces on the platform: sub-issues with `blocked_by` on GitHub, child work items with dependency links on Azure DevOps, then one plan comment ([ADR 0019](docs/adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md), proposed).
+
 **Session**:
 One Copilot agent conversation working for a run, or for a draft, in a single role.
 _Avoid_: Agent task (GitHub's API term), worker, job
@@ -59,7 +62,25 @@ _Avoid_: Follow-up (PR #17's word)
 One request the factory makes of Copilot in a GitHub-managed run (the assignment, or one `@copilot` comment) plus the work Copilot does for it: plan, revise, implement, fix, steer, answer or retry.
 
 **Needs you**:
-Anything that waits on the owner: a plan to approve, a question to answer, a workflow run to approve, a run that needs attention or recovery, a grant to renew, a plugin update or changed MCP tools to review. The kinds are listed in the [runtime contract spec](docs/superpowers/specs/2026-11-29-runtime-contract-design.md#needs-you).
+Anything that waits on the owner: a plan to approve, a question to answer, a workflow run to approve, a run that needs attention or recovery, a grant to renew, a plugin update or changed MCP tools to review. The kinds are listed in the [run engine spec](docs/superpowers/specs/2026-11-29-run-engine-design.md#needs-you) ([ADR 0018](docs/adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), proposed); the first four, `plan_approval`, `question`, `workflow_approval` and `merge_needed`, are decisions.
+
+**Blocker**:
+Something that holds a run or one of its pieces until the owner acts, a grant is renewed or evidence settles an effect, such as `implementer_failed` or `prerequisite_closed` for a piece. Each is an open Needs you item; the run's state shows the most urgent, and a piece's blocker doesn't change the piece's state.
+_Avoid_: Gate
+
+**Resume state**:
+The state a blocked run returns to when its last blocker closes. It is never a `needs_*` state, `stopping` or an end state.
+
+**Retry target**:
+What a retry restarts: `plan`, `piece`, `review`, `session` or `recheck`, each offered only in the states the run engine spec names. On BYOC, `session` with another runner moves the run ([ADR 0018](docs/adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), proposed).
+
+**Request id**:
+The id the portal gives each owner click. The run engine applies a request once and answers a repeat with the stored receipt.
+_Avoid_: Idempotency key
+
+**Advance**:
+The run engine's internal step for one run: the adapter observes, appends events, asks for effects and moves the state. At most one at a time per run; never an owner operation.
+_Avoid_: Tick, poll (for the whole step)
 
 **Steer**:
 A message from the owner that changes a running agent's course.
@@ -67,12 +88,27 @@ A message from the owner that changes a running agent's course.
 **Effect ledger**:
 The factory's record of each write it makes outside itself: reserved before the write and confirmed after it by the platform's reference, so a restart never repeats or loses a write.
 
+**Abandoned effect**:
+An effect whose outcome was still unknown when it stopped mattering: its run stopped or failed, or its piece was retried after its pull request closed. The ledger keeps it as unknown, never as failed.
+
 **Event log**:
-The factory's append-only record of what happened in runs and syncs. The portal's live updates (server-sent events) read from it.
+The factory's append-only records of what changed: run events, per run, and change notices, factory-wide. Both are written in the transaction of the change, before anyone is told; the portal's event streams read from them ([ADR 0020](docs/adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed).
 
 **Run event**:
 One entry in a run's stream in the event log, with a gapless sequence number and a kind such as `plan.ready`. It is stored before anyone is notified, and carries no prompts, transcripts or secrets.
 _Avoid_: Activity, notification
+
+**Change notice**:
+A factory-wide record that something the portal shows changed outside a run's events, such as a sync, a draft or a runner. It has a global id, is written in the transaction of the change, carries only ids, keys and codes, and is kept 7 days ([ADR 0020](docs/adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed).
+_Avoid_: Notification, activity
+
+**Event hub**:
+The part of the factory server that, after each commit, wakes every open event stream and in-process listener to read the new run events and change notices.
+_Avoid_: Bus, broker, queue
+
+**Event stream**:
+One browser tab's server-sent events connection, `GET /api/events`: change notices, plus one run's events on a run page. Its event ids carry its position, so a dropped connection resumes exactly.
+_Avoid_: Socket, subscription, feed
 
 **Phase**:
 What a run is working on: plan, implement or review. The run's state says whether it moves; its phase says what it works on.
@@ -145,6 +181,10 @@ GitHub's pull-request review by Copilot, requested through GitHub's API. The Git
 **Copilot SDK**:
 GitHub's library for running Copilot sessions: the Node SDK in the factory and the Rust SDK in the runner. The factory's LLM API.
 
+**Copilot runtime**:
+The Copilot CLI process that a Copilot SDK starts and drives over JSON-RPC: a child of the factory server for factory-managed and drafting sessions, and the process inside each session container on BYOC. Pinned with the SDK that drives it ([ADR 0024](docs/adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), proposed).
+_Avoid_: Copilot CLI child, agent runtime
+
 **Copilot home**:
 The `.copilot/` directory a local session reads its configuration from: instructions, skills and custom agents. On BYOC it registers the session's read-only loadout plugin ([ADR 0016](docs/adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md), proposed).
 
@@ -175,12 +215,33 @@ The owner's authorized link to one repository on GitHub or Azure DevOps. The fac
 _Avoid_: Tab, integration, repo link
 
 **Sync**:
-Bringing a connection's work items and pull requests from its platform into the factory, when the owner asks or by polling.
+Bringing a connection's work items and pull requests from its platform into the factory: when the owner asks, after a write, and by a background poll every 5 minutes.
 _Avoid_: Refresh (re-reading what the factory already stored), import
 
+**Poll cursor**:
+What the factory keeps between polls of a connection's work items, pull requests or metadata: the ETag or change watermark, the last check and the next. It never holds a token.
+
+**Rate budget**:
+The factory's share of one platform account's rate limit, per host or Azure DevOps organization: it slows background polls when quota runs low and holds every call while the platform asks it to wait ([ADR 0020](docs/adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed).
+_Avoid_: Limiter, throttle
+
 **Grant**:
-A delegation the owner gives the instance for one purpose: signing in, a connection, Copilot, or one runner's BYOC grant. GitHub grants go to the instance's GitHub App; Azure DevOps grants are Microsoft Entra delegated grants, one per organization ([ADR 0015](docs/adr/0015-one-connector-per-platform-and-azure-devops-writes.md), proposed). ADR 0022 settles identity as a whole. Their tokens live in the vault.
+A delegation the owner gives the instance, held as one token chain: the owner grant, one BYOC grant per runner, or one organization grant per Azure DevOps organization ([ADR 0022](docs/adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), proposed). Its tokens live in the vault.
 _Avoid_: Token, credential, PAT
+
+**Owner grant**:
+The owner's grant of the instance's GitHub App, created by the sign-in that claims the instance and renewed by each later sign-in. It serves sign-in, connections and Copilot, and its tokens never leave the factory host except to GitHub and the Copilot service ([ADR 0022](docs/adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), proposed).
+_Avoid_: Portal grant, repository grant, Copilot grant, Copilot account
+
+**Grant purpose**:
+What a call uses a grant for: `sign_in`, `connection` and `copilot` (the owner grant), `runner` (a BYOC grant) or `entra_organization` (an organization grant).
+
+**Renewal**:
+The owner approving a grant again with the same account, after it needs renewal or at a later sign-in.
+
+**Rotation**:
+Refreshing a GitHub grant so that every earlier copy of its tokens stops working. Revoking a GitHub grant is one rotation whose answer is discarded.
+_Avoid_: Renewal
 
 **Organization grant**:
 The owner's Microsoft Entra delegated grant for one Azure DevOps organization: a refresh token in the vault from which the factory mints short-lived access tokens for that organization's connections and runners ([ADR 0015](docs/adr/0015-one-connector-per-platform-and-azure-devops-writes.md), proposed).
@@ -189,6 +250,10 @@ _Avoid_: PAT, service connection
 **Vault**:
 The encrypted credential store (`credentials.sqlite`, AES-256-GCM), with its key kept outside both databases. Grant tokens and MCP secrets live here and nowhere else.
 
+**Portal session**:
+The owner's signed-in browser session: an opaque cookie and a CSRF token, ending after 3 days idle or 14 days in all. Runs don't depend on it.
+_Avoid_: Login; session alone (a session is a Copilot conversation)
+
 **Precondition**:
 Something an action really needs: a grant, a permission, a supported platform, a paired runner online, quota. When one fails, the action is unavailable, with a reason and a fix ([ADR 0011](docs/adr/0011-one-owner-per-factory-and-every-capability-on.md)).
 _Avoid_: Gate, flag, preview, "until proven"
@@ -196,7 +261,7 @@ _Avoid_: Gate, flag, preview, "until proven"
 ## Repositories and work items
 
 **Platform**:
-A Git hosting service the instance connects to: GitHub (github.com, including Enterprise Managed Users, and GHE.com where the identity mode supports it) or Azure DevOps Services (dev.azure.com). GitHub Enterprise Server is not supported.
+A Git hosting service the instance connects to: GitHub (github.com, including Enterprise Managed Users, and GHE.com once spike I4 passes, [ADR 0022](docs/adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)) or Azure DevOps Services (dev.azure.com). GitHub Enterprise Server is not supported.
 _Avoid_: Provider (today's code name), host (for the service)
 
 **Connector**:
@@ -243,6 +308,9 @@ One immutable import of a plugin, named by the SHA-256 of its normalized file tr
 **MCP server**:
 A versioned definition, kept in the instance's MCP server store, of how to start (local, stdio) or reach (remote, HTTP) one Model Context Protocol server, with its secrets and the tools it exposes.
 _Avoid_: MCP connection (a connection is a repository link), connector, integration
+
+**MCP revision**:
+A dated version of the Model Context Protocol specification, such as `2026-07-28`. The factory MCP gateway speaks the current revision and the previous one, and records which one each listed server uses ([ADR 0024](docs/adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), proposed).
 
 **Factory MCP gateway**:
 The factory component that serves BYOC sessions' tool calls: it checks each call against the run's pinned allowlist, then calls the MCP server with secrets from the vault, or a built-in tool, and returns the result. The built-in tools are `get_run_context`, `submit_plan`, `submit_review`, `report_progress`, `ask_owner` (formerly `ask_requester`) and `report_finding` ([ADR 0017](docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md), proposed).
@@ -297,6 +365,9 @@ _Avoid_: Idle session, suspended session
 The one connection between a runner and its instance, authenticated by both their keys: iroh QUIC carrying JSON-RPC 2.0. Everything between them travels over it, including leases, loadouts, tokens, events, questions and MCP tool calls.
 _Avoid_: Tunnel, channel, socket
 
+**Link version**:
+The runner link's protocol version: a major in the ALPN `software-factory/runner-link/<major>` and a minor in `hello`. The factory accepts the current major and the previous one ([ADR 0024](docs/adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), proposed).
+
 **Pairing**:
 Binding a runner's key to the instance with a single-use ticket from Settings, valid for 10 minutes.
 _Avoid_: Registration, enrollment
@@ -319,9 +390,69 @@ _Avoid_: Claim, job, assignment
 **Epoch**:
 The number a lease carries. It grows each time the factory grants the lease again, and messages with an older epoch are refused.
 
+**Runner capacity**:
+How many sessions a runner runs at once: min(cores ÷ 2, (RAM − 4 GiB) ÷ 3 GiB, disk ÷ 10 GiB), at least 1, reported by the runner; the owner may lower it.
+_Avoid_: Slots, workers
+
+**Account limit**:
+The most BYOC sessions that run at once across all the owner's runners: 3 by default, a value in Settings › Factory. Parked sessions don't count ([ADR 0019](docs/adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md), proposed).
+_Avoid_: Concurrency cap, quota
+
+**Default runner**:
+The paired runner that Configure run and Start run preselect for a BYOC run.
+
+**Session branch**:
+The one branch an implementer's lease may push to; its piece's draft pull request comes from it.
+
+**Lapse window**:
+How long a lapsed lease waits for its runner to return before the runner counts as lost: 30 minutes by default.
+
+**Lost runner**:
+A runner offline longer than the lapse window. A run that needs it goes to `needs_recovery` with `RUNNER_LOST`, and the owner retries on it or moves the run; nothing fails over by itself.
+
 **BYOC grant**:
-A Copilot grant of the instance's GitHub App that only one runner uses. The factory rotates it whenever none of that runner's sessions is running, when a run on it stops, and when it's unpaired.
+The grant of the instance's GitHub App that one runner uses, for its sessions' Copilot calls and its git on GitHub. The factory rotates it whenever none of that runner's sessions is running, when a run on it stops, and when it's unpaired.
 _Avoid_: Runner token
+
+## Data and versions
+
+**Owner module**:
+The one server module that writes a table; other modules go through its port ([ADR 0021](docs/adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), proposed). Not the owner, who is a person.
+
+**Migration**:
+One forward-only SQL file that changes `factory.sqlite`, named `YYYYMMDDHHMMSS-<module>-<slug>.sql` and recorded in the migration ledger once applied ([ADR 0021](docs/adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), proposed).
+_Avoid_: Schema version, down migration
+
+**Migration ledger**:
+The `schema_migrations` table: one row per applied migration, with its name and hash. A build refuses a database whose ledger isn't a prefix of its own migrations (`MIGRATION_UNKNOWN`).
+
+**Backup pair**:
+Copies of `factory.sqlite` and `credentials.sqlite` taken together, so vault references match. The factory takes one before applying migrations and keeps the last 3; a rollback restores one under the previous build.
+
+**Pin**:
+An exact version of something two parts of the factory must agree on (an SDK, the Copilot runtime, Node, git, iroh, the Rust toolchain, an image digest), recorded in a manifest, a lock file or one constant, and moved only by one tested pull request ([ADR 0024](docs/adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), proposed).
+_Avoid_: Range, latest
+
+## Trust
+
+**Trust zone**:
+A part of the system with one level of trust, such as the factory server process or a session container, that reaches only what the [threat model](docs/architecture/threat-model.md)'s zone table lists ([ADR 0023](docs/adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed). A trust boundary is where data or a token passes between two zones.
+_Avoid_: Security domain, perimeter
+
+**Neutralizer**:
+The connector's one function that makes text inert before the factory writes it to a platform: no live mention but its own `@copilot ` prefix, no HTML comment but its marker, no character references, bounded length.
+_Avoid_: Sanitizer (the portal's Markdown cleaning), escaping
+
+**Fence**:
+The marked block that carries untrusted text into a prompt as data, labelled with its source, with a marker chosen per prompt so the text can't close it.
+_Avoid_: Quote block, wrapper
+
+**Process sandbox**:
+The confinement, built from unprivileged operating-system features, in which local MCP servers run on the factory host, kept from the data directory, the vault, its key and the factory's loopback listeners ([ADR 0023](docs/adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed).
+_Avoid_: Sandbox alone (it never means session containers or task workspaces), jail
+
+**Accepted risk**:
+A risk the owner signs in ADR 0023 rule 18, with the record that keeps it and what still limits it.
 
 ## Documentation
 
@@ -354,3 +485,7 @@ A live test that shows a risky capability works. It decides whether that capabil
 | follow-up, for a GitHub-managed fix request | fix pass | ADR 0012 (proposed) |
 | MCP endpoint, for the factory MCP gateway | factory MCP gateway | Sessions call tools the runner registers, not an MCP server (ADR 0017, proposed) |
 | `src/server/capabilities`, for the customization stores | `src/server/customizations` | *Capabilities* are runtime capabilities (ADR 0010) |
+| repository grant, portal grant, connection grant, Copilot grant, Copilot account | owner grant | One grant from sign-in serves all three (ADR 0022, proposed) |
+| `REAUTH_REQUIRED` | `GRANT_EXPIRED` | ADR 0022 (proposed) |
+| `provider_ref`, provider (for a platform) | `platform_ref`, platform | ADR 0018 (proposed) |
+| draft events | change notices `draft.changed`, `draft.published`, `draft.discarded` | ADR 0020 (proposed) |

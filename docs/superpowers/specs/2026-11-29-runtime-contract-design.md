@@ -6,7 +6,7 @@
 
 ADR 0010 puts the three runtimes behind one contract with four parts: capabilities, availability, lifecycle and events. This spec fixes their names and shapes, so that one run engine, one API, one event log and one portal serve every runtime, and a new runtime is a new adapter plus the shared contract tests.
 
-Every name here is proposed. Run states and Needs you kinds are provisional (ADR 0018); event kinds are provisional (ADR 0020). This spec owns the Wave 2 list of both, and of the reason and effect codes.
+Every name here is proposed. Run states, Needs you kinds, effect states and run codes are proposed in [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), whose [run engine spec](2026-11-29-run-engine-design.md) holds their tables; event kinds are proposed in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), which adopts this spec's catalog. This spec keeps the capabilities, the availability codes, the effect kinds and each event kind's `data`.
 
 **`decidePlan` and `retry` are proposed additions** to ADR 0010's lifecycle list (start, steer, answer, cancel, reconcile). ADR 0010 is accepted, so they become an amendment of ADR 0010 when the owner accepts them ([ADR 0000](../../adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md) rule 11). The engine-facing `advance` hook carries ADR 0010's events part; it is not an owner operation.
 
@@ -86,7 +86,6 @@ export type Availability =
 
 export interface RunStart {
   runId: RunId; runtime: RuntimeKind; workItem: WorkItemRef; repository: RepositoryRef;
-  copilotAccountId?: string;
   models: Partial<Record<SessionRole, { model: string; reasoningEffort?: string }>>;
   runnerId?: RunnerId;              // placement "runner"
   loadouts?: PinnedLoadoutsRef;     // customizations (ADR 0016)
@@ -119,7 +118,7 @@ export interface RunHost {
 }
 ```
 
-Requests: `SteerRequest {requestId, messageId, target?: {sessionId?, pieceId?}}`, `AnswerRequest {requestId, questionId, messageId?, choice?}`, `PlanDecision {requestId, revision, decision: "approve" | "request_changes" | "reject", feedbackMessageId?}`, `RetryRequest {requestId, phase, pieceId?}`. On GitHub-managed a `revision` is one plan commit, so a decision is bound to that commit's SHA; when the head moves, the adapter records a newer revision (ADR 0012). The engine stores the owner's text as a run message before it calls the adapter.
+Requests: `SteerRequest {requestId, messageId, target?: {sessionId?, pieceId?}}`, `AnswerRequest {requestId, questionId, messageId?, choice?}`, `PlanDecision {requestId, revision, decision: "approve" | "request_changes" | "reject", feedbackMessageId?}`, `RetryRequest {requestId, target, pieceId?, runnerId?}`, where `target` is `plan`, `piece`, `review`, `session` or `recheck` (the run engine spec's [Retries](2026-11-29-run-engine-design.md#retries)). On GitHub-managed a `revision` is one plan commit, so a decision is bound to that commit's SHA; when the head moves, the adapter records a newer revision (ADR 0012). The engine stores the owner's text as a run message before it calls the adapter.
 
 Rules: lifecycle operations and `advance` are single-flight per run, as in PR #22. Inside them an adapter MAY use all of `RunHost`; handlers for inbound signals (SDK callbacks, runner-link messages) MAY call only `append`, `storeMessage` and `wake`. An adapter MUST NOT write to a platform except through `effect`.
 
@@ -137,12 +136,12 @@ Rules: lifecycle operations and `advance` are single-flight per run, as in PR #2
 | `talksToAgent` | `pull-request-comment` | `session` | `session` |
 | `pushedBy` | `copilot` | `factory` | `runner` |
 | `pullRequestsPerRun` | `one` | `one` | `one-per-piece` |
-| `needsYou` | `plan_approval`, `question`, `workflow_approval`, `grant_renewal`, `recovery`, `attention` | `question`, `grant_renewal`, `recovery`, `attention` | `plan_approval`, `question`, `grant_renewal`, `recovery`, `attention` |
+| `needsYou` | `plan_approval`, `question`, `workflow_approval`, `grant_renewal`, `recovery`, `attention` | `question`, `grant_renewal`, `recovery`, `attention` | `plan_approval`, `question`, `merge_needed`, `grant_renewal`, `recovery`, `attention` |
 | `effects` | See [Effects](#effects) | | |
 
 Against ADR 0010's sketch: `sessionsPerRun {default, max}` becomes `sessionsAtOnce`, because BYOC has no per-run number; `talksToAgent` names the channel, because a pull-request comment is visible to the team; `placement`, `modelChoices`, `needsYou` and `effects` let Configure run and the contract tests read capabilities instead of names.
 
-**BYOC parallelism:** sessions start whenever a runner has room, within the account-wide limit (default 3, a value the owner can tune, ADR 0011 rule 8); there is no separate per-run cap (ADR 0007). ADR 0019 (Wave 3) settles dispatch. Limits are Settings values, not capabilities (plan revisions 3, review rounds 2, pieces 1 to 6), pinned in `RunStart.limits`.
+**BYOC parallelism:** sessions start whenever a runner has room, within the account-wide limit (default 3, a value the owner can tune, ADR 0011 rule 8); there is no separate per-run cap (ADR 0007). [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed) settles dispatch: one runner per run, and parked sessions don't count. Limits are Settings values, not capabilities (plan revisions 3, review rounds 2, pieces 1 to 6), pinned in `RunStart.limits`.
 
 ### Availability
 
@@ -151,21 +150,23 @@ Against ADR 0010's sketch: `sessionsPerRun {default, max}` becomes `sessionsAtOn
 | Code | Kind | Raised by | Fix (template; the API spec owns the wording) |
 |---|---|---|---|
 | `PLATFORM_UNSUPPORTED` | unavailable | GitHub-managed on Azure DevOps | Pick BYOC (recommended for Azure DevOps) or factory-managed |
-| `GRANT_MISSING` | unavailable | All | Grant {connection, Copilot, runner's Copilot, Azure DevOps organization} access in Settings |
+| `GRANT_MISSING` | unavailable | All | Sign in to GitHub (the owner grant), approve Copilot for {runner} (its BYOC grant) or sign in to Microsoft for {organization} (the organization grant), as ADR 0022 says |
 | `PERMISSION_MISSING` | unavailable | All | Accept the GitHub App's {permission} for this repository, then check again |
 | `COPILOT_AGENT_UNAVAILABLE` | unavailable | GitHub-managed | Enable the Copilot cloud agent for this repository on GitHub |
 | `MANAGED_USER_REPOSITORY` | unavailable | GitHub-managed | Not available on repositories owned by managed user accounts; pick BYOC or factory-managed |
 | `REPOSITORY_IS_FORK` | unavailable | GitHub-managed | Copilot can't change pull requests from forks; connect the upstream repository or pick another runtime |
-| `COPILOT_REAUTH_REQUIRED` | unavailable | Factory-managed, BYOC | Reconnect Copilot in Settings (BYOC: on the runner's page) |
-| `RUNTIME_START_FAILED` | unavailable | Factory-managed | The Copilot runtime didn't start on the factory host: {detail} |
+| `COPILOT_REAUTH_REQUIRED` | unavailable | Factory-managed, BYOC | Sign in again (BYOC: approve the runner's grant again) |
+| `COPILOT_ENTITLEMENT_MISSING` | unavailable | Factory-managed, BYOC (ADR 0022) | Get Copilot for {account}, then check again |
+| `RUNTIME_START_FAILED` | unavailable | Factory-managed | The Copilot runtime didn't start on the factory host: {detail}. With detail `RUNTIME_VERSION_MISMATCH` and both versions (ADR 0024): reinstall the release's image or desktop bundle |
 | `NO_RUNNER` | unavailable | BYOC | Pair a runner in Settings › Runners |
 | `RUNNER_OFFLINE` | unavailable | BYOC | Start `factory-runner run` on {host}, or pick another runner |
 | `ENGINE_UNAVAILABLE` | unavailable | BYOC | Start Docker or Podman on {runner}; `factory-runner doctor` says what's wrong |
 | `RUNNER_UPDATE_REQUIRED` | unavailable | BYOC (added here) | Update the runner from Settings › Runners: its link version is no longer supported |
+| `FACTORY_UPDATE_REQUIRED` | unavailable | BYOC (ADR 0024) | This runner speaks a newer runner link than the factory: update the factory, or install the runner Settings › Runners offers |
 | `QUOTA_EXHAUSTED` | unavailable | Any runtime that can read the quota | Wait for the Copilot quota to reset on {date} |
 | `GIT_UNAVAILABLE` | unavailable | Factory-managed (ADR 0013) | Install the pinned git on the factory host, or use the container image that ships it |
 | `ENTRA_CLIENT_MISSING` | unavailable | Factory-managed, BYOC on Azure DevOps (ADR 0015) | Register a Microsoft Entra application and enter its client ID in Settings › Factory |
-| `REAUTH_REQUIRED` | unavailable | Factory-managed, BYOC on Azure DevOps (ADR 0015) | Sign in to Microsoft again for {organization} |
+| `GRANT_EXPIRED`, `GRANT_REVOKED` | unavailable | All (ADR 0022) | Sign in to GitHub again, approve Copilot again for {runner}, or sign in to Microsoft again for {organization} |
 | `ACCESS_LOST` | unavailable | All (ADR 0015) | The repository is gone or out of the account's reach: reconnect it, or remove the connection |
 | `PIECE_TYPE_MISSING` | unavailable | BYOC on Azure DevOps (ADR 0015) | Choose the work-item type for pieces in Settings › Connections |
 | `SESSION_SLOT_BUSY` | busy | Factory-managed | Waits for the running factory-managed task |
@@ -173,14 +174,14 @@ Against ADR 0010's sketch: `sessionsPerRun {default, max}` becomes `sessionsAtOn
 | `ACCOUNT_LIMIT_REACHED` | busy | BYOC | Waits until fewer than {n} BYOC sessions run; the limit is in Settings |
 | `RATE_LIMITED` | busy | All (ADR 0015) | Waits until the platform's `Retry-After` passes |
 
-**Probing again.** Configure run and Start run probe every runtime on open; **Check again** re-probes one. The server re-probes on precondition events (a grant added or renewed; a runner online, offline or with new capacity; a pairing finished; the task-session slot freed) and tells open tabs to reload run options. Results are cached per runtime, repository and runner: 5 minutes for GitHub-managed (its probe spends the owner's rate limit), 30 s for factory-managed, none for BYOC, whose registry is in memory (tunable values). `start` always re-probes on the server.
+**Probing again.** Configure run and Start run probe every runtime on open; **Check again** re-probes one. The server re-probes on precondition events (a grant added or renewed; a runner online, offline or with new capacity; a pairing finished; the task-session slot freed) and writes a `run_options.changed` notice (ADR 0020, proposed). Results are cached per runtime, repository and runner: 5 minutes for GitHub-managed (its probe spends the owner's rate limit), 30 s for factory-managed, none for BYOC, whose registry is in memory (tunable values). `start` always re-probes on the server.
 
 ### Lifecycle operations
 
 1. Every owner operation carries a request id, one per click. The engine stores `(runId, requestId)`, the operation and a body fingerprint (PR #22's `run_requests`) before it calls the adapter. A replay returns the first receipt; the same id with another body is `409 REQUEST_ID_REUSED`. `start` is keyed by `startRequestId`.
-2. After a restart the engine calls the adapter again for every request not marked applied. Upstream writes go through `effect` with subjects derived from the request id, so nothing is written twice. `reconcile` and `advance`, when the engine calls them on its own, take no request id: they read upstream and settle effects, so repeating them is safe.
+2. After a restart the engine first reconciles each run, then calls the adapter again for the run's requests not marked applied, in request order; the API keeps storing requests and answering `202` meanwhile. Upstream writes go through `effect` with subjects derived from the request id, so nothing is written twice. `reconcile` and `advance`, when the engine calls them on its own, take no request id: they read upstream and settle effects, so repeating them is safe.
 3. Operations return `202` once accepted; outcomes arrive as events.
-4. The engine refuses what the state or capabilities don't allow, before calling the adapter: `409 ACTION_UNAVAILABLE`.
+4. The engine refuses, before calling the adapter, an operation on an ended run (`409 RUN_TERMINAL`), one the runtime doesn't offer (`409 ACTION_UNAVAILABLE`) and one the state doesn't allow (`409 STATE_CONFLICT`).
 
 | Operation | Allowed when | GitHub-managed | Factory-managed | BYOC |
 |---|---|---|---|---|
@@ -188,14 +189,16 @@ Against ADR 0010's sketch: `sessionsPerRun {default, max}` becomes `sessionsAtOn
 | `steer` | `planning` or `working`, a live session takes messages; for `pull-request-comment`, an open PR | `post_comment`: `@copilot` and the neutralized message | Sends into the session | `session.send`; a parked session resumes when there is room |
 | `answer` | The question is open; not `stopping` or terminal | `post_comment` on the PR | Sends into the session | `question.answer` |
 | `decidePlan` (proposed) | `phases.plan`, `awaiting_approval`, current revision | Approve: `post_comment` to implement, bound to the plan commit's SHA. Changes: `post_comment`. Reject: `close_pull_request` | — | Approve: filing, then implementer leases. Changes: the planner continues. Reject: `rejected` |
-| `retry` (proposed) | A retryable blocker on the run or a piece; the old session is terminal | As ADR 0012 decides | A new session in a fresh workspace | Planning, a piece or a review, as in team runs |
-| `cancel` | Not `stopping`, not terminal | Stops the factory's actions; cancels the task (A3) | Aborts the session, frees the slot, discards the workspace | `lease.revoke` for every lease |
+| `retry` (proposed) | The target's row in the run engine spec's [Retries](2026-11-29-run-engine-design.md#retries); the old session is terminal | Targets `plan`, `session`, `review` and `recheck`, as ADR 0012 decides | Targets `session` (a new session in a fresh workspace, or the failed git step) and `recheck` | Targets `plan`, `piece` and `review`, as in team runs; `session`, which with `runnerId` moves the run to another runner; `recheck` |
+| `cancel` | Not terminal; in `stopping`, a second stop gets the first one's receipt | Stops the factory's actions; cancels the task (A3) | Aborts the session, frees the slot, discards the workspace | `lease.revoke` for every lease |
 | `reconcile` | After a restart; on Recheck in `needs_recovery` | Re-reads assignees, tasks, commits, marked comments, review requests | Finds the session gone; settles push and PR effects | Waits for `hello`; re-adopts or revokes leases by epoch |
 
 | Error | When |
 |---|---|
-| `409 ACTION_UNAVAILABLE` | `reason`: `TERMINAL`, `ALREADY_STOPPING` (PR #22's R13), `NOT_IN_STATE`, `NO_LIVE_SESSION`, `NOT_SUPPORTED` |
-| `409 RUN_ALREADY_ACTIVE`, `PIECE_OF_ACTIVE_RUN` | One active run per work item (ADR 0018 default, provisional) |
+| `409 RUN_TERMINAL` | Any operation on an ended run; replaces `ACTION_UNAVAILABLE` with `TERMINAL` |
+| `409 STATE_CONFLICT` | The state doesn't allow it: `reason` `NOT_IN_STATE`, or `NO_LIVE_SESSION` for steering without a live session |
+| `409 ACTION_UNAVAILABLE` | `reason` `NOT_SUPPORTED` only: the runtime doesn't offer it |
+| `409 RUN_ALREADY_ACTIVE`, `PIECE_OF_ACTIVE_RUN` | One active run per work item (ADR 0018 rule 6, proposed) |
 | `409 QUESTION_CLOSED` | Already answered or closed (BYOC design) |
 | `409 PLAN_REVISION_CHANGED`, `PLAN_DECISION_CLOSED` | Stale revision; decision made (PR #17) |
 | `409 PLAN_REVISIONS_EXHAUSTED` | Changes requested past the revision limit |
@@ -208,11 +211,11 @@ Against ADR 0010's sketch: `sessionsPerRun {default, max}` becomes `sessionsAtOn
 
 #### Stop
 
-The engine stores `stopping`, stops reserving effects for the run and marks reserved, unperformed effects `failed` (`RUN_STOPPED`); effects in flight are reconciled, never retried. Then it calls `cancel`. The run becomes `stopped` when the adapter reports every session ended. If a runtime can't stop a session (GitHub-managed, if A3 fails), the run stays `stopping` and links the live session until it ends, as in PR #17. Stop never closes issues or pull requests, and on BYOC nothing is pushed after it.
+In one transaction the engine stores `stopping`, stops reserving effects for the run, marks reserved, unperformed effects `failed` (`RUN_STOPPED`) and closes the run's open Needs you items; effects in flight are reconciled, never retried. Then it calls `cancel`. The run becomes `stopped` when the adapter reports every session ended and nothing is in flight; an effect still unknown after one last recheck becomes `abandoned` (`RUN_STOPPED`). A second stop answers `202` with the running stop's receipt, so PR #22's `ALREADY_STOPPING` (R13) retires. If a runtime can't stop a session (GitHub-managed, if A3 fails), the run stays `stopping` and links the live session until it ends, as in PR #17. Stop never closes issues or pull requests, and on BYOC nothing is pushed after it.
 
 ### Run states and phases
 
-Provisional (ADR 0018). Every run is created `queued`; `run.queued` is its first event. Its phase starts as `plan` when `phases.plan`, else `implement`, and changes only by `run.phase_changed`: `plan` → `implement` on approval, `implement` → `review` when a round starts, `review` → `implement` when a BYOC piece goes back. GitHub-managed uses `working` for both implementation and review; the phase tells which.
+Proposed in ADR 0018; the run engine spec's [table](2026-11-29-run-engine-design.md#states-and-transitions) gives each move's trigger, guard, events and Needs you items. Every run is created `queued`; `run.queued` is its first event. Its phase starts as `plan` when `phases.plan`, else `implement`, and changes only by `run.phase_changed`: `plan` → `implement` on approval, `implement` → `review` when a round starts, `review` → `implement` when a BYOC piece goes back. GitHub-managed uses `working` for both implementation and review; the phase tells which.
 
 | State | Meaning | Reached on | Owner can |
 |---|---|---|---|
@@ -221,28 +224,30 @@ Provisional (ADR 0018). Every run is created `queued`; `run.queued` is its first
 | `awaiting_approval` | A plan revision waits | GitHub-managed, BYOC | Decide, answer, stop |
 | `filing` | Pieces are filed (Wave 3) | BYOC | Stop |
 | `working` | Implementing or reviewing | All | Steer, answer, retry a piece, stop |
-| `waiting_for_merge` | A piece waits for a merge it depends on (Wave 3) | BYOC | Stop |
+| `waiting_for_merge` | A piece waits for a merge it depends on (ADR 0019) | BYOC | Retry a piece, stop |
 | `ready_for_review` | The run's PRs are ready for the owner | All | Retry where offered, stop |
 | `needs_attention` | Blocked until the owner retries or fixes something | All | Retry, answer, stop |
 | `needs_auth` | A grant expired or was revoked; resumes by itself once renewed | All | Renew, stop |
-| `needs_recovery` | An effect's outcome is uncertain, or a runner is lost | All | Recheck, stop |
+| `needs_recovery` | An effect's outcome is uncertain, or a runner is lost | All | Recheck; on BYOC, retry or move the run; stop |
 | `stopping` | Sessions are ending | All | — |
 | `completed`, `rejected`, `stopped`, `failed` | Terminal. `failed`: the work item, repository or account is gone | All; `rejected` only with a plan phase | — |
 
 Transitions that `RunHost.transition` allows:
 
-- Any non-terminal state → `stopping`, `failed`, `needs_auth`; `stopping` → `stopped` only.
+- Any non-terminal state → `stopping`; any non-terminal state but `stopping` → `failed`; `stopping` → `stopped` only, never `needs_auth` or `failed` (PR #22's R37).
+- Any unblocked state but `stopping` → a `needs_*` state when a blocker opens. With several blockers open, the run shows the most urgent: `needs_auth`, then `needs_recovery`, then `needs_attention`.
 - `queued` → `planning` or `working`; → `needs_attention` when a precondition fails before start, back by itself when it holds again.
 - `planning` → `awaiting_approval`, `needs_attention`, `needs_recovery`.
 - `awaiting_approval` → `planning` (changes), `filing` or `working` (approved), `rejected`.
 - `filing` → `working`, `needs_recovery`.
-- `working` → `ready_for_review`, `waiting_for_merge`, `needs_attention`, `needs_recovery`; `waiting_for_merge` → `working`, `ready_for_review`.
-- `ready_for_review` → `completed` once every pull request is merged or closed, or `working` when a BYOC piece starts.
-- The three `needs_*` states return to the state they interrupted (`resume_state`, PR #22); `needs_recovery` → `needs_attention` when the evidence shows a failure.
+- `working` → `ready_for_review`, `waiting_for_merge`, `completed`, `needs_attention`, `needs_recovery`; `waiting_for_merge` → `working`, `ready_for_review`, `completed`.
+- `ready_for_review` → `completed` once every pull request is merged or closed, or `working` when a BYOC piece starts or on a retry. On GitHub-managed a merge completes the run from any phase (ADR 0012).
+- A `needs_*` state → another as the precedence changes, and back to the state the first blocker interrupted (`resume_state`, PR #22) when the last blocker closes; `needs_recovery` → `needs_attention` when the evidence shows a failure (`EFFECT_FAILED`).
+- `needs_attention` or `needs_recovery` → `queued`, `planning` or `working` on a retry, as the run engine spec's Retries allow; a BYOC run in `needs_recovery` with `RUNNER_LOST` changes runner only by the `session` target with `runnerId`, a move.
 
 ### Normalized run events
 
-Provisional (ADR 0020).
+Proposed in ADR 0020, which adopts this catalog ([events spec](2026-11-29-events-and-live-updates-design.md#two-records)).
 
 ```ts
 export interface RunEvent<K extends RunEventKind = RunEventKind> {
@@ -289,7 +294,7 @@ export interface RunEvent<K extends RunEventKind = RunEventKind> {
 | `workflow.approved` | `pullRequest`, `headSha`, `runs`, `approvedBy` (`factory`, `owner`) |
 | `tool.called` | `role`, `server`, `tool`, `startedAt`, `durationMs`, `outcome`, `requestBytes`, `responseBytes` (metadata only, ADR 0017) |
 
-A session without usage is unmeasured, never zero; a check the factory can't read is `unknown`, never `passing`. BYOC pieces add `piece.filed` and `piece.state_changed` with ADR 0019. Drafts are not runs: `draft.published` and `draft.discarded` belong to the draft's connection stream, with no run id and no phase (ADR 0014; ADR 0020 decides the stream key).
+A session without usage is unmeasured, never zero; a check the factory can't read is `unknown`, never `passing`. ADR 0019 (proposed) adds `piece.filed`, `piece.state_changed`, `session.queued` and `run.runner_changed`, whose `data` the [BYOC runs and dispatch spec](2026-11-29-byoc-runs-and-dispatch-design.md#events) gives. Drafts are not runs: their changes are the change notices `draft.changed`, `draft.published` and `draft.discarded`, never run events, with ids only and never draft or message text (ADR 0014; ADR 0020, proposed).
 
 **GitHub-managed** ([M2](../../architecture/diagrams/m2-github-agent-task-states.md) has the details):
 
@@ -331,20 +336,21 @@ A session without usage is unmeasured, never zero; a check the factory can't rea
 | `usage.report` | `session.usage` (`runner`) |
 | `git.pushed` | Confirms `push_branch`; then `pr.head_changed`, or `open_pull_request` and `pr.opened` |
 | `tool.call` | `tool.called`, appended by the factory MCP gateway |
-| Lease lapsed; runner lost | `session.progress` with `lapsed`; lost: `needs_recovery` ([M4](../../architecture/diagrams/m4-runner-and-lease-states.md)) |
+| Lease lapsed; runner lost | `session.progress` with `lapsed`; lost after the lapse window: `needs_recovery` with `RUNNER_LOST` (ADR 0019, [M4](../../architecture/diagrams/m4-runner-and-lease-states.md)) |
 
 `session.send` and `question.answer` map back to `steer.sent` and `question.answered`. `hello`, `heartbeat`, `welcome`, `token.get`, `token.rotated`, `loadout.get`, `blob.get` and `runner.unpaired` change runner records, not run events. ADR 0017 renames `ask_requester` to `ask_owner`.
 
 ### Needs you
 
-Provisional (ADR 0018). The engine keeps run-scoped items as a projection of events, in the same transaction; factory-scoped items come from their modules.
+Proposed in ADR 0018; the run engine spec's [table](2026-11-29-run-engine-design.md#needs-you) gives each kind's action. The first four kinds are decisions. The engine keeps run-scoped items as a projection of events, in the same transaction; factory-scoped items come from their modules.
 
 | Kind | Opened by | Raised on | Closed by |
 |---|---|---|---|
 | `plan_approval` | `plan.ready` | GitHub-managed, BYOC | `plan.decided`, a newer revision, stop |
 | `question` | `question.asked` | All (GitHub-managed: a link when the text is unreadable) | `question.answered`, `question.closed` |
 | `workflow_approval` | `workflow.approval_needed` | GitHub-managed | `workflow.approved`, a new head, stop |
-| `grant_renewal` | `needs_auth`; a runner's BYOC grant lost | All; BYOC also per runner | The grant renewed |
+| `merge_needed` | `waiting_for_merge`, one per blocking pull request | BYOC | The pull request merged, or closed unmerged; stop |
+| `grant_renewal` | Run-scoped: `needs_auth`, naming the grant. Factory-scoped: `identity`, one per grant that needs renewal, listing its waiting runs (ADR 0022) | All | Run-scoped: leaving `needs_auth`, by evidence after the renewal. Factory-scoped: the grant renewed; closed when it is revoked or its runner unpaired |
 | `recovery` | `needs_recovery` | All | Recheck settles it; retry; stop |
 | `attention` | `needs_attention` | All | Retry, the fix applied, answer, stop |
 | `tool_changes` | The gateway's `TOOL_CHANGED` (ADR 0017) | BYOC, factory-scoped | The owner accepts the tools |
@@ -352,7 +358,7 @@ Provisional (ADR 0018). The engine keeps run-scoped items as a projection of eve
 
 ### Effects
 
-An adapter calls `RunHost.effect` with a kind, a subject and an input. The engine reserves it in the ledger (unique per run, kind and subject), calls the kind's one performer and confirms it by the platform's reference, as PR #22's effects runner does. States stay `reserved`, `in_flight`, `confirmed`, `uncertain`, `failed`. Uncertain moves the run to `needs_recovery`, or only its piece when the request names one. Subjects derive from durable state (request id, revision, piece, round, attempt; PR #22's R39 and R46). Writes carry a hidden marker with the run and effect ids where the platform allows (ADR 0015).
+An adapter calls `RunHost.effect` with a kind, a subject and an input. The engine reserves it in the ledger (unique per run, kind and subject), calls the kind's one performer and confirms it by the platform's reference, as PR #22's effects runner does. States are `reserved`, `in_flight`, `confirmed`, `uncertain`, `failed` and `abandoned` (ADR 0018): an abandoned effect's outcome stayed unknown when it stopped mattering (`PIECE_RETRIED`, `RUN_STOPPED`, `RUN_FAILED`). Uncertain moves the run to `needs_recovery`, or only its piece when the request names one. Subjects derive from durable state (request id, revision, piece, round, attempt; PR #22's R39 and R46). Writes carry a hidden marker with the run and effect ids where the platform allows (ADR 0015).
 
 | Kind | Performer | GitHub-managed | Factory-managed | BYOC |
 |---|---|---|---|---|
@@ -395,7 +401,7 @@ export interface RuntimeRegistry {
 2. **Probe reasons:** each broken precondition gives its code and a fix; probes write nothing; busy and unavailable are told apart.
 3. **Idempotent start:** two calls, or a crash between reserve and confirm plus a restart, give one upstream start and one `run.started`.
 4. **Replays:** the same request id twice gives one effect; another body gives `REQUEST_ID_REUSED`.
-5. **Cancel in every state:** from each reachable state the run reaches `stopped` once the fake's sessions end, or cancel is refused with `ALREADY_STOPPING` or `TERMINAL`; no effect is reserved after `stopping`.
+5. **Cancel in every state:** from each reachable state the run reaches `stopped` once the fake's sessions end; a second stop returns the first one's receipt, and a stop on an ended run answers `RUN_TERMINAL`; no effect is reserved after `stopping`.
 6. **Reconcile after restart:** a crash before reserve, after reserve, during perform or before confirm never repeats or loses a write; the unprovable ends in `needs_recovery`.
 7. **Event ordering:** gapless `seq`; `run.queued` first; `session.started` before that session's events; `question.asked` before its answer or close; `pr.opened` before that pull request's events; only final usage after a terminal state; listeners see committed events only.
 8. **No fallback:** the run's `runtime` never changes, and no other adapter is called for it.
@@ -436,12 +442,12 @@ Proposed, extending PR #22's tables; migrations timestamped (ADR 0021).
 Adapters keep private state (BYOC leases, for example) in their own modules' tables; the engine never reads them.
 
 1. A run's `runtime` never changes.
-2. `seq` is gapless per run, and an event is committed before any listener hears of it.
-3. At most one non-terminal run per work item (ADR 0018 default, provisional).
+2. `seq` is gapless per run when written (ADR 0020's compaction later removes old `session.progress`), and an event is committed before any listener hears of it.
+3. At most one non-terminal run per work item (ADR 0018 rule 6, proposed).
 4. Every write the factory makes outside itself has a ledger row first; `(run, kind, subject)` is unique.
 5. A question is answered at most once.
 6. `run_events` holds no token, secret, prompt or transcript.
-7. A terminal run has no live session, no open run-scoped Needs you item and no reserved effect.
+7. A terminal run has no live session, no open run-scoped Needs you item, and only `confirmed`, `failed` or `abandoned` effects.
 
 ## HTTP and protocol additions
 
@@ -450,12 +456,12 @@ All proposed, under the [internal API](2026-11-26-internal-api-design.md)'s shar
 | Route | Contract |
 |---|---|
 | `GET /api/connections/{id}/run-options` | `?workItem&runnerId`. Per runtime: `kind`, `capabilities`, `availability`, `models`, `limits`, `runners?`, `loadouts?`; plus `preselected`, `recommended` |
-| `POST /api/connections/{id}/runs` | `{startRequestId, workItemKey, runtime, copilotAccountId?, models?, runnerId?, loadouts?, reviewTopics?}` → `202 {runId, state: "queued"}`; `409` as above |
+| `POST /api/connections/{id}/runs` | `{startRequestId, workItemKey, runtime, models?, runnerId?, loadouts?, reviewTopics?}` → `202 {runId, state: "queued"}`; `409` as above |
 | `GET /api/runs/{id}`; `GET /api/runs/{id}/events?after={seq}` | Detail with `runtime`, `capabilities`, state, phase, available actions; events after `seq` (live stream: ADR 0020) |
 | `POST /api/runs/{id}/steer` | `{requestId, message, target?}` |
 | `POST /api/runs/{id}/questions/{questionId}/answer` | `{requestId, text?, choice?}` (BYOC design) |
 | `POST /api/runs/{id}/plan-decisions` | `{requestId, revision, decision, feedback?}` (PR #17) |
-| `POST /api/runs/{id}/actions` | `{requestId, action: "retry" \| "recheck", phase?, pieceId?}`, replacing PR #17's four actions |
+| `POST /api/runs/{id}/actions` | `{requestId, action: "retry", target, pieceId?, runnerId?}`, replacing PR #17's four actions; Recheck is the target `recheck`, and `runnerId` with `session` moves a BYOC run |
 | `POST /api/runs/{id}/stop` | `{requestId, confirmed: true}` |
 | `GET /api/needs-you` | Open Needs you items, run-scoped and factory-scoped |
 
@@ -463,7 +469,7 @@ On the runner link, `token.get` for a push gains `branch` and `headSha`; the res
 
 ## Failure handling and recovery
 
-**Restart order:** (1) settle every `in_flight` effect through its performer's reconcile; (2) call the adapter again for requests not marked applied; (3) `reconcile` every non-terminal run, oldest first; (4) resume `advance` and accept new starts.
+**Restart order:** (1) settle every `in_flight` effect through its performer's reconcile; (2) `reconcile` every non-terminal run, oldest first; (3) once a run's reconcile ends, call the adapter for its requests not marked applied, in request order (ADR 0018 rule 17); (4) resume `advance` and accept new starts.
 
 **Upstream failures:** `Retry-After` and rate-limit headers set `nextAt`; network errors back off inside the effect machinery, and an effect with an unknown outcome is reconciled before anything else; auth failures mean `needs_auth`. A capability lost mid-run leaves the run in `needs_attention` with the reason and fix, never on another runtime.
 

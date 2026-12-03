@@ -83,7 +83,7 @@ flowchart TB
 - Steps 9 to 20 run for each session. Sessions of one role share one manifest, and a runner fetches no blob it already has in its cache.
 - Step 14 writes nothing MCP-related into the container; the plugin's MCP server stays in the factory. Hooks, language servers and commands are stored but not delivered ("Not used yet").
 - Steps 17 to 20 are [S9](s9-mcp-tool-call.md) in short.
-- An update repeats steps 1 to 4 as a review that the owner accepts or rejects (the `plugin_update` Needs you kind, provisional, ADR 0018). Runs already started keep the versions they pinned.
+- An update repeats steps 1 to 4 as a review that the owner accepts or rejects (the `plugin_update` Needs you kind, proposed in ADR 0018). Runs already started keep the versions they pinned.
 - Open: spike P-1 (a read-only plugin directory per session through Rust SDK 2.0.4) and BYOC Proof 9 (SDK-registered tools with MCP schemas).
 
 ## Sources

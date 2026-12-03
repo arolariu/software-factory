@@ -44,7 +44,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 11. On BYOC with Azure DevOps, the factory MUST issue short-lived per-lease credentials and open the pull requests; the runner only pushes. _[default]_
 12. BYOC pieces on Azure DevOps MUST be child work items of the run's work item (type Task, or the process's equivalent), and each piece's pull request MUST link its child work item. _[proposed]_
-13. The owner connects Azure DevOps with Microsoft Entra delegated sign-in through the device authorization grant: one grant per organization, its refresh token in the vault, access tokens for the Azure DevOps resource. The factory MUST NOT use personal access tokens or service principals. ADR 0022 later settles identity as a whole. _[proposed]_
+13. The owner connects Azure DevOps with Microsoft Entra delegated sign-in through the device authorization grant: one organization grant per organization, its refresh token in the vault, access tokens for the Azure DevOps resource. The factory MUST NOT use personal access tokens or service principals. [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) settles identity as a whole. _[proposed]_
 14. The owner provides the Entra application the device flow uses (a public client) by entering its client ID in Settings; without it, connecting Azure DevOps is unavailable with `ENTRA_CLIENT_MISSING`. _[proposed]_
 15. Before each clone and each push, a BYOC runner MUST ask `token.get` for its lease; a push names the session branch and its head commit. The factory MUST check the lease, its epoch, the run and the branch, reserve the push as an effect, then answer with a fresh Entra access token (about one hour). The runner MUST keep it in memory, use it on the host for that operation only, and never pass it into a container. _[proposed]_
 16. **Accepted risk (proposed):** that token carries the owner's full Azure DevOps access until it expires and can't be revoked early. Mitigations: one token per push, the push guard (session branch only, never a force-push), its short life, and an audit record of every issuance. _[proposed]_
@@ -58,7 +58,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 - **ADR 0009's GitHub token rule** (refresh under 70 minutes left, rotate when the work ends). Rejected for Azure DevOps: Entra tokens last about an hour and a refresh doesn't end the old one, so rotation can't cut access.
 - **The runner opens the pull requests.** Rejected: the factory reserves and confirms every pull request in its effect ledger, and the runner stays a git client.
 - **Pieces as flat work items linked as related.** Not chosen: parent and child mirror GitHub's sub-issues.
-- **Authorization code with PKCE.** Kept as the fallback: `main`'s 27 November research preferred it on desktop and rated Entra's device flow on hosted instances "Fallback only; expect refusals". Spike CN2 measures it; ADR 0022 decides.
+- **Authorization code with PKCE.** Kept as the fallback: `main`'s 27 November research preferred it on desktop and rated Entra's device flow on hosted instances "Fallback only; expect refusals". Spike CN2 measures it; ADR 0022 (proposed) decides.
 
 ## Consequences
 
@@ -78,17 +78,17 @@ A BYOC piece on Azure DevOps. The child work item, each push and the pull reques
 flowchart TB
   subgraph lane_factory["Factory"]
     direction LR
-    s1["1. Files the piece as a child<br/>of the run's work item"]
-    s3["3. Checks lease, epoch, run and branch<br/>reserves the push, mints an Entra token"]
-    s5["5. Confirms the branch head<br/>and opens the draft PR"]
+    s1["(1) Files the piece as a child<br/>of the run's work item"]
+    s3["(3) Checks lease, epoch, run and branch<br/>reserves the push, mints an Entra token"]
+    s5["(5) Confirms the branch head<br/>and opens the draft PR"]
   end
   subgraph lane_runner["Runner, on its host"]
     direction LR
-    s2["2. Asks token.get"]
-    s4["4. Pushes the session branch<br/>then reports git.pushed"]
+    s2["(2) Asks token.get"]
+    s4["(4) Pushes the session branch<br/>then reports git.pushed"]
   end
   subgraph lane_platform["Azure DevOps"]
-    s6["6. The PR links the<br/>piece's child work item"]
+    s6["(6) The PR links the<br/>piece's child work item"]
   end
   s1 --> s2 --> s3 --> s4 --> s5 --> s6
 ```

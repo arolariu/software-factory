@@ -1,5 +1,10 @@
 ---
 status: proposed
+date: 2026-11-28
+supersedes: []
+superseded_by: []
+amends: []
+amended_by: ["0008", "0010", "0015", "0017", "0018", "0020", "0022"]
 ---
 
 # How the parts connect: one origin, server-owned state, GitHub as the execution layer
@@ -19,7 +24,7 @@ Everything else is GitHub. This record fixes how those parts talk to each other,
 ```mermaid
 flowchart LR
     R([Requester]) -->|HTTPS, one origin| P[Portal<br/>Svelte SPA]
-    P -->|REST reads; commands return 202| S[Factory server<br/>Node.js, Fastify]
+    P -->|REST reads, commands return 202| S[Factory server<br/>Node.js, Fastify]
     S -.->|SSE: change notices, run activity| P
     S --> DB[(factory.sqlite)]
     S --> V[(credentials.sqlite<br/>encrypted vault)]
@@ -128,3 +133,16 @@ flowchart LR
 - **Adding a provider** means new adapters behind the same interfaces, plus its own execution decision. The portal's shape doesn't change.
 
 For details, see the [diagrams](../architecture/software-factory/README.md), the [GitHub team runs design](../superpowers/specs/2026-11-28-github-team-runs-design.md) and the [UI/UX vision](../ux/ui-ux-vision.md).
+
+## Amendments
+
+Entries proposed with Waves 2 and 3 take effect when the ADR they cite is accepted; ADRs 0010 and 0011 are accepted, so theirs apply now.
+
+- 2026-11-29, proposed with [ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md): Point 1 gains a second listener. Besides its HTTPS origin, the factory listens on loopback for its own gateway, a Rust program that accepts runner links over iroh QUIC and forwards each one, so runners never reach the HTTP API.
+- 2026-11-29, accepted with [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md): Points 4 and 5 are replaced. Agent work runs on one of three runtimes behind one runtime contract (*runtime* replaces *work mode*): GitHub-managed, where GitHub's Copilot cloud agent plans and implements and Copilot code review reviews; factory-managed, local sessions on the factory host; and BYOC, sessions on a runner the owner pairs. The factory creates no Copilot cloud sessions, a run never falls back to another runtime, and Azure DevOps runs on factory-managed for basic tasks and on BYOC, the recommended runtime.
+- 2026-11-29, proposed with [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md): Point 5 gains the Azure DevOps connector. The factory reaches each platform only through its connector, behind one connector port, and reads and writes Azure DevOps Services (`dev.azure.com`) under the owner's Microsoft Entra grant for each organization, obtained with the device flow; every write goes through the effect ledger with a reconciliation marker.
+- 2026-11-29, proposed with [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md): Point 1: the factory MCP gateway runs inside the server and is reached only over the runner link, never through the HTTPS origin; a session's MCP tool calls travel through the runner's MCP shim as `tool.call` messages. The server calls remote MCP servers over guarded HTTPS and runs local ones as separate low-privilege processes on its host, in a process sandbox ([ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed), so MCP secrets never leave the factory.
+- 2026-11-29, proposed with [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md): Point 8: creating or resuming a session is no longer an effect, because local sessions and BYOC leases replace the factory's cloud sessions; an effect proven absent may be performed again, up to 3 attempts in all, and one whose target no longer matters becomes `abandoned`. After a restart a factory-managed local session doesn't come back: it ends `failed` and its run needs attention, instead of being reattached by its ID.
+- 2026-11-29, proposed with [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md): Points 6 and 7: connected repositories are also polled in the background every 5 minutes, one poll in flight per connection and within one rate budget per host and account, so lists no longer change only on **Sync**. Change notices get a global id and replay like run events, through one cursor per stream (`<epoch>:<notice id>[:<run seq>]`) that `Last-Event-ID` or `after` carries, and GitHub-managed run pages receive run events too. Run events live as long as their run, with `session.progress` compacted 30 days after it ends, and change notices 7 days.
+- 2026-11-29, proposed with [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md): Point 3: sign-in, connections and Copilot share one owner grant, created by the device flow that claims the factory and renewed at each sign-in, so signing in gives the factory Copilot; each runner keeps its own BYOC grant, and each Azure DevOps organization its organization grant. Point 5: every GitHub grant belongs to the owner's account on one host, github.com or one `<tenant>.ghe.com`, and the legacy configured mode goes once `<tenant>.ghe.com` works through the device flow (else `<tenant>.ghe.com` leaves the supported platforms).
+- 2026-11-29, following [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): "requester" and "instance owner" in this record mean the owner. The consequence that every new route answers `409 CAPABILITY_UNAVAILABLE` until its proof passes no longer holds: unfinished work stays unmerged, and `CAPABILITY_UNAVAILABLE` means only that a real precondition fails (rules 5 and 6).

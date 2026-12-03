@@ -33,11 +33,11 @@ stateDiagram-v2
   discarded --> [*]
 
   note right of published
-    draft.published reaches the event log.
+    A draft.published change notice is written.
     The draft links its work item and is read-only.
   end note
   note right of discarded
-    draft.discarded reaches the event log.
+    A draft.discarded change notice is written.
     The draft is read-only.
   end note
 ```
@@ -49,7 +49,7 @@ stateDiagram-v2
 - Reconcile on restart: a draft found in `publishing` after a restart goes to *Checking the marker*. The connector searches the work items the owner created since the reservation, open or closed: a found marker confirms, a proven absence creates again, and anything unclear waits for **Recheck**.
 - A refusal by the platform (a validation error or a missing permission) returns the draft to `open` with the reason, so the owner can fix it and click **Create** again.
 - While a turn runs, saves and **Create** return `409 TURN_IN_PROGRESS`. A restart during a turn loses only that turn; the draft stays `open`.
-- Event kinds are provisional (ADR 0020); effect kinds are provisional (ADR 0018).
+- Draft events are change notices with ids only: `draft.changed` (a version, a message, a turn or a state change), `draft.published` and `draft.discarded` ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed); effect kinds are proposed in ADR 0018.
 
 ## Sources
 

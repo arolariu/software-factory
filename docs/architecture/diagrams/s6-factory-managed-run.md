@@ -89,7 +89,7 @@ sequenceDiagram
 - The slot holds one task session per instance; drafting sessions never use it. Releasing it when the session ends lets the next queued run start while this run commits, pushes and opens its pull request.
 - Not drawn: **Stop** at any point aborts the session, deletes the workspace and writes nothing more; the 30-minute active-time cap ends the session with `needs_attention`; a factory restart during the session gives `needs_attention` (`SESSION_LOST`), and a restart during the push or the pull request is reconciled through the effect ledger, never repeated blindly.
 - On Azure DevOps the connector links the work item to the pull request, in the same call or as a `link_work_item` effect ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)).
-- Run states, Needs you kinds, effect kinds and reason codes are provisional (ADR 0018); event kinds are provisional (ADR 0020). `GIT_UNAVAILABLE` and the refusal reasons are proposed in the design.
+- Run states, Needs you kinds and effect kinds are proposed in ADR 0018; event kinds in ADR 0020 (proposed). Reason codes, `GIT_UNAVAILABLE` and the refusal reasons among them, are proposed in the designs.
 
 ## Sources
 

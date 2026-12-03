@@ -3,7 +3,7 @@ status: proposed
 date: 2026-11-29
 supersedes: ["0006"]
 superseded_by: []
-amends: ["0007", "0008", "0009"]
+amends: ["0004", "0005 point 1", "0007", "0008", "0009"]
 amended_by: []
 ---
 
@@ -36,12 +36,12 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 ### Authorization, servers and limits
 
-8. The gateway MUST allow only tools in the run's pinned allowlist for the calling session's role, for a lease the runner holds at its current epoch. When a server's live definition of a tool no longer matches its pinned schema hash, the gateway MUST return `TOOL_CHANGED` to the session and raise a `tool_changes` Needs you item (a kind provisional until ADR 0018). _[proposed]_
+8. The gateway MUST allow only tools in the run's pinned allowlist for the calling session's role, for a lease the runner holds at its current epoch. When a server's live definition of a tool no longer matches its pinned schema hash, the gateway MUST return `TOOL_CHANGED` to the session and raise a `tool_changes` Needs you item (a kind proposed in ADR 0018). _[proposed]_
 9. Remote servers MUST be called over HTTPS at public addresses only, through PR #23's network guard, without following redirects; the gateway adds the secrets as headers. _[proposed]_
-10. Local servers: one process per server version per run, started on first use, stopped after 10 minutes idle or when the run ends, with a working directory under the data directory and a minimal environment holding only that server's secrets. ADR 0023 decides the OS-level isolation (a separate user or a container). _[proposed]_
+10. Local servers: one process per server version per run, started on first use, stopped after 10 minutes idle or when the run ends, with a working directory under the data directory and a minimal environment holding only that server's secrets. Each runs in OS-level isolation (a process sandbox, ADR 0023). _[proposed]_
 11. Local servers MUST NOT merge before a proof shows that their processes can't read the data directory, the vault or its key, and can't reach the factory's loopback listeners (ADR 0011 rule 5). _[proposed]_
 12. Limits are tunable values, never zero: 60 s per call, 1 MiB per result, 4 concurrent calls per session, 60 calls per minute per run. _[proposed]_
-13. Every MCP tool call MUST be audited as a `tool.called` event (a kind provisional until ADR 0020) holding metadata only (run, session, role, server, tool, start, duration, outcome, sizes). Arguments and results MUST NOT be stored. _[proposed]_
+13. Every MCP tool call MUST be audited as a `tool.called` event (a kind proposed in ADR 0020) holding metadata only (run, session, role, server, tool, start, duration, outcome, sizes). Arguments and results MUST NOT be stored. _[proposed]_
 14. Version 1 supports tools only: no resources, prompts, sampling or elicitation, and no MCP OAuth (static secrets only). _[proposed]_
 15. When the factory is unreachable, a tool call MUST fail fast with `GATEWAY_UNREACHABLE`, and the session continues. _[proposed]_
 
@@ -68,7 +68,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
   - Wave 2: the [factory MCP gateway spec](../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md); S9; amendment entries in ADRs 0007 (no MCP servers in or for the container), 0008 (`tool.call` carries every tool call, namespaced; `tools.list` and `tools.listed` retired; leases carry no MCP secrets) and 0009 (MCP secrets never travel); C3b and D1 show the shim and the local processes; glossary terms MCP shim and tool namespace.
   - The BYOC spec and proofs plan: Proof 9 covers SDK-registered tools with MCP schemas; `ask_owner`; the retired messages.
   - PR #23, before it merges: listings found by the gateway, no declared tools, local servers listed by the factory.
-  - Wave 3: `tool.called` in the event catalog (ADR 0020); isolation and the threat model (ADR 0023).
+  - Wave 3: `tool.called` in the event catalog (ADR 0020); isolation and the threat model (ADR 0023); amendment entries in ADRs 0004 (MCP secrets in the vault; local servers' working directories) and 0005 point 1 (the gateway inside the server, reached only over the runner link).
 
 ## Diagrams
 
