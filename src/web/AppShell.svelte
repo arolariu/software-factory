@@ -146,8 +146,10 @@
     const { view, scoped } = route;
     const target = view && connections?.find((connection) => connection.repoId === repoId);
     const canonical = scoped ? canonicalUrl(navigation.url, route, repoId) : null;
-    if (view && target) navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { state: entry });
-    else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
+    if (view && target) {
+      const same = target.id === route.connectionId;
+      navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { replace: same, remount: !same, state: entry });
+    } else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
     // A page that stays records the choice on its own entry, whose recorded scope would otherwise win.
     else navigation.go(navigation.url.href, { replace: true, remount: false, state: entry });
   }
@@ -179,9 +181,17 @@
     if (!intent) return;
     event.preventDefault();
     switch (intent.kind) {
-      case 'palette': paletteOpen = !paletteOpen; break;
+      case 'palette':
+        shortcutsOpen = false;
+        scopeOpen = false;
+        paletteOpen = !paletteOpen;
+        break;
       case 'scope': scopeOpen = true; break;
-      case 'shortcuts': shortcutsOpen = true; break;
+      case 'shortcuts':
+        paletteOpen = false;
+        scopeOpen = false;
+        shortcutsOpen = true;
+        break;
       case 'go': navigation.go(hrefs[intent.rail]); break;
     }
   }
@@ -255,18 +265,18 @@
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
     fetch('/api/build', { signal: controller.signal })
-      .then(async (response) => { if (response.ok) build = await response.json(); })
+      .then(async (response) => { if (response.ok && !controller.signal.aborted) build = await response.json(); })
       .catch(() => {});
     fetch('/api/me', { signal: controller.signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'me'>> : null;
-        if (body?.user && typeof body.user.displayName === 'string') me = body as ApiDto<'me'>;
+        if (!controller.signal.aborted && body?.user && typeof body.user.displayName === 'string') me = body as ApiDto<'me'>;
       })
       .catch(() => {});
     fetch('/api/copilot/accounts', { signal: controller.signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
-        if (Array.isArray(body?.items)) copilot = body as ApiDto<'copilotAccounts'>;
+        if (!controller.signal.aborted && Array.isArray(body?.items)) copilot = body as ApiDto<'copilotAccounts'>;
       })
       .catch(() => {});
     // Any answer but a list of connections leaves them unknown.
