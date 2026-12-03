@@ -2,17 +2,13 @@
   import { onMount, untrack } from 'svelte';
   import type { ApiDto } from '../shared/api/schemas.js';
   import ActiveSessions from './ActiveSessions.svelte';
-  import Statistics from './Statistics.svelte';
   import Workbench from './Workbench.svelte';
-  import Management from './settings/Management.svelte';
   import PlaceholderPage from './shell/PlaceholderPage.svelte';
   import Rail from './shell/Rail.svelte';
   import ScopePicker from './shell/ScopePicker.svelte';
   import TopBar from './shell/TopBar.svelte';
   import AccountMenu from './shell/AccountMenu.svelte';
-  import CommandPalette from './shell/CommandPalette.svelte';
   import Freshness from './shell/Freshness.svelte';
-  import ShortcutsDialog from './shell/ShortcutsDialog.svelte';
   import { accessProblem, readPortal } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { buildCommands, type Command } from './shell/commands.js';
@@ -55,6 +51,10 @@
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
   let shortcutsOpen = $state(false);
+  let Palette = $state<typeof import('./shell/CommandPalette.svelte').default | null>(null);
+  let Shortcuts = $state<typeof import('./shell/ShortcutsDialog.svelte').default | null>(null);
+  let StatisticsPage = $state<typeof import('./Statistics.svelte').default | null>(null);
+  let ManagementPage = $state<typeof import('./settings/Management.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
@@ -197,6 +197,19 @@
   }
 
   $effect(() => {
+    if (paletteOpen && !Palette) void import('./shell/CommandPalette.svelte').then((mod) => { Palette = mod.default; });
+  });
+
+  $effect(() => {
+    if (shortcutsOpen && !Shortcuts) void import('./shell/ShortcutsDialog.svelte').then((mod) => { Shortcuts = mod.default; });
+  });
+
+  $effect(() => {
+    if (route.page === 'statistics' && !StatisticsPage) void import('./Statistics.svelte').then((mod) => { StatisticsPage = mod.default; });
+    if (route.page === 'settings' && !ManagementPage) void import('./settings/Management.svelte').then((mod) => { ManagementPage = mod.default; });
+  });
+
+  $effect(() => {
     document.title = `${route.title} · Software Factory`;
   });
 
@@ -304,8 +317,8 @@
       <AccountMenu {me} {copilot} onSignOut={signOut} />
     {/snippet}
   </TopBar>
-  <CommandPalette bind:open={paletteOpen} {commands} onRun={runCommand} />
-  <ShortcutsDialog bind:open={shortcutsOpen} />
+  {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
+  {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
@@ -319,9 +332,9 @@
       {:else if route.page === 'active-sessions'}
         <ActiveSessions />
       {:else if route.page === 'statistics'}
-        <Statistics />
+        {#if StatisticsPage}<StatisticsPage />{/if}
       {:else if route.page === 'settings'}
-        <Management />
+        {#if ManagementPage}<ManagementPage />{/if}
       {:else}
         <PlaceholderPage page={route.page} {hrefs} />
       {/if}
