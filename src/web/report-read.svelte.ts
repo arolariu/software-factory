@@ -24,6 +24,7 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
     notice = problem === 'ACCESS_UNVERIFIED'
       ? 'Repository access could not be verified. Check access from the repository picker.'
       : 'Access to this view is no longer authorized. Check your sign-in and repository connections.';
+    shell.reportFreshness({ kind: 'unavailable' });
     onRefresh?.();
     return true;
   }
@@ -38,10 +39,12 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
       if (version.current(ticket)) {
         data = current;
         checkedAt = new Date().toISOString();
+        shell.reportFreshness({ kind: 'read', at: checkedAt });
       }
     } catch (error) {
       if (!clearAccess(error) && version.current(ticket)) {
         notice = data ? 'Showing the last successful read. Refresh to retry.' : unavailable;
+        shell.reportFreshness(data ? { kind: 'stale', since: checkedAt } : { kind: 'unavailable' });
       }
     } finally { if (version.current(ticket)) pending = false; }
   }
@@ -55,7 +58,10 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
 
   onMount(() => {
     void refresh();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      shell.reportFreshness(null);
+    };
   });
   return {
     get data() { return data; },

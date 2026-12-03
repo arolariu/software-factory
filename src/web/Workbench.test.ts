@@ -784,6 +784,36 @@ it('retains the snapshot after a transient list failure but clears it on a late 
   expect(target.textContent).not.toContain('Document startup');
 });
 
+it('reports synced, stale, unavailable, and null freshness to the shell', async () => {
+  const reportFreshness = vi.fn();
+  let mode: 'current' | 'stale' | 'fail' = 'current';
+  history.replaceState(null, '', '/connections/r.1/issues?state=open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (/\/runs\?/.test(url)) return Response.json({ items: [runRow], nextCursor: null });
+    if (url.endsWith('?state=open')) {
+      if (mode === 'fail') return new Response(null, { status: 502 });
+      return Response.json({ ...snapshot([issue]), freshness: mode });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  app = mount(Workbench, { target, context: shellContext({ reportFreshness }) });
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'synced', at: '2026-11-26T22:00:00.000Z' }));
+  mode = 'stale';
+  await press('Refresh list');
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'stale', since: '2026-11-26T22:00:00.000Z' }));
+  await page.getByRole('link', { name: 'Active runs' }).click();
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith(null));
+  await unmount(app);
+  app = undefined;
+
+  reportFreshness.mockClear();
+  mode = 'fail';
+  history.replaceState(null, '', '/connections/r.1/issues?state=open');
+  app = mount(Workbench, { target, context: shellContext({ reportFreshness }) });
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'unavailable' }));
+});
+
 it('keeps Sync tracking when switching repository panes with the keyboard', async () => {
   const receipt = Promise.withResolvers<Response>();
   browse('/', (url) => {

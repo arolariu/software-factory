@@ -1,0 +1,51 @@
+import { expect, it } from 'vitest';
+import { freshnessLabel } from './freshness.js';
+
+const now = new Date(2026, 10, 29, 14, 0, 0).getTime();
+const sameDayIso = new Date(2026, 10, 29, 12, 52, 0).toISOString();
+const otherDayIso = new Date(2026, 10, 28, 12, 52, 0).toISOString();
+const clockPattern = /^\d{2}:\d{2}$/;
+const dayClockPattern = /^[A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}$/;
+
+it('formats read and synced on the same local day', () => {
+  const read = freshnessLabel({ kind: 'read', at: sameDayIso }, now);
+  expect(read.lead).toBe('Read at');
+  expect(read.time).toMatch(clockPattern);
+  expect(read.iso).toBe(sameDayIso);
+
+  const synced = freshnessLabel({ kind: 'synced', at: sameDayIso }, now);
+  expect(synced.lead).toBe('Synced at');
+  expect(synced.time).toMatch(clockPattern);
+  expect(synced.iso).toBe(sameDayIso);
+});
+
+it('formats read and synced on another local day', () => {
+  const read = freshnessLabel({ kind: 'read', at: otherDayIso }, now);
+  expect(read.lead).toBe('Read');
+  expect(read.time).toMatch(dayClockPattern);
+  expect(read.iso).toBe(otherDayIso);
+
+  const synced = freshnessLabel({ kind: 'synced', at: otherDayIso }, now);
+  expect(synced.lead).toBe('Synced');
+  expect(synced.time).toMatch(dayClockPattern);
+  expect(synced.iso).toBe(otherDayIso);
+});
+
+it('formats stale on the same day and another day', () => {
+  const today = freshnessLabel({ kind: 'stale', since: sameDayIso }, now);
+  expect(today.lead).toBe('Stale since');
+  expect(today.time).toMatch(clockPattern);
+  expect(today.iso).toBe(sameDayIso);
+
+  const yesterday = freshnessLabel({ kind: 'stale', since: otherDayIso }, now);
+  expect(yesterday.lead).toBe('Stale since');
+  expect(yesterday.time).toMatch(dayClockPattern);
+  expect(yesterday.iso).toBe(otherDayIso);
+});
+
+it('formats unavailable and invalid timestamps without inventing a time', () => {
+  expect(freshnessLabel({ kind: 'unavailable' }, now)).toEqual({ lead: 'Unavailable', time: null, iso: null });
+  expect(freshnessLabel({ kind: 'read', at: 'not-a-date' }, now)).toEqual({ lead: 'Read', time: null, iso: null });
+  expect(freshnessLabel({ kind: 'synced', at: 'not-a-date' }, now)).toEqual({ lead: 'Synced', time: null, iso: null });
+  expect(freshnessLabel({ kind: 'stale', since: 'not-a-date' }, now)).toEqual({ lead: 'Stale', time: null, iso: null });
+});

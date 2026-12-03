@@ -238,6 +238,7 @@ src/web/**
 src/web/shell/**
 !src/web/shell/Coverage.svelte
 !src/web/shell/Coverage.test.ts
+!src/web/shell/Freshness.svelte
 !src/web/shell/PageHeader.svelte
 !src/web/shell/PageHeader.test.ts
 !src/web/shell/PlaceholderPage.svelte
@@ -248,6 +249,8 @@ src/web/shell/**
 !src/web/shell/access.test.ts
 !src/web/shell/access.ts
 !src/web/shell/context.ts
+!src/web/shell/freshness.test.ts
+!src/web/shell/freshness.ts
 !src/web/shell/icons.ts
 !src/web/shell/navigation.svelte.ts
 !src/web/shell/navigation.test.ts

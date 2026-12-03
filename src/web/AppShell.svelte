@@ -9,9 +9,11 @@
   import Rail from './shell/Rail.svelte';
   import ScopePicker from './shell/ScopePicker.svelte';
   import TopBar from './shell/TopBar.svelte';
+  import Freshness from './shell/Freshness.svelte';
   import { accessProblem } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { provideShell } from './shell/context.js';
+  import type { Freshness as FreshnessState } from './shell/freshness.js';
   import { createNavigation } from './shell/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, scopeStorageKey, type Connection } from './shell/scope.js';
@@ -44,6 +46,7 @@
   let scopeOpen = $state(false);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
+  let freshness = $state<FreshnessState | null>(null);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
   let menu = $state<HTMLButtonElement>();
@@ -59,6 +62,7 @@
     setScope,
     get accessVersion() { return accessVersion; },
     checkAccess,
+    reportFreshness(next) { freshness = next; },
   });
 
   function applyConnections(next: readonly Connection[]) {
@@ -210,6 +214,9 @@
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
       <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess} />
+    {/snippet}
+    {#snippet end()}
+      <Freshness {freshness} />
     {/snippet}
   </TopBar>
   <main id="workspace" tabindex="-1" bind:this={main}>

@@ -1,4 +1,5 @@
 import { getContext, setContext } from 'svelte';
+import type { Freshness } from './freshness.js';
 
 export interface ShellPorts {
   locationChanged(): void;
@@ -7,12 +8,13 @@ export interface ShellPorts {
   setScope(repoId: string | null): void;
   readonly accessVersion: number;       // increases whenever a check changes any connection's access
   checkAccess(connectionId: string): Promise<void>;
+  reportFreshness(freshness: Freshness | null): void;
 }
 
 const key = Symbol('shell');
 const standalone: ShellPorts = {
   locationChanged() {}, scope: null, scopeName: null, setScope() {},
-  accessVersion: 0, checkAccess: () => Promise.resolve(),
+  accessVersion: 0, checkAccess: () => Promise.resolve(), reportFreshness() {},
 };
 
 export function provideShell(ports: ShellPorts): void {

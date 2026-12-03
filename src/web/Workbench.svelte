@@ -54,6 +54,20 @@
   const shell = useShell();
   // The scoped repository's name; null under All, or while the shell can't name the scope.
   const scopeName = $derived(shell.scope === null ? null : shell.scopeName);
+
+  $effect(() => {
+    if (kind === 'runs') shell.reportFreshness(null);
+    else if (snapshot?.fetchedAt) {
+      shell.reportFreshness(snapshot.freshness === 'stale'
+        ? { kind: 'stale', since: snapshot.fetchedAt }
+        : { kind: 'synced', at: snapshot.fetchedAt });
+    } else if (snapshot?.freshness === 'unavailable' || (!snapshot && alert)) {
+      shell.reportFreshness({ kind: 'unavailable' });
+    } else {
+      shell.reportFreshness(null);
+    }
+    return () => shell.reportFreshness(null);
+  });
   const problems: Record<string, string> = {
     AUTH_REQUIRED: 'Signed out. Use Settings to sign in.',
     ACCESS_DENIED: 'Repository access was denied. Reconnect it in Settings.',

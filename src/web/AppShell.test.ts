@@ -663,6 +663,25 @@ it('checks one connection from the repository picker', async () => {
   await expect.element(check).not.toBeInTheDocument();
 });
 
+it('shows freshness in the top bar for Active Sessions, marks Stale on failed refresh, and omits it on Settings', async () => {
+  let reads = 0;
+  show('/active-sessions', undefined, (url) => {
+    if (url === '/api/active-sessions') {
+      return reads++ === 0 ? Response.json({ repositories: [], unchecked: [], sessions: [] }) : new Response(null, { status: 503 });
+    }
+    return new Response(null, { status: 401 });
+  });
+  const header = page.getByRole('banner');
+  await expect.element(header.getByText('Read at', { exact: true })).toBeVisible();
+  const time = target.querySelector('header time');
+  expect(time?.getAttribute('title')).toMatch(/ UTC$/);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(header.getByText('Stale since', { exact: true })).toBeVisible();
+  await railLink('Settings').click();
+  await expect.element(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  expect(target.querySelector('header .freshness')).toBeNull();
+});
+
 it('keeps a long repository name inside 320 CSS px', async () => {
   await page.viewport(320, 640);
   const name = 'catalog'.repeat(9).slice(0, 60);
