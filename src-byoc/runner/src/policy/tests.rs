@@ -72,6 +72,7 @@ fn role_decisions() {
         (Role::Planner, write("/workspace/a"), false),
         (Role::Implementer, write("/workspace/../etc/passwd"), false),
         (Role::Implementer, write("/workspace/../workspace/a"), false),
+        (Role::Implementer, write("/x/../workspace/a"), false),
         (Role::Implementer, write("/workspacex/a"), false),
         (Role::Implementer, write("/loadout/a"), false),
         (Role::Implementer, write("src/a.rs"), false),

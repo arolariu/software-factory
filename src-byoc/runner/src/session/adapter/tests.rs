@@ -1,29 +1,36 @@
 use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, RwLock},
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use copilot_sdk::{
-    PermissionRequestData,
+    McpServerConfig, PermissionRequestData,
     hooks::{HookContext, HookEvent, HookOutput, PreToolUseInput, SessionHooks},
     session_events::{
         PermissionRequest, PermissionRequestCustomTool, PermissionRequestMcp,
         PermissionRequestRead, PermissionRequestShell, PermissionRequestUrl,
         PermissionRequestWrite, PermissionWriteFileContent, PermissionWriteFileEdit,
+        SessionEventType,
     },
     types::SessionId,
 };
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
-use super::{Handlers, answer, create_options, permissions, resume_options, wait_for_tools};
+use super::{
+    Handlers, ToolWaitEvent, answer, create_options, is_tools_event, permissions, resume_options,
+    settled_tools_until, wait_for_tools,
+};
 use crate::{
     factory_tools::{
         FactoryTool, ForwardError, Question, QuestionError, QuestionSink, ToolForwarder,
     },
     gate::{Blocked, ToolGate},
     policy::{Decision, Permission, Role},
-    session::{LoadoutSpec, SessionSpec, plan_session},
+    session::{LoadoutSpec, McpServerSpec, McpTransport, SessionSpec, plan_session},
     token::{SecretToken, TokenError, TokenReason, TokenSource},
 };
 
@@ -194,6 +201,37 @@ fn maps_what_it_cannot_read_to_other() {
         assert_eq!(
             permissions(&asked(request.clone())),
             [Permission::Other],
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn denies_writes_and_reads_with_missing_or_unreadable_primary_or_resolved_paths() {
+    let gate = ToolGate::new(Role::Implementer, vec![], vec![]);
+    let readable_edit = json!({
+        "before": {"path": "/workspace/notes.md", "content": ""},
+        "after": {"path": "/workspace/notes.md", "content": "updated"},
+    });
+    for request in [
+        // Write missing `fileName` even when `fileEdits` are readable.
+        json!({"kind": "write", "fileEdits": [readable_edit]}),
+        // Write with non-string `fileName` even when `fileEdits` are readable.
+        json!({"kind": "write", "fileName": 7, "fileEdits": [readable_edit]}),
+        // Write with `resolvedPath` alone (missing `fileName`).
+        json!({"kind": "write", "resolvedPath": "/workspace/notes.md"}),
+        // Read with `resolvedPath` alone (missing `path`).
+        json!({"kind": "read", "resolvedPath": "/workspace/notes.md"}),
+        // Write with a non-string `resolvedPath`.
+        json!({"kind": "write", "fileName": "/workspace/notes.md", "resolvedPath": 42}),
+        // Read with a non-string `resolvedPath`.
+        json!({"kind": "read", "path": "/workspace/notes.md", "resolvedPath": 42}),
+    ] {
+        let data = asked(request.clone());
+        assert_eq!(permissions(&data), [Permission::Other], "{request}");
+        assert_eq!(
+            answer(Role::Implementer, &data, &gate),
+            Decision::Deny("the role's policy doesn't allow this".to_owned()),
             "{request}"
         );
     }
@@ -376,9 +414,9 @@ fn pre_tool_use(tool_name: &str) -> HookEvent {
 
 #[tokio::test]
 async fn proofs_can_replace_the_hooks_of_created_and_resumed_sessions() {
-    let failing: Arc<dyn SessionHooks> = Arc::new(LetEverythingThrough);
-    for installed in installed_hooks(&handlers(Some(Arc::clone(&failing)))) {
-        assert!(Arc::ptr_eq(&installed, &failing));
+    let replacement: Arc<dyn SessionHooks> = Arc::new(LetEverythingThrough);
+    for installed in installed_hooks(&handlers(Some(Arc::clone(&replacement)))) {
+        assert!(Arc::ptr_eq(&installed, &replacement));
     }
 
     // Without a replacement, the hooks are `LoadoutHooks` on the session's own gate.
@@ -393,6 +431,124 @@ async fn proofs_can_replace_the_hooks_of_created_and_resumed_sessions() {
         };
         assert_eq!(output.permission_decision.as_deref(), Some("deny"));
     }
+}
+
+#[test]
+fn create_and_resume_options_apply_the_plan_security_settings() {
+    let plan = plan_session(&SessionSpec {
+        session_id: "session-42".to_owned(),
+        role: Role::Implementer,
+        model: Some("gpt-5.4".to_owned()),
+        reasoning_effort: Some("high".to_owned()),
+        instructions: "Follow the repository guidelines.".to_owned(),
+        loadout: LoadoutSpec {
+            mcp_servers: vec![
+                McpServerSpec {
+                    key: "local-docs".to_owned(),
+                    transport: McpTransport::Local {
+                        command: "npx".to_owned(),
+                        args: vec!["-y".to_owned(), "@example/docs-mcp".to_owned()],
+                        env: BTreeMap::from([(
+                            "API_KEY".to_owned(),
+                            Zeroizing::new("local-secret".to_owned()),
+                        )]),
+                    },
+                    tools: vec!["search".to_owned()],
+                },
+                McpServerSpec {
+                    key: "remote-api".to_owned(),
+                    transport: McpTransport::Http {
+                        url: "https://mcp.example.com".to_owned(),
+                        headers: BTreeMap::from([(
+                            "Authorization".to_owned(),
+                            Zeroizing::new("Bearer remote-secret".to_owned()),
+                        )]),
+                    },
+                    tools: vec!["lookup".to_owned(), "list".to_owned()],
+                },
+            ],
+            pinned: vec![],
+        },
+    });
+    let handlers = handlers(None);
+    let create = create_options(&plan, &handlers);
+    let resume = resume_options(&plan, &handlers);
+
+    macro_rules! assert_plan_applied {
+        ($options:expr) => {{
+            let options = &$options;
+            assert_eq!(options.enable_config_discovery, Some(false));
+            assert_eq!(options.instructions.skip_custom_instructions, Some(false));
+            assert_eq!(options.skills.enabled, Some(true));
+            assert_eq!(
+                options.skills.directories,
+                Some(vec![PathBuf::from("/loadout/skills")])
+            );
+            assert_eq!(options.working_directory, Some(PathBuf::from("/workspace")));
+
+            let servers = options.mcp.servers.as_ref().expect("mcp servers");
+            assert_eq!(servers.len(), 2);
+            match servers.get("local-docs") {
+                Some(McpServerConfig::Stdio(stdio)) => {
+                    assert_eq!(stdio.command, "npx");
+                    assert_eq!(stdio.args, vec!["-y", "@example/docs-mcp"]);
+                    assert_eq!(stdio.tools, Some(vec!["search".to_owned()]));
+                    assert_eq!(
+                        stdio.env,
+                        HashMap::from([("API_KEY".to_owned(), "local-secret".to_owned())])
+                    );
+                }
+                other => panic!("expected stdio server for local-docs, got {other:?}"),
+            }
+            match servers.get("remote-api") {
+                Some(McpServerConfig::Http(http)) => {
+                    assert_eq!(http.url, "https://mcp.example.com");
+                    assert_eq!(
+                        http.tools,
+                        Some(vec!["lookup".to_owned(), "list".to_owned()])
+                    );
+                    assert_eq!(
+                        http.headers,
+                        HashMap::from([(
+                            "Authorization".to_owned(),
+                            "Bearer remote-secret".to_owned(),
+                        )])
+                    );
+                }
+                other => panic!("expected http server for remote-api, got {other:?}"),
+            }
+
+            assert_eq!(
+                options.tools.available_tools.as_deref(),
+                Some(plan.available_tools.as_slice())
+            );
+            let definition_names: Vec<&str> = options
+                .tools
+                .definitions
+                .as_deref()
+                .expect("client tool definitions")
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect();
+            let expected_names: Vec<&str> =
+                plan.client_tools.iter().map(|tool| tool.name()).collect();
+            assert_eq!(definition_names, expected_names);
+
+            let system_message = options.system_message.as_ref().expect("system message");
+            assert_eq!(system_message.mode.as_deref(), Some("append"));
+            assert_eq!(
+                system_message.content.as_deref(),
+                Some(plan.system_append.as_str())
+            );
+
+            assert_eq!(options.model, plan.model);
+            assert_eq!(options.inference.reasoning_effort, plan.reasoning_effort);
+        }};
+    }
+
+    assert_plan_applied!(create);
+    assert_plan_applied!(resume);
+    assert_eq!(resume.continue_pending_work, Some(true));
 }
 
 fn missing(tool: &str) -> Blocked {
@@ -416,4 +572,113 @@ fn a_new_session_waits_only_while_pinned_tools_are_missing() {
     };
     assert!(!wait_for_tools(std::slice::from_ref(&changed)));
     assert!(!wait_for_tools(&[missing("fetch"), changed]));
+}
+
+#[test]
+fn recognizes_every_tool_change_event() {
+    for event in [
+        SessionEventType::SessionToolsUpdated,
+        SessionEventType::SessionMcpServerToolsLoaded,
+        SessionEventType::McpToolsListChanged,
+        SessionEventType::SessionMcpServersLoaded,
+        SessionEventType::SessionMcpServerRemoved,
+    ] {
+        assert!(is_tools_event(&event), "{event:?}");
+    }
+    for event in [
+        SessionEventType::SessionIdle,
+        SessionEventType::SessionStart,
+    ] {
+        assert!(!is_tools_event(&event), "{event:?}");
+    }
+}
+
+#[tokio::test]
+async fn settled_tools_reobserves_on_mcp_events_and_lag() {
+    for trigger in [
+        ToolWaitEvent::Event(SessionEventType::SessionToolsUpdated),
+        ToolWaitEvent::Event(SessionEventType::SessionMcpServerToolsLoaded),
+        ToolWaitEvent::Event(SessionEventType::McpToolsListChanged),
+        ToolWaitEvent::Event(SessionEventType::SessionMcpServersLoaded),
+        ToolWaitEvent::Event(SessionEventType::SessionMcpServerRemoved),
+        ToolWaitEvent::Lagged,
+    ] {
+        let mut observations = VecDeque::from([vec![missing("search")], vec![]]);
+        let mut events =
+            VecDeque::from([ToolWaitEvent::Event(SessionEventType::SessionIdle), trigger]);
+        let mut observe_calls = 0usize;
+        let result = settled_tools_until(
+            Duration::from_secs(5),
+            async || {
+                observe_calls += 1;
+                Ok(observations.pop_front().unwrap_or_default())
+            },
+            async || events.pop_front().unwrap_or(ToolWaitEvent::Closed),
+        )
+        .await
+        .expect("re-observation should succeed");
+        assert!(result.is_empty());
+        assert_eq!(observe_calls, 2);
+    }
+}
+
+#[tokio::test]
+async fn settled_tools_observes_once_more_at_the_deadline() {
+    let mut observe_calls = 0usize;
+    let result = settled_tools_until(
+        Duration::from_millis(20),
+        async || {
+            observe_calls += 1;
+            if observe_calls == 1 {
+                Ok(vec![missing("search")])
+            } else {
+                Ok(vec![])
+            }
+        },
+        async || std::future::pending::<ToolWaitEvent>().await,
+    )
+    .await
+    .expect("final observation at deadline should succeed");
+    assert!(result.is_empty());
+    assert_eq!(observe_calls, 2);
+}
+
+#[tokio::test]
+async fn settled_tools_stops_immediately_on_changed_definition_or_closed_stream() {
+    let changed = Blocked::DefinitionChanged {
+        server: "docs".to_owned(),
+        tool: "search".to_owned(),
+    };
+    let mut observe_calls = 0usize;
+    let mut event_calls = 0usize;
+    let result = settled_tools_until(
+        Duration::from_secs(5),
+        async || {
+            observe_calls += 1;
+            Ok(vec![changed.clone()])
+        },
+        async || {
+            event_calls += 1;
+            std::future::pending::<ToolWaitEvent>().await
+        },
+    )
+    .await
+    .expect("changed definition should return immediately");
+    assert_eq!(result, vec![changed]);
+    assert_eq!(observe_calls, 1);
+    assert_eq!(event_calls, 0);
+
+    let mut observe_calls = 0usize;
+    let result = settled_tools_until(
+        Duration::from_secs(5),
+        async || {
+            observe_calls += 1;
+            Ok(vec![missing("search")])
+        },
+        async || ToolWaitEvent::Closed,
+    )
+    .await
+    .expect("closed stream should return last mismatches");
+    assert_eq!(result, vec![missing("search")]);
+    assert_eq!(observe_calls, 1);
 }

@@ -274,26 +274,66 @@ async fn start_session(
     Ok(session)
 }
 
+enum ToolWaitEvent {
+    Event(SessionEventType),
+    Lagged,
+    Closed,
+}
+
+/// Whether `event` indicates that the session's available tools or MCP server tool lists may have
+/// changed.
+fn is_tools_event(event: &SessionEventType) -> bool {
+    matches!(
+        event,
+        SessionEventType::SessionToolsUpdated
+            | SessionEventType::SessionMcpServerToolsLoaded
+            | SessionEventType::McpToolsListChanged
+            | SessionEventType::SessionMcpServersLoaded
+            | SessionEventType::SessionMcpServerRemoved
+    )
+}
+
 /// Observes a new session's tools, and returns the pins that they don't match. While the only
-/// mismatches are missing pinned tools, it observes them again at each of the runtime's updates,
-/// for up to [`MCP_READY_WITHIN`].
+/// mismatches are missing pinned tools, it observes them again at each tool-change or lag event,
+/// for up to [`MCP_READY_WITHIN`], and once more if the deadline expires.
 async fn settled_tools(
     session: &Session,
     gate: &RwLock<ToolGate>,
     events: &mut EventSubscription,
 ) -> Result<Vec<Blocked>, AdapterError> {
-    let deadline = Instant::now() + MCP_READY_WITHIN;
-    let mut mismatches = observe_tools(session, gate).await?;
-    while wait_for_tools(&mismatches) {
-        match timeout_at(deadline, events.recv()).await {
-            Ok(Ok(event)) if event.parsed_type() == SessionEventType::SessionToolsUpdated => {}
-            Ok(Ok(_)) => continue,
+    settled_tools_until(
+        MCP_READY_WITHIN,
+        async || observe_tools(session, gate).await,
+        async || match events.recv().await {
+            Ok(event) => ToolWaitEvent::Event(event.parsed_type()),
             // Events were dropped, and an update may have been one of them.
-            Ok(Err(error)) if matches!(error.kind(), RecvErrorKind::Lagged(_)) => {}
-            // The session ended, or the deadline passed.
-            Ok(Err(_)) | Err(_) => break,
+            Err(error) if matches!(error.kind(), RecvErrorKind::Lagged(_)) => ToolWaitEvent::Lagged,
+            Err(_) => ToolWaitEvent::Closed,
+        },
+    )
+    .await
+}
+
+async fn settled_tools_until<Observe, NextEvent>(
+    within: Duration,
+    mut observe: Observe,
+    mut next_event: NextEvent,
+) -> Result<Vec<Blocked>, AdapterError>
+where
+    Observe: AsyncFnMut() -> Result<Vec<Blocked>, AdapterError>,
+    NextEvent: AsyncFnMut() -> ToolWaitEvent,
+{
+    let deadline = Instant::now() + within;
+    let mut mismatches = observe().await?;
+    while wait_for_tools(&mismatches) {
+        match timeout_at(deadline, next_event()).await {
+            Ok(ToolWaitEvent::Event(ref event)) if is_tools_event(event) => {}
+            Ok(ToolWaitEvent::Event(_)) => continue,
+            Ok(ToolWaitEvent::Lagged) => {}
+            Ok(ToolWaitEvent::Closed) => break,
+            Err(_) => return observe().await,
         }
-        mismatches = observe_tools(session, gate).await?;
+        mismatches = observe().await?;
     }
     Ok(mismatches)
 }
@@ -314,7 +354,7 @@ fn watch_tools(session: Weak<Session>, gate: Arc<RwLock<ToolGate>>, mut events: 
     tokio::spawn(async move {
         loop {
             match events.recv().await {
-                Ok(event) if event.parsed_type() == SessionEventType::SessionToolsUpdated => {}
+                Ok(event) if is_tools_event(&event.parsed_type()) => {}
                 Ok(_) => continue,
                 // Events were dropped, and an update may have been one of them.
                 Err(error) if matches!(error.kind(), RecvErrorKind::Lagged(_)) => {}
@@ -563,27 +603,34 @@ fn answer(role: Role, data: &PermissionRequestData, gate: &ToolGate) -> Decision
 /// all be allowed. A read or a write asks for the path it names and, when the runtime resolved
 /// the path, for the file that it really is, after links. A write also asks for every path that
 /// its file edits name, so both ends of a move and every file of a patch are checked. A request
-/// that it can't read, file edits included, and a move whose file edits don't name both of its
-/// ends, ask for [`Permission::Other`].
+/// that it can't read — including missing or unreadable primary or resolved paths, or unreadable
+/// file edits — and a move whose file edits don't name both of its ends, ask for
+/// [`Permission::Other`].
 ///
 /// `data` is what copilot-sdk gives the permission handler: the request's own fields, with the
 /// whole `permission.requested` event, which holds the request as `permissionRequest`, in `extra`.
 fn permissions(data: &PermissionRequestData) -> Vec<Permission> {
     let request = data.extra.get("permissionRequest").unwrap_or(&data.extra);
     let text = |key: &str| request.get(key).and_then(Value::as_str).map(str::to_owned);
-    let paths = |key: &str| [text(key), text("resolvedPath")].into_iter().flatten();
     let asked: Vec<Permission> = match data.kind {
         Some(PermissionRequestKind::Shell) => vec![Permission::Shell],
-        Some(PermissionRequestKind::Write) => match edited_paths(request) {
-            Some(edited) => paths("fileName")
-                .chain(edited)
-                .map(|path| Permission::Write { path })
+        Some(PermissionRequestKind::Write) => {
+            match (required_paths(request, "fileName"), edited_paths(request)) {
+                (Some(paths), Some(edited)) => paths
+                    .into_iter()
+                    .chain(edited)
+                    .map(|path| Permission::Write { path })
+                    .collect(),
+                _ => vec![Permission::Other],
+            }
+        }
+        Some(PermissionRequestKind::Read) => match required_paths(request, "path") {
+            Some(paths) => paths
+                .into_iter()
+                .map(|path| Permission::Read { path })
                 .collect(),
             None => vec![Permission::Other],
         },
-        Some(PermissionRequestKind::Read) => paths("path")
-            .map(|path| Permission::Read { path })
-            .collect(),
         Some(PermissionRequestKind::Mcp) => text("serverName")
             .zip(text("toolName"))
             .map(|(server, tool)| Permission::Mcp {
@@ -602,6 +649,17 @@ fn permissions(data: &PermissionRequestData) -> Vec<Permission> {
         vec![Permission::Other]
     } else {
         asked
+    }
+}
+
+/// The primary path under `key`, and `resolvedPath` when present. `None` when the primary path
+/// isn't a string or when `resolvedPath` is present and neither null nor a string.
+fn required_paths(request: &Value, key: &str) -> Option<Vec<String>> {
+    let primary = request.get(key).and_then(Value::as_str)?.to_owned();
+    match request.get("resolvedPath") {
+        None | Some(Value::Null) => Some(vec![primary]),
+        Some(Value::String(resolved)) => Some(vec![primary, resolved.clone()]),
+        Some(_) => None,
     }
 }
 
