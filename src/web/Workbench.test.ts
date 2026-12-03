@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import Workbench from './Workbench.svelte';
+import { shellContext } from './shell/context.js';
 import './portal.css';
 
 let target: HTMLDivElement;
@@ -783,6 +784,62 @@ it('retains the snapshot after a transient list failure but clears it on a late 
   expect(target.textContent).not.toContain('Document startup');
 });
 
+it('reports synced, stale, unavailable, and null freshness to the shell', async () => {
+  const reportFreshness = vi.fn();
+  let mode: 'current' | 'stale' | 'fail' = 'current';
+  history.replaceState(null, '', '/connections/r.1/issues?state=open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (/\/runs\?/.test(url)) return Response.json({ items: [runRow], nextCursor: null });
+    if (url.endsWith('?state=open')) {
+      if (mode === 'fail') return new Response(null, { status: 502 });
+      return Response.json({ ...snapshot([issue]), freshness: mode });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  app = mount(Workbench, { target, context: shellContext({ reportFreshness }) });
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'synced', at: '2026-11-26T22:00:00.000Z' }));
+  mode = 'stale';
+  await press('Refresh list');
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'stale', since: '2026-11-26T22:00:00.000Z' }));
+  await page.getByRole('link', { name: 'Active runs' }).click();
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith(null));
+  await unmount(app);
+  app = undefined;
+
+  reportFreshness.mockClear();
+  mode = 'fail';
+  history.replaceState(null, '', '/connections/r.1/issues?state=open');
+  app = mount(Workbench, { target, context: shellContext({ reportFreshness }) });
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'unavailable' }));
+});
+
+it('moves through issues with J and K, and Esc closes the open one', async () => {
+  const second = { ...issue, key: '43', title: 'Index search' };
+  browse('/connections/r.1/issues?state=open', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue, second]));
+    if (url.endsWith('/issues/43')) return Response.json({
+      issue: second, description: { format: 'text', content: 'Build an index' }, comments: [], task: null,
+    });
+    return new Response(null, { status: 404 });
+  });
+  const firstBtn = page.getByRole('button', { name: 'Document startup' });
+  const secondBtn = page.getByRole('button', { name: 'Index search' });
+  await expect.element(firstBtn).toBeVisible();
+  (firstBtn.element() as HTMLElement).focus();
+  await userEvent.keyboard('j');
+  await expect.element(secondBtn).toHaveFocus();
+  await userEvent.keyboard(' ');
+  await expect.element(secondBtn).toHaveAttribute('aria-expanded', 'true');
+  await expect.element(page.getByText('Build an index')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(secondBtn).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(secondBtn).toHaveFocus();
+  await userEvent.keyboard('k');
+  await expect.element(firstBtn).toHaveFocus();
+});
+
 it('keeps Sync tracking when switching repository panes with the keyboard', async () => {
   const receipt = Promise.withResolvers<Response>();
   browse('/', (url) => {
@@ -929,6 +986,55 @@ it('drops an old repository list after back navigation and handles a failed Sync
   expect(target.textContent).not.toContain('Previous repository result');
   await press('Sync');
   await vi.waitFor(() => expect(target.textContent).toContain('Sync could not be checked'));
+});
+
+it('tells the shell about each view it moves to', async () => {
+  const seen: string[] = [];
+  history.replaceState(null, '', '/connections/r.1/issues?state=open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (/^\/api\/connections\/r\.1\/runs\?/.test(url)) return runsUnavailable();
+    return Response.json(snapshot([]));
+  }));
+  app = mount(Workbench, { target, context: shellContext({ locationChanged: () => seen.push(`${location.pathname}${location.search}`) }) });
+  const pulls = page.getByRole('link', { name: 'Active PRs' });
+  await pulls.click();
+  await expect.element(pulls).toHaveAttribute('aria-current', 'page');
+  expect(seen).toEqual(['/connections/r.1/pull-requests?state=active']);
+});
+
+it('titles the page by its view', async () => {
+  const connections = Promise.withResolvers<Response>();
+  browse('/connections/r.1/issues?state=open', (url) => url === '/api/connections' ? connections.promise : Response.json(snapshot([])),
+    () => Response.json({ items: [], nextCursor: null }));
+  const title = page.getByRole('heading', { level: 1 });
+  await expect.element(title).toHaveTextContent('Issues');
+  await expect.element(page.getByText('All repositories', { exact: true })).toBeVisible();
+  connections.resolve(Response.json({ items: [repo] }));
+  await expect.element(page.getByText('All repositories · showing Factory', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Manage connections' })).not.toBeInTheDocument();
+  await page.getByRole('link', { name: 'Active PRs' }).click();
+  await expect.element(title).toHaveTextContent('Pull requests');
+  await page.getByRole('link', { name: 'Active runs' }).click();
+  await expect.element(title).toHaveTextContent('Active runs');
+});
+
+it('hides the repository tabs and opens the scoped repository', async () => {
+  const connections = [{ ...repo, id: 'a', repoId: 'ra', name: 'catalog-api' }, { ...repo, id: 'b:1', repoId: 'rb', name: 'web-portal' }];
+  const reads: string[] = [];
+  history.replaceState(null, '', '/');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    reads.push(url);
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (/^\/api\/connections\/[^/]+\/runs\?/.test(url)) return runsUnavailable();
+    return Response.json(snapshot([issue]));
+  }));
+  app = mount(Workbench, { target, context: shellContext({ scope: 'rb', scopeName: 'web-portal' }) });
+  await expect.element(page.getByText('Document startup')).toBeVisible();
+  expect(reads).toContain('/api/connections/b%3A1/issues?state=open');
+  expect(reads).not.toContain('/api/connections/a/issues?state=open');
+  expect(target.querySelector('nav[aria-label="Repositories"]')).toBeNull();
+  await expect.element(page.getByText('web-portal only', { exact: true })).toBeVisible();
 });
 
 it('does not show an empty repo when access cannot be verified', async () => {

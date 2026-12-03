@@ -23,6 +23,8 @@ interface Options extends Transport {
   now?: () => number;
 }
 
+const connectionAccess = { valid: 'checked', unverified: 'unchecked', denied: 'denied' } as const;
+
 export function createIdentity({ db, vault, origin, registry, redeem, refresh, now = Date.now }: Options) {
   const inFlight = new Map<string, Promise<Tokens>>();
   const store = createIdentityStore({ db, registry, now });
@@ -301,13 +303,22 @@ export function createIdentity({ db, vault, origin, registry, redeem, refresh, n
       };
     },
     markConnectionVerified: store.markConnectionVerified,
+    // When the connection's access was last verified for its current generation; null if it never was, or it's denied.
+    accessCheckedAt(connectionId: string, requester: Requester): number | null {
+      const row = getConnection(connectionId, requester.id);
+      if (!row || row.verified_generation !== row.generation || row.denied_at !== null) return null;
+      return row.access_verified_at;
+    },
     connections(requester: Requester): ApiDto<'connections'> {
       return {
-        items: store.listConnections(requester.id).map((row) => ({
-          id: row.id, repoId: row.repo_id, name: row.name || row.canonical_url, provider: row.provider, host: row.canonical_host,
-          repositoryUrl: row.canonical_url, accountLabel: row.display_name || row.identity_id,
-          state: store.readGrant(row.id, requester) === 'denied' ? 'needs_auth' : 'connected',
-        })),
+        items: store.listConnections(requester.id).map((row) => {
+          const grant = store.readGrant(row.id, requester);
+          return {
+            id: row.id, repoId: row.repo_id, name: row.name || row.canonical_url, provider: row.provider, host: row.canonical_host,
+            repositoryUrl: row.canonical_url, accountLabel: row.display_name || row.identity_id,
+            state: grant === 'denied' ? 'needs_auth' : 'connected', access: connectionAccess[grant],
+          };
+        }),
       };
     },
     markConnectionDenied: store.markConnectionDenied,

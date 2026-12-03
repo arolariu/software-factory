@@ -28,6 +28,7 @@ export interface PortalModules {
   };
   repositories: {
     connections: Read<'connections'>;
+    checkAccess: Read<'connections', [string | null]>;
     issues: Read<'issues', [string, ApiDto<'issueQuery'>]>;
     issue: Read<'issue', [string, string, ApiDto<'issueDetailQuery'>]>;
     pullRequests: Read<'pullRequests', [string, ApiDto<'prQuery'>]>;

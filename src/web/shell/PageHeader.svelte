@@ -1,0 +1,20 @@
+<script lang="ts">
+  import type { Snippet } from 'svelte';
+
+  const { title, context, controls, actions }: { title: string; context?: string; controls?: Snippet; actions?: Snippet } = $props();
+</script>
+
+<div class="page-header">
+  <h1>{title}</h1>
+  {#if controls}<div class="controls">{@render controls()}</div>{/if}
+  {#if context}<p class="context">{context}</p>{/if}
+  {#if actions}<div class="actions">{@render actions()}</div>{/if}
+</div>
+
+<style>
+  .page-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); margin-block-end: var(--space-4); }
+  h1 { margin: 0; font-size: var(--text-title); font-weight: 680; line-height: 1.25; letter-spacing: -.02em; }
+  .controls, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+  .context { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+  .actions { margin-inline-start: auto; }
+</style>

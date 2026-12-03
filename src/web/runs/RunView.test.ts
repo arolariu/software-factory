@@ -134,7 +134,7 @@ function visible() {
 
 it('approves the shown revision', async () => {
   const { posts } = show([awaiting(2)]);
-  await expect.element(page.getByRole('heading', { name: '#42 Fix pagination on large imports' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { level: 2, name: '#42 Fix pagination on large imports' })).toBeVisible();
   await expectState('Factory-managed', 'Awaiting your approval', 'decision');
   await expect.element(page.getByText('41.2 credits')).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Plan v2 (v1: changes requested)' })).toBeVisible();
@@ -235,6 +235,7 @@ it('retries a piece and a review', async () => {
   ] })]);
   const pieces = page.getByRole('list', { name: 'Pieces' });
   await expect.element(pieces).toBeVisible();
+  await expect.element(page.getByRole('heading', { level: 3, name: 'Pieces' })).toBeVisible();
   expect(lines(pieces.getByRole('listitem').elements())).toEqual([
     '#57 Page cursor encoding Failed Retry piece',
     '#58 Import batching In review PR #62 round 1 of 2 Checks awaiting approval Retry review',

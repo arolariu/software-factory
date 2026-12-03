@@ -11,6 +11,10 @@
   import { reasonText } from './runs/labels.js';
   import RunLaunch from './runs/RunLaunch.svelte';
   import { readRuns } from './runs/run-api.js';
+  import { useShell } from './shell/context.js';
+  import { listKeys } from './shell/keys.js';
+  import PageHeader from './shell/PageHeader.svelte';
+  import { viewTitles } from './shell/routes.js';
 
   type Connection = ApiDto<'connections'>['items'][number];
   type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;
@@ -48,8 +52,25 @@
   const viewVersion = requestVersion();
   const origins: Record<string, string> = { mine: 'Mine', other: 'Others', factory: 'Factory', unknown: 'Unknown origin' };
   const lifetime = new AbortController();
+  const shell = useShell();
+  // The scoped repository's name; null under All, or while the shell can't name the scope.
+  const scopeName = $derived(shell.scope === null ? null : shell.scopeName);
+
+  $effect(() => {
+    if (kind === 'runs') shell.reportFreshness(null);
+    else if (snapshot?.fetchedAt) {
+      shell.reportFreshness(snapshot.freshness === 'stale'
+        ? { kind: 'stale', since: snapshot.fetchedAt }
+        : { kind: 'synced', at: snapshot.fetchedAt });
+    } else if (snapshot?.freshness === 'unavailable' || (!snapshot && alert)) {
+      shell.reportFreshness({ kind: 'unavailable' });
+    } else {
+      shell.reportFreshness(null);
+    }
+    return () => shell.reportFreshness(null);
+  });
   const problems: Record<string, string> = {
-    AUTH_REQUIRED: 'Signed out. Use Setup and settings to sign in.',
+    AUTH_REQUIRED: 'Signed out. Use Settings to sign in.',
     ACCESS_DENIED: 'Repository access was denied. Reconnect it in Settings.',
     ACCESS_UNVERIFIED: 'Repository access could not be verified. Try Sync to check it again.',
     SNAPSHOT_CHANGED: 'The snapshot changed. Refresh the list to continue.',
@@ -138,7 +159,8 @@
   }
 
   function selectView() {
-    selected = view.id ? repos.find((repo) => encodeURIComponent(repo.id) === view.id) : repos[0];
+    selected = view.id ? repos.find((repo) => encodeURIComponent(repo.id) === view.id)
+      : repos.find((repo) => repo.repoId === shell.scope) ?? repos[0];
     viewVersion.next();
     listVersion.next();
     closeDetail();
@@ -172,6 +194,7 @@
     const link = event.currentTarget as HTMLAnchorElement;
     const url = new URL(link.href);
     history.pushState(null, '', url);
+    shell.locationChanged();
     rememberView(url);
     view = readLocation(url);
     selectView();
@@ -263,15 +286,10 @@
   {:else}<div class="description">{@html providerMarkup(body)}</div>{/if}
 {/snippet}
 
-<section class="workbench sheet" aria-labelledby="repository-heading">
-  <div class="heading">
-    <div>
-      <h2 class="sheet-title" id="repository-heading">Repositories</h2>
-      <p class="muted">Triage issues and review pull requests across your connected repositories.</p>
-    </div>
-    <a class="control-link" href="/settings/factory">Manage connections</a>
-  </div>
-  {#if repos.length}
+<PageHeader title={viewTitles[kind]}
+  context={scopeName !== null ? `${scopeName} only` : selected ? `All repositories · showing ${selected.name}` : 'All repositories'} />
+<section class="workbench sheet">
+  {#if repos.length && scopeName === null}
     <nav aria-label="Repositories" class="repos">
       {#each repos as repo (repo.id)}
         <a onclick={navigate} href={`${repoPath(repo.id)}/issues?state=open`} aria-current={repo.id === selected?.id ? 'page' : undefined}>
@@ -321,13 +339,13 @@
         {#if kind === 'issues'}<span>Author</span><span>Opened</span><span>Assigned to</span>
         {:else}<span>Branch</span><span>Details</span><span>Checks</span>{/if}
       </div>
-      <ul class="records compact-list" aria-label="Repository records">
+      <ul class="records compact-list" aria-label="Repository records" use:listKeys>
         {#each snapshot.items as row (row.key)}
           <li class:expanded={expanded === row.key}>
             <div class="row" class:issue-columns={kind === 'issues'}>
               <span class="record-ref" id={`${uid}-ref-${row.key}`}>{`#${row.key}`}</span>
               {#if 'sourceBranch' in row}
-                <a class="pr-title" href={row.url} target="_blank" rel="noreferrer">{row.title}</a>
+                <a class="pr-title" data-row-primary href={row.url} target="_blank" rel="noreferrer">{row.title}</a>
                 <span class="meta">{`${row.sourceBranch} to ${row.targetBranch}`}</span>
                 <div class="badges">
                   <span class="chip">{origins[row.origin]}</span>
@@ -337,7 +355,7 @@
                 <span class="meta" data-numeric>{row.checks?.total == null ? 'Checks unavailable' : row.checks.total === 0 ? 'No checks' : `${row.checks.passed}/${row.checks.total} passed`}</span>
               {:else}
                 {@const block = runBlock(row)}
-                <button class="title" type="button" aria-expanded={expanded === row.key} onclick={() => void openIssue(repo, row.key)}>
+                <button class="title" data-row-primary type="button" aria-expanded={expanded === row.key} onclick={() => void openIssue(repo, row.key)}>
                   <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
                   <span id={`${uid}-issue-${row.key}`}>{row.title}</span>
                 </button>
@@ -410,8 +428,7 @@
 </section>
 
 <style>
-  .heading, .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: .8rem var(--space-4); border-bottom: 1px solid var(--line); }
-  .heading p { margin: .25rem 0 0; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: .8rem var(--space-4); border-bottom: 1px solid var(--line); }
   nav, .actions, .badges { display: flex; flex-wrap: wrap; gap: .3rem .5rem; align-items: center; }
   .repos { padding: .5rem var(--space-4); background: var(--quiet); border-bottom: 1px solid var(--line); }
   nav a { display: inline-flex; gap: .4rem; align-items: center; padding: .35rem .55rem; min-height: var(--control); color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }

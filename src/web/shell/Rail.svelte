@@ -1,0 +1,96 @@
+<script lang="ts">
+  import type { ApiDto } from '../../shared/api/schemas.js';
+  import When from '../format/When.svelte';
+  import { icons } from './icons.js';
+  import { railEntries, type RailEntry, type RailId, type Route } from './routes.js';
+
+  const { route, hrefs, build, open, onClose, summary = null }: {
+    route: Route; hrefs: Record<RailId, string>; build: ApiDto<'build'> | null; open: boolean; onClose: () => void; summary?: string | null;
+  } = $props();
+  const uid = $props.id();
+  const work = railEntries.filter((entry) => entry.group === 'work');
+  const factory = railEntries.filter((entry) => entry.group === 'factory');
+  let rail: HTMLDivElement;
+
+  $effect(() => {
+    if (open) rail.querySelector<HTMLElement>('nav a')?.focus();
+  });
+</script>
+
+<svelte:window onkeydown={(event) => { if (open && event.key === 'Escape') onClose(); }} />
+
+{#snippet link({ id, label, icon }: RailEntry)}
+  <li>
+    <a href={hrefs[id]} aria-current={route.rail === id ? 'page' : undefined}>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons[icon]} vector-effect="non-scaling-stroke" /></svg>
+      {label}
+    </a>
+  </li>
+{/snippet}
+
+<div id="rail" class="rail" class:open bind:this={rail}>
+  <div class="brand"><span class="mark" aria-hidden="true">SF</span>Software Factory</div>
+  <nav aria-label="Factory">
+    <ul>
+      {#each work as entry (entry.id)}{@render link(entry)}{/each}
+    </ul>
+    <p class="group" id={`${uid}-factory`}>Factory</p>
+    <ul aria-labelledby={`${uid}-factory`}>
+      {#each factory as entry (entry.id)}{@render link(entry)}{/each}
+    </ul>
+  </nav>
+  <footer>
+    <span class="build-label">Build provenance</span>
+    <div class="build-details">
+      {#if build?.revision && build.runUrl}
+        <a href={`https://github.com/arolariu/software-factory/commit/${build.revision}`}>{build.revision.slice(0, 7)}</a>
+      {:else if build?.revision}
+        <span>{build.revision.slice(0, 7)}</span>
+      {/if}
+      {#if build?.builtAt && build.runUrl}
+        <a href={build.runUrl}><When at={build.builtAt} ago /></a>
+      {:else if build?.builtAt}
+        <When at={build.builtAt} ago />
+      {:else}
+        <span>Build provenance unavailable</span>
+      {/if}
+    </div>
+    {#if summary}<p class="summary">{summary}</p>{/if}
+  </footer>
+</div>
+{#if open}<div class="backdrop" aria-hidden="true" onclick={onClose}></div>{/if}
+
+<style>
+  .rail {
+    grid-row: 1 / -1;
+    position: sticky;
+    inset-block-start: 0;
+    display: flex;
+    flex-direction: column;
+    block-size: 100dvh;
+    overflow-y: auto;
+    padding: 10px var(--space-3);
+    background: var(--rail);
+    border-inline-end: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; margin-block-end: 10px; padding-inline: var(--space-2); font-size: var(--text-section); font-weight: 700; }
+  .mark { display: grid; place-items: center; inline-size: 24px; block-size: 24px; border-radius: var(--radius); background: var(--action); color: var(--surface); font-size: var(--text-label); }
+  ul { margin: 0; padding: 0; list-style: none; }
+  nav a { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; padding-inline: var(--space-3); border-radius: var(--radius); color: var(--ink); text-decoration: none; transition: background-color var(--motion); }
+  nav a:hover { background: var(--selection); }
+  nav a[aria-current] { background: var(--selection); color: var(--action-hover); font-weight: 600; box-shadow: inset 2px 0 var(--action); }
+  svg { flex: none; inline-size: 16px; block-size: 16px; color: var(--muted); }
+  [aria-current] svg { color: inherit; }
+  .group { margin: 14px var(--space-3) var(--space-1); color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
+  footer { display: grid; gap: var(--space-1); margin-block-start: auto; padding: var(--space-2) var(--space-3); }
+  .build-label { color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
+  .build-details { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); color: var(--muted); font: var(--text-label)/1.4 var(--mono); overflow-wrap: anywhere; }
+  .summary { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-label); line-height: 1.4; }
+  .backdrop { display: none; }
+  @media (max-width: 767.98px) {
+    .rail { display: none; }
+    .rail.open { display: flex; position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 3; inline-size: 208px; block-size: auto; box-shadow: 0 0 24px color-mix(in srgb, var(--ink) 24%, transparent); }
+    .backdrop { display: block; position: fixed; inset: 0; z-index: 2; background: color-mix(in srgb, var(--ink) 16%, transparent); }
+  }
+  @media (prefers-reduced-motion: reduce) { nav a { transition: none; } }
+</style>

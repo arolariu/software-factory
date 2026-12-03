@@ -21,6 +21,7 @@ it('strictly validates task starts, paging, and purpose-specific authorization i
 it('preserves nullable titles and distinguishes inaccessible data from known empty data', () => {
   expect(Value.Check(s.activeSessions, {
     repositories: [{ id: 'r', name: 'Repo', provider: 'github' }],
+    unchecked: [],
     sessions: [{
       sessionId: 't', owner: { kind: 'task', taskId: 't' }, repoId: 'r', workItemKey: '42', title: null, issueUrl: null,
       state: 'unverified', blocker: null,
@@ -150,7 +151,7 @@ it('carries the run row, operations, session owners and issue runs in the shapes
     sessionId: 'session-1', owner: { kind: 'task', taskId: 'task-1' }, repoId: 'repo', workItemKey: '42', title: null, issueUrl: null,
     state: 'running', blocker: null,
   };
-  const sessions = (...items: object[]) => Value.Check(s.activeSessions, { repositories: [], sessions: items });
+  const sessions = (...items: object[]) => Value.Check(s.activeSessions, { repositories: [], unchecked: [], sessions: items });
   const planner = { kind: 'run', runId: 'run-1', pieceId: null, role: 'planner' };
   expect(sessions(session, { ...session, sessionId: 'run-1:plan', owner: planner, blocker: 'plan_approval', connectionId: 'conn' })).toBe(true);
   for (const blocker of ['checks_approval', 'deployment_approval', 'agent_waiting']) {

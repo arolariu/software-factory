@@ -37,7 +37,7 @@ const bob = { requesterId: 'bob', connectionId: 'bob-conn', identityId: 'bob-ide
 const elsewhere = { connectionId: 'conn-other', repoId: 'other' };
 const emptyStatistics = {
   activeTasks: 0, completed: 0, stopped: 0, failed: 0, draftPrs: 0, credits: { measured: null, unmeasuredTasks: 0 },
-  repositories: [], weekly: [],
+  repositories: [], unchecked: [], weekly: [],
 };
 
 function fixture() {
@@ -147,6 +147,17 @@ it('hides runs the requester cannot see', () => {
   grants.set('conn', 'unverified');
   expect(reads.detail(alice, mine).run.runId).toBe(mine);
   expect(reads.list(alice, 'conn', { state: 'active' }).items).toHaveLength(1);
+});
+
+it('leaves a run on an unchecked connection out of the cross-repository reads', () => {
+  const { store, grants, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  store.transition(runId, ['planning'], 'awaiting_approval');
+  expect(reads.activeSessions(alice)).toHaveLength(1);
+  grants.set('conn', 'unverified');
+  expect(reads.activeSessions(alice)).toEqual([]);
+  expect(reads.statistics(alice)).toMatchObject({ active: 0 });
+  expect(reads.detail(alice, runId).run.runId).toBe(runId);
 });
 
 it("relates issues to their repository's nonterminal runs, and names only the requester's own runs", () => {
@@ -484,7 +495,7 @@ it('lists a plan awaiting approval as attention', () => {
   store.transition(awaiting, ['planning'], 'awaiting_approval');
 
   const sessions = reads.activeSessions(alice);
-  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions })).toBe(true);
+  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions })).toBe(true);
   expect(sessions.map(({ owner, connectionId, state, blocker }) => [owner, connectionId, state, blocker])).toEqual([
     [{ kind: 'run', runId: awaiting, pieceId: null, role: 'planner' }, 'conn', 'waiting_input', 'plan_approval'],
     [{ kind: 'run', runId: busy, pieceId: 'p1', role: 'implementer' }, 'conn', 'running', null],
@@ -515,7 +526,7 @@ it('maps active planner, implementer and reviewer sessions to Active Sessions ro
   const waiting = add('p2', 'implementer', 'implementer-2', 'waiting_for_user');
   store.updatePiece(runId, 'p2', { state: 'implementing' });
   const rows: ApiDto<'activeSessions'>['sessions'] = reads.activeSessions(alice);
-  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions: rows })).toBe(true);
+  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
   const piece1 = {
     repoId: 'repo', connectionId: 'conn', workItemKey: '57', title: 'Page cursor encoding', issueUrl: 'https://github.com/org/repo/issues/57',
   };
@@ -557,7 +568,7 @@ it('lists a planner waiting for the requester as attention, but never beside its
   };
   const owner = { kind: 'run', runId, pieceId: null, role: 'planner' };
   const rows = reads.activeSessions(alice);
-  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions: rows })).toBe(true);
+  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
   expect(rows).toEqual([{ sessionId: planner.id, owner, ...parent, state: 'waiting_input', blocker: 'agent_waiting' }]);
   store.updateSession(planner.id, { providerState: 'queued' });
   expect(reads.activeSessions(alice)).toEqual([{ sessionId: planner.id, owner, ...parent, state: 'queued', blocker: null }]);
@@ -604,7 +615,7 @@ it('shows one approval row for each piece waiting on workflow or deployment appr
   store.updateSession(implementer.id, { providerState: 'idle' });
   store.updatePiece(runId, 'p2', { state: 'in_review', blocker: 'deployment_approval', prNumber: 62, headSha: 'def456' });
   const rows = reads.activeSessions(alice);
-  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], sessions: rows })).toBe(true);
+  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
   const waiting = { repoId: 'repo', connectionId: 'conn', state: 'waiting_input' };
   expect(rows).toEqual([
     {

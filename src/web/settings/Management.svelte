@@ -5,6 +5,9 @@
   import When from '../format/When.svelte';
   import { requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
+  import PageHeader from '../shell/PageHeader.svelte';
+  import ShortcutSetting from '../shell/ShortcutSetting.svelte';
+  import { pageTitles } from '../shell/routes.js';
 
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
   type RunDefaults = ApiDto<'runDefaults'>;
@@ -239,16 +242,13 @@
   {/if}
 {/snippet}
 
-<section class="sheet settings roomy" aria-labelledby="management-heading">
-  <div class="settings-head">
-    <h2 class="sheet-title" id="management-heading">Factory setup and settings</h2>
-    <p class="muted">Manage GitHub sign-in and the repositories this Factory can read.</p>
-  </div>
+<PageHeader title={pageTitles.settings} context="Sign-in, repository connections, Copilot and team runs" />
+<section class="sheet settings roomy">
   {#if message}<p class="notice" role="alert">{message}</p>{/if}
   {#if flow}
     {@const current = flow}
     <div class="group approval">
-    <h3>Approve in GitHub</h3>
+    <h2>Approve in GitHub</h2>
     {#if recovery}
       <p role="status">{recovery}</p>
     {:else}
@@ -264,7 +264,7 @@
   {:else if me && settings}
     {@const currentSettings = settings}
     <div class="group">
-      <h3>Account</h3>
+      <h2>Account</h2>
       <div class="account">
       <div>
         <p>{`Signed in as ${me.user.displayName}`}</p>
@@ -277,7 +277,7 @@
       </div>
     </div>
     <div class="group">
-      <h3>Repository connections</h3>
+      <h2>Repository connections</h2>
       <p>Install the GitHub App on the repositories you want to read. Connecting a repository will ask for approval.</p>
       <button class="policy" type="button" disabled={busy}
         onclick={() => toggle(currentSettings)}>{settings.repositoryEnabled ? 'Disable repository authorization' : 'Enable repository authorization'}</button>
@@ -299,7 +299,7 @@
       </ul>
     </div>
     <div class="group">
-      <h3>Copilot access</h3>
+      <h2>Copilot access</h2>
       {#if settings.copilotEnabled}
         <p>Link your GitHub Copilot account separately to check models and account quota. This check does not start a task.</p>
         <button type="button" disabled={busy} onclick={() => start({ intent: 'link_copilot', hostId: 'github.com' })}>Link GitHub Copilot</button>
@@ -323,7 +323,7 @@
             </div>
             {#if catalog?.accountId === account.id}
               <div aria-live="polite">
-                <h4>Models</h4>
+                <h3>Models</h3>
                 {#if catalog.data.models?.length}
                   <ul>
                     {#each catalog.data.models as model}
@@ -339,7 +339,7 @@
                 {:else}
                   <p>{catalog.data.models ? 'No models reported for this account.' : 'Models could not be read.'}</p>
                 {/if}
-                <h4>Account quota</h4>
+                <h3>Account quota</h3>
                 {#if catalog.data.quota?.length}
                   <ul>
                     {#each catalog.data.quota as quota (quota.kind)}
@@ -360,7 +360,7 @@
         {/each}
         {#if runDefaultsStatus !== 'hidden'}
           <div class="run-defaults">
-            <h4 id="run-defaults-heading">Run defaults</h4>
+            <h3 id="run-defaults-heading">Run defaults</h3>
             {#if runDefaultsStatus === 'failed'}
               <p role="alert">Run defaults could not be read. Reload this page to try again.</p>
             {:else}
@@ -395,7 +395,7 @@
       {/if}
     </div>
     <div class="group">
-      <h3>Team runs</h3>
+      <h2>Team runs</h2>
       <p>Choose whether teams of Copilot cloud agents can work on issues in the connected GitHub repositories.</p>
       <form class="team-runs" onsubmit={(event) => { event.preventDefault(); saveTeamRuns(currentSettings); }}>
         <label for="team-runs-mode">Team runs</label>
@@ -410,12 +410,12 @@
   {:else if setup}
     <div class="group approval">
     {#if setup.state === 'unclaimed' && !paired}
-      <h3>Pair this browser</h3>
+      <h2>Pair this browser</h2>
       <p>Generate a setup code in the host terminal, then enter it here.</p>
       <label>Host pairing code <input type="password" bind:value={code} autocomplete="off" /></label>
       <button class="primary" type="button" onclick={pair} disabled={busy || !code}>Pair this browser</button>
     {:else if setup.signInAvailable}
-      <h3>Sign in</h3>
+      <h2>Sign in</h2>
       <p>Use your own GitHub account. You’ll approve a device code in a separate tab.</p>
       <button class="primary" type="button" disabled={busy} onclick={() => start({ intent: 'sign_in', hostId: 'github.com' })}>Sign in with GitHub</button>
     {:else}
@@ -425,16 +425,19 @@
   {:else if busy}
     <p class="notice" role="status">Loading Factory settings...</p>
   {/if}
+  <div class="group" id="keyboard-shortcuts">
+    <ShortcutSetting />
+  </div>
 </section>
 
 <style>
   .settings { max-inline-size: 52rem; overflow-wrap: anywhere; }
-  .settings-head { padding: 1rem 1.25rem; background: var(--quiet); border-radius: var(--radius) var(--radius) 0 0; }
-  h3 { margin: 0 0 .4rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  h2 { margin: 0 0 .4rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   p:not(.notice) { margin: .25rem 0 .65rem; max-inline-size: 68ch; }
-  .group { padding: 1rem 1.25rem; border-top: 1px solid var(--line); }
+  .group { padding: 1rem 1.25rem; }
+  .group + .group { border-top: 1px solid var(--line); }
   .account { display: flex; align-items: center; justify-content: space-between; gap: .6rem 1rem; flex-wrap: wrap; }
-  .account p:last-child, .settings-head p:last-child { margin-bottom: 0; }
+  .account p:last-child { margin-bottom: 0; }
   .controls, form, li { display: flex; flex-wrap: wrap; gap: .5rem; }
   .approval { min-block-size: 9rem; }
   .device-code { display: inline-block; font: var(--text-figure)/1.2 var(--mono); font-weight: 650; letter-spacing: .05em; background: var(--selection); border: 1px solid var(--line); border-radius: var(--radius); padding: .3rem .6rem; }
@@ -451,10 +454,10 @@
   .connection-name strong { margin-inline-end: .35rem; }
   .copilot-account { border-top: 1px solid var(--line); margin-block-start: .7rem; padding-block-start: .7rem; }
   .run-defaults { border-top: 1px solid var(--line); margin-block-start: .7rem; }
-  h4 { margin: .75rem 0 .25rem; }
+  h3 { margin: .75rem 0 .25rem; font-size: var(--text-roomy); }
   .team-runs, .run-defaults form { display: grid; gap: .35rem; max-inline-size: 34rem; }
   .team-runs select, .team-runs button, .run-defaults select, .run-defaults button { justify-self: start; }
   .run-defaults form p { margin: 0; }
   .team-runs button, .run-defaults button { margin-block-start: .35rem; }
-  @media (max-width: 480px) { .settings-head, .group { padding-inline: .85rem; } }
+  @media (max-width: 480px) { .group { padding-inline: .85rem; } }
 </style>

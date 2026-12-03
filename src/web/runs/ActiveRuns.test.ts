@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem } from '../portal-read.js';
 import type { Family } from '../status/families.js';
@@ -181,4 +181,16 @@ it('hands an access problem to onAccessLost', async () => {
   await vi.waitFor(() => expect(onAccessLost).toHaveBeenCalledOnce());
   expect(accessProblem(onAccessLost.mock.calls[0]?.[0])).toBe('ACCESS_DENIED');
   expect(target.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('moves focus between run rows with J and K', async () => {
+  list([{ items: [row('run-1'), searchRun], nextCursor: null }]);
+  const first = runButton('#42 Fix pagination on large imports');
+  const second = runButton('#43 Index search');
+  await expect.element(first).toBeVisible();
+  (first.element() as HTMLElement).focus();
+  await userEvent.keyboard('j');
+  await expect.element(second).toHaveFocus();
+  await userEvent.keyboard('k');
+  await expect.element(first).toHaveFocus();
 });

@@ -81,6 +81,13 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response, copilot?:
   return wire;
 }
 
+it('titles the page Settings, and says what it holds', async () => {
+  signedInOwner();
+  mountSetup();
+  await expect.element(page.getByRole('heading', { level: 1 })).toHaveTextContent('Settings');
+  await expect.element(page.getByText('Sign-in, repository connections, Copilot and team runs', { exact: true })).toBeVisible();
+});
+
 it('links Copilot separately and shows models and account quota in their reported units', async () => {
   let linked = false;
   let samples = 0;
@@ -181,8 +188,9 @@ it('says how long ago a quota reset passed, and gives a reset still ahead its da
       { kind: 'premium_interactions', unit: 'requests', used: 12, limit: 100, unlimited: false, resetsAt: '2026-12-01T00:00:00.000Z' },
     ] }),
   });
-  const timers = vi.getTimerCount();
   const root = mountSetup();
+  await vi.waitFor(() => expect([...root.querySelectorAll('button')].some((b) => b.textContent === 'Check Copilot catalog for work')).toBe(true));
+  const timers = vi.getTimerCount();
   await click(root, 'Check Copilot catalog for work');
   await vi.waitFor(() => expect([...root.querySelectorAll('time')].map((time) => time.parentElement?.textContent))
     .toEqual(['Resets 3 h ago', expect.stringMatching(/^Resets [A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}$/)]));
@@ -362,7 +370,8 @@ it("lists the default Copilot account's enabled models in the run defaults and s
   const reviewer = page.getByLabelText('Reviewer model');
   // The models load in the background, so the rest of Settings stays usable meanwhile.
   await expect.element(planner).toHaveAccessibleDescription('Loading models...');
-  await expect.element(page.getByRole('heading', { name: 'Run defaults' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { level: 2, name: 'Account', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('heading', { level: 3, name: 'Run defaults' })).toBeVisible();
   await expect.element(mode).toHaveValue('github_managed');
   await expect.element(planner).toHaveValue('gpt-5');
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
@@ -497,4 +506,16 @@ it('explains when run defaults cannot be read', async () => {
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
   expect(root.textContent).not.toContain('That action could not be completed');
   await expect.element(page.getByRole('combobox', { name: 'Work mode' })).not.toBeInTheDocument();
+});
+
+it('shows the Keyboard shortcuts group while signed out', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+    const path = String(url);
+    if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
+    if (path === '/api/me') return new Response(null, { status: 401 });
+    return json({ revision: null, builtAt: null, runUrl: null });
+  }));
+  mountSetup();
+  await expect.element(page.getByRole('group', { name: 'Keyboard shortcuts' })).toBeVisible();
+  await expect.element(page.getByRole('radio', { name: /On: press \/, R, G and \?/ })).toBeChecked();
 });

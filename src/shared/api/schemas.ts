@@ -106,6 +106,8 @@ const sessionOwner = Type.Union([
 const runDefaultsBody = object({
   workMode: nullable(workMode), plannerModel: nullable(modelName), implementerModel: nullable(modelName), reviewerModel: nullable(modelName),
 });
+// A repository a cross-repository read leaves out because its access is unchecked.
+const withheld = object({ id, connectionId: id, name: nonempty, provider });
 
 export const ApiSchemas = {
   empty: object({}),
@@ -162,8 +164,9 @@ export const ApiSchemas = {
   copilotDefault: object({ accountId: nullable(id) }),
   connections: list(object({
     id, repoId: id, name: nonempty, provider, host: nonempty, repositoryUrl: url, accountLabel: nonempty,
-    state: names('connected', 'needs_auth', 'removing'),
+    state: names('connected', 'needs_auth', 'removing'), access: names('checked', 'unchecked', 'denied'),
   })),
+  accessCheck: object({ connectionId: Type.Optional(id) }),
   issues: snapshot(issueRow),
   issue: object({
     issue: issueRow, description: bodyText, fields: Type.Array(object({ label: text, value: text })),
@@ -195,6 +198,7 @@ export const ApiSchemas = {
   tasks: page(task),
   activeSessions: object({
     repositories: Type.Array(object({ id, name: nonempty, provider })),
+    unchecked: Type.Array(withheld),
     // A run session names its piece's sub-issue, or the parent issue for the planner. A run's row also names its connection,
     // where the portal shows the run.
     sessions: Type.Array(object({
@@ -230,7 +234,7 @@ export const ApiSchemas = {
     }),
   }),
   statistics: object({
-    ...outcomes, repositories: Type.Array(object({ repoId: id, name: nonempty, ...outcomes })),
+    ...outcomes, repositories: Type.Array(object({ repoId: id, name: nonempty, ...outcomes })), unchecked: Type.Array(withheld),
     weekly: Type.Array(object({
       weekStart: Type.String({ format: 'date' }), completed: nullable(count), credits: nullable(credits),
     })),

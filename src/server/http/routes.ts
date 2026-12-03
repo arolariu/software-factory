@@ -217,6 +217,10 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const { principal, ports } = await command(request);
     return accepted(reply, 'operations', await ports.operations.sync(principal, request.params.id));
   });
+  route('POST', '/api/access-checks', { body: 'accessCheck' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    return json(reply, s.connections, await ports.repositories.checkAccess(principal, request.body.connectionId ?? null));
+  });
   route('POST', '/api/connections/:id/tasks', { params: 'byId', body: 'startTask' }, async (request, reply) => {
     const connectionId = request.params.id;
     const { principal, ports } = await command(request, { kind: 'start', connectionId, input: request.body });
