@@ -1,0 +1,385 @@
+import { randomUUID } from 'node:crypto';
+import type SQLite from 'better-sqlite3';
+import type { ApiDto } from '../../shared/api/schemas.js';
+import { ApiFailure } from '../http/problems.js';
+import {
+  runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
+  type PullRef, type RevisionRecord, type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole,
+  type Verdict, type WorkMode,
+} from '../runs/types.js';
+
+export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
+export interface Receipt { runId: string; operationId: string }
+export interface ClosedPr { number: number; url: string }
+export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attentionCode' | 'attentionNote' | 'pendingFeedback'
+  | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
+export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
+export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
+export type SessionPatch = Partial<Pick<SessionRecord, 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
+  | 'readMarker' | 'turnEndedAt' | 'active' | 'usageSource' | 'usage'>>;
+export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId'>;
+export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'>>;
+// The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
+export type RunDefaults = ApiDto<'runDefaults'>;
+
+type RunRow = {
+  id: string; requester_id: string; connection_id: string; repo_id: string; identity_id: string; connection_generation: number;
+  copilot_account_id: string; repo_owner: string; repo_name: string; provider_repo_id: string; default_branch: string;
+  requester_login: string; requester_github_id: string; work_item_key: string; parent_issue_number: number; title: string;
+  issue_url: string; work_mode: WorkMode; planner_model: string; planner_effort: string | null; implementer_model: string;
+  implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
+  state: RunState; resume_state: RunState | null; attention_code: string | null; attention_note: string | null;
+  pending_feedback: string | null; plan_correction_used: number; pull_number: number | null; pull_url: string | null;
+  pull_head_sha: string | null; next_poll_at: number; created_at: number; updated_at: number;
+};
+type RevisionRow = {
+  run_id: string; revision: number; plan_json: string; head_sha: string | null; outside_files: number | null;
+  decision: RevisionRecord['decision']; feedback: string | null; decided_at: number | null; created_at: number;
+};
+type PieceRow = {
+  run_id: string; piece_id: string; ordinal: number; title: string; scope: string; acceptance_checks: string; depends_on: string;
+  state: PieceState; blocker: PieceRecord['blocker']; issue_number: number | null; issue_id: string | null; issue_url: string | null;
+  pr_number: number | null; pr_url: string | null; head_sha: string | null; head_ref: string | null; rounds_used: number;
+  open_findings: number | null; checks: PieceRecord['checks']; checks_passed: number | null; checks_total: number | null;
+  checks_wait_started_at: number | null; assigned_at: number | null; attempts: number; updated_at: number;
+};
+type SessionRow = {
+  id: string; run_id: string; piece_id: string | null; role: SessionRole; work_mode: WorkMode; model: string;
+  reasoning_effort: string | null; session_id: string | null; session_url: string | null; head_sha: string | null;
+  pending_turn_id: string | null; provider_state: SessionRecord['providerState']; observed_at: number | null;
+  read_marker: number | null; turn_ended_at: number | null; active: number;
+  usage_source: SessionRecord['usageSource']; ai_credits: number | null; premium_requests: number | null;
+  created_at: number; updated_at: number;
+};
+type RoundRow = {
+  run_id: string; piece_id: string; attempt: number; head_sha: string; reviewer_session: string; state: RoundRecord['state'];
+  counted: number; verdict_json: string | null; comment_id: string | null; follow_up_ref: string | null;
+  created_at: number; updated_at: number;
+};
+type ActivityRow = { id: number; run_id: string; piece_id: string | null; kind: ActivityKind; label: string; occurred_at: number };
+type ListQuery = { requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number };
+
+const nonterminal = "state NOT IN ('completed','rejected','stopped','failed')";
+const terminal: readonly RunState[] = terminalRunStates;
+const blocked: readonly RunState[] = ['needs_attention', 'needs_auth', 'needs_recovery'];
+const stateLabel = (state: RunState) => `${state.charAt(0).toUpperCase()}${state.slice(1).replaceAll('_', ' ')}`;
+const clip = (text: string, length: number) => Array.from(text).slice(0, length).join('');
+
+const toRun = (row: RunRow): RunRecord => ({
+  id: row.id, requesterId: row.requester_id, connectionId: row.connection_id, repoId: row.repo_id, identityId: row.identity_id,
+  connectionGeneration: row.connection_generation, copilotAccountId: row.copilot_account_id, repoOwner: row.repo_owner,
+  repoName: row.repo_name, providerRepoId: row.provider_repo_id, defaultBranch: row.default_branch,
+  requesterLogin: row.requester_login, requesterGithubId: row.requester_github_id, workItemKey: row.work_item_key,
+  parentIssueNumber: row.parent_issue_number, title: row.title, issueUrl: row.issue_url, workMode: row.work_mode,
+  planner: { model: row.planner_model, reasoningEffort: row.planner_effort },
+  implementer: { model: row.implementer_model, reasoningEffort: row.implementer_effort },
+  reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },
+  state: row.state, resumeState: row.resume_state, attentionCode: row.attention_code, attentionNote: row.attention_note,
+  pendingFeedback: row.pending_feedback, planCorrectionUsed: row.plan_correction_used === 1,
+  pull: row.pull_number === null ? null : { number: row.pull_number, url: row.pull_url as string, headSha: row.pull_head_sha as string },
+  nextPollAt: row.next_poll_at, createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toRevision = (row: RevisionRow): RevisionRecord => ({
+  runId: row.run_id, revision: row.revision, plan: JSON.parse(row.plan_json) as Plan, headSha: row.head_sha,
+  outsideFiles: row.outside_files, decision: row.decision, feedback: row.feedback, decidedAt: row.decided_at,
+  createdAt: row.created_at,
+});
+const toPiece = (row: PieceRow): PieceRecord => ({
+  runId: row.run_id, pieceId: row.piece_id, ordinal: row.ordinal, title: row.title, scope: row.scope,
+  acceptanceChecks: JSON.parse(row.acceptance_checks) as string[], dependsOn: JSON.parse(row.depends_on) as string[],
+  state: row.state, blocker: row.blocker, issueNumber: row.issue_number, issueId: row.issue_id, issueUrl: row.issue_url,
+  prNumber: row.pr_number, prUrl: row.pr_url, headSha: row.head_sha, headRef: row.head_ref, roundsUsed: row.rounds_used,
+  openFindings: row.open_findings, checks: row.checks, checksPassed: row.checks_passed, checksTotal: row.checks_total,
+  checksWaitStartedAt: row.checks_wait_started_at, assignedAt: row.assigned_at, attempts: row.attempts, updatedAt: row.updated_at,
+});
+const toSession = (row: SessionRow): SessionRecord => ({
+  id: row.id, runId: row.run_id, pieceId: row.piece_id, role: row.role, workMode: row.work_mode, model: row.model,
+  reasoningEffort: row.reasoning_effort, sessionId: row.session_id, sessionUrl: row.session_url, headSha: row.head_sha,
+  pendingTurnId: row.pending_turn_id, providerState: row.provider_state, observedAt: row.observed_at,
+  readMarker: row.read_marker, turnEndedAt: row.turn_ended_at, active: row.active === 1, usageSource: row.usage_source,
+  usage: row.usage_source === null ? null : { aiCredits: row.ai_credits, premiumRequests: row.premium_requests },
+  createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toRound = (row: RoundRow): RoundRecord => ({
+  runId: row.run_id, pieceId: row.piece_id, attempt: row.attempt, headSha: row.head_sha, reviewerSession: row.reviewer_session,
+  state: row.state, counted: row.counted === 1,
+  verdict: row.verdict_json === null ? null : JSON.parse(row.verdict_json) as Verdict,
+  commentId: row.comment_id, followUpRef: row.follow_up_ref, createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toActivity = (row: ActivityRow): ActivityRecord => ({
+  id: row.id, runId: row.run_id, pieceId: row.piece_id, kind: row.kind, label: row.label, occurredAt: row.occurred_at,
+});
+
+// This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
+// resume_state: entering a blocked state remembers the state to return to, and leaving one forgets it.
+export function createRunStore(db: SQLite.Database, now: () => number = Date.now) {
+  const requestRow = db.prepare<[string, string], { kind: RequestKind; fingerprint: string; run_id: string; operation_id: string }>(
+    'SELECT kind,fingerprint,run_id,operation_id FROM run_requests WHERE requester_id=? AND request_id=?');
+  const insertRequest = db.prepare(`INSERT INTO run_requests (requester_id,request_id,kind,fingerprint,run_id,operation_id,created_at)
+    VALUES (?,?,?,?,?,?,?) ON CONFLICT(requester_id,request_id) DO NOTHING`);
+  const insertRun = db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,
+      copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+      parent_issue_number,title,issue_url,work_mode,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
+      reviewer_effort,reviewer_same_family,state,next_poll_at,created_at,updated_at)
+    VALUES (@id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,@repoOwner,@repoName,
+      @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,
+      @plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,'planning',@at,@at,@at)
+    ON CONFLICT DO NOTHING`);
+  const runById = db.prepare<[string], RunRow>('SELECT * FROM runs WHERE id=?');
+  const activeForIssue = db.prepare<[string, string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND work_item_key=? AND ${nonterminal}`);
+  const listed = db.prepare<ListQuery, RunRow>(`SELECT * FROM runs WHERE requester_id=@requesterId
+      AND (@connectionId IS NULL OR connection_id=@connectionId) AND (@active=0 OR ${nonterminal})
+      AND (@createdAt IS NULL OR created_at<@createdAt OR (created_at=@createdAt AND id>@id))
+    ORDER BY created_at DESC,id LIMIT @limit`);
+  // A run in needs_recovery while planning waits on a planner session, the only effect on the whole run that planning makes.
+  // The engine bounds that wait, so the run keeps polling; one held on a filing write waits for Recheck. GitHub-managed runs
+  // also poll while awaiting approval so githubWatch sees a merge or close of the pull request.
+  const due = db.prepare<[number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
+      AND (state<>'awaiting_approval' OR work_mode='github_managed')
+      AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
+      AND (state<>'needs_recovery' OR resume_state='planning')
+      AND next_poll_at<=?
+    ORDER BY next_poll_at,created_at,id LIMIT 1`);
+  const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
+  const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,
+    plan_correction_used=?,updated_at=? WHERE id=?`);
+  const advance = db.prepare('UPDATE runs SET connection_generation=?,updated_at=? WHERE id=? AND connection_generation<?');
+  const writePull = db.prepare('UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,updated_at=? WHERE id=?');
+  const revisionRows = db.prepare<[string], RevisionRow>('SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision');
+  const lastRevision = db.prepare<[string], { last: number | null }>('SELECT max(revision) AS last FROM run_plan_revisions WHERE run_id=?');
+  const insertRevision = db.prepare(`INSERT INTO run_plan_revisions (run_id,revision,plan_json,head_sha,outside_files,created_at)
+    VALUES (?,?,?,?,?,?)`);
+  const clearPlanning = db.prepare('UPDATE runs SET pending_feedback=NULL,plan_correction_used=0,updated_at=? WHERE id=?');
+  const decide = db.prepare(`UPDATE run_plan_revisions SET decision=?,feedback=?,decided_at=?
+    WHERE run_id=? AND revision=? AND decision IS NULL AND NOT EXISTS (SELECT 1 FROM run_plan_revisions approved
+      WHERE approved.run_id=run_plan_revisions.run_id AND approved.decision='approve')`);
+  const insertPiece = db.prepare(`INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at)
+    VALUES (?,?,?,?,?,?,?,'pending',?)`);
+  const pieceRows = db.prepare<[string], PieceRow>('SELECT * FROM run_pieces WHERE run_id=? ORDER BY ordinal');
+  const pieceRow = db.prepare<[string, string], PieceRow>('SELECT * FROM run_pieces WHERE run_id=? AND piece_id=?');
+  const writePiece = db.prepare(`UPDATE run_pieces SET state=?,blocker=?,issue_number=?,issue_id=?,issue_url=?,pr_number=?,pr_url=?,
+    head_sha=?,head_ref=?,rounds_used=?,open_findings=?,checks=?,checks_passed=?,checks_total=?,checks_wait_started_at=?,
+    assigned_at=?,attempts=?,updated_at=? WHERE run_id=? AND piece_id=?`);
+  const sessionRows = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,rowid');
+  const sessionRow = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE id=?');
+  const activeSessionRow = db.prepare<[string, SessionRole, string | null], SessionRow>(`SELECT * FROM run_sessions
+    WHERE run_id=? AND role=? AND piece_id IS ? AND active=1 ORDER BY created_at DESC,rowid DESC LIMIT 1`);
+  const insertSession = db.prepare<unknown[], SessionRow>(`INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,
+    reasoning_effort,session_id,head_sha,pending_turn_id,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)
+    ON CONFLICT DO NOTHING RETURNING *`);
+  const writeSession = db.prepare(`UPDATE run_sessions SET session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
+    observed_at=?,read_marker=?,turn_ended_at=?,active=?,usage_source=?,ai_credits=?,premium_requests=?,updated_at=? WHERE id=?`);
+  const roundRows = db.prepare<[string, string], RoundRow>('SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt');
+  const roundRow = db.prepare<[string, string, number], RoundRow>(
+    'SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? AND attempt=?');
+  const insertRound = db.prepare<Pick<RoundRecord, 'runId' | 'pieceId' | 'headSha' | 'reviewerSession'> & { at: number }, RoundRow>(`
+    INSERT INTO run_review_rounds (run_id,piece_id,attempt,head_sha,reviewer_session,state,counted,created_at,updated_at)
+    SELECT @runId,@pieceId,coalesce(max(attempt),0)+1,@headSha,@reviewerSession,'reviewing',0,@at,@at
+      FROM run_review_rounds WHERE run_id=@runId AND piece_id=@pieceId
+    RETURNING *`);
+  const writeRound = db.prepare(`UPDATE run_review_rounds SET state=?,counted=?,verdict_json=?,comment_id=?,follow_up_ref=?,updated_at=?
+    WHERE run_id=? AND piece_id=? AND attempt=?`);
+  const insertActivity = db.prepare('INSERT INTO run_activity (run_id,piece_id,kind,label,occurred_at) VALUES (?,?,?,?,?)');
+  const activityRows = db.prepare<[string, number], ActivityRow>('SELECT * FROM run_activity WHERE run_id=? ORDER BY id DESC LIMIT ?');
+  const latestNoteRows = db.prepare<[string, string], ActivityRow>(`SELECT * FROM run_activity WHERE run_id=? AND id IN
+    (SELECT max(id) FROM run_activity WHERE run_id=? AND kind='note' AND piece_id IS NOT NULL GROUP BY piece_id)`);
+  const defaultsRow = db.prepare<[string], {
+    work_mode: WorkMode | null; planner_model: string | null; implementer_model: string | null; reviewer_model: string | null;
+  }>('SELECT work_mode,planner_model,implementer_model,reviewer_model FROM run_defaults WHERE user_id=?');
+  const upsertDefaults = db.prepare(`INSERT INTO run_defaults (user_id,work_mode,planner_model,implementer_model,reviewer_model,updated_at)
+    VALUES (?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET work_mode=excluded.work_mode,planner_model=excluded.planner_model,
+      implementer_model=excluded.implementer_model,reviewer_model=excluded.reviewer_model,updated_at=excluded.updated_at`);
+  const repositoryRuns = db.prepare<[string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND ${nonterminal} ORDER BY created_at,id`);
+  const repositoryPieces = db.prepare<[string], PieceRow>(`SELECT p.* FROM run_pieces p JOIN runs r ON r.id=p.run_id
+    WHERE r.repo_id=? AND r.${nonterminal} ORDER BY r.created_at,r.id,p.ordinal`);
+  const repositoryPulls = db.prepare<[string], { pull_number: number }>(
+    'SELECT pull_number FROM runs WHERE repo_id=? AND pull_number IS NOT NULL ORDER BY pull_number');
+  const requestByOperation = db.prepare<[string], { requester_id: string; kind: RequestKind; run_id: string }>(
+    'SELECT requester_id,kind,run_id FROM run_requests WHERE operation_id=?');
+  const appendClosed = db.prepare(`UPDATE run_pieces SET closed_prs=json_insert(closed_prs,'$[#]',json(?)),updated_at=?
+    WHERE run_id=? AND piece_id=? AND NOT EXISTS (SELECT 1 FROM json_each(closed_prs) WHERE json_extract(value,'$.number')=?)`);
+  const closedPrRows = db.prepare<[string], { piece_id: string; closed_prs: string }>(
+    "SELECT piece_id,closed_prs FROM run_pieces WHERE run_id=? AND closed_prs<>'[]' ORDER BY ordinal");
+
+  function load(runId: string): RunRecord | undefined {
+    const row = runById.get(runId);
+    return row && toRun(row);
+  }
+  function addActivity(runId: string, kind: ActivityKind, label: string, pieceId: string | null = null): void {
+    insertActivity.run(runId, pieceId, kind, clip(label, 200), now());
+  }
+  function move(current: RunRecord, to: RunState, patch: RunPatch) {
+    const next = { ...current, ...patch };
+    const resumeState = !blocked.includes(to) ? null : blocked.includes(current.state) ? current.resumeState : current.state;
+    writeRun.run(to, resumeState, next.attentionCode, next.attentionNote, next.pendingFeedback, Number(next.planCorrectionUsed),
+      now(), current.id);
+    if (to !== current.state) addActivity(current.id, 'state', stateLabel(to));
+  }
+
+  const transition = db.transaction((runId: string, from: readonly RunState[], to: RunState, patch: RunPatch = {}) => {
+    const current = load(runId);
+    if (!current || !from.includes(current.state)) return false;
+    move(current, to, patch);
+    return true;
+  });
+  const block = db.transaction((runId: string, to: 'needs_attention' | 'needs_auth' | 'needs_recovery', code: string,
+    note: string | null = null) => {
+    const current = load(runId);
+    if (current && !terminal.includes(current.state)) move(current, to, { attentionCode: code, attentionNote: note });
+  });
+  const resume = db.transaction((runId: string): RunState | undefined => {
+    const current = load(runId);
+    if (!current?.resumeState) return undefined;
+    const to = current.resumeState;
+    move(current, to, { attentionCode: null, attentionNote: null });
+    return to;
+  });
+  const appendRevision = db.transaction((runId: string, plan: Plan, read?: { headSha: string; outsideFiles: number }) => {
+    const revision = (lastRevision.get(runId)?.last ?? 0) + 1;
+    if (revision > runLimits.maxPlanRevisions) throw new ApiFailure('PLAN_DECISION_CLOSED');
+    const at = now();
+    insertRevision.run(runId, revision, JSON.stringify(plan), read?.headSha ?? null, read?.outsideFiles ?? null, at);
+    clearPlanning.run(at, runId);
+    return revision;
+  });
+  const createPieces = db.transaction((runId: string, plan: Plan) => {
+    const at = now();
+    plan.pieces.forEach((piece, index) => insertPiece.run(runId, piece.id, index + 1, piece.title, piece.scope,
+      JSON.stringify(piece.acceptanceChecks), JSON.stringify(piece.dependsOn), at));
+  });
+  const updatePiece = db.transaction((runId: string, pieceId: string, patch: PiecePatch, expected?: readonly PieceState[]) => {
+    const row = pieceRow.get(runId, pieceId);
+    if (!row || (expected && !expected.includes(row.state))) return false;
+    const next = { ...toPiece(row), ...patch };
+    writePiece.run(next.state, next.blocker, next.issueNumber, next.issueId, next.issueUrl, next.prNumber, next.prUrl, next.headSha,
+      next.headRef, next.roundsUsed, next.openFindings, next.checks, next.checksPassed, next.checksTotal, next.checksWaitStartedAt,
+      next.assignedAt, next.attempts, now(), runId, pieceId);
+    return true;
+  });
+  const updateSession = db.transaction((id: string, patch: SessionPatch) => {
+    const row = sessionRow.get(id);
+    if (!row) return;
+    const next = { ...toSession(row), ...patch };
+    const usage = next.usage ?? { aiCredits: null, premiumRequests: null };
+    writeSession.run(next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
+      next.turnEndedAt, Number(next.active), next.usageSource, usage.aiCredits, usage.premiumRequests, now(), id);
+  });
+  const updateRound = db.transaction((runId: string, pieceId: string, attempt: number, patch: RoundPatch) => {
+    const row = roundRow.get(runId, pieceId, attempt);
+    if (!row) return;
+    const next = { ...toRound(row), ...patch };
+    writeRound.run(next.state, Number(next.counted), next.verdict === null ? null : JSON.stringify(next.verdict), next.commentId,
+      next.followUpRef, now(), runId, pieceId, attempt);
+  });
+
+  return {
+    atomic<T>(work: () => T): T { return db.transaction(work).immediate(); },
+    receipt(requesterId: string, requestId: string, kind: RequestKind, fingerprint: string): Receipt | undefined {
+      const row = requestRow.get(requesterId, requestId);
+      if (!row) return undefined;
+      if (row.kind !== kind || row.fingerprint !== fingerprint) throw new ApiFailure('REQUEST_ID_REUSED');
+      return { runId: row.run_id, operationId: row.operation_id };
+    },
+    recordRequest(requesterId: string, requestId: string, kind: RequestKind, fingerprint: string, runId: string): Receipt {
+      const operationId = randomUUID();
+      if (insertRequest.run(requesterId, requestId, kind, fingerprint, runId, operationId, now()).changes === 0) {
+        throw new ApiFailure('REQUEST_ID_REUSED');
+      }
+      return { runId, operationId };
+    },
+    createRun(run: NewRun): string {
+      const id = randomUUID();
+      const { planner, implementer, reviewer } = run;
+      const inserted = insertRun.run({
+        ...run, id, plannerModel: planner.model, plannerEffort: planner.reasoningEffort, implementerModel: implementer.model,
+        implementerEffort: implementer.reasoningEffort, reviewerModel: reviewer.model, reviewerEffort: reviewer.reasoningEffort,
+        reviewerSameFamily: Number(reviewer.sameFamily), at: now(),
+      });
+      if (inserted.changes === 0) throw new ApiFailure('RUN_ALREADY_ACTIVE');
+      return id;
+    },
+    run: load,
+    activeRunForIssue(repoId: string, workItemKey: string): RunRecord | undefined {
+      const row = activeForIssue.get(repoId, workItemKey);
+      return row && toRun(row);
+    },
+    runs(requesterId: string, filter: { connectionId?: string; active: boolean }, after: { createdAt: number; id: string } | null,
+      limit: number): RunRecord[] {
+      return listed.all({
+        requesterId, connectionId: filter.connectionId ?? null, active: Number(filter.active),
+        createdAt: after?.createdAt ?? null, id: after?.id ?? null, limit,
+      }).map(toRun);
+    },
+    nextDue(at: number): RunRecord | undefined {
+      const row = due.get(at);
+      return row && toRun(row);
+    },
+    schedule(runId: string, at: number): void { scheduleRun.run(at, runId); },
+    transition: transition.immediate,
+    block: block.immediate,
+    resume: resume.immediate,
+    advanceGeneration(runId: string, generation: number): void { advance.run(generation, now(), runId, generation); },
+    setPull(runId: string, pull: PullRef): void { writePull.run(pull.number, pull.url, pull.headSha, now(), runId); },
+    revisions(runId: string): RevisionRecord[] { return revisionRows.all(runId).map(toRevision); },
+    appendRevision: appendRevision.immediate,
+    decideRevision(runId: string, revision: number, decision: 'approve' | 'request_changes' | 'reject', feedback: string | null): void {
+      if (decide.run(decision, feedback, now(), runId, revision).changes === 0) throw new ApiFailure('PLAN_DECISION_CLOSED');
+    },
+    createPieces: createPieces.immediate,
+    pieces(runId: string): PieceRecord[] { return pieceRows.all(runId).map(toPiece); },
+    updatePiece: updatePiece.immediate,
+    sessions(runId: string): SessionRecord[] { return sessionRows.all(runId).map(toSession); },
+    activeSession(runId: string, role: SessionRole, pieceId: string | null): SessionRecord | undefined {
+      const row = activeSessionRow.get(runId, role, pieceId);
+      return row && toSession(row);
+    },
+    addSession(session: NewSession): SessionRecord {
+      const at = now();
+      const row = insertSession.get(randomUUID(), session.runId, session.pieceId, session.role, session.workMode, session.model,
+        session.reasoningEffort, session.sessionId, session.headSha, session.pendingTurnId, at, at);
+      if (!row) throw new ApiFailure('PIECE_BUSY');
+      return toSession(row);
+    },
+    updateSession: updateSession.immediate,
+    rounds(runId: string, pieceId: string): RoundRecord[] { return roundRows.all(runId, pieceId).map(toRound); },
+    addRound(round: Pick<RoundRecord, 'runId' | 'pieceId' | 'headSha' | 'reviewerSession'>): RoundRecord {
+      const { runId, pieceId, headSha, reviewerSession } = round;
+      return toRound(insertRound.get({ runId, pieceId, headSha, reviewerSession, at: now() }) as RoundRow);
+    },
+    updateRound: updateRound.immediate,
+    addActivity,
+    activity(runId: string, limit: number): ActivityRecord[] { return activityRows.all(runId, limit).map(toActivity); },
+    // The latest note recorded for each of the run's pieces, by piece ID.
+    latestNotes(runId: string): Map<string, ActivityRecord> {
+      return new Map(latestNoteRows.all(runId, runId).map((row) => [row.piece_id as string, toActivity(row)]));
+    },
+    runDefaults(userId: string): RunDefaults | undefined {
+      const row = defaultsRow.get(userId);
+      return row && {
+        workMode: row.work_mode, plannerModel: row.planner_model, implementerModel: row.implementer_model, reviewerModel: row.reviewer_model,
+      };
+    },
+    saveRunDefaults(userId: string, defaults: RunDefaults): void {
+      upsertDefaults.run(userId, defaults.workMode, defaults.plannerModel, defaults.implementerModel, defaults.reviewerModel, now());
+    },
+    // The nonterminal runs in a repository and their pieces, whoever started them, oldest run first.
+    activeRunsIn(repoId: string): RunRecord[] { return repositoryRuns.all(repoId).map(toRun); },
+    activePiecesIn(repoId: string): PieceRecord[] { return repositoryPieces.all(repoId).map(toPiece); },
+    // The numbers of the pull requests recorded on a repository's runs, in any state.
+    recordedPulls(repoId: string): number[] { return repositoryPulls.all(repoId).map(({ pull_number }) => pull_number); },
+    // The request a run command's operation ID was issued for.
+    operation(operationId: string): { requesterId: string; kind: RequestKind; runId: string } | undefined {
+      const row = requestByOperation.get(operationId);
+      return row && { requesterId: row.requester_id, kind: row.kind, runId: row.run_id };
+    },
+    // A pull request closed without merging stays in its piece's history, oldest first, and once: one the requester reopened and
+    // closed again is already there.
+    appendClosedPr(runId: string, pieceId: string, pr: ClosedPr): void {
+      appendClosed.run(JSON.stringify({ number: pr.number, url: pr.url }), now(), runId, pieceId, pr.number);
+    },
+    closedPrs(runId: string): Map<string, ClosedPr[]> {
+      return new Map(closedPrRows.all(runId).map((row) => [row.piece_id, JSON.parse(row.closed_prs) as ClosedPr[]]));
+    },
+  };
+}
+export type RunStore = ReturnType<typeof createRunStore>;

@@ -1,7 +1,11 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type { ApiDto } from '../../shared/api/schemas.js';
 import AppShell from '../AppShell.svelte';
+
+type Accounts = ApiDto<'copilotAccounts'>;
+type CatalogModel = NonNullable<ApiDto<'copilotCatalog'>['models']>[number];
 
 let cleanup: (() => Promise<void>) | undefined;
 
@@ -27,6 +31,11 @@ function mountSetup() {
 
 const json = (value: unknown) => Response.json(value);
 const noContent = () => new Response(null, { status: 204 });
+const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
+const copilotAccount = (id: string, state: Accounts['items'][number]['state'] = 'connected') =>
+  ({ id, accountLabel: id, state, host: 'github.com', entitlement: 'unverified' }) as const;
+const catalogModel = (id: string, name: string, policy: CatalogModel['policy'] = 'enabled'): CatalogModel =>
+  ({ id, name, policy, reasoning: [], defaultReasoning: null });
 async function click(root: HTMLElement, text: string) {
   await vi.waitFor(() => {
     const button = [...root.querySelectorAll('button')].find((b) => b.textContent === text);
@@ -34,6 +43,41 @@ async function click(root: HTMLElement, text: string) {
     expect(button?.disabled, text).toBe(false);
     button?.click();
   });
+}
+
+function signedInOwner(runDefaults?: (init?: RequestInit) => Response, copilot?: {
+  accounts: Accounts; catalog: (accountId: string) => Response | Promise<Response>;
+}) {
+  let settings: object = {
+    version: 3, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off',
+    ...(runDefaults && { copilotEnabled: true }),
+  };
+  let accounts: Accounts = copilot?.accounts ?? { items: [], defaultAccountId: null };
+  const wire = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url);
+    const catalog = /^\/api\/copilot\/accounts\/([^/]+)\/catalog$/.exec(path)?.[1];
+    if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
+    if (path === '/api/authorization/flows') return json({ flow: null });
+    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/connections') return json({ items: [] });
+    if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
+    if (path === '/api/copilot/accounts') return json(accounts);
+    if (path === '/api/copilot/accounts/default' && init?.method === 'PUT') {
+      const { accountId } = JSON.parse(String(init.body)) as { accountId: string | null };
+      accounts = { ...accounts, defaultAccountId: accountId };
+      return noContent();
+    }
+    if (catalog && copilot && init?.method === 'POST') return copilot.catalog(decodeURIComponent(catalog));
+    if (path === '/api/copilot/run-defaults' && runDefaults) return runDefaults(init);
+    if (path === '/api/settings/instance' && init?.method === 'PUT') {
+      const { version, ...update } = JSON.parse(String(init.body)) as { version: number };
+      settings = { ...settings, ...update, version: version + 1 };
+    }
+    if (path === '/api/settings/instance') return json(settings);
+    return json({ revision: null, builtAt: null, runUrl: null });
+  });
+  vi.stubGlobal('fetch', wire);
+  return wire;
 }
 
 it('links Copilot separately and shows models and account quota in their reported units', async () => {
@@ -46,7 +90,9 @@ it('links Copilot separately and shows models and account quota in their reporte
     if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
     if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
     if (path === '/api/connections') return json({ items: [] });
-    if (path === '/api/settings/instance') return json({ version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: true });
+    if (path === '/api/settings/instance') return json({
+      version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: true, teamRuns: 'off',
+    });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
     if (path === '/api/authorization/flows') {
       if (init?.method !== 'POST') return json({ flow: null });
@@ -59,6 +105,7 @@ it('links Copilot separately and shows models and account quota in their reporte
       { id: 'grant', accountLabel: 'owner-copilot', state: 'connected', host: 'github.com' },
       { id: 'expired', accountLabel: 'former', state: 'needs_auth', host: 'github.com' },
     ] : [], defaultAccountId });
+    if (path === '/api/copilot/run-defaults') return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
     if (path === '/api/copilot/accounts/default') {
       expect(init).toMatchObject({ method: 'PUT', headers: { 'X-CSRF-Token': 'fixture' } });
       ({ accountId: defaultAccountId } = JSON.parse(String(init?.body)) as { accountId: string | null });
@@ -150,7 +197,9 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
     }
     if (path === '/api/settings/instance') {
       if (method === 'PUT') allowed = !allowed;
-      return json({ version: allowed ? 0 : 1, repositoryEnabled: allowed, githubClientId: 'factory-client' });
+      return json({
+        version: allowed ? 0 : 1, repositoryEnabled: allowed, githubClientId: 'factory-client', teamRuns: 'off',
+      });
     }
     if (path === '/api/connections') return json({ items: [{ id: 'connection', name: 'Sample', state: connection }] });
     if (path === '/api/connections/connection/authorization') { connection = 'needs_auth'; return noContent(); }
@@ -252,4 +301,177 @@ it('allows entering a fresh host code after cancelling an expired pairing', asyn
   await click(root, 'Pair this browser');
   await click(root, 'Sign in with GitHub');
   await vi.waitFor(() => expect(root.textContent).toContain('WXYZ-ABCD'));
+});
+
+it('saves the team runs mode without a repository list', async () => {
+  const wire = signedInOwner();
+  const root = mountSetup();
+  const mode = page.getByRole('combobox', { name: 'Team runs' });
+  await expect.element(mode).toHaveValue('off');
+  expect(root.querySelector('textarea')).toBeNull();
+  expect(root.textContent).not.toContain('Repositories allowed for team runs');
+  await mode.selectOptions('Factory-managed only (no runs until GitHub allows cloud sessions)');
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+  const save = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Save team runs');
+  const saves = () => wire.mock.calls.filter(([, init]) => init?.method === 'PUT');
+  // A second click while the first save is pending must not send the same version again.
+  save?.click();
+  save?.click();
+  await vi.waitFor(() => expect(saves()).toHaveLength(1));
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+  expect(saves()).toHaveLength(1);
+  expect(saves()[0]?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
+  expect(JSON.parse(String(saves()[0]?.[1]?.body))).toEqual({ version: 3, repositoryEnabled: true, teamRuns: 'factory_managed' });
+  await expect.element(mode).toHaveValue('factory_managed');
+});
+
+it("lists the default Copilot account's enabled models in the run defaults and saves a planner", async () => {
+  let defaults: object = { workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'retired-model', reviewerModel: null };
+  const catalog = Promise.withResolvers<Response>();
+  const wire = signedInOwner((init) => {
+    if (init?.method === 'PUT') defaults = JSON.parse(String(init.body)) as object;
+    return json(defaults);
+  }, { accounts: { items: [copilotAccount('personal'), copilotAccount('work')], defaultAccountId: 'work' }, catalog: () => catalog.promise });
+  const root = mountSetup();
+  const mode = page.getByRole('combobox', { name: 'Work mode' });
+  const planner = page.getByLabelText('Planner model');
+  const implementer = page.getByLabelText('Implementer model');
+  const reviewer = page.getByLabelText('Reviewer model');
+  // The models load in the background, so the rest of Settings stays usable meanwhile.
+  await expect.element(planner).toHaveAccessibleDescription('Loading models...');
+  await expect.element(page.getByRole('heading', { name: 'Run defaults' })).toBeVisible();
+  await expect.element(mode).toHaveValue('github_managed');
+  await expect.element(planner).toHaveValue('gpt-5');
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+  catalog.resolve(json({
+    models: [
+      catalogModel('gpt-5', 'GPT-5'), catalogModel('o3', 'o3', 'disabled'), catalogModel('claude-sonnet-4.5', 'Claude Sonnet 4.5'),
+      catalogModel('preview', 'Preview model', 'unconfigured'),
+    ],
+    quota: null,
+  }));
+  const listed = ['No default', 'GPT-5', 'Claude Sonnet 4.5'];
+  await vi.waitFor(() => expect(optionNames(planner.element())).toEqual(listed));
+  expect(optionNames(reviewer.element())).toEqual(listed);
+  expect(optionNames(implementer.element())).toEqual([...listed, 'retired-model (not available)']);
+  await expect.element(planner).toHaveValue('gpt-5');
+  await expect.element(implementer).toHaveValue('retired-model');
+  await expect.element(reviewer).toHaveValue('');
+  expect(page.getByText('Loading models...').query()).toBeNull();
+  expect(wire.mock.calls.filter(([path]) => String(path).endsWith('/catalog'))).toEqual([
+    ['/api/copilot/accounts/work/catalog', expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'fixture' } })],
+  ]);
+  const saves = () => wire.mock.calls.filter(([path, init]) => path === '/api/copilot/run-defaults' && init?.method === 'PUT');
+  await mode.selectOptions('Factory-managed');
+  await planner.selectOptions('Claude Sonnet 4.5');
+  await reviewer.selectOptions('GPT-5');
+  await click(root, 'Save');
+  await vi.waitFor(() => expect(saves()).toHaveLength(1));
+  await expect.element(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  for (const select of [mode, planner, implementer, reviewer]) await select.selectOptions('No default');
+  await click(root, 'Save');
+  await vi.waitFor(() => expect(saves()).toHaveLength(2));
+  expect(saves().map(([, init]) => init?.headers)).toEqual([
+    { 'X-CSRF-Token': 'fixture', 'Content-Type': 'application/json' },
+    { 'X-CSRF-Token': 'fixture', 'Content-Type': 'application/json' },
+  ]);
+  expect(saves().map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { workMode: 'factory_managed', plannerModel: 'claude-sonnet-4.5', implementerModel: 'retired-model', reviewerModel: 'gpt-5' },
+    { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null },
+  ]);
+  await expect.element(planner).toHaveValue('');
+  expect(optionNames(implementer.element())).toEqual(listed);
+});
+
+it.each([
+  ['fails', () => new Response(null, { status: 502 })],
+  ['reports no models', () => json({ models: null, quota: null })],
+])('keeps the saved run defaults when the catalog %s', async (_outcome, catalog) => {
+  const saved = { workMode: null, plannerModel: 'gpt-5', implementerModel: null, reviewerModel: 'claude-sonnet-4.5' };
+  const wire = signedInOwner((init) => json(init?.method === 'PUT' ? JSON.parse(String(init.body)) : saved), {
+    accounts: { items: [copilotAccount('work')], defaultAccountId: 'work' }, catalog,
+  });
+  const root = mountSetup();
+  const planner = page.getByLabelText('Planner model');
+  await expect.element(planner).toHaveAccessibleDescription("Models couldn't be loaded. Reload this page to try again.");
+  expect(optionNames(planner.element())).toEqual(['No default', 'gpt-5']);
+  await expect.element(planner).toHaveValue('gpt-5');
+  await expect.element(page.getByLabelText('Reviewer model')).toHaveValue('claude-sonnet-4.5');
+  expect(root.querySelector('[role=alert]')).toBeNull();
+  await click(root, 'Save');
+  const saves = () => wire.mock.calls.filter(([path, init]) => path === '/api/copilot/run-defaults' && init?.method === 'PUT');
+  await vi.waitFor(() => expect(saves()).toHaveLength(1));
+  expect(JSON.parse(String(saves()[0]?.[1]?.body))).toEqual(saved);
+});
+
+it("lists the first usable account's models without a default, and reloads them when the default changes", async () => {
+  const first = Promise.withResolvers<Response>();
+  const replies: Record<string, (Response | Promise<Response>)[]> = {
+    personal: [first.promise, json({ models: [catalogModel('personal-model', 'Personal model')], quota: null })],
+    work: [json({ models: [catalogModel('work-model', 'Work model')], quota: null })],
+  };
+  const wire = signedInOwner(() => json({ workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null }), {
+    accounts: { items: [copilotAccount('former', 'needs_auth'), copilotAccount('personal'), copilotAccount('work')], defaultAccountId: null },
+    catalog: (accountId) => replies[accountId]?.shift() ?? new Response(null, { status: 500 }),
+  });
+  const root = mountSetup();
+  const planner = page.getByLabelText('Planner model');
+  await expect.element(planner).toHaveAccessibleDescription('Loading models...');
+  await click(root, 'Use work as default');
+  await vi.waitFor(() => expect(optionNames(planner.element())).toEqual(['No default', 'Work model']));
+  // The first account's late reply doesn't replace the new default's models.
+  const late = json({ models: [catalogModel('late-model', 'Late model')], quota: null });
+  const parsed = Promise.withResolvers<void>();
+  const body = late.json.bind(late);
+  vi.spyOn(late, 'json').mockImplementation(async () => {
+    const value: unknown = await body();
+    parsed.resolve();
+    return value;
+  });
+  first.resolve(late);
+  await parsed.promise;
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  expect(optionNames(planner.element())).toEqual(['No default', 'Work model']);
+  await click(root, 'Clear default');
+  await vi.waitFor(() => expect(optionNames(planner.element())).toEqual(['No default', 'Personal model']));
+  expect(wire.mock.calls.filter(([path]) => String(path).endsWith('/catalog')).map(([path]) => path)).toEqual([
+    '/api/copilot/accounts/personal/catalog', '/api/copilot/accounts/work/catalog', '/api/copilot/accounts/personal/catalog',
+  ]);
+});
+
+it.each([
+  ['no account is linked', [], null, 'Link GitHub Copilot to list models.'],
+  ['the only account needs reauthorization', [copilotAccount('former', 'needs_auth')], null, 'Reconnect GitHub Copilot to list models.'],
+  ['the default account needs reauthorization', [copilotAccount('former', 'needs_auth'), copilotAccount('personal')], 'former',
+    'Reconnect GitHub Copilot to list models.'],
+] as const)('explains why no models are listed when %s', async (_case, items, defaultAccountId, note) => {
+  const wire = signedInOwner(() => json({ workMode: null, plannerModel: 'gpt-5', implementerModel: null, reviewerModel: null }), {
+    accounts: { items: [...items], defaultAccountId }, catalog: () => json({ models: [], quota: null }),
+  });
+  mountSetup();
+  const planner = page.getByLabelText('Planner model');
+  await expect.element(planner).toHaveAccessibleDescription(note);
+  expect(optionNames(planner.element())).toEqual(['No default', 'gpt-5']);
+  await expect.element(planner).toHaveValue('gpt-5');
+  expect(wire.mock.calls.some(([path]) => String(path).endsWith('/catalog'))).toBe(false);
+});
+
+it('hides run defaults when runs are unavailable', async () => {
+  const wire = signedInOwner(() => Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 }));
+  const root = mountSetup();
+  // Settings finish loading, run defaults included, before Link GitHub Copilot is enabled.
+  await expect.element(page.getByRole('button', { name: 'Link GitHub Copilot' })).toBeEnabled();
+  expect(wire.mock.calls.filter(([path]) => path === '/api/copilot/run-defaults')).toHaveLength(1);
+  await expect.element(page.getByRole('heading', { name: 'Run defaults' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('combobox', { name: 'Work mode' })).not.toBeInTheDocument();
+  expect(root.querySelector('[role=alert]')).toBeNull();
+});
+
+it('explains when run defaults cannot be read', async () => {
+  signedInOwner(() => new Response(null, { status: 503 }));
+  const root = mountSetup();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Run defaults could not be read. Reload this page to try again.');
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+  expect(root.textContent).not.toContain('That action could not be completed');
+  await expect.element(page.getByRole('combobox', { name: 'Work mode' })).not.toBeInTheDocument();
 });

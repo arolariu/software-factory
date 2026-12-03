@@ -1,0 +1,77 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ApiDto } from '../../shared/api/schemas.js';
+import { accessProblem, problemCode } from '../portal-read.js';
+import { decidePlan, readRun, readRunOptions, readRuns, runAction, startRun, stopRun } from './run-api.js';
+
+type Call = { url: string; init: RequestInit | undefined };
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function serve(handler: (url: string) => Response) {
+  const calls: Call[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    return handler(url);
+  }));
+  return calls;
+}
+
+const signal = new AbortController().signal;
+const start: ApiDto<'startRun'> = {
+  startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+};
+
+it('sends the CSRF token on unsafe calls', async () => {
+  let tokens = 0;
+  const calls = serve((url) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: `token-${++tokens}` });
+    return Response.json(url.endsWith('/runs') ? { runId: 'run-1', state: 'planning' } : { operationId: 'op-1' }, { status: 202 });
+  });
+  const decision: ApiDto<'planDecision'> = { requestId: 'decision-1', revision: 2, decision: 'approve' };
+  const action: ApiDto<'runAction'> = { requestId: 'action-1', action: 'retry_piece', pieceId: 'piece-1' };
+  await expect(startRun('conn:1', start, signal)).resolves.toEqual({ runId: 'run-1', state: 'planning' });
+  await expect(decidePlan('run:1', decision, signal)).resolves.toEqual({ operationId: 'op-1' });
+  await expect(runAction('run:1', action, signal)).resolves.toEqual({ operationId: 'op-1' });
+  await expect(stopRun('run:1', signal)).resolves.toEqual({ operationId: 'op-1' });
+  const posted = (token: string) => ({ 'X-CSRF-Token': token, 'Content-Type': 'application/json' });
+  expect(calls.map(({ url, init }) => [url, init?.method, init?.headers, init?.body])).toEqual([
+    ['/api/auth/csrf', undefined, undefined, undefined],
+    ['/api/connections/conn%3A1/runs', 'POST', posted('token-1'), JSON.stringify(start)],
+    ['/api/auth/csrf', undefined, undefined, undefined],
+    ['/api/runs/run%3A1/plan-decisions', 'POST', posted('token-2'), JSON.stringify(decision)],
+    ['/api/auth/csrf', undefined, undefined, undefined],
+    ['/api/runs/run%3A1/actions', 'POST', posted('token-3'), JSON.stringify(action)],
+    ['/api/auth/csrf', undefined, undefined, undefined],
+    ['/api/runs/run%3A1/stop', 'POST', posted('token-4'), '{"confirmed":true}'],
+  ]);
+  expect(calls.every(({ init }) => init?.signal === signal)).toBe(true);
+});
+
+it('reads options, runs and run details without a CSRF token', async () => {
+  const calls = serve(() => Response.json({ items: [], nextCursor: null }));
+  await expect(readRunOptions('conn:1', null, signal)).resolves.toEqual({ items: [], nextCursor: null });
+  await readRunOptions('conn:1', 'copilot 1', signal);
+  await readRuns('conn:1', null, signal);
+  await readRuns('conn:1', 'next/page', signal);
+  await readRun('run:1', signal);
+  expect(calls.map(({ url, init }) => [url, init?.method, init?.signal === signal])).toEqual([
+    ['/api/connections/conn%3A1/run-options', undefined, true],
+    ['/api/connections/conn%3A1/run-options?copilotAccountId=copilot+1', undefined, true],
+    ['/api/connections/conn%3A1/runs?state=active', undefined, true],
+    ['/api/connections/conn%3A1/runs?state=active&cursor=next%2Fpage', undefined, true],
+    ['/api/runs/run%3A1', undefined, true],
+  ]);
+});
+
+it('surfaces problem codes', async () => {
+  serve((url) => url === '/api/auth/csrf' ? Response.json({ csrfToken: 'token' })
+    : Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 }));
+  const active = await startRun('conn:1', start, signal).catch((error: unknown) => error);
+  expect(problemCode(active)).toBe('RUN_ALREADY_ACTIVE');
+  const calls = serve(() => Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 }));
+  const signedOut = await stopRun('run:1', signal).catch((error: unknown) => error);
+  expect(accessProblem(signedOut)).toBe('AUTH_REQUIRED');
+  expect(calls.map(({ url }) => url)).toEqual(['/api/auth/csrf']);
+});

@@ -15,7 +15,7 @@ ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
 ARG BUILD_RUN_URL=
 RUN --network=none npm run check && npm test && npm run build
-RUN rm dist/server/identity/copilot-access.js dist/server/management/desktop-sidecar.js dist/server/tasks/copilot-cloud-trial.js dist/server/tasks/copilot-portal-trial.js
+RUN rm dist/server/identity/copilot-access.js dist/server/management/desktop-sidecar.js dist/server/tasks/copilot-cloud-trial.js dist/server/tasks/copilot-portal-trial.js dist/server/runs/proofs/prove-team-runs.js dist/server/runs/proofs/proof-steps.js
 
 FROM npm-base AS prod-deps
 RUN --mount=type=secret,id=npm_config,required=true \
@@ -23,6 +23,10 @@ RUN --mount=type=secret,id=npm_config,required=true \
     npm ci --omit=dev --include=optional --ignore-scripts --strict-peer-deps --no-audit --no-fund
 
 FROM ${NODE_IMAGE} AS runtime
+# The Copilot SDK's native Linux runtime verifies TLS against the OS trust store through the system OpenSSL.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000
 COPY --from=prod-deps /app/node_modules ./node_modules

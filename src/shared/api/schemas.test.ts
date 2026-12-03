@@ -21,11 +21,158 @@ it('strictly validates task starts, paging, and purpose-specific authorization i
 it('preserves nullable titles and distinguishes inaccessible data from known empty data', () => {
   expect(Value.Check(s.activeSessions, {
     repositories: [{ id: 'r', name: 'Repo', provider: 'github' }],
-    sessions: [{ taskId: 't', repoId: 'r', workItemKey: '42', title: null, issueUrl: null, state: 'unverified', blocker: null }],
+    sessions: [{
+      sessionId: 't', owner: { kind: 'task', taskId: 't' }, repoId: 'r', workItemKey: '42', title: null, issueUrl: null,
+      state: 'unverified', blocker: null,
+    }],
   })).toBe(true);
   expect(Value.Check(s.issues, { freshness: 'unavailable', items: [], nextCursor: null, fetchedAt: null })).toBe(false);
   expect(Value.Check(s.issues, { freshness: 'unavailable', items: null, nextCursor: null, fetchedAt: null })).toBe(true);
   const unavailable = { headRevision: 'rev', availability: { available: false, reasonCode: 'UNVERIFIED' } };
   expect(Value.Check(s.checks, { ...unavailable, passed: 0, total: 0, items: null })).toBe(false);
   expect(Value.Check(s.checks, { ...unavailable, passed: null, total: null, items: null })).toBe(true);
+});
+
+it('run schemas accept the documented shapes', () => {
+  const available = { available: true };
+  const unavailable = { available: false, reasonCode: 'ACTION_UNAVAILABLE' };
+  const runOptions = {
+    copilotAccountId: 'copilot-1', start: available,
+    workModes: { github_managed: available, factory_managed: { available: false, reasonCode: 'MODE_DISABLED' } },
+    models: {
+      availability: available,
+      items: [{
+        id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low', 'high'],
+        workModes: ['github_managed', 'factory_managed'],
+      }],
+    },
+    defaults: {
+      workMode: 'factory_managed', planner: { model: 'claude-opus-4.5' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+      reviewer: { model: 'claude-sonnet-4.5' },
+    },
+    limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
+  };
+  const startRun = {
+    startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed',
+    planner: { model: 'claude-opus-4.5' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+  };
+  const plan = {
+    revision: 2, summary: 'Split search into an API and a UI piece.',
+    pieces: [
+      { id: 'api', title: 'Search API', scope: 'Server routes', acceptanceChecks: ['Route tests pass'], dependsOn: [] },
+      { id: 'ui', title: 'Search UI', scope: 'Web page', acceptanceChecks: [], dependsOn: ['api'] },
+    ],
+    decision: null, feedback: null,
+    documents: {
+      headSha: 'abc123', plan: 'https://github.com/org/repo/blob/abc123/docs/plans/issue-42/plan.md',
+      adr: 'https://github.com/org/repo/blob/abc123/docs/plans/issue-42/adr.md',
+    },
+    outsideFiles: 1,
+  };
+  const runDetail = {
+    run: {
+      runId: 'run-1', workItemKey: '42', title: 'Add search', issueUrl: 'https://github.com/org/repo/issues/42', state: 'working',
+      workMode: 'factory_managed', pieceCounts: { in_review: 1, ready: 1 }, liveSessions: 1,
+      usage: { measured: 1.5, unmeasuredSessions: 1 }, updatedAt: '2026-11-28T10:05:00Z',
+    },
+    pull: { number: 44, url: 'https://github.com/org/repo/pull/44' },
+    planner: { model: 'claude-opus-4.5', reasoningEffort: null },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
+    attention: null,
+    plan: { ...plan, decision: 'approve' },
+    previousPlan: { ...plan, revision: 1, decision: 'request_changes', feedback: 'Split the UI out.', documents: null, outsideFiles: null },
+    revisionsLeft: 1,
+    pieces: [{
+      id: 'api', ordinal: 1, title: 'Search API', state: 'in_review', blocker: null, dependsOn: [], label: 'Reviewing',
+      issue: { number: 43, url: 'https://github.com/org/repo/issues/43' },
+      pr: { number: 44, url: 'https://github.com/org/repo/pull/44', headSha: 'a1b2c3' },
+      checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: null,
+      review: { verdict: 'approve', findings: [{ severity: 'low', path: 'src/search.ts', line: 3, summary: 'Rename the route.' }] },
+      blockerNote: null, note: 'The plan documents changed after approval.',
+      previousPrs: [{ number: 41, url: 'https://github.com/org/repo/pull/41' }],
+      actions: { retryPiece: { available: false, reasonCode: 'PIECE_BUSY' }, retryReview: available },
+    }],
+    sessions: [{
+      id: 'session-1', role: 'reviewer', pieceId: 'api', model: 'claude-sonnet-4.5', state: 'in_progress',
+      observedAt: '2026-11-28T10:04:00Z', url: null, usage: { source: 'sdk', aiCredits: null, premiumRequests: 1 },
+    }],
+    actions: {
+      approve: unavailable, requestChanges: unavailable, reject: unavailable, retryPlanning: unavailable,
+      recheck: available, stop: available,
+    },
+    activity: [{ at: '2026-11-28T10:04:00Z', kind: 'state', label: 'Reviewing Search API', pieceId: 'api' }],
+    observedAt: '2026-11-28T10:04:00Z',
+  };
+  const changes = { requestId: 'decision-1', revision: 2, decision: 'request_changes', feedback: 'Keep one piece.' };
+  const retryPiece = { requestId: 'action-1', action: 'retry_piece', pieceId: 'api' };
+  expect(Value.Check(s.runOptions, runOptions)).toBe(true);
+  expect(Value.Check(s.startRun, startRun)).toBe(true);
+  expect(Value.Check(s.runDetail, runDetail)).toBe(true);
+  const [piece] = runDetail.pieces;
+  const finding = { severity: 'low', path: 'src/search.ts', summary: 'Rename the route.' };
+  const reviewed = (findings: unknown[]) => ({ ...runDetail, pieces: [{ ...piece, review: { verdict: 'approve', findings } }] });
+  expect(Value.Check(s.runDetail, reviewed(Array.from({ length: 20 }, () => finding)))).toBe(true);
+  expect(Value.Check(s.runDetail, reviewed(Array.from({ length: 21 }, () => finding)))).toBe(false);
+  expect(Value.Check(s.runDetail, reviewed([{ ...finding, suggestion: 'Rename it.' }]))).toBe(false);
+  expect(Value.Check(s.planDecision, changes)).toBe(true);
+  expect(Value.Check(s.runAction, retryPiece)).toBe(true);
+  expect(Value.Check(s.runDefaults, { workMode: null, plannerModel: null, implementerModel: 'gpt-5', reviewerModel: null })).toBe(true);
+  expect(Value.Check(s.planDecision, { requestId: 'decision-1', revision: 2, decision: 'request_changes' })).toBe(false);
+  expect(Value.Check(s.startRun, { ...startRun, workMode: 'hybrid' })).toBe(false);
+  expect(Value.Check(s.runAction, { requestId: 'action-1', action: 'retry_piece' })).toBe(false);
+});
+
+it('carries the run row, operations, session owners and issue runs in the shapes the spec gives', () => {
+  const row = {
+    runId: 'run-1', workItemKey: '42', title: 'Add search', issueUrl: 'https://github.com/org/repo/issues/42', state: 'working',
+    workMode: 'github_managed', pieceCounts: { filed: 1, merged: 2 }, liveSessions: 0,
+    usage: { measured: null, unmeasuredSessions: 3 }, updatedAt: '2026-11-28T10:05:00Z',
+  };
+  const runs = (item: object) => Value.Check(s.runs, { items: [item], nextCursor: null });
+  expect(runs(row)).toBe(true);
+  expect(runs({ ...row, pieceCounts: {} })).toBe(true);
+  for (const changed of [
+    { pieceCounts: { landed: 1 } }, { pieceCounts: { filed: -1 } }, { liveSessions: -1 },
+    { usage: { measured: 0, unmeasuredSessions: 0, premiumRequests: 1 } }, { usage: { aiCredits: 1, unmeasuredSessions: 0 } },
+    { connectionId: 'conn' }, { pieces: { total: 1, ready: 0, merged: 0 } }, { createdAt: '2026-11-28T10:00:00Z' },
+  ]) {
+    expect(runs({ ...row, ...changed }), JSON.stringify(changed)).toBe(false);
+  }
+
+  const operation = { id: 'op-1', state: 'completed', problemCode: null };
+  for (const kind of ['plan_decision', 'run_action', 'stop_run', 'sync_connection']) {
+    expect(Value.Check(s.operation, { ...operation, kind }), kind).toBe(true);
+  }
+  expect(Value.Check(s.operation, { ...operation, kind: 'start_run' })).toBe(false);
+
+  const session = {
+    sessionId: 'session-1', owner: { kind: 'task', taskId: 'task-1' }, repoId: 'repo', workItemKey: '42', title: null, issueUrl: null,
+    state: 'running', blocker: null,
+  };
+  const sessions = (...items: object[]) => Value.Check(s.activeSessions, { repositories: [], sessions: items });
+  const planner = { kind: 'run', runId: 'run-1', pieceId: null, role: 'planner' };
+  expect(sessions(session, { ...session, sessionId: 'run-1:plan', owner: planner, blocker: 'plan_approval', connectionId: 'conn' })).toBe(true);
+  for (const blocker of ['checks_approval', 'deployment_approval', 'agent_waiting']) {
+    const owner = { kind: 'run', runId: 'run-1', pieceId: 'p2', role: 'implementer' };
+    expect(sessions({ ...session, owner, blocker }), blocker).toBe(true);
+  }
+  for (const changed of [
+    { owner: { kind: 'task' } }, { owner: { kind: 'run', runId: 'run-1', role: 'planner' } },
+    { owner: { kind: 'run', runId: 'run-1', pieceId: null, role: 'architect' } }, { owner: { ...planner, taskId: 'task-1' } },
+    { taskId: 'task-1' }, { runId: 'run-1' }, { role: 'planner' }, { sessionId: undefined }, { blocker: 'workflow_approval' },
+  ]) {
+    expect(sessions({ ...session, ...changed }), JSON.stringify(changed)).toBe(false);
+  }
+
+  const issue = {
+    key: '42', title: 'Add search', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
+    createdAt: '2026-11-28T10:00:00Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+    launch: { available: false, reasonCode: 'PIECE_OF_ACTIVE_RUN' }, run: { runId: 'run-1', relation: 'piece' },
+  };
+  const issues = (item: object) => Value.Check(s.issues, { freshness: 'current', items: [item], nextCursor: null, fetchedAt: issue.createdAt });
+  expect(issues(issue)).toBe(true);
+  expect(issues({ ...issue, run: null })).toBe(true);
+  for (const run of [{ runId: 'run-1', relation: 'child' }, { runId: 'run-1' }, 'run-1']) expect(issues({ ...issue, run })).toBe(false);
+  expect(issues({ ...issue, runId: 'run-1' })).toBe(false);
 });

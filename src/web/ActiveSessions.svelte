@@ -17,6 +17,11 @@
   ]);
   const cloudUnavailable = 'GitHub status unavailable.';
   const usageLabels = new Map([['ai_credits', 'AI credits'], ['premium_requests', 'premium requests']]);
+  const roles = new Map([['planner', 'Planner'], ['implementer', 'Implementer'], ['reviewer', 'Reviewer']]);
+  const blockers = new Map([
+    ['plan_approval', 'Plan awaiting your approval'], ['checks_approval', 'Workflow approval needed on GitHub'],
+    ['deployment_approval', 'Deployment approval needed on GitHub'], ['agent_waiting', 'Copilot is waiting for you'],
+  ]);
   const sections = [true, false] as const;
   const initial = new URLSearchParams(location.search);
   let repository = $state(initial.get('repository') ?? '');
@@ -35,9 +40,14 @@
   const effectiveRepository = $derived(repositories.has(repository) ? repository : '');
   const effectiveStatus = $derived(Object.hasOwn(labels, status) ? status : '');
   const scoped = $derived((results?.sessions ?? []).filter((session) => !effectiveRepository || session.repoId === effectiveRepository));
-  const visible = $derived(scoped.filter((session) => !effectiveStatus || session.state === effectiveStatus));
+  const planApproval = (session: Session) => session.blocker === 'plan_approval';
+  // Plans awaiting approval lead the attention group; other rows keep the server's order.
+  const visible = $derived(scoped.filter((session) => !effectiveStatus || session.state === effectiveStatus)
+    .toSorted((left, right) => Number(planApproval(right)) - Number(planApproval(left))));
   const counts = $derived(attention.map((state) => ({ state, count: scoped.filter((session) => session.state === state).length })));
-  const isAttention = (session: Session) => attention.some((state) => state === session.state);
+  const isAttention = (session: Session) => planApproval(session) || attention.some((state) => state === session.state);
+  const runHref = (connectionId: string, runId: string) =>
+    `/connections/${encodeURIComponent(connectionId)}/runs?run=${encodeURIComponent(runId)}`;
   function clearCloud() {
     cloudNote = '';
     cloudUsage = undefined;
@@ -128,8 +138,8 @@
   {#if results}
     <div class="attention" role="group" aria-label="Attention filters">
       {#each counts as { state, count } (state)}
-        <button type="button" aria-pressed={effectiveStatus === state}
-          onclick={() => { status = state; updateFilters(); }}>{labels[state]} <strong class="attention-count" class:question-count={state === 'waiting_input' && count > 0} data-numeric>{count}</strong></button>
+        <button type="button" aria-pressed={effectiveStatus === state} class:question={state === 'waiting_input' && count > 0}
+          onclick={() => { status = state; updateFilters(); }}>{`${labels[state]} ${count}`}</button>
       {/each}
     </div>
     <div class="filters">
@@ -161,43 +171,47 @@
       {#if rows.length}
         <h3>{priority ? 'Needs attention' : 'Other sessions'}</h3>
         <ul>
-          {#each rows as session (session.taskId)}
-            <li class:expanded-row={taskId === session.taskId}>
+          {#each rows as session (session.sessionId)}
+            {@const owner = session.owner}
+            {@const task = owner.kind === 'task' ? owner.taskId : undefined}
+            {@const role = owner.kind === 'run' ? roles.get(owner.role) : undefined}
+            {@const blocker = blockers.get(session.blocker ?? '')}
+            <li>
               <div class="session">
-                <span class="repo-col muted">{repositories.get(session.repoId)}</span>
-                <strong class="session-title">{`#${session.workItemKey} ${session.title ?? 'Untitled task'}`}</strong>
-                <span class="chip" class:chip-question={session.state === 'waiting_input'}>{labels[session.state]}</span>
-                <div class="session-actions">
-                  {#if session.issueUrl}<a class="control-link" href={session.issueUrl}>View issue</a>{/if}
-                  <button type="button" aria-expanded={taskId === session.taskId} onclick={() => void viewTask(session.taskId)}>View task</button>
-                </div>
+                <span class="muted">{repositories.get(session.repoId)}</span>
+                <strong>{`#${session.workItemKey} ${session.title ?? 'Untitled task'}`}</strong>
+                {#if role}<span class="chip">{role}</span>{/if}
+                <span class="chip">{labels[session.state]}</span>
+                {#if blocker}<span class="chip blocker">{blocker}</span>{/if}
+                {#if session.issueUrl}<a href={session.issueUrl}>View issue</a>{/if}
+                {#if task !== undefined}
+                  <button type="button" aria-expanded={taskId === task} onclick={() => void viewTask(task)}>View task</button>
+                {:else if owner.kind === 'run' && session.connectionId}
+                  <a class="control-link" href={runHref(session.connectionId, owner.runId)}>{planApproval(session) ? 'Review plan' : 'View run'}</a>
+                {/if}
               </div>
-              {#if taskId === session.taskId}
+              {#if task !== undefined && taskId === task}
                 <div class="inset">
                   {#if detail}
-                    <div class="task-meta">
-                      <span class="muted">{`Task state: ${detail.task.state}`}</span>
-                      {#if detail.sessionUrl}
-                        <a href={detail.sessionUrl} target="_blank" rel="noreferrer">Open in GitHub Copilot</a>
-                      {/if}
-                    </div>
-                    {#if detail.pendingQuestion}
-                      <p class="pending-question">{detail.pendingQuestion.text}</p>
+                    <p>{`Task state: ${detail.task.state}`}</p>
+                    {#if detail.pendingQuestion}<p>{detail.pendingQuestion.text}</p>{/if}
+                    {#if detail.sessionUrl}
+                      <p><a href={detail.sessionUrl} target="_blank" rel="noreferrer">Open in GitHub Copilot</a></p>
                     {/if}
                     {#if detail.cloudStatusAvailable}
                       <div class="cloud-status">
-                        <button type="button" disabled={checkingCloud} onclick={() => void checkCloudStatus(session.taskId)}>Check GitHub status</button>
+                        <button type="button" disabled={checkingCloud} onclick={() => void checkCloudStatus(task)}>Check GitHub status</button>
                         {#if recordableOutcome}
-                          <button class="primary" type="button" onclick={() => void recordOutcome(session.taskId)}>Record outcome</button>
+                          <button type="button" onclick={() => void recordOutcome(task)}>Record outcome</button>
                         {/if}
-                        {#if cloudNote}<span class="muted" role="status">{cloudNote}</span>{/if}
+                        <span class="muted" role="status">{cloudNote}</span>
                         {#if cloudUsage}
-                          <span class="muted" data-numeric>{`GitHub-reported usage: ${cloudUsage.amount} ${usageLabels.get(cloudUsage.unit)}`}</span>
+                          <span class="muted">{`GitHub-reported usage: ${cloudUsage.amount} ${usageLabels.get(cloudUsage.unit)}`}</span>
                         {/if}
                       </div>
                     {/if}
                     {#if detail.sdkUsage}
-                      <p class="usage-sample muted" data-numeric>
+                      <p>
                         Last usage sample:
                         {detail.sdkUsage.nanoAiu === null ? 'AI units not measured' : `${detail.sdkUsage.nanoAiu} nano-AI units`};
                         {detail.sdkUsage.premiumRequests === null ? 'premium requests not measured' : `${detail.sdkUsage.premiumRequests} premium requests`}.
@@ -205,7 +219,7 @@
                       </p>
                     {/if}
                   {:else}
-                    <p class="muted" role="status">{detailNote || 'Loading task details...'}</p>
+                    <p role="status">{detailNote || 'Loading task details...'}</p>
                   {/if}
                 </div>
               {/if}
@@ -218,38 +232,22 @@
 </ReportFrame>
 
 <style>
-  .attention, .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-  .attention { background: var(--quiet); gap: 6px; }
-  .attention button { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
-  .attention-count { display: inline-flex; align-items: center; justify-content: center; min-width: 1.35em; padding: 0 5px; border-radius: var(--radius); background: var(--quiet); color: var(--ink); font-size: 12px; font-weight: 700; }
-  .attention-count.question-count { background: var(--question-surface); color: var(--question); }
-  button[aria-pressed='true'] { color: var(--action); background: var(--selection); border-color: var(--action); }
-  button[aria-pressed='true'] .attention-count:not(.question-count) { background: var(--surface); color: var(--action); }
-  .filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  .attention, .filters, .session { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; min-width: 0; }
+  .filter { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; min-width: 0; }
   .filter select { min-width: 0; }
-  .filter label { color: var(--muted); font-size: 12px; font-weight: 600; }
-  .result-count { margin-inline-start: auto; font-size: 12px; }
-  h3 { margin: 0; font-size: 12px; font-weight: 700; color: var(--ink); padding: 6px 14px; background: var(--rail); border-bottom: 1px solid var(--line); }
+  .filter label { color: var(--muted); font-weight: 600; }
+  .attention, .filters { padding: .65rem 1rem; border-bottom: 1px solid var(--line); }
+  .attention { background: var(--quiet); }
+  .result-count { margin-inline-start: auto; font-size: .88rem; }
+  h3 { margin: 0; font-size: .94rem; padding: .55rem 1rem; background: var(--rail); }
+  button.question { color: var(--question); background: var(--question-surface); }
+  .blocker { color: var(--question); background: var(--question-surface); }
+  button[aria-pressed="true"] { color: var(--action-hover); background: var(--selection); border-color: var(--action); }
+  .inset p { margin: 0; padding: .55rem .8rem; }
+  .cloud-status { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; padding: .2rem .8rem .55rem; }
   ul { margin: 0; padding: 0; list-style: none; }
   li { border-top: 1px solid var(--line); }
-  li:first-child { border-top: 0; }
-  li:not(.expanded-row):hover { background: color-mix(in srgb, var(--quiet) 60%, transparent); }
-  li.expanded-row { background: var(--quiet); }
-  .session { display: grid; grid-template-columns: minmax(8.5rem, 12.5rem) minmax(0, 1fr) auto auto; align-items: center; gap: 6px 12px; padding: 8px 14px; overflow-wrap: anywhere; }
-  .repo-col { font-size: 12px; overflow-wrap: anywhere; }
-  .session-title { font-weight: 650; color: var(--ink); }
-  .session-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
-  .session-actions button[aria-expanded='true'] { background: var(--selection); color: var(--action); border-color: var(--action); }
-  .inset { margin: 0 14px 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); display: grid; gap: 8px; }
-  .inset p { margin: 0; }
-  .task-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-size: 12px; }
-  .task-meta a { font-weight: 600; }
-  .pending-question { padding: 8px 10px; border-radius: var(--radius); background: var(--question-surface); color: var(--question); font-weight: 600; max-inline-size: 72ch; }
-  .cloud-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-  .usage-sample { padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; }
-  @media (max-width: 860px) {
-    .session { display: flex; flex-wrap: wrap; align-items: center; }
-    .session-title { flex: 1 1 14rem; }
-    .session-actions { margin-inline-start: auto; }
-  }
+  .session { padding: .55rem 1rem; overflow-wrap: anywhere; }
+  .session strong { flex: 1 1 12rem; }
+  .inset { margin: 0 1rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
 </style>

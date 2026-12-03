@@ -37,6 +37,12 @@ async function press(label: string) {
   });
 }
 
+function row(title: string) {
+  const item = [...target.querySelectorAll('li')].find((entry) => entry.querySelector('strong')?.textContent?.endsWith(title));
+  expect(item, title).toBeDefined();
+  return item as HTMLLIElement;
+}
+
 it('does not present unavailable session data as an empty queue, and lets users retry', async () => {
   let calls = 0;
   browse('/active-sessions', (url) => {
@@ -65,9 +71,9 @@ it('shows scoped attention and keeps last-good sessions only for transient failu
     if (calls++ === 0) return Response.json({
       repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }, { id: 'r2', name: 'Other', provider: 'azure_devops' }],
       sessions: [
-        { repoId: 'r1', workItemKey: '3', taskId: 'a', title: 'Answer me', state: 'waiting_input', issueUrl: 'https://github.com/a/b/issues/3' },
-        { repoId: 'r1', workItemKey: '4', taskId: 'b', title: 'Already running', state: 'running' },
-        { repoId: 'r2', workItemKey: '1', taskId: 'c', title: 'Other repo', state: 'needs_recovery' },
+        { repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Answer me', state: 'waiting_input', issueUrl: 'https://github.com/a/b/issues/3' },
+        { repoId: 'r1', workItemKey: '4', sessionId: 'b', owner: { kind: 'task', taskId: 'b' }, title: 'Already running', state: 'running' },
+        { repoId: 'r2', workItemKey: '1', sessionId: 'c', owner: { kind: 'task', taskId: 'c' }, title: 'Other repo', state: 'needs_recovery' },
       ],
     });
     return calls === 2 ? new Response(null, { status: 503 })
@@ -115,7 +121,7 @@ it('recovers from invalid filters and does not describe a failed task read as su
       : Response.json({ task: { state: 'starting' }, pendingQuestion: null });
     return Response.json({
       repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
-      sessions: [{ repoId: 'r1', workItemKey: '3', taskId: 'a', title: null, state: 'starting', issueUrl: null }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: null, state: 'starting', issueUrl: null }],
     });
   });
   await press('View task');
@@ -143,7 +149,7 @@ it.each([200, 409, 403])('verifies a recorded outcome before changing the active
     if (url === '/api/tasks/a/record-cloud-outcome' && init) return updates(init);
     return Response.json({
       repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
-      sessions: recorded ? [] : [{ repoId: 'r1', workItemKey: '3', taskId: 'a', title: 'Review', state: 'running' }],
+      sessions: recorded ? [] : [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running' }],
     });
   });
   await press('View task');
@@ -183,7 +189,7 @@ it('does not send an outcome write if the task closes while obtaining CSRF', asy
     if (url === '/api/tasks/a/record-cloud-outcome') return write();
     return Response.json({
       repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
-      sessions: [{ repoId: 'r1', workItemKey: '3', taskId: 'a', title: 'Review', state: 'running' }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running' }],
     });
   });
   await press('View task');
@@ -215,7 +221,7 @@ it('allows just one GitHub status check and drops its late response when task de
     });
     return Response.json({
       repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
-      sessions: [{ repoId: 'r1', workItemKey: '3', taskId: 'a', title: 'Review', state: 'running', issueUrl: null }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
     });
   });
   await press('View task');
@@ -242,7 +248,7 @@ it.each([502, 403])('distinguishes a provider status outage from lost Factory au
     if (url === '/api/tasks/a') return Response.json({ task: { state: 'running' }, cloudStatusAvailable: true });
     return Response.json({
       repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
-      sessions: [{ repoId: 'r1', workItemKey: '3', taskId: 'a', title: 'Review', state: 'running', issueUrl: null }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
     });
   });
   await press('View task');
@@ -262,7 +268,7 @@ it('discards a task detail that resolves after access is revoked', async () => {
   browse('/active-sessions', (url) => {
     if (url === '/api/tasks/a') return response.promise;
     return reads++ === 0 ? Response.json({
-      repositories: [], sessions: [{ repoId: 'r1', taskId: 'a', workItemKey: '7', title: 'Factory task', state: 'running', issueUrl: null }],
+      repositories: [], sessions: [{ repoId: 'r1', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, workItemKey: '7', title: 'Factory task', state: 'running', issueUrl: null }],
     }) : new Response(null, { status: 403 });
   });
   await press('View task');
@@ -280,7 +286,7 @@ it.each([401, 403, 503])('clears reporting rows when a task read loses access (%
     const pending = Promise.withResolvers<Response>();
     browse('/active-sessions', (url) => url === '/api/tasks/a' ? pending.promise : Response.json({
       repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
-      sessions: [{ repoId: 'r1', title: 'Private session', taskId: 'a', workItemKey: '7', state: 'running', issueUrl: null }],
+      sessions: [{ repoId: 'r1', title: 'Private session', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, workItemKey: '7', state: 'running', issueUrl: null }],
     }));
     await press('View task');
     await press('View task');
@@ -294,7 +300,7 @@ it('keeps focus and fits the session filters and first row at 1080 by 720', asyn
     await page.viewport(1080, 720);
     browse('/active-sessions', () => Response.json({
       repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
-      sessions: [{ repoId: 'r1', title: 'Needs context', taskId: 'a', workItemKey: '7', state: 'waiting_input', issueUrl: null }],
+      sessions: [{ repoId: 'r1', title: 'Needs context', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, workItemKey: '7', state: 'waiting_input', issueUrl: null }],
     }));
     const filter = page.getByRole('button', { name: 'Needs your answer 1' });
     await expect.element(filter).toBeVisible();
@@ -306,10 +312,141 @@ it('keeps focus and fits the session filters and first row at 1080 by 720', asyn
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1080);
   });
 
+const runOwner = (runId: string, role: string, pieceId: string | null) => ({ kind: 'run', runId, pieceId, role });
+
+it('lists plan approvals first with their text, and says which approval a piece waits for', async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [
+      { repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Answer me', state: 'waiting_input', issueUrl: null, blocker: null },
+      { sessionId: 's2', owner: runOwner('run-1', 'implementer', 'p2'), repoId: 'r1', workItemKey: '57', title: 'Import batching',
+        state: 'running', issueUrl: 'https://github.com/octo/factory/issues/57', blocker: 'checks_approval' },
+      { sessionId: 's3', owner: runOwner('run-1', 'implementer', 'p3'), repoId: 'r1', workItemKey: '58', title: 'Docs for large imports',
+        state: 'waiting_input', issueUrl: 'https://github.com/octo/factory/issues/58', blocker: 'agent_waiting' },
+      // The planner row's state isn't an attention state, but a plan awaiting approval always needs the requester.
+      { sessionId: 'run-2:plan', owner: runOwner('run-2', 'planner', null), repoId: 'r1', workItemKey: '42', title: 'Fix pagination',
+        state: 'unverified', issueUrl: 'https://github.com/octo/factory/issues/42', blocker: 'plan_approval' },
+      { sessionId: 'run-1:p4:checks', owner: runOwner('run-1', 'implementer', 'p4'), repoId: 'r1', workItemKey: '59', title: 'Release notes',
+        state: 'waiting_input', issueUrl: 'https://github.com/octo/factory/issues/59', blocker: 'deployment_approval' },
+    ],
+  }));
+  await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(5));
+  expect([...target.querySelectorAll('h3, li strong')].map((node) => node.textContent)).toEqual([
+    'Needs attention', '#42 Fix pagination', '#3 Answer me', '#58 Docs for large imports', '#59 Release notes',
+    'Other sessions', '#57 Import batching',
+  ]);
+  expect(row('Fix pagination').textContent).toContain('Plan awaiting your approval');
+  expect(row('Import batching').textContent).toContain('Workflow approval needed on GitHub');
+  expect(row('Release notes').textContent).toContain('Deployment approval needed on GitHub');
+  expect(row('Release notes').textContent).not.toContain('Workflow');
+  expect(row('Docs for large imports').textContent).toContain('Copilot is waiting for you');
+  expect(row('Answer me').textContent).not.toMatch(/approval|waiting for you/);
+});
+
+it('shows run session roles', async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [
+      { sessionId: 's1', owner: runOwner('run-1', 'planner', null), repoId: 'r1', workItemKey: '42', title: 'Fix pagination',
+        state: 'running', issueUrl: 'https://github.com/octo/factory/issues/42', blocker: null },
+      { sessionId: 's2', owner: runOwner('run-1', 'implementer', 'p1'), repoId: 'r1', workItemKey: '57', title: 'Page cursor encoding',
+        state: 'running', issueUrl: 'https://github.com/octo/factory/issues/57', blocker: null },
+      { sessionId: 's3', owner: runOwner('run-1', 'reviewer', 'p2'), repoId: 'r1', workItemKey: '58', title: 'Import batching',
+        state: 'queued', issueUrl: 'https://github.com/octo/factory/issues/58', blocker: null },
+      { repoId: 'r1', workItemKey: '7', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Single task', state: 'running', issueUrl: null, blocker: null },
+    ],
+  }));
+  await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(4));
+  for (const [title, role, issueUrl] of [
+    ['Fix pagination', 'Planner', 'https://github.com/octo/factory/issues/42'],
+    ['Page cursor encoding', 'Implementer', 'https://github.com/octo/factory/issues/57'],
+    ['Import batching', 'Reviewer', 'https://github.com/octo/factory/issues/58'],
+  ] as const) {
+    const session = row(title);
+    expect(session.textContent, title).toContain(role);
+    expect(session.querySelector('a')?.getAttribute('href'), title).toBe(issueUrl);
+    // Run sessions are not single-session tasks, so there are no task details to open.
+    expect(session.querySelector('button'), title).toBeNull();
+  }
+  expect(row('Single task').textContent).not.toMatch(/Planner|Implementer|Reviewer/);
+  expect(row('Single task').querySelector('button')?.textContent).toBe('View task');
+});
+
+it("shows a run's planner with its role and its run, and a planner waiting for you as attention", async () => {
+  browse('/active-sessions', () => Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [
+      { sessionId: 's1', owner: runOwner('run:7', 'planner', null), repoId: 'r1', connectionId: 'conn:1', workItemKey: '42',
+        title: 'Fix pagination', state: 'running', issueUrl: 'https://github.com/octo/factory/issues/42', blocker: null },
+      { sessionId: 's2', owner: runOwner('run:8', 'planner', null), repoId: 'r1', connectionId: 'conn:1', workItemKey: '43',
+        title: 'Index search', state: 'waiting_input', issueUrl: 'https://github.com/octo/factory/issues/43', blocker: 'agent_waiting' },
+    ],
+  }));
+  await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(2));
+  expect([...target.querySelectorAll('h3, li strong')].map((node) => node.textContent)).toEqual([
+    'Needs attention', '#43 Index search', 'Other sessions', '#42 Fix pagination',
+  ]);
+  const links = (title: string) => [...row(title).querySelectorAll('a')].map((link) => [link.textContent, link.getAttribute('href')]);
+  expect(row('Fix pagination').textContent).toContain('Planner');
+  expect(links('Fix pagination')).toEqual([
+    ['View issue', 'https://github.com/octo/factory/issues/42'], ['View run', '/connections/conn%3A1/runs?run=run%3A7'],
+  ]);
+  expect(row('Index search').textContent).toContain('Planner');
+  expect(row('Index search').textContent).toContain('Copilot is waiting for you');
+  expect(links('Index search')).toEqual([
+    ['View issue', 'https://github.com/octo/factory/issues/43'], ['View run', '/connections/conn%3A1/runs?run=run%3A8'],
+  ]);
+  expect(target.querySelector('button[aria-expanded]')).toBeNull();
+});
+
+it('links run rows to their run in the portal, and opens a task row by its task', async () => {
+  const detail = vi.fn(() => Response.json({ task: { state: 'running' }, pendingQuestion: null }));
+  browse('/active-sessions', (url) => url === '/api/tasks/task%3A1' ? detail() : Response.json({
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    sessions: [
+      { sessionId: 'run:7:plan', owner: runOwner('run:7', 'planner', null), repoId: 'r1', connectionId: 'conn:1', workItemKey: '42',
+        title: 'Fix pagination', state: 'waiting_input', issueUrl: 'https://github.com/octo/factory/issues/42', blocker: 'plan_approval' },
+      { sessionId: 's1', owner: runOwner('run:8', 'implementer', 'p1'), repoId: 'r1', connectionId: 'conn:1', workItemKey: '57',
+        title: 'Page cursor encoding', state: 'running', issueUrl: 'https://github.com/octo/factory/issues/57', blocker: null },
+      { sessionId: 'session:1', owner: { kind: 'task', taskId: 'task:1' }, repoId: 'r1', workItemKey: '7', title: 'Single task',
+        state: 'running', issueUrl: 'https://github.com/octo/factory/issues/7', blocker: null },
+    ],
+  }));
+  await vi.waitFor(() => expect(target.querySelectorAll('li')).toHaveLength(3));
+  const links = (title: string) => [...row(title).querySelectorAll('a')].map((link) => [link.textContent, link.getAttribute('href')]);
+  expect(links('Fix pagination')).toEqual([
+    ['View issue', 'https://github.com/octo/factory/issues/42'], ['Review plan', '/connections/conn%3A1/runs?run=run%3A7'],
+  ]);
+  expect(links('Page cursor encoding')).toEqual([
+    ['View issue', 'https://github.com/octo/factory/issues/57'], ['View run', '/connections/conn%3A1/runs?run=run%3A8'],
+  ]);
+  expect(links('Single task')).toEqual([['View issue', 'https://github.com/octo/factory/issues/7']]);
+  await press('View task');
+  await vi.waitFor(() => expect(row('Single task').textContent).toContain('Task state: running'));
+  await expect.element(page.getByRole('button', { name: 'View task' })).toHaveAttribute('aria-expanded', 'true');
+  expect(detail).toHaveBeenCalledOnce();
+});
+
+it('shows an unmeasured usage sample as not measured rather than zero', async () => {
+  browse('/active-sessions', (url) => url === '/api/tasks/a'
+    ? Response.json({
+      task: { state: 'running' }, pendingQuestion: null,
+      sdkUsage: { observedAt: '2026-11-28T00:00:00.000Z', nanoAiu: null, premiumRequests: null },
+    })
+    : Response.json({
+      repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
+    }));
+  await press('View task');
+  await vi.waitFor(() => expect(target.textContent).toContain('AI units not measured'));
+  expect(target.textContent).toContain('premium requests not measured');
+  expect(target.textContent).not.toMatch(/\b0 (nano-AI units|premium requests)/);
+});
+
 it('cannot restore a late summary after a detail read reports unverified access', async () => {
     const pending = Promise.withResolvers<Response>();
     const summary = { repositories: [], sessions: [
-      { repoId: 'r1', title: 'Private session', taskId: 'a', workItemKey: '7', state: 'running', issueUrl: null },
+      { repoId: 'r1', title: 'Private session', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, workItemKey: '7', state: 'running', issueUrl: null },
     ] };
     let reads = 0;
     browse('/active-sessions', (url) => url === '/api/tasks/a'

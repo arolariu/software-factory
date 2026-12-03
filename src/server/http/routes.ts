@@ -33,6 +33,13 @@ function accepted(reply: FastifyReply, kind: 'tasks' | 'operations', result: unk
   return reply.header('Location', `/api/${kind}/${encodeURIComponent(id)}`).code(202).send(body);
 }
 
+// A run command is accepted at the run it changes.
+function acceptedRun(reply: FastifyReply, runId: string, body: ApiDto<'runAccepted'> | ApiDto<'operationAccepted'>) {
+  return reply.header('Location', `/api/runs/${encodeURIComponent(runId)}`).code(202).send(body);
+}
+
+const operation = (result: unknown) => validated<ApiDto<'operationAccepted'>>(s.operationAccepted, result);
+
 export function sessionId(request: FastifyRequest): string | undefined {
   const cookie = request.cookies[cookieName];
   return cookie && sessionIdPattern.test(cookie) ? cookie : undefined;
@@ -49,6 +56,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
   function modules(): PortalModules {
     if (!options) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
     return options.modules;
+  }
+
+  // Team runs exist only where the portal serves them.
+  function runs(ports: PortalModules): NonNullable<PortalModules['runs']> {
+    if (!ports.runs) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return ports.runs;
   }
 
   async function optionalRequester(request: FastifyRequest): Promise<Requester | null> {
@@ -180,6 +193,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
   read('/api/connections/:id/task-options', { params: 'byId', querystring: 'optionsQuery' }, 'taskOptions',
     (m, p, r) => m.tasks.options(p, r.params.id, r.query));
   read('/api/statistics', {}, 'statistics', (m, p) => m.tasks.statistics(p));
+  read('/api/connections/:id/run-options', { params: 'byId', querystring: 'runOptionsQuery' }, 'runOptions',
+    (m, p, r) => runs(m).options(p, r.params.id, r.query));
+  read('/api/connections/:id/runs', { params: 'byId', querystring: 'runQuery' }, 'runs',
+    (m, p, r) => runs(m).list(p, r.params.id, r.query));
+  read('/api/runs/:id', { params: 'byId' }, 'runDetail', (m, p, r) => runs(m).detail(p, r.params.id));
+  read('/api/copilot/run-defaults', {}, 'runDefaults', (m, p) => runs(m).defaults(p));
 
   async function command(request: FastifyRequest, effect?: GatedEffect) {
     const principal = await requester(request);
@@ -227,5 +246,30 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const { id: connectionId, key: workItemKey } = request.params;
     const { principal, ports } = await command(request, { kind: 'close', connectionId, workItemKey });
     return json(reply, s.issueClosed, await ports.repositories.closeIssue(principal, connectionId, workItemKey, request.body));
+  });
+  route('POST', '/api/connections/:id/runs', { params: 'byId', body: 'startRun' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const result = await runs(ports).start(principal, request.params.id, request.body);
+    const receipt = validated<ApiDto<'runAccepted'>>(s.runAccepted, result);
+    return acceptedRun(reply, receipt.runId, receipt);
+  });
+  route('POST', '/api/runs/:id/plan-decisions', { params: 'byId', body: 'planDecision' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const runId = request.params.id;
+    return acceptedRun(reply, runId, operation(await runs(ports).decide(principal, runId, request.body)));
+  });
+  route('POST', '/api/runs/:id/actions', { params: 'byId', body: 'runAction' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const runId = request.params.id;
+    return acceptedRun(reply, runId, operation(await runs(ports).act(principal, runId, request.body)));
+  });
+  route('POST', '/api/runs/:id/stop', { params: 'byId', body: 'confirmed' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const runId = request.params.id;
+    return acceptedRun(reply, runId, operation(await runs(ports).stop(principal, runId)));
+  });
+  route('PUT', '/api/copilot/run-defaults', { body: 'runDefaults' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    return json(reply, s.runDefaults, await runs(ports).saveDefaults(principal, request.body));
   });
 }

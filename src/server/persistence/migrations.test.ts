@@ -1,9 +1,11 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { hasCurrentSchema, migrate } from './migrations.js';
 import { openDatabase } from './open.js';
+import { runStates, terminalRunStates } from '../runs/types.js';
 
 it('rejects migration gaps and downgrades without overwriting the existing version', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factory-migration-'));
@@ -58,4 +60,67 @@ it('upgrades the prior hosted schema without changing the owner or shared-app re
     expect(db.prepare('SELECT version,repository_enabled FROM management_settings').get()).toEqual({ version: 9, repository_enabled: 0 });
     expect(db.prepare('SELECT count(*) AS n FROM task_starts').get()).toEqual({ n: 0 });
   } finally { db.close(); rmSync(directory, { recursive: true }); }
+});
+
+it('migration 11 adds team runs', () => {
+  const db = new SQLite(':memory:');
+  try {
+    db.pragma('foreign_keys = ON');
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(11);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='team_run_repositories'").all()).toEqual([]);
+    db.exec(`
+      INSERT INTO users VALUES ('u1');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('r1','github','github.com','1','2','https://github.com/org/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+    `);
+    const insertRun = db.prepare<[string, string]>(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,
+      connection_generation,copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,
+      requester_github_id,work_item_key,parent_issue_number,title,issue_url,work_mode,planner_model,planner_effort,
+      implementer_model,reviewer_model,reviewer_same_family,state,next_poll_at,created_at,updated_at)
+      VALUES (?,'u1','c1','r1','i1',1,'copilot-1','org','repo','2','main','octocat','42','7',7,'Add search',
+        'https://github.com/org/repo/issues/7','factory_managed','claude-opus-4.5','high','gpt-5','claude-sonnet-4.5',0,?,1,1,1)`);
+    insertRun.run('run-1', 'working');
+    expect(db.prepare("SELECT planner_model,planner_effort FROM runs WHERE id='run-1'").get())
+      .toEqual({ planner_model: 'claude-opus-4.5', planner_effort: 'high' });
+    const terminal = new Set<string>(terminalRunStates);
+    for (const state of runStates.filter((candidate) => !terminal.has(candidate))) {
+      expect(() => insertRun.run(`active-${state}`, state)).toThrow('UNIQUE');
+    }
+    for (const state of terminalRunStates) insertRun.run(`ended-${state}`, state);
+    expect(db.prepare('SELECT state FROM runs ORDER BY id').pluck().all()).toEqual([
+      'completed', 'failed', 'rejected', 'stopped', 'working',
+    ]);
+    const insertRevision = db.prepare<[number]>(
+      "INSERT INTO run_plan_revisions (run_id,revision,plan_json,created_at) VALUES ('run-1',?,'{}',1)",
+    );
+    insertRevision.run(3);
+    expect(() => insertRevision.run(4)).toThrow('CHECK');
+    db.exec("INSERT INTO run_defaults (user_id,work_mode,planner_model,updated_at) VALUES ('u1','factory_managed','gpt-5',1)");
+    expect(db.prepare('SELECT planner_model,implementer_model,reviewer_model FROM run_defaults').get())
+      .toEqual({ planner_model: 'gpt-5', implementer_model: null, reviewer_model: null });
+    db.exec('INSERT INTO management_settings (singleton,version,repository_enabled) VALUES (1,1,1)');
+    expect(db.prepare('SELECT team_runs FROM management_settings').get()).toEqual({ team_runs: 'all' });
+  } finally {
+    db.close();
+  }
+});
+
+it('migration 11 turns team runs on for an instance that already saved its settings', () => {
+  const db = new SQLite(':memory:');
+  try {
+    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options'];
+    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
+    db.exec('INSERT INTO management_settings VALUES (1,4,0)');
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(11);
+    expect(db.prepare('SELECT version,repository_enabled,team_runs FROM management_settings').get())
+      .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all' });
+  } finally {
+    db.close();
+  }
 });

@@ -1,0 +1,311 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { ApiDto } from '../../shared/api/schemas.js';
+import type { Requester } from '../http/portal-modules.js';
+import { ApiFailure } from '../http/problems.js';
+import type { RunEffects } from '../persistence/run-effects.js';
+import type { RequestKind, RunStore } from '../persistence/run-store.js';
+import { pieceOfActiveRun } from './capabilities.js';
+import { documentPaths, documentUrl } from './github-managed/documents.js';
+import { pieceNotes } from './github-managed/pieces.js';
+import { gateNotes } from './pull-checks.js';
+import { verifiedSessionUrl } from './session-url.js';
+import { isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
+import {
+  runLimits, type ActivityRecord, type AgentTaskState, type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
+  type RunRecord, type RunState, type SessionRecord, type SessionRole,
+} from './types.js';
+import { countedSessions, totalUsage } from './usage.js';
+
+type Detail = ApiDto<'runDetail'>;
+type Row = ApiDto<'runs'>['items'][number];
+type Session = ApiDto<'activeSessions'>['sessions'][number];
+type Cursor = { createdAt: number; id: string };
+// Why an issue can't start a run, and the run it belongs to when that run is the requester's own on the connection.
+export interface IssueRun {
+  reasonCode: 'RUN_ALREADY_ACTIVE' | 'PIECE_OF_ACTIVE_RUN';
+  run: { runId: string; relation: 'parent' | 'piece' } | null;
+}
+
+const defaultLimit = 50;
+const activityLimit = 30;
+const maxFindings = 20;
+const everyRun = Number.MAX_SAFE_INTEGER;
+const issueNumber = /^[1-9][0-9]*$/;
+const needsRequester = new Set<RunState>(['needs_attention', 'needs_auth', 'needs_recovery']);
+const openRounds = new Set(['reviewing', 'posted']);
+const liveStates = new Set<AgentTaskState>(['queued', 'in_progress']);
+const sessionStates = new Map<AgentTaskState, Session['state']>([
+  ['queued', 'queued'], ['in_progress', 'running'], ['waiting_for_user', 'waiting_input'],
+]);
+// The session whose failure a blocker reports.
+const failedRoles: Partial<Record<PieceBlocker, SessionRole>> = { implementer_failed: 'implementer', reviewer_failed: 'reviewer' };
+// The notes a piece records when it starts waiting for workflow or deployment approval on GitHub. They say why the piece waits,
+// so they never explain a failure.
+const waitNotes = new Set<string>(Object.values(gateNotes));
+// Informational piece notes shown on the piece card even when it isn't blocked.
+const informationalNotes = new Set<string>([pieceNotes.planChanged, pieceNotes.reviewChangedCode]);
+// A piece waiting for approval on GitHub stands in for its implementer in Active Sessions.
+const approvalBlockers: Partial<Record<PieceBlocker, 'checks_approval' | 'deployment_approval'>> = {
+  workflow_approval: 'checks_approval', deployment_approval: 'deployment_approval',
+};
+// A run command's operation; a start is read as its run instead.
+const operationKinds: Partial<Record<RequestKind, ApiDto<'operation'>['kind']>> = {
+  plan_decision: 'plan_decision', action: 'run_action', stop: 'stop_run',
+};
+const iso = (at: number) => new Date(at).toISOString();
+
+function planView(run: RunRecord, { revision, plan, headSha, outsideFiles, decision, feedback }: RevisionRecord):
+  NonNullable<Detail['plan']> {
+  const pieces = plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
+    ({ id, title, scope, acceptanceChecks, dependsOn }));
+  const paths = documentPaths(run.parentIssueNumber);
+  const documents = headSha === null ? null : {
+    headSha, plan: documentUrl(run, headSha, paths.plan), adr: documentUrl(run, headSha, paths.adr),
+  };
+  return { revision, summary: plan.summary, pieces, decision, feedback, documents, outsideFiles };
+}
+
+// The latest verdict on the piece, with its findings but not their suggestions.
+function reviewView(rounds: readonly RoundRecord[]): Detail['pieces'][number]['review'] {
+  const verdict = rounds.findLast((round) => round.verdict !== null)?.verdict;
+  if (!verdict) return null;
+  const findings = verdict.findings.slice(0, maxFindings)
+    .map(({ severity, path, line, summary }) => ({ severity, path, ...(line !== undefined && { line }), summary }));
+  return { verdict: verdict.verdict, findings };
+}
+
+// What the factory noted about why the piece's implementer or reviewer failed, such as the error GitHub reported. A note counts
+// only for the current attempt: recorded since its session was created, since the retry that resumed it or, for an implementer,
+// since the review's follow-up that started its turn. A note about waiting on GitHub never explains a failure.
+function blockerNote(piece: PieceRecord, sessions: readonly SessionRecord[], rounds: readonly RoundRecord[],
+  note: ActivityRecord | undefined): string | null {
+  const role = piece.blocker === null ? undefined : failedRoles[piece.blocker];
+  if (role === undefined || note === undefined || waitNotes.has(note.label)) return null;
+  const implementer = role === 'implementer';
+  const followedUp = implementer ? rounds.findLast(({ state }) => state === 'followed_up')?.updatedAt ?? 0 : 0;
+  const started = Math.max(implementer ? piece.assignedAt ?? 0 : 0, followedUp,
+    ...sessions.filter((session) => session.role === role && session.pieceId === piece.pieceId).map(({ createdAt }) => createdAt));
+  return note.occurredAt >= started ? note.label : null;
+}
+
+// A run's measured AI credits and how many of its sessions have none, by the rule task usage follows: a session without a
+// credit measurement is counted, never added as zero.
+function creditUsage(sessions: readonly SessionRecord[]): Row['usage'] {
+  const usage: Row['usage'] = { measured: null, unmeasuredSessions: 0 };
+  for (const session of sessions) {
+    const credits = session.usage?.aiCredits ?? null;
+    if (credits === null) usage.unmeasuredSessions++;
+    else usage.measured = (usage.measured ?? 0) + credits;
+  }
+  return usage;
+}
+
+function sessionView(run: RunRecord, session: SessionRecord): Detail['sessions'][number] {
+  return {
+    id: session.id, role: session.role, pieceId: session.pieceId, model: session.model, state: session.providerState,
+    observedAt: session.observedAt === null ? null : iso(session.observedAt),
+    url: verifiedSessionUrl(run, session),
+    usage: session.usageSource === null || session.usage === null ? null : { source: session.usageSource, ...session.usage },
+  };
+}
+
+// A row names its piece's sub-issue once the piece is filed; rows without a filed piece name the run's issue.
+function issueOf(run: RunRecord, piece: PieceRecord | undefined) {
+  if (piece === undefined || piece.issueNumber === null || piece.issueUrl === null) {
+    return { workItemKey: run.workItemKey, title: run.title, issueUrl: run.issueUrl };
+  }
+  return { workItemKey: String(piece.issueNumber), title: piece.title, issueUrl: piece.issueUrl };
+}
+
+export function createRunReads(deps: {
+  store: RunStore; effects: RunEffects;
+  access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; cursorKey: Uint8Array; now?: () => number;
+}) {
+  const { store, cursorKey } = deps;
+  // The prefix keeps cursors signed with the same key for other lists from passing as run cursors.
+  const mac = (encoded: string) => createHmac('sha256', cursorKey).update(`runs.${encoded}`).digest();
+
+  function encode({ createdAt, id }: RunRecord): string {
+    const encoded = Buffer.from(JSON.stringify({ createdAt, id })).toString('base64url');
+    return `${encoded}.${mac(encoded).toString('base64url')}`;
+  }
+
+  function decode(cursor: string | undefined): Cursor | null {
+    if (cursor === undefined) return null;
+    const [encoded, signature, extra] = cursor.split('.');
+    if (!encoded || !signature || extra !== undefined) throw new ApiFailure('INVALID_REQUEST');
+    const given = Buffer.from(signature, 'base64url');
+    const expected = mac(encoded);
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new ApiFailure('INVALID_REQUEST');
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Cursor;
+  }
+
+  // A run is visible only to its requester, and only while their access to its connection isn't denied.
+  const visible = (requester: Requester, run: RunRecord | undefined): run is RunRecord =>
+    run !== undefined && run.requesterId === requester.id && deps.access(run.connectionId, requester) !== 'denied';
+  const visibleRuns = (requester: Requester, active: boolean) =>
+    store.runs(requester.id, { active }, null, everyRun).filter((run) => visible(requester, run));
+
+  function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[]): Row {
+    const pieceCounts: Row['pieceCounts'] = {};
+    for (const { state } of pieces) pieceCounts[state] = (pieceCounts[state] ?? 0) + 1;
+    return {
+      runId: run.id, workItemKey: run.workItemKey, title: run.title, issueUrl: run.issueUrl, state: run.state, workMode: run.workMode,
+      pieceCounts,
+      liveSessions: sessions.filter(({ active, providerState }) => active && providerState !== null && liveStates.has(providerState))
+        .length,
+      usage: creditUsage(countedSessions(sessions)), updatedAt: iso(run.updatedAt),
+    };
+  }
+
+  function pieceView(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[],
+    notes: ReadonlyMap<string, ActivityRecord>, closedPrs: ReadonlyMap<string, Detail['pieces'][number]['previousPrs']>):
+    Detail['pieces'][number] {
+    const active = (role: SessionRole) =>
+      sessions.some((session) => session.active && session.role === role && session.pieceId === piece.pieceId);
+    const rounds = store.rounds(run.id, piece.pieceId);
+    const reviewing = rounds.some(({ state }) => openRounds.has(state));
+    const { checksPassed: passed, checksTotal: total } = piece;
+    const latestNote = notes.get(piece.pieceId);
+    return {
+      id: piece.pieceId, ordinal: piece.ordinal, title: piece.title, state: piece.state, blocker: piece.blocker,
+      dependsOn: piece.dependsOn, label: pieceLabel(piece, pieces),
+      issue: piece.issueNumber === null || piece.issueUrl === null ? null : { number: piece.issueNumber, url: piece.issueUrl },
+      pr: piece.prNumber === null || piece.prUrl === null || piece.headSha === null ? null
+        : { number: piece.prNumber, url: piece.prUrl, headSha: piece.headSha },
+      checks: piece.checks,
+      checkCounts: passed === null || total === null ? null : { passed, total },
+      round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
+      openFindings: piece.openFindings,
+      review: reviewView(rounds),
+      blockerNote: blockerNote(piece, sessions, rounds, latestNote),
+      note: latestNote !== undefined && informationalNotes.has(latestNote.label) ? latestNote.label : null,
+      previousPrs: closedPrs.get(piece.pieceId) ?? [],
+      actions: pieceActions({ run, piece, implementerActive: active('implementer'), reviewerActive: active('reviewer') }),
+    };
+  }
+
+  return {
+    list(requester: Requester, connectionId: string, query: ApiDto<'runQuery'>): ApiDto<'runs'> {
+      if (deps.access(connectionId, requester) === 'denied') throw new ApiFailure('NOT_FOUND');
+      const limit = Number(query.limit ?? defaultLimit);
+      const runs = store.runs(requester.id, { connectionId, active: true }, decode(query.cursor), limit + 1);
+      const page = runs.slice(0, limit);
+      const last = page.at(-1);
+      return {
+        items: page.map((run) => row(run, store.pieces(run.id), store.sessions(run.id))),
+        nextCursor: runs.length > limit && last ? encode(last) : null,
+      };
+    },
+    detail(requester: Requester, runId: string): Detail {
+      const run = store.run(runId);
+      if (!visible(requester, run)) throw new ApiFailure('NOT_FOUND');
+      const revisions = store.revisions(runId);
+      const pieces = store.pieces(runId);
+      const sessions = store.sessions(runId);
+      const notes = store.latestNotes(runId);
+      const closedPrs = store.closedPrs(runId);
+      const latest = revisions.at(-1);
+      const previous = revisions.at(-2);
+      const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
+      return {
+        run: row(run, pieces, sessions),
+        pull: run.pull === null ? null : { number: run.pull.number, url: run.pull.url },
+        planner: run.planner,
+        implementer: run.implementer,
+        reviewer: run.reviewer,
+        attention: needsRequester.has(run.state) && run.attentionCode !== null
+          ? { code: run.attentionCode, note: run.attentionNote } : null,
+        plan: latest ? planView(run, latest) : null,
+        previousPlan: previous ? planView(run, previous) : null,
+        revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
+        pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs)),
+        sessions: sessions.map((session) => sessionView(run, session)),
+        actions: runActions({ run, revisions, pieces }),
+        activity: store.activity(runId, activityLimit)
+          .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
+        observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),
+      };
+    },
+    // How a repository's issues belong to its nonterminal runs: as a run's parent issue, or as a piece's sub-issue by the run's
+    // records. Every requester's runs count, since none of these issues can start another run, but a run is named only to its
+    // own requester, on its own connection.
+    issueRuns(requester: Requester, connectionId: string, repoId: string): (key: string) => IssueRun | null {
+      const runs = store.activeRunsIn(repoId);
+      const pieces = store.activePiecesIn(repoId);
+      const named = (run: RunRecord, relation: 'parent' | 'piece') =>
+        visible(requester, run) && run.connectionId === connectionId ? { runId: run.id, relation } : null;
+      return (key) => {
+        const parent = runs.find(({ workItemKey }) => workItemKey === key);
+        if (parent) return { reasonCode: 'RUN_ALREADY_ACTIVE', run: named(parent, 'parent') };
+        const piece = issueNumber.test(key) ? pieceOfActiveRun(pieces, Number(key)) : undefined;
+        const owner = piece && runs.find(({ id }) => id === piece.runId);
+        return owner ? { reasonCode: 'PIECE_OF_ACTIVE_RUN', run: named(owner, 'piece') } : null;
+      };
+    },
+    // A run command's operation, for its requester while they can see its run. A command applies its change as it is accepted,
+    // so its operation is complete.
+    operation(requester: Requester, operationId: string): ApiDto<'operation'> | undefined {
+      const request = store.operation(operationId);
+      if (!request || request.requesterId !== requester.id) return undefined;
+      const kind = operationKinds[request.kind];
+      if (kind === undefined || !visible(requester, store.run(request.runId))) return undefined;
+      return { id: operationId, kind, state: 'completed', problemCode: null };
+    },
+    // Plans awaiting approval lead. A piece waiting for workflow or deployment approval then stands in for its implementer, as a
+    // plan awaiting approval does for its planner, and every other session shows while its task is queued, running or waiting for
+    // the requester. A planner's row names the parent issue, and shows only while planning goes on or the planner waits for the
+    // requester: once a run needs the requester for anything else, its planner's last read state is stale. A row without a
+    // session of its own is named after its run and piece: `<run>:plan` and `<run>:<piece>:checks`.
+    activeSessions(requester: Requester): Session[] {
+      const approvals: Session[] = [];
+      const working: Session[] = [];
+      for (const run of visibleRuns(requester, true)) {
+        const ofRun = { repoId: run.repoId, connectionId: run.connectionId };
+        const owner = (pieceId: string | null, role: SessionRole) => ({ kind: 'run' as const, runId: run.id, pieceId, role });
+        const awaiting = run.state === 'awaiting_approval';
+        const plannerShown = !awaiting && (run.state !== 'needs_attention' || run.attentionCode === 'PLANNER_WAITING');
+        if (awaiting) {
+          approvals.push({
+            sessionId: `${run.id}:plan`, owner: owner(null, 'planner'), ...ofRun, ...issueOf(run, undefined), state: 'waiting_input',
+            blocker: 'plan_approval',
+          });
+        }
+        const pieces = store.pieces(run.id);
+        const sessions = store.sessions(run.id);
+        const replaced = new Set<string>();
+        for (const piece of pieces) {
+          const blocker = piece.blocker === null ? undefined : approvalBlockers[piece.blocker];
+          if (blocker === undefined) continue;
+          const implementer = sessions.findLast((session) => session.role === 'implementer' && session.pieceId === piece.pieceId);
+          if (implementer) replaced.add(implementer.id);
+          working.push({
+            sessionId: `${run.id}:${piece.pieceId}:checks`, owner: owner(piece.pieceId, 'implementer'), ...ofRun, ...issueOf(run, piece),
+            state: 'waiting_input', blocker,
+          });
+        }
+        for (const session of sessions) {
+          const shown = session.active && !replaced.has(session.id) && (session.role !== 'planner' || plannerShown);
+          const state = shown && session.providerState !== null ? sessionStates.get(session.providerState) : undefined;
+          if (state === undefined) continue;
+          const piece = pieces.find(({ pieceId }) => pieceId === session.pieceId);
+          working.push({
+            sessionId: session.id, owner: owner(session.pieceId, session.role), ...ofRun, ...issueOf(run, piece), state,
+            blocker: state === 'waiting_input' ? 'agent_waiting' : null,
+          });
+        }
+      }
+      return [...approvals, ...working];
+    },
+    statistics(requester: Requester): NonNullable<ApiDto<'statistics'>['runs']> {
+      const runs = visibleRuns(requester, false);
+      const deliveredGithub = runs.filter(({ state, workMode }) => state === 'completed' && workMode === 'github_managed').length;
+      return {
+        active: runs.filter(({ state }) => !isTerminal(state)).length,
+        completed: runs.filter(({ state }) => state === 'completed').length,
+        deliveredPrs: runs.flatMap((run) => store.pieces(run.id)).filter(({ state }) => state === 'merged').length + deliveredGithub,
+        usage: totalUsage(countedSessions(runs.flatMap((run) => store.sessions(run.id)))),
+      };
+    },
+  };
+}

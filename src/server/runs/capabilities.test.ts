@@ -1,0 +1,454 @@
+import Value from 'typebox/value';
+import { expect, it } from 'vitest';
+import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
+import { ApiFailure } from '../http/problems.js';
+import type { TeamRunSettings } from '../management/settings.js';
+import type { RunDefaults } from '../persistence/run-store.js';
+import { createRunCapabilities, type ActivePiece, type CatalogModel, type RunConnection } from './capabilities.js';
+import { marker } from './instructions.js';
+import { RunAccessLost, type GitHubPort, type IssueInfo, type RunPorts } from './types.js';
+
+const requester = { id: 'alice' };
+const granted = { issues: 'write', pull_requests: 'write', actions: 'write', checks: 'read', statuses: 'read', contents: 'write' };
+const gpt5: CatalogModel = { id: 'gpt-5', name: 'GPT-5', supportedEfforts: ['low', 'high'], enabled: true };
+const gpt5Mini: CatalogModel = { id: 'gpt-5-mini', name: 'GPT-5 mini', supportedEfforts: [], enabled: true };
+const sonnet: CatalogModel = { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', supportedEfforts: ['high'], enabled: true };
+const gemini: CatalogModel = { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', supportedEfforts: [], enabled: false };
+const catalog = [gpt5, gpt5Mini, sonnet, gemini];
+const both = ['github_managed', 'factory_managed'];
+const listed = [
+  { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low', 'high'], workModes: both },
+  { id: 'gpt-5-mini', name: 'GPT-5 mini', family: 'openai', supportedEfforts: [], workModes: both },
+  { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', family: 'anthropic', supportedEfforts: ['high'], workModes: both },
+];
+const limits = { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 };
+const connection: RunConnection = {
+  id: 'conn', repoId: 'repo', generation: 2, grantId: 'grant', provider: 'github', repositoryId: '7', scope: '5',
+  target: { host: 'github.com', scope: 'org', project: null, name: 'repo' }, subject: '14', identityId: 'identity',
+};
+const account = { id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' } as const;
+const issue: IssueInfo = {
+  number: 42, id: 'I_42', url: 'https://github.com/org/repo/issues/42', state: 'open', title: 'Fix pagination on large imports',
+  body: 'Imports over 10k rows lose their place.', assigneeLogins: [],
+};
+const start = (patch: Partial<ApiDto<'startRun'>> = {}): ApiDto<'startRun'> => ({
+  startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot', workMode: 'github_managed', ...patch,
+});
+
+function world() {
+  const state = {
+    settings: { mode: 'all' } as TeamRunSettings,
+    connection: connection as RunConnection | undefined,
+    access: 'valid' as 'valid' | 'denied' | 'unverified',
+    accounts: { items: [account], defaultAccountId: 'copilot' } as ApiDto<'copilotAccounts'>,
+    catalog: catalog as readonly CatalogModel[] | Error,
+    portsError: undefined as Error | undefined,
+    permissions: { ...granted } as Record<string, string> | null,
+    repository: { id: '7', defaultBranch: 'main', canPush: true },
+    assignable: true,
+    issue: issue as IssueInfo | null,
+    defaults: undefined as RunDefaults | undefined,
+    pieces: [] as ActivePiece[],
+    clock: 0,
+    calls: [] as string[],
+  };
+  const github: Pick<GitHubPort, 'installationPermissions' | 'repository' | 'copilotAssignable' | 'viewer' | 'issue'> = {
+    async installationPermissions() {
+      state.calls.push('installationPermissions');
+      return state.permissions;
+    },
+    async repository() {
+      state.calls.push('repository');
+      // A user-to-server token reaches only repositories where the GitHub App is installed.
+      if (state.permissions === null) throw new ApiFailure('NOT_FOUND');
+      return state.repository;
+    },
+    async copilotAssignable() {
+      state.calls.push('copilotAssignable');
+      return state.assignable;
+    },
+    async viewer() {
+      return { login: 'alice', id: '14' };
+    },
+    async issue(issueNumber) {
+      state.calls.push(`issue:${issueNumber}`);
+      return state.issue;
+    },
+  };
+  // Capabilities read only these GitHub methods.
+  const ports = { github } as unknown as RunPorts;
+  const capabilities = createRunCapabilities({
+    settings: () => state.settings,
+    connection: (_requester, connectionId) => connectionId === 'conn' ? state.connection : undefined,
+    access: () => state.access,
+    copilotAccounts: () => state.accounts,
+    async models() {
+      state.calls.push('models');
+      if (state.catalog instanceof Error) throw state.catalog;
+      return state.catalog;
+    },
+    async portsFor(_requester, connectionId, accountId) {
+      state.calls.push(`portsFor:${connectionId}:${accountId}`);
+      if (state.portsError) throw state.portsError;
+      return ports;
+    },
+    defaults: () => state.defaults,
+    activePieces: (repoId) => repoId === 'repo' ? state.pieces : [],
+    now: () => state.clock,
+  });
+  return { state, capabilities };
+}
+type State = ReturnType<typeof world>['state'];
+
+function closed(reasonCode: string, copilotAccountId: string | null) {
+  const reason = { available: false, reasonCode };
+  return {
+    copilotAccountId, start: reason, workModes: { github_managed: reason, factory_managed: reason },
+    models: { availability: reason, items: [] }, defaults: null, limits,
+  };
+}
+
+const cloudSessions = { available: false, reasonCode: 'CLOUD_SESSIONS_UNAVAILABLE' };
+
+it('shows factory-managed work as unavailable while GitHub refuses cloud sessions', async () => {
+  const { state, capabilities } = world();
+  const options = await capabilities.options(requester, 'conn', {});
+  expect(Value.Check(ApiSchemas.runOptions, options)).toBe(true);
+  expect(options).toEqual({
+    copilotAccountId: 'copilot', start: { available: true },
+    workModes: { github_managed: { available: true }, factory_managed: cloudSessions },
+    models: { availability: { available: true }, items: listed },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+    },
+    limits,
+  });
+  expect(state.calls).toEqual(['portsFor:conn:copilot', 'installationPermissions', 'repository', 'copilotAssignable', 'models']);
+});
+
+it.each<[string, (state: State) => void, string, string | null]>([
+  ['team runs are off', (state) => {
+    state.settings = { mode: 'off' };
+    state.connection = undefined;
+  }, 'RUNS_DISABLED', null],
+  ['the repository is not on github.com', (state) => {
+    state.connection = { ...connection, target: { ...connection.target, host: 'github.example.com' } };
+    state.access = 'denied';
+  }, 'NOT_GITHUB_COM', null],
+  ['the repository is on Azure DevOps', (state) => {
+    state.connection = { ...connection, provider: 'azure_devops' };
+  }, 'NOT_GITHUB_COM', null],
+  ['no Copilot account is linked', (state) => {
+    state.accounts = { items: [], defaultAccountId: null };
+  }, 'COPILOT_ACCOUNT_REQUIRED', null],
+  ['the Copilot account needs reauthorization', (state) => {
+    state.accounts = { items: [{ ...account, state: 'needs_auth', entitlement: 'unverified' }], defaultAccountId: 'copilot' };
+  }, 'COPILOT_REAUTH_REQUIRED', 'copilot'],
+  ['the account is not entitled to the cloud agent', (state) => {
+    state.accounts = { items: [{ ...account, entitlement: 'unavailable' }], defaultAccountId: 'copilot' };
+  }, 'CLOUD_AGENT_UNAVAILABLE', 'copilot'],
+  ['the GitHub App is not installed', (state) => {
+    state.permissions = null;
+  }, 'APP_NOT_INSTALLED', 'copilot'],
+  ['the requester cannot push', (state) => {
+    state.repository = { ...state.repository, canPush: false };
+    state.permissions = {};
+  }, 'WRITE_ACCESS_REQUIRED', 'copilot'],
+])('cannot start when %s', async (_, arrange, reasonCode, copilotAccountId) => {
+  const { state, capabilities } = world();
+  arrange(state);
+  const options = await capabilities.options(requester, 'conn', {});
+  expect(options).toEqual(closed(reasonCode, copilotAccountId));
+  expect(Value.Check(ApiSchemas.runOptions, options)).toBe(true);
+  expect(state.calls).not.toContain('models');
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+});
+
+it('offers runs to an account whose cloud agent entitlement is unverified', async () => {
+  const verified = await world().capabilities.options(requester, 'conn', {});
+  const { state, capabilities } = world();
+  state.accounts = { items: [{ ...account, entitlement: 'unverified' }], defaultAccountId: 'copilot' };
+  expect(await capabilities.options(requester, 'conn', {})).toEqual(verified);
+  await expect(capabilities.admit(requester, 'conn', start())).resolves.toMatchObject({ copilotAccountId: 'copilot' });
+});
+
+it('checks the connection and its access before probing the repository', async () => {
+  const { state, capabilities } = world();
+  await expect(capabilities.options(requester, 'other', {})).rejects.toThrow('NOT_FOUND');
+  state.access = 'denied';
+  await expect(capabilities.options(requester, 'conn', {})).rejects.toThrow('ACCESS_DENIED');
+  state.access = 'unverified';
+  await expect(capabilities.options(requester, 'conn', {})).rejects.toThrow('ACCESS_UNVERIFIED');
+  expect(state.calls).toEqual([]);
+});
+
+it('uses the Copilot account named by the query, or the default one', async () => {
+  const { state, capabilities } = world();
+  state.accounts = { items: [account, { ...account, id: 'work', accountLabel: 'alice-work' }], defaultAccountId: null };
+  expect(await capabilities.options(requester, 'conn', {})).toEqual(closed('COPILOT_ACCOUNT_REQUIRED', null));
+  expect((await capabilities.options(requester, 'conn', { copilotAccountId: 'work' })).copilotAccountId).toBe('work');
+  expect(state.calls[0]).toBe('portsFor:conn:work');
+  expect(await capabilities.options(requester, 'conn', { copilotAccountId: 'unknown' })).toEqual(closed('COPILOT_ACCOUNT_REQUIRED', null));
+});
+
+it('requires the run permissions, where write satisfies read', async () => {
+  const short = [['issues', 'read'], ['pull_requests', 'read'], ['actions', 'read'], ['checks', null], ['statuses', null]] as const;
+  for (const [name, level] of short) {
+    const { state, capabilities } = world();
+    const permissions: Record<string, string> = { ...granted };
+    if (level === null) delete permissions[name];
+    else permissions[name] = level;
+    state.permissions = permissions;
+    expect(await capabilities.options(requester, 'conn', {})).toEqual(closed('PERMISSIONS_MISSING', 'copilot'));
+  }
+  const { state, capabilities } = world();
+  state.permissions = { ...granted, checks: 'write', statuses: 'write' };
+  expect((await capabilities.options(requester, 'conn', {})).start).toEqual({ available: true });
+});
+
+it('offers no start when GitHub-managed work lacks Contents write', async () => {
+  const { state, capabilities } = world();
+  state.permissions = { ...granted, contents: 'read' };
+  const missing = { available: false, reasonCode: 'PERMISSIONS_MISSING' };
+  expect(await capabilities.options(requester, 'conn', {})).toMatchObject({
+    start: missing, workModes: { github_managed: missing, factory_managed: cloudSessions },
+  });
+  expect(state.calls).not.toContain('copilotAssignable');
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+});
+
+it('offers no start when Copilot is not assignable', async () => {
+  const { state, capabilities } = world();
+  state.assignable = false;
+  const unassignable = { available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' };
+  expect(await capabilities.options(requester, 'conn', {})).toMatchObject({
+    start: unassignable, workModes: { github_managed: unassignable, factory_managed: cloudSessions },
+  });
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+});
+
+// While GitHub refuses cloud sessions, the owner's choice of factory-managed runs only leaves no work mode to start.
+it('offers no start when the owner allows only factory-managed runs', async () => {
+  const { state, capabilities } = world();
+  state.settings = { mode: 'factory_managed' };
+  expect(await capabilities.options(requester, 'conn', {})).toMatchObject({
+    start: cloudSessions,
+    workModes: { github_managed: { available: false, reasonCode: 'MODE_DISABLED' }, factory_managed: cloudSessions },
+  });
+  expect(state.calls).not.toContain('copilotAssignable');
+  for (const workMode of ['github_managed', 'factory_managed'] as const) {
+    await expect(capabilities.admit(requester, 'conn', start({ workMode })), workMode).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  }
+});
+
+it('names lost access as the start reason and does not cache failures', async () => {
+  const { state, capabilities } = world();
+  state.portsError = new RunAccessLost('ACCOUNT_CHANGED');
+  expect(await capabilities.options(requester, 'conn', {})).toEqual(closed('ACCOUNT_CHANGED', 'copilot'));
+  state.portsError = new ApiFailure('PROVIDER_ERROR');
+  await expect(capabilities.options(requester, 'conn', {})).rejects.toThrow('PROVIDER_ERROR');
+  state.portsError = undefined;
+  expect((await capabilities.options(requester, 'conn', {})).start).toEqual({ available: true });
+  expect(state.calls.filter((call) => call.startsWith('portsFor'))).toHaveLength(3);
+});
+
+it('lists the models as unavailable when the catalog fails', async () => {
+  const { state, capabilities } = world();
+  state.catalog = new ApiFailure('COPILOT_REAUTH_REQUIRED');
+  const options = await capabilities.options(requester, 'conn', {});
+  expect(options).toMatchObject({
+    start: { available: true }, models: { availability: { available: false, reasonCode: 'MODELS_UNAVAILABLE' }, items: [] },
+    defaults: null,
+  });
+  expect(Value.Check(ApiSchemas.runOptions, options)).toBe(true);
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+
+  state.catalog = catalog.map((model) => ({ ...model, enabled: false }));
+  expect(await capabilities.options(requester, 'conn', {}))
+    .toMatchObject({ models: { availability: { available: true }, items: [] }, defaults: null });
+});
+
+it('prefers a reviewer from another family in the defaults', async () => {
+  const { state, capabilities } = world();
+  state.catalog = [gpt5Mini, gpt5, sonnet];
+  expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
+    workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'gpt-5-mini' },
+    reviewer: { model: 'claude-sonnet-4' },
+  });
+  state.catalog = [gpt5, gpt5Mini];
+  expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+  });
+});
+
+it('defaults to GitHub-managed work', async () => {
+  const { state, capabilities } = world();
+  const workMode = async () => (await capabilities.options(requester, 'conn', {})).defaults?.workMode;
+  expect(await workMode()).toBe('github_managed');
+  state.defaults = { workMode: 'factory_managed', plannerModel: null, implementerModel: null, reviewerModel: null };
+  expect(await workMode()).toBe('github_managed');
+});
+
+it('uses the saved defaults while they are available', async () => {
+  const { state, capabilities } = world();
+  state.defaults = {
+    workMode: 'github_managed', plannerModel: 'gpt-5-mini', implementerModel: 'claude-sonnet-4', reviewerModel: 'gpt-5-mini',
+  };
+  expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
+    workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'claude-sonnet-4' },
+    reviewer: { model: 'gpt-5-mini' },
+  });
+  state.defaults = {
+    workMode: 'nonsense', plannerModel: 'gemini-2.5-pro', implementerModel: 'gemini-2.5-pro', reviewerModel: 'retired-model',
+  };
+  expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+  });
+});
+
+it("defaults the planner to the implementer's model unless a saved planner is enabled", async () => {
+  const { state, capabilities } = world();
+  const planner = async () => (await capabilities.options(requester, 'conn', {})).defaults?.planner;
+  state.defaults = { workMode: null, plannerModel: null, implementerModel: 'claude-sonnet-4', reviewerModel: null };
+  expect(await planner()).toEqual({ model: 'claude-sonnet-4' });
+  state.defaults = { workMode: null, plannerModel: 'retired-model', implementerModel: 'claude-sonnet-4', reviewerModel: null };
+  expect(await planner()).toEqual({ model: 'claude-sonnet-4' });
+  state.defaults = { workMode: null, plannerModel: 'gpt-5-mini', implementerModel: 'claude-sonnet-4', reviewerModel: null };
+  expect(await planner()).toEqual({ model: 'gpt-5-mini' });
+});
+
+it('caches the probe for 60 seconds', async () => {
+  const { state, capabilities } = world();
+  state.accounts = { items: [account, { ...account, id: 'work' }], defaultAccountId: 'copilot' };
+  const probes = () => state.calls.filter((call) => call.startsWith('portsFor'));
+  await capabilities.options(requester, 'conn', {});
+  state.clock = 59_999;
+  state.assignable = false;
+  expect((await capabilities.options(requester, 'conn', {})).workModes.github_managed).toEqual({ available: true });
+  expect(probes()).toEqual(['portsFor:conn:copilot']);
+  await capabilities.options(requester, 'conn', { copilotAccountId: 'work' });
+  expect(probes()).toEqual(['portsFor:conn:copilot', 'portsFor:conn:work']);
+  state.clock = 60_000;
+  expect((await capabilities.options(requester, 'conn', {})).workModes.github_managed)
+    .toEqual({ available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' });
+  expect(probes()).toEqual(['portsFor:conn:copilot', 'portsFor:conn:work', 'portsFor:conn:copilot']);
+});
+
+it('admits a run bound to the connection, the requester and the issue', async () => {
+  const { state, capabilities } = world();
+  expect(await capabilities.admit(requester, 'conn', start())).toEqual({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 2,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
+    title: 'Fix pagination on large imports', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+  });
+  expect(state.calls).toContain('issue:42');
+});
+
+it('admits a GitHub-managed run with only a planner model', async () => {
+  const { state, capabilities } = world();
+  const admit = (input: Partial<ApiDto<'startRun'>>) => capabilities.admit(requester, 'conn', start(input));
+  // Copilot's work in the pull request runs on GitHub's Auto model, so the planner's effort and any other model are left out.
+  expect(await admit({
+    planner: { model: 'gpt-5-mini', reasoningEffort: 'high' }, implementer: { model: 'gemini-2.5-pro', reasoningEffort: 'low' },
+    reviewer: { model: 'retired-model' },
+  })).toMatchObject({
+    workMode: 'github_managed', planner: { model: 'gpt-5-mini', reasoningEffort: null },
+    implementer: { model: 'auto', reasoningEffort: null }, reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+  });
+  for (const model of ['gemini-2.5-pro', 'retired-model']) {
+    await expect(admit({ planner: { model } }), model).rejects.toThrow('INVALID_REQUEST');
+  }
+  state.catalog = [];
+  await expect(admit({})).rejects.toThrow('INVALID_REQUEST');
+  expect(state.calls.filter((call) => call.startsWith('issue'))).toEqual(['issue:42']);
+});
+
+it('admits the requested planner, or else the default one', async () => {
+  const { state, capabilities } = world();
+  const planner = async (input: Partial<ApiDto<'startRun'>>) => (await capabilities.admit(requester, 'conn', start(input))).planner;
+  expect(await planner({ planner: { model: 'claude-sonnet-4' } })).toEqual({ model: 'claude-sonnet-4', reasoningEffort: null });
+  // The default planner is the one the options offer, whatever implementer the request names.
+  expect(await planner({ implementer: { model: 'claude-sonnet-4' } })).toEqual({ model: 'gpt-5', reasoningEffort: null });
+  state.defaults = { workMode: null, plannerModel: 'gpt-5-mini', implementerModel: null, reviewerModel: null };
+  expect(await planner({})).toEqual({ model: 'gpt-5-mini', reasoningEffort: null });
+});
+
+it('refuses to admit a factory-managed run', async () => {
+  const { state, capabilities } = world();
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  expect(state.calls.filter((call) => call.startsWith('issue'))).toEqual([]);
+});
+
+it('refuses an unknown work mode with CAPABILITY_UNAVAILABLE', async () => {
+  const { capabilities } = world();
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'copilot_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+});
+
+it('refuses a start when access is lost after the probe', async () => {
+  const { state, capabilities } = world();
+  await capabilities.options(requester, 'conn', {});
+  state.portsError = new RunAccessLost('REAUTH_REQUIRED');
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+});
+
+it('refuses a closed issue with ISSUE_CHANGED', async () => {
+  const { state, capabilities } = world();
+  state.issue = { ...issue, state: 'closed' };
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('ISSUE_CHANGED');
+  state.issue = null;
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('NOT_FOUND');
+  for (const workItemKey of ['0', '042', '4.2', 'abc', '99999999999999999999']) {
+    await expect(capabilities.admit(requester, 'conn', start({ workItemKey }))).rejects.toThrow('INVALID_REQUEST');
+  }
+  expect(state.calls.filter((call) => call.startsWith('issue'))).toEqual(['issue:42', 'issue:42']);
+});
+
+it('refuses a repository that no longer matches the connection', async () => {
+  const { state, capabilities } = world();
+  state.repository = { ...state.repository, id: '9' };
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('ACCESS_DENIED');
+});
+
+it("refuses an issue that is a piece of an active run, by the run's records or by the piece's marker", async () => {
+  const { state, capabilities } = world();
+  const admit = () => capabilities.admit(requester, 'conn', start());
+  state.pieces = [{ runId: 'run-7', pieceId: 'p1', issueNumber: 41 }, { runId: 'run-7', pieceId: 'p2', issueNumber: 42 }];
+  await expect(admit()).rejects.toThrow('PIECE_OF_ACTIVE_RUN');
+  // A piece whose issue the run hasn't recorded yet is known by the marker it was filed with.
+  state.pieces = [{ runId: 'run-7', pieceId: 'p2', issueNumber: null }];
+  state.issue = { ...issue, body: `Scope\n\n${marker('run-7', 'issue:p2')}` };
+  await expect(admit()).rejects.toThrow('PIECE_OF_ACTIVE_RUN');
+  for (const body of [`Scope\n\n${marker('run-8', 'issue:p2')}`, `Scope\n\n${marker('run-7', 'issue:p3')}`, 'Mentions issue:p2.']) {
+    state.issue = { ...issue, body };
+    await expect(admit(), body).resolves.toMatchObject({ workItemKey: '42', parentIssueNumber: 42 });
+  }
+});
+
+it('offers runs on any github.com connection while they are on', () => {
+  const { state, capabilities } = world();
+  expect(capabilities.offered(requester, 'conn')).toBe(true);
+  expect(capabilities.offered(requester, 'other')).toBe(false);
+  state.connection = { ...connection, target: { ...connection.target, host: 'github.example.com' } };
+  expect(capabilities.offered(requester, 'conn')).toBe(false);
+  state.connection = { ...connection, provider: 'azure_devops' };
+  expect(capabilities.offered(requester, 'conn')).toBe(false);
+  state.connection = connection;
+  state.settings = { mode: 'factory_managed' };
+  expect(capabilities.offered(requester, 'conn')).toBe(true);
+  state.settings = { mode: 'off' };
+  expect(capabilities.offered(requester, 'conn')).toBe(false);
+  expect(state.calls).toEqual([]);
+});
+
+it('offers a work mode only while the owner enables it', () => {
+  const { state, capabilities } = world();
+  expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(true);
+  state.settings = { mode: 'factory_managed' };
+  expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(true);
+  expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(false);
+  state.settings = { mode: 'off' };
+  expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(false);
+});

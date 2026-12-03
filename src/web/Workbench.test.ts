@@ -23,14 +23,20 @@ afterEach(async () => {
 });
 
 const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected' };
-const issue = { key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: { displayName: 'Issue author' }, createdAt: builtAt, assignees: [] };
+const issue = {
+  key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: { displayName: 'Issue author' },
+  createdAt: builtAt, assignees: [], launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+};
 const pull = { key: '8', title: 'Improve startup', url: 'https://github.com/org/repo/pull/8', state: 'active', sourceBranch: 'change', targetBranch: 'main', draft: true, origin: 'mine', checks: { availability: { available: true }, passed: 1, total: 3 } };
 const snapshot = (items: object[], nextCursor: string | null = null) => ({ items, fetchedAt: builtAt, freshness: 'current', nextCursor });
+type Reply = Response | Promise<Response>;
+const runsUnavailable = () => Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
 
-function browse(path: string, handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
+function browse(path: string, handler: (url: string, init?: RequestInit) => Reply, runs: (url: string) => Reply = runsUnavailable) {
   const previous = location.href;
   history.replaceState(null, '', path);
-  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => handler(url, init)));
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) =>
+    /^\/api\/connections\/[^/]+\/runs\?/.test(url) ? runs(url) : handler(url, init)));
   try { app = mount(Workbench, { target }); }
   finally { history.replaceState(null, '', previous); }
 }
@@ -445,6 +451,269 @@ it.each([200, 403])('ignores a late eligibility response (%i) after closing the 
   await tick();
   expect(options).toHaveBeenCalledTimes(1);
   expect(target.textContent).not.toContain('Start task');
+});
+
+const runOptions = {
+  copilotAccountId: 'approved-account', start: { available: true },
+  workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+  models: { availability: { available: true }, items: [
+    { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
+    { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
+  ] },
+  defaults: {
+    workMode: 'factory_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4.5' },
+  },
+  limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
+};
+const runIssue = (key: string, run: { runId: string; relation: 'parent' | 'piece' } | null, reasonCode?: string) => {
+  const detail = issueDetail(true);
+  const code = reasonCode ?? (run && (run.relation === 'parent' ? 'RUN_ALREADY_ACTIVE' : 'PIECE_OF_ACTIVE_RUN'));
+  return { ...detail, issue: { ...detail.issue, key, run, ...(code && { launch: { available: false, reasonCode: code } }) } };
+};
+
+it('shows Start run when the issue offers runs', async () => {
+  const taskOptions = vi.fn();
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url === '/api/connections/r.1/run-options') return Response.json(runOptions);
+    if (url.endsWith('/task-options')) taskOptions();
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: 'Configure run' })).toBeVisible();
+  expect(taskOptions).not.toHaveBeenCalled();
+  expect(target.textContent).not.toContain('Start task');
+});
+
+it('clears repository evidence when run options lose access', async () => {
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url === '/api/connections/r.1/run-options') return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await vi.waitFor(() => expect(target.textContent).toContain('Repository access was denied'));
+  expect(target.textContent).not.toContain('Document startup');
+  expect(target.textContent).not.toContain('Could not check run options');
+});
+
+it('keeps the task launcher when runs are not offered', async () => {
+  const runOptionsRead = vi.fn();
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(issueDetail(true));
+    if (url.endsWith('/task-options')) return Response.json(launchOptions);
+    if (url.endsWith('/run-options')) runOptionsRead();
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await expect.element(page.getByRole('button', { name: 'Start task', exact: true })).toBeEnabled();
+  expect(runOptionsRead).not.toHaveBeenCalled();
+  expect(target.textContent).not.toContain('Start run');
+});
+
+it('shows why Start run is unavailable on an issue with a run, and links that run', async () => {
+  const notice = 'A run is already active for this issue.';
+  const starts = vi.fn(() => Response.json({ runId: 'run-8', state: 'planning' }, { status: 202 }));
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([
+      issue, { ...issue, key: '43', title: 'Index search' }, { ...issue, key: '44', title: 'Cache builds' },
+    ]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', { runId: 'run-7', relation: 'parent' }));
+    if (url.endsWith('/issues/43')) return Response.json(runIssue('43', null));
+    if (url.endsWith('/issues/44')) return Response.json(runIssue('44', null));
+    if (url === '/api/connections/r.1/run-options') return Response.json(runOptions);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url === '/api/connections/r.1/runs' && init?.method === 'POST') return starts();
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await expect.element(page.getByText(notice)).toHaveAttribute('role', 'status');
+  expect(target.textContent).not.toMatch(/Start (run|task)/);
+  // The requester's own start isn't a refusal: it says the run started, and links it.
+  await press('Index search');
+  await press('Start run');
+  await expect.element(page.getByText('Run started.')).toHaveAttribute('role', 'status');
+  await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=run-8');
+  expect(target.textContent).not.toContain(notice);
+  expect(starts).toHaveBeenCalledOnce();
+  expect(target.textContent).not.toContain('Start run');
+  await press('Cache builds');
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+  expect(target.textContent).not.toContain(notice);
+  expect(target.textContent).not.toContain('Run started.');
+});
+
+it('keeps the refusal wording when a start is refused because the issue already has a run', async () => {
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url === '/api/connections/r.1/run-options') return Response.json(runOptions);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url === '/api/connections/r.1/runs' && init?.method === 'POST') {
+      return Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await press('Start run');
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A run is already active for this issue.');
+  expect(target.textContent).not.toContain('Run started.');
+  expect(page.getByRole('link', { name: 'View run' }).query()).toBeNull();
+});
+
+it("says an issue is a piece of an active run, and names another requester's run without linking it", async () => {
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([
+      { ...issue, key: '57', title: 'Page cursor encoding' }, { ...issue, key: '60', title: 'Someone else' },
+    ]));
+    if (url.endsWith('/issues/57')) return Response.json(runIssue('57', { runId: 'run-7', relation: 'piece' }));
+    if (url.endsWith('/issues/60')) return Response.json(runIssue('60', null, 'PIECE_OF_ACTIVE_RUN'));
+    return new Response(null, { status: 404 });
+  });
+  await press('Page cursor encoding');
+  const evidence = () => target.querySelector('.evidence');
+  await vi.waitFor(() => expect(evidence()?.textContent).toContain('This issue is a piece of an active run.'));
+  expect(evidence()?.querySelector('a[href="/connections/r.1/runs?run=run-7"]')?.textContent).toBe('View run');
+  expect(target.textContent).not.toMatch(/Start (run|task)/);
+  await press('Someone else');
+  await vi.waitFor(() => expect(evidence()?.textContent).toContain('This issue is a piece of an active run.'));
+  expect(evidence()?.querySelector('a[href*="/runs?"]')).toBeNull();
+  expect(target.textContent).not.toMatch(/Start (run|task)/);
+});
+
+it('says on each issue row why it has no Start run, and links its run', async () => {
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([
+      { ...issue, run: { runId: 'run-7', relation: 'parent' }, launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' } },
+      { ...issue, key: '57', title: 'Page cursor encoding', run: { runId: 'run-7', relation: 'piece' },
+        launch: { available: false, reasonCode: 'PIECE_OF_ACTIVE_RUN' } },
+      { ...issue, key: '60', title: 'Someone else', run: null, launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' } },
+      { ...issue, key: '61', title: 'Free issue', run: null, launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } },
+    ]));
+    return new Response(null, { status: 404 });
+  });
+  await vi.waitFor(() => expect(target.querySelectorAll('.records > li')).toHaveLength(4));
+  const record = (key: string) => [...target.querySelectorAll('.records > li')].find((item) => item.textContent?.includes(`#${key}`));
+  const runLine = (key: string) => record(key)?.querySelector('.row-run');
+  expect(runLine('42')?.textContent?.trim()).toBe('A run is already active for this issue. View run');
+  expect(runLine('57')?.textContent?.trim()).toBe('This issue is a piece of an active run. View run');
+  const link = page.getByRole('link', { name: 'View run' }).first();
+  await expect.element(link).toHaveAttribute('href', '/connections/r.1/runs?run=run-7');
+  await expect.element(link).toHaveAccessibleDescription('#42 Document startup');
+  expect(runLine('60')?.textContent?.trim()).toBe('A run is already active for this issue.');
+  expect(runLine('60')?.querySelector('a')).toBeNull();
+  expect(runLine('61')).toBeNull();
+  await link.click();
+  expect(`${location.pathname}${location.search}`).toBe('/connections/r.1/runs?run=run-7');
+});
+
+const runRow = {
+  runId: 'run-7', workItemKey: '42', title: 'Document startup', issueUrl: issue.url, state: 'awaiting_approval',
+  workMode: 'factory_managed', pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 1 }, updatedAt: builtAt,
+};
+const decided = { available: false, reasonCode: 'NOT_NEEDED' };
+const runDetail = {
+  run: runRow, pull: null, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+  reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, attention: null,
+  plan: {
+    revision: 1, summary: 'Document the startup path.', decision: null, feedback: null, documents: null, outsideFiles: null,
+    pieces: [{ id: 'p1', title: 'Startup guide', scope: 'docs', acceptanceChecks: ['A guide exists'], dependsOn: [] }],
+  },
+  previousPlan: null, revisionsLeft: 2, pieces: [], sessions: [], activity: [], observedAt: null,
+  actions: {
+    approve: { available: true }, requestChanges: { available: true }, reject: { available: true },
+    retryPlanning: decided, recheck: decided, stop: { available: true },
+  },
+};
+const repositoryViews = () => page.getByRole('navigation', { name: 'Repository views' }).getByRole('link');
+
+it('shows Active runs when the connection offers runs', async () => {
+  const active = [runRow];
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    return new Response(null, { status: 404 });
+  }, () => Response.json({ items: active, nextCursor: null }));
+  const tab = page.getByRole('link', { name: 'Active runs' });
+  await expect.element(tab).toHaveAttribute('href', '/connections/r.1/runs');
+  expect(repositoryViews().elements().map((link) => link.textContent?.trim()))
+    .toEqual(['Active runs', 'Open issues', 'Closed issues', 'Active PRs', 'Closed PRs']);
+  await tab.click();
+  await expect.element(page.getByRole('button', { name: '#42 Document startup' })).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(page.getByText('Usage not measured (1 session)')).toBeVisible();
+  expect(location.pathname).toBe('/connections/r.1/runs');
+  await expect.element(tab).toHaveAttribute('aria-current', 'page');
+  expect(repositoryViews().elements().filter((link) => link.hasAttribute('aria-current'))).toEqual([tab.element()]);
+  expect(target.querySelector('[aria-label="Repository records"]')).toBeNull();
+  active.push({ ...runRow, runId: 'run-8', workItemKey: '43', title: 'Index search' });
+  await press('Refresh list');
+  await expect.element(page.getByRole('button', { name: '#43 Index search' })).toBeVisible();
+});
+
+it('hides Active runs on CAPABILITY_UNAVAILABLE', async () => {
+  const runs = vi.fn(runsUnavailable);
+  browse('/connections/r.1/runs', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    throw new Error(`Unexpected request: ${url}`);
+  }, runs);
+  await expect.element(page.getByText("Team runs aren't available for this repository.")).toBeVisible();
+  expect(runs).toHaveBeenCalled();
+  expect(repositoryViews().elements().map((link) => link.textContent?.trim()))
+    .toEqual(['Open issues', 'Closed issues', 'Active PRs', 'Closed PRs']);
+  expect(target.textContent).not.toContain("Runs couldn't be loaded.");
+});
+
+it('opens the run from the issue panel', async () => {
+  browse('/', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', { runId: 'run-7', relation: 'parent' }));
+    if (url === '/api/runs/run-7') return Response.json(runDetail);
+    return new Response(null, { status: 404 });
+  }, () => Response.json({ items: [{ ...runRow, runId: 'run-6', workItemKey: '41', title: 'Cache builds' }, runRow], nextCursor: null }));
+  await press('Document startup');
+  await expect.element(page.getByText('A run is already active for this issue.')).toHaveAttribute('role', 'status');
+  const view = page.getByRole('link', { name: 'View run' });
+  await expect.element(view).toHaveAttribute('href', '/connections/r.1/runs?run=run-7');
+  await view.click();
+  const run = page.getByRole('button', { name: '#42 Document startup' });
+  await expect.element(run).toHaveAttribute('aria-expanded', 'true');
+  await expect.element(run).toHaveFocus();
+  await expect.element(page.getByRole('heading', { name: 'Plan v1' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Approve plan' })).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: '#41 Cache builds' })).toHaveAttribute('aria-expanded', 'false');
+  expect(`${location.pathname}${location.search}`).toBe('/connections/r.1/runs?run=run-7');
+  await expect.element(page.getByRole('link', { name: 'Active runs' })).toHaveAttribute('aria-current', 'page');
+});
+
+it('clears the repository view when runs lose access', async () => {
+  let denied = false;
+  browse('/connections/r.1/runs', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    throw new Error(`Unexpected request: ${url}`);
+  }, () => denied ? Response.json({ code: 'ACCESS_DENIED' }, { status: 403 }) : Response.json({ items: [runRow], nextCursor: null }));
+  await expect.element(page.getByRole('button', { name: '#42 Document startup' })).toBeVisible();
+  denied = true;
+  await press('Refresh list');
+  await vi.waitFor(() => expect(target.textContent).toContain('Repository access was denied'));
+  expect(target.textContent).not.toContain('Document startup');
+  const issues = page.getByRole('link', { name: 'Open issues' });
+  await issues.click();
+  await expect.element(issues).toHaveAttribute('aria-current', 'page');
+  await vi.waitFor(() => expect(target.textContent).toContain('Repository access was denied'));
+  expect(target.textContent).not.toContain('Document startup');
 });
 
 it('retains the snapshot after a transient list failure but clears it on a late detail access denial', async () => {

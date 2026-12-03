@@ -37,6 +37,17 @@ async function press(label: string) {
   });
 }
 
+const noTasks = {
+  activeTasks: 0, completed: 0, failed: 0, stopped: 0, draftPrs: 0,
+  credits: { measured: null, unmeasuredTasks: 0 }, weekly: [], repositories: [],
+};
+
+async function teamRunLines() {
+  const block = page.getByRole('region', { name: 'Team runs' });
+  await expect.element(block).toBeVisible();
+  return block.getByRole('listitem').elements().map((line) => line.textContent);
+}
+
 it('reports that statistics are unavailable without displaying zeroes', async () => {
   browse('/statistics', () => new Response(null, { status: 503 }));
   await vi.waitFor(() => expect(target.textContent).toContain('Statistics are unavailable'));
@@ -44,13 +55,35 @@ it('reports that statistics are unavailable without displaying zeroes', async ()
 });
 
 it('does not invent a reporting range or repository comparison when no series was measured', async () => {
-  browse('/statistics', () => Response.json({
-    activeTasks: 0, completed: 0, failed: 0, stopped: 0, draftPrs: 0,
-    credits: { measured: null, unmeasuredTasks: 0 }, weekly: [], repositories: [],
-  }));
+  browse('/statistics', () => Response.json(noTasks));
   await vi.waitFor(() => expect(target.textContent).toContain('Weekly outcomes'));
   expect(target.textContent).not.toContain('Week starts:');
   expect(target.querySelector('meter')).toBeNull();
+  expect(target.textContent).not.toContain('Team runs');
+});
+
+it('shows team runs and delivered PRs', async () => {
+  browse('/statistics', () => Response.json({
+    ...noTasks,
+    runs: { active: 2, completed: 5, deliveredPrs: 3, usage: { aiCredits: 41.2, premiumRequests: 0, unmeasuredSessions: 0 } },
+  }));
+  expect(await teamRunLines()).toEqual(['Active 2 · Completed 5', 'Delivered PRs 3', 'Credits 41.2', 'Premium requests 0']);
+});
+
+it('shows not measured instead of zero credits', async () => {
+  let reads = 0;
+  browse('/statistics', () => Response.json({
+    ...noTasks,
+    runs: { active: 1, completed: 0, deliveredPrs: 0, usage: reads++ === 0
+      ? { aiCredits: null, premiumRequests: null, unmeasuredSessions: 3 }
+      : { aiCredits: 0, premiumRequests: null, unmeasuredSessions: 2 } },
+  }));
+  expect(await teamRunLines()).toEqual([
+    'Active 1 · Completed 0', 'Delivered PRs 0', 'Credits Not measured (3 sessions not measured)',
+  ]);
+  // A measured zero is still a measurement.
+  await press('Refresh');
+  await vi.waitFor(() => expect(target.textContent).toContain('Credits 0 (2 sessions not measured)'));
 });
 
 it('shows measured outcomes without treating unknown usage as zero', async () => {

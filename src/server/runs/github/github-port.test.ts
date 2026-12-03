@@ -1,0 +1,499 @@
+import { expect, it, vi, type Mock } from 'vitest';
+import type { GitHubPort } from '../types.js';
+import { createGitHubPort } from './github-port.js';
+import { createGitHubRest } from './rest.js';
+
+const api = 'https://api.github.com';
+const repo = `${api}/repos/octo-org/widgets`;
+const requester = { login: 'requester', id: 42 };
+const issue = {
+  number: 12, id: 9012, html_url: 'https://github.com/octo-org/widgets/issues/12', state: 'open', title: 'Fix pagination',
+  body: 'Details', user: requester, assignees: [requester, { login: 'Copilot' }],
+};
+const pull = {
+  number: 15, id: 7015, html_url: 'https://github.com/octo-org/widgets/pull/15', state: 'open', merged: false, draft: true,
+  user: { login: 'Copilot' }, head: { sha: 'abc123', ref: 'copilot/fix-pagination', repo: { id: 81 } }, base: { ref: 'main' },
+};
+const marker = '<!-- software-factory run=run-1 subject=issue:p1 -->';
+const linked = (path: string) => ({ headers: { link: `<${api}${path}>; rel="next"` } });
+
+function github(...responses: Response[]) {
+  const fetcher = vi.fn<typeof fetch>();
+  for (const response of responses) fetcher.mockResolvedValueOnce(response);
+  const rest = createGitHubRest({ token: 'ghu_port', fetcher, sleep: async () => {} });
+  return { fetcher, port: createGitHubPort({ rest, owner: 'octo-org', name: 'widgets', repoId: '81' }) };
+}
+
+function sent(fetcher: Mock<typeof fetch>) {
+  return fetcher.mock.calls.map(([url, init]) => ({
+    method: init?.method, url, ...(typeof init?.body === 'string' && { body: JSON.parse(init.body) as unknown }),
+  }));
+}
+
+it('reads the viewer with API version 2022-11-28', async () => {
+  const { fetcher, port } = github(Response.json({ ...requester, name: 'Requester' }));
+  expect(await port.viewer()).toEqual({ login: 'requester', id: '42' });
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${api}/user` }]);
+  expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-GitHub-Api-Version': '2022-11-28' });
+});
+
+it('reads the repository and whether the requester can push', async () => {
+  const { fetcher, port } = github(
+    Response.json({ id: 81, default_branch: 'main', permissions: { admin: false, push: true } }),
+    Response.json({ id: 81, default_branch: 'trunk' }),
+  );
+  expect(await port.repository()).toEqual({ id: '81', defaultBranch: 'main', canPush: true });
+  expect(await port.repository()).toEqual({ id: '81', defaultBranch: 'trunk', canPush: false });
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: repo }, { method: 'GET', url: repo }]);
+});
+
+it('reads an issue with its assignees', async () => {
+  const { fetcher, port } = github(Response.json(issue), Response.json({ ...issue, state: 'closed', body: null, assignees: null }));
+  expect(await port.issue(12)).toEqual({
+    number: 12, id: '9012', url: issue.html_url, state: 'open', title: 'Fix pagination', body: 'Details',
+    assigneeLogins: ['requester', 'Copilot'],
+  });
+  expect(await port.issue(12)).toMatchObject({ state: 'closed', body: '', assigneeLogins: [] });
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/issues/12` }, { method: 'GET', url: `${repo}/issues/12` }]);
+});
+
+it('returns null for a missing issue and for a pull request number', async () => {
+  const { port } = github(
+    new Response('', { status: 404 }), new Response('', { status: 410 }),
+    new Response(null, { status: 301, headers: { location: `${api}/repositories/99/issues/3` } }),
+    Response.json({ ...issue, pull_request: { url: `${repo}/pulls/12` } }), new Response('', { status: 403 }),
+  );
+  for (const gone of ['404', '410', 'transferred (301)', 'pull request']) expect(await port.issue(12), gone).toBeNull();
+  await expect(port.issue(12)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+});
+
+it("passes only the requester's comments, oldest first, at most 20", async () => {
+  const mine = Array.from({ length: 25 }, (_, index) => ({ id: index + 1, body: `Mine ${index + 1}`, user: requester }));
+  const { fetcher, port } = github(
+    Response.json([
+      { id: 100, body: 'Theirs', user: { login: 'someone' } }, { id: 101, body: 'Ghost', user: null },
+      { id: 102, body: null, user: requester }, ...mine.slice(0, 10),
+    ], linked('/repositories/81/issues/12/comments?per_page=100&page=2')),
+    Response.json(mine.slice(10)),
+  );
+  expect(await port.requesterComments(12, 'requester')).toEqual(Array.from({ length: 20 }, (_, index) => `Mine ${index + 1}`));
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/issues/12/comments?per_page=100` },
+    { method: 'GET', url: `${api}/repositories/81/issues/12/comments?per_page=100&page=2` },
+  ]);
+});
+
+it('creates an issue', async () => {
+  const { fetcher, port } = github(Response.json(issue, { status: 201 }));
+  expect(await port.createIssue({ title: 'Piece one', body: `Scope\n\n${marker}` }))
+    .toEqual({ number: 12, id: '9012', url: issue.html_url });
+  expect(sent(fetcher)).toEqual([{ method: 'POST', url: `${repo}/issues`, body: { title: 'Piece one', body: `Scope\n\n${marker}` } }]);
+});
+
+it("finds an issue marker among the requester's recent issues", async () => {
+  const found = { ...issue, number: 28, id: 9028, html_url: 'https://github.com/octo-org/widgets/issues/28', body: `Scope\n\n${marker}` };
+  const { fetcher, port } = github(
+    Response.json([
+      { ...issue, number: 30, id: 9030, body: `Pull request ${marker}`, pull_request: { url: `${repo}/pulls/30` } },
+      { ...issue, number: 29, id: 9029, body: null },
+      found,
+      { ...issue, number: 27, id: 9027, body: marker },
+    ]),
+    Response.json([{ ...issue, body: 'No marker' }]),
+  );
+  const since = Date.parse('2026-11-28T10:00:00.000Z');
+  expect(await port.findIssueByMarker(marker, since, 'requester')).toEqual({ number: 28, id: '9028', url: found.html_url });
+  expect(await port.findIssueByMarker(marker, since, 'requester')).toBeNull();
+  expect(sent(fetcher)[0]).toEqual({
+    method: 'GET',
+    url: `${repo}/issues?creator=requester&state=all&since=2026-11-28T10%3A00%3A00.000Z&sort=created&direction=desc&per_page=100`,
+  });
+});
+
+it('reports a marker search cut off before the end of the listing as a provider error', async () => {
+  const { fetcher, port } = github();
+  fetcher.mockImplementation(async () => Response.json([{ ...issue, body: 'No marker' }], linked('/repositories/81/issues?page=next')));
+  await expect(port.findIssueByMarker(marker, 0, 'requester')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+it('finds a marker in a listing it could not read to the end', async () => {
+  const found = { ...issue, number: 28, id: 9028, html_url: 'https://github.com/octo-org/widgets/issues/28', body: marker };
+  const { port } = github(
+    Response.json([{ ...issue, body: 'No marker' }], linked('/repositories/81/issues?page=2')),
+    Response.json([found], linked('/repositories/81/issues?page=3')),
+    Response.json([{ ...issue, body: 'No marker' }], linked('/repositories/81/issues?page=4')),
+  );
+  expect(await port.findIssueByMarker(marker, 0, 'requester')).toEqual({ number: 28, id: '9028', url: found.html_url });
+});
+
+it('reports no issue once a complete search finds no marker', async () => {
+  const { fetcher, port } = github(
+    Response.json([{ ...issue, body: 'No marker' }], linked('/repositories/81/issues?page=2')),
+    Response.json([{ ...issue, number: 13, id: 9013, body: null }]),
+  );
+  expect(await port.findIssueByMarker(marker, 0, 'requester')).toBeNull();
+  expect(sent(fetcher)[1]).toEqual({ method: 'GET', url: `${api}/repositories/81/issues?page=2` });
+});
+
+it('links a sub-issue by its database ID', async () => {
+  const { fetcher, port } = github(Response.json(issue, { status: 201 }));
+  await port.addSubIssue(12, '9030');
+  expect(sent(fetcher)).toEqual([{ method: 'POST', url: `${repo}/issues/12/sub_issues`, body: { sub_issue_id: 9030 } }]);
+  await expect(port.addSubIssue(12, 'I_kwDO9030')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it('lists sub-issue IDs', async () => {
+  const { fetcher, port } = github(
+    Response.json([{ ...issue, id: 9030 }], linked('/repositories/81/issues/12/sub_issues?per_page=100&page=2')),
+    Response.json([{ ...issue, id: 9031 }]),
+  );
+  expect(await port.subIssueIds(12)).toEqual(['9030', '9031']);
+  expect(sent(fetcher)[0]).toEqual({ method: 'GET', url: `${repo}/issues/12/sub_issues?per_page=100` });
+});
+
+it('adds a blocked-by dependency by the blocker database ID', async () => {
+  const { fetcher, port } = github(Response.json(issue, { status: 201 }));
+  await port.addBlockedBy(31, '9030');
+  expect(sent(fetcher)).toEqual([{ method: 'POST', url: `${repo}/issues/31/dependencies/blocked_by`, body: { issue_id: 9030 } }]);
+  await expect(port.addBlockedBy(31, '0')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it('lists blocked-by IDs', async () => {
+  const { fetcher, port } = github(Response.json([{ ...issue, id: 9030 }, { ...issue, id: 9032 }]));
+  expect(await port.blockedByIds(31)).toEqual(['9030', '9032']);
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/issues/31/dependencies/blocked_by?per_page=100` }]);
+});
+
+it('creates a comment on an issue or pull request', async () => {
+  const { fetcher, port } = github(Response.json({ id: 555, body: 'Hello', user: requester }, { status: 201 }));
+  expect(await port.createComment(15, `Hello\n\n${marker}`)).toEqual({ id: '555' });
+  expect(sent(fetcher)).toEqual([{ method: 'POST', url: `${repo}/issues/15/comments`, body: { body: `Hello\n\n${marker}` } }]);
+});
+
+it('finds a comment by its marker', async () => {
+  const { fetcher, port } = github(
+    Response.json([{ id: 1, body: null, user: null }, { id: 2, body: `Plan\n\n${marker}`, user: requester }, { id: 3, body: marker, user: requester }]),
+    Response.json([{ id: 4, body: 'Unrelated', user: requester }]),
+  );
+  expect(await port.findCommentByMarker(15, marker)).toEqual({ id: '2' });
+  expect(await port.findCommentByMarker(15, marker)).toBeNull();
+  expect(sent(fetcher)[0]).toEqual({ method: 'GET', url: `${repo}/issues/15/comments?per_page=100` });
+});
+
+it('looks for a comment marker only among the comments updated since the given time', async () => {
+  const { fetcher, port } = github(Response.json([{ id: 5, body: `Findings\n\n${marker}`, user: requester }]));
+  expect(await port.findCommentByMarker(15, marker, Date.parse('2026-11-28T10:00:00.000Z'))).toEqual({ id: '5' });
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/issues/15/comments?since=2026-11-28T10%3A00%3A00.000Z&per_page=100` },
+  ]);
+});
+
+it('reports a comment marker search cut off before the end of the listing as a provider error', async () => {
+  const { fetcher, port } = github();
+  fetcher.mockImplementation(async () =>
+    Response.json([{ id: 6, body: 'Unrelated', user: requester }], linked('/repositories/81/issues/15/comments?page=next')));
+  await expect(port.findCommentByMarker(15, marker, 0)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(fetcher).toHaveBeenCalledTimes(10);
+});
+
+it('finds a comment marker in a listing it could not read to the end', async () => {
+  const { fetcher, port } = github();
+  let page = 0;
+  fetcher.mockImplementation(async () => {
+    page += 1;
+    return Response.json([{ id: page, body: page === 2 ? marker : 'Unrelated', user: requester }],
+      linked('/repositories/81/issues/15/comments?page=next'));
+  });
+  expect(await port.findCommentByMarker(15, marker, 0)).toEqual({ id: '2' });
+  expect(fetcher).toHaveBeenCalledTimes(10);
+});
+
+it('reports no comment once a complete search finds no marker', async () => {
+  const { fetcher, port } = github(
+    Response.json([{ id: 6, body: 'Unrelated', user: requester }], linked('/repositories/81/issues/15/comments?page=2')),
+    Response.json([{ id: 8, body: null, user: null }]),
+  );
+  expect(await port.findCommentByMarker(15, marker, 0)).toBeNull();
+  expect(sent(fetcher)[1]).toEqual({ method: 'GET', url: `${api}/repositories/81/issues/15/comments?page=2` });
+});
+
+it('assigns copilot-swe-agent[bot] with the agent assignment', async () => {
+  const { fetcher, port } = github(Response.json(issue, { status: 201 }));
+  await port.assignCopilot(30, { baseBranch: 'main', instructions: 'Implement piece one.', model: 'gpt-5.3-codex' });
+  expect(sent(fetcher)).toEqual([{
+    method: 'POST', url: `${repo}/issues/30/assignees`,
+    body: {
+      assignees: ['copilot-swe-agent[bot]'],
+      agent_assignment: {
+        target_repo: 'octo-org/widgets', base_branch: 'main', custom_instructions: 'Implement piece one.', model: 'gpt-5.3-codex',
+      },
+    },
+  }]);
+});
+
+it('unassigns Copilot', async () => {
+  const { fetcher, port } = github(Response.json(issue));
+  await port.unassignCopilot(30);
+  expect(sent(fetcher)).toEqual([{ method: 'DELETE', url: `${repo}/issues/30/assignees`, body: { assignees: ['copilot-swe-agent[bot]'] } }]);
+});
+
+it('reports whether Copilot can be assigned in the repository', async () => {
+  const actors = (logins: string[]) => Response.json({ data: { repository: { suggestedActors: { nodes: logins.map((login) => ({ login })) } } } });
+  const { fetcher, port } = github(actors(['requester', 'copilot-swe-agent']), actors(['requester', 'copilot']));
+  expect(await port.copilotAssignable()).toBe(true);
+  expect(await port.copilotAssignable()).toBe(false);
+  expect(sent(fetcher)[0]).toEqual({
+    method: 'POST', url: `${api}/graphql`,
+    body: {
+      query: expect.stringContaining('suggestedActors(capabilities: [CAN_BE_ASSIGNED], first: 100) { nodes { login } }'),
+      variables: { owner: 'octo-org', name: 'widgets' },
+    },
+  });
+});
+
+it('reads a pull request and returns null when it is missing', async () => {
+  const { fetcher, port } = github(
+    Response.json(pull),
+    Response.json({ ...pull, state: 'closed', merged: true, draft: false, user: null, head: { ...pull.head, repo: null } }),
+    new Response('', { status: 404 }),
+  );
+  expect(await port.pull(15)).toEqual({
+    number: 15, url: pull.html_url, headSha: 'abc123', headRef: 'copilot/fix-pagination', headRepoId: '81', baseRef: 'main',
+    state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+  });
+  expect(await port.pull(15)).toMatchObject({ state: 'closed', merged: true, draft: false, authorLogin: null, headRepoId: '' });
+  expect(await port.pull(15)).toBeNull();
+  expect(sent(fetcher)[0]).toEqual({ method: 'GET', url: `${repo}/pulls/15` });
+});
+
+it('lists pull request files with their previous paths', async () => {
+  const { fetcher, port } = github(Response.json([
+    { filename: 'src/new-name.ts', previous_filename: '.github/workflows/ci.yml', status: 'renamed' },
+    { filename: 'README.md', status: 'modified' },
+  ]));
+  expect(await port.pullFiles(15)).toEqual({
+    files: [{ path: 'src/new-name.ts', previousPath: '.github/workflows/ci.yml' }, { path: 'README.md', previousPath: null }],
+    complete: true,
+  });
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/pulls/15/files?per_page=100` }]);
+});
+
+it('reports an incomplete file list at 3,000 files', async () => {
+  const { fetcher, port } = github();
+  for (let page = 1; page <= 30; page += 1) {
+    const files = Array.from({ length: 100 }, (_, index) => ({ filename: `src/file-${page}-${index}.ts` }));
+    fetcher.mockResolvedValueOnce(Response.json(files, page < 30 ? linked(`/repositories/81/pulls/15/files?per_page=100&page=${page + 1}`) : {}));
+  }
+  const listing = await port.pullFiles(15);
+  expect(listing.files).toHaveLength(3_000);
+  expect(listing.complete).toBe(false);
+});
+
+it('keeps only closing issues in this repository', async () => {
+  const { fetcher, port } = github(Response.json({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [
+    { number: 30, repository: { databaseId: 81 } }, { number: 4, repository: { databaseId: 99 } }, { number: 31, repository: { databaseId: 81 } },
+  ] } } } } }));
+  expect(await port.closingIssueNumbers(15)).toEqual([30, 31]);
+  expect(sent(fetcher)).toEqual([{
+    method: 'POST', url: `${api}/graphql`,
+    body: {
+      query: expect.stringContaining('closingIssuesReferences(first: 50) { nodes { number repository { databaseId } } }'),
+      variables: { owner: 'octo-org', name: 'widgets', number: 15 },
+    },
+  }]);
+});
+
+it('marks a draft pull request ready for review', async () => {
+  const { fetcher, port } = github(
+    Response.json({ node_id: 'PR_x', draft: true }),
+    Response.json({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } }),
+    Response.json({ node_id: 'PR_x', draft: false }),
+  );
+  await port.markReadyForReview(12);
+  await port.markReadyForReview(12);
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/pulls/12` },
+    {
+      method: 'POST', url: `${api}/graphql`,
+      body: {
+        query: expect.stringContaining('markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId })'),
+        variables: { pullRequestId: 'PR_x' },
+      },
+    },
+    { method: 'GET', url: `${repo}/pulls/12` },
+  ]);
+});
+
+it('reads a file at a commit', async () => {
+  const text = '# Plan — pagination\n\n```json\n{ "summary": "Encode the cursor, then document large imports." }\n```\n';
+  // GitHub wraps the base64 content at 60 characters.
+  const content = Buffer.from(text).toString('base64').replace(/.{60}/g, '$&\n');
+  const { fetcher, port } = github(
+    Response.json({ type: 'file', encoding: 'base64', content, name: 'plan.md' }),
+    new Response('', { status: 404 }),
+    Response.json([{ type: 'file', name: 'plan.md' }]),
+    Response.json({ type: 'symlink', target: '../../outside.md' }),
+    Response.json({ type: 'file', encoding: 'none', content: '' }),
+  );
+  expect(await port.fileAt('docs/plans/issue-4/plan.md', 'abc')).toBe(text);
+  expect(await port.fileAt('docs/plans/issue-4/adr.md', 'abc')).toBeNull();
+  expect(await port.fileAt('docs/plans/issue-4', 'abc')).toBeNull();
+  expect(await port.fileAt('docs/plans/issue-4/link.md', 'abc')).toBeNull();
+  expect(await port.fileAt('docs/big data/plan #1.md', 'def')).toBe('');
+  expect(sent(fetcher).map(({ url }) => url)).toEqual([
+    `${repo}/contents/docs/plans/issue-4/plan.md?ref=abc`, `${repo}/contents/docs/plans/issue-4/adr.md?ref=abc`,
+    `${repo}/contents/docs/plans/issue-4?ref=abc`, `${repo}/contents/docs/plans/issue-4/link.md?ref=abc`,
+    `${repo}/contents/docs/big%20data/plan%20%231.md?ref=def`,
+  ]);
+});
+
+it('lists the files changed between two commits', async () => {
+  const { fetcher, port } = github(
+    Response.json({ status: 'ahead', files: [
+      { filename: 'docs/plans/issue-4/plan.md', status: 'modified' },
+      { filename: 'src/cursor.ts', previous_filename: 'src/page.ts', status: 'renamed' },
+    ] }),
+    Response.json({ status: 'ahead', files: Array.from({ length: 300 }, (_, index) => ({ filename: `src/file-${index}.ts` })) }),
+    new Response('', { status: 404 }),
+  );
+  expect(await port.compare('abc', 'def')).toEqual({
+    files: [{ path: 'docs/plans/issue-4/plan.md', previousPath: null }, { path: 'src/cursor.ts', previousPath: 'src/page.ts' }],
+    complete: true,
+  });
+  const listing = await port.compare('abc', 'def');
+  expect(listing.files).toHaveLength(300);
+  expect(listing.complete).toBe(false);
+  expect(await port.compare('abc', 'gone')).toEqual({ files: [], complete: false });
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/compare/abc...def` }, { method: 'GET', url: `${repo}/compare/abc...def` },
+    { method: 'GET', url: `${repo}/compare/abc...gone` },
+  ]);
+});
+
+it('reads a comparison without a file list as incomplete', async () => {
+  const { fetcher, port } = github(Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, commits: [] }));
+  expect(await port.compare('abc', 'def')).toEqual({ files: [], complete: false });
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/compare/abc...def` }]);
+});
+
+it('lists the latest check runs for a commit', async () => {
+  const { fetcher, port } = github(Response.json({ total_count: 2, check_runs: [
+    { id: 1, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/octo-org/widgets/runs/1' },
+    { id: 2, name: 'lint', status: 'queued', conclusion: null, html_url: null },
+  ] }));
+  expect(await port.checkRuns('abc123')).toEqual([
+    { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/octo-org/widgets/runs/1' },
+    { name: 'lint', status: 'queued', conclusion: null, url: null },
+  ]);
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/commits/abc123/check-runs?filter=latest&per_page=100` }]);
+});
+
+it('reads commit statuses and ignores the combined state', async () => {
+  const { fetcher, port } = github(Response.json({ state: 'pending', statuses: [
+    { context: 'ci/external', state: 'success', target_url: 'https://ci.example/build/1' },
+    { context: 'deploy', state: 'failure', target_url: 'javascript:alert(1)' },
+    { context: 'audit', state: 'pending', target_url: null },
+  ] }));
+  expect(await port.statuses('abc123')).toEqual([
+    { context: 'ci/external', state: 'success', url: 'https://ci.example/build/1' },
+    { context: 'deploy', state: 'failure', url: null },
+    { context: 'audit', state: 'pending', url: null },
+  ]);
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/commits/abc123/status?per_page=100` }]);
+});
+
+it('lists the workflow runs for a head SHA', async () => {
+  const { fetcher, port } = github(Response.json({ total_count: 2, workflow_runs: [
+    {
+      id: 777, status: 'completed', conclusion: 'action_required', event: 'pull_request', head_sha: 'abc123',
+      pull_requests: [{ number: 15 }], html_url: 'https://github.com/octo-org/widgets/actions/runs/777',
+    },
+    { id: 778, status: null, conclusion: null, event: 'dynamic', head_sha: 'abc123', pull_requests: null, html_url: null },
+  ] }));
+  expect(await port.workflowRuns('abc123')).toEqual([
+    {
+      id: '777', status: 'completed', conclusion: 'action_required', event: 'pull_request', headSha: 'abc123', pullNumbers: [15],
+      url: 'https://github.com/octo-org/widgets/actions/runs/777',
+    },
+    { id: '778', status: '', conclusion: null, event: 'dynamic', headSha: 'abc123', pullNumbers: [], url: null },
+  ]);
+  expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/actions/runs?head_sha=abc123&per_page=100` }]);
+});
+
+it('approves a held workflow run and expects 201', async () => {
+  const { fetcher, port } = github(Response.json({}, { status: 201 }), new Response(null, { status: 204 }));
+  await port.approveWorkflowRun('777');
+  await expect(port.approveWorkflowRun('777')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.approveWorkflowRun('../777')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(sent(fetcher)).toEqual([
+    { method: 'POST', url: `${repo}/actions/runs/777/approve` }, { method: 'POST', url: `${repo}/actions/runs/777/approve` },
+  ]);
+});
+
+it('returns the permissions of the installation that includes the repository', async () => {
+  const { fetcher, port } = github(
+    Response.json({ total_count: 2, installations: [
+      { id: 1, account: { login: 'someone' }, permissions: { issues: 'read' } },
+      { id: 2, account: { login: 'octo-org' }, permissions: { issues: 'write', pull_requests: 'write', actions: 'write' } },
+    ] }),
+    Response.json({ total_count: 1, repositories: [{ id: 5 }] }),
+    Response.json({ total_count: 2, repositories: [{ id: 80 }, { id: 81 }] }),
+  );
+  expect(await port.installationPermissions()).toEqual({ issues: 'write', pull_requests: 'write', actions: 'write' });
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${api}/user/installations?per_page=100` },
+    { method: 'GET', url: `${api}/user/installations/1/repositories?per_page=100` },
+    { method: 'GET', url: `${api}/user/installations/2/repositories?per_page=100` },
+  ]);
+});
+
+it('returns null permissions when no installation includes the repository', async () => {
+  const { fetcher, port } = github(
+    Response.json({ installations: [{ id: 1, permissions: { issues: 'write' } }] }),
+    Response.json({ repositories: [{ id: 80 }] }),
+    Response.json({ installations: [] }),
+  );
+  expect(await port.installationPermissions()).toBeNull();
+  expect(await port.installationPermissions()).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+const caps: [string, number, unknown, (port: GitHubPort) => Promise<unknown>][] = [
+  ['requesterComments', 5, [], (port) => port.requesterComments(12, 'requester')],
+  ['subIssueIds', 3, [], (port) => port.subIssueIds(12)],
+  ['blockedByIds', 2, [], (port) => port.blockedByIds(12)],
+  ['pullFiles', 30, [], (port) => port.pullFiles(15)],
+  ['checkRuns', 3, { check_runs: [] }, (port) => port.checkRuns('abc123')],
+  ['workflowRuns', 3, { workflow_runs: [] }, (port) => port.workflowRuns('abc123')],
+  ['installationPermissions', 5, { installations: [] }, (port) => port.installationPermissions()],
+];
+
+it.each(caps)('reads at most the capped pages for %s (%i)', async (_method, pages, page, call) => {
+  const { fetcher, port } = github();
+  fetcher.mockImplementation(async () => Response.json(page, linked('/resource?per_page=100&page=next')));
+  await call(port);
+  expect(fetcher).toHaveBeenCalledTimes(pages);
+});
+
+it('reads at most 10 pages of repositories for each installation', async () => {
+  const { fetcher, port } = github(Response.json({ installations: [{ id: 1, permissions: {} }] }));
+  fetcher.mockImplementation(async () => Response.json({ repositories: [{ id: 80 }] }, linked('/resource?per_page=100&page=next')));
+  expect(await port.installationPermissions()).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(11);
+});
+
+it('rejects malformed provider payloads as PROVIDER_ERROR', async () => {
+  const { port } = github(
+    Response.json({ login: 'requester', id: '42' }),
+    Response.json({ state: 'pending', statuses: [{ context: 'ci', state: 'unknown', target_url: null }] }),
+    Response.json({ installations: [{ id: 1, permissions: { issues: 1 } }] }),
+    Response.json({ data: { repository: null } }),
+  );
+  await expect(port.viewer()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.statuses('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.installationPermissions()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.copilotAssignable()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
