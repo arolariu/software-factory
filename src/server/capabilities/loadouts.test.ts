@@ -1,0 +1,438 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import SQLite from 'better-sqlite3';
+import Value from 'typebox/value';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { DefaultLoadouts, LoadoutPreview, RolePreview, type RoleLoadout } from '../../shared/api/capability-schemas.js';
+import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
+import { migrate } from '../persistence/migrations.js';
+import { builtInServer, builtInSkills } from './builtins.js';
+import { createLoadoutStore, resolveRole, type LoadoutStore } from './loadouts.js';
+import type { Role } from './mcp-format.js';
+import { createMcpServerStore, type McpServerStore, type ServerSnapshot } from './mcp-store.js';
+import { createSkillStore, type SkillStore } from './skill-store.js';
+import { toToolDefinition } from './tool-definitions.js';
+
+type Tool = RoleLoadout['tools'][number];
+
+const owner = { id: 'owner' };
+const sha256 = /^[0-9a-f]{64}$/;
+const ids = () => {
+  let next = 0;
+  return () => `id-${++next}`;
+};
+const md = (name: string, description: string) =>
+  [{ path: 'SKILL.md', text: `---\nname: ${name}\ndescription: ${description}\n---\nBody` }];
+const local = (declaredTools: { name: string }[], env: Record<string, string> = {}) =>
+  ({ transport: 'local' as const, settings: { command: 'npx', args: ['-y', '@acme/docs-mcp'], env }, declaredTools });
+const remote = (url: string, headers: Record<string, string> = {}) => ({ transport: 'http' as const, settings: { url, headers } });
+const names = (tools: Tool[]) => tools.map((tool) => tool.name);
+const serverSnapshot = (fields: Partial<ServerSnapshot> & Pick<ServerSnapshot, 'id' | 'name'>): ServerSnapshot => ({
+  origin: 'owner', archived: false, transport: 'local', target: '["npx"]', latestVersion: 1, declaredTools: [], acceptedTools: null,
+  secrets: [], incomplete: false, listingNeeded: false, toolsUnderReview: [], ...fields,
+});
+
+let directory: string;
+let db: SQLite.Database;
+let vault: CredentialVault;
+let skillStore: SkillStore;
+let serverStore: McpServerStore;
+let loadouts: LoadoutStore;
+// The software-factory server's ID.
+let factory: string;
+
+const count = (table: string) => db.prepare(`SELECT count(*) FROM ${table}`).pluck().get();
+const audit = () => db.prepare(`SELECT actor,action,object_type,object_id,object_version,occurred_at FROM management_audit
+  WHERE object_type = 'default_loadouts' ORDER BY id`).all();
+const skillNames = (skills: string[]) => skills.map((id) => skillStore.latestVersions().get(id)?.name);
+
+function withRole(defaults: DefaultLoadouts, role: Role, change: (loadout: RoleLoadout) => RoleLoadout): DefaultLoadouts {
+  return { ...defaults, roles: { ...defaults.roles, [role]: change(defaults.roles[role]) } };
+}
+const adding = (defaults: DefaultLoadouts, role: Role, { skills = [], tools = [] }: { skills?: string[]; tools?: Tool[] }) =>
+  withRole(defaults, role, (loadout) => ({ skills: [...loadout.skills, ...skills], tools: [...loadout.tools, ...tools] }));
+const withoutTool = (defaults: DefaultLoadouts, role: Role, name: string) =>
+  withRole(defaults, role, (loadout) => ({ ...loadout, tools: loadout.tools.filter((tool) => tool.name !== name) }));
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), 'factory-loadouts-'));
+  vault = openCredentialVault(join(directory, 'credentials.sqlite'), randomBytes(32));
+  db = new SQLite(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db);
+  db.exec(`INSERT INTO users VALUES ('owner');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('owner-id','owner','github','portal:github.com','42');
+    INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+      VALUES ('owner-grant','owner','owner-id','github.com','portal','app','ref');
+    INSERT INTO management_owner VALUES (1,'github','github.com','42','app');`);
+  const newId = ids();
+  skillStore = createSkillStore(db, { clock: () => 1, newId });
+  serverStore = createMcpServerStore(db, vault, { clock: () => 1, newId });
+  skillStore.seedBuiltIns(builtInSkills, 'rev-1');
+  serverStore.seedBuiltIn('rev-1');
+  factory = serverStore.snapshot()[0]!.id;
+  loadouts = createLoadoutStore(db, skillStore, serverStore, { clock: () => 1_000 });
+});
+
+afterEach(() => {
+  db.close();
+  vault.close();
+  rmSync(directory, { recursive: true });
+});
+
+it('starts each role with its built-in skill and its software-factory tools', () => {
+  const defaults = loadouts.read(owner);
+  const { roles, version } = defaults;
+  expect(version).toBe(0);
+  expect(Value.Check(DefaultLoadouts, defaults)).toBe(true);
+  expect(names(roles.planner.tools)).toEqual(['ask_requester', 'get_run_context', 'report_finding', 'submit_plan']);
+  expect(names(roles.implementer.tools)).toEqual(['ask_requester', 'get_run_context', 'report_finding', 'report_progress']);
+  expect(names(roles.reviewer.tools)).toEqual(['ask_requester', 'get_run_context', 'report_finding', 'submit_review']);
+  expect(new Set([roles.planner, roles.implementer, roles.reviewer].flatMap((role) => role.tools.map((tool) => tool.serverId))))
+    .toEqual(new Set([factory]));
+  expect(skillNames(roles.planner.skills)).toEqual(['factory-planner']);
+  expect(skillNames(roles.implementer.skills)).toEqual(['factory-implementer']);
+  expect(skillNames(roles.reviewer.skills)).toEqual(['factory-reviewer']);
+  expect(count('default_loadout_settings')).toBe(0);
+});
+
+it('starts a role only with the built-ins it finds, and saves nothing without the required tools', () => {
+  // An owner's skill holding a built-in's name isn't that role's built-in skill.
+  db.exec(`DELETE FROM mcp_servers WHERE origin = 'builtin';
+    DELETE FROM skills WHERE name = 'factory-planner';
+    INSERT INTO skills (id, name, origin, created_at) VALUES ('mine', 'factory-planner', 'owner', 1);
+    INSERT INTO skill_versions (skill_id, version, content_hash, description, hidden_characters, author, created_at)
+      VALUES ('mine', 1, '${'a'.repeat(64)}', 'Mine.', 0, 'owner', 1);`);
+  const current = loadouts.read(owner);
+  expect(current.roles.planner).toEqual({ skills: [], tools: [] });
+  expect(skillNames(current.roles.implementer.skills)).toEqual(['factory-implementer']);
+  expect(current.roles.reviewer.tools).toEqual([]);
+  expect(() => loadouts.update(owner, current)).toThrow(expect.objectContaining({ code: 'REQUIRED_TOOL', fields: [
+    { field: 'roles.planner.tools', code: 'GET_RUN_CONTEXT' }, { field: 'roles.planner.tools', code: 'SUBMIT_PLAN' },
+    { field: 'roles.implementer.tools', code: 'GET_RUN_CONTEXT' },
+    { field: 'roles.reviewer.tools', code: 'GET_RUN_CONTEXT' }, { field: 'roles.reviewer.tools', code: 'SUBMIT_REVIEW' },
+  ] }));
+  expect(count('default_loadout_settings')).toBe(0);
+});
+
+it('saves with a version check and refuses a loadout without its required tools', () => {
+  const current = loadouts.read(owner);
+  const saved = loadouts.update(owner, current);
+  expect(saved.version).toBe(1);
+  expect(saved).toEqual({ ...current, version: 1 });
+  expect(loadouts.read(owner)).toEqual(saved);
+  expect(() => loadouts.update(owner, current)).toThrow('SETTINGS_CHANGED');
+  const missing = withoutTool(saved, 'reviewer', 'submit_review');
+  expect(() => loadouts.update(owner, missing)).toThrow(expect.objectContaining({ code: 'REQUIRED_TOOL',
+    fields: [{ field: 'roles.reviewer.tools', code: 'SUBMIT_REVIEW' }] }));
+  const stripped = withoutTool(withoutTool(withoutTool(saved, 'planner', 'submit_plan'), 'reviewer', 'get_run_context'), 'reviewer',
+    'submit_review');
+  expect(() => loadouts.update(owner, stripped)).toThrow(expect.objectContaining({ code: 'REQUIRED_TOOL', fields: [
+    { field: 'roles.planner.tools', code: 'SUBMIT_PLAN' }, { field: 'roles.reviewer.tools', code: 'GET_RUN_CONTEXT' },
+    { field: 'roles.reviewer.tools', code: 'SUBMIT_REVIEW' },
+  ] }));
+  // Another server's tool with a required tool's name doesn't stand in for the software-factory one.
+  const docs = serverStore.create(owner, { name: 'docs', ...local([{ name: 'get_run_context' }]) }).detail.server.id;
+  const impostor = adding(withoutTool(saved, 'implementer', 'get_run_context'), 'implementer',
+    { tools: [{ serverId: docs, name: 'get_run_context' }] });
+  expect(() => loadouts.update(owner, impostor)).toThrow(expect.objectContaining({ code: 'REQUIRED_TOOL',
+    fields: [{ field: 'roles.implementer.tools', code: 'GET_RUN_CONTEXT' }] }));
+  // Optional tools come and go, and each save replaces the stored rows.
+  const lean = loadouts.update(owner, withoutTool(saved, 'implementer', 'report_progress'));
+  expect(lean.version).toBe(2);
+  expect(names(lean.roles.implementer.tools)).toEqual(['ask_requester', 'get_run_context', 'report_finding']);
+  expect(loadouts.update(owner, adding(lean, 'implementer', { tools: [{ serverId: factory, name: 'report_progress' }] })))
+    .toEqual({ ...saved, version: 3 });
+  expect([count('default_loadout_skills'), count('default_loadout_tools')]).toEqual([3, 12]);
+  expect(audit()).toEqual([1, 2, 3].map((version) => ({
+    actor: 'owner', action: 'DEFAULT_LOADOUTS_UPDATED', object_type: 'default_loadouts', object_id: 'owner', object_version: version,
+    occurred_at: 1_000,
+  })));
+});
+
+it('checks the version first, then the entries a save adds, then the required tools', () => {
+  const current = loadouts.read(owner);
+  const unknown = adding(withoutTool(current, 'planner', 'submit_plan'), 'planner', { skills: ['missing'] });
+  expect(() => loadouts.update(owner, { ...unknown, version: 1 })).toThrow('SETTINGS_CHANGED');
+  expect(() => loadouts.update(owner, unknown)).toThrow(expect.objectContaining({ code: 'INVALID_LOADOUT',
+    fields: [{ field: 'roles.planner.skills[1]', code: 'SKILL_UNKNOWN' }] }));
+  expect(() => loadouts.update(owner, withoutTool(current, 'planner', 'submit_plan'))).toThrow('REQUIRED_TOOL');
+  expect([count('default_loadout_settings'), audit()]).toEqual([0, []]);
+});
+
+it('refuses unknown, archived and role-mismatched entries', () => {
+  const docs = serverStore.create(owner, { name: 'docs', ...local([{ name: 'search' }]) }).detail.server.id;
+  const legacy = serverStore.create(owner, { name: 'legacy', ...local([{ name: 'search' }]) }).detail.server.id;
+  serverStore.archive(owner, legacy);
+  const notes = skillStore.create(owner, { files: md('release-notes', 'Writes release notes.') }).detail.skill.id;
+  skillStore.archive(owner, notes);
+  const current = loadouts.read(owner);
+  const input = adding(adding(current, 'planner', { tools: [{ serverId: factory, name: 'report_progress' }] }), 'reviewer', {
+    skills: ['missing', notes],
+    tools: [
+      { serverId: factory, name: 'submit_plan' }, { serverId: docs, name: 'fetch' }, { serverId: 'gone', name: 'search' },
+      { serverId: legacy, name: 'search' }, { serverId: docs, name: 'search' },
+    ],
+  });
+  expect(() => loadouts.update(owner, input)).toThrow(expect.objectContaining({ code: 'INVALID_LOADOUT', fields: [
+    { field: 'roles.planner.tools[4]', code: 'TOOL_ROLE_MISMATCH' },
+    { field: 'roles.reviewer.skills[1]', code: 'SKILL_UNKNOWN' },
+    { field: 'roles.reviewer.skills[2]', code: 'SKILL_ARCHIVED' },
+    { field: 'roles.reviewer.tools[4]', code: 'TOOL_ROLE_MISMATCH' },
+    { field: 'roles.reviewer.tools[5]', code: 'TOOL_UNKNOWN' },
+    { field: 'roles.reviewer.tools[6]', code: 'SERVER_UNKNOWN' },
+    { field: 'roles.reviewer.tools[7]', code: 'SERVER_ARCHIVED' },
+  ] }));
+  expect(loadouts.read(owner)).toEqual(current);
+  const saved = loadouts.update(owner, adding(current, 'reviewer', { tools: [{ serverId: docs, name: 'search' }] }));
+  expect(saved.roles.reviewer.tools).toEqual([{ serverId: docs, name: 'search' }, ...current.roles.reviewer.tools]);
+});
+
+it('checks only the entries a save adds to a role, and keeps the ones it already has', () => {
+  // With nothing saved yet, the initial defaults count as stored, so a built-in archived outside the API doesn't block a save.
+  db.exec("UPDATE skills SET archived_at = 1 WHERE name = 'factory-reviewer'");
+  const first = loadouts.update(owner, loadouts.read(owner));
+  expect(loadouts.preview(owner).roles.reviewer.problems).toEqual([{ code: 'SKILL_ARCHIVED', subject: 'factory-reviewer' }]);
+  const conventions = skillStore.create(owner, { files: md('repo-conventions', 'Coding conventions.') }).detail.skill.id;
+  const notes = skillStore.create(owner, { files: md('release-notes', 'Writes release notes.') }).detail.skill.id;
+  const sentry = serverStore.create(owner, { name: 'sentry', ...remote('https://mcp.sentry.dev/mcp') }).detail.server.id;
+  serverStore.acceptListing(owner, sentry, serverStore.recordListing(owner, sentry, [{ name: 'get_issue' }, { name: 'search' }]).id);
+  const saved = loadouts.update(owner,
+    adding(first, 'implementer', { skills: [conventions], tools: [{ serverId: sentry, name: 'get_issue' }] }));
+  skillStore.archive(owner, conventions);
+  skillStore.archive(owner, notes);
+  serverStore.recordListing(owner, sentry, [{ name: 'get_issue', description: 'Changed.' }, { name: 'search' }, { name: 'resolve' }]);
+  expect(loadouts.update(owner, saved)).toEqual({ ...saved, version: 3 });
+  // An entry is added when its role doesn't hold it yet, even if another role does.
+  const added = adding(adding({ ...saved, version: 3 }, 'implementer', { skills: [notes] }), 'reviewer', {
+    skills: [conventions], tools: ['get_issue', 'resolve', 'search'].map((name) => ({ serverId: sentry, name })),
+  });
+  expect(() => loadouts.update(owner, added)).toThrow(expect.objectContaining({ code: 'INVALID_LOADOUT', fields: [
+    { field: 'roles.implementer.skills[2]', code: 'SKILL_ARCHIVED' },
+    { field: 'roles.reviewer.skills[1]', code: 'SKILL_ARCHIVED' },
+    { field: 'roles.reviewer.tools[4]', code: 'TOOL_REVIEW_PENDING' },
+    { field: 'roles.reviewer.tools[5]', code: 'TOOL_UNKNOWN' },
+  ] }));
+  const docs = serverStore.create(owner, { name: 'docs', ...local([{ name: 'search' }], { DOCS_TOKEN: '${DOCS_TOKEN}' }) }).detail.server.id;
+  const withDocs = adding({ ...saved, version: 3 }, 'reviewer', { tools: [{ serverId: docs, name: 'search' }] });
+  expect(() => loadouts.update(owner, withDocs)).toThrow(expect.objectContaining({ code: 'INVALID_LOADOUT',
+    fields: [{ field: 'roles.reviewer.tools[4]', code: 'SERVER_INCOMPLETE' }] }));
+  serverStore.setSecret(owner, docs, 'DOCS_TOKEN', 'tok-1');
+  expect(loadouts.update(owner, withDocs).version).toBe(4);
+});
+
+it('refuses to add a tool of a server that lost its listing, and keeps the ones a role already holds', () => {
+  const wiki = serverStore.create(owner, { name: 'wiki', ...remote('https://wiki.example/mcp'), declaredTools: [{ name: 'search' }] })
+    .detail.server.id;
+  serverStore.acceptListing(owner, wiki, serverStore.recordListing(owner, wiki, [{ name: 'get_page' }]).id);
+  const getPage = { serverId: wiki, name: 'get_page' };
+  const saved = loadouts.update(owner, adding(loadouts.read(owner), 'implementer', { tools: [getPage] }));
+  // A new origin starts with no accepted listing: the tools accepted for the old one don't carry over.
+  serverStore.addVersion(owner, wiki, { baseVersion: 1, ...remote('https://wiki.example.org/mcp'), declaredTools: [{ name: 'search' }] });
+  const kept = loadouts.update(owner, saved);
+  expect(kept).toEqual({ ...saved, version: 2 });
+  expect(loadouts.preview(owner).roles.implementer).toMatchObject({ ready: false, problems: [{ code: 'LISTING_NEEDED', subject: 'wiki' }] });
+  // Even a tool the server declares, or one another role already holds, waits for a listing of the new origin.
+  const added = adding(adding(kept, 'implementer', { tools: [{ serverId: wiki, name: 'search' }] }), 'reviewer', { tools: [getPage] });
+  expect(() => loadouts.update(owner, added)).toThrow(expect.objectContaining({ code: 'INVALID_LOADOUT', fields: [
+    { field: 'roles.implementer.tools[5]', code: 'LISTING_NEEDED' },
+    { field: 'roles.reviewer.tools[4]', code: 'LISTING_NEEDED' },
+  ] }));
+  serverStore.acceptListing(owner, wiki, serverStore.recordListing(owner, wiki, [{ name: 'get_page' }]).id);
+  expect(loadouts.update(owner, added).version).toBe(3);
+  expect(loadouts.preview(owner).roles.implementer).toMatchObject({ ready: true, problems: [] });
+});
+
+it('keeps each requester\'s defaults apart, with no owner check', () => {
+  db.exec("INSERT INTO users VALUES ('member')");
+  const member = { id: 'member' };
+  const initial = loadouts.read(owner);
+  const saved = loadouts.update(member, withoutTool(loadouts.read(member), 'implementer', 'report_progress'));
+  expect(saved.version).toBe(1);
+  expect(loadouts.read(member)).toEqual(saved);
+  expect(loadouts.read(owner)).toEqual(initial);
+  expect(names(loadouts.preview(member).roles.implementer.tools)).toEqual(['ask_requester', 'get_run_context', 'report_finding']);
+  expect(names(loadouts.preview(owner).roles.implementer.tools)).toContain('report_progress');
+  expect(audit()).toEqual([{
+    actor: 'member', action: 'DEFAULT_LOADOUTS_UPDATED', object_type: 'default_loadouts', object_id: 'member', object_version: 1,
+    occurred_at: 1_000,
+  }]);
+});
+
+it('rolls a save back when its audit row fails', () => {
+  const saved = loadouts.update(owner, loadouts.read(owner));
+  db.exec("CREATE TRIGGER audit_down BEFORE INSERT ON management_audit BEGIN SELECT RAISE(ABORT, 'audit down'); END");
+  expect(() => loadouts.update(owner, withoutTool(saved, 'implementer', 'report_progress'))).toThrow('audit down');
+  expect(loadouts.read(owner)).toEqual(saved);
+  expect(count('default_loadout_tools')).toBe(12);
+});
+
+it('resolves listed tools by hash, declared tools by name, and names every blocking problem', () => {
+  const sentryHeaders = { Authorization: 'Bearer ${SENTRY_TOKEN}' };
+  const sentry = serverStore.create(owner, { name: 'sentry', ...remote('https://mcp.sentry.dev/mcp', sentryHeaders) }).detail.server.id;
+  serverStore.setSecret(owner, sentry, 'SENTRY_TOKEN', 'sk-1');
+  const listing = serverStore.recordListing(owner, sentry, [{ name: 'get_issue', description: 'Gets an issue.' }]);
+  serverStore.acceptListing(owner, sentry, listing.id);
+  const docsEnv = { DOCS_TOKEN: '${DOCS_TOKEN}' };
+  const docs = serverStore.create(owner, { name: 'docs', ...local([{ name: 'search' }, { name: 'fetch' }], docsEnv) }).detail.server.id;
+  serverStore.setSecret(owner, docs, 'DOCS_TOKEN', 'tok-1');
+  const conventions = skillStore.create(owner, { files: md('repo-conventions', 'Coding conventions.') }).detail.skill.id;
+  const current = loadouts.read(owner);
+  loadouts.update(owner, adding(current, 'implementer', {
+    skills: [conventions], tools: [{ serverId: sentry, name: 'get_issue' }, { serverId: docs, name: 'search' }],
+  }));
+  skillStore.addVersion(owner, conventions, { baseVersion: 1, files: md('repo-conventions', 'Sharper conventions.') });
+
+  const ready = loadouts.preview(owner);
+  expect(Value.Check(LoadoutPreview, ready)).toBe(true);
+  expect(JSON.stringify(ready)).not.toMatch(/sk-1|tok-1/);
+  const implementer = ready.roles.implementer;
+  expect(implementer).toMatchObject({ ready: true, toolCount: 6, warnings: [], problems: [] });
+  expect(implementer.skills).toEqual([
+    { skillId: current.roles.implementer.skills[0], name: 'factory-implementer', version: 1, contentHash: expect.stringMatching(sha256),
+      hiddenCharacters: 0 },
+    { skillId: conventions, name: 'repo-conventions', version: 2, contentHash: expect.stringMatching(sha256), hiddenCharacters: 0 },
+  ]);
+  expect(listing.tools[0]?.definitionHash).toMatch(sha256);
+  expect(implementer.tools.slice(0, 2)).toEqual([
+    { serverId: docs, serverName: 'docs', serverVersion: 1, name: 'search', source: 'declared', definitionHash: null, required: false },
+    { serverId: sentry, serverName: 'sentry', serverVersion: 1, name: 'get_issue', source: 'listed',
+      definitionHash: listing.tools[0]?.definitionHash, required: false },
+  ]);
+  expect(implementer.tools.slice(2).map(({ serverName, source, required }) => [serverName, source, required])).toEqual([
+    ['software-factory', 'declared', false], ['software-factory', 'declared', true], ['software-factory', 'declared', false],
+    ['software-factory', 'declared', false],
+  ]);
+  expect(implementer.secrets).toEqual([
+    { serverId: docs, serverName: 'docs', name: 'DOCS_TOKEN', state: 'set' },
+    { serverId: sentry, serverName: 'sentry', name: 'SENTRY_TOKEN', state: 'set' },
+  ]);
+
+  const problems = () => loadouts.preview(owner).roles.implementer.problems;
+  const archivedSkill = { code: 'SKILL_ARCHIVED', subject: 'repo-conventions' };
+  const unsetSecret = { code: 'SECRET_UNSET', subject: 'docs.DOCS_TOKEN' };
+  const missingTool = { code: 'TOOL_MISSING', subject: 'docs.search' };
+  skillStore.archive(owner, conventions);
+  expect(problems()).toEqual([archivedSkill]);
+  serverStore.deleteSecret(owner, docs, 'DOCS_TOKEN');
+  expect(problems()).toEqual([archivedSkill, unsetSecret]);
+  serverStore.addVersion(owner, docs, { baseVersion: 1, ...local([{ name: 'fetch' }], docsEnv) });
+  expect(problems()).toEqual([archivedSkill, missingTool, unsetSecret]);
+  serverStore.addVersion(owner, sentry, { baseVersion: 1, ...remote('https://mcp.sentry.io/mcp', sentryHeaders) });
+  const blocked = loadouts.preview(owner);
+  expect(blocked.roles.implementer.ready).toBe(false);
+  expect(blocked.roles.implementer.problems).toEqual([
+    archivedSkill, missingTool, { code: 'LISTING_NEEDED', subject: 'sentry' }, unsetSecret,
+    { code: 'SECRET_UNCONFIRMED', subject: 'sentry.SENTRY_TOKEN' },
+  ]);
+  expect(blocked.roles.implementer.tools.slice(0, 2)).toMatchObject([
+    { name: 'search', serverVersion: 2, source: 'missing', definitionHash: null },
+    { name: 'get_issue', serverVersion: 2, source: 'missing', definitionHash: null },
+  ]);
+  expect([blocked.roles.planner.ready, blocked.roles.reviewer.ready]).toEqual([true, true]);
+  // Saving again keeps the stored entries, problems and all.
+  expect(loadouts.update(owner, loadouts.read(owner)).version).toBe(2);
+  expect(loadouts.preview(owner)).toEqual(blocked);
+});
+
+it('resolves each tool against its server\'s snapshot and names each problem once', () => {
+  const getIssue = toToolDefinition({ name: 'get_issue' });
+  const servers = [
+    serverSnapshot({ id: 'factory', name: 'software-factory', origin: 'builtin', transport: 'builtin',
+      declaredTools: builtInServer.declaredTools }),
+    serverSnapshot({ id: 'sentry', name: 'sentry', transport: 'http', archived: true, acceptedTools: [getIssue],
+      secrets: [{ name: 'SENTRY_TOKEN', state: 'unconfirmed' }, { name: 'TEAM', state: 'set' }] }),
+    // Its target changed, and the listing it had didn't carry over.
+    serverSnapshot({ id: 'moved', name: 'moved', transport: 'http', declaredTools: [{ name: 'search' }], listingNeeded: true }),
+    serverSnapshot({ id: 'linear', name: 'linear', transport: 'http' }),
+    serverSnapshot({ id: 'empty', name: 'empty', transport: 'http', acceptedTools: [] }),
+    serverSnapshot({ id: 'docs', name: 'docs', transport: 'http', declaredTools: [{ name: 'search' }],
+      secrets: [{ name: 'DOCS_TOKEN', state: 'unset' }] }),
+    serverSnapshot({ id: 'legacy', name: 'legacy', transport: 'sse' }),
+  ];
+  const skills = new Map([['notes', {
+    id: 'notes', name: 'release-notes', origin: 'owner' as const, archived: true, version: 3, contentHash: 'c'.repeat(64),
+    hiddenCharacters: 2,
+  }]]);
+  const chosen = (serverId: string, ...tools: string[]) => tools.map((name) => ({ serverId, name }));
+  const preview = resolveRole('implementer', {
+    skills: ['notes', 'gone'],
+    tools: [
+      ...chosen('factory', 'get_run_context', 'submit_review'), ...chosen('sentry', 'get_issue', 'resolve'),
+      ...chosen('moved', 'search', 'fetch'), ...chosen('linear', 'list_issues'), ...chosen('empty', 'search'),
+      ...chosen('docs', 'search', 'get_run_context'), ...chosen('legacy', 'search'), ...chosen('gone', 'search'),
+    ],
+  }, skills, servers);
+  expect(Value.Check(RolePreview, preview)).toBe(true);
+  expect(preview).toMatchObject({ ready: false, toolCount: 12, warnings: [] });
+  expect(preview.skills).toEqual([
+    { skillId: 'notes', name: 'release-notes', version: 3, contentHash: 'c'.repeat(64), hiddenCharacters: 2 },
+    { skillId: 'gone', name: 'gone', version: null, contentHash: null, hiddenCharacters: 0 },
+  ]);
+  const resolved = (serverId: string, name: string, source: string, definitionHash: string | null = null) => ({
+    serverId, serverName: serverId, serverVersion: 1, name, source, definitionHash, required: false,
+  });
+  expect(preview.tools).toEqual([
+    { ...resolved('factory', 'get_run_context', 'declared'), serverName: 'software-factory', required: true },
+    { ...resolved('factory', 'submit_review', 'declared'), serverName: 'software-factory' },
+    resolved('sentry', 'get_issue', 'listed', getIssue.definitionHash), resolved('sentry', 'resolve', 'missing'),
+    resolved('moved', 'search', 'missing'), resolved('moved', 'fetch', 'missing'), resolved('linear', 'list_issues', 'missing'),
+    resolved('empty', 'search', 'missing'), resolved('docs', 'search', 'declared'), resolved('docs', 'get_run_context', 'missing'),
+    resolved('legacy', 'search', 'missing'), { ...resolved('gone', 'search', 'missing'), serverVersion: null },
+  ]);
+  expect(preview.secrets).toEqual([
+    { serverId: 'sentry', serverName: 'sentry', name: 'SENTRY_TOKEN', state: 'unconfirmed' },
+    { serverId: 'sentry', serverName: 'sentry', name: 'TEAM', state: 'set' },
+    { serverId: 'docs', serverName: 'docs', name: 'DOCS_TOKEN', state: 'unset' },
+  ]);
+  expect(preview.problems).toEqual([
+    { code: 'SKILL_ARCHIVED', subject: 'release-notes' },
+    { code: 'SKILL_MISSING', subject: 'gone' },
+    { code: 'SERVER_ARCHIVED', subject: 'sentry' },
+    { code: 'TOOL_MISSING', subject: 'sentry.resolve' },
+    { code: 'LISTING_NEEDED', subject: 'moved' },
+    { code: 'LISTING_NEEDED', subject: 'linear' },
+    { code: 'TOOL_MISSING', subject: 'empty.search' },
+    { code: 'TOOL_MISSING', subject: 'docs.get_run_context' },
+    { code: 'TOOL_MISSING', subject: 'legacy.search' },
+    { code: 'TOOL_MISSING', subject: 'gone.search' },
+    { code: 'SECRET_UNCONFIRMED', subject: 'sentry.SENTRY_TOKEN' },
+    { code: 'SECRET_UNSET', subject: 'docs.DOCS_TOKEN' },
+  ]);
+});
+
+it('fails closed on a skill or a server it doesn\'t know', () => {
+  const unknownSkill = resolveRole('implementer', { skills: ['gone'], tools: [] }, new Map(), []);
+  expect(unknownSkill).toEqual({
+    ready: false, toolCount: 0, warnings: [], tools: [], secrets: [],
+    skills: [{ skillId: 'gone', name: 'gone', version: null, contentHash: null, hiddenCharacters: 0 }],
+    problems: [{ code: 'SKILL_MISSING', subject: 'gone' }],
+  });
+  const unknownServer = resolveRole('implementer', { skills: [], tools: [{ serverId: 'gone', name: 'search' }] }, new Map(), []);
+  expect(unknownServer).toEqual({
+    ready: false, toolCount: 1, warnings: [], skills: [], secrets: [],
+    tools: [{
+      serverId: 'gone', serverName: 'gone', serverVersion: null, name: 'search', source: 'missing', definitionHash: null, required: false,
+    }],
+    problems: [{ code: 'TOOL_MISSING', subject: 'gone.search' }],
+  });
+  expect([Value.Check(RolePreview, unknownSkill), Value.Check(RolePreview, unknownServer)]).toEqual([true, true]);
+});
+
+it('warns above 25 tools, the required ones included', () => {
+  const wide = serverStore.create(owner, {
+    name: 'wide', ...local(Array.from({ length: 30 }, (_, index) => ({ name: `tool_${index}` }))),
+  }).detail.server.id;
+  const skillsMap = skillStore.latestVersions();
+  const servers = serverStore.snapshot();
+  const selectionWith = (tools: number): RoleLoadout => ({
+    skills: [],
+    tools: [{ serverId: factory, name: 'get_run_context' },
+      ...Array.from({ length: tools - 1 }, (_, index) => ({ serverId: wide, name: `tool_${index}` }))],
+  });
+  expect(resolveRole('implementer', selectionWith(26), skillsMap, servers).warnings).toEqual(['TOO_MANY_TOOLS']);
+  expect(resolveRole('implementer', selectionWith(25), skillsMap, servers).warnings).toEqual([]);
+  expect(resolveRole('implementer', selectionWith(26), skillsMap, servers)).toMatchObject({ ready: true, toolCount: 26, problems: [] });
+});

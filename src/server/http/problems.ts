@@ -31,20 +31,39 @@ const problems = {
   AUTH_FLOW_ACTIVE: [409, 'An authorization flow is already active'],
   AUTH_FLOW_NOT_READY: [409, 'Authorization cannot be completed'],
   SETTINGS_CHANGED: [409, 'Instance settings have changed'],
+  INVALID_SKILL: [422, 'Skill is invalid'],
+  INVALID_SERVER: [422, 'MCP server definition is invalid'],
+  INVALID_LOADOUT: [422, 'Loadout is invalid'],
+  REQUIRED_TOOL: [422, 'A required tool is missing'],
+  SKILL_NAME_TAKEN: [409, 'Skill name is taken'],
+  SERVER_NAME_TAKEN: [409, 'Server name is taken'],
+  SKILL_CHANGED: [409, 'Skill has changed'],
+  SERVER_CHANGED: [409, 'Server has changed'],
+  BUILT_IN_READ_ONLY: [409, 'Built-ins are read-only'],
+  SKILL_IN_USE: [409, 'Skill is in use'],
+  SERVER_IN_USE: [409, 'Server is in use'],
+  LISTING_SUPERSEDED: [409, 'A newer tool listing exists'],
+  SECRET_NOT_READY: [409, 'Secrets are not ready'],
   INTERNAL_ERROR: [500, 'Internal server error'],
   PROVIDER_ERROR: [502, 'Provider request failed'],
   ACCESS_UNVERIFIED: [503, 'Access could not be verified'],
   TEMPORARILY_UNAVAILABLE: [503, 'Temporarily unavailable'],
 } as const;
 
+interface FieldError { field: string; code: string }
+
 export class ApiFailure extends Error {
   readonly code: keyof typeof problems;
   readonly retryAfter: number | undefined;
+  readonly fields: readonly FieldError[] | undefined;
+  readonly existingId: string | undefined;
 
-  constructor(code: keyof typeof problems, retryAfter?: number) {
+  constructor(code: keyof typeof problems, retryAfter?: number, fields?: readonly FieldError[], existingId?: string) {
     super(code);
     this.code = code;
     this.retryAfter = retryAfter;
+    this.fields = fields;
+    this.existingId = existingId;
   }
 }
 
@@ -59,5 +78,7 @@ export function sendProblem(error: unknown, request: FastifyRequest, reply: Fast
     reply.header('Retry-After', failure.retryAfter);
   }
   const body: ApiProblem = { type: 'about:blank', title, status, code, requestId: request.id };
+  if (failure?.fields?.length) body.fields = [...failure.fields];
+  if (failure?.existingId !== undefined) body.existingId = failure.existingId;
   return reply.header('Cache-Control', 'no-store').code(status).type('application/problem+json').send(body);
 }

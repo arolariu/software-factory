@@ -55,6 +55,8 @@
   let Shortcuts = $state<typeof import('./shell/ShortcutsDialog.svelte').default | null>(null);
   let StatisticsPage = $state<typeof import('./Statistics.svelte').default | null>(null);
   let ManagementPage = $state<typeof import('./settings/Management.svelte').default | null>(null);
+  let SkillsPage = $state<typeof import('./settings/SkillsPage.svelte').default | null>(null);
+  let McpServersPage = $state<typeof import('./settings/McpServersPage.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
@@ -217,6 +219,8 @@
   $effect(() => {
     if (route.page === 'statistics' && !StatisticsPage) void import('./Statistics.svelte').then((mod) => { StatisticsPage = mod.default; });
     if (route.page === 'settings' && !ManagementPage) void import('./settings/Management.svelte').then((mod) => { ManagementPage = mod.default; });
+    if (route.page === 'skills' && !SkillsPage) void import('./settings/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
+    if (route.page === 'mcp-servers' && !McpServersPage) void import('./settings/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
   });
 
   $effect(() => {
@@ -345,6 +349,10 @@
         {#if StatisticsPage}<StatisticsPage />{/if}
       {:else if route.page === 'settings'}
         {#if ManagementPage}<ManagementPage />{/if}
+      {:else if route.page === 'skills'}
+        {#if SkillsPage}<SkillsPage />{/if}
+      {:else if route.page === 'mcp-servers'}
+        {#if McpServersPage}<McpServersPage />{/if}
       {:else}
         <PlaceholderPage page={route.page} {hrefs} />
       {/if}

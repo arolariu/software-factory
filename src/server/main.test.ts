@@ -36,7 +36,7 @@ it('migrates before listening and releases the database on shutdown', async () =
   await expect(fetch(`${server.address}/healthz`)).rejects.toThrow();
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(11);
+    expect(db.pragma('user_version', { simple: true })).toBe(12);
   } finally {
     db.close();
   }
@@ -53,7 +53,7 @@ it('rejects an invalid port, a file data location, and an ephemeral container lo
 
 it('refuses a version marker with a missing schema before binding a port', async () => {
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  db.pragma('user_version = 11');
+  db.pragma('user_version = 12');
   db.close();
   await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('required schema objects');
 });
@@ -285,6 +285,23 @@ it('starts management mode without credentials and rejects legacy mode after own
     db.close();
   }
   await expect(startServer({ dataDir, artifactDir, port: 0, identity: legacy })).rejects.toThrow('claimed management instance');
+});
+
+it('seeds the built-in skills and server with the build revision as their release', async () => {
+  const revision = '0123456789abcdef0123456789abcdef01234567';
+  writeFileSync(join(artifactDir, 'build.json'), JSON.stringify({ revision, builtAt: null, runUrl: null }));
+  const server = await startServer({
+    dataDir, artifactDir, port: 0, loopback: true,
+    management: { publicOrigin: 'https://factory.example', githubClientId: 'factory-client' },
+  });
+  await server.close();
+  const db = openDatabase(join(dataDir, 'factory.sqlite'));
+  try {
+    expect(db.prepare('SELECT source_release FROM skill_versions UNION SELECT source_release FROM mcp_server_versions').pluck().all())
+      .toEqual([revision]);
+  } finally {
+    db.close();
+  }
 });
 
 it('does not issue a setup code outside management mode or without an interactive terminal', async () => {

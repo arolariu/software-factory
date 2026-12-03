@@ -20,6 +20,7 @@ const migrations: readonly Migration[] = [
   { version: 9, sql: readMigration('./009-task-sdk-usage.sql') },
   { version: 10, sql: readMigration('./010-task-start-options.sql') },
   { version: 11, sql: readMigration('./011-team-runs.sql') },
+  { version: 12, sql: readMigration('./012-capability-stores.sql') },
 ];
 
 const requiredTables = [
@@ -31,6 +32,8 @@ const requiredTables = [
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
   'run_review_rounds', 'run_effects', 'run_requests', 'run_activity',
+  'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
+  'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
 ];
 const requiredIndexes = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',

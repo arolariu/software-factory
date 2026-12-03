@@ -45,6 +45,28 @@ Stop the application before backing up `factory.sqlite` and `credentials.sqlite`
 
 The configuration has `publicOrigin`, a `github` array, and an optional `azureDevOps` object. Each GitHub entry has `hostname` (`github.com` or one explicit `<tenant>.ghe.com`), `label`, and `registrations` (`portal` required, `repository` and `copilot` optional). Each registration has `id`, `clientId`, `secret`, and an optional `scope` for GitHub. Use distinct applications per purpose; the repository GitHub App must be installed with Issues and Pull requests read permissions. Azure DevOps takes a single-tenant Entra `tenantId` and a delegated `registration`. Register `<publicOrigin>/auth/github/callback` and, when enabled, `<publicOrigin>/auth/azure-devops/callback` as exact callbacks. Verify entitlement and provider/org consent in staging before enabling real accounts. The signed-out browser shell does not initiate sign-in yet.
 
+### Skill and MCP server stores
+
+Factory keeps the skills and MCP servers that agents will work with. The instance owner manages them under **Settings › Skills** (`/settings/skills`) and **Settings › MCP servers** (`/settings/mcp-servers`); other signed-in users get `403 ACCESS_DENIED`. **Default loadouts** sits in Settings beside them: the skills and tools each role (planner, implementer and reviewer) starts with in a BYOC (bring your own compute) run. Each requester's defaults are their own and always keep the role's required `software-factory` tools. **Preview resolved loadouts** shows what a run starting now would receive from your saved defaults, or what blocks it. The stores exist only in management mode with a GitHub App Client ID; legacy file-configured mode has none.
+
+Upload a skill as a single `SKILL.md` or a folder, or write one in Settings. Import MCP servers from the `mcpServers` JSON of the Copilot CLI and SDK or the `servers` JSON of VS Code, or write them in Settings. Every save that changes a skill or a server adds a version, and versions never change. Saving unchanged content adds none, and a save based on an older version is refused. The `factory-planner`, `factory-implementer` and `factory-reviewer` skills and the `software-factory` server ship with each release. They're read-only, and a built-in skill can be duplicated into an editable one.
+
+Secrets are written as `${NAME}` references in environment values, header values and arguments, never in a command or a URL. Their values are write-only: Settings shows only whether each secret is set, the target it's confirmed for and when it changed. The values are kept in the credential vault, so the stopped, paired backup of `factory.sqlite` and `credentials.sqlite` covers them; a secret missing from a restored vault shows as unset. An import turns each literal `env` and `headers` value into a secret named after its key, unless you keep it as plain text. Each secret is confirmed for the server's current address (its target): a remote server's origin, or a local server's command and arguments. After the target changes, each secret must be confirmed or replaced before it's sent anywhere.
+
+**List tools** asks an `http` server for its tools. It's the only outbound call Factory makes for the stores, and Factory never starts a local MCP server or a skill's script.
+
+- Listing covers public HTTPS servers only. Private, loopback, link-local, multicast and reserved addresses are refused with `PRIVATE_ADDRESS`, checked on the address Factory connects to, and redirects aren't followed.
+- A listing has 15 seconds, or the server's timeout if that's shorter. It reads at most 1 MiB per response, 10 pages and 500 tools.
+- New or changed tools must be accepted before loadouts can use them.
+- Local, `sse` and private servers declare their tools instead.
+
+Known limitations:
+
+- The listing client doesn't resume event streams (MCP 2025-11-25's reconnect with `GET` and `Last-Event-ID`), and it fails with a timeout when a server keeps the stream open after replying. A server that sends an event id and closes the connection, expecting a reconnect, fails with `MALFORMED_RESPONSE`. Declare such a server's tools instead.
+- A server that once had a listing accepted, then moved to an address Factory can't list, keeps asking for a new listing, which it can't get, so none of its tools resolve, declared ones included. A private address is the common case. Untick the server's tools in **Default loadouts**, delete the server, then create or import it again with its tools declared. That keeps its name; an archived server keeps the name taken. An import declares tools only from a `tools` list other than `["*"]`; otherwise, declare them in the editor.
+
+Nothing consumes the stores yet. Only BYOC runs will use them, and BYOC needs the runner, which isn't built. GitHub-managed and factory-managed runs never receive store content.
+
 ### Repository reads and Sync
 
 `POST /api/connections/{id}/sync` queues read-only work and returns a `Location` receipt. Sync publishes a snapshot only after its entire source succeeds; a partial fetch never replaces existing rows. Reads page indexed SQLite rows and do not contact providers. Each source needs its own successful Sync within the 15-minute access window; reading Git data does not extend cached Azure Boards access. Restart retries interrupted read-only work only while its connection generation still matches.

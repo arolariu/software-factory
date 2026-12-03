@@ -8,6 +8,7 @@
   import PageHeader from '../shell/PageHeader.svelte';
   import ShortcutSetting from '../shell/ShortcutSetting.svelte';
   import { pageTitles } from '../shell/routes.js';
+  import DefaultLoadouts from './DefaultLoadouts.svelte';
 
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
   type RunDefaults = ApiDto<'runDefaults'>;
@@ -393,6 +394,15 @@
         <p>Not verified in this portal. GitHub sign-in does not verify Copilot access or a Copilot plan.</p>
         <a href="https://github.com/arolariu/software-factory#check-copilot-access">Read about the operator access check</a>
       {/if}
+    </div>
+    <DefaultLoadouts />
+    <div class="group">
+      <h2>Agent capabilities</h2>
+      <p>Manage the skills and MCP servers agents can use. Every save keeps a version, and built-ins stay read-only.</p>
+      <div class="controls">
+        <a href="/settings/skills">Skills</a>
+        <a href="/settings/mcp-servers">MCP servers</a>
+      </div>
     </div>
     <div class="group">
       <h2>Team runs</h2>

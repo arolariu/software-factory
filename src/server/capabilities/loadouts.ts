@@ -1,0 +1,218 @@
+import type SQLite from 'better-sqlite3';
+import type { DefaultLoadouts, LoadoutPreview, RoleLoadout, RolePreview } from '../../shared/api/capability-schemas.js';
+import type { Requester } from '../http/portal-modules.js';
+import { ApiFailure } from '../http/problems.js';
+import { recordAudit } from './audit.js';
+import { builtInServer, requiredTools } from './builtins.js';
+import type { Role } from './mcp-format.js';
+import type { McpServerStore, ServerSnapshot } from './mcp-store.js';
+import type { SkillStore } from './skill-store.js';
+
+type SkillVersions = ReturnType<SkillStore['latestVersions']>;
+type Roles = DefaultLoadouts['roles'];
+type ChosenTool = RoleLoadout['tools'][number];
+type ResolvedTool = RolePreview['tools'][number];
+type Problem = RolePreview['problems'][number];
+type Report = (code: Problem['code'], subject: string) => void;
+interface FieldError { field: string; code: string }
+
+// Agents choose worse among many tools, so a role with more than this many, the required ones included, gets a warning.
+export const toolWarningThreshold = 25;
+
+const roles: readonly Role[] = ['planner', 'implementer', 'reviewer'];
+const perRole = <T>(make: (role: Role) => T): Record<Role, T> =>
+  ({ planner: make('planner'), implementer: make('implementer'), reviewer: make('reviewer') });
+const byName = (a: { name: string }, b: { name: string }) => Number(a.name > b.name) - Number(a.name < b.name);
+const toolKey = ({ serverId, name }: ChosenTool) => JSON.stringify([serverId, name]);
+const isFactory = (server: ServerSnapshot) => server.origin === 'builtin' && server.name === builtInServer.name;
+const refused = (field: string, code: string | undefined): FieldError[] => code === undefined ? [] : [{ field, code }];
+
+// A requester starts with each role's built-in skill, which is named after the role, and the software-factory tools that serve
+// the role, in tool name order.
+function initialRoles(skills: SkillVersions, servers: readonly ServerSnapshot[]): Roles {
+  const factory = servers.find(isFactory);
+  return perRole((role) => ({
+    skills: [...skills.values()].filter((skill) => skill.origin === 'builtin' && skill.name === `factory-${role}`)
+      .map((skill) => skill.id),
+    tools: factory === undefined ? [] : factory.declaredTools.filter((tool) => tool.roles?.includes(role)).sort(byName)
+      .map(({ name }) => ({ serverId: factory.id, name })),
+  }));
+}
+
+function skillRefusal(skills: SkillVersions, skillId: string): string | undefined {
+  const skill = skills.get(skillId);
+  if (skill === undefined) return 'SKILL_UNKNOWN';
+  return skill.archived ? 'SKILL_ARCHIVED' : undefined;
+}
+
+// A tool can be chosen when its server is active and complete, with an accepted listing for its target if it needs one, and lists or
+// declares the tool for the role with no change pending review.
+function toolRefusal(role: Role, server: ServerSnapshot | undefined, name: string): string | undefined {
+  if (server === undefined) return 'SERVER_UNKNOWN';
+  if (server.archived) return 'SERVER_ARCHIVED';
+  if (server.incomplete) return 'SERVER_INCOMPLETE';
+  if (server.listingNeeded) return 'LISTING_NEEDED';
+  const declared = server.declaredTools.find((tool) => tool.name === name);
+  if (declared === undefined && !server.acceptedTools?.some((tool) => tool.name === name)) return 'TOOL_UNKNOWN';
+  if (declared?.roles !== undefined && !declared.roles.includes(role)) return 'TOOL_ROLE_MISMATCH';
+  return server.toolsUnderReview.includes(name) ? 'TOOL_REVIEW_PENDING' : undefined;
+}
+
+// Only the entries a save adds to a role must be choosable now. The ones the role already holds are kept as they are, and the
+// preview names their problems.
+function refusals(role: Role, input: RoleLoadout, stored: RoleLoadout, skills: SkillVersions,
+  servers: ReadonlyMap<string, ServerSnapshot>): FieldError[] {
+  const storedSkills = new Set(stored.skills);
+  const storedTools = new Set(stored.tools.map(toolKey));
+  return [
+    ...input.skills.flatMap((skillId, index) => storedSkills.has(skillId) ? []
+      : refused(`roles.${role}.skills[${index}]`, skillRefusal(skills, skillId))),
+    ...input.tools.flatMap((tool, index) => storedTools.has(toolKey(tool)) ? []
+      : refused(`roles.${role}.tools[${index}]`, toolRefusal(role, servers.get(tool.serverId), tool.name))),
+  ];
+}
+
+// A listed tool resolves to its accepted definition, and a declared one to its name. A server whose target changed resolves none
+// of its tools until a listing for the new target is accepted, not even the ones it declares.
+function definitionOf(server: ServerSnapshot, name: string, report: Report): Pick<ResolvedTool, 'source' | 'definitionHash'> {
+  const missing = { source: 'missing', definitionHash: null } as const;
+  if (server.listingNeeded) {
+    report('LISTING_NEEDED', server.name);
+    return missing;
+  }
+  const listed = server.acceptedTools?.find((tool) => tool.name === name);
+  if (listed !== undefined) return { source: 'listed', definitionHash: listed.definitionHash };
+  if (server.declaredTools.some((tool) => tool.name === name)) return { source: 'declared', definitionHash: null };
+  // An http server that was never listed and declares nothing has no tools to choose from until a listing is accepted.
+  if (server.transport === 'http' && server.acceptedTools === null && server.declaredTools.length === 0) {
+    report('LISTING_NEEDED', server.name);
+  } else {
+    report('TOOL_MISSING', `${server.name}.${name}`);
+  }
+  return missing;
+}
+
+// Resolves a role's loadout as a run starting now would: each skill to its latest version, each tool to its server's latest
+// version and its definition, and each secret to its state. It fails closed: an entry it can't resolve is a problem, and every
+// problem that would block the run is named once.
+export function resolveRole(role: Role, selection: RoleLoadout, skills: SkillVersions, servers: readonly ServerSnapshot[]): RolePreview {
+  const byId = new Map(servers.map((server) => [server.id, server]));
+  const used = new Map<string, ServerSnapshot>();
+  const problems = new Map<string, Problem>();
+  const report: Report = (code, subject) => {
+    problems.set(JSON.stringify([code, subject]), { code, subject });
+  };
+  const resolvedSkills = selection.skills.map((skillId): RolePreview['skills'][number] => {
+    const skill = skills.get(skillId);
+    if (skill === undefined) {
+      report('SKILL_MISSING', skillId);
+      return { skillId, name: skillId, version: null, contentHash: null, hiddenCharacters: 0 };
+    }
+    if (skill.archived) report('SKILL_ARCHIVED', skill.name);
+    return { skillId, name: skill.name, version: skill.version, contentHash: skill.contentHash, hiddenCharacters: skill.hiddenCharacters };
+  });
+  const tools = selection.tools.map(({ serverId, name }): ResolvedTool => {
+    const server = byId.get(serverId);
+    if (server === undefined) {
+      report('TOOL_MISSING', `${serverId}.${name}`);
+      return { serverId, serverName: serverId, serverVersion: null, name, source: 'missing', definitionHash: null, required: false };
+    }
+    used.set(serverId, server);
+    if (server.archived) report('SERVER_ARCHIVED', server.name);
+    return {
+      serverId, serverName: server.name, serverVersion: server.latestVersion, name, ...definitionOf(server, name, report),
+      required: isFactory(server) && requiredTools[role].includes(name),
+    };
+  });
+  // Each server the role uses contributes its secrets once.
+  const secrets = [...used.values()].flatMap((server) => server.secrets.map(({ name, state }) => {
+    if (state === 'unset') report('SECRET_UNSET', `${server.name}.${name}`);
+    if (state === 'unconfirmed') report('SECRET_UNCONFIRMED', `${server.name}.${name}`);
+    return { serverId: server.id, serverName: server.name, name, state };
+  }));
+  return {
+    ready: problems.size === 0, toolCount: tools.length, warnings: tools.length > toolWarningThreshold ? ['TOO_MANY_TOOLS'] : [],
+    skills: resolvedSkills, tools, secrets, problems: [...problems.values()],
+  };
+}
+
+// Default loadouts belong to the signed-in requester, so there's no owner check.
+export function createLoadoutStore(db: SQLite.Database, skills: SkillStore, servers: McpServerStore,
+  deps: { clock?: () => number } = {}) {
+  const { clock = Date.now } = deps;
+  const settingsOf = db.prepare<[string], { version: number }>('SELECT version FROM default_loadout_settings WHERE user_id = ?');
+  // Saved entries come back in name order: skills by name, and tools by server name, then tool name. The initial defaults use the
+  // same order.
+  const skillRows = db.prepare<[string], { role: Role; skill_id: string }>(`SELECT d.role, d.skill_id FROM default_loadout_skills d
+    JOIN skills s ON s.id = d.skill_id WHERE d.user_id = ? ORDER BY s.name`);
+  const toolRows = db.prepare<[string], { role: Role; server_id: string; tool: string }>(`SELECT d.role, d.server_id, d.tool
+    FROM default_loadout_tools d JOIN mcp_servers s ON s.id = d.server_id WHERE d.user_id = ? ORDER BY s.name, d.tool`);
+  const saveVersion = db.prepare<[string, number]>(`INSERT INTO default_loadout_settings (user_id, version) VALUES (?, ?)
+    ON CONFLICT (user_id) DO UPDATE SET version = excluded.version`);
+  const deleteSkills = db.prepare<[string]>('DELETE FROM default_loadout_skills WHERE user_id = ?');
+  const deleteTools = db.prepare<[string]>('DELETE FROM default_loadout_tools WHERE user_id = ?');
+  const insertSkill = db.prepare<[string, Role, string]>(
+    'INSERT INTO default_loadout_skills (user_id, role, skill_id) VALUES (?, ?, ?)');
+  const insertTool = db.prepare<[string, Role, string, string]>(
+    'INSERT INTO default_loadout_tools (user_id, role, server_id, tool) VALUES (?, ?, ?, ?)');
+
+  function storedRoles(userId: string): Roles {
+    const chosenSkills = skillRows.all(userId);
+    const chosenTools = toolRows.all(userId);
+    return perRole((role) => ({
+      skills: chosenSkills.filter((row) => row.role === role).map((row) => row.skill_id),
+      tools: chosenTools.filter((row) => row.role === role).map((row) => ({ serverId: row.server_id, name: row.tool })),
+    }));
+  }
+
+  // The requester's saved defaults, or the initial ones until they save.
+  function loadoutsOf(userId: string, initial: () => Roles): DefaultLoadouts {
+    const settings = settingsOf.get(userId);
+    return settings === undefined ? { version: 0, roles: initial() } : { version: settings.version, roles: storedRoles(userId) };
+  }
+
+  return {
+    read(requester: Requester): DefaultLoadouts {
+      return loadoutsOf(requester.id, () => initialRoles(skills.latestVersions(), servers.snapshot()));
+    },
+
+    update(requester: Requester, input: DefaultLoadouts): DefaultLoadouts {
+      return db.transaction(() => {
+        const versions = skills.latestVersions();
+        const snapshot = servers.snapshot();
+        const current = loadoutsOf(requester.id, () => initialRoles(versions, snapshot));
+        if (input.version !== current.version) throw new ApiFailure('SETTINGS_CHANGED');
+        const byId = new Map(snapshot.map((server) => [server.id, server]));
+        const invalid = roles.flatMap((role) => refusals(role, input.roles[role], current.roles[role], versions, byId));
+        if (invalid.length > 0) throw new ApiFailure('INVALID_LOADOUT', undefined, invalid);
+        const factory = snapshot.find(isFactory);
+        const holds = (role: Role, name: string) =>
+          input.roles[role].tools.some((tool) => tool.serverId === factory?.id && tool.name === name);
+        const missing = roles.flatMap((role) => requiredTools[role].filter((name) => !holds(role, name))
+          .map((name) => ({ field: `roles.${role}.tools`, code: name.toUpperCase() })));
+        if (missing.length > 0) throw new ApiFailure('REQUIRED_TOOL', undefined, missing);
+        const version = current.version + 1;
+        saveVersion.run(requester.id, version);
+        deleteSkills.run(requester.id);
+        deleteTools.run(requester.id);
+        for (const role of roles) {
+          for (const skillId of input.roles[role].skills) insertSkill.run(requester.id, role, skillId);
+          for (const { serverId, name } of input.roles[role].tools) insertTool.run(requester.id, role, serverId, name);
+        }
+        recordAudit(db, {
+          actor: requester.id, action: 'DEFAULT_LOADOUTS_UPDATED', objectType: 'default_loadouts', objectId: requester.id, version,
+        }, clock());
+        return { version, roles: storedRoles(requester.id) };
+      }).immediate();
+    },
+
+    preview(requester: Requester): LoadoutPreview {
+      const versions = skills.latestVersions();
+      const snapshot = servers.snapshot();
+      const { roles: chosen } = loadoutsOf(requester.id, () => initialRoles(versions, snapshot));
+      return { roles: perRole((role) => resolveRole(role, chosen[role], versions, snapshot)) };
+    },
+  };
+}
+
+export type LoadoutStore = ReturnType<typeof createLoadoutStore>;

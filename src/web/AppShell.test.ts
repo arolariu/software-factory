@@ -134,12 +134,6 @@ it.each([
   ['/overview', 'Overview', "What needs you, what's moving and what it cost", "The Overview isn't here yet",
     "It will show what needs you, what's moving and what it cost, once runs are tracked across repositories. Until then, Runs lists the sessions that need you, and Insights shows outcomes and credits.",
     [['Runs', '/active-sessions'], ['Insights', '/statistics']]],
-  ['/settings/skills', 'Skills', 'Instance skills for runs on your own compute', "Skills aren't available yet",
-    "The skill store, where you'll keep the skills that runs on your own compute receive, isn't on this instance yet.",
-    [['Settings', '/settings']]],
-  ['/settings/mcp-servers', 'MCP servers', 'Instance tool servers for runs on your own compute', "MCP servers aren't available yet",
-    "The MCP server store, where you'll keep the tool servers that runs on your own compute receive, isn't on this instance yet.",
-    [['Settings', '/settings']]],
   ['/nowhere', 'Page not found', 'This address has no page', "There's no page at this address", 'Check the link, or choose a page from the rail.',
     [['Issues', '/']]],
 ] as const)('shows the placeholders and the missing page (%s)', async (path, title, context, heading, text, links) => {
@@ -817,7 +811,7 @@ it('signs out through the account menu, stops access checks, and goes to Setting
 });
 
 it('shows an alert when signing out fails', async () => {
-  show('/settings/skills', undefined, (url) => {
+  show('/overview', undefined, (url) => {
     if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'logout-tok' });
     if (url === '/api/auth/logout') return new Response(null, { status: 503 });

@@ -32,6 +32,15 @@ function mountSetup() {
 
 const json = (value: unknown) => Response.json(value);
 const noContent = () => new Response(null, { status: 204 });
+// The default loadouts section loads with the instance settings: the initial defaults, with nothing to choose from yet.
+const emptyRole = { skills: [], tools: [] };
+const readyRole = { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] };
+const loadoutReads: Record<string, unknown> = {
+  '/api/copilot/default-loadouts': { version: 0, roles: { planner: emptyRole, implementer: emptyRole, reviewer: emptyRole } },
+  '/api/copilot/default-loadouts/preview': { roles: { planner: readyRole, implementer: readyRole, reviewer: readyRole } },
+  '/api/settings/skills': { items: [], nextCursor: null },
+  '/api/settings/mcp-servers': { items: [], nextCursor: null },
+};
 const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
 const copilotAccount = (id: string, state: Accounts['items'][number]['state'] = 'connected') =>
   ({ id, accountLabel: id, state, host: 'github.com', entitlement: 'unverified' }) as const;
@@ -75,6 +84,7 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response, copilot?:
       settings = { ...settings, ...update, version: version + 1 };
     }
     if (path === '/api/settings/instance') return json(settings);
+    if (path in loadoutReads) return json(loadoutReads[path]);
     return json({ revision: null, builtAt: null, runUrl: null });
   });
   vi.stubGlobal('fetch', wire);
@@ -137,6 +147,7 @@ it('links Copilot separately and shows models and account quota in their reporte
         ],
       });
     }
+    if (path in loadoutReads) return json(loadoutReads[path]);
     throw new Error('Unexpected management request');
   });
   vi.stubGlobal('fetch', wire);
@@ -235,6 +246,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
     if (path === '/api/connections') return json({ items: [{ id: 'connection', name: 'Sample', state: connection }] });
     if (path === '/api/connections/connection/authorization') { connection = 'needs_auth'; return noContent(); }
     if (path === '/api/auth/logout') { signed = false; return noContent(); }
+    if (path in loadoutReads) return json(loadoutReads[path]);
     throw new Error('Unexpected management request');
   });
   vi.stubGlobal('fetch', wire);
@@ -261,6 +273,22 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
   await vi.waitFor(() => expect(root.textContent).toContain('Sign in with GitHub'));
   const pair = wire.mock.calls.find(([url]) => url === '/api/setup/pair');
   expect(pair?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
+});
+
+it('links the owner to the skill and MCP server stores', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/api/setup/status') return json({ state: 'claimed', pairingAvailable: false, signInAvailable: false });
+    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/settings/instance') return json({ version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: false });
+    if (path === '/api/connections') return json({ items: [] });
+    if (path in loadoutReads) return json(loadoutReads[path]);
+    return json({ revision: null, builtAt: null, runUrl: null });
+  }));
+  const root = mountSetup();
+  await vi.waitFor(() => expect(root.textContent).toContain('Signed in as Owner'));
+  const section = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'Agent capabilities')?.parentElement;
+  expect(section?.querySelector('a[href="/settings/skills"]')?.textContent).toBe('Skills');
+  expect(section?.querySelector('a[href="/settings/mcp-servers"]')?.textContent).toBe('MCP servers');
 });
 
 it('makes an unavailable setup visible without exposing the response body', async () => {

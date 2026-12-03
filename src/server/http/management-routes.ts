@@ -5,6 +5,8 @@ import { ApiSchemas, type ApiDto, type AuthorizationIntent } from '../../shared/
 import type { AuthorizationService } from '../management/authorization.js';
 import type { SetupStore } from '../management/setup.js';
 import type { ManagementSettings } from '../management/settings.js';
+import type { CapabilityStores } from '../capabilities/module.js';
+import { registerCapabilityRoutes } from './capability-routes.js';
 import { ApiFailure, sendProblem } from './problems.js';
 import type { PortalModules, Requester } from './portal-modules.js';
 import { sessionId, setSession } from './routes.js';
@@ -14,6 +16,7 @@ export interface ManagementRoutes {
   setup: SetupStore;
   authorization?: AuthorizationService | undefined;
   settings?: ManagementSettings | undefined;
+  stores?: CapabilityStores | undefined;
   disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
 }
 
@@ -107,6 +110,10 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
     reply.header('Cache-Control', 'no-store');
     const requester = await principal(await verified(request));
     return settings.update(requester, request.body);
+  });
+  if (management.stores) registerCapabilityRoutes(app, management.stores, {
+    read: async (request) => principal(session(request)),
+    write: async (request) => principal(await verified(request)),
   });
   app.delete<{ Params: ApiDto<'byId'> }>('/api/connections/:id/authorization', {
     schema: { params: ApiSchemas.byId }, errorHandler: sendProblem,

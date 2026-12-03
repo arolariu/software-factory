@@ -8,11 +8,11 @@ export const strictObject = <P extends Record<string, TSchema>>(properties: P) =
 const object = strictObject;
 const names = <const T extends readonly string[]>(...values: T) => Type.Enum(values);
 const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null()]);
-const id = Type.String({ pattern: `^${opaqueIdSegment}$` });
+export const id = Type.String({ pattern: `^${opaqueIdSegment}$` });
 const text = Type.String();
 const nonempty = Type.String({ minLength: 1 });
 const url = Type.String({ format: 'uri', pattern: '^https://[^\\s/@\\\\?#]+(?:[/?#][^\\s\\\\]*)?$', maxLength: 4096 });
-const at = Type.String({
+export const at = Type.String({
   format: 'date-time',
   pattern: '^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z$',
 });
@@ -21,8 +21,8 @@ const credits = Type.Number({ minimum: 0 });
 const reasonCode = Type.String({ pattern: '^[A-Z][A-Z0-9_]*$', maxLength: 80 });
 const cursor = Type.String({ minLength: 1, maxLength: 2048 });
 const limit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|100)$' }));
-const pagination = { cursor: Type.Optional(cursor), limit };
-const page = <T extends TSchema>(item: T) => object({ items: Type.Array(item), nextCursor: nullable(cursor) });
+export const pagination = { cursor: Type.Optional(cursor), limit };
+export const page = <T extends TSchema>(item: T) => object({ items: Type.Array(item), nextCursor: nullable(cursor) });
 const list = <T extends TSchema>(item: T) => object({ items: Type.Array(item) });
 const snapshot = <T extends TSchema>(item: T) => Type.Union([
   object({ freshness: names('not_synced', 'unavailable'), items: Type.Null(), nextCursor: Type.Null(), fetchedAt: Type.Null() }),
@@ -115,6 +115,7 @@ export const ApiSchemas = {
     type: Type.Literal('about:blank'), title: nonempty, status: Type.Integer({ minimum: 400, maximum: 599 }),
     code: reasonCode, requestId: nonempty,
     fields: Type.Optional(Type.Array(object({ field: nonempty, code: reasonCode }))),
+    existingId: Type.Optional(id),
   }),
   byId: object({ id }),
   byKey: object({ id, key: id }),

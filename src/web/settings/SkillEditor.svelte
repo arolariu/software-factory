@@ -1,0 +1,102 @@
+<script lang="ts">
+  import type { SkillFile } from '../../shared/api/capability-schemas.js';
+  import { safeMarkdown } from '../markdown.js';
+  import { pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
+
+  const { files, note: openedNote = '', saving, onsave, oncancel }: {
+    files: SkillFile[];
+    note?: string;
+    saving: boolean;
+    onsave: (files: SkillFile[], note: string) => void;
+    oncancel: () => void;
+  } = $props();
+
+  // Frontmatter runs from an opening `---` line to the next `---` or `...` line, as the server splits SKILL.md.
+  const frontmatter = /^\uFEFF?---\r?\n(?:[^\n]*\n)*?(?:---|\.\.\.)\r?(?:\n|$)/;
+  const id = $props.id();
+  // The editor keeps its own draft, so it only reads the files and note it opens with. SKILL.md is always text: the server refuses it
+  // as base64.
+  // svelte-ignore state_referenced_locally
+  const opened = files.flatMap((file) => file.path === 'SKILL.md' && 'text' in file ? [file.text] : []).join('');
+  // A text area gives its text back with LF line breaks. When only the line breaks differ from the opened SKILL.md, it goes back byte
+  // for byte; otherwise it gets the line ending most of the opened file's breaks had: CRLF only if most were CRLF.
+  const asLf = (text: string) => text.replace(/\r\n?/g, '\n');
+  const count = (text: string, part: string) => text.split(part).length - 1;
+  const crlf = 2 * count(opened, '\r\n') > count(opened, '\n');
+  let skillMd = $state(opened);
+  // svelte-ignore state_referenced_locally
+  let others = $state(files.filter((file) => file.path !== 'SKILL.md'));
+  // svelte-ignore state_referenced_locally
+  let note = $state(openedNote);
+  let previewing = $state(false);
+
+  // A file added under a path the skill already has replaces it.
+  async function add(input: HTMLInputElement) {
+    const picked = pickSkillFiles(input.files!);
+    input.value = '';
+    const added = toSkillFiles(await readSelection(picked));
+    others = [...others.filter((file) => !added.some((next) => next.path === file.path)), ...added];
+  }
+
+  function skillMdText(): string {
+    if (asLf(skillMd) === asLf(opened)) return opened;
+    return crlf ? asLf(skillMd).replaceAll('\n', '\r\n') : asLf(skillMd);
+  }
+</script>
+
+<form class="editor" onsubmit={(event) => {
+  event.preventDefault();
+  onsave([{ path: 'SKILL.md', text: skillMdText() }, ...others], note);
+}}>
+  <label for={`${id}-skill-md`}>SKILL.md</label>
+  <textarea id={`${id}-skill-md`} bind:value={skillMd} rows="16" spellcheck="false"></textarea>
+  <div>
+    <button type="button" aria-pressed={previewing} onclick={() => (previewing = !previewing)}>Preview</button>
+  </div>
+  {#if previewing}
+    <section class="preview" aria-label="Preview">{@html safeMarkdown(skillMd.replace(frontmatter, ''))}</section>
+  {/if}
+  <h4>Other files</h4>
+  <ul class="files">
+    {#each others as file (file.path)}
+      <li>
+        <span>{file.path}</span>
+        <button type="button" aria-label={`Remove ${file.path}`} onclick={() => (others = others.filter((other) => other.path !== file.path))}>Remove</button>
+      </li>
+    {:else}
+      <li class="muted">No other files.</li>
+    {/each}
+  </ul>
+  <div>
+    <label class="control-link upload">Add files…<input type="file" multiple disabled={saving} onchange={(event) => void add(event.currentTarget)} /></label>
+  </div>
+  <label for={`${id}-note`}>Note</label>
+  <input id={`${id}-note`} bind:value={note} maxlength="500" autocomplete="off" />
+  <div class="controls">
+    <button class="primary" type="submit" disabled={saving}>Save</button>
+    <button type="button" onclick={oncancel}>Cancel</button>
+  </div>
+</form>
+
+<style>
+  .editor { display: grid; gap: .5rem; }
+  label { color: var(--muted); font-weight: 600; }
+  textarea {
+    inline-size: 100%;
+    min-block-size: 16rem;
+    padding: .55rem .65rem;
+    border: 1px solid var(--stroke);
+    border-radius: var(--radius);
+    font: var(--text-body)/1.5 var(--mono);
+    resize: vertical;
+  }
+  textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+  .preview { padding: .65rem .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); overflow-wrap: anywhere; }
+  h4 { margin: .5rem 0 0; font-size: var(--text-roomy); }
+  .files { margin: 0; padding: 0; list-style: none; }
+  .files li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding-block: .3rem; border-top: 1px solid var(--line); font-family: var(--mono); overflow-wrap: anywhere; }
+  .upload { position: relative; cursor: pointer; color: var(--ink); }
+  .upload:focus-within { outline: 2px solid var(--link); outline-offset: 3px; }
+  .upload input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none; }
+  .controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+</style>
