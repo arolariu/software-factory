@@ -79,7 +79,7 @@ it('says how long ago it last read, with the exact UTC time in the title', async
   vi.setSystemTime(Date.parse('2026-11-28T12:52:07.000Z'));
   browse('/active-sessions', () => Response.json({ repositories: [], sessions: [] }));
   await vi.waitFor(() => expect(target.textContent).toContain('No active sessions'));
-  const read = target.querySelector('.read-controls span');
+  const read = target.querySelector('.last-read');
   expect([read?.textContent, read?.querySelector('time')?.getAttribute('title')])
     .toEqual(['Last read: 0 s ago', '2026-11-28 12:52:07 UTC']);
 });

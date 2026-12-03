@@ -232,8 +232,6 @@ src/web/**
 !src/web/Statistics.test.ts
 !src/web/ReportFrame.svelte
 !src/web/report-read.svelte.ts
-!src/web/theme.test.ts
-!src/web/type-floor.test.ts
 !src/web/shell/
 src/web/shell/**
 !src/web/shell/AccountMenu.svelte

@@ -188,8 +188,9 @@ it('says how long ago a quota reset passed, and gives a reset still ahead its da
       { kind: 'premium_interactions', unit: 'requests', used: 12, limit: 100, unlimited: false, resetsAt: '2026-12-01T00:00:00.000Z' },
     ] }),
   });
-  const timers = vi.getTimerCount();
   const root = mountSetup();
+  await vi.waitFor(() => expect([...root.querySelectorAll('button')].some((b) => b.textContent === 'Check Copilot catalog for work')).toBe(true));
+  const timers = vi.getTimerCount();
   await click(root, 'Check Copilot catalog for work');
   await vi.waitFor(() => expect([...root.querySelectorAll('time')].map((time) => time.parentElement?.textContent))
     .toEqual(['Resets 3 h ago', expect.stringMatching(/^Resets [A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}$/)]));

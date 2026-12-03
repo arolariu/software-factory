@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { exactUtc } from '../format/when.js';
   import { freshnessLabel, type Freshness } from './freshness.js';
 
   const { freshness }: { freshness: Freshness | null } = $props();
@@ -10,7 +11,7 @@
     <span class="mark" class:stale={freshness.kind === 'stale'} class:unavailable={freshness.kind === 'unavailable'} aria-hidden="true"></span>
     <span>{shown.lead}</span>
     {#if shown.time && shown.iso}
-      <time datetime={shown.iso} title={`${shown.iso.replace('T', ' ').slice(0, 19)} UTC`}>{shown.time}</time>
+      <time datetime={shown.iso} title={exactUtc(shown.iso)}>{shown.time}</time>
     {/if}
   </p>
 {/if}
