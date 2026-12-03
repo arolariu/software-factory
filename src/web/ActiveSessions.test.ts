@@ -6,6 +6,7 @@ import ActiveSessions from './ActiveSessions.svelte';
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let originalUrl: string;
+const defaultViewport = { width: window.innerWidth, height: window.innerHeight };
 
 beforeEach(() => {
   originalUrl = location.href;
@@ -20,6 +21,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   target.remove();
+  if (window.innerWidth !== defaultViewport.width || window.innerHeight !== defaultViewport.height) {
+    await page.viewport(defaultViewport.width, defaultViewport.height);
+  }
 });
 
 function browse(path: string, handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
@@ -473,6 +477,34 @@ it('shows an unmeasured usage sample as not measured rather than zero', async ()
   await vi.waitFor(() => expect(target.textContent).toContain('AI credits not measured'));
   expect(target.textContent).toContain('premium requests not measured');
   expect(target.textContent).not.toMatch(/\b0 (AI credits|premium requests)/);
+});
+
+it('formats singular AI credit and premium request usage without raw pluralization', async () => {
+  const cloud = vi.fn()
+    .mockReturnValueOnce(Response.json({ state: 'completed', usage: { unit: 'ai_credits', amount: 1 } }))
+    .mockReturnValueOnce(Response.json({ state: 'completed', usage: { unit: 'premium_requests', amount: 1 } }));
+  browse('/active-sessions', (url) => {
+    if (url === '/api/tasks/a/cloud-status') return cloud() as Response;
+    if (url === '/api/tasks/a') return Response.json({
+      task: { state: 'running' }, pendingQuestion: null, cloudStatusAvailable: true,
+      sdkUsage: { observedAt: '2026-11-28T00:00:00.000Z', nanoAiu: 1_000_000_000, premiumRequests: 1 },
+    });
+    return Response.json({
+      repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
+    });
+  });
+  await press('View task');
+  await vi.waitFor(() => {
+    expect(target.textContent).toContain('1 AI credit;');
+    expect(target.textContent).toContain('1 premium request.');
+  });
+  await press('Check GitHub status');
+  await vi.waitFor(() => expect(target.textContent).toContain('GitHub-reported usage: 1 AI credit'));
+  expect(target.textContent).not.toContain('1 AI credits');
+  await press('Check GitHub status');
+  await vi.waitFor(() => expect(target.textContent).toContain('GitHub-reported usage: 1 premium request'));
+  expect(target.textContent).not.toContain('1 premium requests');
 });
 
 it('shows a task state it does not know as Unknown state', async () => {

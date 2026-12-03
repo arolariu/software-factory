@@ -173,7 +173,7 @@ it('links Copilot separately and shows models and account quota in their reporte
 });
 
 it('says how long ago a quota reset passed, and gives a reset still ahead its date', async () => {
-  vi.setSystemTime(Date.parse('2026-11-28T12:52:00.000Z'));
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: Date.parse('2026-11-28T12:52:00.000Z') });
   signedInOwner(() => Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 }), {
     accounts: { items: [copilotAccount('work')], defaultAccountId: null },
     catalog: () => json({ models: [], quota: [
@@ -181,10 +181,16 @@ it('says how long ago a quota reset passed, and gives a reset still ahead its da
       { kind: 'premium_interactions', unit: 'requests', used: 12, limit: 100, unlimited: false, resetsAt: '2026-12-01T00:00:00.000Z' },
     ] }),
   });
+  const timers = vi.getTimerCount();
   const root = mountSetup();
   await click(root, 'Check Copilot catalog for work');
   await vi.waitFor(() => expect([...root.querySelectorAll('time')].map((time) => time.parentElement?.textContent))
     .toEqual(['Resets 3 h ago', expect.stringMatching(/^Resets [A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}$/)]));
+  // The snapshot sits inside aria-live="polite", so its Resets time stays at the check time instead of ticking.
+  const before = [...root.querySelectorAll('time')].map((time) => time.textContent);
+  expect(vi.getTimerCount()).toBe(timers);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect([...root.querySelectorAll('time')].map((time) => time.textContent)).toEqual(before);
 });
 
 it('pairs, completes GitHub sign-in, toggles settings and manages repository authorization', async () => {

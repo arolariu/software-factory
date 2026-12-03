@@ -409,7 +409,7 @@
 </div>
 
 <style>
-  .run-view { display: grid; gap: .65rem; margin: 0 1rem .75rem; padding: .75rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+  .run-view { display: grid; gap: .65rem; margin: 0 var(--space-4) .75rem; padding: .75rem var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
   p { margin: 0; }
   h3 { flex-basis: 100%; margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   h4 { margin: 0 0 .35rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
@@ -436,7 +436,7 @@
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
   .pieces, .activity, .live, .findings { margin: 0; padding: 0; list-style: none; }
   .pieces li { padding: 5px var(--space-4); border-block-start: 1px solid var(--line); }
-  .pieces .findings { flex-basis: 100%; display: grid; gap: .15rem; padding-inline-start: 1rem; color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .pieces .findings { flex-basis: 100%; display: grid; gap: .15rem; padding-inline-start: var(--space-4); color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .pieces .findings li { padding: 0; border: 0; }
   .piece-title { flex: 1 1 14rem; font-weight: 600; }
   .waiting { color: var(--question); font-weight: 600; }

@@ -7,6 +7,7 @@ import './portal.css';
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let originalUrl: string;
+const defaultViewport = { width: window.innerWidth, height: window.innerHeight };
 const builtAt = '2026-11-26T22:00:00.000Z';
 
 beforeEach(() => {
@@ -22,6 +23,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   target.remove();
+  if (window.innerWidth !== defaultViewport.width || window.innerHeight !== defaultViewport.height) {
+    await page.viewport(defaultViewport.width, defaultViewport.height);
+  }
 });
 
 const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected' };

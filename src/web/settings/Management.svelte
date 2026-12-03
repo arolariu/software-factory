@@ -16,7 +16,7 @@
   let connections = $state<ApiDto<'connections'>['items']>([]);
   let copilotAccounts = $state<ApiDto<'copilotAccounts'>['items']>([]);
   let defaultCopilotAccount = $state<string | null>(null);
-  let catalog = $state<{ accountId: string; data: ApiDto<'copilotCatalog'> }>();
+  let catalog = $state<{ accountId: string; data: ApiDto<'copilotCatalog'>; checkedAt: number }>();
   let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
   let runWorkMode = $state('');
   let plannerModel = $state('');
@@ -172,7 +172,7 @@
     void perform(async () => {
       catalog = undefined;
       const data = await mutate<ApiDto<'copilotCatalog'>>(`/api/copilot/accounts/${encodeURIComponent(accountId)}/catalog`, 'POST');
-      catalog = { accountId, data };
+      catalog = { accountId, data, checkedAt: Date.now() };
     });
   }
 
@@ -347,7 +347,7 @@
                         <strong>{quotaLabels.get(quota.kind)}</strong>
                         <span>{quota.limit === null ? `${quota.used} requests used` : `${quota.used} / ${quota.limit} requests used`}</span>
                         {#if quota.unlimited}<span class="chip">Unlimited</span>{/if}
-                        {#if quota.resetsAt}<span class="muted">Resets <When at={quota.resetsAt} ago /></span>{/if}
+                        {#if quota.resetsAt}<span class="muted">Resets <When at={quota.resetsAt} now={catalog.checkedAt} ago /></span>{/if}
                       </li>
                     {/each}
                   </ul>

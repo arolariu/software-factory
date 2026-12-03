@@ -7,6 +7,7 @@ import './portal.css';
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let originalUrl: string;
+const defaultViewport = { width: window.innerWidth, height: window.innerHeight };
 
 beforeEach(() => {
   originalUrl = location.href;
@@ -20,6 +21,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   target.remove();
+  if (window.innerWidth !== defaultViewport.width || window.innerHeight !== defaultViewport.height) {
+    await page.viewport(defaultViewport.width, defaultViewport.height);
+  }
 });
 
 function browse(path: string, handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
@@ -146,5 +150,11 @@ it('keeps column heads whole when a table is tight, without scrolling the page s
   const heads = table.getByRole('columnheader').elements().filter((head) => !head.textContent?.includes(' '));
   expect(heads.map((head) => [head.textContent, lines(head)]))
     .toEqual([['Repository', 1], ['Completed', 1], ['Stopped', 1], ['Failed', 1]]);
+  for (const name of ['Weekly outcomes', 'Repository outcomes']) {
+    const wrap = page.getByRole('region', { name });
+    await expect.element(wrap).toHaveAttribute('tabindex', '0');
+    (wrap.element() as HTMLElement).focus();
+    expect(document.activeElement).toBe(wrap.element());
+  }
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
 });

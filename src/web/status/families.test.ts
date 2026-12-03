@@ -110,6 +110,7 @@ it('reads a Copilot task not observed yet as unknown', () => {
 
 it("keeps the server's words for a piece, and reads a failed piece as failed", () => {
   const label = 'A deployment is waiting for approval on GitHub';
+  expect(pieceStatus({ state: 'pending', blocker: null })).toEqual({ family: 'waiting', label: 'Not started' });
   expect(pieceStatus({ state: 'in_review', blocker: 'deployment_approval', label })).toEqual({ family: 'decision', label });
   expect(pieceStatus({ state: 'failed', blocker: 'implementer_failed' })).toEqual({ family: 'failed', label: 'Failed' });
   expect(pieceStatus({ state: 'failed', blocker: 'new_blocker' })).toEqual({ family: 'failed', label: 'Failed' });
@@ -117,5 +118,8 @@ it("keeps the server's words for a piece, and reads a failed piece as failed", (
 
 it('reads a piece with a state or blocker it does not know as Unknown state, never amber', () => {
   expect(pieceStatus({ state: 'in_review', blocker: 'new_blocker' })).toEqual({ family: 'unknown', label: 'Unknown state' });
+  expect(pieceStatus({ state: 'needs_recovery', blocker: 'new_blocker' })).toEqual({ family: 'unknown', label: 'Unknown state' });
   expect(pieceStatus({ state: 'archived', blocker: 'agent_waiting' })).toEqual({ family: 'unknown', label: 'Unknown state' });
+  expect(pieceStatus({ state: 'archived', blocker: null, label: 'Archived on GitHub' }))
+    .toEqual({ family: 'unknown', label: 'Archived on GitHub' });
 });

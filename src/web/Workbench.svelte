@@ -410,10 +410,10 @@
 </section>
 
 <style>
-  .heading, .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: .8rem 1rem; border-bottom: 1px solid var(--line); }
+  .heading, .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem 1rem; padding: .8rem var(--space-4); border-bottom: 1px solid var(--line); }
   .heading p { margin: .25rem 0 0; }
   nav, .actions, .badges { display: flex; flex-wrap: wrap; gap: .3rem .5rem; align-items: center; }
-  .repos { padding: .5rem 1rem; background: var(--quiet); border-bottom: 1px solid var(--line); }
+  .repos { padding: .5rem var(--space-4); background: var(--quiet); border-bottom: 1px solid var(--line); }
   nav a { display: inline-flex; gap: .4rem; align-items: center; padding: .35rem .55rem; min-height: var(--control); color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
   nav a:hover, nav [aria-current] { color: var(--action-hover); background: var(--selection); font-weight: 600; }
   .repos a { border-radius: var(--radius); }
@@ -431,7 +431,7 @@
   .title svg { transition: transform var(--motion); color: var(--action); }
   .title[aria-expanded='true'] svg { transform: rotate(90deg); }
   .expanded { background: var(--selection); }
-  .evidence { margin: 0 1rem .7rem; padding: .75rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .evidence { margin: 0 var(--space-4) .7rem; padding: .75rem var(--space-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
   .evidence-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; padding-block-end: .45rem; border-block-end: 1px solid var(--line); }
   .description { max-inline-size: 72ch; overflow-wrap: anywhere; margin-block: .6rem; }
   p.description { white-space: pre-wrap; }
@@ -443,8 +443,8 @@
   .row-run { grid-column: 2 / -1; margin: 0; color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .meta, .freshness { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .metadata-term { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
-  .freshness { margin: 0; padding: .45rem 1rem; }
-  section > button { margin: .65rem 1rem; }
+  .freshness { margin: 0; padding: .45rem var(--space-4); }
+  section > button { margin: .65rem var(--space-4); }
   @media (max-width: 955px) {
     .register-head { display: none; }
     .row { display: flex; flex-wrap: wrap; }

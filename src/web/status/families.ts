@@ -93,10 +93,10 @@ export function agentStatus(state: string | null): Status {
 // this build doesn't know, and then the state's own family, where needs_recovery is an action.
 function pieceFamily(piece: PieceLike, stateFamily: Family): Family {
   if (stateFamily === 'unknown') return 'unknown';
-  const blocker = piece.blocker === null ? null : (pieceBlockers.get(piece.blocker) ?? 'unknown');
-  if (blocker === 'decision') return 'decision';
+  const blockerFamily = piece.blocker === null ? null : (pieceBlockers.get(piece.blocker) ?? 'unknown');
+  if (blockerFamily === 'decision') return 'decision';
   if (piece.state === 'failed') return 'failed';
-  return blocker ?? stateFamily;
+  return blockerFamily ?? stateFamily;
 }
 
 // The server's label, when it sends one, names the piece's blocker or wait in place of the state's words.

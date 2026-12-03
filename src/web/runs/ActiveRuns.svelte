@@ -98,10 +98,10 @@
   .title[aria-expanded='true'] svg { transform: rotate(90deg); }
   .expanded { background: var(--selection); }
   .meta { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
-  .problem { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .65rem 1rem; color: var(--danger); }
+  .problem { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .65rem var(--space-4); color: var(--danger); }
   .problem p, .loading { margin: 0; }
-  .loading { padding: .65rem 1rem; }
-  .more { margin: .65rem 1rem; }
+  .loading { padding: .65rem var(--space-4); }
+  .more { margin: .65rem var(--space-4); }
   @media (max-width: 955px) {
     .row { display: flex; flex-wrap: wrap; }
     .title { flex: 1 0 calc(100% - 5rem); }

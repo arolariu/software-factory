@@ -65,7 +65,7 @@ body { margin: 0; }
 ::selection { color: var(--ink); background: var(--selection); }
 a { color: var(--link); text-underline-offset: .18em; }
 a:hover { text-decoration-thickness: 2px; }
-:where(a, button, input, select):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+:where(a, button, input, select, [tabindex='0']):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 :where(button, input, select) {
   min-height: var(--control);
   max-inline-size: 100%;
@@ -141,6 +141,7 @@ a:hover { text-decoration-thickness: 2px; }
   font-size: var(--text-label);
   font-weight: 650;
   line-height: 1.4;
+  overflow-wrap: anywhere;
   transition: background-color var(--motion), border-color var(--motion), color var(--motion);
 }
 .status[data-family='decision'] { background: var(--amber-fill); color: var(--amber-ink); }
@@ -158,7 +159,7 @@ a:hover { text-decoration-thickness: 2px; }
 .state-heading { margin: 0; font-weight: 650; color: var(--ink); }
 .notice {
   margin: 0;
-  padding: .7rem 1rem;
+  padding: .7rem var(--space-4);
   background: var(--quiet);
   color: var(--muted);
   border-block-end: 1px solid var(--line);

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ApiDto } from '../shared/api/schemas.js';
-  import { formatAiCredits } from './format/units.js';
+  import { formatAiCredits, formatUsage } from './format/units.js';
   import When from './format/When.svelte';
   import { readPortal, requestVersion } from './portal-read.js';
   import { readReport } from './report-read.svelte.js';
@@ -12,7 +12,6 @@
   const attention = ['waiting_input', 'needs_auth', 'needs_recovery'] as const;
   const states: readonly Session['state'][] = [...attention, 'queued', 'starting', 'running', 'publishing', 'stopping', 'unverified'];
   const cloudUnavailable = 'GitHub status unavailable.';
-  const usageLabels = new Map([['ai_credits', 'AI credits'], ['premium_requests', 'premium requests']]);
   const roles = new Map([['planner', 'Planner'], ['implementer', 'Implementer'], ['reviewer', 'Reviewer']]);
   const blockers = new Map([
     ['plan_approval', 'Plan awaiting your approval'], ['checks_approval', 'Workflow approval needed on GitHub'],
@@ -201,7 +200,7 @@
                         {/if}
                         <span class="muted" role="status">{cloudNote}</span>
                         {#if cloudUsage}
-                          <span class="muted">{`GitHub-reported usage: ${cloudUsage.amount} ${usageLabels.get(cloudUsage.unit)}`}</span>
+                          <span class="muted">{`GitHub-reported usage: ${formatUsage(cloudUsage.amount, cloudUsage.unit)}`}</span>
                         {/if}
                       </div>
                     {/if}
@@ -209,7 +208,7 @@
                       <p>
                         Last usage sample:
                         {detail.sdkUsage.nanoAiu === null ? 'AI credits not measured' : formatAiCredits(detail.sdkUsage.nanoAiu)};
-                        {detail.sdkUsage.premiumRequests === null ? 'premium requests not measured' : `${detail.sdkUsage.premiumRequests} premium requests`}.
+                        {detail.sdkUsage.premiumRequests === null ? 'premium requests not measured' : formatUsage(detail.sdkUsage.premiumRequests, 'premium_requests')}.
                         <When at={detail.sdkUsage.observedAt} ago />
                       </p>
                     {/if}
@@ -231,10 +230,10 @@
   .filter { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; min-width: 0; }
   .filter select { min-width: 0; }
   .filter label { color: var(--muted); font-weight: 600; }
-  .attention, .filters { padding: .65rem 1rem; border-bottom: 1px solid var(--line); }
+  .attention, .filters { padding: .65rem var(--space-4); border-bottom: 1px solid var(--line); }
   .attention { background: var(--quiet); }
   .result-count { margin-inline-start: auto; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
-  h3 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; padding: .55rem 1rem; background: var(--rail); }
+  h3 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; padding: .55rem var(--space-4); background: var(--rail); }
   button.question { color: var(--question); background: var(--question-surface); }
   button[aria-pressed="true"] { color: var(--action-hover); background: var(--selection); border-color: var(--action); }
   .inset p { margin: 0; padding: .55rem .8rem; }
@@ -243,5 +242,5 @@
   li { border-top: 1px solid var(--line); }
   .session { padding: 5px var(--space-4); overflow-wrap: anywhere; }
   .session strong { flex: 1 1 12rem; }
-  .inset { margin: 0 1rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
+  .inset { margin: 0 var(--space-4) .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
 </style>
