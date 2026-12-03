@@ -5,6 +5,9 @@ import type { RunStore } from '../persistence/run-store.js';
 import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
+import { githubPieces } from './github-managed/pieces.js';
+import { githubPlanning } from './github-managed/planning.js';
+import { githubWatch } from './github-managed/pull.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -19,7 +22,7 @@ import { createWorkMode } from './work-modes.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
-type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing';
+type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces' | 'githubWatch';
 // An opened run's context, and whether opening it already settled its effects (after a reconnect).
 type Opened = { ctx: PhaseContext; settled: boolean };
 const workingStates: readonly RunState[] = ['working', 'waiting_for_merge', 'ready_for_review'];
@@ -42,8 +45,9 @@ const disabled = ({ state, attentionCode }: RunRecord) => state === 'needs_atten
 // on the whole run. It keeps polling until the effect settles or is abandoned.
 const plannerHeld = ({ state, resumeState }: RunRecord) => state === 'needs_recovery' && resumeState === 'planning';
 // Runs that wait on the requester, or only on merges and reviews, poll at the slower rate.
-const cadence = (run: RunRecord) => run.state === 'ready_for_review' || run.state === 'waiting_for_merge' || parked(run) ||
-  plannerWaiting(run) || disabled(run) || plannerHeld(run) ? pollMs.parked : pollMs.active;
+const cadence = (run: RunRecord) => run.state === 'awaiting_approval' || run.state === 'ready_for_review' ||
+  run.state === 'waiting_for_merge' || parked(run) || plannerWaiting(run) || disabled(run) || plannerHeld(run)
+  ? pollMs.parked : pollMs.active;
 
 // Advances one due run per call, never overlapping. Every provider call runs with the requester's own grants, as opened by
 // `access` for the run's connection generation, and every external effect goes through the effect ledger. `offered` says
@@ -53,10 +57,14 @@ export function createRunEngine(deps: {
   offered?: (run: RunRecord) => boolean; now?: () => number; newId?: () => string; phases?: Partial<Record<PhaseName, Phase>>;
 }): { runNext(signal?: AbortSignal): Promise<void>; recoverInterrupted(): void } {
   const { store, effects, access, workModes = createWorkMode, offered = () => true, now = Date.now, newId = randomUUID } = deps;
-  const phases = { planning, filing, implementing, reviewing, ...deps.phases };
+  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubWatch, ...deps.phases };
   const runner = createEffectsRunner({ effects, store, now });
   const phaseFor: Partial<Record<RunState, Phase>> = {
     planning: phases.planning, filing: phases.filing, working: work, waiting_for_merge: work, ready_for_review: work,
+  };
+  const githubPhaseFor: Partial<Record<RunState, Phase>> = {
+    planning: phases.githubPlanning, awaiting_approval: phases.githubWatch, working: phases.githubPieces,
+    ready_for_review: phases.githubWatch,
   };
   let running: Promise<void> | undefined;
 
@@ -199,7 +207,9 @@ export function createRunEngine(deps: {
   async function dispatch(ctx: PhaseContext) {
     const { run, ports } = ctx;
     if (run.state === 'stopping') return stop(ctx);
-    const phase = parked(run) ? work : plannerWaiting(run) ? phases.planning : phaseFor[run.state];
+    const phase = run.workMode === 'github_managed'
+      ? (parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state])
+      : (parked(run) ? work : plannerWaiting(run) ? phases.planning : phaseFor[run.state]);
     if (!phase) return;
     if (!(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
     await phase(ctx);

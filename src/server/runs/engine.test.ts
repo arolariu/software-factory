@@ -4,9 +4,15 @@ import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects, type RunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type RunStore } from '../persistence/run-store.js';
+import type { RunCapabilities } from './capabilities.js';
+import { createRunCommands } from './commands.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { createRunEngine, pollMs } from './engine.js';
 import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
+import { reviewPath } from './github-managed/documents.js';
+import { githubPieces } from './github-managed/pieces.js';
+import { githubPlanning } from './github-managed/planning.js';
+import { githubWatch } from './github-managed/pull.js';
 import { marker, plannerPrompt, plannerRevisionPrompt } from './instructions.js';
 import type { Phase, WorkModeStrategy } from './phase.js';
 import { planning } from './phases/planning.js';
@@ -20,7 +26,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing';
+type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces' | 'githubWatch';
 const plan: Plan = {
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
@@ -55,7 +61,9 @@ function fixture(phases: Partial<Record<PhaseName, Phase>> = {}) {
   const workModes = vi.fn((_mode: WorkMode) => strategy);
   const injected = {
     planning: vi.fn<Phase>(async () => {}), filing: vi.fn<Phase>(async () => {}),
-    implementing: vi.fn<Phase>(async () => {}), reviewing: vi.fn<Phase>(async () => {}), ...phases,
+    implementing: vi.fn<Phase>(async () => {}), reviewing: vi.fn<Phase>(async () => {}),
+    githubPlanning: vi.fn<Phase>(async () => {}), githubPieces: vi.fn<Phase>(async () => {}),
+    githubWatch: vi.fn<Phase>(async () => {}), ...phases,
   };
   let ids = 0;
   const engine = createRunEngine({
@@ -736,6 +744,125 @@ it('never blocks a run that was stopped while a lookup hung', async () => {
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'stopping', attentionCode: null, nextPollAt: clock.now + pollMs.active });
   expect(store.activity(run.id, 10).filter(({ kind }) => kind === 'state').map(({ label }) => label)).toEqual(['Stopping', 'Filing']);
+});
+
+it('routes a GitHub-managed run to the GitHub phases by state', async () => {
+  const { db, clock, store, phases, engine, run: factory } = fixture();
+  store.transition(factory.id, ['planning'], 'stopped');
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+
+  const cases: { state: RunRecord['state']; code?: string; expected: 'githubPlanning' | 'githubPieces' | 'githubWatch' | null }[] = [
+    { state: 'planning', expected: 'githubPlanning' },
+    { state: 'needs_attention', code: 'PLANNER_WAITING', expected: 'githubPlanning' },
+    { state: 'awaiting_approval', expected: 'githubWatch' },
+    { state: 'working', expected: 'githubPieces' },
+    { state: 'needs_attention', code: 'PIECES_BLOCKED', expected: 'githubPieces' },
+    { state: 'ready_for_review', expected: 'githubWatch' },
+    { state: 'waiting_for_merge', expected: null },
+  ];
+  for (const { state, code, expected } of cases) {
+    for (const spy of Object.values(phases)) spy.mockClear();
+    db.prepare('UPDATE runs SET state=?, attention_code=?, next_poll_at=? WHERE id=?').run(state, code ?? null, clock.now, gh.id);
+    await engine.runNext();
+    for (const name of ['planning', 'filing', 'implementing', 'reviewing'] as const) {
+      expect(phases[name]).not.toHaveBeenCalled();
+    }
+    for (const name of ['githubPlanning', 'githubPieces', 'githubWatch'] as const) {
+      if (name === expected) expect(phases[name]).toHaveBeenCalledOnce();
+      else expect(phases[name]).not.toHaveBeenCalled();
+    }
+    clock.now += pollMs.parked;
+  }
+});
+
+it('polls a run awaiting approval at the parked rate', async () => {
+  const { db, clock, store, phases, engine, run: factory } = fixture();
+  store.transition(factory.id, ['planning'], 'stopped');
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  store.transition(gh.id, ['planning'], 'awaiting_approval');
+  store.schedule(gh.id, clock.now);
+  await engine.runNext();
+  expect(phases.githubWatch).toHaveBeenCalledOnce();
+  expect(store.run(gh.id)?.nextPollAt).toBe(clock.now + pollMs.parked);
+});
+
+it('takes a GitHub-managed run from assignment to a merged pull request', async () => {
+  const { db, clock, store, effects, ports, engine, run: factory } = fixture({
+    githubPlanning, githubPieces, githubWatch,
+  });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const capabilities: RunCapabilities = { options: unused, admit: unused, offered: () => true };
+  const commands = createRunCommands({
+    store, effects, capabilities, access: () => 'valid', requestKey: new Uint8Array(32), now: () => clock.now,
+  });
+  const onePiece: Plan = {
+    summary: 'Encode the cursor.',
+    pieces: [{ id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [] }],
+  };
+  const fence = '```';
+  const tick = async () => {
+    clock.now = store.run(gh.id)!.nextPollAt;
+    await engine.runNext();
+  };
+
+  // 1. Planner assigns Copilot, opens a draft PR with plan.md and adr.md, and completes.
+  await tick();
+  expect(ports.state.issues[0]?.assignment).toMatchObject({ baseBranch: 'main', model: gh.planner.model });
+  clock.now += 10_000;
+  const { pullNumber, taskId } = ports.copilot.openPull({
+    closes: 42,
+    files: {
+      'docs/plans/issue-42/plan.md': `# Plan\n\n${fence}json\n${JSON.stringify(onePiece)}\n${fence}\n`,
+      'docs/plans/issue-42/adr.md': '# ADR\n\nEncode the cursor.',
+    },
+  });
+  ports.copilot.task(taskId, 'completed');
+  await tick();
+  expect(store.run(gh.id)).toMatchObject({ state: 'awaiting_approval', pull: { number: pullNumber } });
+
+  // 2. Requester approves revision 1.
+  commands.decide({ id: 'alice' }, gh.id, { requestId: 'approve-1', revision: 1, decision: 'approve' });
+  expect(store.run(gh.id)?.state).toBe('working');
+
+  // 3. Decision note and implement mention are posted; Copilot commits and finishes.
+  await tick();
+  expect(ports.state.comments.some(({ body }) => body.includes('comment:decision:1'))).toBe(true);
+  expect(ports.state.comments.some(({ body }) => body.includes('mention:implement:p1:1'))).toBe(true);
+  clock.now += 10_000;
+  const implTask = ports.copilot.newTask(pullNumber, 'in_progress');
+  await tick();
+  clock.now += 10_000;
+  ports.copilot.commit(pullNumber, { 'src/cursor.ts': 'export const encode = () => "c";' });
+  ports.copilot.task(implTask, 'idle');
+  await tick();
+  expect(store.pieces(gh.id)[0]?.state).toBe('in_review');
+
+  // 4. Review mention is posted; Copilot writes the approval review file and finishes.
+  await tick();
+  expect(ports.state.comments.some(({ body }) => body.includes('mention:review:p1:1'))).toBe(true);
+  clock.now += 10_000;
+  const reviewTask = ports.copilot.newTask(pullNumber, 'in_progress');
+  await tick();
+  clock.now += 10_000;
+  const verdict = { verdict: 'approve', findings: [] };
+  ports.copilot.commit(pullNumber, {
+    [reviewPath(42, 'p1', 1)]: `# Review\n\n${fence}json\n${JSON.stringify(verdict)}\n${fence}\n`,
+  });
+  ports.copilot.task(reviewTask, 'idle');
+  await tick();
+
+  // 5. With no checks, the piece becomes ready, the PR is marked ready, and the run enters ready_for_review.
+  await tick();
+  expect(store.pieces(gh.id)[0]?.state).toBe('ready');
+  await tick();
+  expect(ports.state.pulls[0]?.draft).toBe(false);
+  expect(store.run(gh.id)?.state).toBe('ready_for_review');
+
+  // 6. Merging the pull request completes the run.
+  Object.assign(ports.state.pulls[0]!, { state: 'closed', merged: true });
+  await tick();
+  expect(store.run(gh.id)?.state).toBe('completed');
 });
 
 it('advances the generation past an unknown piece effect, blocking only that piece', async () => {

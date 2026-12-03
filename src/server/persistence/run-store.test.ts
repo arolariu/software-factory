@@ -228,6 +228,12 @@ it('nextDue skips runs waiting on the requester', () => {
   expect(store.nextDue(1_000)?.id).toBe(planning);
   expect(store.nextDue(940)).toBeUndefined();
   expect(store.nextDue(2_000)).toMatchObject({ id: planning, nextPollAt: 950 });
+
+  // A GitHub-managed run awaiting approval is still polled so the engine sees its pull request merged or closed.
+  const ghAwaiting = store.createRun(newRun(++issue, { workMode: 'github_managed' }));
+  store.transition(ghAwaiting, ['planning'], 'awaiting_approval');
+  store.schedule(ghAwaiting, 500);
+  expect(store.nextDue(500)?.id).toBe(ghAwaiting);
 });
 
 it('nextDue polls a run parked on its pieces, but not one that needs attention for planning', () => {
