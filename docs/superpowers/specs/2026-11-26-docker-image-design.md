@@ -12,7 +12,7 @@ Build one Linux image from the root npm project. Fastify serves the compiled Sve
 | Single-stage image | Simpler build definition, but ships build tooling and development dependencies to production. |
 | Separate static host, API, and worker | Independent scaling is possible, but adds deployment units and more coordination around auth, operations, and recovery. Not needed for the approved single-host release. |
 
-The [dependency baseline](2026-11-26-npm-dependencies.md) owns package pins. The [storage design](2026-11-26-storage-and-container-design.md#container-layout), [backend design](2026-11-26-backend-system-design.md), and [HTTP contract](2026-11-26-internal-api-design.md) own storage semantics, identity, and routes respectively. The [editable C4 canvas](../../architecture/software-factory-c4.excalidraw) locates those responsibilities from system context through routes and functions.
+The [dependency baseline](2026-11-26-npm-dependencies.md) owns package pins. The [storage design](2026-11-26-storage-and-container-design.md#container-layout), [backend design](2026-11-26-backend-system-design.md), and [HTTP contract](2026-11-26-internal-api-design.md) own storage semantics, identity, and routes respectively. The [editable C4 canvas](../../architecture/software-factory/software-factory-c4.excalidraw) locates those responsibilities from system context through deployment, data and the main flows.
 
 ## Containerfile
 

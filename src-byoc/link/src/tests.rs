@@ -1,0 +1,112 @@
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
+
+use tokio::time::timeout;
+
+use super::{LinkAddr, LinkEndpoint, LinkError, PathKind, RelayChoice, backoff, generate_secret};
+
+/// Binds without a relay, and on loopback only, so that Windows Firewall never prompts.
+async fn loopback_endpoint() -> LinkEndpoint {
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    LinkEndpoint::bind_on(generate_secret(), RelayChoice::None, true, Some(loopback))
+        .await
+        .expect("binds to loopback")
+}
+
+/// Fails the test instead of hanging it.
+async fn within<T>(future: impl Future<Output = T>) -> T {
+    timeout(Duration::from_secs(10), future)
+        .await
+        .expect("finishes within 10 seconds")
+}
+
+#[test]
+fn backoff_doubles_to_thirty_seconds() {
+    assert_eq!(backoff(0), Duration::from_secs(1));
+    assert_eq!(backoff(1), Duration::from_secs(2));
+    assert_eq!(backoff(4), Duration::from_secs(16));
+    assert_eq!(backoff(5), Duration::from_secs(30));
+    assert_eq!(backoff(20), Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn dials_by_key_on_loopback() {
+    let gateway = loopback_endpoint().await;
+    let runner = loopback_endpoint().await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (gateway_id, runner_id) = (gateway.id(), runner.id());
+
+    let answering = tokio::spawn(async move {
+        let connection = gateway.accept(&|_| true).await.unwrap();
+        let (mut send, mut recv) = connection.accept_stream().await.unwrap();
+        let request = recv.read_to_end(16).await.unwrap();
+        let reply: &[u8] = if request == b"ping" { b"pong" } else { b"?" };
+        send.write_all(reply).await.unwrap();
+        send.finish().unwrap();
+        (connection, gateway)
+    });
+
+    let connection = within(runner.dial(&gateway_addr)).await.unwrap();
+    assert_eq!(connection.remote_id(), gateway_id);
+    let (mut send, mut recv) = connection.open().await.unwrap();
+    send.write_all(b"ping").await.unwrap();
+    send.finish().unwrap();
+    assert_eq!(within(recv.read_to_end(16)).await.unwrap(), b"pong");
+    assert_eq!(connection.path(), Some(PathKind::Direct));
+
+    let (accepted, gateway) = within(answering).await.unwrap();
+    assert_eq!(accepted.remote_id(), runner_id);
+    runner.close().await;
+    gateway.close().await;
+}
+
+#[tokio::test]
+async fn rejects_an_unlisted_key() {
+    let gateway = loopback_endpoint().await;
+    let runner = loopback_endpoint().await;
+    let stranger = loopback_endpoint().await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let runner_id = runner.id();
+
+    let listed_id = runner_id.clone();
+    let accepting = tokio::spawn(async move {
+        let accepted = gateway.accept(&|id| id == listed_id).await;
+        (accepted, gateway)
+    });
+
+    // The handshake completes before the gateway checks the key, so the refusal arrives as the
+    // connection's close.
+    let refusal = timeout(Duration::from_secs(5), async {
+        let connection = stranger.dial(&gateway_addr).await?;
+        connection.accept_stream().await
+    })
+    .await
+    .expect("the stranger hears back within 5 seconds");
+    assert!(matches!(refusal, Err(LinkError::Refused)), "{refusal:?}");
+
+    let connection = within(runner.dial(&gateway_addr)).await.unwrap();
+    let (accepted, gateway) = within(accepting).await.unwrap();
+    assert_eq!(accepted.unwrap().remote_id(), runner_id);
+    assert_eq!(connection.remote_id(), gateway.id());
+    stranger.close().await;
+    runner.close().await;
+    gateway.close().await;
+}
+
+#[test]
+fn addr_round_trips_through_json() {
+    let addr = LinkAddr {
+        id: "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6".to_owned(),
+        direct: vec![
+            "192.168.1.20:7842".parse().unwrap(),
+            "[2001:db8::7]:7842".parse().unwrap(),
+        ],
+        relay: Some("https://relay.example.com./".to_owned()),
+    };
+
+    let json = serde_json::to_string(&addr).unwrap();
+
+    assert_eq!(serde_json::from_str::<LinkAddr>(&json).unwrap(), addr);
+}
