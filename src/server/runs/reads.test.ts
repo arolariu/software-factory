@@ -6,7 +6,7 @@ import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from '../persistence/run-store.js';
 import { createCursorCodec } from '../repositories/cursors.js';
-import { gateNotes } from './phases/reviewing.js';
+import { gateNotes } from './pull-checks.js';
 import { createRunReads } from './reads.js';
 import type { Plan, SessionRecord } from './types.js';
 

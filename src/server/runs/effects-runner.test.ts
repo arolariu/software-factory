@@ -262,9 +262,9 @@ it('fails an effect proven absent after its third uncertain attempt', async () =
   const { ctx, runner, ports, store, run, find, settleLater, filePieces } = fixture();
   await filePieces();
   store.updatePiece(run.id, 'p1', { blocker: 'effect_uncertain' });
-  const input = { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1' } as const;
+  const input = { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:plan:1' } as const;
   const act = vi.fn(async () => {
-    await ports.github.assignCopilot(43, { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' });
+    await ports.github.assignCopilot(42, { baseBranch: 'main', instructions: 'Write the plan.', model: 'gpt-5' });
     return 'copilot';
   });
   for (const attempt of [1, 2]) {
@@ -284,7 +284,7 @@ it('fails an effect proven absent after its third uncertain attempt', async () =
   expect(store.pieces(run.id)[0]?.blocker).toBeNull();
   await expect(runner.perform(ctx, input, act)).resolves.toEqual({ status: 'failed', code: 'PROVIDER_ERROR' });
   expect(act).toHaveBeenCalledTimes(5);
-  expect(ports.state.issues.find(({ number }) => number === 43)?.assigneeLogins).toEqual([]);
+  expect(ports.state.issues.find(({ number }) => number === 42)?.assigneeLogins).toEqual([]);
 });
 
 it('leaves a lookup that the worker aborted to the engine', async () => {
@@ -432,14 +432,14 @@ it('abandons an effect whose outcome stays unknown, concluding it as failed', as
 it("clears a piece's effect_uncertain blocker once none of its effects is unresolved", async () => {
   const { ctx, runner, ports, store, run, clock, find, filePieces, uncertain } = fixture();
   await filePieces();
-  const assignment = { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' };
-  const assign = (issueNumber: number) => async () => {
-    await ports.github.assignCopilot(issueNumber, assignment);
+  const assignment = { baseBranch: 'main', instructions: 'Write the plan.', model: 'gpt-5' };
+  const assign = async () => {
+    await ports.github.assignCopilot(42, assignment);
     return 'copilot';
   };
-  await uncertain('github.assignCopilot', true, { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1' }, assign(43));
-  await uncertain('github.assignCopilot', false, { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:2' }, assign(43));
-  await uncertain('github.assignCopilot', true, { pieceId: 'p2', kind: 'assign_copilot', subject: 'assign:p2:1' }, assign(44));
+  await uncertain('github.assignCopilot', true, { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1' }, assign);
+  await uncertain('github.assignCopilot', false, { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:2' }, assign);
+  await uncertain('github.assignCopilot', true, { pieceId: 'p2', kind: 'assign_copilot', subject: 'assign:p2:1' }, assign);
   store.updatePiece(run.id, 'p1', { blocker: 'effect_uncertain' });
   store.updatePiece(run.id, 'p2', { blocker: 'reviewer_failed' });
 
@@ -526,67 +526,46 @@ it("confirms a dependency among the issue's blockers", async () => {
   expect(find('add_dependency', 'dep:p1:p2')?.state).toBe('reserved');
 });
 
-it("confirms a Copilot assignment from the issue's assignees", async () => {
-  const { ports, find, filePieces, uncertain, settleLater } = fixture();
-  await filePieces();
-  const assign = (issueNumber: number) => async () => {
-    await ports.github.assignCopilot(issueNumber, { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' });
-    return 'copilot';
-  };
-  await uncertain('github.assignCopilot', true, { pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1' }, assign(43));
-  await uncertain('github.assignCopilot', false, { pieceId: 'p2', kind: 'assign_copilot', subject: 'assign:p2:1' }, assign(44));
-  await settleLater();
-  expect(ports.state.issues.find(({ number }) => number === 43)?.assigneeLogins).toEqual(['Copilot']);
-  expect(find('assign_copilot', 'assign:p1:1')).toMatchObject({ state: 'confirmed', providerRef: 'copilot' });
-  expect(find('assign_copilot', 'assign:p2:1')?.state).toBe('reserved');
-
-  // A deleted issue holds no assignment.
-  await uncertain('github.assignCopilot', false, { pieceId: 'p2', kind: 'assign_copilot', subject: 'assign:p2:2' }, assign(44));
-  ports.state.issues = ports.state.issues.filter(({ number }) => number !== 44);
-  await settleLater();
-  expect(find('assign_copilot', 'assign:p2:2')?.state).toBe('reserved');
-});
-
-it('confirms an unassignment once no Copilot assignee remains', async () => {
-  const { ports, find, filePieces, uncertain, settleLater } = fixture();
-  await filePieces();
-  const assignment = { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' };
-  await ports.github.assignCopilot(43, assignment);
-  await ports.github.assignCopilot(44, assignment);
-  const unassign = (issueNumber: number) => async () => {
-    await ports.github.unassignCopilot(issueNumber);
-    return 'unassigned';
-  };
-  await uncertain('github.unassignCopilot', true, { pieceId: 'p1', kind: 'unassign_copilot', subject: 'unassign:p1:1' }, unassign(43));
-  await uncertain('github.unassignCopilot', false, { pieceId: 'p2', kind: 'unassign_copilot', subject: 'unassign:p2:1' }, unassign(44));
-
-  await settleLater();
-  expect(find('unassign_copilot', 'unassign:p1:1')).toMatchObject({ state: 'confirmed', providerRef: 'unassigned' });
-  expect(find('unassign_copilot', 'unassign:p2:1')?.state).toBe('reserved');
-});
-
-it("reconciles the planner's assignment on the parent issue", async () => {
+it("reconciles the planner's assignment and unassignment unconditionally on the parent issue", async () => {
   const { ports, store, run, find, uncertain, settleLater } = fixture('github_managed');
   const assignment = { baseBranch: 'main', instructions: 'Write the plan documents.', model: 'gpt-5' };
-  // An earlier run left Copilot assigned to the parent issue.
-  await ports.github.assignCopilot(42, assignment);
-  const lookup = vi.spyOn(ports.github, 'issue');
-  await uncertain('github.unassignCopilot', true, { pieceId: null, kind: 'unassign_copilot', subject: 'unassign:plan:1' }, async () => {
-    await ports.github.unassignCopilot(42);
-    return 'unassigned';
-  });
-  await settleLater();
-  expect(find('unassign_copilot', 'unassign:plan:1')).toMatchObject({ state: 'confirmed', providerRef: 'unassigned' });
-
-  await uncertain('github.assignCopilot', true, { pieceId: null, kind: 'assign_copilot', subject: 'assign:plan:1' }, async () => {
+  const assign = async () => {
     await ports.github.assignCopilot(42, assignment);
     return 'copilot';
-  });
+  };
+  const unassign = async () => {
+    await ports.github.unassignCopilot(42);
+    return 'unassigned';
+  };
+  const lookup = vi.spyOn(ports.github, 'issue');
+
+  // Absent assignment releases for retry; confirmed assignment records 'copilot'.
+  await uncertain('github.assignCopilot', false, { pieceId: null, kind: 'assign_copilot', subject: 'assign:plan:1' }, assign);
   await settleLater();
-  expect(find('assign_copilot', 'assign:plan:1')).toMatchObject({ state: 'confirmed', providerRef: 'copilot' });
-  expect(lookup.mock.calls).toEqual([[42], [42]]);
+  expect(find('assign_copilot', 'assign:plan:1')?.state).toBe('reserved');
+
+  await uncertain('github.assignCopilot', true, { pieceId: null, kind: 'assign_copilot', subject: 'assign:plan:2' }, assign);
+  await settleLater();
+  expect(find('assign_copilot', 'assign:plan:2')).toMatchObject({ state: 'confirmed', providerRef: 'copilot' });
+
+  // Absent unassignment releases for retry; confirmed unassignment records 'unassigned'.
+  await uncertain('github.unassignCopilot', false, { pieceId: null, kind: 'unassign_copilot', subject: 'unassign:plan:3' }, unassign);
+  await settleLater();
+  expect(find('unassign_copilot', 'unassign:plan:3')?.state).toBe('reserved');
+
+  await uncertain('github.unassignCopilot', true, { pieceId: null, kind: 'unassign_copilot', subject: 'unassign:plan:4' }, unassign);
+  await settleLater();
+  expect(find('unassign_copilot', 'unassign:plan:4')).toMatchObject({ state: 'confirmed', providerRef: 'unassigned' });
+
+  // A deleted parent issue holds no assignment.
+  await uncertain('github.assignCopilot', false, { pieceId: null, kind: 'assign_copilot', subject: 'assign:plan:5' }, assign);
+  ports.state.issues = [];
+  await settleLater();
+  expect(find('assign_copilot', 'assign:plan:5')?.state).toBe('reserved');
+
+  expect(lookup.mock.calls).toEqual([[42], [42], [42], [42], [42]]);
   expect(store.activity(run.id, 10).map(({ label, pieceId }) => [label, pieceId]))
-    .toEqual([['Assigned Copilot', null], ['Unassigned Copilot', null]]);
+    .toEqual([['Unassigned Copilot', null], ['Assigned Copilot', null]]);
 });
 
 it('confirms an approval once the workflow run is no longer held', async () => {

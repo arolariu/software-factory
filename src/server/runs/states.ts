@@ -1,7 +1,6 @@
-import { linkWaitMs } from './review-policy.js';
 import {
   runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
-  type RunState, type WorkMode,
+  type RunState,
 } from './types.js';
 
 export type Availability = { available: true } | { available: false; reasonCode: string };
@@ -58,15 +57,13 @@ export function runActions(input: { run: RunRecord; revisions: readonly Revision
   };
 }
 
-export function pieceActions(input: { run: RunRecord; piece: PieceRecord; implementerActive: boolean; reviewerActive: boolean; now: number }):
+export function pieceActions(input: { run: RunRecord; piece: PieceRecord; implementerActive: boolean; reviewerActive: boolean }):
   Record<'retryPiece' | 'retryReview', Availability> {
-  const { run, piece, implementerActive, reviewerActive, now } = input;
+  const { run, piece, implementerActive, reviewerActive } = input;
   const halted = haltReason(run.state);
   const pullClosed = pullClosedReason(run);
-  const unlinked = run.workMode === 'github_managed' && piece.state === 'implementing' && piece.prNumber === null &&
-    piece.assignedAt !== null && now - piece.assignedAt >= linkWaitMs;
   const retryable = piece.state === 'failed' || piece.state === 'closed' || piece.blocker === 'implementer_failed' ||
-    piece.blocker === 'prerequisite_closed' || unlinked;
+    piece.blocker === 'prerequisite_closed';
   return {
     retryPiece: availability(halted, pullClosed, check(!implementerActive, 'SESSION_ACTIVE'), check(retryable, 'NOT_NEEDED')),
     retryReview: availability(halted, pullClosed, check(!reviewerActive, 'SESSION_ACTIVE'),
@@ -90,10 +87,9 @@ const blockerLabels: Partial<Record<PieceBlocker, string>> = {
   deployment_approval: 'A deployment is waiting for approval on GitHub',
 };
 
-export function pieceLabel(piece: PieceRecord, pieces: readonly PieceRecord[], workMode: WorkMode): string | null {
+export function pieceLabel(piece: PieceRecord, pieces: readonly PieceRecord[]): string | null {
   const blocked = piece.blocker === null ? undefined : blockerLabels[piece.blocker];
   if (blocked !== undefined) return blocked;
-  if (workMode === 'github_managed' && piece.state === 'implementing' && piece.prNumber === null) return 'Assigned; waiting for GitHub';
   if (piece.state === 'blocked') return waitingLabel(piece, pieces);
   if (piece.state === 'ready' && piece.checks === 'none') return 'No checks';
   if (piece.state === 'ready' && piece.checks === 'pending') return 'Checks pending';

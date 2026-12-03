@@ -102,8 +102,6 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
   const piece = (pieceId: string) => known(store.pieces(run.id).find((candidate) => candidate.pieceId === pieceId));
   const sessionId = () => known(known(store.sessions(run.id).find(({ id }) => id === first)).sessionId);
   const tag = () => marker(run.id, effect.subject);
-  // The planner is assigned to the parent issue, and a piece's implementer to the piece's issue.
-  const assignedIssue = () => first === 'plan' ? run.parentIssueNumber : known(piece(first).issueNumber);
   switch (effect.kind) {
     case 'create_session': {
       const id = sessionId();
@@ -129,9 +127,9 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       return (await github.findCommentByMarker(target, tag(), effect.reservedAt - markerWindowMs))?.id ?? null;
     }
     case 'assign_copilot':
-      return await copilotAssigned(github, assignedIssue()) ? 'copilot' : null;
+      return await copilotAssigned(github, run.parentIssueNumber) ? 'copilot' : null;
     case 'unassign_copilot':
-      return await copilotAssigned(github, assignedIssue()) ? null : 'unassigned';
+      return await copilotAssigned(github, run.parentIssueNumber) ? null : 'unassigned';
     case 'approve_workflow_run':
       return (await github.workflowRuns(second)).some((candidate) => candidate.id === first && isHeldRun(candidate)) ? null : first;
     case 'mark_ready':

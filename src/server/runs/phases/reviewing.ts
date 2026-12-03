@@ -7,8 +7,6 @@ import type { AgentTaskState, PieceRecord, PullInfo, RevisionRecord, RoundRecord
 import { pickUsage } from '../usage.js';
 import { parseVerdict } from '../verdict.js';
 
-export { gateNotes } from '../pull-checks.js';
-
 type Piece = PieceRecord & { prNumber: number; headSha: string };
 type Reviewed = RoundRecord & { verdict: Verdict };
 

@@ -1,8 +1,7 @@
 import { expect, it } from 'vitest';
 import { deriveWorkingState, isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
-import { runStates, type PieceBlocker, type PieceRecord, type RevisionRecord, type RunRecord, type RunState, type WorkMode } from './types.js';
+import { runStates, type PieceBlocker, type PieceRecord, type RevisionRecord, type RunRecord, type RunState } from './types.js';
 
-const thirtyMinutes = 30 * 60_000;
 const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord => ({
   runId: 'run-1', pieceId, ordinal: 1, title: `Piece ${pieceId}`, scope: 'Scope', acceptanceChecks: ['Tests pass'], dependsOn: [],
   state: 'filed', blocker: null, issueNumber: null, issueId: null, issueUrl: null, prNumber: null, prUrl: null, headSha: null,
@@ -23,7 +22,7 @@ const revision = (number: number): RevisionRecord => ({
   runId: 'run-1', revision: number, plan: { summary: 'Plan', pieces: [] }, headSha: null, outsideFiles: null, decision: null,
   feedback: null, decidedAt: null, createdAt: 0,
 });
-const idle = { implementerActive: false, reviewerActive: false, now: 0 };
+const idle = { implementerActive: false, reviewerActive: false };
 const failedPiece = piece('p1', { state: 'failed' });
 const failedReview = piece('p2', { state: 'in_review', prNumber: 61, blocker: 'reviewer_failed' });
 const uncertainPiece = piece('p3', { state: 'in_review', prNumber: 62, blocker: 'effect_uncertain' });
@@ -170,18 +169,6 @@ it('does not offer retry piece while the piece progresses', () => {
     .toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
 });
 
-it('offers retry for a GitHub-managed piece unlinked for 30 minutes', () => {
-  const retryPiece = (workMode: WorkMode, patch: Partial<PieceRecord>, now: number) => pieceActions({
-    run: run({ workMode }), piece: piece('p1', { state: 'implementing', assignedAt: 1_000, ...patch }), ...idle, now,
-  }).retryPiece;
-  const notNeeded = { available: false, reasonCode: 'NOT_NEEDED' };
-  expect(retryPiece('github_managed', {}, 1_000 + thirtyMinutes - 1)).toEqual(notNeeded);
-  expect(retryPiece('github_managed', {}, 1_000 + thirtyMinutes)).toEqual({ available: true });
-  expect(retryPiece('github_managed', { prNumber: 61 }, 1_000 + thirtyMinutes)).toEqual(notNeeded);
-  expect(retryPiece('github_managed', { assignedAt: null }, 1_000 + thirtyMinutes)).toEqual(notNeeded);
-  expect(retryPiece('factory_managed', {}, 1_000 + thirtyMinutes)).toEqual(notNeeded);
-});
-
 it('refuses retry piece while the implementer session is active', () => {
   expect(pieceActions({ run: run(), piece: piece('p1', { state: 'failed' }), ...idle, implementerActive: true }).retryPiece)
     .toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
@@ -195,13 +182,8 @@ it('offers retry review only after the reviewer failed and is no longer active',
   expect(retryReview(null, false)).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
 });
 
-it('labels a GitHub-managed piece implementing without a PR as waiting for GitHub', () => {
-  expect(pieceLabel(piece('p1', { state: 'implementing' }), [], 'github_managed')).toBe('Assigned; waiting for GitHub');
-  expect(pieceLabel(piece('p1', { state: 'implementing', prNumber: 61 }), [], 'github_managed')).toBeNull();
-});
-
-it('has no label for a factory-managed piece implementing without a PR', () => {
-  expect(pieceLabel(piece('p1', { state: 'implementing' }), [], 'factory_managed')).toBeNull();
+it('has no label for a piece implementing without a blocker', () => {
+  expect(pieceLabel(piece('p1', { state: 'implementing' }), [])).toBeNull();
 });
 
 it('names the first unmerged prerequisite of a blocked piece and the PR to merge', () => {
@@ -210,36 +192,36 @@ it('names the first unmerged prerequisite of a blocked piece and the PR to merge
     piece('p1', { state: 'merged', issueNumber: 56, prNumber: 60 }), piece('p2', { state: 'ready', issueNumber: 57, prNumber: 61 }),
     piece('p3', { state: 'ready', issueNumber: 58, prNumber: 62 }), blocked,
   ];
-  expect(pieceLabel(blocked, pieces, 'factory_managed')).toBe('Waiting · blocked by #57 (merge PR #61)');
+  expect(pieceLabel(blocked, pieces)).toBe('Waiting · blocked by #57 (merge PR #61)');
 });
 
 it('leaves out the merge hint while the prerequisite has no open PR', () => {
   const blocked = piece('p2', { state: 'blocked', dependsOn: ['p1'] });
-  expect(pieceLabel(blocked, [piece('p1', { state: 'implementing', issueNumber: 57 }), blocked], 'factory_managed'))
+  expect(pieceLabel(blocked, [piece('p1', { state: 'implementing', issueNumber: 57 }), blocked]))
     .toBe('Waiting · blocked by #57');
-  expect(pieceLabel(blocked, [piece('p1', { state: 'closed', issueNumber: 57, prNumber: 61 }), blocked], 'factory_managed'))
+  expect(pieceLabel(blocked, [piece('p1', { state: 'closed', issueNumber: 57, prNumber: 61 }), blocked]))
     .toBe('Waiting · blocked by #57');
 });
 
 it('has no waiting label once every prerequisite is merged', () => {
   const blocked = piece('p2', { state: 'blocked', dependsOn: ['p1'] });
-  expect(pieceLabel(blocked, [piece('p1', { state: 'merged', issueNumber: 57, prNumber: 61 }), blocked], 'factory_managed')).toBeNull();
+  expect(pieceLabel(blocked, [piece('p1', { state: 'merged', issueNumber: 57, prNumber: 61 }), blocked])).toBeNull();
 });
 
 it.each([['none', 'No checks'], ['pending', 'Checks pending'], ['passed', null], ['failed', null]] as const)(
   'labels a ready piece whose checks are %s', (checks, label) => {
-    expect(pieceLabel(piece('p1', { state: 'ready', prNumber: 61, checks }), [], 'factory_managed')).toBe(label);
+    expect(pieceLabel(piece('p1', { state: 'ready', prNumber: 61, checks }), [])).toBe(label);
   },
 );
 
 it('labels a piece whose workflow changes need the requester on GitHub', () => {
-  expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61, blocker: 'workflow_approval' }), [], 'factory_managed'))
+  expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61, blocker: 'workflow_approval' }), []))
     .toBe('Workflow changes need your approval on GitHub');
-  expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61 }), [], 'factory_managed')).toBeNull();
+  expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61 }), [])).toBeNull();
 });
 
 it('labels a piece whose deployment waits for the requester on GitHub', () => {
-  expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61, blocker: 'deployment_approval' }), [], 'factory_managed'))
+  expect(pieceLabel(piece('p1', { state: 'in_review', prNumber: 61, blocker: 'deployment_approval' }), []))
     .toBe('A deployment is waiting for approval on GitHub');
 });
 
@@ -247,11 +229,11 @@ it.each([
   ['implementer_failed', 'The implementer failed'], ['reviewer_failed', 'The reviewer failed'],
   ['effect_uncertain', "A change on GitHub couldn't be confirmed"], ['agent_waiting', null],
 ] as const)('says why a piece blocked on %s waits', (blocker, label) => {
-  expect(pieceLabel(piece('p1', { state: 'implementing', blocker }), [], 'factory_managed')).toBe(label);
+  expect(pieceLabel(piece('p1', { state: 'implementing', blocker }), [])).toBe(label);
 });
 
 it('says when a prerequisite PR was closed without merging', () => {
   const dependent = piece('p2', { state: 'blocked', dependsOn: ['p1'], blocker: 'prerequisite_closed' });
-  expect(pieceLabel(dependent, [piece('p1', { state: 'closed', issueNumber: 57, prNumber: 61 }), dependent], 'factory_managed'))
+  expect(pieceLabel(dependent, [piece('p1', { state: 'closed', issueNumber: 57, prNumber: 61 }), dependent]))
     .toBe('A prerequisite PR was closed without merging');
 });

@@ -6,10 +6,10 @@ import { createRunStore, type PiecePatch } from '../persistence/run-store.js';
 import { createEffectsRunner, reconcileDelayMs } from './effects-runner.js';
 import { pollMs } from './engine.js';
 import { createFakePorts, seedRun, type FakePull } from './fake-ports.js';
-import { implementerInstructions, marker } from './instructions.js';
+import { implementerInstructions } from './instructions.js';
 import type { PhaseContext } from './phase.js';
 import { linkWaitMs } from './review-policy.js';
-import type { AgentTask, Plan, PlanPiece, SessionUsage, TurnRead, WorkMode } from './types.js';
+import type { Plan, PlanPiece, SessionUsage, TurnRead } from './types.js';
 import { createWorkMode } from './work-modes.js';
 
 const databases: SQLite.Database[] = [];
@@ -23,21 +23,18 @@ const docs: PlanPiece = {
   id: 'p2', title: 'Docs for large imports', scope: 'Document the cursor.', acceptanceChecks: ['Docs name it'], dependsOn: ['p1'],
 };
 const plan: Plan = { summary: 'Encode the cursor, then document large imports.', pieces: [cursor, docs] };
-const instructions = (workMode: WorkMode) =>
-  implementerInstructions({ workMode, piece: cursor, issueNumber: 43, parentNumber: 42, planSummary: plan.summary });
+const instructions = implementerInstructions({
+  workMode: 'factory_managed', piece: cursor, issueNumber: 43, parentNumber: 42, planSummary: plan.summary,
+});
 const pull = (number: number, patch: Partial<FakePull> = {}): FakePull => ({
   number, url: `https://github.com/org/repo/pull/${number}`, headSha: `head-${number}`, headRef: `copilot/pull-${number}`,
   headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot', files: [], complete: true,
   closingIssueNumbers: [43], ...patch,
 });
-const agentTask = (id: string, patch: Partial<AgentTask> = {}): AgentTask => ({
-  id, state: 'in_progress', createdAt: startedAt, updatedAt: startedAt, creatorId: '14', pullNumbers: [],
-  url: `https://github.com/org/repo/copilot/tasks/${id}`, usage: null, error: null, ...patch,
-});
 const ended = (usage: SessionUsage | null = null): TurnRead => ({ status: 'ended', text: 'Opened a draft PR.', activity: [], usage });
 const working = { kind: 'working' } as const;
 
-function fixture(workMode: WorkMode = 'factory_managed') {
+function fixture() {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -48,7 +45,7 @@ function fixture(workMode: WorkMode = 'factory_managed') {
   const effects = createRunEffects(db, now);
   const ports = createFakePorts();
   ports.state.now = now;
-  const run = seedRun(db, store, { workMode });
+  const run = seedRun(db, store, { workMode: 'factory_managed' });
   store.appendRevision(run.id, plan);
   store.decideRevision(run.id, 1, 'approve', null);
   store.createPieces(run.id, plan);
@@ -64,7 +61,7 @@ function fixture(workMode: WorkMode = 'factory_managed') {
     store.updatePiece(run.id, id, { state: 'filed', issueNumber: number, issueId: String(100_000 + number), issueUrl: url });
   });
   const runner = createEffectsRunner({ effects, store, now });
-  const strategy = createWorkMode(workMode);
+  const strategy = createWorkMode();
   let ids = 0;
   const ctx = (): PhaseContext => ({
     run: store.run(run.id)!, ports, store, effects: runner, workMode: strategy, now, newId: () => `id-${++ids}`, signal: undefined,
@@ -80,15 +77,6 @@ function fixture(workMode: WorkMode = 'factory_managed') {
     retry: () => strategy.retry(ctx(), piece()),
     followUp: (subject: string, text = 'Please revise this pull request.') => strategy.followUp(ctx(), piece(), { text, subject }),
   };
-}
-
-// A GitHub-managed piece whose assignment has produced the task `task-1` with draft PR #50.
-async function linked(github: ReturnType<typeof fixture>, patch: Partial<AgentTask> = {}) {
-  await github.start();
-  github.ports.state.pulls.push(pull(50));
-  const task = agentTask('task-1', { pullNumbers: [50], ...patch });
-  github.ports.state.tasks.push(task);
-  return { task, observation: await github.observe() };
 }
 
 // A factory-managed piece whose session `id-1` opened draft PR #61, which doesn't close the sub-issue. Once the wait for its
@@ -115,7 +103,7 @@ it('factory-managed start reserves the session and sends implementer instruction
   });
   expect(ports.state.sessions).toEqual([{
     id: 'id-1', branch: 'main', model: 'gpt-5', reasoningEffort: 'high',
-    prompts: [{ turnId: 'id-2', prompt: instructions('factory_managed') }], turns: new Map([['id-2', { status: 'pending', activity: [] }]]),
+    prompts: [{ turnId: 'id-2', prompt: instructions }], turns: new Map([['id-2', { status: 'pending', activity: [] }]]),
   }]);
   expect(effects.find(run.id, 'create_session', `session:${row!.id}`))
     .toMatchObject({ pieceId: 'p1', state: 'confirmed', providerRef: 'id-1' });
@@ -377,7 +365,7 @@ it('sends the first prompt once more when a start confirmed by reconciliation ne
   expect(piece()).toMatchObject({ state: 'implementing', attempts: 1 });
 
   expect(await observe()).toEqual(working);
-  expect(ports.state.sessions[0]?.prompts).toEqual([{ turnId: 'id-2', prompt: instructions('factory_managed') }]);
+  expect(ports.state.sessions[0]?.prompts).toEqual([{ turnId: 'id-2', prompt: instructions }]);
   expect(effects.find(run.id, 'resume_session', `turn:${rows()[0]!.id}:id-2`)).toMatchObject({ state: 'confirmed' });
   ports.state.sessions[0]!.turns.delete('id-2');
   expect(await observe()).toEqual(working);
@@ -432,110 +420,7 @@ it('prefers the tasks API usage over the SDK sample', async () => {
   expect(usage()).toEqual([['tasks_api', { aiCredits: 2, premiumRequests: 1 }]]);
 });
 
-it('assigns Copilot with the agent assignment', async () => {
-  const { start, piece, rows, ports, effects, run, clock } = fixture('github_managed');
-  await start();
-  expect(ports.state.issues.find(({ number }) => number === 43)).toMatchObject({
-    assigneeLogins: ['Copilot'], assignment: { baseBranch: 'main', instructions: instructions('github_managed'), model: 'gpt-5' },
-  });
-  expect(effects.find(run.id, 'assign_copilot', 'assign:p1:1')).toMatchObject({ pieceId: 'p1', state: 'confirmed', providerRef: 'copilot' });
-  expect(piece()).toMatchObject({ state: 'implementing', blocker: null, assignedAt: clock.now, attempts: 1 });
-  expect(rows()).toEqual([]);
-});
-
-it('fails a piece Copilot cannot be assigned to, and assigns it under the next attempt', async () => {
-  const { start, patch, piece, notes, ports, effects, run } = fixture('github_managed');
-  ports.fault('github.assignCopilot', 'refuse', 'INVALID_REQUEST');
-  await start();
-  expect(piece()).toMatchObject({ state: 'failed', blocker: 'implementer_failed', assignedAt: null, attempts: 1 });
-  expect(notes()).toEqual([['p1', 'Refused: assign Copilot for piece p1 (INVALID_REQUEST)']]);
-
-  patch({ state: 'filed', blocker: null });
-  await start();
-  expect(effects.find(run.id, 'assign_copilot', 'assign:p1:2')?.state).toBe('confirmed');
-  expect(piece()).toMatchObject({ state: 'implementing', attempts: 2 });
-});
-
-it('finds a task created up to 5 minutes before the recorded assignment', async () => {
-  const { start, observe, piece, rows, ports, clock } = fixture('github_managed');
-  await start();
-  const assignedAt = clock.now;
-  clock.now += 60_000;
-  ports.state.pulls.push(pull(50), pull(51));
-  ports.state.tasks.push(agentTask('too-early', { createdAt: assignedAt - 300_001, pullNumbers: [51] }));
-  expect(await observe()).toEqual({ kind: 'waiting', label: 'Assigned; waiting for GitHub' });
-
-  ports.state.tasks.push(agentTask('skewed', { createdAt: assignedAt - 300_000, pullNumbers: [50], usage: { aiCredits: 1, premiumRequests: null } }));
-  expect(await observe()).toEqual(working);
-  expect(rows()).toMatchObject([{
-    pieceId: 'p1', workMode: 'github_managed', model: 'gpt-5', reasoningEffort: null, sessionId: 'skewed', pendingTurnId: null,
-    sessionUrl: 'https://github.com/org/repo/copilot/tasks/skewed', providerState: 'in_progress', observedAt: clock.now, active: true,
-    usageSource: 'tasks_api', usage: { aiCredits: 1, premiumRequests: null },
-  }]);
-  expect(piece()).toMatchObject({
-    state: 'implementing', prNumber: 50, prUrl: 'https://github.com/org/repo/pull/50', headSha: 'head-50', headRef: 'copilot/pull-50',
-  });
-});
-
-it('never adopts a PR that does not close the sub-issue', async () => {
-  const { start, observe, piece, rows, store, run, ports } = fixture('github_managed');
-  await start();
-  store.addSession({
-    runId: run.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: 'high',
-    sessionId: 'planner', headSha: null, pendingTurnId: null,
-  });
-  ports.state.pulls.push(pull(50, { closingIssueNumbers: [44] }), pull(51, { headRepoId: '8' }), pull(52));
-  ports.state.tasks.push(
-    agentTask('planner', { pullNumbers: [52] }), agentTask('other-piece', { pullNumbers: [50] }),
-    agentTask('fork', { pullNumbers: [51] }), agentTask('branch-only'),
-  );
-  expect(await observe()).toEqual({ kind: 'waiting', label: 'Assigned; waiting for GitHub' });
-  expect(rows()).toEqual([]);
-  expect(piece()).toMatchObject({ state: 'implementing', prNumber: null, headSha: null });
-});
-
-it('maps a linked GitHub-managed task to what the implementer is doing', async () => {
-  const github = fixture('github_managed');
-  const { observe, ports } = github;
-  const { task, observation } = await linked(github, { state: 'queued' });
-  expect(observation).toEqual(working);
-  task.state = 'waiting_for_user';
-  const urls = [
-    ['https://github.com/ORG/Repo/copilot/tasks/task-1', 'https://github.com/ORG/Repo/copilot/tasks/task-1'],
-    ['https://github.com/copilot/tasks/task-1', 'https://github.com/copilot/tasks/task-1'],
-    ['https://github.com/org/other/copilot/tasks/task-1', null], ['https://example.com/org/repo/copilot/tasks/task-1', null],
-    ['https://github.com/org/repo/copilot/tasks/task-2', null], [null, null],
-  ] as const;
-  for (const [url, shown] of urls) {
-    task.url = url;
-    expect(await observe()).toEqual({ kind: 'agent_waiting', url: shown });
-  }
-  Object.assign(task, { state: 'timed_out', error: 'The task timed out.' });
-  expect(await observe()).toEqual({ kind: 'failed', error: 'The task timed out.' });
-  task.state = 'completed';
-  expect(await observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50, headSha: 'head-50' } });
-  ports.state.tasks = [];
-  expect(await observe()).toEqual(working);
-});
-
-it("does not treat the previous session's end as the follow-up's end", async () => {
-  const github = fixture('github_managed');
-  const { task } = await linked(github, { state: 'idle' });
-  const { store, run, clock, patch } = github;
-  const reviewer = store.addSession({
-    runId: run.id, pieceId: 'p1', role: 'reviewer', workMode: 'factory_managed', model: 'claude-sonnet-4', reasoningEffort: null,
-    sessionId: 'review-1', headSha: 'head-50', pendingTurnId: 'turn-1',
-  });
-  store.addRound({ runId: run.id, pieceId: 'p1', headSha: 'head-50', reviewerSession: reviewer.id });
-  clock.now += 60_000;
-  const followedUpAt = clock.now;
-  store.updateRound(run.id, 'p1', 1, { state: 'followed_up', counted: true });
-  patch({ state: 'revising' });
-  task.updatedAt = followedUpAt;
-  expect(await github.observe()).toEqual(working);
-  task.updatedAt = followedUpAt + 1;
-  expect(await github.observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50 } });
-
+it('resumes a factory-managed implementer for a follow-up turn', async () => {
   const factory = fixture();
   await factory.start();
   factory.ports.state.sessions[0]!.turns.set('id-2', ended());
@@ -547,66 +432,6 @@ it("does not treat the previous session's end as the follow-up's end", async () 
   factory.ports.state.sessions[0]!.turns.set('mention-p1-1', ended());
   factory.ports.state.tasks[0]!.updatedAt += 1;
   expect(await factory.observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50, headSha: 'head-50' } });
-});
-
-// A GitHub-managed piece in review whose @copilot follow-up was sent at `followedUpAt`, while its task still reads `idle`.
-async function followedUp(github: ReturnType<typeof fixture>) {
-  const { task } = await linked(github, { state: 'idle' });
-  const { store, run, clock, patch } = github;
-  const reviewer = store.addSession({
-    runId: run.id, pieceId: 'p1', role: 'reviewer', workMode: 'factory_managed', model: 'claude-sonnet-4', reasoningEffort: null,
-    sessionId: 'review-1', headSha: 'head-50', pendingTurnId: 'turn-1',
-  });
-  store.addRound({ runId: run.id, pieceId: 'p1', headSha: 'head-50', reviewerSession: reviewer.id });
-  clock.now += 60_000;
-  store.updateRound(run.id, 'p1', 1, { state: 'followed_up', counted: true });
-  patch({ state: 'revising' });
-  return { task, followedUpAt: clock.now };
-}
-
-it('treats an end from before the follow-up as the turn ending once 10 minutes pass with no newer task', async () => {
-  const github = fixture('github_managed');
-  const { followedUpAt } = await followedUp(github);
-  const { observe, ports, clock, rows } = github;
-  ports.state.tasks.push(agentTask('elsewhere', { createdAt: followedUpAt, state: 'in_progress', pullNumbers: [51] }));
-  clock.now = followedUpAt + 599_999;
-  expect(await observe()).toEqual(working);
-  clock.now = followedUpAt + 600_000;
-  expect(await observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50 } });
-  expect(rows().map(({ sessionId, active }) => [sessionId, active])).toEqual([['task-1', true]]);
-});
-
-it('follows a follow-up that GitHub took up in a new task on the same pull request', async () => {
-  const github = fixture('github_managed');
-  const { followedUpAt } = await followedUp(github);
-  const { observe, ports, clock, rows, piece } = github;
-  ports.state.tasks.push(agentTask('task-2', {
-    createdAt: followedUpAt + 1_000, updatedAt: followedUpAt + 1_000, state: 'in_progress', pullNumbers: [50],
-    usage: { aiCredits: 3, premiumRequests: null },
-  }));
-  clock.now = followedUpAt + 600_000;
-  expect(await observe()).toEqual(working);
-  expect(rows().map(({ sessionId, active, providerState, usage }) => [sessionId, active, providerState, usage])).toEqual([
-    ['task-1', false, 'idle', null], ['task-2', true, 'in_progress', { aiCredits: 3, premiumRequests: null }],
-  ]);
-  expect(piece()).toMatchObject({ state: 'revising', prNumber: 50, headSha: 'head-50' });
-
-  Object.assign(ports.state.tasks[1]!, { state: 'completed', updatedAt: clock.now });
-  expect(await observe()).toMatchObject({ kind: 'turn_ended', pull: { number: 50 } });
-});
-
-it('fails a GitHub-managed piece whose linked task has been gone for 10 minutes', async () => {
-  const github = fixture('github_managed');
-  await linked(github);
-  const { observe, ports, clock, store, rows } = github;
-  ports.state.tasks = [];
-  clock.now += 599_999;
-  expect(await observe()).toEqual(working);
-  clock.now += 1;
-  expect(await observe()).toEqual({ kind: 'failed', error: null });
-  // A row whose task was never observed counts from when it was added.
-  store.updateSession(rows()[0]!.id, { observedAt: null });
-  expect(await observe()).toEqual({ kind: 'failed', error: null });
 });
 
 it('sends a factory-managed follow-up once after an uncertain send', async () => {
@@ -623,65 +448,6 @@ it('sends a factory-managed follow-up once after an uncertain send', async () =>
   expect(rows()[0]?.pendingTurnId).toBe('mention-p1-1');
   expect(ports.calls.filter((call) => call === 'sessions.send')).toHaveLength(1);
   expect(ports.state.sessions[0]?.prompts.at(-1)).toEqual({ turnId: 'mention-p1-1', prompt: 'Please revise this pull request.' });
-});
-
-it('retries without a PR by unassigning and assigning again', async () => {
-  const { start, retry, patch, piece, store, ports, effects, run, clock } = fixture('github_managed');
-  await start();
-  clock.now += linkWaitMs;
-  patch({ state: 'filed' });
-  ports.fault('github.assignCopilot', 'rate_limit');
-  ports.calls.length = 0;
-  await retry();
-  expect(piece()).toMatchObject({ state: 'filed', attempts: 1 });
-  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + 5_000);
-
-  clock.now += 5_000;
-  await retry();
-  expect(ports.calls).toEqual(['github.unassignCopilot', 'github.assignCopilot', 'github.assignCopilot']);
-  expect(effects.find(run.id, 'unassign_copilot', 'unassign:p1:2')).toMatchObject({ state: 'confirmed', providerRef: 'unassigned' });
-  expect(effects.find(run.id, 'assign_copilot', 'assign:p1:2')).toMatchObject({ state: 'confirmed', providerRef: 'copilot' });
-  expect(ports.state.issues.find(({ number }) => number === 43)?.assigneeLogins).toEqual(['Copilot']);
-  expect(piece()).toMatchObject({ state: 'implementing', assignedAt: clock.now, attempts: 2 });
-});
-
-it('fails a retry that cannot unassign Copilot', async () => {
-  const { start, retry, patch, piece, notes, ports } = fixture('github_managed');
-  await start();
-  patch({ state: 'filed' });
-  ports.fault('github.unassignCopilot', 'rate_limit');
-  await retry();
-  expect(piece()).toMatchObject({ state: 'filed', blocker: null, attempts: 1 });
-  ports.fault('github.unassignCopilot', 'refuse');
-  await retry();
-  expect(piece()).toMatchObject({ state: 'failed', blocker: 'implementer_failed', attempts: 2 });
-  expect(notes()).toEqual([['p1', 'Refused: unassign Copilot for piece p1 (ACCESS_DENIED)']]);
-  expect(ports.calls).toEqual(['github.assignCopilot', 'github.unassignCopilot', 'github.unassignCopilot']);
-});
-
-it('retries with a PR by mentioning @copilot', async () => {
-  const github = fixture('github_managed');
-  const { task, observation } = await linked(github, { state: 'failed', error: 'The agent stopped.' });
-  const { retry, observe, patch, piece, rows, store, ports, effects, run, clock } = github;
-  expect(observation).toEqual({ kind: 'failed', error: 'The agent stopped.' });
-  // The phase failed the piece and retired its row; Retry piece then refiled it.
-  store.updateSession(rows()[0]!.id, { active: false });
-  clock.now += 60_000;
-  patch({ state: 'filed' });
-  await retry();
-  const subject = 'mention:p1:retry-2';
-  expect(ports.state.comments).toEqual([{
-    id: '9001', issueNumber: 50, authorLogin: 'alice', body: `@copilot Please continue this piece.\n\n${marker(run.id, subject)}`,
-  }]);
-  expect(effects.find(run.id, 'post_comment', subject)).toMatchObject({ pieceId: 'p1', state: 'confirmed', providerRef: '9001' });
-  expect(piece()).toMatchObject({ state: 'implementing', blocker: null, prNumber: 50, assignedAt: clock.now, attempts: 2 });
-  expect(rows().map(({ active }) => active)).toEqual([true]);
-
-  // Until the task changes after the mention, its earlier failure is not this attempt's.
-  clock.now += pollMs.active;
-  expect(await observe()).toEqual(working);
-  task.updatedAt = clock.now;
-  expect(await observe()).toEqual({ kind: 'failed', error: 'The agent stopped.' });
 });
 
 it('continues a factory-managed piece on its PR, and blocks it when the session refuses', async () => {
@@ -701,18 +467,5 @@ it('continues a factory-managed piece on its PR, and blocks it when the session 
   expect(piece()).toMatchObject({ state: 'filed', blocker: 'implementer_failed', prNumber: 50, attempts: 3 });
   expect(rows().map(({ active }) => active)).toEqual([false]);
   expect(notes()).toEqual([['p1', 'Refused: resume session for piece p1 (NOT_FOUND)']]);
-});
-
-it('retires the GitHub-managed implementer when its follow-up is refused', async () => {
-  const github = fixture('github_managed');
-  await linked(github);
-  const { followUp, rows, notes, ports } = github;
-  ports.fault('github.createComment', 'refuse');
-  expect(await followUp('mention:p1:1', '@copilot Please revise this pull request.')).toBe('failed');
-  expect(rows().map(({ active }) => active)).toEqual([false]);
-  expect(notes()).toEqual([['p1', 'Refused: post comment for piece p1 (ACCESS_DENIED)']]);
-  ports.fault('github.createComment', 'rate_limit');
-  expect(await followUp('mention:p1:2', '@copilot Please revise this pull request.')).toBe('pending');
-  expect(ports.state.comments).toEqual([]);
 });
 

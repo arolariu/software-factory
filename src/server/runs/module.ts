@@ -11,7 +11,6 @@ import { createRunCapabilities, type CatalogModel } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { createRunEngine } from './engine.js';
 import { createRunReads } from './reads.js';
-import { createWorkMode } from './work-modes.js';
 
 export interface RunsOptions { settings(): TeamRunSettings }
 type IssueRow = ApiDto<'issue'>['issue'];
@@ -47,7 +46,7 @@ export function createRuns(deps: {
   const commands = createRunCommands({ store, effects, capabilities, access: identity.readGrant, requestKey, now });
   const reads = createRunReads({ store, effects, access: identity.readGrant, cursorKey, now });
   const engine = createRunEngine({
-    store, effects, access, workModes: createWorkMode, now,
+    store, effects, access, now,
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
   });
 

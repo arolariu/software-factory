@@ -112,7 +112,7 @@ export function createRunReads(deps: {
   store: RunStore; effects: RunEffects;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; cursorKey: Uint8Array; now?: () => number;
 }) {
-  const { store, cursorKey, now = Date.now } = deps;
+  const { store, cursorKey } = deps;
   // The prefix keeps cursors signed with the same key for other lists from passing as run cursors.
   const mac = (encoded: string) => createHmac('sha256', cursorKey).update(`runs.${encoded}`).digest();
 
@@ -159,7 +159,7 @@ export function createRunReads(deps: {
     const { checksPassed: passed, checksTotal: total } = piece;
     return {
       id: piece.pieceId, ordinal: piece.ordinal, title: piece.title, state: piece.state, blocker: piece.blocker,
-      dependsOn: piece.dependsOn, label: pieceLabel(piece, pieces, run.workMode),
+      dependsOn: piece.dependsOn, label: pieceLabel(piece, pieces),
       issue: piece.issueNumber === null || piece.issueUrl === null ? null : { number: piece.issueNumber, url: piece.issueUrl },
       pr: piece.prNumber === null || piece.prUrl === null || piece.headSha === null ? null
         : { number: piece.prNumber, url: piece.prUrl, headSha: piece.headSha },
@@ -170,7 +170,7 @@ export function createRunReads(deps: {
       review: reviewView(rounds),
       blockerNote: blockerNote(piece, sessions, rounds, notes.get(piece.pieceId)),
       previousPrs: closedPrs.get(piece.pieceId) ?? [],
-      actions: pieceActions({ run, piece, implementerActive: active('implementer'), reviewerActive: active('reviewer'), now: now() }),
+      actions: pieceActions({ run, piece, implementerActive: active('implementer'), reviewerActive: active('reviewer') }),
     };
   }
 

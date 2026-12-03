@@ -56,7 +56,7 @@ export function createRunEngine(deps: {
   store: RunStore; effects: RunEffects; access: RunAccess; workModes?: (mode: WorkMode) => WorkModeStrategy;
   offered?: (run: RunRecord) => boolean; now?: () => number; newId?: () => string; phases?: Partial<Record<PhaseName, Phase>>;
 }): { runNext(signal?: AbortSignal): Promise<void>; recoverInterrupted(): void } {
-  const { store, effects, access, workModes = createWorkMode, offered = () => true, now = Date.now, newId = randomUUID } = deps;
+  const { store, effects, access, workModes = () => createWorkMode(), offered = () => true, now = Date.now, newId = randomUUID } = deps;
   const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubWatch, ...deps.phases };
   const runner = createEffectsRunner({ effects, store, now });
   const phaseFor: Partial<Record<RunState, Phase>> = {

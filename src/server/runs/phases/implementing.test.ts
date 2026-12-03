@@ -10,7 +10,7 @@ import { createRunEngine, pollMs } from '../engine.js';
 import { createFakePorts, seedRun, type FakePull } from '../fake-ports.js';
 import type { PhaseContext } from '../phase.js';
 import { linkWaitMs } from '../review-policy.js';
-import type { Finding, PieceState, PlanPiece, TurnRead, Verdict, WorkMode } from '../types.js';
+import type { Finding, PieceState, PlanPiece, TurnRead, Verdict } from '../types.js';
 import { createWorkMode } from '../work-modes.js';
 import { implementing } from './implementing.js';
 
@@ -27,7 +27,7 @@ const capabilities: RunCapabilities = {
   offered: () => true,
 };
 
-function fixture(pieces: PlanPiece[], workMode: WorkMode = 'factory_managed') {
+function fixture(pieces: PlanPiece[]) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -38,7 +38,7 @@ function fixture(pieces: PlanPiece[], workMode: WorkMode = 'factory_managed') {
   const effects = createRunEffects(db, now);
   const ports = createFakePorts();
   ports.state.now = now;
-  const run = seedRun(db, store, { workMode });
+  const run = seedRun(db, store, { workMode: 'factory_managed' });
   const plan = { summary: 'Split the import work.', pieces };
   store.appendRevision(run.id, plan);
   store.decideRevision(run.id, 1, 'approve', null);
@@ -58,7 +58,7 @@ function fixture(pieces: PlanPiece[], workMode: WorkMode = 'factory_managed') {
     });
   });
   const runner = createEffectsRunner({ effects, store, now });
-  const strategy = createWorkMode(workMode);
+  const strategy = createWorkMode();
   let ids = 0;
   const newId = () => `id-${++ids}`;
   const ctx = (): PhaseContext => ({ run: store.run(run.id)!, ports, store, effects: runner, workMode: strategy, now, newId, signal: undefined });
@@ -337,19 +337,6 @@ it('fails a piece whose pull request is gone when its turn ends', async () => {
   await tick();
   expect(states()).toEqual([['p1', 'failed', 'implementer_failed']]);
   expect(notes()).toEqual([['p1', 'Ended without a pull request']]);
-});
-
-it('assigns an unlinked GitHub-managed piece again on retry', async () => {
-  const { tick, states, piece, patch, ports, clock } = fixture([planPiece('p1')], 'github_managed');
-  await tick();
-  clock.now += linkWaitMs;
-  await tick();
-  expect(states()).toEqual([['p1', 'implementing', null]]);
-
-  patch('p1', { state: 'filed' });
-  await tick();
-  expect(ports.calls).toEqual(['github.assignCopilot', 'tasks.tasksSince', 'github.unassignCopilot', 'github.assignCopilot']);
-  expect(piece('p1')).toMatchObject({ state: 'implementing', assignedAt: clock.now, attempts: 2 });
 });
 
 // Retry piece, as the requester's command applies it.

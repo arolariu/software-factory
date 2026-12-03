@@ -120,7 +120,7 @@ function fixture(options: { workMode?: WorkMode } = {}) {
   const retryReview = () => store.updatePiece(run.id, 'p1', { blocker: null });
   const retryReviewOffered = () => pieceActions({
     run: store.run(run.id)!, piece: piece(), implementerActive: false,
-    reviewerActive: store.activeSession(run.id, 'reviewer', 'p1') !== undefined, now: now(),
+    reviewerActive: store.activeSession(run.id, 'reviewer', 'p1') !== undefined,
   }).retryReview.available;
   async function settleLater() {
     clock.now += reconcileDelayMs;
@@ -619,20 +619,18 @@ it("reads the verdict while the reviewer's task isn't listed yet", async () => {
   expect(piece()).toMatchObject({ state: 'ready', checks: 'none', openFindings: 0 });
 });
 
-it('follows up GitHub-managed work with an @copilot comment and factory-managed work by resuming', async () => {
+it('follows up factory-managed work by resuming the implementer session', async () => {
   const failingChecks = [{ name: 'lint', url: 'https://github.com/org/repo/runs/5' }];
-  for (const workMode of ['github_managed', 'factory_managed'] as const) {
-    const { ports, run, piece, rounds, followUps, review } = fixture({ workMode });
-    ports.state.checkRuns.set('sha-1', [lint]);
-    await review(changes);
-    const subject = 'mention:p1:1';
-    const text = followUp({ workMode, findings, failingChecks, marker: marker(run.id, subject) });
-    expect(followUps).toEqual([{ pieceId: 'p1', subject, text }]);
-    expect(text.startsWith('@copilot ')).toBe(workMode === 'github_managed');
-    expect(text.endsWith(marker(run.id, subject))).toBe(workMode === 'github_managed');
-    expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checksWaitStartedAt: null });
-    expect(rounds()).toEqual([expect.objectContaining({ state: 'followed_up', counted: true, commentId: '9001' })]);
-  }
+  const { ports, run, piece, rounds, followUps, review } = fixture();
+  ports.state.checkRuns.set('sha-1', [lint]);
+  await review(changes);
+  const subject = 'mention:p1:1';
+  const text = followUp({ workMode: 'factory_managed', findings, failingChecks, marker: marker(run.id, subject) });
+  expect(followUps).toEqual([{ pieceId: 'p1', subject, text }]);
+  expect(text.startsWith('@copilot ')).toBe(false);
+  expect(text.endsWith(marker(run.id, subject))).toBe(false);
+  expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checksWaitStartedAt: null });
+  expect(rounds()).toEqual([expect.objectContaining({ state: 'followed_up', counted: true, commentId: '9001' })]);
 });
 
 it('follows up on checks that fail while the piece waits for them', async () => {

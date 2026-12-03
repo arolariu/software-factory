@@ -149,7 +149,7 @@ export function createRunCommands(deps: {
         const piece = pieces.find(({ pieceId }) => pieceId === input.pieceId);
         if (!piece) throw new ApiFailure('ACTION_UNAVAILABLE');
         const actions = pieceActions({
-          run, piece, now: now(),
+          run, piece,
           implementerActive: store.activeSession(runId, 'implementer', piece.pieceId) !== undefined,
           reviewerActive: store.activeSession(runId, 'reviewer', piece.pieceId) !== undefined,
         });

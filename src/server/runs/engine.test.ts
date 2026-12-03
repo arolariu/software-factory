@@ -761,7 +761,7 @@ it('routes a GitHub-managed run to the GitHub phases by state', async () => {
     { state: 'waiting_for_merge', expected: null },
   ];
   for (const { state, code, expected } of cases) {
-    for (const spy of Object.values(phases)) spy.mockClear();
+    vi.clearAllMocks();
     db.prepare('UPDATE runs SET state=?, attention_code=?, next_poll_at=? WHERE id=?').run(state, code ?? null, clock.now, gh.id);
     await engine.runNext();
     for (const name of ['planning', 'filing', 'implementing', 'reviewing'] as const) {
@@ -887,9 +887,7 @@ it('advances the generation past an unknown piece effect, blocking only that pie
 it('unblocks a piece once a later tick confirms its effect', async () => {
   const { engine, store, effects, ports, clock, run } = fixture();
   work(store, run.id, ['implementing', 'filed']);
-  const issue = await ports.github.createIssue({ title: 'Page cursor encoding', body: '' });
-  store.updatePiece(run.id, 'p1', { issueNumber: issue.number, issueId: issue.id, issueUrl: issue.url });
-  await ports.github.assignCopilot(issue.number, { baseBranch: 'main', instructions: 'Implement the piece.', model: 'gpt-5' });
+  await ports.github.assignCopilot(run.parentIssueNumber, { baseBranch: 'main', instructions: 'Write the plan.', model: 'gpt-5' });
   uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
   clock.now += reconcileDelayMs;
   ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
