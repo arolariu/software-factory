@@ -33,11 +33,12 @@ it('builds pages, repositories, and actions in order, marking the current scope 
     ['scope:b:1', 'Repositories', 'Current'],
     ['check:a', 'Actions', null],
     ['connect', 'Actions', null],
+    ['shortcuts', 'Actions', null],
   ]);
 
   const underAll = buildCommands({ hrefs, connections: null, scope: null });
   expect(underAll.find(({ id }) => id === 'scope:all')?.detail).toBe('Current');
-  expect(underAll.filter(({ group }) => group === 'Actions').map(({ id }) => id)).toEqual(['connect']);
+  expect(underAll.filter(({ group }) => group === 'Actions').map(({ id }) => id)).toEqual(['connect', 'shortcuts']);
 });
 
 it('matches and ranks commands by prefix, word prefix, keywords, and order', () => {

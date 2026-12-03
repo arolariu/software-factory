@@ -4,7 +4,8 @@ import { repositoryLabel, type Connection } from './scope.js';
 export type CommandAction =
   | { kind: 'navigate'; href: string }
   | { kind: 'scope'; repoId: string | null }
-  | { kind: 'check-access'; connectionId: string };
+  | { kind: 'check-access'; connectionId: string }
+  | { kind: 'shortcuts' };
 
 export interface Command {
   id: string;
@@ -72,6 +73,14 @@ export function buildCommands({ hrefs, connections, scope }: {
       detail: null,
       keywords: 'settings',
       action: { kind: 'navigate', href: '/settings' },
+    },
+    {
+      id: 'shortcuts',
+      group: 'Actions',
+      label: 'Keyboard shortcuts',
+      detail: null,
+      keywords: 'keys help',
+      action: { kind: 'shortcuts' },
     },
   ];
   return [...pages, ...repositories, ...actions];

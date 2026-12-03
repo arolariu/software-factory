@@ -37,6 +37,7 @@ function show(props: {
   open?: boolean;
   checking?: ReadonlySet<string>;
   onCheckAccess?: (connectionId: string) => void;
+  shortcut?: string | null;
 } = {}) {
   const onChoose = vi.fn();
   app = mount(ScopePicker, { target, props: { connections: [catalog, portal, imports], scope: null, onChoose, ...props } });
@@ -217,4 +218,15 @@ it('offers Check access for an unchecked connection, and shows Checking… while
   const busy = dialog().getByRole('button', { name: 'Check access to contoso/catalog-api', exact: true });
   await expect.element(busy).toHaveTextContent('Checking…');
   await expect.element(busy).toBeDisabled();
+});
+
+it('shows the keyboard shortcut hint beside Show work from when given', async () => {
+  show({ shortcut: 'R' });
+  await open();
+  await expect.element(dialog().getByText('R', { exact: true })).toBeVisible();
+
+  await unmount(app!);
+  show({ shortcut: null });
+  await open();
+  expect(dialog().element().querySelector('kbd')).toBeNull();
 });

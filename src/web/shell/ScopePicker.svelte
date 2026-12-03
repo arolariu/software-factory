@@ -2,13 +2,14 @@
   import { icons } from './icons.js';
   import { repositoryLabel, type Connection } from './scope.js';
 
-  let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {} }: {
+  let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null }: {
     connections: readonly Connection[] | null;
     scope: string | null;
     open?: boolean;
     onChoose: (repoId: string | null) => void;
     checking?: ReadonlySet<string>;
     onCheckAccess?: (connectionId: string) => void;
+    shortcut?: string | null;
   } = $props();
   const uid = $props.id();
   const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps' };
@@ -83,7 +84,10 @@
     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.chevron} vector-effect="non-scaling-stroke" /></svg>
   </button>
   <div class="popover" id={`${uid}-scope`} role="dialog" aria-label="Repository scope" tabindex="-1" hidden={!open} bind:this={popover}>
-    <p class="heading">Show work from</p>
+    <div class="head">
+      <p class="heading">Show work from</p>
+      {#if shortcut}<kbd class="hint">{shortcut}</kbd>{/if}
+    </div>
     <ul>
       <li>{@render option(null)}</li>
       {#each connections ?? [] as connection (connection.id)}
@@ -132,7 +136,9 @@
     border-radius: var(--radius);
     box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent);
   }
-  .heading { margin: 0; padding: var(--space-1) var(--space-3); color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-3); }
+  .heading { margin: 0; color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
+  .hint { padding: 1px var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); color: var(--muted); font: var(--text-label)/1.2 var(--mono); }
   ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
   li { display: flex; align-items: center; gap: var(--space-2); border-radius: var(--radius); transition: background-color var(--motion); }
   li:hover, li:has(> [aria-current='true']) { background: var(--selection); }

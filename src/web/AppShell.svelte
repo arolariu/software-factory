@@ -11,12 +11,15 @@
   import TopBar from './shell/TopBar.svelte';
   import CommandPalette from './shell/CommandPalette.svelte';
   import Freshness from './shell/Freshness.svelte';
+  import ShortcutsDialog from './shell/ShortcutsDialog.svelte';
   import { accessProblem } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { buildCommands, type Command } from './shell/commands.js';
   import { provideShell } from './shell/context.js';
   import type { Freshness as FreshnessState } from './shell/freshness.js';
   import { icons } from './shell/icons.js';
+  import { createKeyReader, shortcutLabel } from './shell/keys.js';
+  import { shortcuts } from './shell/preferences.svelte.js';
   import { createNavigation } from './shell/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, scopeStorageKey, type Connection } from './shell/scope.js';
@@ -48,10 +51,12 @@
   let railOpen = $state(false);
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
+  let shortcutsOpen = $state(false);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
   const commands = $derived(buildCommands({ hrefs, connections, scope }));
+  const readKey = createKeyReader(() => shortcuts.mode);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
   let menu = $state<HTMLButtonElement>();
@@ -111,7 +116,7 @@
     if (view && target) navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { state: entry });
     else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
     // A page that stays records the choice on its own entry, whose recorded scope would otherwise win.
-    else navigation.go(location.href, { replace: true, remount: false, state: entry });
+    else navigation.go(navigation.url.href, { replace: true, remount: false, state: entry });
   }
 
   function intercept(event: MouseEvent) {
@@ -132,13 +137,19 @@
       case 'navigate': navigation.go(command.action.href); break;
       case 'scope': setScope(command.action.repoId); break;
       case 'check-access': void checkAccess(command.action.connectionId); break;
+      case 'shortcuts': shortcutsOpen = true; break;
     }
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.code === 'KeyK' || event.key.toLowerCase() === 'k')) {
-      event.preventDefault();
-      paletteOpen = !paletteOpen;
+    const intent = readKey(event);
+    if (!intent) return;
+    event.preventDefault();
+    switch (intent.kind) {
+      case 'palette': paletteOpen = !paletteOpen; break;
+      case 'scope': scopeOpen = true; break;
+      case 'shortcuts': shortcutsOpen = true; break;
+      case 'go': navigation.go(hrefs[intent.rail]); break;
     }
   }
 
@@ -186,7 +197,7 @@
     // The entry records the scope it shows. Then the next run finds it recorded, and the address canonical, so it stops.
     const canonical = canonicalUrl(navigation.url, route, repoId);
     if (canonical || recorded !== repoId) {
-      navigation.go(canonical?.href ?? location.href, { replace: true, remount: false, state: { scope: repoId } });
+      navigation.go(canonical?.href ?? navigation.url.href, { replace: true, remount: false, state: { scope: repoId } });
     }
   });
 
@@ -233,7 +244,8 @@
   <Rail {route} {hrefs} {build} open={railOpen} onClose={closeRail} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
-      <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess} />
+      <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
+        shortcut={shortcutLabel('R', shortcuts.mode)} />
       <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
         onclick={() => { paletteOpen = true; }}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.search} vector-effect="non-scaling-stroke" /></svg>
@@ -246,6 +258,7 @@
     {/snippet}
   </TopBar>
   <CommandPalette bind:open={paletteOpen} {commands} onRun={runCommand} />
+  <ShortcutsDialog bind:open={shortcutsOpen} />
   <main id="workspace" tabindex="-1" bind:this={main}>
     {#if unknownRepository}
       <p class="notice" role="status">That link's repository isn't one of your connections, so all repositories are shown.</p>

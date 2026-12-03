@@ -247,6 +247,10 @@ src/web/shell/**
 !src/web/shell/Rail.svelte
 !src/web/shell/ScopePicker.svelte
 !src/web/shell/ScopePicker.test.ts
+!src/web/shell/ShortcutSetting.svelte
+!src/web/shell/ShortcutSetting.test.ts
+!src/web/shell/ShortcutsDialog.svelte
+!src/web/shell/ShortcutsDialog.test.ts
 !src/web/shell/TopBar.svelte
 !src/web/shell/access.test.ts
 !src/web/shell/access.ts
@@ -256,8 +260,12 @@ src/web/shell/**
 !src/web/shell/freshness.test.ts
 !src/web/shell/freshness.ts
 !src/web/shell/icons.ts
+!src/web/shell/keys.test.ts
+!src/web/shell/keys.ts
 !src/web/shell/navigation.svelte.ts
 !src/web/shell/navigation.test.ts
+!src/web/shell/preferences.svelte.ts
+!src/web/shell/preferences.test.ts
 !src/web/shell/routes.test.ts
 !src/web/shell/routes.ts
 !src/web/shell/scope.test.ts

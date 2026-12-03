@@ -506,3 +506,15 @@ it('explains when run defaults cannot be read', async () => {
   expect(root.textContent).not.toContain('That action could not be completed');
   await expect.element(page.getByRole('combobox', { name: 'Work mode' })).not.toBeInTheDocument();
 });
+
+it('shows the Keyboard shortcuts group while signed out', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+    const path = String(url);
+    if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
+    if (path === '/api/me') return new Response(null, { status: 401 });
+    return json({ revision: null, builtAt: null, runUrl: null });
+  }));
+  mountSetup();
+  await expect.element(page.getByRole('group', { name: 'Keyboard shortcuts' })).toBeVisible();
+  await expect.element(page.getByRole('radio', { name: /On: press \/, R, G and \?/ })).toBeChecked();
+});

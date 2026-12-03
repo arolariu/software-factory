@@ -6,6 +6,7 @@
   import { requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
   import PageHeader from '../shell/PageHeader.svelte';
+  import ShortcutSetting from '../shell/ShortcutSetting.svelte';
   import { pageTitles } from '../shell/routes.js';
 
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
@@ -424,6 +425,9 @@
   {:else if busy}
     <p class="notice" role="status">Loading Factory settings...</p>
   {/if}
+  <div class="group" id="keyboard-shortcuts">
+    <ShortcutSetting />
+  </div>
 </section>
 
 <style>

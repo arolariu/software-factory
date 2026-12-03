@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import AppShell from './AppShell.svelte';
+import { shortcuts, shortcutStorageKey } from './shell/preferences.svelte.js';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
@@ -18,6 +19,8 @@ beforeEach(async () => {
   originalTitle = document.title;
   sessionStorage.removeItem('factory.last-workbench');
   sessionStorage.removeItem('factory.scope');
+  shortcuts.set('on');
+  localStorage.removeItem(shortcutStorageKey);
   await page.viewport(1080, 720);
   target = document.createElement('div');
   document.body.append(target);
@@ -32,6 +35,8 @@ afterEach(async () => {
   document.title = originalTitle;
   sessionStorage.removeItem('factory.last-workbench');
   sessionStorage.removeItem('factory.scope');
+  shortcuts.set('on');
+  localStorage.removeItem(shortcutStorageKey);
   target.remove();
 });
 
@@ -714,6 +719,52 @@ it('opens and closes the command palette on Ctrl+K and the search button, and ru
   await userEvent.keyboard('{Control>}k{/Control}');
   await dialog.getByRole('option', { name: 'Insights' }).click();
   await expect.poll(where).toBe('/statistics?repo=rb');
+});
+
+it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt mode', async () => {
+  show('/settings/skills', undefined, connected());
+  await expect.poll(scopeLabel).toBe('All repositories');
+
+  // R opens the scope picker.
+  await userEvent.keyboard('r');
+  await expect.element(picker()).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(picker()).not.toBeInTheDocument();
+
+  // ? lists the shortcuts.
+  await userEvent.keyboard('?');
+  const shortcutsDialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect.element(shortcutsDialog).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(shortcutsDialog).not.toBeInTheDocument();
+
+  // Typing in the palette doesn't navigate.
+  await userEvent.keyboard('/');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await expect.element(palette).toBeVisible();
+  await userEvent.keyboard('gi');
+  expect(where()).toBe('/settings/skills');
+  await userEvent.keyboard('{Escape}');
+  await expect.element(palette).not.toBeInTheDocument();
+
+  // G then I goes to Issues.
+  await userEvent.keyboard('gi');
+  await expect.poll(where).toBe('/connections/a/issues?state=open');
+
+  // Turning single keys off still leaves Ctrl K.
+  shortcuts.set('off');
+  await userEvent.keyboard('r');
+  await expect.element(picker()).not.toBeInTheDocument();
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(palette).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+
+  // Requiring Alt ignores R alone, and opens on Alt+R.
+  shortcuts.set('modifier');
+  await userEvent.keyboard('r');
+  await expect.element(picker()).not.toBeInTheDocument();
+  await userEvent.keyboard('{Alt>}r{/Alt}');
+  await expect.element(picker()).toBeVisible();
 });
 
 it('keeps a long repository name inside 320 CSS px', async () => {
