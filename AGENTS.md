@@ -11,7 +11,7 @@ Software Factory is a self-hosted portal for one owner. The owner signs in with 
 1. [GLOSSARY.md](GLOSSARY.md): use its words and avoid the ones it retires.
 2. [docs/architecture/README.md](docs/architecture/README.md): the overview.
 3. [docs/adr/README.md](docs/adr/README.md): the decisions; then every ADR your change touches.
-4. [docs/architecture/runtime-capability-matrix.md](docs/architecture/runtime-capability-matrix.md): before you touch runs or runtimes.
+4. [docs/architecture/runtime-capability-matrix.md](docs/architecture/runtime-capability-matrix.md) and the [runtime contract spec](docs/superpowers/specs/2026-11-29-runtime-contract-design.md): before you touch runs or runtimes.
 5. The spec and plan your task comes from, in `docs/superpowers/specs/` and `docs/superpowers/plans/`.
 
 ## Rules already decided
@@ -22,8 +22,8 @@ Software Factory is a self-hosted portal for one owner. The owner signs in with 
 | One owner per instance. No users, roles, sharing or tenants. | 0011 |
 | No feature flags, opt-in variables, preview modes or routes gated until a proof passes. Unfinished work stays unmerged. `CAPABILITY_UNAVAILABLE` only for a failed precondition. | 0011 |
 | Every write outside the factory starts from an owner action: publish, start, approve, stop, pair, install. | 0011 |
-| Skills, plugins and MCP tools reach BYOC sessions only. MCP calls go through the factory MCP gateway, and MCP secrets never leave the vault. | 0010; 0016 and 0017 (planned) |
-| Work-item drafting uses factory-managed offline sessions. Nothing reaches a platform until the owner publishes. | 0010; 0014 (planned) |
+| Skills, plugins and MCP tools reach BYOC sessions only. MCP calls go through the factory MCP gateway, and MCP secrets never leave the vault. | 0010; 0016 and 0017 (proposed) |
+| Work-item drafting uses factory-managed offline sessions. Nothing reaches a platform until the owner publishes. | 0010; 0014 (proposed) |
 | Stack: a Svelte 5 SPA, one Node 24 Fastify 5 process, better-sqlite3 with a separate vault, TypeBox wire types. No new framework, database or service without an ADR. | 0002–0004 |
 | Persist first, then notify. External writes go through the effect ledger: reserve, perform, confirm. An uncertain result goes to `needs_recovery`, never to a blind retry. | 0005; 0018 (planned) |
 | Events and logs carry no transcripts, prompts, tokens or secrets. | 0005 |
@@ -37,7 +37,7 @@ Software Factory is a self-hosted portal for one owner. The owner signs in with 
 | `src/server/http` | Routes |
 | `src/server/identity` | Sign-in, device flow, grants, Copilot accounts |
 | `src/server/management` | Setup, owner claim, settings, desktop sidecar |
-| `src/server/repositories` | GitHub and Azure DevOps reads and sync; becomes the connectors |
+| `src/server/repositories` | GitHub and Azure DevOps reads and sync; becomes the read half of the connectors (ADR 0015, proposed) |
 | `src/server/tasks` | Single-session tasks; replaced by runs |
 | `src/server/persistence` | SQL migrations and stores |
 | `src/shared/api` | TypeBox wire schemas shared by the server and the portal |
@@ -46,7 +46,7 @@ Software Factory is a self-hosted portal for one owner. The owner signs in with 
 | `docs/architecture` | Overview, capability matrix, diagrams |
 | `docs/superpowers/{specs,plans,research}` | Dated designs, task plans and research |
 
-The planned server modules (`runs`, `runtimes/*`, `drafts`, `customizations`, `mcp-gateway`, `byoc`, `events`) are listed in the [architecture overview, §6](docs/architecture/README.md#6-building-blocks). The runner gets its own Rust workspace (ADR 0007).
+The planned server modules (`runs`, `runtimes/*`, `connectors`, `drafts`, `customizations`, `mcp-gateway`, `byoc`, `events`) are listed in the [architecture overview, §6](docs/architecture/README.md#6-building-blocks). The runner gets its own Rust workspace (ADR 0007).
 
 ## How to work
 

@@ -1,0 +1,91 @@
+# S4 · Draft and publish a work item
+
+**Question it answers:** how do an offline drafting session and the owner write a work item together, and how does **Create** publish it exactly once through the connector?
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Owner
+  participant Portal
+  participant Drafts as Factory (drafts module)
+  participant Session as Copilot runtime (offline drafting session)
+  participant Connector
+  participant Platform as Platform (GitHub or Azure DevOps)
+
+  Owner->>Portal: New work item, with a goal, related work items and a template
+  Portal->>Drafts: POST /api/connections/{id}/drafts
+  Drafts->>Drafts: Store the draft as open, and the goal as message 1
+  Drafts-->>Portal: 201, draft id
+  Note over Drafts,Session: No tools and no customizations. The context comes from the sync snapshot, fenced as untrusted data.
+  Drafts->>Session: Open a session and send the first turn
+  Session-->>Drafts: Reply and a draft proposal (JSON)
+  alt Proposal valid
+    Drafts->>Drafts: Neutralize it, store version 1 by the session
+  else Proposal invalid
+    Drafts->>Session: One correction turn, with the errors
+    Session-->>Drafts: A corrected proposal, or the reply is kept alone
+  end
+  Portal->>Drafts: GET /api/drafts/{id}
+  Drafts-->>Portal: Conversation, current version, usage
+  loop Each later turn
+    Owner->>Portal: Message to Copilot
+    Portal->>Drafts: POST /api/drafts/{id}/messages
+    Drafts->>Session: Turn with the message
+    Session-->>Drafts: Reply and proposal
+    Drafts->>Drafts: Validate, neutralize, store a new version
+  end
+  opt The owner edits by hand
+    Owner->>Portal: Edit the title, body, type or labels
+    Portal->>Drafts: PATCH /api/drafts/{id} with the base version
+    Drafts->>Drafts: New version by the owner, kept as typed
+  end
+  opt Idle for 15 minutes
+    Drafts->>Session: Close the session
+    Note over Drafts,Session: The next message opens a new session with the stored conversation and the current version.
+  end
+  Owner->>Portal: Create
+  Portal->>Drafts: POST /api/drafts/{id}/publish with the version shown
+  Drafts->>Drafts: In one transaction, reserve create_work_item and set publishing
+  Drafts->>Connector: createWorkItem with the fields and a hidden marker
+  Connector->>Platform: Create the issue or the work item
+  alt Created
+    Platform-->>Connector: Id and URL
+    Connector-->>Drafts: Platform reference
+    Drafts->>Drafts: Confirm the effect, set published, append draft.published
+    Drafts->>Connector: Queue a sync of the connection
+    Connector->>Platform: Read the work items
+    Connector-->>Drafts: Snapshot updated
+  else Refused by the platform
+    Platform-->>Connector: Error
+    Connector-->>Drafts: Refused, with the reason
+    Drafts->>Drafts: Effect failed, the draft goes back to open with the reason
+  else No answer, or a factory restart
+    Drafts->>Connector: Search the owner's work items created since the reservation
+    Connector->>Platform: List the work items, open or closed
+    Connector-->>Drafts: Marker found, proven absent, or unclear
+    Note over Drafts: Found confirms. Proven absent creates again, at most 3 attempts in all. Unclear waits for the owner's Recheck. Never twice.
+  end
+  Portal->>Drafts: GET /api/drafts/{id}
+  Drafts-->>Portal: Published, with the link to the work item
+```
+
+## Legend
+
+| Look | Meaning |
+|---|---|
+| Solid arrow | A call or a message |
+| Dashed arrow | A reply or a result |
+| `alt`, `opt`, `loop` boxes | Branches, optional steps and repeated turns |
+
+## Notes
+
+- Everything drawn is planned: `main` has no drafting, no draft tables and no create-issue route.
+- A turn runs one at a time per draft; during a turn, saves and **Create** return `409 TURN_IN_PROGRESS`. **Create** with a version that is no longer current returns `409 DRAFT_VERSION_CHANGED`.
+- Up to 3 drafting sessions run at once, apart from the task-session slot ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) rule 4).
+- When a Copilot precondition fails, the owner can still edit and publish by hand; only the messages are unavailable.
+- The marker's format and the Markdown rendering for Azure DevOps belong to the connector ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)). Sync carrying repository metadata, the vocabulary and templates is also the connectors design's.
+- Only `draft.published` and `draft.discarded` reach the event log; the conversation stays in `draft_messages`. Effect kinds are provisional (ADR 0018), event kinds provisional (ADR 0020); routes and codes are proposed.
+
+## Sources
+
+[ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [Factory-managed runtime and work-item drafting design](../../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [M3 · Draft states](m3-draft-states.md) · [L4 · Draft to published work item](l4-draft-to-published-work-item.md)

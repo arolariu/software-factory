@@ -1,8 +1,8 @@
 # Runtime capability matrix
 
-What each runtime does, who does what, which limits apply, and how the portal chooses. The decision behind it is [ADR 0010](../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md); the words are defined in the [glossary](../../GLOSSARY.md).
+What each runtime does, who does what, which limits apply, and how the portal chooses. The decision behind it is [ADR 0010](../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md); the shared shapes are in the [runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md); the words are defined in the [glossary](../../GLOSSARY.md).
 
-**Status key** — **S**: settled by the owner on 29 November 2026 · **D**: a default the owner accepted, recorded in the ADR named · **O**: open, decided in the ADR named. Where a row has one key per runtime, they are in column order.
+**Status key** — **S**: settled by the owner on 29 November 2026 · **D**: a default the owner accepted, recorded in the ADR named · **P**: proposed in the ADR named (Wave 2), open for the owner's decision · **O**: open, decided in the ADR named. Where a row has one key per runtime, they are in column order.
 
 ## 1. Scope
 
@@ -19,13 +19,14 @@ What each runtime does, who does what, which limits apply, and how the portal ch
 
 | | GitHub-managed | Factory-managed | BYOC | Status |
 |---|---|---|---|---|
-| Plan | Copilot opens a draft PR whose first commit holds the plan (specs, ADRs, diagrams); the owner approves in the portal or asks for changes | None: the task goes straight to implementation | A planner session proposes a plan revision of 1 to 6 pieces; the owner approves; up to 3 revisions | S · S · D, ADR 0019 |
+| Plan | Copilot opens a draft PR whose first commit holds the plan (specs, ADRs, diagrams); the owner approves in the portal or asks for changes; up to 3 revisions, each a plan commit (P, ADR 0012) | None: the task goes straight to implementation | A planner session proposes a plan revision of 1 to 6 pieces; the owner approves; up to 3 revisions | S · S · D, ADR 0019 |
 | Implement | After approval, an `@copilot` mention on the same PR asks Copilot to implement the approved plan | One session edits files in the task workspace | Up to 3 implementer sessions at once, one per piece | S · D, ADR 0013 · D, ADR 0019 |
-| Review | Copilot code review with the run's review topics, then one `@copilot` fix pass per round; up to 2 rounds | None: the owner reviews the PR | A reviewer session per PR head; up to 2 rounds | D, ADR 0012 · S · D, ADR 0019 |
-| Pull requests | One per run; the plan files stay in the repository | One per run | One draft PR per piece; on GitHub each closes its piece's sub-issue | D, ADR 0012 · D, ADR 0013 · D, ADR 0019 |
+| Review | Copilot code review, then one `@copilot` fix pass per round; up to 2 rounds. The review API takes no topics, so the run's review topics travel in the fix pass (P, ADR 0012) | None: the owner reviews the PR | A reviewer session per PR head; up to 2 rounds | D, ADR 0012 · S · D, ADR 0019 |
+| Pull requests | One per run; the plan files stay in the repository | One per run | One draft PR per piece; on GitHub each closes its piece's sub-issue; on Azure DevOps each links its piece's child work item (P, ADR 0015) | D, ADR 0012 · D, ADR 0013 · D, ADR 0019 |
 | Who commits and pushes | Copilot | The factory | The runner, from its own bare repository, to the session branch only, never with force | S |
 | Who opens the PR | Copilot | The factory, through the connector | The factory, through the connector | S |
 | Builds and tests | Yes, in GitHub's agent environment (`copilot-setup-steps`) | No: file tools only, no shell | Yes, inside the session container | S · D, ADR 0013 · S |
+| Workflow runs held on Copilot's pushes | The factory approves them within the run, except when the PR changes workflows or `copilot-setup-steps`: then a `workflow_approval` Needs you item | — | — | P, ADR 0012 |
 | Merge | The owner or the team, on GitHub | The owner, on the platform | The owner, on the platform | S |
 
 ## 3. Customizations
@@ -33,18 +34,20 @@ What each runtime does, who does what, which limits apply, and how the portal ch
 | | GitHub-managed | Factory-managed | BYOC | Status |
 |---|---|---|---|---|
 | Skills from the factory | No | No | Yes, unpacked into the session's `.copilot/` from the pinned loadout | S |
-| Plugins from the factory | No | No | Instructions, skills and custom agents unpacked into `.copilot/`; hooks and language servers not used in the PoC | S · S · D, ADR 0016 |
-| MCP tools from the factory | No | No | Yes: the session calls a shim in the runner, which forwards over the runner link to the factory MCP gateway | S · S · D, ADR 0017 |
+| Plugins from the factory | No | No | Instructions, skills and custom agents, delivered as one generated loadout plugin that the session's Copilot home registers (P, ADR 0016); hooks and language servers not used in the PoC | S · S · D, ADR 0016 |
+| MCP tools from the factory | No | No | Yes: the runner's MCP shim registers the run's pinned tools through the SDK, named `<server>__<tool>`, and forwards each call over the runner link to the factory MCP gateway (P, ADR 0017) | S · S · D, ADR 0017 |
 | Choosing the loadout | — | — | Every enabled item pre-selected; deselect per run; pinned at start | D, ADR 0016 |
-| The repository's own customizations | GitHub applies them (instructions, `AGENTS.md`, repository settings) | To be decided | Instructions apply; the repository's MCP servers, hooks and custom agents are ignored, so a repository can't widen the loadout | S · O, ADR 0013 · S (BYOC spec) |
+| Plugin sources and updates | — | — | An uploaded archive, or a Git URL pinned to a commit; immutable, content-hashed versions; every update reviewed by the owner as a diff, never applied automatically | P, ADR 0016 |
+| Local (stdio) MCP servers | — | — | Run on the factory host as separate low-privilege processes, each with only its own secrets (D); they merge only after a proof of that isolation (P) | D and P, ADR 0017 |
+| The repository's own customizations | GitHub applies them (instructions, `AGENTS.md`, repository settings) | Instructions apply (`.github/copilot-instructions.md`, `AGENTS.md`); the repository's MCP servers, hooks and custom agents are ignored | Instructions apply; the repository's MCP servers, hooks and custom agents are ignored, so a repository can't widen the loadout | S · P, ADR 0013 · S (BYOC spec) |
 
 ## 4. Talking to a running agent
 
 | | GitHub-managed | Factory-managed | BYOC | Status |
 |---|---|---|---|---|
 | Steer | The factory posts the owner's message as an `@copilot` comment on the run's PR | A message sent into the session | `session.send` over the runner link | S · D, ADR 0013 · S |
-| The agent asks the owner | The task waits (`waiting_for_user`); the owner answers in the portal and the factory relays the answer on GitHub | Session question, portal, answer | `ask_requester`, then `question.ask`, the portal, `question.answer` | O, ADR 0012 · O, ADR 0013 · S |
-| Stop | Depends on what GitHub's API allows for stopping a cloud agent task | Abort the session and discard the workspace | Abort; the container stops; the checkout and Copilot home are deleted; nothing is pushed after a stop | O, ADR 0012 · D, ADR 0013 · S |
+| The agent asks the owner | The task waits (`waiting_for_user`); a `question` Needs you item links to it; the owner's answer is posted as an `@copilot` PR comment; reading the question's text is a spike | The session's request for input becomes a `question` Needs you item and the answer goes back into the session; unanswered after 30 minutes, the run needs attention | `ask_owner` (renamed from `ask_requester` in ADR 0017), then `question.ask`, the portal, `question.answer` | P, ADR 0012 · P, ADR 0013 · S |
+| Stop | The factory stops its own actions at once, then cancels the task if GitHub's API allows it, else links the owner to it; the run stays `stopping` until the task ends | Abort the session and discard the workspace | Abort; the container stops; the checkout and Copilot home are deleted; nothing is pushed after a stop | P, ADR 0012 · D, ADR 0013 · S |
 
 ## 5. Limits and defaults
 
@@ -52,9 +55,12 @@ These are values the owner can tune, never switches ([ADR 0011](../adr/0011-one-
 
 | | GitHub-managed | Factory-managed | BYOC |
 |---|---|---|---|
-| Sessions at once | One agent task per run | One task session per instance | Up to 3 per run and up to 3 across all runners; a runner's capacity is min(cores ÷ 2, (RAM − 4 GiB) ÷ 3 GiB, disk ÷ 10 GiB), at least 1 |
+| Sessions at once | One agent task per run | One task session per instance | No per-run cap: sessions start whenever a runner has room, within the account-wide limit of 3 at once; a runner's capacity is min(cores ÷ 2, (RAM − 4 GiB) ÷ 3 GiB, disk ÷ 10 GiB), at least 1 |
 | Pieces per run | — | — | 1 to 6 |
-| Plan revisions | The owner can ask for changes on the plan PR; the limit is set in ADR 0012 | — | Up to 3 |
+| Plan revisions | Up to 3 (P, ADR 0012) | — | Up to 3 |
+| Session time | — | 30 minutes of active time; waiting for an answer doesn't count (P, ADR 0013) | — |
+| Drafting sessions at once | — | Up to 3, outside the task-session slot; each closes after 15 minutes idle (P, ADR 0014) | — |
+| MCP tool calls | — | — | 60 s per call, 1 MiB per result, 4 at once per session, 60 per minute per run (P, ADR 0017) |
 | Review rounds per PR | Up to 2 | — | Up to 2 |
 | Session container | — | — | 2 CPUs, 3 GiB |
 | Active runs per work item | One (D, ADR 0018) | One (D, ADR 0018) | One (BYOC spec) |
@@ -64,18 +70,20 @@ These are values the owner can tune, never switches ([ADR 0011](../adr/0011-one-
 | | GitHub-managed | Factory-managed | BYOC |
 |---|---|---|---|
 | Copilot | The owner's license; GitHub runs and bills the cloud agent | The owner's Copilot grant, passed to the SDK over stdio | A BYOC grant per runner; tokens issued per lease, refreshed when less than 70 minutes remain, rotated when the work ends |
-| Repository | The owner's user-to-server token (the agent tasks API rejects installation tokens) | The owner's connection grant; only the factory touches git | GitHub: per-lease tokens from the connection grant. Azure DevOps: short-lived per-lease credentials issued by the factory; the factory opens PRs and the runner only pushes (D, ADR 0009 amendment and ADR 0015) |
+| Repository | The owner's user-to-server token (the agent tasks API rejects installation tokens) | The owner's connection grant on GitHub, or the owner's Entra grant for the organization on Azure DevOps (P, ADR 0015), given to one git command at a time in memory; only the factory touches git | GitHub: per-lease tokens from the connection grant. Azure DevOps: a fresh Entra access token before each clone and each push, for a live lease, used only on the runner host; it can't be revoked early, an accepted risk (P, ADR 0015). The factory opens PRs and the runner only pushes (D, ADR 0015 and the ADR 0009 amendment) |
 | MCP secrets | — | — | Stay in the vault; used by the gateway; never enter the container (D, ADR 0017) |
+
+One GitHub App serves all three runtimes, so it asks for the union of their permissions, including Contents: write because the factory and runners push ([connectors spec](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md)). ADR 0022 settles grants as a whole.
 
 ## 7. Availability probes
 
 | Runtime | Available when | Typical reasons when not |
 |---|---|---|
-| GitHub-managed | The repository is on GitHub; the owner is signed in with the needed permissions; the repository's `suggestedActors` include Copilot | `PLATFORM_UNSUPPORTED` (Azure DevOps), `GRANT_MISSING`, `PERMISSION_MISSING`, `COPILOT_AGENT_UNAVAILABLE` (not enabled, or a repository owned by a managed user account) |
-| Factory-managed | The Copilot grant is valid, the Copilot runtime starts and the connection grant is valid | `GRANT_MISSING`, `COPILOT_REAUTH_REQUIRED`, `RUNTIME_START_FAILED`; *busy* while another task session runs |
-| BYOC | A paired runner is online, its container engine works and it has capacity; tokens can be issued for the platform | `NO_RUNNER`, `RUNNER_OFFLINE`, `ENGINE_UNAVAILABLE`, `GRANT_MISSING`; *busy* while capacity is full |
+| GitHub-managed | The repository is on GitHub, not a fork, and not owned by a managed user account; the owner is signed in with the needed permissions; the repository's `suggestedActors` include Copilot. Never *busy*: GitHub queues its own tasks | `PLATFORM_UNSUPPORTED` (Azure DevOps), `GRANT_MISSING`, `PERMISSION_MISSING`, `COPILOT_AGENT_UNAVAILABLE`, `MANAGED_USER_REPOSITORY`, `REPOSITORY_IS_FORK`, `QUOTA_EXHAUSTED`, `ACCESS_LOST` |
+| Factory-managed | The Copilot grant is valid, the Copilot runtime starts, the pinned git is present and the connection's grant is valid | `GRANT_MISSING`, `COPILOT_REAUTH_REQUIRED`, `RUNTIME_START_FAILED`, `GIT_UNAVAILABLE`, `ENTRA_CLIENT_MISSING` and `REAUTH_REQUIRED` (Azure DevOps), `ACCESS_LOST`; *busy* (`SESSION_SLOT_BUSY`) while another task session runs, or `RATE_LIMITED` |
+| BYOC | A paired runner is online, its container engine works and it has capacity; tokens can be issued for the platform | `NO_RUNNER`, `RUNNER_OFFLINE`, `ENGINE_UNAVAILABLE`, `RUNNER_UPDATE_REQUIRED`, `GRANT_MISSING`, `ENTRA_CLIENT_MISSING`, `REAUTH_REQUIRED` and `PIECE_TYPE_MISSING` (Azure DevOps), `ACCESS_LOST`; *busy* (`RUNNER_CAPACITY_FULL`, `ACCOUNT_LIMIT_REACHED`, `RATE_LIMITED`) |
 
-The reason codes are illustrative; the API spec fixes them.
+The [runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md#availability) lists every code with its fix; the API spec fixes the wording.
 
 ## 8. How the portal pre-selects a runtime
 
@@ -97,9 +105,11 @@ flowchart TD
   confirm --> bound(["The run is bound to that runtime for its whole life"])
 ```
 
-Drafting a work item is not a run: it always uses factory-managed offline sessions (ADR 0014, planned).
+Drafting a work item is not a run: it always uses factory-managed offline sessions with no tools ([ADR 0014](../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md), proposed).
 
 ## Sources
 
-- ADRs 0007–0011. The BYOC runner spec (`docs/superpowers/specs/2026-11-29-byoc-runner-design.md`) for runner capacity, container size, token refresh, the push guard and the handling of repository customizations.
+- ADRs 0007–0011; ADRs 0012–0017 (proposed): [0012](../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [0013](../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [0014](../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md).
+- Specs: [runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [GitHub-managed runtime](../superpowers/specs/2026-11-29-github-managed-runtime-design.md) · [factory-managed runtime and drafting](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [connectors and Azure DevOps](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) · [plugins and loadouts](../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) · [factory MCP gateway](../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md).
+- The BYOC runner spec (`docs/superpowers/specs/2026-11-29-byoc-runner-design.md`) for runner capacity, container size, token refresh, the push guard and the handling of repository customizations.
 - GitHub Docs and changelog, checked 29 November 2026: [Copilot cloud agent through the API](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/use-cloud-agent-via-the-api) · [Copilot code review REST API](https://docs.github.com/en/rest/pulls/copilot-code-review) · [Ask Copilot to make changes to any pull request](https://github.blog/changelog/2026-03-24-ask-copilot-to-make-changes-to-any-pull-request/)

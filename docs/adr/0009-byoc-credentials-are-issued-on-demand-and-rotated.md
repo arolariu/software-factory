@@ -1,5 +1,10 @@
 ---
 status: proposed
+date: 2026-11-29
+supersedes: []
+superseded_by: []
+amends: []
+amended_by: ["0015", "0017"]
 ---
 
 # BYOC credentials are issued on demand and rotated when the work ends
@@ -72,3 +77,11 @@ flowchart LR
 ```
 
 See the [design](../superpowers/specs/2026-11-29-byoc-runner-design.md#tokens-and-rotation) and the [diagrams](../architecture/byoc-runner/README.md).
+
+## Amendments
+
+Proposed with Wave 2. They take effect when the ADRs they cite are accepted.
+
+- 2026-11-29, proposed with [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md): On Azure DevOps the repository credential is a Microsoft Entra access token from the owner's grant for that organization, which the factory issues before each clone and each push for a live lease, after checking the lease, the epoch and the run. The runner keeps it in memory and uses it only on the host, never in a container. It can't be revoked before it expires, after about an hour, which ADR 0015 records as an accepted risk (proposed).
+- 2026-11-29, proposed with [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md): MCP server secrets no longer travel to a runner or enter a container, which removes that part of this record's accepted risk. MCP authorization is per run: the factory MCP gateway allows only the tools in the run's pinned loadout allowlist.
+- 2026-11-29, following [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): "requester" in this record means the owner.

@@ -1,0 +1,80 @@
+---
+status: proposed
+date: 2026-11-29
+supersedes: []
+superseded_by: []
+amends: []
+amended_by: []
+---
+
+# Work items are drafted in offline sessions and published through the connector
+
+The owner writes a new work item in the factory with Copilot's help, as a draft that lives only in the factory. The draft talks to factory-managed offline local sessions that have no tools and no customizations; everything they know arrives in the prompt, from the sync snapshot and from the owner. Every accepted edit, by the owner or by the session, is a new version. When the owner clicks **Create**, the factory publishes that version through the connector as one effect in the effect ledger, so the work item is created exactly once, even across a restart.
+
+## Context
+
+- [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) makes factory-managed the only engine for drafting, in offline sessions that read from and write to no repository, and gives drafting no skills, plugins or MCP tools (rule 8).
+- [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): publishing a work item starts from the owner's click (rule 7), and an action is unavailable only when a real precondition fails (rule 6).
+- `main` (d690a20) has no drafting, no create-issue route and no draft tables. Its repository providers only read, and sync stores per-connection snapshots of work items and pull requests.
+- PR #22 found that tool-less model sessions inside the factory work. Its planner ends with a JSON plan checked against a strict schema, with one correction turn; it marks issue text off as untrusted data and neutralizes agent text (`@` mentions, `<!--`, `&` references) before posting it.
+- PR #20 offers a "New issue" action that uses the owner's grant, without Copilot. The skill and MCP server stores (PR #21) don't mention drafting.
+- On 29 November 2026 the owner settled drafting's engine, that drafts live in the factory, that **Create** publishes through the connector, and that drafting gets no customizations.
+
+## Decision
+
+Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a default the owner accepted on 29 November 2026 · _[proposed]_ new here, open for the owner's decision.
+
+Effect kinds are provisional (ADR 0018); event kinds are provisional (ADR 0020). The [design](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) holds the detail.
+
+### Sessions
+
+1. Drafting MUST use factory-managed offline local sessions, which read from and write to no repository. _[settled]_
+2. Drafting sessions MUST NOT receive skills, plugins or MCP servers. _[settled]_
+3. A drafting session MUST have no tools at all. Its context is in the prompt: the connection's repository metadata (name, description, default branch, primary languages), the platform's work-item types, labels or tags, areas and iterations, and the repository's issue templates when the sync snapshot has them; the existing work items the owner selects (title and body); and the owner's goal. Repository text and work items MUST be fenced as untrusted data. _[proposed]_
+4. A draft MUST have at most one session at a time, and drafting sessions MUST NOT use the task-session slot. Up to 3 drafting sessions run at once (a tunable value); a session closes after 15 minutes idle, and a new one resumes from the stored conversation. _[proposed]_
+
+### Drafts
+
+5. A draft MUST live only in the factory until the owner clicks **Create**, which publishes it through the connector. _[settled]_
+6. Each turn MUST end with a structured draft (title, Markdown body, type, labels or tags, and on Azure DevOps area and iteration), validated against a schema, with one correction turn when it is invalid, as PR #22's planner does. _[proposed]_
+7. Drafts MUST be stored in `drafts` (connection, platform, current version, state, published reference) and `draft_versions`, where every accepted edit by the owner or the session is a new version. The conversation MUST be stored with the draft, in `draft_messages`, not in the event log; only `draft.published` and `draft.discarded` reach the event log. _[proposed]_
+8. A draft's states MUST be `open` → `publishing` → `published`, `publishing` → `open` on failure with the reason, and `open` → `discarded`. _[proposed]_
+9. Session text MUST be neutralized when it becomes a version, as PR #22 neutralizes agent text; the owner's own edits are kept as typed. _[proposed]_
+10. Usage MUST be measured per draft and shown with it; unmeasured usage is never shown as zero. _[proposed]_
+
+### Publishing
+
+11. **Create** MUST reserve a `create_work_item` effect, create the work item through the connector with a hidden marker, confirm it with the platform's id and URL, then mark the draft `published` and link it. _[proposed]_
+12. **Create** MUST name the version the owner saw; the factory MUST refuse a stale version. _[proposed]_
+13. A restart or an unknown outcome during `publishing` MUST be reconciled by the marker: the factory MUST NOT create the work item twice, and the draft MUST NOT return to `open` while the outcome is unknown. _[proposed]_
+14. Editing and publishing a draft MUST NOT need Copilot: when a Copilot precondition fails, only the conversation is unavailable, with the reason and the fix. _[proposed]_
+
+## Considered options
+
+- **Drafting with customizations.** Skills, plugins and MCP tools in drafting sessions. Not chosen: customizations reach only BYOC sessions (ADR 0010 rule 8); the owner can revisit this.
+- **Drafting on GitHub's Copilot cloud agent.** Not chosen: an agent task needs a repository and opens pull requests, and the agent doesn't serve Azure DevOps.
+- **Drafts as platform drafts.** Not chosen: GitHub has no issue drafts, and anything created on a platform before **Create** would be a write the owner didn't start (ADR 0011 rule 7).
+- **Read-only repository tools for the drafting session.** Better-grounded drafts. Not chosen: drafting is offline (settled); the snapshot carries the context instead.
+- **The conversation in the event log.** Not chosen: drafts aren't runs, and events carry no transcripts or prompts (ADR 0005).
+- **Resuming the SDK session of an idle draft.** Not chosen: resuming local sessions is unproven, and replaying the stored conversation into a new session needs nothing new.
+- **Offline sessions with no tools, versions in the factory, and one ledger effect on Create.** Chosen.
+
+## Consequences
+
+- **Good:** drafting needs only tool-less sessions, which PR #22 found working inside the factory, so it doesn't wait for the file-tool results of ADR 0013's spike, only for its image and desktop checks.
+- **Good:** nothing reaches a platform before **Create**, and the marker and the ledger make **Create** happen once.
+- **Good:** the owner can still write and publish a work item by hand when Copilot is unavailable.
+- **Cost:** the session sees the snapshot, not the code. Sync must start carrying repository metadata, work-item types, labels or tags, areas, iterations and issue templates (ADR 0015).
+- **Cost:** three new tables, and a stored conversation whose retention ADR 0021 has to set.
+- **Risk:** a hidden instruction in a selected work item can steer the draft. Fencing, neutralization and the owner's reading before **Create** are the mitigations; ADR 0023 reviews them.
+- **Follow-ups:** the [connectors and Azure DevOps design](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) supplies `createWorkItem`, the markers and the drafting vocabulary in sync (Wave 2); ADR 0020 decides the stream that draft events belong to, and ADR 0021 the migration and retention (Wave 3); the `src/server/drafts/` module (proposed) after acceptance.
+
+## Diagrams
+
+- [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [L4 · Draft to published work item](../architecture/diagrams/l4-draft-to-published-work-item.md) · [M3 · Draft states](../architecture/diagrams/m3-draft-states.md)
+
+## References
+
+- [Factory-managed runtime and work-item drafting design](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md)
+- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [GitHub team runs design](../superpowers/specs/2026-11-28-github-team-runs-design.md)
+- PR #20, the portal control room: https://github.com/arolariu/software-factory/pull/20 · PR #22, tool-less sessions and neutralization: https://github.com/arolariu/software-factory/pull/22
