@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { ApiSchemas } from '../../shared/api/schemas.js';
-import { attentionText, pieceStateLabel, reasonText, runStateLabel, usageText, workModeText } from './labels.js';
+import { attentionText, pieceStateLabel, pullStatus, reasonText, runStateLabel, usageText, workModeText } from './labels.js';
 
 it('maps every reason code', () => {
   const reasons = {
@@ -13,6 +13,7 @@ it('maps every reason code', () => {
     COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
     COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
     CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
+    CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
     MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
     MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
     ISSUE_CLOSED: 'The issue is closed.',
@@ -37,8 +38,10 @@ it('falls back to the raw code', () => {
 it('says what a run needs and appends its note', () => {
   const attention = {
     PLAN_INVALID: "The planner couldn't produce a valid plan.",
+    PLAN_UNCHANGED: "Copilot didn't change the plan. Retry planning to ask again.",
     PLANNING_FAILED: 'Planning failed.',
     PLANNER_WAITING: 'The planner is waiting for you on GitHub.',
+    PULL_CLOSED: 'The pull request was closed without merging. Only Stop is left.',
     EFFECT_UNCERTAIN: "Software Factory couldn't confirm a change on GitHub.",
     EFFECT_FAILED: 'GitHub refused a change.',
     PIECES_BLOCKED: 'Every remaining piece needs you.',
@@ -81,4 +84,16 @@ it('labels every run and piece state in sentence case', () => {
   }
   expect([runStateLabel('awaiting_approval'), pieceStateLabel('in_review'), runStateLabel('needs_recovery')])
     .toEqual(['Awaiting your approval', 'In review', 'Needs recovery']);
+});
+
+it('describes a pull request status from the run state and attention code', () => {
+  expect([
+    pullStatus('planning', null),
+    pullStatus('awaiting_approval', null),
+    pullStatus('working', null),
+    pullStatus('ready_for_review', null),
+    pullStatus('completed', null),
+    pullStatus('needs_attention', 'PULL_CLOSED'),
+    pullStatus('needs_attention', 'PLAN_UNCHANGED'),
+  ]).toEqual(['Draft', 'Draft', 'Draft', 'Ready for review', 'Merged', 'Closed', 'Draft']);
 });

@@ -279,3 +279,52 @@ it('does not report a start that finishes after the launcher closes', async () =
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(onStarted).not.toHaveBeenCalled();
 });
+
+it('offers only the planner model for GitHub-managed work and sends no implementer or reviewer', async () => {
+  const bodies: unknown[] = [];
+  const { onStarted } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+    },
+  }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'run-5', state: 'planning' }, { status: 202 });
+  });
+  await configureButton().click();
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (live sessions)' });
+  await expect.element(github).toBeChecked();
+  await expect.element(factory).toBeDisabled();
+  await expect.element(factory).toHaveAccessibleDescription("GitHub doesn't let Software Factory start Copilot cloud sessions yet.");
+  await expect.element(page.getByText("Copilot's work in the pull request uses GitHub's Auto model.")).toBeVisible();
+  expect(page.getByLabelText('Planner effort').query()).toBeNull();
+  expect(page.getByLabelText('Implementer model').query()).toBeNull();
+  expect(page.getByLabelText('Reviewer model').query()).toBeNull();
+  await page.getByLabelText('Planner model').selectOptions('gpt-5');
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-5'));
+  expect(bodies).toEqual([{
+    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
+    workMode: 'github_managed', planner: { model: 'gpt-5' },
+  }]);
+});
+
+it('defaults to the first available work mode when defaults are absent or unavailable', async () => {
+  const bodies: unknown[] = [];
+  const { onStarted } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+    },
+  }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'run-6', state: 'planning' }, { status: 202 });
+  });
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-6'));
+  expect(bodies).toEqual([{
+    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
+    workMode: 'github_managed', planner: { model: 'gpt-5' },
+  }]);
+});

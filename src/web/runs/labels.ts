@@ -25,6 +25,7 @@ const reasons = new Map(Object.entries({
   COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
   COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
   CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
+  CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
   MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
   MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
   ISSUE_CLOSED: 'The issue is closed.',
@@ -39,8 +40,10 @@ const reasons = new Map(Object.entries({
 
 const attention = new Map(Object.entries({
   PLAN_INVALID: "The planner couldn't produce a valid plan.",
+  PLAN_UNCHANGED: "Copilot didn't change the plan. Retry planning to ask again.",
   PLANNING_FAILED: 'Planning failed.',
   PLANNER_WAITING: 'The planner is waiting for you on GitHub.',
+  PULL_CLOSED: 'The pull request was closed without merging. Only Stop is left.',
   EFFECT_UNCERTAIN: "Software Factory couldn't confirm a change on GitHub.",
   EFFECT_FAILED: 'GitHub refused a change.',
   PIECES_BLOCKED: 'Every remaining piece needs you.',
@@ -74,6 +77,14 @@ export function workModeText(mode: string): string {
 export function attentionText(code: string, note: string | null): string {
   const text = attention.get(code) ?? reasonText(code);
   return note ? `${text} ${note}` : text;
+}
+
+export function pullStatus(state: ApiDto<'runDetail'>['run']['state'], attentionCode: string | null):
+  'Draft' | 'Ready for review' | 'Merged' | 'Closed' {
+  if (state === 'completed') return 'Merged';
+  if (state === 'needs_attention' && attentionCode === 'PULL_CLOSED') return 'Closed';
+  if (state === 'ready_for_review') return 'Ready for review';
+  return 'Draft';
 }
 
 // Unmeasured sessions are counted, never shown as zero credits.

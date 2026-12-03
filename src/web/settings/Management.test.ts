@@ -310,7 +310,7 @@ it('saves the team runs mode without a repository list', async () => {
   await expect.element(mode).toHaveValue('off');
   expect(root.querySelector('textarea')).toBeNull();
   expect(root.textContent).not.toContain('Repositories allowed for team runs');
-  await mode.selectOptions('Factory-managed only');
+  await mode.selectOptions('Factory-managed only (no runs until GitHub allows cloud sessions)');
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
   const save = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Save team runs');
   const saves = () => wire.mock.calls.filter(([, init]) => init?.method === 'PUT');

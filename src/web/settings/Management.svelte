@@ -400,7 +400,7 @@
         <label for="team-runs-mode">Team runs</label>
         <select id="team-runs-mode" bind:value={teamRunsMode}>
           <option value="off">Off</option>
-          <option value="factory_managed">Factory-managed only</option>
+          <option value="factory_managed">Factory-managed only (no runs until GitHub allows cloud sessions)</option>
           <option value="all">GitHub-managed and factory-managed</option>
         </select>
         <button class="primary" type="submit" disabled={busy}>Save team runs</button>

@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { problemCode, requestVersion } from '../portal-read.js';
-  import { attentionText, pieceStateLabel, reasonText, runStateLabel, usageText, workModeText } from './labels.js';
+  import { attentionText, pieceStateLabel, pullStatus, reasonText, runStateLabel, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
 
   type Detail = ApiDto<'runDetail'>;
@@ -214,6 +214,13 @@
   </div>
 {/snippet}
 
+{#snippet planDocuments(documents: NonNullable<Plan['documents']>)}
+  <p class="documents">
+    <a href={documents.plan} target="_blank" rel="noreferrer">plan.md</a>
+    <a href={documents.adr} target="_blank" rel="noreferrer">adr.md</a>
+  </p>
+{/snippet}
+
 <div class="run-view">
   {#if loadFailed}
     <div class="problem">
@@ -230,6 +237,10 @@
       <p>{`${workModeText(run.workMode)} · ${runStateLabel(run.state)}`}</p>
       <p class="muted" data-numeric>{usageText(run.usage)}</p>
       {#if run.workMode === 'github_managed'}
+        {#if detail.pull}
+          <a href={detail.pull.url} target="_blank" rel="noreferrer">{`PR #${detail.pull.number}`}</a>
+          <span class="chip">{pullStatus(run.state, detail.attention?.code ?? null)}</span>
+        {/if}
         <p class="muted">{statusAge(detail.observedAt)}</p>
         <a href={run.issueUrl} target="_blank" rel="noreferrer">Open in GitHub</a>
       {/if}
@@ -251,6 +262,10 @@
         <h4 id={`${uid}-plan`}>
           {`Plan v${plan.revision}`}{#if detail.previousPlan}<span class="muted">{` (v${detail.previousPlan.revision}: changes requested)`}</span>{/if}
         </h4>
+        {#if plan.documents}{@render planDocuments(plan.documents)}{/if}
+        {#if plan.outsideFiles}
+          <p class="note">{`This pull request also changes ${plan.outsideFiles} ${plan.outsideFiles === 1 ? 'file' : 'files'} outside the plan documents.`}</p>
+        {/if}
         <p class="plan-summary">{plan.summary}</p>
         <ol class="plan-pieces" aria-labelledby={`${uid}-plan`}>
           {#each plan.pieces as piece (piece.id)}
@@ -289,6 +304,7 @@
     {#if detail.pieces.length}
       <div class="part">
         <h4 id={`${uid}-pieces`}>Pieces</h4>
+        {#if detail.plan?.documents}{@render planDocuments(detail.plan.documents)}{/if}
         <ul class="pieces" aria-labelledby={`${uid}-pieces`}>
           {#each detail.pieces as piece (piece.id)}
             {@const state = piece.label ?? pieceStateLabel(piece.state)}
@@ -302,8 +318,10 @@
               </span>
               <span class="chip">{state}</span>
               {#if piece.blockerNote}<span class="note">{piece.blockerNote}</span>{/if}
+              {#if piece.note}<span class="note">{piece.note}</span>{/if}
               {#if piece.blocker === 'agent_waiting'}
-                {@const url = latestSession(detail.sessions, (session) => session.role === 'implementer' && session.pieceId === piece.id)?.url}
+                {@const url = latestSession(detail.sessions, (session) =>
+                  session.pieceId === piece.id && (run.workMode === 'github_managed' || session.role === 'implementer'))?.url}
                 {#if url}
                   <a class="waiting" href={url} target="_blank" rel="noreferrer" aria-describedby={`${uid}-piece-${piece.id}`}>Copilot is waiting for you</a>
                 {:else}
@@ -410,6 +428,7 @@
   .piece-title { flex: 1 1 14rem; font-weight: 600; }
   .waiting { color: var(--question); font-weight: 600; }
   .live li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .65rem; }
+  .documents { display: flex; flex-wrap: wrap; gap: .75rem; margin-block-end: .35rem; font-size: .86rem; }
   .facts { display: inline-flex; flex-wrap: wrap; gap: .25rem; color: var(--muted); font-size: .86rem; }
   .facts > * + *::before { content: '·' / ''; margin-inline-end: .25rem; }
   .footer { justify-content: space-between; padding-block-start: .55rem; border-block-start: 1px solid var(--line); }

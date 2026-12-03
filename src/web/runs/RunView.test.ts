@@ -420,6 +420,50 @@ it('shows GitHub status age for GitHub-managed runs', async () => {
   await expect.element(page.getByText('Status from GitHub, 1 min ago')).toBeVisible();
 });
 
+it("links a GitHub-managed run's pull request, plan documents, outside-file warning and piece notes", async () => {
+  const documents = {
+    headSha: 'abc123',
+    plan: 'https://github.com/org/repo/blob/abc123/docs/plans/issue-42/plan.md',
+    adr: 'https://github.com/org/repo/blob/abc123/docs/plans/issue-42/adr.md',
+  };
+  show([runDetail({
+    pull: { number: 43, url: 'https://github.com/org/repo/pull/43' },
+    plan: { ...planRevision(1), documents, outsideFiles: 2 },
+    revisionsLeft: 2,
+    actions: { ...settled, approve: available, requestChanges: available, reject: available },
+  }, { state: 'awaiting_approval', workMode: 'github_managed' })]);
+  await expect.element(page.getByRole('link', { name: 'PR #43' })).toHaveAttribute('href', 'https://github.com/org/repo/pull/43');
+  await expect.element(page.getByText('Draft', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'plan.md' })).toHaveAttribute('href', documents.plan);
+  await expect.element(page.getByRole('link', { name: 'adr.md' })).toHaveAttribute('href', documents.adr);
+  await expect.element(page.getByText('This pull request also changes 2 files outside the plan documents.')).toBeVisible();
+});
+
+it('shows plan documents above pieces, piece notes, and links a waiting GitHub-managed reviewer session', async () => {
+  const documents = {
+    headSha: 'abc123',
+    plan: 'https://github.com/org/repo/blob/abc123/docs/plans/issue-42/plan.md',
+    adr: 'https://github.com/org/repo/blob/abc123/docs/plans/issue-42/adr.md',
+  };
+  show([runDetail({
+    pull: { number: 43, url: 'https://github.com/org/repo/pull/43' },
+    plan: { ...planRevision(1, 'approve'), documents, outsideFiles: 0 },
+    pieces: [
+      piece('p1', 'Page cursor encoding', {
+        state: 'in_review', blocker: 'agent_waiting', note: 'The plan documents changed after approval.',
+      }),
+    ],
+    sessions: [
+      session('implementer', 'idle', { id: 'p1-impl', pieceId: 'p1', observedAt: '2026-11-28T10:01:00.000Z', url: task('p1-impl') }),
+      session('reviewer', 'waiting_for_user', { id: 'p1-rev', pieceId: 'p1', observedAt: '2026-11-28T10:05:00.000Z', url: task('p1-rev') }),
+    ],
+  }, { state: 'working', workMode: 'github_managed' })]);
+  await expect.element(page.getByRole('link', { name: 'plan.md' })).toHaveAttribute('href', documents.plan);
+  await expect.element(page.getByRole('link', { name: 'adr.md' })).toHaveAttribute('href', documents.adr);
+  await expect.element(page.getByText('The plan documents changed after approval.')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Copilot is waiting for you' })).toHaveAttribute('href', task('p1-rev'));
+});
+
 it('stops polling when hidden or terminal', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const setVisibility = visible();
