@@ -682,6 +682,40 @@ it('shows freshness in the top bar for Active Sessions, marks Stale on failed re
   expect(target.querySelector('header .freshness')).toBeNull();
 });
 
+it('opens and closes the command palette on Ctrl+K and the search button, and runs page, scope, and check-access commands', async () => {
+  const checked: string[] = [];
+  const uncheckedCatalog = { ...catalog, access: 'unchecked' };
+  show('/settings/skills', undefined, (url, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog, portal] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/access-checks') {
+      const body = String(init?.body ?? '');
+      checked.push(body);
+      return Response.json({ items: body === '{}' ? [uncheckedCatalog, portal] : [catalog, portal] });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(checked).toEqual(['{}']));
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(dialog).toBeVisible();
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  await page.getByRole('button', { name: /Go to a page or repository/ }).click();
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole('option', { name: 'contoso/web-portal' }).click();
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await dialog.getByRole('option', { name: 'Check access to contoso/catalog-api' }).click();
+  await vi.waitFor(() => expect(checked).toEqual(['{}', '{"connectionId":"a"}']));
+
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await dialog.getByRole('option', { name: 'Insights' }).click();
+  await expect.poll(where).toBe('/statistics?repo=rb');
+});
+
 it('keeps a long repository name inside 320 CSS px', async () => {
   await page.viewport(320, 640);
   const name = 'catalog'.repeat(9).slice(0, 60);

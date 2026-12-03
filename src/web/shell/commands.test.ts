@@ -1,0 +1,50 @@
+import { expect, it } from 'vitest';
+import { buildCommands, matchCommands } from './commands.js';
+import type { RailId } from './routes.js';
+import type { Connection } from './scope.js';
+
+const hrefs: Record<RailId, string> = {
+  overview: '/overview', runs: '/active-sessions', issues: '/connections/a/issues?state=open',
+  'pull-requests': '/connections/a/pull-requests?state=active', insights: '/statistics',
+  skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', settings: '/settings',
+};
+
+const catalog: Connection = {
+  id: 'a', repoId: 'ra', name: 'catalog-api', provider: 'github', host: 'github.com',
+  repositoryUrl: 'https://github.com/contoso/catalog-api', accountLabel: 'me', state: 'connected', access: 'unchecked',
+};
+const portal: Connection = {
+  ...catalog, id: 'b:1', repoId: 'rb', name: 'web-portal', repositoryUrl: 'https://github.com/contoso/web-portal', access: 'checked',
+};
+
+it('builds pages, repositories, and actions in order, marking the current scope and unchecked repositories', () => {
+  const commands = buildCommands({ hrefs, connections: [catalog, portal], scope: 'rb' });
+  expect(commands.map(({ id, group, detail }) => [id, group, detail])).toEqual([
+    ['page:overview', 'Pages', null],
+    ['page:runs', 'Pages', null],
+    ['page:issues', 'Pages', null],
+    ['page:pull-requests', 'Pages', null],
+    ['page:insights', 'Pages', null],
+    ['page:skills', 'Pages', null],
+    ['page:mcp-servers', 'Pages', null],
+    ['page:settings', 'Pages', null],
+    ['scope:all', 'Repositories', null],
+    ['scope:a', 'Repositories', null],
+    ['scope:b:1', 'Repositories', 'Current'],
+    ['check:a', 'Actions', null],
+    ['connect', 'Actions', null],
+  ]);
+
+  const underAll = buildCommands({ hrefs, connections: null, scope: null });
+  expect(underAll.find(({ id }) => id === 'scope:all')?.detail).toBe('Current');
+  expect(underAll.filter(({ group }) => group === 'Actions').map(({ id }) => id)).toEqual(['connect']);
+});
+
+it('matches and ranks commands by prefix, word prefix, keywords, and order', () => {
+  const commands = buildCommands({ hrefs, connections: [catalog, portal], scope: null });
+  expect(matchCommands(commands, '   ')).toEqual(commands);
+  expect(matchCommands(commands, 'ins')[0]?.id).toBe('page:insights');
+  expect(matchCommands(commands, 'web portal').map(({ id }) => id)).toEqual(['scope:b:1']);
+  expect(matchCommands(commands, 'statistics').map(({ id }) => id)).toEqual(['page:insights']);
+  expect(matchCommands(commands, 'zzz')).toEqual([]);
+});

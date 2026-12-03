@@ -36,4 +36,11 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await page.keyboard.press('Escape');
   await expect(rail).toBeHidden();
   await expect(menu).toBeFocused();
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.goto('/overview');
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('combobox', { name: 'Go to a page or repository' })).toBeFocused();
+  await page.keyboard.type('ins');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/statistics$/);
 });

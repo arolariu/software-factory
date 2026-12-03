@@ -236,6 +236,8 @@ src/web/**
 !src/web/type-floor.test.ts
 !src/web/shell/
 src/web/shell/**
+!src/web/shell/CommandPalette.svelte
+!src/web/shell/CommandPalette.test.ts
 !src/web/shell/Coverage.svelte
 !src/web/shell/Coverage.test.ts
 !src/web/shell/Freshness.svelte
@@ -248,6 +250,8 @@ src/web/shell/**
 !src/web/shell/TopBar.svelte
 !src/web/shell/access.test.ts
 !src/web/shell/access.ts
+!src/web/shell/commands.test.ts
+!src/web/shell/commands.ts
 !src/web/shell/context.ts
 !src/web/shell/freshness.test.ts
 !src/web/shell/freshness.ts

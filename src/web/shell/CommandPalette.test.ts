@@ -1,0 +1,87 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import CommandPalette from './CommandPalette.svelte';
+import type { Command } from './commands.js';
+import '../portal.css';
+
+let target: HTMLDivElement;
+let app: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  target.remove();
+});
+
+const commands: Command[] = [
+  { id: 'page:overview', group: 'Pages', label: 'Overview', detail: null, keywords: '', action: { kind: 'navigate', href: '/overview' } },
+  { id: 'page:insights', group: 'Pages', label: 'Insights', detail: null, keywords: 'statistics', action: { kind: 'navigate', href: '/statistics' } },
+  { id: 'scope:all', group: 'Repositories', label: 'All repositories', detail: 'Current', keywords: '', action: { kind: 'scope', repoId: null } },
+  { id: 'connect', group: 'Actions', label: 'Connect a repository', detail: null, keywords: '', action: { kind: 'navigate', href: '/settings' } },
+];
+
+function show(open = true) {
+  const onRun = vi.fn();
+  app = mount(CommandPalette, { target, props: { open, commands, onRun } });
+  return onRun;
+}
+
+it('focuses the input, lists groups, filters with status announcement, and tracks aria-activedescendant', async () => {
+  show(true);
+  const input = page.getByRole('combobox', { name: 'Go to a page or repository' });
+  await expect.element(input).toHaveFocus();
+  await expect.element(page.getByRole('group', { name: 'Pages' })).toBeVisible();
+  await expect.element(page.getByRole('group', { name: 'Repositories' })).toBeVisible();
+  await expect.element(page.getByRole('group', { name: 'Actions' })).toBeVisible();
+  await expect.element(page.getByRole('status')).toHaveTextContent('4 results');
+  const firstId = input.element().getAttribute('aria-activedescendant');
+  expect(firstId).toBeTruthy();
+  expect(document.getElementById(firstId!)?.textContent).toContain('Overview');
+  expect(document.getElementById(firstId!)?.getAttribute('aria-selected')).toBe('true');
+
+  await userEvent.type(input, 'ins');
+  await expect.element(page.getByRole('status')).toHaveTextContent('1 result');
+  const filteredId = input.element().getAttribute('aria-activedescendant');
+  expect(document.getElementById(filteredId!)?.textContent).toContain('Insights');
+
+  await userEvent.clear(input);
+  await userEvent.type(input, 'zzz');
+  await expect.element(page.getByRole('status')).toHaveTextContent('No results');
+  expect(input.element().getAttribute('aria-activedescendant')).toBeNull();
+});
+
+it('runs the second command with ArrowDown and Enter, and runs on click', async () => {
+  const onRun = show(true);
+  const input = page.getByRole('combobox', { name: 'Go to a page or repository' });
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  expect(onRun).toHaveBeenCalledExactlyOnceWith(commands[1]);
+  await expect.element(page.getByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+
+  await unmount(app!);
+  const onRun2 = show(true);
+  await page.getByRole('option', { name: 'Connect a repository' }).click();
+  expect(onRun2).toHaveBeenCalledExactlyOnceWith(commands[3]);
+});
+
+it('closes on Escape and restores focus', async () => {
+  const trigger = document.createElement('button');
+  trigger.textContent = 'Trigger';
+  document.body.append(trigger);
+  trigger.focus();
+  try {
+    show(true);
+    await expect.element(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    trigger.remove();
+  }
+});

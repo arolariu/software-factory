@@ -1,0 +1,144 @@
+<script lang="ts">
+  import { icons } from './icons.js';
+  import { matchCommands, type Command } from './commands.js';
+
+  let { open = $bindable(false), commands, onRun }: {
+    open?: boolean;
+    commands: readonly Command[];
+    onRun: (command: Command) => void;
+  } = $props();
+
+  const uid = $props.id();
+  const groupOrder: readonly Command['group'][] = ['Pages', 'Repositories', 'Actions'];
+  let dialog: HTMLDialogElement;
+  let input: HTMLInputElement;
+  let query = $state('');
+  let activeIndex = $state(0);
+  let previousFocus: HTMLElement | null = null;
+
+  const matched = $derived(matchCommands(commands, query));
+  const grouped = $derived.by(() => {
+    const buckets = new Map<Command['group'], { command: Command; index: number }[]>();
+    for (const group of groupOrder) buckets.set(group, []);
+    let index = 0;
+    for (const group of groupOrder) {
+      const entries = matched.filter((command) => command.group === group);
+      if (entries.length) {
+        buckets.set(group, entries.map((command) => ({ command, index: index++ })));
+      }
+    }
+    return groupOrder
+      .map((name) => ({ name, items: buckets.get(name) ?? [] }))
+      .filter(({ items }) => items.length > 0);
+  });
+  const ordered = $derived(grouped.flatMap(({ items }) => items.map(({ command }) => command)));
+  const activeCommand = $derived(ordered[activeIndex]);
+  const optionId = (index: number) => `${uid}-opt-${index}`;
+  const statusText = $derived(
+    ordered.length === 0 ? 'No results' : ordered.length === 1 ? '1 result' : `${ordered.length} results`,
+  );
+
+  $effect(() => {
+    void query;
+    activeIndex = 0;
+  });
+
+  $effect(() => {
+    if (open) {
+      if (!dialog.open) {
+        previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        query = '';
+        activeIndex = 0;
+        dialog.showModal();
+      }
+      input.focus();
+    } else if (dialog.open) {
+      dialog.close();
+      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+      previousFocus = null;
+    }
+  });
+
+  function run(command: Command) {
+    open = false;
+    onRun(command);
+  }
+
+  function onInputKey(event: KeyboardEvent) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (ordered.length) activeIndex = (activeIndex + 1) % ordered.length;
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (ordered.length) activeIndex = (activeIndex - 1 + ordered.length) % ordered.length;
+    } else if (event.key === 'Enter' && activeCommand) {
+      event.preventDefault();
+      run(activeCommand);
+    }
+  }
+</script>
+
+<dialog bind:this={dialog} aria-label="Command palette"
+  oncancel={(event) => { event.preventDefault(); open = false; }}
+  onclick={(event) => { if (event.target === dialog) open = false; }}>
+  <div class="frame">
+    <div class="search-row">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.search} vector-effect="non-scaling-stroke" /></svg>
+      <input bind:this={input} type="text" autocomplete="off" spellcheck="false"
+        aria-label="Go to a page or repository"
+        placeholder="Go to a page or repository…"
+        role="combobox"
+        aria-expanded="true"
+        aria-controls={`${uid}-list`}
+        aria-autocomplete="list"
+        aria-activedescendant={activeCommand ? optionId(activeIndex) : undefined}
+        bind:value={query}
+        onkeydown={onInputKey} />
+    </div>
+    <p class="status muted" role="status">{statusText}</p>
+    <div class="list" id={`${uid}-list`} role="listbox" aria-label="Commands">
+      {#each grouped as { name, items } (name)}
+        <div class="group" role="group" aria-labelledby={`${uid}-group-${name}`}>
+          <p class="group-label" id={`${uid}-group-${name}`}>{name}</p>
+          {#each items as { command, index } (command.id)}
+            <button type="button" class="item" id={optionId(index)} role="option" tabindex="-1"
+              aria-selected={index === activeIndex}
+              onmousemove={() => { activeIndex = index; }}
+              onclick={() => run(command)}>
+              <span class="label">{command.label}</span>
+              {#if command.detail}<span class="detail muted">{command.detail}</span>{/if}
+            </button>
+          {/each}
+        </div>
+      {/each}
+    </div>
+  </div>
+</dialog>
+
+<style>
+  dialog {
+    inline-size: min(560px, calc(100vw - 16px));
+    max-block-size: min(520px, 80vh);
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 20%, transparent);
+  }
+  dialog::backdrop { background: color-mix(in srgb, var(--ink) 18%, transparent); }
+  .frame { display: flex; flex-direction: column; max-block-size: min(520px, 80vh); }
+  .search-row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-end: 1px solid var(--line); }
+  .search-row svg { flex: none; inline-size: 16px; block-size: 16px; color: var(--muted); }
+  .search-row input { flex: 1; min-inline-size: 0; border: 0; padding: var(--space-1) 0; background: transparent; font-size: var(--text-body); }
+  .search-row input:focus-visible { outline: none; }
+  .status { margin: 0; padding: var(--space-1) var(--space-4); border-block-end: 1px solid var(--line); background: var(--quiet); font-size: var(--text-label); }
+  .list { overflow-y: auto; padding: var(--space-2); }
+  .group + .group { margin-block-start: var(--space-2); padding-block-start: var(--space-2); border-block-start: 1px solid var(--line); }
+  .group-label { margin: 0; padding: var(--space-1) var(--space-3); color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
+  .item { display: flex; inline-size: 100%; align-items: center; justify-content: space-between; gap: var(--space-3); min-block-size: var(--control); padding: var(--space-1) var(--space-3); border: 0; border-radius: var(--radius); background: transparent; color: var(--ink); font-weight: 400; text-align: start; cursor: pointer; }
+  .item:hover { background: var(--selection); }
+  .item[aria-selected='true'] { background: var(--selection); color: var(--action-hover); font-weight: 600; }
+  .label { min-inline-size: 0; overflow-wrap: anywhere; }
+  .detail { flex: none; font-size: var(--text-label); }
+</style>

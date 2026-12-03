@@ -9,11 +9,14 @@
   import Rail from './shell/Rail.svelte';
   import ScopePicker from './shell/ScopePicker.svelte';
   import TopBar from './shell/TopBar.svelte';
+  import CommandPalette from './shell/CommandPalette.svelte';
   import Freshness from './shell/Freshness.svelte';
   import { accessProblem } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
+  import { buildCommands, type Command } from './shell/commands.js';
   import { provideShell } from './shell/context.js';
   import type { Freshness as FreshnessState } from './shell/freshness.js';
+  import { icons } from './shell/icons.js';
   import { createNavigation } from './shell/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, scopeStorageKey, type Connection } from './shell/scope.js';
@@ -44,9 +47,11 @@
   let build = $state<ApiDto<'build'> | null>(null);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
+  let paletteOpen = $state(false);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
+  const commands = $derived(buildCommands({ hrefs, connections, scope }));
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
   let menu = $state<HTMLButtonElement>();
@@ -120,6 +125,21 @@
     if (hash && pathname === location.pathname && search === location.search) return;
     event.preventDefault();
     navigation.go(`${pathname}${search}${hash}`);
+  }
+
+  function runCommand(command: Command) {
+    switch (command.action.kind) {
+      case 'navigate': navigation.go(command.action.href); break;
+      case 'scope': setScope(command.action.repoId); break;
+      case 'check-access': void checkAccess(command.action.connectionId); break;
+    }
+  }
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.code === 'KeyK' || event.key.toLowerCase() === 'k')) {
+      event.preventDefault();
+      paletteOpen = !paletteOpen;
+    }
   }
 
   function closeRail() {
@@ -205,7 +225,7 @@
   });
 </script>
 
-<svelte:window onpopstate={() => { unknownRepository = false; }} />
+<svelte:window onpopstate={() => { unknownRepository = false; }} onkeydown={onWindowKeydown} />
 <svelte:document onclick={intercept} onfocusin={followFocus} />
 
 <div class="shell">
@@ -214,11 +234,18 @@
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
       <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess} />
+      <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
+        onclick={() => { paletteOpen = true; }}>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.search} vector-effect="non-scaling-stroke" /></svg>
+        <span class="search-label">Go to a page or repository…</span>
+        <kbd>Ctrl K</kbd>
+      </button>
     {/snippet}
     {#snippet end()}
       <Freshness {freshness} />
     {/snippet}
   </TopBar>
+  <CommandPalette bind:open={paletteOpen} {commands} onRun={runCommand} />
   <main id="workspace" tabindex="-1" bind:this={main}>
     {#if unknownRepository}
       <p class="notice" role="status">That link's repository isn't one of your connections, so all repositories are shown.</p>
@@ -246,6 +273,26 @@
   main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
   main:focus { outline: none; }
   main > .notice { margin-block-end: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); }
+  .palette-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-inline-size: 0;
+    max-inline-size: min(260px, 100%);
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .palette-trigger svg { flex: none; inline-size: 16px; block-size: 16px; }
+  .search-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .palette-trigger kbd {
+    flex: none;
+    padding: 1px var(--space-1);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--quiet);
+    color: var(--muted);
+    font: var(--text-label)/1.2 var(--mono);
+  }
   @media (max-width: 767.98px) {
     .shell { grid-template-columns: minmax(0, 1fr); }
     main { grid-column: 1; }
