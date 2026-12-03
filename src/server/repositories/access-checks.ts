@@ -5,8 +5,9 @@ import type { RepositoryAccess } from './provider.js';
 
 type Connection = ApiDto<'connections'>['items'][number];
 
-// A connection checked this recently isn't checked again unless it's named.
-export const recentCheck = 5 * 60_000;
+// A connection checked this recently isn't checked again unless it's named. Four minutes leaves a one-minute margin
+// inside the 15-minute access window when tabs check every 10 minutes.
+export const recentCheck = 4 * 60_000;
 
 export interface AccessCheckPorts {
   connections(requester: Requester): ApiDto<'connections'>;
@@ -16,11 +17,17 @@ export interface AccessCheckPorts {
   deny(id: string, requester: Requester, generation: number): void;
   recordVerification(id: string, requester: Requester, generation: number): void;
   now?: () => number;
+  onError?: (error: unknown, connectionId: string) => void;
 }
+
+const logUnexpected = (error: unknown, connectionId: string) => {
+  console.error(`Access check failed for ${connectionId}: ${error instanceof Error ? error.message : 'unexpected error'}`);
+};
 
 export function createAccessChecks(ports: AccessCheckPorts):
   (requester: Requester, connectionId: string | null) => Promise<ApiDto<'connections'>> {
-  const { now = Date.now } = ports;
+  const { now = Date.now, onError = logUnexpected } = ports;
+  const inFlight = new Map<string, Promise<void>>();
 
   function due(requester: Requester, items: Connection[]) {
     const at = now();
@@ -32,17 +39,32 @@ export function createAccessChecks(ports: AccessCheckPorts):
     }).map(({ id }) => id);
   }
 
-  // Records the outcome against the generation the check resolved. Any failure but a denial leaves the connection as it was.
-  async function check(id: string, requester: Requester) {
-    const connection = ports.resolve(id, requester);
-    if (!connection) return;
+  // Records the outcome against the generation the check resolved. Expected ApiFailure errors leave the connection as it was
+  // (or deny it on ACCESS_DENIED); unexpected errors are logged and also leave it as it was.
+  async function runCheck(id: string, requester: Requester) {
+    let connection: RepositoryAccess | undefined;
     try {
+      connection = ports.resolve(id, requester);
+      if (!connection) return;
       await ports.verify(connection, requester);
     } catch (error) {
-      if (error instanceof ApiFailure && error.code === 'ACCESS_DENIED') ports.deny(id, requester, connection.generation);
+      if (error instanceof ApiFailure) {
+        if (connection && error.code === 'ACCESS_DENIED') ports.deny(id, requester, connection.generation);
+        return;
+      }
+      onError(error, id);
       return;
     }
     ports.recordVerification(id, requester, connection.generation);
+  }
+
+  function check(id: string, requester: Requester) {
+    const key = `${requester.id}\0${id}`;
+    const running = inFlight.get(key);
+    if (running) return running;
+    const task = runCheck(id, requester).finally(() => { inFlight.delete(key); });
+    inFlight.set(key, task);
+    return task;
   }
 
   return async (requester, connectionId) => {

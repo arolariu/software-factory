@@ -126,21 +126,22 @@ it("follows the workbench's own view links", async () => {
 });
 
 it.each([
-  ['/overview', 'Overview', "The Overview isn't here yet",
+  ['/overview', 'Overview', "What needs you, what's moving and what it cost", "The Overview isn't here yet",
     "It will show what needs you, what's moving and what it cost, once runs are tracked across repositories. Until then, Runs lists the sessions that need you, and Insights shows outcomes and credits.",
     [['Runs', '/active-sessions'], ['Insights', '/statistics']]],
-  ['/settings/skills', 'Skills', "Skills aren't available yet",
+  ['/settings/skills', 'Skills', 'Instance skills for runs on your own compute', "Skills aren't available yet",
     "The skill store, where you'll keep the skills that runs on your own compute receive, isn't on this instance yet.",
     [['Settings', '/settings']]],
-  ['/settings/mcp-servers', 'MCP servers', "MCP servers aren't available yet",
+  ['/settings/mcp-servers', 'MCP servers', 'Instance tool servers for runs on your own compute', "MCP servers aren't available yet",
     "The MCP server store, where you'll keep the tool servers that runs on your own compute receive, isn't on this instance yet.",
     [['Settings', '/settings']]],
-  ['/nowhere', 'Page not found', "There's no page at this address", 'Check the link, or choose a page from the rail.',
+  ['/nowhere', 'Page not found', 'This address has no page', "There's no page at this address", 'Check the link, or choose a page from the rail.',
     [['Issues', '/']]],
-] as const)('shows the placeholders and the missing page (%s)', async (path, title, heading, text, links) => {
+] as const)('shows the placeholders and the missing page (%s)', async (path, title, context, heading, text, links) => {
   show(path);
   const workspace = page.getByRole('main');
   await expect.element(workspace.getByRole('heading', { level: 1 })).toHaveTextContent(title);
+  await expect.element(workspace.getByText(context, { exact: true })).toBeVisible();
   await expect.element(workspace.getByText(heading, { exact: true })).toBeVisible();
   await expect.element(workspace.getByText(text, { exact: true })).toBeVisible();
   expect(workspace.getByRole('link').elements().map((link) => [link.textContent?.trim(), link.getAttribute('href')])).toEqual(links);
@@ -501,6 +502,64 @@ it('stays usable signed out', async () => {
   expect(picker().getByRole('link').elements().map((link) => link.textContent?.trim())).toEqual(['Connect a repository']);
   expect(page.getByText(unknownRepository).elements()).toEqual([]);
   expect(where()).toBe('/statistics?repo=x');
+});
+
+it('stays usable when reading connections fails without 401', async () => {
+  show('/statistics?repo=x', undefined, () => new Response(null, { status: 503 }));
+  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  await expect.element(picker()).toBeVisible();
+  expect(picker().getByRole('button').elements().map((button) => button.textContent?.trim())).toEqual(['All repositories']);
+  expect(picker().getByRole('link').elements().map((link) => link.textContent?.trim())).toEqual(['Connect a repository']);
+  expect(page.getByText(unknownRepository).elements()).toEqual([]);
+  expect(where()).toBe('/statistics?repo=x');
+});
+
+it('clears the unknown-repository notice on scope change and same-page Back', async () => {
+  show('/statistics?repo=ra', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
+  // Navigate to an unknown ?repo= on the same page.
+  const link = document.createElement('a');
+  link.href = '/statistics?repo=nope';
+  target.append(link);
+  link.click();
+  link.remove();
+  await expect.element(page.getByText(unknownRepository, { exact: true })).toBeVisible();
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  expect(page.getByText(unknownRepository).elements()).toEqual([]);
+  // Return to an unknown ?repo=, then go Back to the earlier valid entry.
+  const link2 = document.createElement('a');
+  link2.href = '/statistics?repo=nope';
+  target.append(link2);
+  link2.click();
+  link2.remove();
+  await expect.element(page.getByText(unknownRepository, { exact: true })).toBeVisible();
+  history.back();
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  expect(page.getByText(unknownRepository).elements()).toEqual([]);
+});
+
+it('closes the narrow-window rail across the 768px breakpoint and restores focus to Menu on same-page Back', async () => {
+  await page.viewport(700, 720);
+  show('/statistics?repo=ra', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/statistics?repo=rb');
+  const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
+  const overview = page.getByRole('link', { name: 'Overview', includeHidden: true });
+  await menu.click();
+  await expect.element(overview).toHaveFocus();
+  history.back();
+  await expect.poll(where).toBe('/statistics?repo=ra');
+  await expect.element(overview).not.toBeVisible();
+  await expect.element(menu).toHaveFocus();
+  await menu.click();
+  await expect.element(menu).toHaveAttribute('aria-expanded', 'true');
+  await page.viewport(768, 720);
+  await expect.element(menu).toHaveAttribute('aria-expanded', 'false');
+  await page.viewport(700, 720);
+  await expect.element(overview).not.toBeVisible();
 });
 
 it('keeps a long repository name inside 320 CSS px', async () => {

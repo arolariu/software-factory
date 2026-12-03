@@ -101,14 +101,58 @@ it('checks connections concurrently', async () => {
 
 it("keeps checking the others when a connection can't be resolved", async () => {
   const { ports, verified, checkAccess } = world([listed('d', 'unchecked')]);
-  const resolve = ports.resolve.getMockImplementation()!;
-  ports.resolve.mockImplementation((id) => {
-    if (id === 'b') throw new Error('Unreadable connection');
-    return id === 'c' ? undefined : resolve(id);
-  });
-  const answer = await checkAccess(requester, null);
-  expect(verified()).toEqual(['d']);
-  expect(ports.recordVerification).toHaveBeenCalledExactlyOnceWith('d', requester, 1);
-  expect(ports.deny).not.toHaveBeenCalled();
-  expect(answer.items.map(({ access }) => access)).toEqual(['checked', 'unchecked', 'unchecked', 'checked']);
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const resolve = ports.resolve.getMockImplementation()!;
+    ports.resolve.mockImplementation((id) => {
+      if (id === 'b') throw new Error('Unreadable connection');
+      return id === 'c' ? undefined : resolve(id);
+    });
+    const answer = await checkAccess(requester, null);
+    expect(verified()).toEqual(['d']);
+    expect(ports.recordVerification).toHaveBeenCalledExactlyOnceWith('d', requester, 1);
+    expect(ports.deny).not.toHaveBeenCalled();
+    expect(logged).toHaveBeenCalledExactlyOnceWith('Access check failed for b: Unreadable connection');
+    expect(answer.items.map(({ access }) => access)).toEqual(['checked', 'unchecked', 'unchecked', 'checked']);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+it('logs unexpected verification failures and skips logging ApiFailure errors', async () => {
+  const { ports, checkAccess } = world();
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    ports.verify.mockImplementation(async ({ id }) => {
+      if (id === 'b') throw 'string failure';
+      throw new ApiFailure('PROVIDER_ERROR');
+    });
+    await checkAccess(requester, null);
+    expect(logged).toHaveBeenCalledExactlyOnceWith('Access check failed for b: unexpected error');
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+it('shares an in-flight check when two calls overlap on the same connection', async () => {
+  const { ports, checkAccess } = world();
+  let finish!: () => void;
+  ports.verify.mockImplementation(() => new Promise((resolve) => { finish = () => resolve(undefined); }));
+  const first = checkAccess(requester, 'b');
+  const second = checkAccess(requester, 'b');
+  await vi.waitFor(() => expect(ports.verify).toHaveBeenCalledTimes(1));
+  finish();
+  const [one, two] = await Promise.all([first, second]);
+  expect(ports.verify).toHaveBeenCalledTimes(1);
+  expect(ports.recordVerification).toHaveBeenCalledTimes(1);
+  expect(one.items.find(({ id }) => id === 'b')?.access).toBe('checked');
+  expect(two.items.find(({ id }) => id === 'b')?.access).toBe('checked');
+});
+
+it('treats checks at exactly 4 minutes as due and under 4 minutes as recent', async () => {
+  const { ports, verified, checkAccess } = world();
+  const checkedAt: Record<string, number> = { a: 1_800_000 - (4 * minute - 1), b: 1_800_000 - 4 * minute, c: 1_800_000 - 2 * minute };
+  ports.checkedAt.mockImplementation((id) => checkedAt[id] ?? null);
+  await checkAccess(requester, null);
+  expect(verified()).toEqual(['b']);
 });

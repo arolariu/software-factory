@@ -168,8 +168,9 @@ it('moves with the arrow keys, and closes on Escape or a click outside', async (
 it('offers Reconnect for a connection that needs authorization, and shows Removing', async () => {
   show({ connections: [{ ...catalog, state: 'needs_auth' }, { ...portal, state: 'removing' }, imports] });
   await open();
-  const reconnect = dialog().getByRole('link', { name: 'Reconnect', exact: true });
+  const reconnect = dialog().getByRole('link', { name: 'Reconnect contoso/catalog-api', exact: true });
   await expect.element(reconnect).toHaveAttribute('href', '/settings');
+  expect(reconnect.element().textContent?.trim()).toBe('Reconnect');
   expect(reconnect.element().closest('li')?.textContent).toContain('contoso/catalog-api');
   expect(names('link')).toEqual(['Reconnect', 'Connect a repository']);
   const removing = dialog().getByText('Removing', { exact: true });

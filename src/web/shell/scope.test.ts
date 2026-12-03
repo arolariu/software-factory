@@ -24,6 +24,7 @@ it.each([
   ['keeps the remembered repository until connections are known', '/statistics', undefined, 'gone', null, 'gone', false],
   ['follows an encoded workbench path while narrowed', '/connections/b%3A1/issues', undefined, 'ra', connections, 'rb', false],
   ['follows a workbench path over the repository its link requests', '/connections/b%3A1/issues', 'ra', null, connections, 'rb', false],
+  ['follows a listed workbench path over an unknown ?repo=', '/connections/b%3A1/issues', 'nope', null, connections, 'rb', false],
   ['keeps All on a workbench path', '/connections/b%3A1/issues', undefined, null, connections, null, false],
   ["doesn't follow a workbench path to a connection that isn't listed", '/connections/gone/issues', undefined, 'ra', connections, 'ra', false],
   ['narrows to a listed ?repo= over the remembered repository', '/statistics', 'rb', 'ra', connections, 'rb', false],

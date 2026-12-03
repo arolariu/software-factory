@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { ApiDto } from '../shared/api/schemas.js';
   import ActiveSessions from './ActiveSessions.svelte';
   import Statistics from './Statistics.svelte';
@@ -60,6 +60,7 @@
   }
 
   function setScope(repoId: string | null) {
+    unknownRepository = false;
     remember(repoId);
     const entry = { scope: repoId };
     const { view, scoped } = route;
@@ -99,10 +100,14 @@
   });
 
   // A navigation closes the narrow-window rail; recording the scope on the current entry isn't one.
+  // If focus was inside the closing rail and the page isn't remounting, move it back to Menu instead of body.
   $effect(() => {
     void address;
     void navigation.visit;
-    railOpen = false;
+    if (untrack(() => railOpen)) {
+      railOpen = false;
+      if (document.activeElement instanceof Element && document.activeElement.closest('#rail')) menu?.focus();
+    }
   });
 
   $effect(() => {
@@ -130,6 +135,9 @@
 
   onMount(() => {
     const controller = new AbortController();
+    const wide = matchMedia('(min-width: 768px)');
+    const syncWide = () => { if (wide.matches) railOpen = false; };
+    wide.addEventListener('change', syncWide);
     fetch('/api/build', { signal: controller.signal })
       .then(async (response) => { if (response.ok) build = await response.json(); })
       .catch(() => {});
@@ -141,12 +149,14 @@
       })
       .catch(() => {});
     return () => {
+      wide.removeEventListener('change', syncWide);
       controller.abort();
       navigation.dispose();
     };
   });
 </script>
 
+<svelte:window onpopstate={() => { unknownRepository = false; }} />
 <svelte:document onclick={intercept} onfocusin={followFocus} />
 
 <div class="shell">

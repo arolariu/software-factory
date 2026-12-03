@@ -85,7 +85,7 @@
         <li>
           {@render option(connection)}
           {#if connection.state === 'needs_auth'}
-            <a class="state" href="/settings">Reconnect</a>
+            <a class="state" href="/settings" aria-label={`Reconnect ${repositoryLabel(connection)}`}>Reconnect</a>
           {:else if connection.state === 'removing'}
             <span class="state removing">Removing</span>
           {/if}
