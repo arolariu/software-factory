@@ -1,8 +1,15 @@
 ---
-status: proposed
+status: superseded
+date: 2026-11-29
+supersedes: []
+superseded_by: ["0010"]
+amends: []
+amended_by: []
 ---
 
 # GitHub runs: GitHub-managed or factory-managed Copilot work
+
+> **Superseded on 2026-11-29 by [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md).** Factory-managed work is now local Copilot sessions on the factory host, not cloud sessions created through the SDK, which the SDK refuses (PR #22). GitHub-managed work is redesigned in ADR 0012 (planned). This record's limits (1 to 6 pieces, up to 3 at once, up to 2 review rounds, up to 3 plan revisions) carry over as BYOC defaults (ADR 0019, planned). The text below is unchanged.
 
 For repositories on GitHub, Software Factory never runs repository code itself. Every agent runs on GitHub-hosted Copilot under the requester's Copilot license, and pushes only to its own branch. A run's implementation work gets done in one of two ways, chosen per run. This choice is the run's **work mode**:
 
