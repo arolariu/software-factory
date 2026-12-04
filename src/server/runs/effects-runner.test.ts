@@ -4,7 +4,7 @@ import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
-import { createEffectsRunner, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
+import { copilotReviewSubject, createEffectsRunner, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
 import { createFakePorts, seedRun, type FakePull } from './fake-ports.js';
 import { createGitHubPort } from './github/github-port.js';
 import { createGitHubRest } from './github/rest.js';
@@ -339,6 +339,49 @@ it("reconciles a GitHub-managed comment by its marker on the run's pull request"
   expect(ports.state.comments).toEqual([expect.objectContaining({ id: '9001', issueNumber: 50 })]);
 });
 
+it('reconciles one native Copilot review request by pull request and head SHA', async () => {
+  const { ctx, runner, ports, store, run, clock, find } = fixture('github_managed');
+  ports.state.pulls.push(draftPull(50));
+  store.setPull(run.id, { number: 50, url: 'https://github.com/org/repo/pull/50', headSha: 'abc' });
+  const pulled = { ...ctx, run: store.run(run.id)! };
+  const subject = copilotReviewSubject(50, 'abc');
+  const input = { pieceId: 'p1', kind: 'request_copilot_review', subject } as const;
+  const act = vi.fn(async () => {
+    const requested = await ports.github.requestCopilotReview({ pullNumber: 50 });
+    return requested.status === 'pending' || requested.status === 'already_pending'
+      ? requested.providerRef
+      : Promise.reject(new ApiFailure('PROVIDER_ERROR'));
+  });
+
+  ports.fault('github.requestCopilotReview', 'lose');
+  await expect(runner.perform(pulled, input, act)).resolves.toMatchObject({ status: 'uncertain' });
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(pulled)).resolves.toEqual([]);
+  expect(find('request_copilot_review', subject)).toMatchObject({
+    state: 'confirmed', providerRef: 'RR_fake_1', attempts: 1,
+  });
+  await expect(runner.perform(pulled, input, act)).resolves.toEqual({ status: 'confirmed', ref: 'RR_fake_1' });
+  expect(act).toHaveBeenCalledOnce();
+  expect(ports.state.copilotReviews).toEqual([
+    expect.objectContaining({ pullNumber: 50, headSha: 'abc', state: 'pending' }),
+  ]);
+  expect(copilotReviewSubject(50, 'def')).not.toBe(subject);
+});
+
+it('releases an uncertain native review request when no review exists for its head', async () => {
+  const { ctx, runner, ports, clock, find } = fixture('github_managed');
+  const subject = copilotReviewSubject(50, 'abc');
+  const input = { pieceId: 'p1', kind: 'request_copilot_review', subject } as const;
+  ports.fault('github.requestCopilotReview', 'refuse', 'PROVIDER_ERROR');
+  await runner.perform(ctx, input, async () => {
+    const requested = await ports.github.requestCopilotReview({ pullNumber: 50 });
+    throw new Error(`Unexpected ${requested.status}`);
+  });
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx)).resolves.toEqual([]);
+  expect(find('request_copilot_review', subject)).toMatchObject({ state: 'reserved', attempts: 1, providerRef: null });
+});
+
 it('leaves an uncertain comment unresolved until a complete search of the comments since its reservation settles it', async () => {
   const { ctx, runner, ports, clock, run, find } = fixture();
   const input = { pieceId: null, kind: 'post_comment', subject: 'comment:plan' } as const;
@@ -619,6 +662,8 @@ it('names no piece for run-wide GitHub-managed subjects', () => {
   expect(describeEffect({ kind: 'post_comment', subject: 'mention:revise:2', pieceId: null })).toBe('post comment');
   expect(describeEffect({ kind: 'mark_ready', subject: 'ready:12', pieceId: null })).toBe('mark the pull request ready for review');
   expect(describeEffect({ kind: 'merge_pull', subject: 'merge:12:abc', pieceId: null })).toBe('merge the pull request');
+  expect(describeEffect({ kind: 'request_copilot_review', subject: 'copilot-review:12:abc', pieceId: 'p1' }))
+    .toBe('request a Copilot code review for piece p1');
 });
 
 it('reconciles an uncertain merge_pull effect against pull.merged', async () => {

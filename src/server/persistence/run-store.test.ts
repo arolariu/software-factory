@@ -474,7 +474,9 @@ it('numbers review attempts per piece', () => {
   const first = store.addRound({ runId, pieceId: 'p1', headSha: 'abc', reviewerSession: reviewer.id });
   expect(first).toEqual({
     runId, pieceId: 'p1', attempt: 1, headSha: 'abc', reviewerSession: reviewer.id, state: 'reviewing', counted: false,
-    verdict: null, commentId: null, followUpRef: null, createdAt: 1_000, updatedAt: 1_000,
+    verdict: null, commentId: null, followUpRef: null, apiReviewStatus: null, apiReviewHeadSha: null,
+    apiReviewProviderRef: null, apiReviewRequestedAt: null, apiReviewCompletedAt: null, apiReviewReason: null,
+    apiReviewFindingCount: null, createdAt: 1_000, updatedAt: 1_000,
   });
 
   clock.now = 2_000;
@@ -484,10 +486,17 @@ it('numbers review attempts per piece', () => {
   };
   const posted = { state: 'followed_up', counted: true, verdict, commentId: 'IC_1', followUpRef: 'IC_2' } as const;
   store.updateRound(runId, 'p1', 1, posted);
+  const apiReview = {
+    apiReviewStatus: 'completed', apiReviewHeadSha: 'abc', apiReviewProviderRef: 'RR_1', apiReviewRequestedAt: 1_100,
+    apiReviewCompletedAt: 1_900, apiReviewReason: null, apiReviewFindingCount: 1,
+  } as const;
+  store.updateRound(runId, 'p1', 1, apiReview);
   const second = store.addRound({ runId, pieceId: 'p1', headSha: 'def', reviewerSession: reviewer.id });
   store.updateRound(runId, 'p1', 2, { state: 'discarded' });
   expect(store.addRound({ runId, pieceId: 'p2', headSha: 'abc', reviewerSession: reviewer.id }).attempt).toBe(1);
-  expect(store.rounds(runId, 'p1')).toEqual([{ ...first, ...posted, updatedAt: 2_000 }, { ...second, attempt: 2, state: 'discarded' }]);
+  expect(store.rounds(runId, 'p1')).toEqual([
+    { ...first, ...posted, ...apiReview, updatedAt: 2_000 }, { ...second, attempt: 2, state: 'discarded' },
+  ]);
 });
 
 it('clips activity labels to 200 characters', () => {

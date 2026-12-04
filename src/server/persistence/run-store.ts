@@ -18,7 +18,9 @@ export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordina
 export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
   | 'readMarker' | 'turnEndedAt' | 'active' | 'usageSource' | 'usage'>>;
 export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId'>;
-export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'>>;
+export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'
+  | 'apiReviewStatus' | 'apiReviewHeadSha' | 'apiReviewProviderRef' | 'apiReviewRequestedAt' | 'apiReviewCompletedAt'
+  | 'apiReviewReason' | 'apiReviewFindingCount'>>;
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
 export type RunDefaults = ApiDto<'runDefaults'>;
 
@@ -55,6 +57,9 @@ type SessionRow = {
 type RoundRow = {
   run_id: string; piece_id: string; attempt: number; head_sha: string; reviewer_session: string; state: RoundRecord['state'];
   counted: number; verdict_json: string | null; comment_id: string | null; follow_up_ref: string | null;
+  api_review_status: RoundRecord['apiReviewStatus']; api_review_head_sha: string | null;
+  api_review_provider_ref: string | null; api_review_requested_at: number | null; api_review_completed_at: number | null;
+  api_review_reason: string | null; api_review_finding_count: number | null;
   created_at: number; updated_at: number;
 };
 type ActivityRow = { id: number; run_id: string; piece_id: string | null; kind: ActivityKind; label: string; occurred_at: number };
@@ -106,7 +111,11 @@ const toRound = (row: RoundRow): RoundRecord => ({
   runId: row.run_id, pieceId: row.piece_id, attempt: row.attempt, headSha: row.head_sha, reviewerSession: row.reviewer_session,
   state: row.state, counted: row.counted === 1,
   verdict: row.verdict_json === null ? null : JSON.parse(row.verdict_json) as Verdict,
-  commentId: row.comment_id, followUpRef: row.follow_up_ref, createdAt: row.created_at, updatedAt: row.updated_at,
+  commentId: row.comment_id, followUpRef: row.follow_up_ref, apiReviewStatus: row.api_review_status,
+  apiReviewHeadSha: row.api_review_head_sha, apiReviewProviderRef: row.api_review_provider_ref,
+  apiReviewRequestedAt: row.api_review_requested_at, apiReviewCompletedAt: row.api_review_completed_at,
+  apiReviewReason: row.api_review_reason, apiReviewFindingCount: row.api_review_finding_count,
+  createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const toActivity = (row: ActivityRow): ActivityRecord => ({
   id: row.id, runId: row.run_id, pieceId: row.piece_id, kind: row.kind, label: row.label, occurredAt: row.occurred_at,
@@ -179,7 +188,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     SELECT @runId,@pieceId,coalesce(max(attempt),0)+1,@headSha,@reviewerSession,'reviewing',0,@at,@at
       FROM run_review_rounds WHERE run_id=@runId AND piece_id=@pieceId
     RETURNING *`);
-  const writeRound = db.prepare(`UPDATE run_review_rounds SET state=?,counted=?,verdict_json=?,comment_id=?,follow_up_ref=?,updated_at=?
+  const writeRound = db.prepare(`UPDATE run_review_rounds SET state=?,counted=?,verdict_json=?,comment_id=?,follow_up_ref=?,
+    api_review_status=?,api_review_head_sha=?,api_review_provider_ref=?,api_review_requested_at=?,api_review_completed_at=?,
+    api_review_reason=?,api_review_finding_count=?,updated_at=?
     WHERE run_id=? AND piece_id=? AND attempt=?`);
   const insertActivity = db.prepare('INSERT INTO run_activity (run_id,piece_id,kind,label,occurred_at) VALUES (?,?,?,?,?)');
   const activityRows = db.prepare<[string, number], ActivityRow>('SELECT * FROM run_activity WHERE run_id=? ORDER BY id DESC LIMIT ?');
@@ -271,7 +282,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (!row) return;
     const next = { ...toRound(row), ...patch };
     writeRound.run(next.state, Number(next.counted), next.verdict === null ? null : JSON.stringify(next.verdict), next.commentId,
-      next.followUpRef, now(), runId, pieceId, attempt);
+      next.followUpRef, next.apiReviewStatus, next.apiReviewHeadSha, next.apiReviewProviderRef, next.apiReviewRequestedAt,
+      next.apiReviewCompletedAt, next.apiReviewReason, next.apiReviewFindingCount, now(), runId, pieceId, attempt);
   });
 
   return {

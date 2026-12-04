@@ -55,12 +55,14 @@ const doneLabels: Record<EffectKind, string> = {
   create_session: 'Started a session', resume_session: 'Resumed a session', create_issue: 'Created an issue',
   link_sub_issue: 'Linked a sub-issue', add_dependency: 'Added a dependency', post_comment: 'Posted a comment',
   assign_copilot: 'Assigned Copilot', unassign_copilot: 'Unassigned Copilot', approve_workflow_run: 'Approved a workflow run',
+  request_copilot_review: 'Scheduled a Copilot code review',
   mark_ready: 'Marked the pull request ready for review', merge_pull: 'Merged the pull request',
 };
 const actions: Record<EffectKind, string> = {
   create_session: 'create session', resume_session: 'resume session', create_issue: 'create issue',
   link_sub_issue: 'link sub-issue', add_dependency: 'add dependency', post_comment: 'post comment',
   assign_copilot: 'assign Copilot', unassign_copilot: 'unassign Copilot', approve_workflow_run: 'approve workflow run',
+  request_copilot_review: 'request a Copilot code review',
   mark_ready: 'mark the pull request ready for review', merge_pull: 'merge the pull request',
 };
 
@@ -75,6 +77,9 @@ export function describeEffect(effect: Named): string {
   const piece = pieceOf(effect);
   return piece === null ? actions[effect.kind] : `${actions[effect.kind]} for piece ${piece}`;
 }
+
+export const copilotReviewSubject = (pullNumber: number, headSha: string) =>
+  `copilot-review:${pullNumber}:${headSha}`;
 
 export function refusal(effect: Named, code: string): string {
   return `Refused: ${describeEffect(effect)} (${code})`;
@@ -132,6 +137,16 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       return await copilotAssigned(github, run.parentIssueNumber) ? null : 'unassigned';
     case 'approve_workflow_run':
       return (await github.workflowRuns(second)).some((candidate) => candidate.id === first && isHeldRun(candidate)) ? null : first;
+    case 'request_copilot_review': {
+      const pullNumber = Number(first);
+      if (!Number.isSafeInteger(pullNumber) || pullNumber < 1 || prefix !== 'copilot-review' || !second) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      const observed = await github.observeCopilotReview({ pullNumber, headSha: second, providerRef: effect.providerRef });
+      if (observed.status === 'completed' || observed.status === 'pending') return observed.providerRef ?? 'pending';
+      if (observed.status === 'absent') return null;
+      throw new ApiFailure('PROVIDER_ERROR');
+    }
     case 'mark_ready':
       return (await github.pull(Number(first)))?.draft === false ? 'ready' : null;
     case 'merge_pull':

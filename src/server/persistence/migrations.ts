@@ -23,6 +23,7 @@ const migrations: readonly Migration[] = [
   { version: 12, sql: readMigration('./012-capability-stores.sql') },
   { version: 13, sql: readMigration('./013-run-merge-effect.sql') },
   { version: 14, sql: readMigration('./014-piece-retry-guidance-and-skip.sql') },
+  { version: 15, sql: readMigration('./20261204210000-runs-copilot-api-review.sql') },
 ];
 
 const requiredTables = [

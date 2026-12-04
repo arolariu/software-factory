@@ -254,6 +254,95 @@ it('reports whether Copilot can be assigned in the repository', async () => {
   });
 });
 
+it('requests native Copilot code review with the 2026 API and normalizes request outcomes', async () => {
+  const { fetcher, port } = github(
+    Response.json({ node_id: 'RR_new', state: 'PENDING' }, { status: 201 }),
+    new Response(null, { status: 409 }),
+    Response.json({ failure_reason: 'NO_QUOTA' }, { status: 422 }),
+    Response.json({ failure_reason: 'ACTOR_FLAGGED' }, { status: 403 }),
+    Response.json({ failure_reason: 'RATE_LIMITED' }, { status: 429, headers: { 'retry-after': '7' } }),
+    Response.json({ message: 'You have exceeded a secondary rate limit.' }, {
+      status: 403, headers: { 'retry-after': '11' },
+    }),
+    Response.json({ message: 'Unavailable' }, { status: 503 }),
+    Response.json({ node_id: 42, state: 'COMPLETE' }, { status: 201 }),
+  );
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'pending', providerRef: 'RR_new' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({
+    status: 'already_pending', providerRef: 'pending',
+  });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'NO_QUOTA' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'ACTOR_FLAGGED' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({
+    status: 'retry', reason: 'RATE_LIMITED', retryAfter: 7,
+  });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({
+    status: 'retry', reason: 'RATE_LIMITED', retryAfter: 11,
+  });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({
+    status: 'retry', reason: 'PROVIDER_ERROR', retryAfter: 60,
+  });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
+  expect(sent(fetcher)[0]).toEqual({
+    method: 'POST', url: `${repo}/pulls/15/copilot-code-review`,
+  });
+  expect(fetcher.mock.calls[0]?.[1]?.body).toBeUndefined();
+  expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-GitHub-Api-Version': '2026-03-10' });
+});
+
+it('observes only a completed Copilot review and its findings on the captured head', async () => {
+  const { fetcher, port } = github(
+    Response.json([
+      { id: 71, node_id: 'RR_old', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'old-head' },
+      { id: 72, node_id: 'RR_current', state: 'CHANGES_REQUESTED', is_copilot_code_review: true, commit_id: 'abc123' },
+      { id: 73, node_id: 'RR_human', state: 'COMMENTED', is_copilot_code_review: false, commit_id: 'abc123' },
+    ]),
+    Response.json([
+      {
+        id: 81, pull_request_review_id: 72, path: 'src/page.ts', line: 12, original_line: 9, commit_id: 'abc123',
+        body: 'Decode exactly once.', is_copilot_code_review: true, copilot_code_review_severity: 'high',
+      },
+      {
+        id: 82, pull_request_review_id: 72, path: 'src/old.ts', line: null, original_line: 5, commit_id: 'old-head',
+        body: 'Old finding.', is_copilot_code_review: true, copilot_code_review_severity: 'low',
+      },
+      {
+        id: 83, pull_request_review_id: 73, path: 'src/human.ts', line: 4, original_line: 4, commit_id: 'abc123',
+        body: 'Human finding.', is_copilot_code_review: false, copilot_code_review_severity: null,
+      },
+    ]),
+  );
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc123', providerRef: 'RR_current' }))
+    .resolves.toEqual({
+      status: 'completed', headSha: 'abc123', providerRef: 'RR_current',
+      findings: [{
+        severity: 'high', path: 'src/page.ts', line: 12, summary: 'Decode exactly once.',
+        suggestion: 'Address the Copilot code review finding.',
+      }],
+    });
+  expect(sent(fetcher).map(({ method, url }) => [method, url])).toEqual([
+    ['GET', `${repo}/pulls/15/reviews?per_page=100`],
+    ['GET', `${repo}/pulls/15/comments?per_page=100`],
+  ]);
+  expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-GitHub-Api-Version': '2026-03-10' });
+});
+
+it('normalizes pending, absent, stale-head and malformed Copilot review observations', async () => {
+  const pending = { id: 71, node_id: 'RR_pending', state: 'PENDING', is_copilot_code_review: true, commit_id: null };
+  const wrongHead = { id: 72, node_id: 'RR_done', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'old' };
+  const { port } = github(
+    Response.json([pending]), Response.json([]), Response.json([wrongHead]), Response.json([{ id: 'not-a-number' }]),
+  );
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_pending' }))
+    .resolves.toEqual({ status: 'pending', headSha: 'abc', providerRef: 'RR_pending' });
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_missing' }))
+    .resolves.toEqual({ status: 'absent', headSha: 'abc', providerRef: 'RR_missing' });
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .resolves.toEqual({ status: 'absent', headSha: 'abc', providerRef: null });
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_pending' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
+});
+
 it('reads a pull request and returns null when it is missing', async () => {
   const { fetcher, port } = github(
     Response.json(pull),

@@ -86,6 +86,28 @@ it('keeps a single Copilot assignee with the assignment it was given last', asyn
   expect(state.issues[0]).toMatchObject({ assigneeLogins: ['bob'], assignment: null });
 });
 
+it('schedules one native Copilot review per pull head and observes its completion', async () => {
+  const { github, copilot, state, calls } = createFakePorts();
+  state.pulls.push(pull);
+  const first = await github.requestCopilotReview({ pullNumber: 61 });
+  if (!('providerRef' in first)) throw new Error(`Unexpected review request result: ${first.status}`);
+  await expect(github.requestCopilotReview({ pullNumber: 61 })).resolves.toEqual({
+    status: 'already_pending', providerRef: 'pending',
+  });
+  await expect(github.observeCopilotReview({ pullNumber: 61, headSha: 'abc', providerRef: first.providerRef }))
+    .resolves.toEqual({ status: 'pending', headSha: 'abc', providerRef: 'RR_fake_1' });
+  const findings = [{
+    severity: 'medium', path: 'src/page.ts', line: 12, summary: 'Decode once', suggestion: 'Use one decode',
+  }] as const;
+  copilot.completeReview(61, 'abc', [...findings]);
+  await expect(github.observeCopilotReview({ pullNumber: 61, headSha: 'abc', providerRef: first.providerRef }))
+    .resolves.toEqual({ status: 'completed', headSha: 'abc', providerRef: 'RR_fake_1', findings });
+  expect(state.copilotReviews).toHaveLength(1);
+  expect(calls.filter((call) => call.includes('CopilotReview'))).toEqual([
+    'github.requestCopilotReview', 'github.requestCopilotReview', 'github.observeCopilotReview', 'github.observeCopilotReview',
+  ]);
+});
+
 it("holds a hung call until the call's signal, or else the state's signal, aborts", async () => {
   const { github, sessions, state, fault } = createFakePorts();
   fault('sessions.readTurn', 'hang');
