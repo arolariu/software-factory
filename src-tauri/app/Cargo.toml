@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "software-factory"
+path = "src/main.rs"
+
 [dependencies]
 bytes.workspace = true
 cookie.workspace = true

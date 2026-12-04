@@ -55,7 +55,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .setup(|app| {
             let stage_dir = std::env::var_os("FACTORY_DESKTOP_STAGE")
                 .map(PathBuf::from)
-                .unwrap_or(app.path().resource_dir()?);
+                .unwrap_or(app.path().resource_dir()?.join("runtime"));
             let data_dir = app.path().app_data_dir()?;
             let github_client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
             let binding = app.state::<adapter::DesktopAdapter>().start(

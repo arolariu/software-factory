@@ -13,7 +13,16 @@ fn configuration_exposes_no_window_before_readiness_or_native_permissions() {
         config["bundle"]["windows"]["nsis"]["installMode"],
         "currentUser"
     );
+    assert_eq!(config["bundle"]["active"], true);
+    assert_eq!(config["bundle"]["targets"], serde_json::json!(["nsis"]));
     assert_eq!(config["app"]["security"]["freezePrototype"], true);
+
+    let package: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.package.conf.json")).unwrap();
+    assert_eq!(
+        package["bundle"]["resources"]["../target/desktop-resources"],
+        "runtime"
+    );
 
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../capabilities/desktop-minimal.json")).unwrap();

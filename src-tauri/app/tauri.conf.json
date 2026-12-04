@@ -3,6 +3,9 @@
   "productName": "Software Factory",
   "version": "0.1.0",
   "identifier": "dev.arolariu.softwarefactory",
+  "build": {
+    "frontendDist": "empty-frontend"
+  },
   "app": {
     "windows": [],
     "security": {
@@ -10,7 +13,7 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
     "targets": ["nsis"],
     "publisher": "arolariu",
     "shortDescription": "A portal for one owner to coordinate Copilot work.",
