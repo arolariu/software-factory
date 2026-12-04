@@ -601,3 +601,29 @@ it('reads and saves run defaults', async () => {
   expect(runs.saveDefaults).toHaveBeenCalledOnce();
   expect((await app.inject('/api/copilot/run-defaults')).statusCode).toBe(401);
 });
+
+it('serves run refresh, live PR details, and merge routes with auth and CSRF', async () => {
+  const base = runFixtures();
+  const detail = base.detail();
+  const refresh = vi.fn(() => detail);
+  const pull = vi.fn(() => ({ pull: null }));
+  const merge = vi.fn(() => ({ statusCode: 200 as const, detail }));
+  const app = await server({ ...fixtures(), runs: { ...base, refresh, pull, merge } });
+
+  expect((await app.inject({ method: 'POST', url: '/api/runs/run%3A1/refresh', headers })).statusCode).toBe(200);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(requester, 'run:1');
+
+  expect((await app.inject({ url: '/api/runs/run%3A1/pull', headers: { cookie } })).json()).toEqual({ pull: null });
+  expect(pull).toHaveBeenCalledExactlyOnceWith(requester, 'run:1');
+
+  const mergePayload = { requestId: 'merge-1', method: 'squash', expectedHeadSha: 'abc123' };
+  const merged = await app.inject({ method: 'POST', url: '/api/runs/run%3A1/merge', headers, payload: mergePayload });
+  expect(merged.statusCode).toBe(200);
+  expect(merge).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', mergePayload);
+
+  // Stale head SHA surfaces 409 PULL_HEAD_CHANGED
+  merge.mockImplementationOnce(() => { throw new ApiFailure('PULL_HEAD_CHANGED'); });
+  const stale = await app.inject({ method: 'POST', url: '/api/runs/run%3A1/merge', headers, payload: mergePayload });
+  expect(stale.statusCode).toBe(409);
+  expect(stale.json()).toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+});

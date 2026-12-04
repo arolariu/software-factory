@@ -88,6 +88,29 @@ const planRevision = object({
   decision: nullable(names('approve', 'request_changes', 'reject')), feedback: nullable(text),
   documents: nullable(object({ headSha: nonempty, plan: url, adr: url })), outsideFiles: nullable(count),
 });
+const planRevisionDetail = object({
+  ...planRevision.properties,
+  decidedAt: nullable(at),
+  createdAt: at,
+});
+const pendingItem = object({
+  id: nonempty,
+  kind: names('decision', 'action'),
+  type: names(
+    'plan_approval', 'merge_ready', 'question', 'checks_approval', 'deployment_approval',
+    'retry_planning', 'retry_piece', 'retry_review', 'recheck', 'reconnect', 'runs_disabled', 'pull_closed',
+  ),
+  label: nonempty,
+  detail: text,
+  pieceId: nullable(id),
+  pieceOrdinal: nullable(count),
+  since: at,
+  actionLabel: nonempty,
+  externalUrl: nullable(url),
+});
+const runStage = names('plan', 'approve', 'build', 'review', 'merge', 'held', 'done');
+const checkState = names('awaiting_approval', 'none', 'pending', 'passed', 'failed');
+const pullState = names('draft', 'ready', 'merged', 'closed');
 const runUsage = object({ aiCredits: nullable(credits), premiumRequests: nullable(credits), unmeasuredSessions: count });
 // A run's pieces counted by state; a state no piece is in may be left out.
 const pieceCounts = Type.Partial(
@@ -97,6 +120,26 @@ const pieceCounts = Type.Partial(
 const runRow = object({
   runId: id, workItemKey: id, title: text, issueUrl: url, state: runState, workMode, pieceCounts, liveSessions: count,
   usage: object({ measured: nullable(credits), unmeasuredSessions: count }), updatedAt: at,
+});
+const controlRoomRun = object({
+  runId: id, connectionId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
+  state: runState, workMode, stage: runStage,
+  attention: nullable(object({ code: reasonCode, note: nullable(text) })),
+  pendingItems: Type.Array(pendingItem),
+  pull: nullable(object({ number: count, url, status: pullState })),
+  pieces: Type.Array(object({
+    id, ordinal: count, title: text, state: pieceState, blocker: nullable(pieceBlocker),
+    checks: nullable(checkState), checkCounts: nullable(object({ passed: count, total: count })),
+    round: count, openFindings: nullable(count),
+  })),
+  liveSessions: count,
+  plannerModel: modelName,
+  usage: object({ measured: nullable(credits), unmeasuredSessions: count, premiumRequests: nullable(credits) }),
+  hasFailedChecks: Type.Boolean(),
+  usedAllReviewRounds: Type.Boolean(),
+  planRevisions: count,
+  createdAt: at,
+  updatedAt: at,
 });
 const sessionRole = names('planner', 'implementer', 'reviewer');
 const sessionOwner = Type.Union([
@@ -254,6 +297,12 @@ export const ApiSchemas = {
   ]),
   confirmed: object({ confirmed: Type.Literal(true) }),
   closeIssue: object({ confirmed: Type.Literal(true), expectedRevision: Type.Optional(id) }),
+  createIssue: object({
+    title: Type.String({ minLength: 1, maxLength: 256 }),
+    body: Type.Optional(Type.String({ maxLength: 65536 })),
+    labels: Type.Optional(Type.Array(nonempty, { maxItems: 20 })),
+  }),
+  issueCreated: object({ issue: issueRow }),
   taskAccepted: object({ taskId: id, state: Type.Literal('queued') }),
   operationAccepted: object({ operationId: id }),
   issueClosed: object({ issue: object({ ...issueRow.properties, state: Type.Literal('closed') }) }),
@@ -271,15 +320,54 @@ export const ApiSchemas = {
     planner: Type.Optional(modelChoice), implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice) }),
   runAccepted: object({ runId: id, state: Type.Literal('planning') }),
   runQuery: object({ state: Type.Literal('active'), ...pagination }),
+  runsOverviewQuery: object({
+    days: Type.Optional(names('7', '30')),
+    range: Type.Optional(names('1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y')),
+  }),
   runs: page(runRow),
+  runsOverview: object({
+    days: count,
+    range: Type.Optional(names('1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y')),
+    repositories: Type.Array(object({ id, connectionId: id, name: nonempty, provider })),
+    unchecked: Type.Array(withheld),
+    runs: Type.Array(controlRoomRun),
+    summary: object({
+      runsInFlight: count,
+      activeSessions: count,
+      needsYouRuns: count,
+      needsYouHasDecision: Type.Boolean(),
+      oldestWaitAt: nullable(at),
+      prsOpened: count,
+      prsMerged: count,
+      prsClosedUnmerged: count,
+      credits: object({ measured: nullable(credits), unmeasuredSessions: count, premiumRequests: nullable(credits) }),
+      medianCreditsPerMergedPr: object({ value: nullable(credits), sampleSize: count }),
+      dailyCredits: Type.Array(object({
+        date: nonempty, credits: nullable(credits), unmeasuredSessions: count, partial: Type.Boolean(),
+      })),
+      dailyRunsInFlight: Type.Array(object({ date: Type.String({ format: 'date' }), count })),
+      models: Type.Array(object({
+        model: modelName, role: sessionRole, source: names('chosen', 'provider'),
+        credits: nullable(credits), sessions: count, unmeasuredSessions: count,
+      })),
+      friction: object({
+        usedAllReviewRounds: count, failedChecks: count, agentQuestions: count,
+        planRevisionsRequested: count, strayChanges: count, retries: count,
+      }),
+    }),
+  }),
   runDetail: object({
     run: runRow,
     pull: nullable(object({ number: count, url })),
+    meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
     planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     implementer: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     reviewer: object({ model: modelName, reasoningEffort: nullable(nonempty), sameFamily: Type.Boolean() }),
     attention: nullable(object({ code: reasonCode, note: nullable(text) })),
-    plan: nullable(planRevision), previousPlan: nullable(planRevision), revisionsLeft: count,
+    pendingItems: Type.Optional(Type.Array(pendingItem)),
+    plan: nullable(planRevision), previousPlan: nullable(planRevision),
+    revisions: Type.Optional(Type.Array(planRevisionDetail)),
+    revisionsLeft: count,
     pieces: Type.Array(object({
       id, ordinal: count, title: text, state: pieceState, blocker: nullable(pieceBlocker), dependsOn: Type.Array(id),
       label: nullable(text), issue: nullable(object({ number: count, url })),
@@ -308,7 +396,7 @@ export const ApiSchemas = {
       usage: nullable(object({ source: names('tasks_api', 'sdk'), aiCredits: nullable(credits), premiumRequests: nullable(credits) })),
     })),
     actions: object({ approve: availability, requestChanges: availability, reject: availability,
-      retryPlanning: availability, recheck: availability, stop: availability }),
+      retryPlanning: availability, recheck: availability, merge: Type.Optional(availability), stop: availability }),
     activity: Type.Array(object({ at, kind: id, label: text, pieceId: nullable(id) })),
     observedAt: nullable(at),
   }),
@@ -322,6 +410,35 @@ export const ApiSchemas = {
     object({ requestId: id, action: names('retry_planning', 'recheck') }),
     object({ requestId: id, action: names('retry_review', 'retry_piece'), pieceId: id }),
   ]),
+  mergeRun: object({ requestId: id, method: Type.Enum(['squash', 'merge', 'rebase']), expectedHeadSha: nonempty }),
+  runPull: object({
+    pull: nullable(object({
+      number: count,
+      url,
+      title: text,
+      state: names('open', 'closed'),
+      draft: Type.Boolean(),
+      merged: Type.Boolean(),
+      mergeable: nullable(Type.Boolean()),
+      mergeableState: nullable(text),
+      headRef: nonempty,
+      baseRef: nonempty,
+      headSha: nonempty,
+      additions: nullable(count),
+      deletions: nullable(count),
+      changedFiles: nullable(count),
+      files: Type.Array(object({ path: nonempty, previousPath: nullable(nonempty) })),
+      filesComplete: Type.Boolean(),
+      checks: object({
+        passed: count,
+        failed: count,
+        pending: count,
+        total: count,
+        items: Type.Array(object({ name: text, status: nonempty, conclusion: nullable(text), url: nullable(url) })),
+      }),
+      documents: object({ plan: nullable(Type.String()), adr: nullable(Type.String()) }),
+    })),
+  }),
   runDefaults: runDefaultsBody,
 } as const;
 

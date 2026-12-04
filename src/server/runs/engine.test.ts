@@ -884,6 +884,120 @@ it('advances the generation past an unknown piece effect, blocking only that pie
   expect(ports.calls.filter((call) => call === 'github.issue')).toHaveLength(2);
 });
 
+it('deduplicates safe worker failure notes and supports immediate refreshRun', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  let failCount = 2;
+  const planningPhase = vi.fn<Phase>(async () => {
+    if (failCount-- > 0) throw new ApiFailure('PROVIDER_ERROR');
+  });
+  const { engine, store, clock, run } = fixture({ planning: planningPhase });
+  await engine.runNext();
+  clock.now += pollMs.waiting;
+  await engine.runNext();
+  // Two identical failures produce one deduplicated activity note.
+  const notes = store.activity(run.id, 10).filter(({ kind }) => kind === 'note');
+  expect(notes.map(({ label }) => label)).toEqual(['GitHub status check failed (PROVIDER_ERROR); retrying automatically']);
+
+  // refreshRun advances immediately even before nextPollAt arrives.
+  store.schedule(run.id, clock.now + 60_000);
+  await engine.refreshRun(run.id);
+  expect(planningPhase).toHaveBeenCalledTimes(3);
+  expect(log).toHaveBeenCalledTimes(2);
+});
+
+it('merges a ready_for_review pull request through the ledger, guards stale sha, retries refusals, and reconciles uncertain merges', async () => {
+  const { db, clock, store, effects, ports, engine, run: factory } = fixture({ githubWatch });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const headSha = ports.state.pulls[0]!.headSha;
+  store.setPull(gh.id, { number: pullNumber, url: ports.state.pulls[0]!.url, headSha });
+  store.transition(gh.id, ['planning'], 'ready_for_review');
+
+  // 1. Stale head SHA fails with PULL_HEAD_CHANGED and writes no receipt or merge.
+  await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-stale', method: 'squash', expectedHeadSha: 'wrong-sha' }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  expect(ports.state.pulls[0]!.merged).toBe(false);
+
+  // 2. Refused merge records a note, stays ready_for_review, and a retry on the SAME headSha succeeds.
+  ports.fault('github.mergePull', 'refuse', 'INVALID_REQUEST');
+  await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-refuse', method: 'squash', expectedHeadSha: headSha }))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(store.run(gh.id)?.state).toBe('ready_for_review');
+  expect(effects.find(gh.id, 'merge_pull', `merge:${pullNumber}:${headSha}`)?.state).toBe('failed');
+
+  // 3. Uncertain merge enters needs_recovery and blocks duplicate PUT /merge until Recheck reconciles.
+  ports.fault('github.mergePull', 'lose');
+  await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-uncertain', method: 'squash', expectedHeadSha: headSha }))
+    .resolves.toEqual({ status: 'uncertain' });
+  expect(store.run(gh.id)).toMatchObject({ state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN' });
+  expect(ports.state.pulls[0]!.merged).toBe(true);
+  // Replay of same requestId returns uncertain without hitting GitHub again.
+  const callsBeforeReplay = ports.calls.length;
+  await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-uncertain', method: 'squash', expectedHeadSha: headSha }))
+    .resolves.toEqual({ status: 'uncertain' });
+  expect(ports.calls.length).toBe(callsBeforeReplay);
+
+  // Recheck reconciles merge_pull -> confirmed and githubWatch moves run to completed!
+  clock.now += reconcileDelayMs;
+  store.resume(gh.id);
+  await engine.refreshRun(gh.id);
+  expect(effects.find(gh.id, 'merge_pull', `merge:${pullNumber}:${headSha}`)?.state).toBe('confirmed');
+  expect(store.run(gh.id)?.state).toBe('completed');
+
+  // 4. Clean one-shot merge on a fresh ready_for_review draft PR marks ready and completes immediately.
+  const gh2 = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 42 });
+  const { pullNumber: pr2 } = ports.copilot.openPull({ closes: 42, files: { 'a.ts': '1' } });
+  const pull2 = ports.state.pulls.find((p) => p.number === pr2)!;
+  store.setPull(gh2.id, { number: pr2, url: pull2.url, headSha: pull2.headSha });
+  store.transition(gh2.id, ['planning'], 'ready_for_review');
+  await expect(engine.mergeRun('alice', gh2.id, { requestId: 'm-ok', method: 'rebase', expectedHeadSha: pull2.headSha }))
+    .resolves.toEqual({ status: 'merged' });
+  expect(pull2.draft).toBe(false);
+  expect(pull2.merged).toBe(true);
+  expect(store.run(gh2.id)?.state).toBe('completed');
+  // Replaying confirmed requestId returns merged without calling GitHub.
+  const callsAfter = ports.calls.length;
+  await expect(engine.mergeRun('alice', gh2.id, { requestId: 'm-ok', method: 'rebase', expectedHeadSha: pull2.headSha }))
+    .resolves.toEqual({ status: 'merged' });
+  expect(ports.calls.length).toBe(callsAfter);
+});
+
+it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck within reconcileDelayMs during merge', async () => {
+  const { db, clock, store, ports, open, engine, run: factory } = fixture({ githubWatch });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'a.ts': '1' } });
+  const pull = ports.state.pulls[0]!;
+  pull.draft = false;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(gh.id, ['planning'], 'ready_for_review');
+
+  // 1. Rate-limited merge throws RATE_LIMITED (429), not 202 deferred
+  ports.fault('github.mergePull', 'rate_limit');
+  await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-rate', method: 'squash', expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 5 });
+
+  // 2. Early Recheck within reconcileDelayMs keeps run in needs_recovery instead of reverting to ready_for_review
+  ports.fault('github.mergePull', 'refuse', 'PROVIDER_ERROR');
+  await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-early', method: 'squash', expectedHeadSha: pull.headSha }))
+    .resolves.toEqual({ status: 'uncertain' });
+  clock.now += 2_000;
+  store.resume(gh.id);
+  await engine.refreshRun(gh.id);
+  expect(store.run(gh.id)).toMatchObject({ state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN' });
+
+  // 3. RunAccessLost during merge transitions to needs_auth and throws typed ApiFailure (not raw RunAccessLost -> 500)
+  clock.now += reconcileDelayMs;
+  store.resume(gh.id);
+  await engine.refreshRun(gh.id);
+  expect(store.run(gh.id)?.state).toBe('ready_for_review');
+  open.mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
+  await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-auth', method: 'squash', expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  expect(store.run(gh.id)).toMatchObject({ state: 'needs_auth', attentionCode: 'REAUTH_REQUIRED' });
+});
+
 it('unblocks a piece once a later tick confirms its effect', async () => {
   const { engine, store, effects, ports, clock, run } = fixture();
   work(store, run.id, ['implementing', 'filed']);

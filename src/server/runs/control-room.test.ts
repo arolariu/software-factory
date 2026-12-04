@@ -1,0 +1,249 @@
+import SQLite from 'better-sqlite3';
+import Value from 'typebox/value';
+import { afterEach, expect, it } from 'vitest';
+import { ApiSchemas } from '../../shared/api/schemas.js';
+import { migrate } from '../persistence/migrations.js';
+import { createRunEffects } from '../persistence/run-effects.js';
+import { createRunStore, type NewRun, type NewSession } from '../persistence/run-store.js';
+import { pieceNotes } from './github-managed/pieces.js';
+import { createRunReads } from './reads.js';
+import { runPendingItems, runPullStatus, runStage } from './control-room.js';
+import type { Plan } from './types.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+const alice = { id: 'alice' };
+const cursorKey = new Uint8Array(32).fill(5);
+const plan: Plan = {
+  summary: 'Ship cursor pagination.',
+  pieces: [
+    { id: 'p1', title: 'Encode cursor', scope: 'cursor codec', acceptanceChecks: ['unit tests'], dependsOn: [] },
+    { id: 'p2', title: 'Update UI list', scope: 'list paging', acceptanceChecks: ['browser tests'], dependsOn: ['p1'] },
+  ],
+};
+const dayMs = 86_400_000;
+const baseTime = Date.parse('2026-12-03T12:00:00.000Z');
+
+const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
+  requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+  copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'catalog-api', providerRepoId: '7', defaultBranch: 'main',
+  requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issue), parentIssueNumber: issue,
+  title: `Issue ${issue}`, issueUrl: `https://github.com/org/catalog-api/issues/${issue}`, workMode: 'github_managed',
+  planner: { model: 'claude-sonnet-5', reasoningEffort: 'medium' }, implementer: { model: 'gpt-5', reasoningEffort: null },
+  reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
+  ...patch,
+});
+
+const newSession = (runId: string, pieceId: string | null, role: 'planner' | 'implementer' | 'reviewer', model: string): NewSession => ({
+  runId, pieceId, role, workMode: 'github_managed', model, reasoningEffort: null,
+  sessionId: `${runId}-${role}-${pieceId ?? 'plan'}`, headSha: role === 'reviewer' ? 'abc123' : null, pendingTurnId: null,
+});
+
+function fixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/catalog-api'),
+             ('other','github','github.com','5','8','https://github.com/org/web-portal');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
+      VALUES ('conn','repo','alice','identity',1), ('conn-other','other','alice','identity',1);
+  `);
+  const clock = { now: baseTime };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const grants = new Map<string, 'valid' | 'denied' | 'unverified'>([['conn', 'valid'], ['conn-other', 'unverified']]);
+  const reads = createRunReads({
+    store, effects,
+    access: (connectionId) => grants.get(connectionId) ?? 'denied',
+    connections: () => ({
+      items: [
+        {
+          id: 'conn', repoId: 'repo', name: 'org/catalog-api', provider: 'github', host: 'github.com',
+          repositoryUrl: 'https://github.com/org/catalog-api', accountLabel: 'alice', state: 'connected', access: 'checked',
+        },
+        {
+          id: 'conn-other', repoId: 'other', name: 'org/web-portal', provider: 'github', host: 'github.com',
+          repositoryUrl: 'https://github.com/org/web-portal', accountLabel: 'alice', state: 'connected', access: 'unchecked',
+        },
+      ],
+    }),
+    cursorKey,
+    now: () => clock.now,
+  });
+  return { clock, store, grants, reads };
+}
+
+it('computes run stages and pull statuses across lifecycle states', () => {
+  expect(runStage({ state: 'planning' }, [])).toBe('plan');
+  expect(runStage({ state: 'filing' }, [])).toBe('plan');
+  expect(runStage({ state: 'awaiting_approval' }, [])).toBe('approve');
+  expect(runStage({ state: 'working' }, [{ state: 'implementing' }])).toBe('build');
+  expect(runStage({ state: 'working' }, [{ state: 'in_review' }])).toBe('review');
+  expect(runStage({ state: 'ready_for_review' }, [])).toBe('merge');
+  expect(runStage({ state: 'waiting_for_merge' }, [])).toBe('merge');
+  expect(runStage({ state: 'needs_attention' }, [])).toBe('held');
+  expect(runStage({ state: 'completed' }, [])).toBe('done');
+
+  expect(runPullStatus({ state: 'completed', attentionCode: null })).toBe('merged');
+  expect(runPullStatus({ state: 'needs_attention', attentionCode: 'PULL_CLOSED' })).toBe('closed');
+  expect(runPullStatus({ state: 'ready_for_review', attentionCode: null })).toBe('ready');
+  expect(runPullStatus({ state: 'working', attentionCode: null })).toBe('draft');
+});
+
+it('builds a full cross-repository overview with pending items, daily credits, models, and friction', () => {
+  const { clock, store, reads } = fixture();
+
+  // Run 1: awaiting plan approval (decision) with 1 revision rejected earlier
+  clock.now = baseTime - 2 * dayMs;
+  const awaitingId = store.createRun(newRun(42));
+  store.setPull(awaitingId, { number: 81, url: 'https://github.com/org/catalog-api/pull/81', headSha: 'aaa1111' });
+  store.appendRevision(awaitingId, plan, { headSha: 'aaa1111', outsideFiles: 1 });
+  store.decideRevision(awaitingId, 1, 'request_changes', 'Split UI piece');
+  store.appendRevision(awaitingId, plan, { headSha: 'bbb2222', outsideFiles: 0 });
+  store.transition(awaitingId, ['planning'], 'awaiting_approval');
+  const planner1 = store.addSession(newSession(awaitingId, null, 'planner', 'claude-sonnet-5'));
+  store.updateSession(planner1.id, {
+    providerState: 'completed', active: false, observedAt: baseTime - dayMs,
+    usageSource: 'tasks_api', usage: { aiCredits: 2.4, premiumRequests: 1 },
+  });
+
+  // Run 2: working with piece 1 ready + stray note, piece 2 waiting on workflow approval + failed checks + 2 review rounds
+  clock.now = baseTime - dayMs;
+  const workingId = store.createRun(newRun(43));
+  store.setPull(workingId, { number: 84, url: 'https://github.com/org/catalog-api/pull/84', headSha: 'ccc3333' });
+  store.appendRevision(workingId, plan, { headSha: 'ccc3333', outsideFiles: 0 });
+  store.decideRevision(workingId, 1, 'approve', null);
+  store.createPieces(workingId, plan);
+  store.updatePiece(workingId, 'p1', { state: 'ready', checks: 'passed', checksPassed: 4, checksTotal: 4, roundsUsed: 2, attempts: 2 });
+  store.addActivity(workingId, 'note', pieceNotes.planChanged, 'p1');
+  store.updatePiece(workingId, 'p2', {
+    state: 'implementing', blocker: 'workflow_approval', checks: 'failed', checksPassed: 3, checksTotal: 4,
+  });
+  store.transition(workingId, ['planning'], 'working');
+  const impl = store.addSession(newSession(workingId, 'p2', 'implementer', 'gpt-5'));
+  store.updateSession(impl.id, { providerState: 'in_progress', observedAt: baseTime, usageSource: null, usage: null });
+
+  // Run 3: completed with measured credits so medianCreditsPerMergedPr has n = 1
+  clock.now = baseTime - 3 * dayMs;
+  const doneId = store.createRun(newRun(40));
+  store.setPull(doneId, { number: 79, url: 'https://github.com/org/catalog-api/pull/79', headSha: 'ddd4444' });
+  const doneSession = store.addSession(newSession(doneId, null, 'planner', 'claude-sonnet-5'));
+  store.updateSession(doneSession.id, {
+    providerState: 'completed', active: false, observedAt: baseTime - 2 * dayMs,
+    usageSource: 'tasks_api', usage: { aiCredits: 6.4, premiumRequests: 2 },
+  });
+  store.transition(doneId, ['planning'], 'completed');
+
+  // Unchecked repo run should be excluded while repo appears in unchecked
+  store.createRun(newRun(99, { connectionId: 'conn-other', repoId: 'other', repoName: 'web-portal' }));
+
+  clock.now = baseTime;
+  const overview = reads.overview(alice, { days: '7' });
+  expect(Value.Check(ApiSchemas.runsOverview, overview)).toBe(true);
+  expect(overview.days).toBe(7);
+  expect(overview.repositories.map((r) => r.name)).toEqual(['org/catalog-api']);
+  expect(overview.unchecked.map((r) => r.name)).toEqual(['org/web-portal']);
+  expect(overview.runs).toHaveLength(3);
+  expect(overview.summary.runsInFlight).toBe(2);
+  expect(overview.summary.activeSessions).toBe(1);
+  expect(overview.summary.needsYouRuns).toBe(2);
+  expect(overview.summary.needsYouHasDecision).toBe(true);
+  expect(overview.summary.prsOpened).toBe(3);
+  expect(overview.summary.prsMerged).toBe(1);
+  expect(overview.summary.credits).toEqual({ measured: 8.8, unmeasuredSessions: 1, premiumRequests: 3 });
+  expect(overview.summary.medianCreditsPerMergedPr).toEqual({ value: 6.4, sampleSize: 1 });
+  expect(overview.summary.dailyCredits).toHaveLength(7);
+  expect(overview.summary.dailyCredits.at(-1)?.partial).toBe(true);
+  expect(overview.summary.dailyRunsInFlight).toHaveLength(7);
+  expect(overview.summary.models).toEqual([
+    { model: 'claude-sonnet-5', role: 'planner', source: 'chosen', credits: 8.8, sessions: 2, unmeasuredSessions: 0 },
+    { model: 'gpt-5', role: 'implementer', source: 'provider', credits: null, sessions: 1, unmeasuredSessions: 1 },
+  ]);
+  expect(overview.summary.friction).toEqual({
+    usedAllReviewRounds: 1, failedChecks: 1, agentQuestions: 0, planRevisionsRequested: 1, strayChanges: 2, retries: 1,
+  });
+
+  // Enriched runDetail carries meta, all revisions, and pendingItems
+  const detail = reads.detail(alice, awaitingId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.meta?.repoName).toBe('org/catalog-api');
+  expect(detail.revisions).toHaveLength(2);
+  expect(detail.pendingItems?.[0]?.type).toBe('plan_approval');
+
+  // Verify extended time ranges (hourly, multi-month, multi-year) validate cleanly
+  for (const range of ['1h', '3h', '6h', '24h', '3d', '14d', '3m', '6m', '1y', '3y', '10y'] as const) {
+    const ranged = reads.overview(alice, { range });
+    expect(Value.Check(ApiSchemas.runsOverview, ranged)).toBe(true);
+    expect(ranged.range).toBe(range);
+    expect(ranged.summary.dailyCredits.length).toBeGreaterThan(0);
+  }
+});
+
+it('derives every pending item variant cleanly and sorts decisions before actions', () => {
+  const { store } = fixture();
+  const make = (issue: number) => store.createRun(newRun(issue));
+
+  // Piece blockers: agent_waiting, deployment_approval, implementer_failed, reviewer_failed, effect_uncertain
+  const r1 = make(101);
+  store.appendRevision(r1, plan);
+  store.decideRevision(r1, 1, 'approve', null);
+  store.createPieces(r1, plan);
+  store.transition(r1, ['planning'], 'working');
+  store.updatePiece(r1, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+  store.updatePiece(r1, 'p2', { state: 'implementing', blocker: 'agent_waiting' });
+  const items1 = runPendingItems(store.run(r1)!, store.revisions(r1), store.pieces(r1), store.sessions(r1));
+  expect(items1.map((i) => [i.kind, i.type])).toEqual([['decision', 'question'], ['action', 'retry_piece']]);
+
+  store.updatePiece(r1, 'p1', { state: 'failed', blocker: 'reviewer_failed' });
+  store.updatePiece(r1, 'p2', { state: 'implementing', blocker: 'deployment_approval' });
+  const items2 = runPendingItems(store.run(r1)!, store.revisions(r1), store.pieces(r1), store.sessions(r1));
+  expect(items2.map((i) => [i.kind, i.type])).toEqual([['decision', 'deployment_approval'], ['action', 'retry_review']]);
+
+  store.updatePiece(r1, 'p1', { state: 'needs_recovery', blocker: 'effect_uncertain' });
+  store.updatePiece(r1, 'p2', { state: 'ready', blocker: null });
+  const items3 = runPendingItems(store.run(r1)!, store.revisions(r1), store.pieces(r1), store.sessions(r1));
+  expect(items3.map((i) => [i.kind, i.type])).toEqual([['action', 'recheck']]);
+
+  // Run-level attention states
+  const r2 = make(102);
+  store.transition(r2, ['planning'], 'needs_attention', { attentionCode: 'PLANNER_WAITING' });
+  expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['decision', 'question']]);
+
+  store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PLAN_UNCHANGED' });
+  expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'retry_planning']]);
+
+  store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'RUNS_DISABLED' });
+  expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'runs_disabled']]);
+
+  store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_CLOSED' });
+  expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'pull_closed']]);
+
+  store.transition(r2, ['needs_attention'], 'needs_recovery', { attentionCode: 'EFFECT_UNCERTAIN', attentionNote: 'Mention unconfirmed' });
+  expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'recheck']]);
+
+  store.transition(r2, ['needs_recovery'], 'needs_auth', { attentionCode: 'ACCOUNT_CHANGED' });
+  expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'reconnect']]);
+
+  store.transition(r2, ['needs_auth'], 'needs_auth', { attentionCode: 'GENERATION_ADVANCED' });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([]);
+
+  // Ready to merge run with open PR emits a merge_ready decision pending item
+  const r3 = make(103);
+  store.setPull(r3, { number: 33, url: 'https://github.com/org/catalog-api/pull/33', headSha: 'abc' });
+  store.transition(r3, ['planning'], 'ready_for_review');
+  expect(runPendingItems(store.run(r3)!, [], [], [])).toEqual([
+    expect.objectContaining({
+      id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #33',
+      actionLabel: 'Review & merge', externalUrl: null,
+    }),
+  ]);
+
+  store.transition(r2, ['needs_auth'], 'stopping');
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([]);
+});

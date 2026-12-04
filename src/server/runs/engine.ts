@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RunStore } from '../persistence/run-store.js';
 import {
-  createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, retryAfterSeconds, RunStopping,
+  createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
 import { githubPieces } from './github-managed/pieces.js';
 import { githubPlanning } from './github-managed/planning.js';
@@ -15,8 +15,8 @@ import { planning } from './phases/planning.js';
 import { reviewing } from './phases/reviewing.js';
 import { deriveWorkingState, isTerminal } from './states.js';
 import {
-  RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type EffectRecord, type RunAccess,
-  type RunPorts, type RunRecord, type RunState, type WorkMode,
+  RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type EffectRecord, type MergeMethod,
+  type RunAccess, type RunPorts, type RunRecord, type RunState, type WorkMode,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
 
@@ -52,11 +52,32 @@ const cadence = (run: RunRecord) => run.state === 'awaiting_approval' || run.sta
 // Advances one due run per call, never overlapping. Every provider call runs with the requester's own grants, as opened by
 // `access` for the run's connection generation, and every external effect goes through the effect ledger. `offered` says
 // whether team runs are still offered for the run's repository and work mode.
+export interface MergeRunInput { requestId: string; method: MergeMethod; expectedHeadSha: string }
+export interface MergeRunResult { status: 'merged' | 'uncertain' }
+
+const accessLossProblem: Record<AccessLostCode, ApiFailure['code']> = {
+  REAUTH_REQUIRED: 'AUTH_REQUIRED',
+  ACCESS_LOST: 'ACCESS_DENIED',
+  ACCOUNT_CHANGED: 'ACCESS_UNVERIFIED',
+  TARGET_GONE: 'NOT_FOUND',
+  CONNECTION_REMOVED: 'NOT_FOUND',
+  GENERATION_ADVANCED: 'ACTION_UNAVAILABLE',
+};
+
 export function createRunEngine(deps: {
   store: RunStore; effects: RunEffects; access: RunAccess; workModes?: (mode: WorkMode) => WorkModeStrategy;
-  offered?: (run: RunRecord) => boolean; now?: () => number; newId?: () => string; phases?: Partial<Record<PhaseName, Phase>>;
-}): { runNext(signal?: AbortSignal): Promise<void>; recoverInterrupted(): void } {
-  const { store, effects, access, workModes = () => createWorkMode(), offered = () => true, now = Date.now, newId = randomUUID } = deps;
+  offered?: (run: RunRecord) => boolean; requestKey?: Uint8Array; now?: () => number; newId?: () => string;
+  phases?: Partial<Record<PhaseName, Phase>>;
+}): {
+  runNext(signal?: AbortSignal): Promise<void>;
+  refreshRun(runId: string, signal?: AbortSignal): Promise<void>;
+  mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal): Promise<MergeRunResult>;
+  recoverInterrupted(): void;
+} {
+  const {
+    store, effects, access, workModes = () => createWorkMode(), offered = () => true,
+    requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
+  } = deps;
   const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubWatch, ...deps.phases };
   const runner = createEffectsRunner({ effects, store, now });
   const phaseFor: Partial<Record<RunState, Phase>> = {
@@ -127,6 +148,15 @@ export function createRunEngine(deps: {
       const blocking = runWide.find((effect) => !lapsed.includes(effect));
       if (blocking) {
         unconfirmed(run, blocking);
+        return false;
+      }
+      const awaitingMergeReconcile = run.state === 'ready_for_review'
+        ? effects.unsettled(run.id).find(({ kind, state }) =>
+          (kind === 'merge_pull' || kind === 'mark_ready') && (state === 'in_flight' || state === 'uncertain'))
+        : undefined;
+      if (awaitingMergeReconcile) {
+        unconfirmed(run, awaitingMergeReconcile);
+        store.schedule(run.id, awaitingMergeReconcile.updatedAt + reconcileDelayMs);
         return false;
       }
       if (plannerHeld(run)) {
@@ -242,14 +272,14 @@ export function createRunEngine(deps: {
     }
     if (signal?.aborted) return;
     console.error('Team run worker failed.');
+    const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
+    const note = `GitHub status check failed (${code}); retrying automatically`;
+    if (store.activity(runId, 1)[0]?.label !== note) store.addActivity(runId, 'note', note);
     store.schedule(runId, now() + pollMs.waiting);
   }
 
-  async function advance(signal: AbortSignal | undefined) {
-    const at = now();
-    const due = store.nextDue(at);
-    if (!due) return;
-    store.schedule(due.id, at + cadence(due));
+  async function advanceOne(due: RunRecord, signal: AbortSignal | undefined) {
+    store.schedule(due.id, now() + cadence(due));
     try {
       const opened = await open(due, signal);
       if (!opened) return;
@@ -263,10 +293,123 @@ export function createRunEngine(deps: {
     }
   }
 
+  async function advance(signal: AbortSignal | undefined) {
+    const due = store.nextDue(now());
+    if (!due) return;
+    await advanceOne(due, signal);
+  }
+
+  async function serialize<T>(work: () => Promise<T>): Promise<T> {
+    while (running) await running;
+    let outcome!: T;
+    const task = (async () => { outcome = await work(); })();
+    running = task.catch(() => {}).finally(() => { running = undefined; });
+    await task;
+    return outcome;
+  }
+
+  function finishMerged(runId: string, requesterId: string, requestId: string, signed: string): MergeRunResult {
+    store.atomic(() => {
+      for (const row of store.sessions(runId).filter(({ active }) => active)) store.updateSession(row.id, { active: false });
+      store.transition(runId, ['ready_for_review'], 'completed', { attentionCode: null, attentionNote: null });
+      store.recordRequest(requesterId, requestId, 'action', signed, runId);
+    });
+    return { status: 'merged' };
+  }
+
+  function releaseFailed(runId: string, kind: EffectKind, subject: string) {
+    const existing = effects.find(runId, kind, subject);
+    if (existing?.state === 'failed') effects.release(existing.id);
+  }
+
+  async function executeMerge(requesterId: string, runId: string, input: MergeRunInput, signal: AbortSignal | undefined):
+    Promise<MergeRunResult> {
+    const signed = createHmac('sha256', requestKey)
+      .update(JSON.stringify(['merge', runId, input.method, input.expectedHeadSha])).digest('hex');
+    const replay = store.receipt(requesterId, input.requestId, 'action', signed);
+    if (replay) return { status: store.run(runId)?.state === 'completed' ? 'merged' : 'uncertain' };
+
+    const run = store.run(runId);
+    if (!run || run.state !== 'ready_for_review' || run.pull === null) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const pendingMerge = effects.unsettled(runId).some(({ kind, state }) =>
+      (kind === 'mark_ready' || kind === 'merge_pull') && (state === 'in_flight' || state === 'uncertain'));
+    if (pendingMerge) throw new ApiFailure('ACTION_UNAVAILABLE');
+
+    try {
+      const opened = await open(run, signal);
+      if (!opened) return { status: 'uncertain' };
+      const ctx = { ...opened.ctx, run: store.run(runId) as RunRecord };
+      const pull = await ctx.ports.github.pull(run.pull.number);
+      if (pull?.merged === true) return finishMerged(runId, requesterId, input.requestId, signed);
+      if (!pull || pull.state !== 'open') throw new ApiFailure('ACTION_UNAVAILABLE');
+      if (pull.headSha !== input.expectedHeadSha) throw new ApiFailure('PULL_HEAD_CHANGED');
+
+      const readySubject = `ready:${pull.number}`;
+      const mergeSubject = `merge:${pull.number}:${input.expectedHeadSha}`;
+      releaseFailed(runId, 'mark_ready', readySubject);
+      releaseFailed(runId, 'merge_pull', mergeSubject);
+
+      if (pull.draft) {
+        const readyEffect = { pieceId: null, kind: 'mark_ready', subject: readySubject } as const;
+        const marked = await runner.perform(ctx, readyEffect, async () => {
+          await ctx.ports.github.markReadyForReview(pull.number);
+          return 'ready';
+        });
+        if (marked.status === 'failed') {
+          store.addActivity(runId, 'note', refusal(readyEffect, marked.code));
+          throw new ApiFailure(marked.code as ApiFailure['code']);
+        }
+        if (marked.status === 'uncertain') {
+          store.atomic(() => {
+            unconfirmed(store.run(runId) as RunRecord, marked.effect);
+            store.recordRequest(requesterId, input.requestId, 'action', signed, runId);
+          });
+          return { status: 'uncertain' };
+        }
+        if (marked.status === 'deferred') throw new ApiFailure('RATE_LIMITED', marked.retryAfter);
+      }
+
+      const mergeEffect = { pieceId: null, kind: 'merge_pull', subject: mergeSubject } as const;
+      const merged = await runner.perform(ctx, mergeEffect, async () => {
+        await ctx.ports.github.mergePull(pull.number, { method: input.method, sha: input.expectedHeadSha });
+        return 'merged';
+      });
+      if (merged.status === 'confirmed') return finishMerged(runId, requesterId, input.requestId, signed);
+      if (merged.status === 'uncertain') {
+        store.atomic(() => {
+          unconfirmed(store.run(runId) as RunRecord, merged.effect);
+          store.recordRequest(requesterId, input.requestId, 'action', signed, runId);
+        });
+        return { status: 'uncertain' };
+      }
+      if (merged.status === 'deferred') throw new ApiFailure('RATE_LIMITED', merged.retryAfter);
+      store.addActivity(runId, 'note', refusal(mergeEffect, merged.code));
+      throw new ApiFailure(merged.code as ApiFailure['code']);
+    } catch (error) {
+      if (error instanceof RunStopping) throw new ApiFailure('ACTION_UNAVAILABLE');
+      if (error instanceof RunAccessLost) {
+        accessLost(runId, error.code);
+        throw new ApiFailure(accessLossProblem[error.code]);
+      }
+      throw error;
+    }
+  }
+
   return {
     runNext(signal?: AbortSignal) {
       running ??= advance(signal).finally(() => { running = undefined; });
       return running;
+    },
+    async refreshRun(runId: string, signal?: AbortSignal) {
+      await serialize(async () => {
+        const run = store.run(runId);
+        if (!run || isTerminal(run.state)) return;
+        store.schedule(runId, now());
+        await advanceOne(store.run(runId) as RunRecord, signal);
+      });
+    },
+    mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
+      return serialize(() => executeMerge(requesterId, runId, input, signal));
     },
     recoverInterrupted() {
       effects.recoverInterrupted();

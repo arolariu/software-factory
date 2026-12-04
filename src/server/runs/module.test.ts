@@ -12,7 +12,7 @@ import { pollMs } from './engine.js';
 import { createFakePorts, seedRun } from './fake-ports.js';
 import { marker } from './instructions.js';
 import { createRuns } from './module.js';
-import type { Plan } from './types.js';
+import { RunAccessLost, type Plan } from './types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -84,13 +84,14 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
     }),
   };
   const catalog = vi.fn(async () => state.catalog);
+  const access = { open: async () => ports, forRequester: async () => ports };
   const runs = createRuns({
     db, options: { settings: () => state.settings }, fetcher: vi.fn<typeof fetch>(), cursorKey: new Uint8Array(32).fill(3), identity,
     now: () => clock.now,
     ...(seams.catalog !== false && { catalog }),
-    ...(seams.access !== false && { access: { open: async () => ports, forRequester: async () => ports } }),
+    ...(seams.access !== false && { access }),
   });
-  return { db, clock, ports, state, catalog, runs };
+  return { db, clock, ports, state, catalog, access, runs };
 }
 
 // A factory-managed run on #42. GitHub refuses the cloud sessions it needs, so none can be started now, but one started before
@@ -385,4 +386,63 @@ it('opens runs with the requester grants when no access is given', async () => {
   expect(await runs.port.detail(alice, runId)).toMatchObject({
     run: { state: 'needs_auth' }, attention: { code: 'ACCOUNT_CHANGED', note: null },
   });
+});
+
+it('refreshes a run immediately, reads live PR details & plan docs, and merges through the ledger', async () => {
+  const world = fixture();
+  const { runs, db, ports, clock } = world;
+  const store = createRunStore(db, () => clock.now);
+  const runId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42, title: 'Live flow',
+    issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+  });
+
+  // No PR yet -> live pull returns { pull: null }
+  expect(await runs.port.pull!(alice, runId)).toEqual({ pull: null });
+
+  // Seed draft PR with plan.md, adr.md, and checks; refresh advances immediately
+  const { pullNumber } = ports.copilot.openPull({
+    closes: 42,
+    files: {
+      'docs/plans/issue-42/plan.md': '# Plan\n\n```json\n{"summary":"S","pieces":[{"id":"p1","title":"T","scope":"Sc","acceptanceChecks":["C"],"dependsOn":[]}]}\n```\n',
+      'docs/plans/issue-42/adr.md': '# ADR\n\nDecision.',
+    },
+  });
+  const pull = ports.state.pulls[0]!;
+  Object.assign(pull, { title: 'Add plan for #42', mergeable: true, mergeableState: 'clean', additions: 40, deletions: 2, changedFiles: 2 });
+  ports.state.checkRuns.set(pull.headSha, [
+    { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/org/repo/runs/1' },
+  ]);
+  store.setPull(runId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(runId, ['planning'], 'ready_for_review');
+
+  const live = await runs.port.pull!(alice, runId);
+  expect(live.pull).toMatchObject({
+    number: pullNumber, title: 'Add plan for #42', draft: true, mergeable: true, mergeableState: 'clean',
+    additions: 40, deletions: 2, changedFiles: 2,
+    checks: { passed: 1, failed: 0, pending: 0, total: 1 },
+    documents: { plan: expect.stringContaining('# Plan'), adr: '# ADR\n\nDecision.' },
+  });
+
+  const refreshed = await runs.port.refresh!(alice, runId);
+  expect(refreshed.run.state).toBe('ready_for_review');
+
+  const merged = await runs.port.merge!(alice, runId, {
+    requestId: 'merge-1', method: 'squash', expectedHeadSha: pull.headSha,
+  });
+  expect(merged.statusCode).toBe(200);
+  expect(merged.detail.run.state).toBe('completed');
+
+  // After a repository reconnect (GENERATION_ADVANCED), reading live PR details on a completed run still succeeds,
+  // and REAUTH_REQUIRED maps to a typed AUTH_REQUIRED ApiFailure rather than 500.
+  const openSpy = vi.spyOn(world.access, 'open');
+  openSpy.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
+  const afterReconnect = await runs.port.pull!(alice, runId);
+  expect(afterReconnect.pull?.number).toBe(pullNumber);
+  openSpy.mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
+  await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
 });

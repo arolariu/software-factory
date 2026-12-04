@@ -10,7 +10,10 @@ import { createRunAccess, type AccessIdentity, type RunAccessService } from './a
 import { createRunCapabilities, type CatalogModel } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { createRunEngine } from './engine.js';
+import { documentPaths } from './github-managed/documents.js';
 import { createRunReads } from './reads.js';
+import { isTerminal } from './states.js';
+import { RunAccessLost, type AccessLostCode } from './types.js';
 
 export interface RunsOptions { settings(): TeamRunSettings }
 type IssueRow = ApiDto<'issue'>['issue'];
@@ -20,7 +23,10 @@ const noDefaults: ApiDto<'runDefaults'> = { workMode: null, plannerModel: null, 
 // Team runs for the portal: their routes, the engine the worker loop advances, and what other views read from runs.
 export function createRuns(deps: {
   db: SQLite.Database; options: RunsOptions; fetcher: typeof fetch; cursorKey: Uint8Array;
-  identity: AccessIdentity & { copilotAccounts(requester: Requester): ApiDto<'copilotAccounts'> };
+  identity: AccessIdentity & {
+    copilotAccounts(requester: Requester): ApiDto<'copilotAccounts'>;
+    connections?(requester: Requester): ApiDto<'connections'>;
+  };
   // Copilot's catalog, whose models are null while it can't list them.
   catalog?: (requester: Requester, accountId: string) => Promise<Pick<ApiDto<'copilotCatalog'>, 'models'>>;
   access?: RunAccessService; now?: () => number;
@@ -44,11 +50,49 @@ export function createRuns(deps: {
     activePieces: (repoId) => store.activePiecesIn(repoId), now,
   });
   const commands = createRunCommands({ store, effects, capabilities, access: identity.readGrant, requestKey, now });
-  const reads = createRunReads({ store, effects, access: identity.readGrant, cursorKey, now });
+  const reads = createRunReads({
+    store, effects, access: identity.readGrant,
+    ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
+    cursorKey, now,
+  });
   const engine = createRunEngine({
-    store, effects, access, now,
+    store, effects, access, requestKey, now,
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
   });
+
+  const maxLiveFiles = 100;
+  const maxLiveDocChars = 65_536;
+  const passConclusions = new Set(['success', 'neutral', 'skipped']);
+  const clipDoc = (text: string | null) => text === null ? null : text.slice(0, maxLiveDocChars);
+
+  const pullAccessProblem: Record<AccessLostCode, ApiFailure['code']> = {
+    REAUTH_REQUIRED: 'AUTH_REQUIRED',
+    ACCESS_LOST: 'ACCESS_DENIED',
+    ACCOUNT_CHANGED: 'ACCESS_UNVERIFIED',
+    TARGET_GONE: 'NOT_FOUND',
+    CONNECTION_REMOVED: 'NOT_FOUND',
+    GENERATION_ADVANCED: 'ACCESS_UNVERIFIED',
+  };
+
+  async function openForLivePull(run: NonNullable<ReturnType<typeof store.run>>) {
+    try {
+      return await access.open(run);
+    } catch (error) {
+      if (error instanceof RunAccessLost && error.code === 'GENERATION_ADVANCED' && error.generation !== null) {
+        return await access.open({ ...run, connectionGeneration: error.generation });
+      }
+      if (error instanceof RunAccessLost) throw new ApiFailure(pullAccessProblem[error.code]);
+      throw error;
+    }
+  }
+
+  function visibleRun(requester: Requester, runId: string) {
+    const run = store.run(runId);
+    if (!run || run.requesterId !== requester.id || identity.readGrant(run.connectionId, requester) === 'denied') {
+      throw new ApiFailure('NOT_FOUND');
+    }
+    return run;
+  }
 
   const port: NonNullable<PortalModules['runs']> = {
     options: capabilities.options,
@@ -59,7 +103,72 @@ export function createRuns(deps: {
         store.runs(requester.id, { connectionId, active: true }, null, 1).length === 0) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return reads.list(requester, connectionId, query);
     },
+    overview: reads.overview,
     detail: reads.detail,
+    async pull(requester, runId) {
+      const run = visibleRun(requester, runId);
+      if (run.pull === null) return { pull: null };
+      const { github } = await openForLivePull(run);
+      const live = await github.pull(run.pull.number);
+      if (live === null) return { pull: null };
+      const paths = documentPaths(run.parentIssueNumber);
+      const [fileListing, checkRuns, statuses, planDoc, adrDoc] = await Promise.all([
+        github.pullFiles(live.number),
+        github.checkRuns(live.headSha),
+        github.statuses(live.headSha),
+        github.fileAt(paths.plan, live.headSha),
+        github.fileAt(paths.adr, live.headSha),
+      ]);
+      const items = [
+        ...checkRuns.map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion, url: c.url })),
+        ...statuses.map((s) => ({
+          name: s.context,
+          status: s.state === 'pending' ? 'in_progress' : 'completed',
+          conclusion: s.state === 'pending' ? null : s.state === 'success' ? 'success' : 'failure',
+          url: s.url,
+        })),
+      ];
+      let passed = 0;
+      let failed = 0;
+      let pending = 0;
+      for (const item of items) {
+        if (item.status !== 'completed') pending += 1;
+        else if (item.conclusion && passConclusions.has(item.conclusion)) passed += 1;
+        else failed += 1;
+      }
+      return {
+        pull: {
+          number: live.number,
+          url: live.url,
+          title: live.title ?? `Pull request #${live.number}`,
+          state: live.state,
+          draft: live.draft,
+          merged: live.merged,
+          mergeable: live.mergeable ?? null,
+          mergeableState: live.mergeableState ?? null,
+          headRef: live.headRef,
+          baseRef: live.baseRef,
+          headSha: live.headSha,
+          additions: live.additions ?? null,
+          deletions: live.deletions ?? null,
+          changedFiles: live.changedFiles ?? fileListing.files.length,
+          files: fileListing.files.slice(0, maxLiveFiles),
+          filesComplete: fileListing.complete && fileListing.files.length <= maxLiveFiles,
+          checks: { passed, failed, pending, total: items.length, items },
+          documents: { plan: clipDoc(planDoc), adr: clipDoc(adrDoc) },
+        },
+      };
+    },
+    async refresh(requester, runId) {
+      const run = visibleRun(requester, runId);
+      if (!isTerminal(run.state)) await engine.refreshRun(runId);
+      return reads.detail(requester, runId);
+    },
+    async merge(requester, runId, input) {
+      visibleRun(requester, runId);
+      const outcome = await engine.mergeRun(requester.id, runId, input);
+      return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
+    },
     decide: commands.decide,
     act: commands.act,
     stop: commands.stop,
