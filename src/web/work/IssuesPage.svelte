@@ -125,6 +125,7 @@
           body: JSON.stringify(payload),
         },
       );
+      if (selectedCreateConn?.id !== conn.id || !creating) return;
       previousDraft = before;
       newTitle = drafted.title;
       newBody = drafted.body;
@@ -133,12 +134,17 @@
         ? '✨ Generated a structured title, description, and labels — review before creating.'
         : '✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.';
     } catch (error) {
+      if (selectedCreateConn?.id !== conn.id || !creating) return;
       const code = problemCode(error);
       createError = code === 'COPILOT_REAUTH_REQUIRED'
         ? 'Connect or re-authorize a Copilot account in Settings to use AI drafting. You can still write and create the work item manually.'
         : code === 'RATE_LIMITED'
           ? 'Too many AI draft requests are running right now. Try again in a few seconds.'
-          : 'Could not enhance the work item with AI. Your draft was left unchanged.';
+          : code === 'INVALID_REQUEST'
+            ? 'AI drafting accepts up to 20,000 description characters and 10 labels (50 characters each). Trim your draft to use AI, or create the work item manually.'
+            : mode === 'generate'
+              ? 'Could not generate a work item with AI. Your draft was left unchanged.'
+              : 'Could not enhance the work item with AI. Your draft was left unchanged.';
     } finally {
       aiBusy = false;
     }
@@ -332,7 +338,7 @@
           {#if githubTargets.length > 1}
             <div class="field">
               <label for={`${uid}-repo`}>Repository</label>
-              <select id={`${uid}-repo`} value={selectedCreateConn.id} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; }}>
+              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; }}>
                 {#each githubTargets as conn (conn.id)}
                   <option value={conn.id}>{conn.name}</option>
                 {/each}

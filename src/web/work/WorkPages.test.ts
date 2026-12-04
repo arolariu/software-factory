@@ -369,13 +369,18 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   await expect.element(page.getByText(/Nothing to preview yet/)).toBeVisible();
   await page.getByRole('button', { name: 'Write', exact: true }).click();
 
-  // Generate from an idea prompt
+  // Generate mode error uses the Generate verb and preserves the prompt
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add webhook retry backoff');
+  draftError = new Response(null, { status: 500 });
+  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate a work item with AI. Your draft was left unchanged.');
+
+  // Generate from an idea prompt
   await page.getByRole('button', { name: '✨ Generate with AI' }).click();
   await expect.element(page.getByRole('status')).toHaveTextContent('✨ Generated a structured title, description, and labels — review before creating.');
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
   await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
-  expect(draftCalls[0]).toMatchObject({ mode: 'generate', prompt: 'Add webhook retry backoff' });
+  expect(draftCalls[1]).toMatchObject({ mode: 'generate', prompt: 'Add webhook retry backoff' });
 
   // Preview renders the structured Markdown
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
@@ -386,11 +391,11 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
   await expect.element(page.getByRole('status')).toHaveTextContent('✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.');
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
-  expect(draftCalls[1]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
+  expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
 
-  // Error states preserve the current draft cleanly
+  // Error states preserve the current draft cleanly (including INVALID_REQUEST limits)
   draftError = Response.json({ code: 'COPILOT_REAUTH_REQUIRED' }, { status: 409 });
   await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Connect or re-authorize a Copilot account in Settings to use AI drafting. You can still write and create the work item manually.');
@@ -398,6 +403,10 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   draftError = Response.json({ code: 'RATE_LIMITED' }, { status: 429 });
   await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Too many AI draft requests are running right now. Try again in a few seconds.');
+
+  draftError = Response.json({ code: 'INVALID_REQUEST' }, { status: 400 });
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('AI drafting accepts up to 20,000 description characters and 10 labels (50 characters each). Trim your draft to use AI, or create the work item manually.');
 
   draftError = new Response(null, { status: 500 });
   await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
