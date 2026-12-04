@@ -1,26 +1,36 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem } from '../portal-read.js';
+import { shellContext } from '../shell/context.js';
+import ToastHost from '../shell/ToastHost.svelte';
+import { createToastQueue } from '../shell/toasts.svelte.js';
 import RunLaunch from './RunLaunch.svelte';
 
 type Options = ApiDto<'runOptions'>;
 type Reply = (init: RequestInit) => Response | Promise<Response>;
 
 let target: HTMLDivElement;
+let toastTarget: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
+let toastApp: ReturnType<typeof mount> | undefined;
 
 beforeEach(() => {
   target = document.createElement('div');
   document.body.append(target);
+  toastTarget = document.createElement('div');
+  document.body.append(toastTarget);
 });
 
 afterEach(async () => {
   if (app) await unmount(app);
+  if (toastApp) await unmount(toastApp);
   app = undefined;
+  toastApp = undefined;
   vi.unstubAllGlobals();
   target.remove();
+  toastTarget.remove();
 });
 
 const issue: ApiDto<'issue'>['issue'] = {
@@ -61,10 +71,15 @@ function launch(options: Options | Response, reply?: Reply, accessLost = false) 
     throw new Error(`Unexpected request: ${url}`);
   });
   vi.stubGlobal('fetch', fetcher);
+  const toasts = createToastQueue();
+  const navigate = vi.fn();
+  toastApp = mount(ToastHost, { target: toastTarget, props: { toasts } });
   app = mount(RunLaunch, {
-    target, props: { issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost },
+    target,
+    context: shellContext({ showToast: toasts.show, navigate }),
+    props: { issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost },
   });
-  return { onStarted, onAccessLost, fetcher };
+  return { onStarted, onAccessLost, fetcher, navigate, toasts };
 }
 
 const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
@@ -204,10 +219,6 @@ it('notes a same-family reviewer', async () => {
 
 it.each([
   ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
-  ['a receipt without a runId', () => Response.json({ state: 'planning' }, { status: 202 })],
-  ['a receipt with a null runId', () => Response.json({ runId: null, state: 'planning' }, { status: 202 })],
-  ['a receipt with a numeric runId', () => Response.json({ runId: 42, state: 'planning' }, { status: 202 })],
-  ['a receipt with an unsafe runId', () => Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })],
   ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
 ])('retries with the same startRequestId after %s', async (_outcome, unconfirmed: () => Response | Promise<Response>) => {
   const bodies: string[] = [];
@@ -225,6 +236,76 @@ it.each([
   expect(onStarted).toHaveBeenCalledOnce();
   expect(bodies).toHaveLength(2);
   expect(bodies[1]).toBe(bodies[0]);
+});
+
+it.each([
+  ['missing', undefined],
+  ['null', null],
+  ['numeric', 42],
+  ['unsafe', 'not/a/run'],
+])('shows a non-navigating success toast for a confirmed %s runId', async (_kind, runId) => {
+  const { onStarted, navigate } = launch(runOptions(), () => Response.json({ runId, state: 'planning' }, { status: 202 }));
+  await startButton().click();
+  await expect.element(page.getByText('Run started · #42 Document startup', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
+  expect(onStarted).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+  expect(target.textContent).not.toContain("Start wasn't confirmed");
+});
+
+it.each([
+  ['click', async (button: HTMLButtonElement) => { await button.click(); }],
+  ['Enter', async (button: HTMLButtonElement) => { button.focus(); await userEvent.keyboard('{Enter}'); }],
+  ['Space', async (button: HTMLButtonElement) => { button.focus(); await userEvent.keyboard(' '); }],
+] as const)('navigates once to the exact run after %s activation', async (_activation, activate) => {
+  const { navigate } = launch(runOptions(), () => Response.json({ runId: 'run:42', state: 'planning' }, { status: 202 }));
+  await startButton().click();
+  const toast = page.getByRole('button', { name: 'Run started · #42 Document startup' });
+  await expect.element(toast).toBeVisible();
+  const button = toast.element() as HTMLButtonElement;
+  await activate(button);
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith('/runs/run%3A42'));
+  await expect.element(toast).not.toBeInTheDocument();
+});
+
+it('does not toast while a run start is pending or after it fails', async () => {
+  const pending = Promise.withResolvers<Response>();
+  launch(runOptions(), () => pending.promise);
+  await startButton().click();
+  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
+  pending.resolve(Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A run is already active for this issue.');
+  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
+});
+
+it('keeps separate toast destinations for rapid starts', async () => {
+  let started = 0;
+  const { navigate, onStarted, onAccessLost, toasts } = launch(runOptions(), () =>
+    Response.json({ runId: `run-${++started}`, state: 'planning' }, { status: 202 }));
+  const secondTarget = document.createElement('div');
+  document.body.append(secondTarget);
+  const second = mount(RunLaunch, {
+    target: secondTarget,
+    context: shellContext({ showToast: toasts.show, navigate }),
+    props: {
+      issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost,
+    },
+  });
+  try {
+    const buttons = page.getByRole('button', { name: 'Start run', exact: true });
+    await vi.waitFor(() => expect(buttons.elements()).toHaveLength(2));
+    const [first, secondStart] = buttons.elements() as HTMLButtonElement[];
+    first!.click();
+    secondStart!.click();
+    await vi.waitFor(() => expect(toasts.entries).toHaveLength(2));
+    const notifications = page.getByRole('button', { name: 'Run started · #42 Document startup' }).elements();
+    await (notifications[0] as HTMLButtonElement).click();
+    await (notifications[1] as HTMLButtonElement).click();
+    expect(navigate.mock.calls).toEqual([['/runs/run-1'], ['/runs/run-2']]);
+  } finally {
+    await unmount(second);
+    secondTarget.remove();
+  }
 });
 
 it.each([

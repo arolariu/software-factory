@@ -199,6 +199,7 @@
     checkAccess,
     reportFreshness(next) { freshness = next; },
     showToast: toasts.show,
+    navigate: navigation.go,
     refreshSummary: loadShellSummary,
     refreshSession: loadSession,
   });

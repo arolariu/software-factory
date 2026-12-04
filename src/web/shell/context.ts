@@ -10,6 +10,7 @@ export interface ShellPorts {
   checkAccess(connectionId: string): Promise<void>;
   reportFreshness(freshness: Freshness | null): void;
   showToast(message: string, activate?: () => void): void;
+  navigate(href: string): void;
   refreshSummary?(): void;
   refreshSession?(): void;
 }
@@ -17,7 +18,7 @@ export interface ShellPorts {
 const key = Symbol('shell');
 const standalone: ShellPorts = {
   locationChanged() {}, scope: null, scopeName: null, setScope() {},
-  accessVersion: 0, checkAccess: () => Promise.resolve(), reportFreshness() {}, showToast() {},
+  accessVersion: 0, checkAccess: () => Promise.resolve(), reportFreshness() {}, showToast() {}, navigate() {},
   refreshSummary() {}, refreshSession() {},
 };
 
