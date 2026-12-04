@@ -81,12 +81,14 @@ it('does not rebind when the provider account or original operator configuration
     const run = (current: string, terminal = true) => rebindManagedOwner(f.directory, origin, current, 'new-app', terminal, vi.fn(), approve);
     await expect(run('old-app', false)).rejects.toThrow('interactive');
     await expect(rebindManagedOwner(f.directory, 'http://factory.example', 'old-app', 'new-app', true, vi.fn(), approve)).rejects.toThrow('HTTPS');
-    await expect(rebindManagedOwner(f.directory, origin, 'old-app', 'old-app', true, vi.fn(), approve)).rejects.toThrow('different replacement');
-    await expect(rebindManagedOwner(join(f.directory, 'missing'), origin, 'old-app', 'new-app', true, vi.fn(), approve)).rejects.toThrow('existing, stopped');
+    await expect(rebindManagedOwner(f.directory, 'http://127.0.0.1:3000', 'old-app', 'new-app', true, vi.fn(), async () => '42')).resolves.toBeUndefined();
+    expect(f.readBinding()).toBe(binding('new-app'));
+    await expect(rebindManagedOwner(f.directory, origin, 'new-app', 'new-app', true, vi.fn(), approve)).rejects.toThrow('different replacement');
+    await expect(rebindManagedOwner(join(f.directory, 'missing'), origin, 'new-app', 'other-app', true, vi.fn(), approve)).rejects.toThrow('existing, stopped');
     await expect(run('other-app')).rejects.toThrow('current');
     expect(approve).not.toHaveBeenCalled();
-    await expect(run('old-app')).rejects.toThrow('existing owner');
-    expect(f.readBinding()).toBe(binding('old-app'));
+    await expect(rebindManagedOwner(f.directory, origin, 'new-app', 'third-app', true, vi.fn(), approve)).rejects.toThrow('existing owner');
+    expect(f.readBinding()).toBe(binding('new-app'));
   } finally { f.close(); }
 });
 

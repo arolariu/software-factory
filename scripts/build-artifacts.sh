@@ -11,9 +11,9 @@ run_pattern='^https://github\.com/arolariu/software-factory/actions/runs/[1-9][0
 timestamp_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?Z$'
 
 if [[ -z $revision ]]; then
-  revision=$(git rev-parse HEAD 2>/dev/null || printf '0000000000000000000000000000000000000000')
+  revision=$(git rev-parse HEAD 2>/dev/null || true)
 fi
-if [[ -z $built_at ]]; then
+if [[ -z $built_at && -n $revision ]]; then
   built_at=$(date -u '+%Y-%m-%dT%H:%M:%S.000Z')
 fi
 

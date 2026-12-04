@@ -7,6 +7,7 @@ import { createOAuthTransport } from '../identity/oauth.js';
 import { hasCurrentSchema } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { lockDataDirectory } from '../persistence/instance-lock.js';
+import { managementOrigin } from './runtime.js';
 import { createSetupStore } from './setup.js';
 
 type Approve = (registration: Registration, showCode: (code: string) => void) => Promise<string>;
@@ -40,9 +41,7 @@ export async function rebindManagedOwner(
   interactive: boolean, show: (message: string) => void, approve: Approve = approveGitHubAccount,
 ) {
   if (!interactive) throw new Error('Owner rebind requires an interactive operator terminal.');
-  if (URL.parse(origin)?.origin !== origin || !origin.startsWith('https://')) {
-    throw new Error('Owner rebind requires a canonical HTTPS public origin.');
-  }
+  managementOrigin(origin);
   if (!currentId || !candidateId || candidateId === currentId || !/^[A-Za-z0-9._-]+$/.test(candidateId)) {
     throw new Error('Supply the current and a different replacement public GitHub App Client ID.');
   }
