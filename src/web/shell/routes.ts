@@ -3,8 +3,8 @@ import type { IconName } from './icons.js';
 
 export type PageId =
   | 'overview' | 'runs' | 'run-detail' | 'issues' | 'pull-requests' | 'insights'
-  | 'workbench' | 'active-sessions' | 'settings' | 'skills' | 'mcp-servers' | 'not-found';
-export type RailId = 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'skills' | 'mcp-servers' | 'settings';
+  | 'workbench' | 'active-sessions' | 'information' | 'settings' | 'skills' | 'mcp-servers' | 'not-found';
+export type RailId = 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'skills' | 'mcp-servers' | 'settings';
 export type WorkbenchView = 'issues' | 'pull-requests' | 'runs';
 
 export interface Route {
@@ -31,6 +31,7 @@ export const railEntries: readonly RailEntry[] = [
   { id: 'issues', label: 'Issues', icon: 'issues', group: 'work' },
   { id: 'pull-requests', label: 'Pull requests', icon: 'pull-requests', group: 'work' },
   { id: 'insights', label: 'Insights', icon: 'insights', group: 'work' },
+  { id: 'information', label: 'Information', icon: 'information', group: 'factory' },
   { id: 'skills', label: 'Skills', icon: 'skills', group: 'factory' },
   { id: 'mcp-servers', label: 'MCP servers', icon: 'mcp-servers', group: 'factory' },
   { id: 'settings', label: 'Settings', icon: 'settings', group: 'factory' },
@@ -39,7 +40,7 @@ export const railEntries: readonly RailEntry[] = [
 // Each page's h1, which the document title repeats. The workbench's title is its view's.
 export const pageTitles: Readonly<Record<Exclude<PageId, 'workbench'>, string>> = {
   overview: 'Overview', runs: 'Runs', 'run-detail': 'Run', issues: 'Issues', 'pull-requests': 'Pull requests',
-  insights: 'Insights', 'active-sessions': 'Active Sessions', settings: 'Settings',
+  insights: 'Insights', 'active-sessions': 'Active Sessions', information: 'Information', settings: 'Settings',
   skills: 'Skills', 'mcp-servers': 'MCP servers', 'not-found': 'Page not found',
 };
 export const viewTitles: Readonly<Record<WorkbenchView, string>> = { issues: 'Issues', 'pull-requests': 'Pull requests', runs: 'Active runs' };
@@ -58,6 +59,7 @@ const pages = new Map<string, Route>([
   ['/insights', insights],
   ['/statistics', insights],
   ['/active-sessions', page('active-sessions', 'runs', true)],
+  ['/information', page('information', 'information')],
   ['/setup', settings],
   ['/settings', settings],
   ['/settings/factory', settings],
@@ -112,6 +114,7 @@ export function railHref(id: RailId, { scope }: RailTargets): string {
     case 'issues': return narrowed('/issues', scope);
     case 'pull-requests': return narrowed('/pull-requests', scope);
     case 'insights': return narrowed('/insights', scope);
+    case 'information': return '/information';
     case 'skills': return '/settings/skills';
     case 'mcp-servers': return '/settings/mcp-servers';
     case 'settings': return '/settings';

@@ -27,6 +27,8 @@ it.each([
   ['/connections/r.1/pull-requests?state=active', route('workbench', 'pull-requests', 'Pull requests', { connectionId: 'r.1', view: 'pull-requests' })],
   ['/connections/r.1/runs?run=x', route('workbench', 'runs', 'Active runs', { connectionId: 'r.1', view: 'runs' })],
   ['/active-sessions', route('active-sessions', 'runs', 'Active Sessions', { scoped: true })],
+  ['/information', route('information', 'information', 'Information')],
+  ['/information/', route('information', 'information', 'Information')],
   ['/setup', settings],
   ['/settings', settings],
   ['/settings/', settings],
@@ -51,8 +53,16 @@ it('links each rail entry to its canonical control room route', () => {
   expect(hrefs({ scope: null, connections, lastConnectionId: 'b:1' })).toEqual({
     overview: '/overview', runs: '/runs', issues: '/issues',
     'pull-requests': '/pull-requests', insights: '/insights',
+    information: '/information',
     skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', settings: '/settings',
   });
+});
+
+it('places Information before Skills in the Factory group', () => {
+  expect(railEntries.map(({ id, group }) => `${group}:${id}`)).toEqual([
+    'work:overview', 'work:runs', 'work:issues', 'work:pull-requests', 'work:insights',
+    'factory:information', 'factory:skills', 'factory:mcp-servers', 'factory:settings',
+  ]);
 });
 
 it('follows the scope on every scope-aware rail entry', () => {
@@ -62,6 +72,7 @@ it('follows the scope on every scope-aware rail entry', () => {
   expect(railHref('pull-requests', targets)).toBe('/pull-requests?repo=rb');
   expect(railHref('runs', targets)).toBe('/runs?repo=rb');
   expect(railHref('insights', targets)).toBe('/insights?repo=rb');
+  expect(railHref('information', targets)).toBe('/information');
   expect(railHref('runs', { ...targets, scope: 'github:9' })).toBe('/runs?repo=github%3A9');
 });
 
