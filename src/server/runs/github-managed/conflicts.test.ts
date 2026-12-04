@@ -7,6 +7,7 @@ import { createEffectsRunner } from '../effects-runner.js';
 import { createFakePorts, seedRun } from '../fake-ports.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import { runLimits } from '../types.js';
+import { reconcileDelayMs } from '../effects-runner.js';
 import { githubConflicts } from './conflicts.js';
 
 const databases: SQLite.Database[] = [];
@@ -24,7 +25,8 @@ function fixture(conflictResolution: boolean) {
   const ports = createFakePorts();
   ports.state.now = () => clock.now;
   const run = seedRun(db, store, { workMode: 'github_managed' });
-  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
+  const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
+  ports.copilot.task(taskId, 'completed');
   const pull = ports.state.pulls[0]!;
   store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(run.id, ['planning'], 'working');
@@ -34,7 +36,7 @@ function fixture(conflictResolution: boolean) {
     run: store.run(run.id)!, ports, store, effects: runner, workMode, now: () => clock.now,
     newId: () => 'unused', signal: undefined,
   });
-  return { clock, store, run, ports, pull, ctx };
+  return { clock, store, effects, runner, run, ports, pull, ctx };
 }
 
 it('skips a clean pull request and reaches merge without changing its head', async () => {
@@ -45,7 +47,7 @@ it('skips a clean pull request and reaches merge without changing its head', asy
 
   expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', attentionCode: null });
   expect(pull.headSha).toBe(originalHead);
-  expect(pull.draft).toBe(false);
+  expect(pull.draft).toBe(true);
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'skipped', attempts: 0, maxAttempts: runLimits.maxConflictAttempts, expectedHeadSha: originalHead,
     deadlineAt: 1_000_000 + runLimits.conflictStageMs, problemCode: null,
@@ -55,14 +57,167 @@ it('skips a clean pull request and reaches merge without changing its head', asy
 });
 
 it('automatically enters the resolving stage for a conflicted pull request', async () => {
-  const { store, run, pull, ctx } = fixture(true);
+  const { store, run, ports, pull, ctx } = fixture(true);
   Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
 
   await githubConflicts(ctx());
 
   expect(store.run(run.id)).toMatchObject({ state: 'resolving_conflicts', attentionCode: null });
-  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', attempts: 0, problemCode: null });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedBaseSha: 'base-main', problemCode: null,
+  });
   expect(pull.draft).toBe(true);
+  expect(ports.state.comments.at(-1)?.body).toContain('@copilot Resolve the merge conflict');
+});
+
+it('resolves a conflicted pull request after the agent pushes a marker-free mergeable head', async () => {
+  const { clock, store, run, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.commit(pull.number, { 'src/a.ts': 'merged\n' });
+  ports.copilot.task(ports.state.tasks.at(-1)!.id, 'completed');
+  Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', attentionCode: null });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'resolved', attempts: 1, expectedHeadSha: pull.headSha, problemCode: null,
+  });
+});
+
+it('retries failed resolver sessions up to the copied attempt limit', async () => {
+  const { clock, store, run, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  await githubConflicts(ctx());
+  for (let attempt = 1; attempt <= runLimits.maxConflictAttempts; attempt += 1) {
+    if (attempt > 1) await githubConflicts(ctx());
+    clock.now += 1_000;
+    ports.copilot.newTask(pull.number, 'failed');
+    await githubConflicts(ctx());
+    expect(store.conflictStage(run.id)?.attempts).toBe(Math.min(attempt + 1, runLimits.maxConflictAttempts));
+  }
+
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', attempts: runLimits.maxConflictAttempts });
+});
+
+it('fails closed when a resolved head contains conflict markers', async () => {
+  const { clock, store, run, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.commit(pull.number, { 'src/a.ts': '<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n' });
+  ports.copilot.task(ports.state.tasks.at(-1)!.id, 'completed');
+  Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({ attempts: 2, problemCode: null });
+  expect(ports.state.pulls[0]?.headSha).toContain('commit-');
+});
+
+it('halts when marker evidence cannot be scanned completely', async () => {
+  const { clock, store, run, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.commit(pull.number, { 'src/a.ts': 'merged' });
+  ports.copilot.task(ports.state.tasks.at(-1)!.id, 'completed');
+  Object.assign(pull, { mergeable: true, mergeableState: 'clean', complete: false });
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_MARKER_SCAN_INCOMPLETE' });
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed' });
+});
+
+it('retries a lost resolver request by reconciling its marker without duplicating it', async () => {
+  const { clock, store, run, ports, pull, ctx, runner } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  ports.fault('github.createComment', 'lose');
+  await githubConflicts(ctx());
+  expect(ports.state.comments).toHaveLength(1);
+
+  clock.now += reconcileDelayMs;
+  await runner.settle(ctx());
+  await githubConflicts(ctx());
+
+  expect(ports.state.comments).toHaveLength(1);
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', attempts: 1 });
+});
+
+it('retries a rate-limited resolver request under the same attempt', async () => {
+  const { store, run, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  ports.fault('github.createComment', 'rate_limit');
+  await githubConflicts(ctx());
+  expect(ports.state.comments).toHaveLength(0);
+
+  await githubConflicts(ctx());
+
+  expect(ports.state.comments).toHaveLength(1);
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', attempts: 1 });
+});
+
+it('requires a resolved base, passing checks, and current mergeability before completion', async () => {
+  const { clock, store, run, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  const head = ports.copilot.commit(pull.number, { 'src/a.ts': 'merged' });
+  ports.copilot.task(ports.state.tasks.at(-1)!.id, 'completed');
+  ports.state.ancestry.set(head, new Set());
+  Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
+
+  await githubConflicts(ctx());
+  expect(store.conflictStage(run.id)?.attempts).toBe(2);
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  const checkedHead = ports.copilot.commit(pull.number, { 'src/a.ts': 'merged again' });
+  ports.state.ancestry.get(checkedHead)?.add('base-main');
+  ports.copilot.task(ports.state.tasks.at(-1)!.id, 'completed');
+  ports.state.checkRuns.set(checkedHead, [
+    { name: 'test', status: 'completed', conclusion: 'failure', url: null },
+  ]);
+  await githubConflicts(ctx());
+
+  expect(store.conflictStage(run.id)?.attempts).toBe(3);
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+});
+
+it('manual recheck validates a max-attempt clean head without posting a fourth resolver request', async () => {
+  const { store, run, ports, pull, ctx } = fixture(true);
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, {
+    outcome: 'running', attempts: runLimits.maxConflictAttempts, expectedBaseSha: null, manualRecheck: true,
+  });
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'resolved', attempts: runLimits.maxConflictAttempts, expectedBaseSha: 'base-main',
+  });
+  expect(ports.state.comments).toHaveLength(0);
 });
 
 it('fails clearly when the bound runtime has no conflict-resolution capability', async () => {

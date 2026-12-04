@@ -640,7 +640,7 @@ it('passes neutralized retry guidance to Copilot on retry_piece without logging 
 
   await tick();
   expect(current()).toMatchObject({ state: 'ready_for_review' });
-  expect(ports.state.pulls[0]?.draft).toBe(false);
+  expect(ports.state.pulls[0]?.draft).toBe(true);
 });
 
 it('goes back to working once a parked piece moves', async () => {
@@ -677,8 +677,8 @@ it('stops asking once the pull request is closed or merged', async () => {
   }
 });
 
-it('marks the pull request ready for review once every piece is ready', async () => {
-  const { clock, effects, ports, run, tick, current, piece, implemented, reviewed } = fixture();
+it('leaves the draft for the owner once every piece is ready', async () => {
+  const { effects, ports, run, tick, current, piece, implemented, reviewed } = fixture();
   for (const id of ['a', 'b']) {
     await implemented(id);
     await reviewed(approved, 1, id);
@@ -686,16 +686,9 @@ it('marks the pull request ready for review once every piece is ready', async ()
     expect(piece(id)).toMatchObject({ state: 'ready' });
   }
   expect(current().state).toBe('working');
-  // GitHub rate-limits marking it ready, and the run waits.
-  ports.fault('github.markReadyForReview', 'rate_limit');
   await tick();
-  expect(current().state).toBe('working');
+  expect(effects.find(run.id, 'mark_ready', 'ready:43')).toBeUndefined();
   expect(ports.state.pulls[0]!.draft).toBe(true);
-  clock.now += 5_000;
-  await tick();
-  expect(effects.find(run.id, 'mark_ready', 'ready:43'))
-    .toMatchObject({ pieceId: null, state: 'confirmed', providerRef: 'ready' });
-  expect(ports.state.pulls[0]!.draft).toBe(false);
   expect(current()).toMatchObject({ state: 'ready_for_review', attentionCode: null, attentionNote: null });
 
   // A pull request that is no longer a draft is left as it is.
@@ -707,16 +700,11 @@ it('marks the pull request ready for review once every piece is ready', async ()
   expect(other.current().state).toBe('ready_for_review');
 });
 
-it('moves on with a note when marking ready is refused', async () => {
-  const { ports, run, store, tick, current, notes } = fixture();
+it('records the conflict-stage skip when the pieces are ready', async () => {
+  const { ports, store, run, tick, current, notes } = fixture();
   for (const id of ['a', 'b']) store.updatePiece(run.id, id, { state: 'ready', openFindings: 0 });
-  ports.fault('github.markReadyForReview', 'refuse');
   await tick();
   expect(current()).toMatchObject({ state: 'ready_for_review', attentionCode: null });
-  const note = "Couldn't mark the pull request ready for review (ACCESS_DENIED). Mark it ready on GitHub.";
-  expect(notes()).toEqual([
-    ['Conflict resolution skipped: no merge conflicts', null],
-    [note, null],
-  ]);
+  expect(notes()).toEqual([['Conflict resolution skipped: no merge conflicts', null]]);
   expect(ports.state.pulls[0]!.draft).toBe(true);
 });

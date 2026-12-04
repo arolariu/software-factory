@@ -223,6 +223,12 @@ it('offers merge only when ready_for_review with a recorded pull request', () =>
     .toEqual({ available: false, reasonCode: 'TERMINAL' });
 });
 
+it('offers recheck for a failed conflict stage', () => {
+  expect(runActions({
+    run: run({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' }), revisions: [], pieces: [],
+  }).recheck).toEqual({ available: true });
+});
+
 it.each([['none', 'No checks'], ['pending', 'Checks pending'], ['passed', null], ['failed', null]] as const)(
   'labels a ready piece whose checks are %s', (checks, label) => {
     expect(pieceLabel(piece('p1', { state: 'ready', prNumber: 61, checks }), [])).toBe(label);

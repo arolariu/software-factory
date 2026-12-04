@@ -66,6 +66,15 @@ export function createRunCommands(deps: {
   function recheck(run: RunRecord, pieces: readonly PieceRecord[]): void {
     for (const effect of effects.unsettled(run.id)) if (effect.state === 'failed') effects.release(effect.id);
     for (const piece of pieces) if (piece.blocker === 'effect_uncertain') store.updatePiece(run.id, piece.pieceId, { blocker: null });
+    if (run.state === 'needs_attention' &&
+      (run.attentionCode?.startsWith('CONFLICT_') === true || (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null))) {
+      if (run.attentionCode !== 'PULL_HEAD_INVALID' && run.pull !== null) {
+        store.resetConflictStage(run.id, run.pull.headSha, true);
+      }
+      store.transition(run.id, ['needs_attention'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
+      store.addActivity(run.id, 'state', 'Conflict resolution recheck');
+      return;
+    }
     if (run.state === 'needs_recovery' || parked(run)) store.resume(run.id);
   }
 

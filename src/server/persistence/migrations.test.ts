@@ -314,6 +314,9 @@ it('migration 15 adds the conflict stage without changing existing run data or e
     });
     expect(db.prepare("SELECT state FROM runs WHERE id='run-2'").get()).toEqual({ state: 'ready_for_review' });
     expect(db.prepare("SELECT run_id FROM run_conflict_stages WHERE run_id='run-2'").get()).toBeUndefined();
+    db.exec(`INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,active,created_at,updated_at)
+      VALUES ('resolver-1','run-1',NULL,'resolver','github_managed','auto',1,1,1)`);
+    expect(db.prepare("SELECT role FROM run_sessions WHERE id='resolver-1'").get()).toEqual({ role: 'resolver' });
   } finally {
     db.close();
   }

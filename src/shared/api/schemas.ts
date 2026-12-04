@@ -141,7 +141,7 @@ const controlRoomRun = object({
   createdAt: at,
   updatedAt: at,
 });
-const sessionRole = names('planner', 'implementer', 'reviewer');
+const sessionRole = names('planner', 'implementer', 'reviewer', 'resolver');
 const sessionOwner = Type.Union([
   object({ kind: Type.Literal('task'), taskId: id }),
   object({ kind: Type.Literal('run'), runId: id, pieceId: nullable(id), role: sessionRole }),

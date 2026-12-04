@@ -9,6 +9,7 @@ import { githubPieces } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
+import { classifyMergeability } from './github/mergeability.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -386,7 +387,25 @@ export function createRunEngine(deps: {
       const pull = await ctx.ports.github.pull(run.pull.number);
       if (pull?.merged === true) return finishMerged(runId, requesterId, input.requestId, signed);
       if (!pull || pull.state !== 'open') throw new ApiFailure('ACTION_UNAVAILABLE');
-      if (pull.headSha !== input.expectedHeadSha) throw new ApiFailure('PULL_HEAD_CHANGED');
+      const revalidate = (headSha: string) => store.atomic(() => {
+        store.resetConflictStage(runId, headSha, true);
+        store.transition(runId, ['ready_for_review'], 'resolving_conflicts',
+          { attentionCode: null, attentionNote: null });
+        store.addActivity(runId, 'note', 'Pull request changed after conflict validation; resolving conflicts again');
+        store.schedule(runId, now());
+      });
+      const liveStage = store.conflictStage(runId);
+      if (pull.headSha !== input.expectedHeadSha) {
+        if (liveStage?.expectedHeadSha !== pull.headSha) revalidate(pull.headSha);
+        throw new ApiFailure('PULL_HEAD_CHANGED');
+      }
+      const conflictStage = liveStage;
+      if (conflictStage === undefined ||
+        (conflictStage.outcome !== 'skipped' && conflictStage.outcome !== 'resolved') ||
+        conflictStage.expectedHeadSha !== pull.headSha || classifyMergeability(pull) !== 'clean') {
+        revalidate(pull.headSha);
+        throw new ApiFailure('ACTION_UNAVAILABLE');
+      }
 
       const readySubject = `ready:${pull.number}:${input.requestId}`;
       const mergeSubject = `merge:${pull.number}:${input.expectedHeadSha}`;
@@ -411,6 +430,12 @@ export function createRunEngine(deps: {
           return { status: 'uncertain' };
         }
         if (marked.status === 'deferred') throw new ApiFailure('RATE_LIMITED', marked.retryAfter);
+        const current = await ctx.ports.github.pull(pull.number);
+        if (!current || current.state !== 'open' || current.headSha !== input.expectedHeadSha ||
+          classifyMergeability(current) !== 'clean') {
+          if (current?.state === 'open') revalidate(current.headSha);
+          throw new ApiFailure(current?.headSha !== input.expectedHeadSha ? 'PULL_HEAD_CHANGED' : 'ACTION_UNAVAILABLE');
+        }
       }
 
       const mergeEffect = { pieceId: null, kind: 'merge_pull', subject: mergeSubject } as const;

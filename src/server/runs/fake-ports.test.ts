@@ -141,6 +141,10 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   await expect(github.fileAt(adr, head)).resolves.toBeNull();
   await expect(github.fileAt('src/cursor.ts', first)).resolves.toBeNull();
   await expect(github.fileAt(plan, 'unknown')).resolves.toBeNull();
+  await expect(github.branch('main')).resolves.toEqual({ sha: 'base-main' });
+  await expect(github.fileForScan(plan, first)).resolves.toEqual({ status: 'text', text: '# Plan' });
+  await expect(github.fileForScan('missing.ts', first)).resolves.toEqual({ status: 'missing' });
+  await expect(github.compareAncestry('base-main', first)).resolves.toBe('ahead');
   await expect(github.compare(first, head)).resolves.toEqual({
     files: [{ path: adr, previousPath: null }, { path: 'src/cursor.ts', previousPath: null }], complete: true,
   });
@@ -167,6 +171,6 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   // Copilot's own actions aren't calls of the ports.
   expect(new Set(calls)).toEqual(new Set([
     'github.pull', 'github.closingIssueNumbers', 'github.pullFiles', 'tasks.task', 'github.fileAt', 'github.compare',
-    'github.markReadyForReview',
+    'github.markReadyForReview', 'github.branch', 'github.fileForScan', 'github.compareAncestry',
   ]));
 });

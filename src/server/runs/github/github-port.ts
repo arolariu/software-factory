@@ -29,6 +29,7 @@ const user = Type.Object({ login: text, id: databaseId });
 const repositoryDetail = Type.Object({
   id: databaseId, default_branch: text, permissions: Type.Optional(Type.Object({ push: Type.Optional(Type.Boolean()) })),
 });
+const branchDetail = Type.Object({ commit: Type.Object({ sha: text }) });
 const nonNegative = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const nullableCount = Type.Optional(Type.Union([nonNegative, Type.Null()]));
 const pullDetail = Type.Object({
@@ -46,7 +47,10 @@ const contents = Type.Union([
   Type.Object({ type: Type.Literal('file'), encoding: Type.String(), content: Type.String() }),
   Type.Object({ type: Type.Enum(['symlink', 'submodule']) }), Type.Array(Type.Unknown()),
 ]);
-const comparison = Type.Object({ files: Type.Optional(Type.Array(pullFile)) });
+const comparison = Type.Object({
+  status: Type.Optional(Type.Enum(['ahead', 'behind', 'diverged', 'identical'])),
+  files: Type.Optional(Type.Array(pullFile)),
+});
 const checkRun = Type.Object({ name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText });
 const combinedStatus = Type.Object({
   statuses: Type.Array(Type.Object({
@@ -220,12 +224,27 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       // GitHub inlines a file only up to 1 MB: a larger one comes with encoding "none" and no content.
       return data.encoding === 'base64' ? Buffer.from(data.content, 'base64').toString('utf8') : '';
     },
+    async fileForScan(path, ref) {
+      const data = await lookup(read(contents, `${base}/contents/${path.split('/').map(encodeURIComponent).join('/')}`, { ref }));
+      if (!data) return { status: 'missing' };
+      if (Array.isArray(data) || data.type !== 'file' || data.encoding !== 'base64') return { status: 'unavailable' };
+      return { status: 'text', text: Buffer.from(data.content, 'base64').toString('utf8') };
+    },
+    async branch(ref) {
+      const data = await lookup(read(branchDetail, `${base}/branches/${encodeURIComponent(ref)}`));
+      return data && { sha: data.commit.sha };
+    },
     async compare(baseSha, headSha) {
       const data = await lookup(read(comparison, `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
       // A comparison GitHub can't make, or sends without its file list, says nothing about what changed.
       if (!data?.files) return { files: [], complete: false };
       // GitHub lists at most 300 of the files a comparison changes.
       return { files: data.files.map(changedFile), complete: data.files.length < maxComparedFiles };
+    },
+    async compareAncestry(baseSha, headSha) {
+      const data = await lookup(read(comparison,
+        `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
+      return data?.status ?? null;
     },
     async checkRuns(sha) {
       const { items } = await list(checkRun, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 3,

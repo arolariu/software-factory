@@ -419,6 +419,8 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   ]);
   store.setPull(runId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(runId, ['planning'], 'ready_for_review');
+  store.startConflictStage(runId, pull.headSha);
+  store.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: pull.headSha });
 
   const live = await runs.port.pull!(alice, runId);
   expect(live.pull).toMatchObject({

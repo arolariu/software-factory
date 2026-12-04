@@ -43,6 +43,7 @@ const requiredIndexes = [
   'one_pending_control_per_task',
   'one_active_run_per_issue', 'runs_due', 'runs_by_connection', 'one_approved_revision', 'run_session_ids',
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
+  'one_active_resolver',
 ];
 
 export const schemaVersion = migrations.length;

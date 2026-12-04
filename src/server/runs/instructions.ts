@@ -365,6 +365,24 @@ export function decisionComment(input: { revision: number }): string {
     'Its pieces are implemented and reviewed next, one at a time, in this pull request.';
 }
 
+export function conflictResolutionMention(input: {
+  baseRef: string; baseSha: string; headSha: string; planDirectory: string;
+}): string {
+  const { baseRef, baseSha, headSha, planDirectory } = input;
+  return mention(
+    'Resolve the merge conflict on this pull request, then commit and push the result to the existing branch.',
+    'Rules:',
+    `- Start from pull-request head \`${headSha}\` and merge \`${baseRef}\` at \`${baseSha}\` into it.`,
+    '- Resolve only the resulting conflicts and preserve the intended behavior from both sides.',
+    '- Do not force-push.',
+    `- Do not change \`${planDirectory}/\` unless a file there is itself conflicted.`,
+    '- Check the merge index, run the repository checks that are available, and inspect every tracked changed file.',
+    '- Remove every `<<<<<<<`, `|||||||`, `=======`, and `>>>>>>>` conflict marker.',
+    '- Stop without pushing if the index is incomplete, an integration check fails, or any marker remains.',
+    `- ${keepDraft}`,
+  );
+}
+
 export function implementMention(input: { issueNumber: number; piece: PlanPiece; guidance?: string | null }): string {
   const { issueNumber, piece, guidance = null } = input;
   const { plan, adr } = documentPaths(issueNumber);

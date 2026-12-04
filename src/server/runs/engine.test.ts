@@ -862,7 +862,7 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   await tick();
   expect(store.pieces(gh.id)[0]?.state).toBe('ready');
   await tick();
-  expect(ports.state.pulls[0]?.draft).toBe(false);
+  expect(ports.state.pulls[0]?.draft).toBe(true);
   expect(store.run(gh.id)?.state).toBe('ready_for_review');
 
   // 6. Merging the pull request completes the run.
@@ -919,6 +919,8 @@ it('merges a ready_for_review pull request through the ledger, guards stale sha,
   const headSha = ports.state.pulls[0]!.headSha;
   store.setPull(gh.id, { number: pullNumber, url: ports.state.pulls[0]!.url, headSha });
   store.transition(gh.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(gh.id, headSha);
+  store.updateConflictStage(gh.id, { outcome: 'skipped', expectedHeadSha: headSha });
 
   // 1. Stale head SHA fails with PULL_HEAD_CHANGED and writes no receipt or merge.
   await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-stale', method: 'squash', expectedHeadSha: 'wrong-sha' }))
@@ -957,6 +959,8 @@ it('merges a ready_for_review pull request through the ledger, guards stale sha,
   const pull2 = ports.state.pulls.find((p) => p.number === pr2)!;
   store.setPull(gh2.id, { number: pr2, url: pull2.url, headSha: pull2.headSha });
   store.transition(gh2.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(gh2.id, pull2.headSha);
+  store.updateConflictStage(gh2.id, { outcome: 'skipped', expectedHeadSha: pull2.headSha });
   await expect(engine.mergeRun('alice', gh2.id, { requestId: 'm-ok', method: 'rebase', expectedHeadSha: pull2.headSha }))
     .resolves.toEqual({ status: 'merged' });
   expect(pull2.draft).toBe(false);
@@ -967,6 +971,41 @@ it('merges a ready_for_review pull request through the ledger, guards stale sha,
   await expect(engine.mergeRun('alice', gh2.id, { requestId: 'm-ok', method: 'rebase', expectedHeadSha: pull2.headSha }))
     .resolves.toEqual({ status: 'merged' });
   expect(ports.calls.length).toBe(callsAfter);
+
+  // 5. A conflicted or indeterminate pull request is never marked ready or merged, even with a stale skipped stage.
+  const gh3 = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 44 });
+  const { pullNumber: pr3 } = ports.copilot.openPull({ closes: 44, files: { 'a.ts': '1' } });
+  const pull3 = ports.state.pulls.find((candidate) => candidate.number === pr3)!;
+  store.setPull(gh3.id, { number: pr3, url: pull3.url, headSha: pull3.headSha });
+  store.transition(gh3.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(gh3.id, pull3.headSha);
+  store.updateConflictStage(gh3.id, { outcome: 'skipped', expectedHeadSha: pull3.headSha });
+  Object.assign(pull3, { mergeable: false, mergeableState: 'dirty' });
+  await expect(engine.mergeRun('alice', gh3.id, {
+    requestId: 'm-conflict', method: 'squash', expectedHeadSha: pull3.headSha,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(pull3.draft).toBe(true);
+  expect(pull3.merged).toBe(false);
+  Object.assign(pull3, { mergeable: null, mergeableState: 'unknown' });
+  await expect(engine.mergeRun('alice', gh3.id, {
+    requestId: 'm-unknown', method: 'squash', expectedHeadSha: pull3.headSha,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(pull3.merged).toBe(false);
+
+  const gh4 = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 45 });
+  const { pullNumber: pr4 } = ports.copilot.openPull({ closes: 45, files: { 'a.ts': '1' } });
+  const pull4 = ports.state.pulls.find((candidate) => candidate.number === pr4)!;
+  const validatedHead = pull4.headSha;
+  store.setPull(gh4.id, { number: pr4, url: pull4.url, headSha: validatedHead });
+  store.transition(gh4.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(gh4.id, validatedHead);
+  store.updateConflictStage(gh4.id, { outcome: 'skipped', expectedHeadSha: validatedHead });
+  const changedHead = ports.copilot.commit(pr4, { 'a.ts': '2' });
+  await expect(engine.mergeRun('alice', gh4.id, {
+    requestId: 'm-new-head', method: 'squash', expectedHeadSha: changedHead,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.run(gh4.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(gh4.id)).toMatchObject({ outcome: 'running', expectedHeadSha: changedHead });
 });
 
 it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck within reconcileDelayMs during merge', async () => {
@@ -978,6 +1017,8 @@ it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck with
   pull.draft = false;
   store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(gh.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(gh.id, pull.headSha);
+  store.updateConflictStage(gh.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
 
   // 1. Rate-limited merge throws RATE_LIMITED (429), not 202 deferred
   ports.fault('github.mergePull', 'rate_limit');

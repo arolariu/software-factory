@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import { reviewPath } from './github-managed/documents.js';
 import {
-  decisionComment, fenceUntrusted, findingsComment, fixMention, followUp, implementerInstructions, implementMention, marker,
+  conflictResolutionMention, decisionComment, fenceUntrusted, findingsComment, fixMention, followUp, implementerInstructions,
+  implementMention, marker,
   pieceIssueBody, planComment, planFixMention, planProblemNote, plannerAssignment, plannerCorrectionPrompt, plannerPrompt,
   plannerRevisionPrompt, replanMention, reviewerPrompt, reviewMention, reviseMention, verdictProblemNote,
 } from './instructions.js';
@@ -16,6 +17,19 @@ const piece: PlanPiece = {
 };
 const first: PlanPiece = { ...piece, id: 'p1', title: 'Stream rows', dependsOn: [] };
 const plan: Plan = { summary: 'Stream rows, then page them.', pieces: [first, piece] };
+
+it('binds conflict resolution to the expected base and head without allowing force-pushes', () => {
+  const text = conflictResolutionMention({
+    baseRef: 'main', baseSha: 'base-sha', headSha: 'head-sha', planDirectory: 'docs/plans/issue-42',
+  });
+  expect(text).toContain('@copilot Resolve the merge conflict');
+  expect(text).toContain('`main` at `base-sha`');
+  expect(text).toContain('head `head-sha`');
+  expect(text).toContain('Do not force-push');
+  expect(text).toContain('Remove every `<<<<<<<`');
+  expect(text).toContain('Stop without pushing');
+  expect(text).toContain('Keep the pull request a draft');
+});
 const issue = { number: 42, title: 'Fix pagination on large imports', body: 'Imports time out.' };
 const planner = (input: Partial<Parameters<typeof plannerPrompt>[0]>) =>
   plannerPrompt({ repository: 'octo/imports', issue, requesterComments: [], ...input });

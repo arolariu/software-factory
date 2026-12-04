@@ -15,7 +15,7 @@ export type PieceState = (typeof pieceStates)[number];
 export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
   'prerequisite_closed', 'workflow_approval', 'deployment_approval'] as const;
 export type PieceBlocker = (typeof pieceBlockers)[number];
-export type SessionRole = 'planner' | 'implementer' | 'reviewer';
+export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
   'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready', 'merge_pull'] as const;
 export type EffectKind = (typeof effectKinds)[number];
@@ -81,6 +81,7 @@ export type ConflictStageOutcome = 'skipped' | 'running' | 'resolved' | 'failed'
 export interface ConflictStageRecord {
   runId: string; outcome: ConflictStageOutcome; attempts: number; maxAttempts: number; expectedBaseSha: string | null;
   expectedHeadSha: string; startedAt: number; deadlineAt: number; problemCode: string | null; updatedAt: number;
+  manualRecheck: boolean;
 }
 
 export interface IssueRef { number: number; id: string; url: string }
@@ -93,6 +94,10 @@ export interface PullInfo {
   additions?: number | null; deletions?: number | null; changedFiles?: number | null;
 }
 export interface PullFile { path: string; previousPath: string | null }
+export type FileScan =
+  | { status: 'text'; text: string }
+  | { status: 'missing' }
+  | { status: 'unavailable' };
 export interface CheckRun { name: string; status: string; conclusion: string | null; url: string | null }
 export interface CommitStatus { context: string; state: 'error' | 'failure' | 'pending' | 'success'; url: string | null }
 export interface WorkflowRunInfo {
@@ -134,9 +139,12 @@ export interface GitHubPort {
   mergePull(pullNumber: number, input: { method: MergeMethod; sha: string }): Promise<{ sha: string }>;
   // A file's text at a commit; null when the commit has no file at the path, and '' when GitHub doesn't inline its content.
   fileAt(path: string, ref: string): Promise<string | null>;
+  fileForScan(path: string, ref: string): Promise<FileScan>;
+  branch(ref: string): Promise<{ sha: string } | null>;
   // The files changed from base to head. A listing that reaches GitHub's limit of 300 files is incomplete, and so is the empty
   // one given when GitHub can't compare the commits or leaves the file list out.
   compare(base: string, head: string): Promise<{ files: PullFile[]; complete: boolean }>;
+  compareAncestry(base: string, head: string): Promise<'identical' | 'ahead' | 'behind' | 'diverged' | null>;
   checkRuns(sha: string): Promise<CheckRun[]>;
   statuses(sha: string): Promise<CommitStatus[]>;
   workflowRuns(sha: string): Promise<WorkflowRunInfo[]>;

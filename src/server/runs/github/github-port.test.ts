@@ -350,6 +350,24 @@ it('reads a file at a commit', async () => {
   ]);
 });
 
+it('reads branch heads and scan-safe file content', async () => {
+  const text = '<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n';
+  const { fetcher, port } = github(
+    Response.json({ commit: { sha: 'base-1' } }),
+    Response.json({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') }),
+    new Response('', { status: 404 }),
+    Response.json({ type: 'file', encoding: 'none', content: '' }),
+  );
+  await expect(port.branch('main')).resolves.toEqual({ sha: 'base-1' });
+  await expect(port.fileForScan('src/a.ts', 'head-1')).resolves.toEqual({ status: 'text', text });
+  await expect(port.fileForScan('src/deleted.ts', 'head-1')).resolves.toEqual({ status: 'missing' });
+  await expect(port.fileForScan('src/big.ts', 'head-1')).resolves.toEqual({ status: 'unavailable' });
+  expect(sent(fetcher).map(({ url }) => url)).toEqual([
+    `${repo}/branches/main`, `${repo}/contents/src/a.ts?ref=head-1`,
+    `${repo}/contents/src/deleted.ts?ref=head-1`, `${repo}/contents/src/big.ts?ref=head-1`,
+  ]);
+});
+
 it('lists the files changed between two commits', async () => {
   const { fetcher, port } = github(
     Response.json({ status: 'ahead', files: [
@@ -371,6 +389,17 @@ it('lists the files changed between two commits', async () => {
     { method: 'GET', url: `${repo}/compare/abc...def` }, { method: 'GET', url: `${repo}/compare/abc...def` },
     { method: 'GET', url: `${repo}/compare/abc...gone` },
   ]);
+});
+
+it('reports comparison ancestry separately from changed files', async () => {
+  const { port } = github(
+    Response.json({ status: 'ahead', files: [] }),
+    Response.json({ status: 'diverged', files: [] }),
+    new Response('', { status: 404 }),
+  );
+  await expect(port.compareAncestry('base', 'head')).resolves.toBe('ahead');
+  await expect(port.compareAncestry('base', 'other')).resolves.toBe('diverged');
+  await expect(port.compareAncestry('gone', 'head')).resolves.toBeNull();
 });
 
 it('reads a comparison without a file list as incomplete', async () => {
