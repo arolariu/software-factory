@@ -21,7 +21,9 @@ interface Options {
   access: Access;
   provider(connection: RepositoryAccess, requester: Requester): RepositoryProvider | Promise<RepositoryProvider>;
   now?: () => number;
+  automaticSync?: RepositoryAutoSyncPolicy;
 }
+export interface RepositoryAutoSyncPolicy { enabled: boolean; cooldownMs: number }
 type Source = 'work_items' | 'pull_requests';
 type SourceResults = NonNullable<OperationView['sources']>;
 type Snapshot<Row> =
@@ -36,10 +38,33 @@ const catalog = ['work_items', 'pull_requests'] as const;
 const sessionsUnavailable = { name: 'sessions', state: 'unavailable' } as const;
 type SettledSources = [PromiseSettledResult<IssueRow[]>, PromiseSettledResult<PullRequestRow[]>];
 const freshnessWindow = 900_000;
+export const defaultRepositoryAutoSyncPolicy: Readonly<RepositoryAutoSyncPolicy> = {
+  enabled: true,
+  cooldownMs: 60_000,
+};
 const errorCode = (error: unknown) => error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
 const pageLimit = (input: { limit?: string }) => Number(input.limit ?? '50');
 
-export function createRepositoryService({ db, cursorKey, access, provider, now = Date.now }: Options) {
+export function parseRepositoryAutoSyncPolicy(env: Partial<Pick<NodeJS.ProcessEnv,
+  'FACTORY_REPOSITORY_AUTO_SYNC' | 'FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS'>>): RepositoryAutoSyncPolicy {
+  const configured = env.FACTORY_REPOSITORY_AUTO_SYNC;
+  const enabled = configured === undefined ? defaultRepositoryAutoSyncPolicy.enabled
+    : ({ '1': true, 'true': true, '0': false, 'false': false } as const)[configured];
+  if (enabled === undefined) throw new Error('FACTORY_REPOSITORY_AUTO_SYNC must be 1, true, 0, or false.');
+  const cooldownValue = env.FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS;
+  const cooldownMs = cooldownValue === undefined
+    ? defaultRepositoryAutoSyncPolicy.cooldownMs
+    : Number(cooldownValue);
+  if (!/^[0-9]+$/.test(cooldownValue ?? '') && cooldownValue !== undefined ||
+    !Number.isSafeInteger(cooldownMs) || cooldownMs <= 0) {
+    throw new Error('FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS must be a positive integer.');
+  }
+  return { enabled, cooldownMs };
+}
+
+export function createRepositoryService({
+  db, cursorKey, access, provider, now = Date.now, automaticSync = defaultRepositoryAutoSyncPolicy,
+}: Options) {
   const byJob = db.prepare<[string], Job>('SELECT * FROM repository_sync WHERE id=?');
   const source = db.prepare<[string, Source, number], {
     revision: string | null; fetched_at: number | null; failed: number;
@@ -186,6 +211,7 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
   }
 
   return {
+    automaticSyncPolicy: automaticSync,
     issues: (requester: Requester, id: string, query: ApiDto<'issueQuery'>) => snapshot<IssueRow>(requester, id, 'work_items', query),
     pullRequests: (requester: Requester, id: string, query: ApiDto<'prQuery'>) => snapshot<PullRequestRow>(requester, id, 'pull_requests', query),
     async issue(requester: Requester, id: string, key: string, query: ApiDto<'issueDetailQuery'>) {

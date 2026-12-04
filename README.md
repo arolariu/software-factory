@@ -71,6 +71,8 @@ Nothing consumes the stores yet. Only BYOC runs will use them, and BYOC needs th
 
 `POST /api/connections/{id}/sync` queues read-only work and returns a `Location` receipt. Sync publishes a snapshot only after its entire source succeeds; a partial fetch never replaces existing rows. Reads page indexed SQLite rows and do not contact providers. Each source needs its own successful Sync within the 15-minute access window; reading Git data does not extend cached Azure Boards access. Restart retries interrupted read-only work only while its connection generation still matches.
 
+Automatic recovery is enabled by default for repositories that report an unavailable source. It reuses the same durable Sync operation and does not disable or replace the manual **Sync** action. Set `FACTORY_REPOSITORY_AUTO_SYNC=0` or `false` before startup to disable only automatic recovery. `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` sets the minimum interval between automatic attempts for one connection and defaults to `60000`; it must be a positive integer. Factory rejects invalid values at startup.
+
 Upstream scans are bounded to 20 pages per source. If a source exceeds the bound, it stays unavailable or retains its last complete authorized snapshot rather than publishing truncated data. Azure Boards work items are project scoped. GitHub CI uses the listed head revision; Azure DevOps CI and Copilot session discovery are reported as unavailable in this milestone. Provider behavior has been tested with offline fixtures, not a live tenant. Azure DevOps needs delegated Boards and Git read access.
 
 ## Check Copilot access

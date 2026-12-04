@@ -13,6 +13,7 @@ import { rebindManagedOwner } from './management/owner-rebind.js';
 import { createSetupStore } from './management/setup.js';
 import { inspectCatalogWithSdk } from './identity/copilot-catalog.js';
 import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
+import { parseRepositoryAutoSyncPolicy } from './repositories/sync.js';
 
 interface StartupOptions {
   dataDir: string;
@@ -190,6 +191,7 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
       console.log('Owner verified. Start Factory with the replacement Client ID and sign in again.');
       return undefined;
     }
+    const repositoryAutoSync = parseRepositoryAutoSyncPolicy(env);
     if (!container && configuredDir === undefined) mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const server = await startServer({
       dataDir,
@@ -202,6 +204,7 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
         publicOrigin,
         githubClientId,
         inspectCopilot: inspectCatalogWithSdk,
+        repositoryAutoSync,
       },
     });
     const stop = async () => {

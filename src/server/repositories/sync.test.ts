@@ -5,7 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
-import { createRepositoryService } from './sync.js';
+import {
+  createRepositoryService, defaultRepositoryAutoSyncPolicy, parseRepositoryAutoSyncPolicy,
+  type RepositoryAutoSyncPolicy,
+} from './sync.js';
 import type { RepositoryAccess, RepositoryProvider } from './provider.js';
 
 const requester = { id: 'user' };
@@ -52,13 +55,49 @@ beforeEach(() => {
 });
 afterEach(() => { db.close(); rmSync(root, { recursive: true }); });
 
-function service(provider = () => ({ issues, pullRequests, issue, checks })) {
+function service(provider = () => ({ issues, pullRequests, issue, checks }),
+  automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy) {
   return createRepositoryService({
-    db, cursorKey: Buffer.alloc(32), now: () => clock,
+    db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync,
     access: { resolve, readGrant, verify, deny, recordVerification },
     provider,
   });
 }
+
+it('defaults automatic Sync to enabled with a positive cooldown and accepts explicit configuration', () => {
+  expect(parseRepositoryAutoSyncPolicy({})).toEqual(defaultRepositoryAutoSyncPolicy);
+  expect(parseRepositoryAutoSyncPolicy({
+    FACTORY_REPOSITORY_AUTO_SYNC: 'false',
+    FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '2500',
+  })).toEqual({ enabled: false, cooldownMs: 2500 });
+  expect(parseRepositoryAutoSyncPolicy({
+    FACTORY_REPOSITORY_AUTO_SYNC: '1',
+    FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '1',
+  })).toEqual({ enabled: true, cooldownMs: 1 });
+});
+
+it.each([
+  { FACTORY_REPOSITORY_AUTO_SYNC: '' },
+  { FACTORY_REPOSITORY_AUTO_SYNC: 'yes' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '0' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '-1' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '1.5' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '3e3' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '9007199254740992' },
+])('rejects invalid automatic Sync configuration %j', (env) => {
+  expect(() => parseRepositoryAutoSyncPolicy(env)).toThrow(/^FACTORY_REPOSITORY_AUTO_SYNC/);
+});
+
+it('passes the configured policy to the repository service without changing manual Sync', async () => {
+  const automaticSync = { enabled: false, cooldownMs: 5000 };
+  const api = service(undefined, automaticSync);
+  expect(api.automaticSyncPolicy).toBe(automaticSync);
+  const operation = api.sync(requester, 'conn');
+  expect(api.read(requester, operation.operationId).state).toBe('queued');
+  await api.runNextOperation();
+  expect(api.read(requester, operation.operationId).state).toBe('completed');
+});
 
   it('immediately hides cached rows when one provider source denies access before its sibling settles', async () => {
     const api = service();
