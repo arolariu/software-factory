@@ -68,9 +68,9 @@ it("lists the rail's entries in order", async () => {
   show('/settings');
   await expect.element(rail()).toBeVisible();
   expect(rail().getByRole('link').elements().map((link) => link.textContent?.trim()))
-    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Skills', 'MCP servers', 'Settings']);
+    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Skills', 'MCP servers', 'Settings']);
   expect(rail().element().textContent?.replace(/\s+/g, ' ').trim())
-    .toBe('Overview Runs Issues Pull requests Insights Factory Skills MCP servers Settings');
+    .toBe('Overview Runs Issues Pull requests Insights Factory Information Skills MCP servers Settings');
 });
 
 it.each([
