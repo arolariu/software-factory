@@ -121,6 +121,23 @@ it('coalesces explicit Sync, reads indexed cached pages without a provider, and 
   expect(() => api.issues(requester, 'conn', { state: 'open', cursor })).toThrow('SNAPSHOT_CHANGED');
 });
 
+it('hydrates issue rows persisted before the workflow-status contract', async () => {
+  const api = service();
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  const legacy = { ...row('1') } as Partial<ReturnType<typeof row>>;
+  delete legacy.workflowStatus;
+  delete legacy.triage;
+  db.prepare('UPDATE repository_rows SET payload=? WHERE connection_id=? AND source=? AND view_state=? AND ordinal=?')
+    .run(JSON.stringify(legacy), 'conn', 'work_items', 'open', 0);
+
+  expect(api.issues(requester, 'conn', { state: 'open', limit: '1' }).items).toEqual([{
+    ...legacy,
+    workflowStatus: null,
+    triage: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+  }]);
+});
+
 it('retains the last complete source on a partial fetch but hides it after a confirmed denial', async () => {
   const api = service();
   api.sync(requester, 'conn');

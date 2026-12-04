@@ -77,7 +77,14 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
     const last = rows.length > limit ? rows[limit - 1] : undefined;
     return {
       freshness: meta.failed ? 'stale' : 'current',
-      items: rows.slice(0, limit).map((row) => JSON.parse(row.payload) as Row),
+      items: rows.slice(0, limit).map(({ payload }) => {
+        const row = JSON.parse(payload) as Row;
+        return kind === 'work_items' ? {
+          workflowStatus: null,
+          triage: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+          ...(row as object),
+        } as Row : row;
+      }),
       fetchedAt: new Date(meta.fetched_at).toISOString(),
       nextCursor: last ? cursor(scope, meta.revision, last.ordinal) : null,
     };
