@@ -129,6 +129,8 @@ it('requires owner authentication and CSRF before generating, and validates the 
     .toBe('CSRF_INVALID');
   expect((await inject({ method: 'POST', url: `${skills}/generate`, payload: { description: 'Useful skill' } })).json().code)
     .toBe('AUTH_REQUIRED');
+  expect((await post(`${skills}/generate`, { description: 'Useful skill' }, { user: 'guest' })).json().code)
+    .toBe('ACCESS_DENIED');
   for (const description of ['', ' \n\t ', 'x'.repeat(8_001)]) {
     expect((await post(`${skills}/generate`, { description })).json().code).toBe('INVALID_REQUEST');
   }

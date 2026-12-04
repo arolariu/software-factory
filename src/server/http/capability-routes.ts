@@ -90,12 +90,15 @@ export function registerCapabilityRoutes(
   route(app, 'POST', '/api/settings/skills', { body: CreateSkill, bodyLimit: skillBodyLimit }, async (request, reply) =>
     send(reply, 201, SkillSaved, skills.create(await guard.write(request), request.body)));
   route(app, 'POST', '/api/settings/skills/generate', { body: GenerateSkill, bodyLimit: smallBodyLimit }, async (request, reply) => {
-    const requester = await guard.write(request);
-    if (!generate) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     const controller = new AbortController();
     const cancel = () => { if (request.raw.aborted) controller.abort(); };
     request.raw.once('close', cancel);
     try {
+      cancel();
+      const requester = await guard.write(request);
+      controller.signal.throwIfAborted();
+      stores.assertOwner(requester);
+      if (!generate) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return send(reply, 200, GeneratedSkill, { skillMd: await generate(requester, request.body.description, controller.signal) });
     } finally {
       request.raw.off('close', cancel);
