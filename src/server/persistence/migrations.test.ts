@@ -166,6 +166,11 @@ it('migration 11 adds team runs', () => {
     expect(db.prepare('SELECT custom_instructions FROM runs WHERE id=?').get('run-1'))
       .toEqual({ custom_instructions: 'Prefer an incremental implementation' });
     expect(() => db.exec(`UPDATE runs SET custom_instructions='${'x'.repeat(4_001)}' WHERE id='run-1'`)).toThrow('CHECK');
+    const updateInstructions = db.prepare('UPDATE runs SET custom_instructions=? WHERE id=?');
+    expect(() => updateInstructions.run('safe\u0000unsafe', 'run-1')).toThrow('CHECK');
+    expect(() => updateInstructions.run(`\u0000${'x'.repeat(4_001)}`, 'run-1')).toThrow('CHECK');
+    updateInstructions.run('🧪'.repeat(4_000), 'run-1');
+    expect(() => updateInstructions.run('🧪'.repeat(4_001), 'run-1')).toThrow('CHECK');
   } finally {
     db.close();
   }

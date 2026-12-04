@@ -110,6 +110,9 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.runOptions, runOptions)).toBe(true);
   expect(Value.Check(s.startRun, startRun)).toBe(true);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'Use small commits.\nAdd focused tests.' })).toBe(true);
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: '🧪'.repeat(4_000) })).toBe(true);
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: '🧪'.repeat(4_001) })).toBe(false);
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'safe\u0000unsafe' })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'x'.repeat(4_001) })).toBe(false);
   expect(Value.Check(s.runDetail, runDetail)).toBe(true);
   const [piece] = runDetail.pieces;
