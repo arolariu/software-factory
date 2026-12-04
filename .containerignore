@@ -384,6 +384,8 @@ src/web/work/**
 !src/web/work/IssuesPage.svelte
 !src/web/work/PullRequestsPage.svelte
 !src/web/work/WorkPages.test.ts
+!src/web/work/CustomRunDialog.svelte
+!src/web/work/CustomRunDialog.test.ts
 !src/web/insights/
 src/web/insights/**
 !src/web/insights/InsightsPage.svelte

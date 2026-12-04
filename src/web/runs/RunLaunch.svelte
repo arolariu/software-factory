@@ -4,7 +4,7 @@
   import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
   import { problemCode, requestVersion } from '../portal-read.js';
   import { reasonText, workModeLabel } from './labels.js';
-  import { readRunOptions, startRun } from './run-api.js';
+  import { defaultRunLaunch, readRunOptions, startRun } from './run-api.js';
 
   type Options = ApiDto<'runOptions'>;
   type WorkMode = keyof Options['workModes'];
@@ -51,11 +51,7 @@
   ]);
   const reviewer = $derived(reviewers.find((model) => model.id === reviewerId));
   const sameFamily = $derived(!!implementer && implementer.family === reviewer?.family);
-  const defaultLaunch = $derived<Launch | undefined>(account && options?.defaults
-    ? options.defaults.workMode === 'github_managed'
-      ? { copilotAccountId: account, workMode: 'github_managed', planner: { model: options.defaults.planner.model } }
-      : { copilotAccountId: account, ...options.defaults }
-    : undefined);
+  const defaultLaunch = $derived<Launch | undefined>(options ? defaultRunLaunch(options) : undefined);
   const configuredLaunch = $derived<Launch | undefined>(!account || !planner || !options?.workModes[workMode].available
     ? undefined
     : workMode === 'github_managed'
