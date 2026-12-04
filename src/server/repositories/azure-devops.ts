@@ -46,6 +46,7 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       state: category === 'Completed' || category === 'Removed' ? 'closed' : 'open',
       author: person(fields['System.CreatedBy']), createdAt: text(fields['System.CreatedDate']),
       assignees: assigned ? [assigned] : [], revision: id(data['rev']), taskId: null, linkedPr: null, launch: disabled,
+      workflowStatus: null, triage: disabled,
     };
   }
 

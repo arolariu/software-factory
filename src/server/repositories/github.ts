@@ -1,4 +1,5 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { workflowStatusFromLabels } from '../../shared/api/issue-actions.js';
 import { ApiFailure } from '../http/problems.js';
 import { publicHttpsUrl, record } from '../provider-http.js';
 import {
@@ -66,9 +67,11 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
     const key = id(data['number']);
     const state = data['state'];
     if (state !== 'open' && state !== 'closed') throw invalid();
+    const labels = data['labels'] === undefined ? [] : list(data['labels']).map((label) => text(label['name']));
     return { key, state, title: text(data['title']), url: `${site}/issues/${key}`, author: person(data['user']),
       createdAt: text(data['created_at']), assignees: list(data['assignees']).map(account),
-      revision: text(data['updated_at']), taskId: null, linkedPr: null, launch: disabled };
+      revision: text(data['updated_at']), taskId: null, linkedPr: null, launch: disabled,
+      workflowStatus: workflowStatusFromLabels(labels), triage: disabled };
   }
 
   function pullRow(data: RecordValue): PullRequestRow {

@@ -15,7 +15,7 @@ const user = { id: 42, login: 'me' };
 const other = { id: 43, displayName: 'Other' };
 const ghIssue = {
   number: 99, title: 'Bug report', state: 'open', user, created_at: date, assignees: [user], updated_at: date,
-  body: 'Details',
+  body: 'Details', labels: [{ name: 'bug' }, { name: 'status: todo' }],
 };
 const ghPull = {
   number: 18, title: 'PR', state: 'open', user, head: { ref: 'topic', sha: 'head-1' }, base: { ref: 'main' }, draft: true,
@@ -38,6 +38,9 @@ it('uses exact GitHub tenant paths, ignores link destinations and excludes PRs f
     Response.json([{ ...ghIssue, number: 100, state: 'closed', user: null, assignees: [] }]),
   ]);
   expect((await client.issues()).map(({ key, state }) => [key, state])).toEqual([['99', 'open'], ['100', 'closed']]);
+  expect((await adapter([Response.json([ghIssue, { ...ghIssue, number: 100, labels: [
+    { name: 'status: backlog' }, { name: 'status: in-review' },
+  ] }])]).client.issues()).map(({ workflowStatus }) => workflowStatus)).toEqual(['todo', 'conflicting']);
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
     'https://api.tenant.ghe.com/repositories/17/issues?state=all&per_page=100&page=1',
     'https://api.tenant.ghe.com/repositories/17/issues?state=all&per_page=100&page=2',

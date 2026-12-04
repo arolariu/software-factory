@@ -253,6 +253,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       taskId: null,
       linkedPr: null,
       launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+      workflowStatus: null,
+      triage: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     });
     // Kick off a background sync so the local snapshot picks up the newly created work item immediately.
     void Promise.resolve().then(() => repositories.sync(requester, connectionId)).catch(() => {});

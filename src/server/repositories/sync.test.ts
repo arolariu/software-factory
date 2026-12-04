@@ -13,6 +13,7 @@ const row = (key: string) => ({
   key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const,
   author: null, createdAt: '2026-11-27T00:00:00Z', assignees: [], revision: null, taskId: null, linkedPr: null,
   launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+  workflowStatus: null, triage: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
 });
 const connection: RepositoryAccess = {
   id: 'conn', repoId: 'repo', generation: 1, grantId: 'grant', provider: 'github',

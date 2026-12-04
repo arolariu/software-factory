@@ -14,6 +14,8 @@ src/shared/**
 !src/shared/api/
 src/shared/api/**
 !src/shared/api/schemas.ts
+!src/shared/api/issue-actions.ts
+!src/shared/api/issue-actions.test.ts
 !src/shared/api/opaque-id.ts
 !src/shared/api/skill-name.ts
 !src/shared/api/management-schemas.ts
