@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -135,6 +136,30 @@ it('requires owner authentication and CSRF before generating, and validates the 
     expect((await post(`${skills}/generate`, { description })).json().code).toBe('INVALID_REQUEST');
   }
   expect(generate).not.toHaveBeenCalled();
+});
+
+it('aborts generation when the client closes the response connection', async () => {
+  const entered = Promise.withResolvers<AbortSignal>();
+  generate.mockImplementationOnce((_requester, _description, signal: AbortSignal) => {
+    entered.resolve(signal);
+    return new Promise<string>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+  const request = httpRequest(`${origin}${skills}/generate`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-test-user': 'owner',
+      'x-test-csrf': 'ok',
+    },
+  });
+  request.on('error', () => {});
+  request.end(JSON.stringify({ description: 'Useful skill' }));
+  const signal = await entered.promise;
+  request.destroy();
+  await vi.waitFor(() => expect(signal.aborted).toBe(true));
 });
 
 it('returns generation problems without persisting or leaking provider text', async () => {

@@ -5,9 +5,10 @@ import { readCopilotUsage } from '../persistence/task-usage.js';
 import { verifiedCloudSessionUrl } from './cloud-session-link.js';
 
 export type CloudEvent = {
-  type: string; agentId?: string; timestamp?: string; data?: {
+  type: string; id?: string; agentId?: string; timestamp?: string; data?: {
     producer?: string; clientTurnId?: string; turnId?: string; interactionId?: string; parentToolCallId?: string;
     infoType?: string; url?: string; content?: string; toolName?: string; toolRequests?: readonly unknown[];
+    errorType?: string; errorCode?: string; originatingMessageId?: string;
   };
 };
 type CloudRequest = {

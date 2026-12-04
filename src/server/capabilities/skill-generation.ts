@@ -50,7 +50,11 @@ function finalReply(session: GenerationSession, prompt: string, turnId: string, 
   const finish = (error?: unknown) => error === undefined ? result.resolve(reply!.content) : result.reject(error);
   const unsubscribe = session.on((event) => {
     if (!isRoot(event)) return;
-    if (event.type === 'user.message' && event.data?.clientTurnId === turnId) interaction = event.data.interactionId;
+    if (event.type === 'session.error') {
+      const type = event.data?.errorType;
+      finish(new CopilotGenerationError(type === 'authentication' || type === 'authorization'
+        ? 'COPILOT_REAUTH_REQUIRED' : type === 'rate_limit' || type === 'quota' ? 'RATE_LIMITED' : 'PROVIDER_ERROR'));
+    } else if (event.type === 'user.message' && event.data?.clientTurnId === turnId) interaction = event.data.interactionId;
     else if (event.type === 'assistant.turn_start' && ours(event)) {
       turn = event.data?.turnId;
       reply = undefined;
@@ -68,6 +72,14 @@ function finalReply(session: GenerationSession, prompt: string, turnId: string, 
   });
 }
 
+class CopilotGenerationError extends Error {
+  readonly code: 'COPILOT_REAUTH_REQUIRED' | 'RATE_LIMITED' | 'PROVIDER_ERROR';
+  constructor(code: CopilotGenerationError['code']) {
+    super(code);
+    this.code = code;
+  }
+}
+
 const createGenerationSdk = createSdk as RuntimeFactory<SkillGenerationClient>;
 export interface SkillGenerator {
   (requester: Requester, description: string, signal?: AbortSignal): Promise<string>;
@@ -80,10 +92,10 @@ export function createSkillGenerator(options: {
 }): SkillGenerator {
   const { token, create = createGenerationSdk, timeoutMs = 65_000 } = options;
   return async (requester, description, parent) => {
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
     try {
-      const credential = await token(requester);
-      const deadline = AbortSignal.timeout(timeoutMs);
-      const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
+      const credential = await waitFor(token(requester), signal);
       const proposal = await withCopilotRuntime(credential, create, async (client) => {
         const status = await client.getAuthStatus();
         if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
@@ -104,6 +116,7 @@ export function createSkillGenerator(options: {
       }, timeoutMs, Math.min(20_000, timeoutMs), signal);
       return proposal;
     } catch (error) {
+      if (error instanceof CopilotGenerationError) throw new ApiFailure(error.code);
       if (error instanceof ApiFailure) throw error;
       if (parent?.aborted) throw parent.reason;
       if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
@@ -112,4 +125,11 @@ export function createSkillGenerator(options: {
       throw new ApiFailure('PROVIDER_ERROR');
     }
   };
+}
+
+function waitFor<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const aborted = Promise.withResolvers<never>();
+  const listener = addAbortListener(signal, () => aborted.reject(signal.reason));
+  return Promise.race([pending, aborted.promise]).finally(() => listener[Symbol.dispose]());
 }

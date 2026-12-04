@@ -97,6 +97,22 @@ it('redacts provider and authentication failures and still stops the runtime', a
   expect(auth.client.forceStop).toHaveBeenCalledOnce();
 });
 
+it.each([
+  ['authentication', 'COPILOT_REAUTH_REQUIRED'],
+  ['quota', 'RATE_LIMITED'],
+  ['model', 'PROVIDER_ERROR'],
+])('maps terminal SDK %s errors without waiting for the deadline', async (errorType, code) => {
+  const { client, emit, generate, session } = fixture();
+  const pending = generate({ id: 'owner' }, 'Make a helper');
+  const rejected = expect(pending).rejects.toMatchObject({ code });
+  await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+  emit({ type: 'session.error', data: {
+    errorType, errorCode: 'private-code',
+  } });
+  await rejected;
+  expect(client.forceStop).toHaveBeenCalledOnce();
+});
+
 it('propagates caller cancellation and cleans up the runtime', async () => {
   const { client, generate, listeners, session } = fixture();
   const controller = new AbortController();
@@ -106,6 +122,21 @@ it('propagates caller cancellation and cleans up the runtime', async () => {
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   expect(client.forceStop).toHaveBeenCalledOnce();
   expect(listeners.size).toBe(0);
+});
+
+it('applies caller cancellation and the deadline while resolving the Copilot token', async () => {
+  const create = vi.fn();
+  const never = () => new Promise<string>(() => {});
+  const cancelled = new AbortController();
+  const pending = createSkillGenerator({ token: never, create, timeoutMs: 20 })(
+    { id: 'owner' }, 'Make a helper', cancelled.signal,
+  );
+  cancelled.abort(new DOMException('Cancelled by owner', 'AbortError'));
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(createSkillGenerator({ token: never, create, timeoutMs: 20 })(
+    { id: 'owner' }, 'Make a helper',
+  )).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+  expect(create).not.toHaveBeenCalled();
 });
 
 it('maps a generation timeout to a temporary failure and cleans up', async () => {
