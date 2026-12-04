@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Software Factory",
+  "version": "0.1.0",
+  "identifier": "dev.arolariu.softwarefactory",
+  "app": {
+    "windows": [],
+    "security": {
+      "freezePrototype": true
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": ["nsis"],
+    "publisher": "arolariu",
+    "shortDescription": "A portal for one owner to coordinate Copilot work.",
+    "longDescription": "Software Factory coordinates repository work through a local Factory server and Copilot runtimes.",
+    "category": "DeveloperTool",
+    "icon": [],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

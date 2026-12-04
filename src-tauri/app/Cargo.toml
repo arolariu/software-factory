@@ -1,0 +1,19 @@
+[package]
+name = "factory-desktop-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+url.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+factory-desktop-supervisor.workspace = true
+tauri.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+tauri-build.workspace = true
