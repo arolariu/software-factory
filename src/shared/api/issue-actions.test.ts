@@ -73,4 +73,3 @@ it('distinguishes a current workflow status, no status, and conflicting labels',
   expect(workflowStatusFromLabels(['status: backlog', 'status: in-review'])).toBe('conflicting');
   expect(workflowStatusFromLabels(['status: unknown'])).toBeNull();
 });
-
