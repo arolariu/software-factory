@@ -36,7 +36,7 @@ it('migrates before listening and releases the database on shutdown', async () =
   await expect(fetch(`${server.address}/healthz`)).rejects.toThrow();
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(12);
+    expect(db.pragma('user_version', { simple: true })).toBe(13);
   } finally {
     db.close();
   }
@@ -53,7 +53,7 @@ it('rejects an invalid port, a file data location, and an ephemeral container lo
 
 it('refuses a version marker with a missing schema before binding a port', async () => {
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  db.pragma('user_version = 12');
+  db.pragma('user_version = 13');
   db.close();
   await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('required schema objects');
 });
@@ -172,7 +172,7 @@ async function unusedPort() {
   return String(port.port);
 }
 
-it.each(['default', 'explicit'] as const)('starts the native CLI on loopback with the %s data directory', async (mode) => {
+it.each(['default', 'explicit'] as const)('starts the native CLI in live mode on loopback with the %s data directory', async (mode) => {
   rmdirSync(dataDir);
   const options: NodeJS.ProcessEnv = { PORT: await unusedPort() };
   const expected = mode === 'default' ? dataDir : join(root, 'chosen-data');
@@ -187,6 +187,9 @@ it.each(['default', 'explicit'] as const)('starts the native CLI on loopback wit
     if (!server) return;
     expect(new URL(server.address).hostname).toBe('127.0.0.1');
     expect(await (await fetch(`${server.address}/healthz`)).json()).toEqual({ status: 'ok' });
+    expect(await (await fetch(`${server.address}/api/setup/status`)).json()).toMatchObject({
+      state: 'unclaimed', pairingAvailable: true, signInAvailable: true,
+    });
     expect(existsSync(join(expected, 'factory.sqlite'))).toBe(true);
     if (mode === 'explicit') expect(existsSync(dataDir)).toBe(false);
   } finally {
@@ -195,11 +198,11 @@ it.each(['default', 'explicit'] as const)('starts the native CLI on loopback wit
   }
 });
 
-it.each(['FACTORY_GITHUB_CLIENT_ID', 'FACTORY_GITHUB_PORTAL_CLIENT_ID'])('starts managed sign-in with %s and removes CLI shutdown handlers', async (key) => {
+it.each(['FACTORY_GITHUB_CLIENT_ID', 'FACTORY_GITHUB_PORTAL_CLIENT_ID'])('allows overriding the baked-in GitHub Client ID with %s and removes CLI shutdown handlers', async (key) => {
   const port = await unusedPort();
   const before = process.listenerCount('SIGTERM');
   const server = await runCli({
-    FACTORY_DATA_DIR: dataDir, PORT: port, FACTORY_MANAGEMENT_MODE: '1',
+    FACTORY_DATA_DIR: dataDir, PORT: port,
     FACTORY_PUBLIC_ORIGIN: 'https://factory.example', [key]: 'factory-client',
   }, [], artifactDir);
   if (!server) throw new Error('Expected a running server');
@@ -304,18 +307,17 @@ it('seeds the built-in skills and server with the build revision as their releas
   }
 });
 
-it('does not issue a setup code outside management mode or without an interactive terminal', async () => {
+it('rejects legacy file-configured mode, non-loopback HTTP origins, and non-interactive setup-code issuance', async () => {
   const previous = process.exitCode;
   const report = vi.spyOn(console, 'error').mockImplementation(() => {});
   const args = ['node', 'factory', 'setup-code'];
   try {
     await runCli({ FACTORY_DATA_DIR: dataDir }, args, artifactDir);
-    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Setup code issuance requires management mode.' });
-    await runCli({ FACTORY_DATA_DIR: dataDir, FACTORY_MANAGEMENT_MODE: '1', FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, args, artifactDir);
-    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Setup code issuance requires management mode.' });
+    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Setup codes require an interactive operator terminal.' });
+    await runCli({ FACTORY_DATA_DIR: dataDir, FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, args, artifactDir);
+    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({ message: /Legacy file-configured identity mode is not supported/ });
     await runCli({
-      FACTORY_DATA_DIR: dataDir, FACTORY_MANAGEMENT_MODE: '1', FACTORY_PUBLIC_ORIGIN: 'http://factory.example',
-      FACTORY_GITHUB_CLIENT_ID: 'factory-client',
+      FACTORY_DATA_DIR: dataDir, FACTORY_PUBLIC_ORIGIN: 'http://factory.example',
     }, [], artifactDir);
     expect(report.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Management mode requires a canonical HTTPS public origin.' });
   } finally {

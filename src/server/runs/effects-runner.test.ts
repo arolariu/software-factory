@@ -618,4 +618,27 @@ it('names no piece for run-wide GitHub-managed subjects', () => {
   expect(describeEffect({ kind: 'assign_copilot', subject: 'assign:plan:1', pieceId: null })).toBe('assign Copilot');
   expect(describeEffect({ kind: 'post_comment', subject: 'mention:revise:2', pieceId: null })).toBe('post comment');
   expect(describeEffect({ kind: 'mark_ready', subject: 'ready:12', pieceId: null })).toBe('mark the pull request ready for review');
+  expect(describeEffect({ kind: 'merge_pull', subject: 'merge:12:abc', pieceId: null })).toBe('merge the pull request');
+});
+
+it('reconciles an uncertain merge_pull effect against pull.merged', async () => {
+  const { ports, store, run, find, runner, ctx, settleLater } = fixture('github_managed');
+  ports.state.pulls.push({ ...draftPull(12), draft: false });
+  const input = { pieceId: null, kind: 'merge_pull', subject: 'merge:12:abc' } as const;
+  const mergeFailure = async () => { throw new ApiFailure('PROVIDER_ERROR'); };
+
+  await expect(runner.perform(ctx, input, mergeFailure)).resolves.toMatchObject({ status: 'uncertain' });
+  await settleLater();
+  expect(find('merge_pull', 'merge:12:abc')).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  await expect(runner.perform(ctx, input, async () => {
+    ports.state.pulls[0]!.merged = true;
+    ports.state.pulls[0]!.state = 'closed';
+    throw new ApiFailure('PROVIDER_ERROR');
+  })).resolves.toMatchObject({ status: 'uncertain' });
+  await settleLater();
+  expect(find('merge_pull', 'merge:12:abc')).toMatchObject({ state: 'confirmed', providerRef: 'merged', attempts: 2 });
+  expect(store.activity(run.id, 1)).toMatchObject([
+    { kind: 'effect', label: 'Merged the pull request', pieceId: null },
+  ]);
 });

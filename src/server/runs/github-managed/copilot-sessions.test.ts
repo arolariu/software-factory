@@ -388,6 +388,46 @@ it('reports a task waiting for the requester, and a failed task with its error',
   expect(await progress(reviewer.id)).toEqual({ kind: 'failed', note: "Copilot's session ended as timed_out" });
 });
 
+it('hydrates summary-only tasks from tasks.task(id) to capture usage and resolved model, and degrades cleanly on 404', async () => {
+  const { clock, ports, planned, request, progress, row, task } = fixture();
+  await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  const followUp = ports.copilot.newTask(43, 'completed');
+  // Simulate head movement so completed ends immediately on first poll.
+  ports.state.pulls[0]!.headSha = 'new-head-sha';
+  task(followUp).usage = { aiCredits: 18.1427, premiumRequests: null };
+  task(followUp).model = 'claude-sonnet-5.5';
+  task(followUp).hasSessionDetail = true;
+
+  const origList = ports.tasks.tasksSince;
+  vi.spyOn(ports.tasks, 'tasksSince').mockImplementation(async (creatorId, since) =>
+    (await origList(creatorId, since)).map((item) =>
+      item.id === followUp ? { ...item, usage: null, model: null, error: null, hasSessionDetail: false } : item,
+    ));
+  const detailSpy = vi.spyOn(ports.tasks, 'task');
+
+  expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
+  expect(detailSpy).toHaveBeenCalledWith(followUp);
+  expect(row(implementer.id)).toMatchObject({
+    sessionId: followUp,
+    model: 'claude-sonnet-5.5',
+    usageSource: 'tasks_api',
+    usage: { aiCredits: 18.1427, premiumRequests: null },
+  });
+
+  // If detail hydration returns null (404), fall back to the list record without failing the tick.
+  clock.now += 60_000;
+  const reviewer = await request('reviewer', 'mention:review:p1:1');
+  clock.now += 30_000;
+  const gone = ports.copilot.newTask(43, 'in_progress');
+  vi.spyOn(ports.tasks, 'tasksSince').mockResolvedValueOnce([{
+    ...task(gone), usage: null, model: null, hasSessionDetail: false,
+  }]);
+  detailSpy.mockResolvedValueOnce(null);
+  expect(await progress(reviewer.id)).toEqual({ kind: 'working' });
+});
+
 it("reads only the run's three most recently observed tasks again", async () => {
   const { clock, ports, ctx, store, open, row, request, progress } = fixture();
   // The planner's task opened the pull request and was found, but never observed.

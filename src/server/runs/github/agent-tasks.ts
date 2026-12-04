@@ -10,9 +10,14 @@ const maxErrorLength = 500;
 
 const databaseId = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const artifact = Type.Object({
-  type: Type.String(), data: Type.Object({ id: Type.Optional(databaseId), global_id: Type.Optional(Type.String({ minLength: 1 })) }),
+  type: Type.String(),
+  data: Type.Object({
+    id: Type.Optional(databaseId),
+    global_id: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  }),
 });
 const session = Type.Object({
+  model: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   usage: Type.Optional(Type.Union([Type.Object({ type: Type.String(), amount: Type.Number({ minimum: 0 }) }), Type.Null()])),
   error: Type.Optional(Type.Union([Type.Object({ message: Type.Optional(Type.String()) }), Type.Null()])),
 });
@@ -47,6 +52,20 @@ function usageOf(sessions: readonly Static<typeof session>[]): SessionUsage | nu
   return { aiCredits: nanoCredits === null ? null : nanoCredits / nanoUnitsPerCredit, premiumRequests };
 }
 
+function normalizeModel(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  return trimmed.startsWith('sweagent-capi:') ? trimmed.slice('sweagent-capi:'.length) : trimmed;
+}
+
+function modelOf(sessions: readonly Static<typeof session>[]): string | null {
+  for (let i = sessions.length - 1; i >= 0; i -= 1) {
+    const model = normalizeModel(sessions[i]?.model);
+    if (model !== null) return model;
+  }
+  return null;
+}
+
 export function createAgentTasks({ rest, resolver, owner, name, repoId }: {
   rest: GitHubRest; resolver?: GitHubRest; owner: string; name: string; repoId: string;
 }): AgentTasksPort {
@@ -70,7 +89,7 @@ export function createAgentTasks({ rest, resolver, owner, name, repoId }: {
   }
 
   async function pullNumber({ id, global_id: globalId }: Static<typeof artifact>['data'], pulls: ReturnType<typeof pullListing>) {
-    const byNode = globalId === undefined ? null : await byGlobalId(globalId);
+    const byNode = !globalId ? null : await byGlobalId(globalId);
     if (byNode !== null || id === undefined) return byNode;
     return (await pulls()).find((pull) => pull.id === id)?.number ?? null;
   }
@@ -93,6 +112,7 @@ export function createAgentTasks({ rest, resolver, owner, name, repoId }: {
       id: value.id, state: value.state, createdAt, updatedAt: value.updated_at === undefined ? createdAt : time(value.updated_at),
       creatorId: value.creator ? String(value.creator.id) : null, pullNumbers: await pullNumbers(value.artifacts ?? [], pulls),
       url: publicHttpsUrl(value.html_url), usage: usageOf(sessions), error: error ? error.slice(0, maxErrorLength) : null,
+      model: modelOf(sessions), hasSessionDetail: value.sessions !== undefined,
     };
   }
 

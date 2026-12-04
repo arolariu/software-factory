@@ -47,7 +47,10 @@ async function candidates(ctx: PhaseContext, since: number, pull: PullInfo): Pro
   const latest = new Map<string, AgentTask>();
   for (const task of reads) {
     const kept = latest.get(task.id);
-    if (kept === undefined || task.updatedAt > kept.updatedAt) latest.set(task.id, task);
+    if (kept === undefined || task.updatedAt > kept.updatedAt ||
+      (task.updatedAt === kept.updatedAt && task.hasSessionDetail === true && kept.hasSessionDetail !== true)) {
+      latest.set(task.id, task);
+    }
   }
   return [...latest.values()]
     .filter(({ creatorId, pullNumbers }) => creatorId === run.requesterGithubId && pullNumbers.includes(pull.number));
@@ -73,12 +76,15 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const request = requestEffect(row.pendingTurnId as string);
   const requestedAt = ctx.effects.confirmedAt(ctx, request.kind, request.subject) ?? since;
   const lapsed = ctx.now() - requestedAt >= takeUpMs;
-  const task = takenUp(await candidates(ctx, since, pull), row);
-  if (task === null) return lapsed ? { kind: 'failed', note: notTakenUp } : { kind: 'waiting' };
+  const selected = takenUp(await candidates(ctx, since, pull), row);
+  if (selected === null) return lapsed ? { kind: 'failed', note: notTakenUp } : { kind: 'waiting' };
+  const task = selected.hasSessionDetail === false ? (await ctx.ports.tasks.task(selected.id)) ?? selected : selected;
   const sessionUrl = verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url });
   const measured = pickUsage(task.usage, null);
+  const resolvedModel = row.model === 'auto' && task.model ? task.model : undefined;
   const record = (patch: SessionPatch) => ctx.store.updateSession(row.id, {
     sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
+    ...(resolvedModel !== undefined && { model: resolvedModel }),
     ...(measured && { usageSource: measured.source, usage: measured.usage }), ...patch,
   });
   if (busy.has(task.state)) {

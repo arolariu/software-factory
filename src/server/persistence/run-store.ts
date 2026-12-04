@@ -15,7 +15,7 @@ export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attention
   | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
-export type SessionPatch = Partial<Pick<SessionRecord, 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
+export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
   | 'readMarker' | 'turnEndedAt' | 'active' | 'usageSource' | 'usage'>>;
 export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId'>;
 export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'>>;
@@ -167,7 +167,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const insertSession = db.prepare<unknown[], SessionRow>(`INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,
     reasoning_effort,session_id,head_sha,pending_turn_id,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)
     ON CONFLICT DO NOTHING RETURNING *`);
-  const writeSession = db.prepare(`UPDATE run_sessions SET session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
+  const writeSession = db.prepare(`UPDATE run_sessions SET model=?,session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
     observed_at=?,read_marker=?,turn_ended_at=?,active=?,usage_source=?,ai_credits=?,premium_requests=?,updated_at=? WHERE id=?`);
   const roundRows = db.prepare<[string, string], RoundRow>('SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt');
   const roundRow = db.prepare<[string, string, number], RoundRow>(
@@ -261,7 +261,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (!row) return;
     const next = { ...toSession(row), ...patch };
     const usage = next.usage ?? { aiCredits: null, premiumRequests: null };
-    writeSession.run(next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
+    writeSession.run(next.model, next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
       next.turnEndedAt, Number(next.active), next.usageSource, usage.aiCredits, usage.premiumRequests, now(), id);
   });
   const updateRound = db.transaction((runId: string, pieceId: string, attempt: number, patch: RoundPatch) => {

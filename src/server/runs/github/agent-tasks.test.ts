@@ -39,6 +39,7 @@ it('maps a task and resolves its pull artifact by global ID', async () => {
   expect(await tasks.task('task-1')).toEqual({
     id: 'task-1', state: 'completed', createdAt: Date.parse('2026-11-28T10:00:00Z'), updatedAt: Date.parse('2026-11-28T10:05:00Z'),
     creatorId: '42', pullNumbers: [15], url: task.html_url, usage: { aiCredits: null, premiumRequests: 1.5 }, error: 'x'.repeat(500),
+    model: null, hasSessionDetail: true,
   });
   expect(sent(fetcher)).toEqual([
     { url: `${tasksUrl}/task-1`, version: '2026-03-10' },
@@ -127,9 +128,9 @@ it('lists tasks by creator since a time with the 2026-03-10 header', async () =>
   );
   const createdAt = Date.parse(task.created_at);
   expect(await tasks.tasksSince('42', Date.parse('2026-11-28T09:55:00Z'))).toEqual([
-    { id: 'task-2', state: 'completed', createdAt, updatedAt: createdAt, creatorId: '42', pullNumbers: [15], url: null, usage: null, error: null },
-    { id: 'task-3', state: 'completed', createdAt, updatedAt: createdAt, creatorId: '42', pullNumbers: [16], url: null, usage: null, error: null },
-    { id: 'task-4', state: 'completed', createdAt, updatedAt: createdAt, creatorId: null, pullNumbers: [], url: null, usage: null, error: null },
+    { id: 'task-2', state: 'completed', createdAt, updatedAt: createdAt, creatorId: '42', pullNumbers: [15], url: null, usage: null, error: null, model: null, hasSessionDetail: false },
+    { id: 'task-3', state: 'completed', createdAt, updatedAt: createdAt, creatorId: '42', pullNumbers: [16], url: null, usage: null, error: null, model: null, hasSessionDetail: false },
+    { id: 'task-4', state: 'completed', createdAt, updatedAt: createdAt, creatorId: null, pullNumbers: [], url: null, usage: null, error: null, model: null, hasSessionDetail: false },
   ]);
   expect(sent(fetcher).map(({ url, version }) => [url, version])).toEqual([
     [`${tasksUrl}?creator_id=42&since=2026-11-28T09%3A55%3A00.000Z&sort=created_at&direction=desc&per_page=100`, '2026-03-10'],
@@ -160,4 +161,41 @@ it.each([
 ])('rejects a malformed task as PROVIDER_ERROR (%j)', async (override) => {
   const { tasks } = agentTasks(Response.json({ ...task, artifacts: [], ...override }));
   await expect(tasks.task('task-1')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+it('accepts empty or null global_id on pull artifacts and resolves via numeric PR ID without calling GraphQL', async () => {
+  const { fetcher, tasks } = agentTasks(
+    Response.json({
+      ...task,
+      sessions: undefined,
+      artifacts: [
+        { provider: 'github', type: 'pull', data: { id: 5635298683, global_id: '' } },
+        { provider: 'github', type: 'pull', data: { global_id: null } },
+      ],
+    }),
+    Response.json([{ id: 5635298683, number: 33 }]),
+  );
+  expect(await tasks.task('task-live')).toMatchObject({
+    pullNumbers: [33],
+    hasSessionDetail: false,
+    model: null,
+  });
+  expect(sent(fetcher).map(({ url }) => url)).toEqual([`${tasksUrl}/task-live`, pullsUrl]);
+});
+
+it('extracts normalized model and marks hasSessionDetail from single-task sessions', async () => {
+  const { tasks } = agentTasks(
+    Response.json({
+      ...task,
+      artifacts: [],
+      sessions: [
+        { id: 's1', model: 'sweagent-capi:claude-sonnet-5.5', usage: { type: 'ai_credits', amount: 18142700000 } },
+      ],
+    }),
+  );
+  expect(await tasks.task('task-detail')).toMatchObject({
+    hasSessionDetail: true,
+    model: 'claude-sonnet-5.5',
+    usage: { aiCredits: 18.1427, premiumRequests: null },
+  });
 });

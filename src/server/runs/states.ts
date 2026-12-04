@@ -42,7 +42,7 @@ export function deriveWorkingState(pieces: readonly PieceRecord[]):
 }
 
 export function runActions(input: { run: RunRecord; revisions: readonly RevisionRecord[]; pieces: readonly PieceRecord[] }):
-  Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'recheck' | 'stop', Availability> {
+  Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'recheck' | 'merge' | 'stop', Availability> {
   const { run, revisions, pieces } = input;
   const ended = terminalReason(run.state);
   const halted = haltReason(run.state);
@@ -55,6 +55,7 @@ export function runActions(input: { run: RunRecord; revisions: readonly Revision
     reject: availability(ended, awaiting),
     retryPlanning: availability(halted, check(run.state === 'needs_attention' && planningAttention.has(run.attentionCode), 'NOT_NEEDED')),
     recheck: availability(halted, pullClosedReason(run), check(run.state === 'needs_recovery' || uncertain, 'NOTHING_TO_RECHECK')),
+    merge: availability(halted, check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'), check(run.pull !== null, 'NO_PULL_REQUEST')),
     stop: availability(halted),
   };
 }

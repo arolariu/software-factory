@@ -29,11 +29,16 @@ const user = Type.Object({ login: text, id: databaseId });
 const repositoryDetail = Type.Object({
   id: databaseId, default_branch: text, permissions: Type.Optional(Type.Object({ push: Type.Optional(Type.Boolean()) })),
 });
+const nonNegative = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const nullableCount = Type.Optional(Type.Union([nonNegative, Type.Null()]));
 const pullDetail = Type.Object({
   number: databaseId, html_url: text, state: openOrClosed, merged: Type.Optional(Type.Boolean()), draft: Type.Optional(Type.Boolean()),
+  title: Type.Optional(Type.String()), mergeable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+  mergeable_state: nullableText, additions: nullableCount, deletions: nullableCount, changed_files: nullableCount,
   user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text }),
   head: Type.Object({ sha: text, ref: text, repo: Type.Optional(Type.Union([identified, Type.Null()])) }),
 });
+const mergeResponse = Type.Object({ sha: text, merged: Type.Optional(Type.Boolean()) });
 const pullFile = Type.Object({ filename: text, previous_filename: Type.Optional(Type.String()) });
 const readiness = Type.Object({ node_id: text, draft: Type.Optional(Type.Boolean()) });
 // A file comes with its content inlined; a directory lists its entries, and a symlink or submodule describes itself.
@@ -178,6 +183,12 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         number: data.number, url: data.html_url, headSha: data.head.sha, headRef: data.head.ref,
         headRepoId: String(data.head.repo?.id ?? ''), baseRef: data.base.ref, state: data.state, merged: data.merged === true,
         draft: data.draft === true, authorLogin: data.user?.login ?? null,
+        ...(data.title !== undefined && { title: data.title }),
+        ...(data.mergeable !== undefined && { mergeable: data.mergeable }),
+        ...(data.mergeable_state !== undefined && { mergeableState: data.mergeable_state }),
+        ...(data.additions !== undefined && { additions: data.additions }),
+        ...(data.deletions !== undefined && { deletions: data.deletions }),
+        ...(data.changed_files !== undefined && { changedFiles: data.changed_files }),
       };
     },
     async pullFiles(pullNumber) {
@@ -196,6 +207,12 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     async markReadyForReview(pullNumber) {
       const data = await read(readiness, `${base}/pulls/${pullNumber}`);
       if (data.draft === true) await rest.graphql(readyMutation, { pullRequestId: data.node_id });
+    },
+    async mergePull(pullNumber, { method, sha }) {
+      const data = payload(mergeResponse, (await rest.request('PUT', `${base}/pulls/${pullNumber}/merge`, {
+        body: { merge_method: method, sha },
+      })).data);
+      return { sha: data.sha };
     },
     async fileAt(path, ref) {
       const data = await lookup(read(contents, `${base}/contents/${path.split('/').map(encodeURIComponent).join('/')}`, { ref }));

@@ -13,7 +13,7 @@ export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_f
 export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
-  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready'] as const;
+  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready', 'merge_pull'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
 export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
@@ -74,9 +74,12 @@ export interface ActivityRecord { id: number; runId: string; pieceId: string | n
 
 export interface IssueRef { number: number; id: string; url: string }
 export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[] }
+export type MergeMethod = 'squash' | 'merge' | 'rebase';
 export interface PullInfo {
   number: number; url: string; headSha: string; headRef: string; headRepoId: string; baseRef: string;
   state: 'open' | 'closed'; merged: boolean; draft: boolean; authorLogin: string | null;
+  title?: string; mergeable?: boolean | null; mergeableState?: string | null;
+  additions?: number | null; deletions?: number | null; changedFiles?: number | null;
 }
 export interface PullFile { path: string; previousPath: string | null }
 export interface CheckRun { name: string; status: string; conclusion: string | null; url: string | null }
@@ -87,6 +90,7 @@ export interface WorkflowRunInfo {
 export interface AgentTask {
   id: string; state: AgentTaskState; createdAt: number; updatedAt: number; creatorId: string | null; pullNumbers: number[];
   url: string | null; usage: SessionUsage | null; error: string | null;
+  model?: string | null; hasSessionDetail?: boolean;
 }
 export interface ActivityEvent { kind: 'turn_started' | 'turn_ended' | 'tool'; label: string; at: number }
 export type TurnRead =
@@ -116,6 +120,7 @@ export interface GitHubPort {
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
   // Leaves a pull request that isn't a draft as it is.
   markReadyForReview(pullNumber: number): Promise<void>;
+  mergePull(pullNumber: number, input: { method: MergeMethod; sha: string }): Promise<{ sha: string }>;
   // A file's text at a commit; null when the commit has no file at the path, and '' when GitHub doesn't inline its content.
   fileAt(path: string, ref: string): Promise<string | null>;
   // The files changed from base to head. A listing that reaches GitHub's limit of 300 files is incomplete, and so is the empty

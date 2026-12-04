@@ -21,6 +21,7 @@ const migrations: readonly Migration[] = [
   { version: 10, sql: readMigration('./010-task-start-options.sql') },
   { version: 11, sql: readMigration('./011-team-runs.sql') },
   { version: 12, sql: readMigration('./012-capability-stores.sql') },
+  { version: 13, sql: readMigration('./013-run-merge-effect.sql') },
 ];
 
 const requiredTables = [
