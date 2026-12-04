@@ -290,6 +290,12 @@ it('requests native Copilot code review with the 2026 API and normalizes request
   expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-GitHub-Api-Version': '2026-03-10' });
 });
 
+it('propagates an indeterminate Copilot review POST failure for effect reconciliation', async () => {
+  const { port, fetcher } = github();
+  fetcher.mockRejectedValueOnce(new TypeError('The connection closed.'));
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
 it('observes only a completed Copilot review and its findings on the captured head', async () => {
   const { fetcher, port } = github(
     Response.json([
@@ -325,6 +331,25 @@ it('observes only a completed Copilot review and its findings on the captured he
     ['GET', `${repo}/pulls/15/comments?per_page=100`],
   ]);
   expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-GitHub-Api-Version': '2026-03-10' });
+});
+
+it.each(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'] as const)(
+  'treats Copilot review state %s as completed', async (state) => {
+    const review = { id: 71, node_id: 'RR_done', state, is_copilot_code_review: true, commit_id: 'abc' };
+    const { port } = github(Response.json([review]), Response.json([]));
+    await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+      .resolves.toEqual({ status: 'completed', headSha: 'abc', providerRef: 'RR_done', findings: [] });
+  },
+);
+
+it('skips a dismissed Copilot review and rejects an unknown state', async () => {
+  const dismissed = { id: 71, node_id: 'RR_dismissed', state: 'DISMISSED', is_copilot_code_review: true, commit_id: 'abc' };
+  const unknown = { id: 72, node_id: 'RR_unknown', state: 'SUPERSEDED', is_copilot_code_review: true, commit_id: 'abc' };
+  const { port } = github(Response.json([dismissed]), Response.json([unknown]));
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_dismissed' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'UNAVAILABLE' });
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_unknown' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
 });
 
 it('normalizes pending, absent, stale-head and malformed Copilot review observations', async () => {

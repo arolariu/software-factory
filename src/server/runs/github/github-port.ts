@@ -65,7 +65,7 @@ const reviewRequest = Type.Object({
 const pullReview = Type.Object({
   id: databaseId,
   node_id: text,
-  state: text,
+  state: Type.Enum(['PENDING', 'APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']),
   is_copilot_code_review: Type.Optional(Type.Boolean()),
   commit_id: Type.Union([text, Type.Null()]),
 });
@@ -243,9 +243,6 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
             ...(error.retryAfter !== undefined && { retryAfter: error.retryAfter }),
           };
         }
-        if (error instanceof ApiFailure && error.code === 'PROVIDER_ERROR') {
-          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
-        }
         throw error;
       }
     },
@@ -274,6 +271,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       if (matching.state === 'PENDING') {
         return { status: 'pending', headSha, providerRef: matching.node_id };
       }
+      if (matching.state === 'DISMISSED') return { status: 'skipped', reason: 'UNAVAILABLE' };
       if (matching.commit_id !== headSha) return { status: 'absent', headSha, providerRef: null };
       let commentPage: Awaited<ReturnType<GitHubRest['paginate']>>;
       try {
