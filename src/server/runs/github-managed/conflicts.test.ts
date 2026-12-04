@@ -99,11 +99,12 @@ it('retries failed resolver sessions up to the copied attempt limit', async () =
     clock.now += 1_000;
     ports.copilot.newTask(pull.number, 'failed');
     await githubConflicts(ctx());
-    expect(store.conflictStage(run.id)?.attempts).toBe(Math.min(attempt + 1, runLimits.maxConflictAttempts));
+    expect(store.conflictStage(run.id)?.attempts).toBe(attempt);
   }
 
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
   expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', attempts: runLimits.maxConflictAttempts });
+  expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(3);
 });
 
 it('fails closed when a resolved head contains conflict markers', async () => {
@@ -120,7 +121,7 @@ it('fails closed when a resolved head contains conflict markers', async () => {
   await githubConflicts(ctx());
 
   expect(store.run(run.id)?.state).toBe('resolving_conflicts');
-  expect(store.conflictStage(run.id)).toMatchObject({ attempts: 2, problemCode: null });
+  expect(store.conflictStage(run.id)).toMatchObject({ attempts: 1, problemCode: null });
   expect(ports.state.pulls[0]?.headSha).toContain('commit-');
 });
 
@@ -183,7 +184,7 @@ it('requires a resolved base, passing checks, and current mergeability before co
   Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
 
   await githubConflicts(ctx());
-  expect(store.conflictStage(run.id)?.attempts).toBe(2);
+  expect(store.conflictStage(run.id)?.attempts).toBe(1);
   expect(store.run(run.id)?.state).toBe('resolving_conflicts');
 
   await githubConflicts(ctx());
@@ -199,7 +200,7 @@ it('requires a resolved base, passing checks, and current mergeability before co
   ]);
   await githubConflicts(ctx());
 
-  expect(store.conflictStage(run.id)?.attempts).toBe(3);
+  expect(store.conflictStage(run.id)?.attempts).toBe(2);
   expect(store.run(run.id)?.state).toBe('resolving_conflicts');
 });
 
@@ -235,13 +236,14 @@ it('fails clearly when the bound runtime has no conflict-resolution capability',
   });
 });
 
-it('waits on indeterminate mergeability until the copied deadline, then fails safely', async () => {
-  const { clock, store, run, pull, ctx } = fixture(true);
+it('waits on indeterminate mergeability without posting a resolver until the copied deadline', async () => {
+  const { clock, store, run, ports, pull, ctx } = fixture(false);
   Object.assign(pull, { mergeable: null, mergeableState: 'unknown' });
 
   await githubConflicts(ctx());
   expect(store.run(run.id)?.state).toBe('resolving_conflicts');
   expect(store.conflictStage(run.id)?.outcome).toBe('running');
+  expect(ports.state.comments).toHaveLength(0);
 
   clock.now = store.conflictStage(run.id)!.deadlineAt;
   const newerHead = 'commit-after-conflict-check';
@@ -252,6 +254,22 @@ it('waits on indeterminate mergeability until the copied deadline, then fails sa
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT', expectedHeadSha: newerHead,
   });
+  expect(ports.state.comments).toHaveLength(0);
+});
+
+it('follows an active resolver even when the pull request is temporarily clean', async () => {
+  const { clock, store, run, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.newTask(pull.number, 'in_progress');
+  Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)?.outcome).toBe('running');
+  expect(store.activeSession(run.id, 'resolver', null)?.active).toBe(true);
 });
 
 it('does not treat a conflict on an unsupported target branch as resolvable', async () => {

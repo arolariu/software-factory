@@ -66,9 +66,8 @@ function retryOrFail(ctx: PhaseContext, pull: PullInfo, code: string, note: stri
   const stage = stageOf(ctx);
   if (stage.attempts >= stage.maxAttempts) return fail(ctx, pull, code, note);
   ctx.store.updateConflictStage(ctx.run.id, {
-    attempts: stage.attempts + 1, expectedBaseSha: null, expectedHeadSha: pull.headSha, problemCode: null,
+    expectedBaseSha: null, expectedHeadSha: pull.headSha, problemCode: null,
   });
-  ctx.store.addActivity(ctx.run.id, 'note', `Conflict resolution retry ${stage.attempts + 1} of ${stage.maxAttempts}`);
 }
 
 async function readBaseSha(ctx: PhaseContext): Promise<string | null> {
@@ -148,13 +147,13 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo): Promise<void
 }
 
 async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: string): Promise<void> {
-  const { run, store } = ctx;
+  const { run } = ctx;
   let stage = stageOf(ctx);
-  if (stage.attempts === 0) {
+  if (stage.expectedBaseSha === null) {
+    if (stage.attempts >= stage.maxAttempts) {
+      return fail(ctx, pull, codes.failed, 'Automatic conflict resolution attempts are exhausted. Resolve the pull request on GitHub.');
+    }
     prepareAttempt(ctx, pull, stage, baseSha);
-    stage = stageOf(ctx);
-  } else if (stage.expectedBaseSha === null) {
-    store.updateConflictStage(run.id, { expectedBaseSha: baseSha, expectedHeadSha: pull.headSha, problemCode: null });
     stage = stageOf(ctx);
   }
   if (ctx.now() >= stage.deadlineAt) {
@@ -167,7 +166,7 @@ async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: str
     }),
   });
   if (posted.status === 'failed') {
-    store.addActivity(run.id, 'note', posted.note);
+    ctx.store.addActivity(run.id, 'note', posted.note);
     return retryOrFail(ctx, pull, codes.failed, 'Automatic conflict resolution could not be requested.');
   }
 }
@@ -213,6 +212,27 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
   if (ctx.now() >= stage.deadlineAt) {
     return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
   }
+  const resolver = resolverSession(ctx);
+  if (resolver) {
+    if (!ctx.effects.attempted(ctx, 'post_comment', resolver.pendingTurnId as string)) {
+      const baseSha = await readBaseSha(ctx);
+      if (baseSha === null) {
+        return fail(ctx, pull, codes.base, `The default branch ${run.defaultBranch} could not be read.`);
+      }
+      return requestResolution(ctx, pull, baseSha);
+    }
+    return followResolution(ctx, pull, resolver);
+  }
+  if (mergeability === 'indeterminate') {
+    if (run.state !== 'resolving_conflicts') {
+      store.atomic(() => {
+        store.transition(run.id, ['working', 'needs_attention'], 'resolving_conflicts',
+          { attentionCode: null, attentionNote: null });
+        store.addActivity(run.id, 'state', 'Conflict resolution checking mergeability');
+      });
+    }
+    return;
+  }
   if (mergeability === 'clean') {
     if (stage.manualRecheck) {
       const baseSha = await readBaseSha(ctx);
@@ -237,17 +257,6 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
   if (ctx.workMode.conflictResolution !== true) {
     return fail(ctx, pull, codes.unavailable,
       'This runtime cannot resolve merge conflicts automatically. Resolve the pull request on GitHub.');
-  }
-  const resolver = resolverSession(ctx);
-  if (resolver) {
-    if (!ctx.effects.attempted(ctx, 'post_comment', resolver.pendingTurnId as string)) {
-      const baseSha = await readBaseSha(ctx);
-      if (baseSha === null) {
-        return fail(ctx, pull, codes.base, `The default branch ${run.defaultBranch} could not be read.`);
-      }
-      return requestResolution(ctx, pull, baseSha);
-    }
-    return followResolution(ctx, pull, resolver);
   }
   const baseSha = await readBaseSha(ctx);
   if (baseSha === null) {
