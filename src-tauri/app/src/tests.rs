@@ -64,7 +64,7 @@ fn allows_navigation_only_within_the_supervised_origin() {
 }
 
 #[test]
-fn opens_only_nonlocal_https_urls_in_the_system_browser() {
+fn opens_only_the_supported_provider_approval_url_in_the_system_browser() {
     assert!(crate::adapter::should_open_externally(&url(
         "https://github.com/login/device"
     )));
@@ -79,5 +79,17 @@ fn opens_only_nonlocal_https_urls_in_the_system_browser() {
     )));
     assert!(!crate::adapter::should_open_externally(&url(
         "file:///C:/Factory/callback"
+    )));
+    assert!(!crate::adapter::should_open_externally(&url(
+        "https://example.com/login"
+    )));
+    assert!(!crate::adapter::should_open_externally(&url(
+        "https://github.com/"
+    )));
+    assert!(!crate::adapter::should_open_externally(&url(
+        "https://github.com/login/device?redirect=https://example.com"
+    )));
+    assert!(!crate::adapter::should_open_externally(&url(
+        "https://github.com.evil.example/login/device"
     )));
 }

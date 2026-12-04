@@ -60,14 +60,13 @@ impl DesktopOrigin {
 
 pub fn should_open_externally(target: &Url) -> bool {
     target.scheme() == "https"
-        && target.host_str().is_some()
-        && target.host_str() != Some("127.0.0.1")
-        && target.host_str() != Some("localhost")
-        && !target
-            .host_str()
-            .is_some_and(|host| host == "[::1]" || host == "::1")
+        && target.host_str() == Some("github.com")
+        && target.port_or_known_default() == Some(443)
+        && target.path() == "/login/device"
         && target.username().is_empty()
         && target.password().is_none()
+        && target.query().is_none()
+        && target.fragment().is_none()
 }
 
 #[cfg(windows)]
