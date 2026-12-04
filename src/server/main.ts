@@ -30,6 +30,8 @@ interface StartupOptions {
 const supportedDataFilesystems = new Set(['ext4', 'xfs', 'btrfs', 'zfs']);
 const invalidPort = 'PORT must be a valid TCP port.';
 export const desktopOrigin = 'https://factory.localhost';
+// Public Client ID of the arolariu-software-factory GitHub App (device flow enabled; not a secret).
+export const defaultGitHubClientId = 'Iv23liltv4OpmsNxSuQU';
 const channelPattern = /^[a-f0-9]{64}$/;
 export class StartupAssetsError extends Error {}
 
@@ -153,44 +155,39 @@ export async function startServer(options: StartupOptions) {
 
 export async function runCli(env = process.env, args = process.argv, artifactDir = fileURLToPath(new URL('../', import.meta.url))) {
   try {
-    const configFile = env['FACTORY_IDENTITY_CONFIG_FILE'];
-    const managed = env['FACTORY_MANAGEMENT_MODE'] === '1';
+    if (env['FACTORY_IDENTITY_CONFIG_FILE'] !== undefined) {
+      throw new Error('Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.');
+    }
     const container = args.includes('--container');
-    const local = !container && !managed && configFile === undefined;
+    const port = parsePort(env['PORT'] ?? '3000');
     const configuredDir = env['FACTORY_DATA_DIR'];
-    const dataDir = configuredDir ?? (local ? resolve(artifactDir, '..', 'data') : '/data');
-    const publicOrigin = env['FACTORY_PUBLIC_ORIGIN'] ?? '';
-    const githubClientId = env['FACTORY_GITHUB_CLIENT_ID'] ?? env['FACTORY_GITHUB_PORTAL_CLIENT_ID'];
+    const dataDir = configuredDir ?? (container ? '/data' : resolve(artifactDir, '..', 'data'));
+    const publicOrigin = env['FACTORY_PUBLIC_ORIGIN'] ?? (container ? '' : `http://127.0.0.1:${port}`);
+    const githubClientId = env['FACTORY_GITHUB_CLIENT_ID'] ?? env['FACTORY_GITHUB_PORTAL_CLIENT_ID'] ?? defaultGitHubClientId;
     if (args[2] === 'setup-code') {
-      if (!managed || configFile !== undefined) throw new Error('Setup code issuance requires management mode.');
       const code = issueOperatorCode(dataDir, publicOrigin, process.stdout.isTTY === true);
       process.stdout.write(`${code.code}\n`);
       return undefined;
     }
     if (args[2] === 'rebind-github-app') {
-      if (!managed || configFile !== undefined) throw new Error('Owner rebind requires management mode.');
       await rebindManagedOwner(dataDir, publicOrigin, githubClientId, env['FACTORY_GITHUB_REBIND_CLIENT_ID'],
         process.stdout.isTTY === true, console.log);
       console.log('Owner verified. Start Factory with the replacement Client ID and sign in again.');
       return undefined;
     }
-    const port = parsePort(env['PORT'] ?? '3000');
-    if (local && configuredDir === undefined) mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    if (!container && configuredDir === undefined) mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const server = await startServer({
       dataDir,
       port,
       artifactDir,
       container,
-      loopback: local,
+      loopback: !container,
       logger: true,
-      ...(managed && { management: {
+      management: {
         publicOrigin,
-        ...(githubClientId && { githubClientId }),
-        ...(env['FACTORY_COPILOT_ACCESS'] === '1' && { inspectCopilot: inspectCatalogWithSdk }),
-      } }),
-      ...(configFile !== undefined && { identity: {
-        configFile, keyFile: env['FACTORY_CREDENTIAL_KEY_FILE'] ?? '/run/secrets/identity-key',
-      } }),
+        githubClientId,
+        inspectCopilot: inspectCatalogWithSdk,
+      },
     });
     const stop = async () => {
       process.off('SIGTERM', stop).off('SIGINT', stop);

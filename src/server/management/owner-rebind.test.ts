@@ -128,16 +128,14 @@ it.each([
   } finally { vi.unstubAllGlobals(); f.close(); }
 });
 
-it('rejects rebind from the CLI outside managed mode or without a terminal', async () => {
+it('rejects rebind from the CLI with legacy config or without a terminal', async () => {
   const exitCode = process.exitCode;
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
   const argv = ['node', 'factory', 'rebind-github-app'];
   try {
+    await runCli({ FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, argv);
+    expect(error.mock.calls.at(-1)?.[1]).toMatchObject({ message: /Legacy file-configured identity mode is not supported/ });
     await runCli({}, argv);
-    expect(error.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Owner rebind requires management mode.' });
-    await runCli({ FACTORY_MANAGEMENT_MODE: '1', FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, argv);
-    expect(error.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Owner rebind requires management mode.' });
-    await runCli({ FACTORY_MANAGEMENT_MODE: '1' }, argv);
     expect(error.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Owner rebind requires an interactive operator terminal.' });
     expect(process.exitCode).toBe(1);
   } finally { process.exitCode = exitCode; error.mockRestore(); }

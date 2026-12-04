@@ -206,6 +206,66 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const tasks = taskReads.statistics(requester);
     return teamRuns ? { ...tasks, runs: teamRuns.statistics(requester) } : tasks;
   }
+  async function createIssue(requester: Requester, connectionId: string, input: ApiDto<'createIssue'>): Promise<ApiDto<'issueCreated'>> {
+    const connection = identity.repositoryContext(connectionId, requester);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const access = identity.readGrant(connectionId, requester);
+    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+    const { accessToken } = await identity.readTokens(connection.grantId, requester);
+    const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
+    const owner = encodeURIComponent(connection.target.scope);
+    const repo = encodeURIComponent(connection.target.name);
+    const response = await request(`${origin}/repos/${owner}/${repo}/issues`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'software-factory',
+      },
+      body: JSON.stringify({
+        title: input.title.trim(),
+        ...(input.body !== undefined && { body: input.body }),
+        ...(input.labels && input.labels.length > 0 && { labels: input.labels }),
+      }),
+    }).catch(() => { throw new ApiFailure('PROVIDER_ERROR'); });
+    if (response.status === 401 || response.status === 403) throw new ApiFailure('ACCESS_DENIED');
+    if (response.status === 404 || response.status === 410) throw new ApiFailure('ACCESS_DENIED');
+    if (!response.ok) throw new ApiFailure('PROVIDER_ERROR');
+    const raw = await response.json() as {
+      number?: number; title?: string; html_url?: string; created_at?: string; updated_at?: string;
+      user?: { id?: number | string; login?: string } | null;
+      assignees?: { id?: number | string; login?: string }[];
+    };
+    if (typeof raw.number !== 'number' || typeof raw.title !== 'string' || typeof raw.created_at !== 'string') {
+      throw new ApiFailure('PROVIDER_ERROR');
+    }
+    const key = String(raw.number);
+    const issueUrl = `https://${connection.target.host}/${owner}/${repo}/issues/${key}`;
+    const issue: IssueRow = withRuns(requester, connectionId)({
+      key,
+      title: raw.title,
+      url: issueUrl,
+      state: 'open',
+      author: raw.user && raw.user.id !== undefined && raw.user.login
+        ? { id: String(raw.user.id), displayName: raw.user.login } : null,
+      createdAt: raw.created_at,
+      assignees: (raw.assignees ?? [])
+        .filter((a) => a.id !== undefined && typeof a.login === 'string')
+        .map((a) => ({ id: String(a.id), displayName: a.login as string })),
+      revision: typeof raw.updated_at === 'string' ? raw.updated_at : raw.created_at,
+      taskId: null,
+      linkedPr: null,
+      launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+    });
+    // Kick off a background sync so the local snapshot picks up the newly created work item immediately.
+    void Promise.resolve(repositories.sync(requester, connectionId)).catch(() => {});
+    return { issue };
+  }
   const portal = {
     publicOrigin: setup.origin,
     modules: {
@@ -221,6 +281,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           const result = await repositories.issue(requester, id, key, query);
           return { ...result, issue: withRuns(requester, id)(withTask(requester, id, key, result.issue)) };
         },
+        createIssue,
         pullRequests: repositories.pullRequests, checks: repositories.checks, closeIssue: disabled,
       },
       tasks: {

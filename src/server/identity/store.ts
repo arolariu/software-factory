@@ -144,6 +144,7 @@ export function createIdentityStore({ db, registry, now }: StoreOptions) {
       VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(connection_id)
       DO UPDATE SET grant_id=excluded.grant_id,generation=excluded.generation,access_verified_at=excluded.access_verified_at,denied_at=NULL`)
       .run(id, row.id, person.user_id, person.id, grantId, generation, now());
+    return id;
   }
 
   return {

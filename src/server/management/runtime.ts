@@ -19,7 +19,8 @@ export class ManagementVaultError extends Error {}
 
 export function managementOrigin(value: string): string {
   const parsed = URL.parse(value);
-  if (!parsed || parsed.protocol !== 'https:' || parsed.origin !== value) {
+  const loopback = parsed?.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+  if (!parsed || (parsed.protocol !== 'https:' && !loopback) || parsed.origin !== value) {
     throw new Error('Management mode requires a canonical HTTPS public origin.');
   }
   return parsed.origin;
@@ -92,9 +93,15 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     let timer: ReturnType<typeof setInterval> | undefined;
     let pending: Promise<void> | undefined;
     const stop = () => { clearInterval(timer); lifecycle.abort(); configured?.stop(); };
+    const syncConnection = configured
+      ? (requester: { id: string }, connectionId: string) => {
+          void Promise.resolve(configured.portal.modules.operations.sync(requester, connectionId)).catch(() => {});
+        }
+      : undefined;
     return {
       origin, setup, authorization, portal: configured?.portal, settings, stores,
       disconnectRepository: configured?.identity.disconnectRepository,
+      syncConnection,
       start() {
         configured?.start();
         if (authorization) timer = setInterval(() => {
