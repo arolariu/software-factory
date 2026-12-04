@@ -112,7 +112,7 @@
   {:else if loader.data}
     {@const overview = loader.data.overview}
     {@const stats = loader.data.stats}
-    {@const scoped = overview ? scopeOverview(overview, shell.scope, true) : null}
+    {@const scoped = overview ? scopeOverview(overview, shell.scope) : null}
     {@const unchecked = overview?.unchecked ?? stats?.unchecked ?? []}
     {@const checkedCount = (overview?.repositories ?? stats?.repositories ?? []).length}
     {@const totalModelCredits = (overview?.summary.models ?? []).reduce((sum, item) => sum + (item.credits ?? 0), 0)}

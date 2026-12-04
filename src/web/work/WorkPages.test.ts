@@ -406,6 +406,15 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
   await vi.waitFor(() => expect(opChecks).toBeGreaterThanOrEqual(2));
   await unmount(instance);
 
+  // PullRequestsPage surfaces rejected snapshot reads too
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    return new Response(null, { status: 502 });
+  }));
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load pull requests for contoso/catalog-api.');
+  await unmount(instance);
+
   // Snapshot 401 propagates to signed-out panel rather than showing an empty list
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });

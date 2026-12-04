@@ -1,5 +1,5 @@
 import { mount, unmount } from 'svelte';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import PiecesBar from './PiecesBar.svelte';
 import {
@@ -18,6 +18,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
+  vi.unstubAllGlobals();
   target.remove();
 });
 
@@ -59,7 +60,7 @@ it('formats credits, stages, pull status chips, pending families, and progress r
   expect(runProgressRank(makeRun({ state: 'needs_auth', pieces: [] }))).toBe(100);
 });
 
-it('builds pending queues sorted decisions-first and computes scoped overview totals', () => {
+it('builds pending queues sorted decisions-first and computes scoped overview totals', async () => {
   const decisionItem = {
     id: 'plan', kind: 'decision' as const, type: 'plan_approval' as const, label: 'Plan approval',
     detail: 'Plan v1 · 2 pieces', pieceId: null, pieceOrdinal: null, since: '2026-12-03T09:00:00.000Z',
@@ -105,8 +106,23 @@ it('builds pending queues sorted decisions-first and computes scoped overview to
   expect(narrowed.runs).toHaveLength(1);
   expect(narrowed.otherNeedsYouRuns).toBe(1);
   expect(narrowed.otherNeedsYouHasDecision).toBe(true);
-  const narrowed2 = scopeOverview(overview, 'repo-2');
-  expect(narrowed2.summary.medianCreditsPerMergedPr).toEqual({ value: 6.4, sampleSize: 1 });
+  expect(narrowed.summary).toBe(overview.summary);
+
+  const fetchedUrls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    fetchedUrls.push(url);
+    return Response.json(overview);
+  }));
+  const { readRunsOverview } = await import('./control-room-client.js');
+  const { mergeReasonText, reasonText } = await import('./labels.js');
+  await readRunsOverview('7d', new AbortController().signal, 'repo-1');
+  expect(fetchedUrls).toEqual(['/api/runs?range=7d&repoId=repo-1']);
+  expect(mergeReasonText('ACCESS_DENIED')).toContain('pull_requests: write');
+  expect(mergeReasonText('INVALID_REQUEST')).toContain('branch protection');
+  expect(mergeReasonText('PULL_HEAD_CHANGED')).toBe(reasonText('PULL_HEAD_CHANGED'));
+  expect(runPendingHref(r1, { ...actionItem, type: 'runs_disabled' })).toEqual({ href: '/settings/factory', external: false });
+  expect(runPendingHref(r1, { ...actionItem, type: 'reconnect' })).toEqual({ href: '/settings/repository', external: false });
+  expect(runPendingHref(r1, extItem)).toEqual({ href: extItem.externalUrl, external: true });
 });
 
 it('renders PiecesBar segments for all piece states and an accessible empty state', async () => {

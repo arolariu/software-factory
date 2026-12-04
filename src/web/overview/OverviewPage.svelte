@@ -105,7 +105,7 @@
     </div>
   {:else if loader.data}
     {@const overview = loader.data}
-    {@const scoped = scopeOverview(overview, shell.scope, true)}
+    {@const scoped = scopeOverview(overview, shell.scope)}
     {@const unchecked = overview.unchecked}
     {@const checkedCount = overview.repositories.length}
     {@const s = scoped.summary}

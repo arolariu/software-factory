@@ -105,11 +105,7 @@ export function pendingQueue(runs: readonly ControlRoomRun[]): PendingQueueEntry
   const entries: PendingQueueEntry[] = [];
   for (const run of runs) {
     for (const item of run.pendingItems) {
-      const external = item.externalUrl !== null;
-      const href = item.externalUrl ?? (item.type === 'runs_disabled' ? '/settings/factory'
-        : item.type === 'reconnect' ? '/settings/repository'
-        : `/runs/${encodeURIComponent(run.runId)}#pending-${encodeURIComponent(item.id)}`);
-      entries.push({ run, item, href, external });
+      entries.push({ run, item, ...runPendingHref(run, item) });
     }
   }
   return entries.toSorted((left, right) => {
@@ -126,7 +122,8 @@ export function runPendingHref(run: ControlRoomRun, item: PendingItem): { href: 
 }
 
 // Compute a scoped view of the overview while counting how many runs need the owner outside the selected repository.
-export function scopeOverview(overview: RunsOverview, scope: string | null, serverScoped = false) {
+// The server computes `overview.summary` already scoped to the active `repoId` and `range`.
+export function scopeOverview(overview: RunsOverview, scope: string | null) {
   if (scope === null) {
     return {
       runs: overview.runs,
@@ -140,57 +137,12 @@ export function scopeOverview(overview: RunsOverview, scope: string | null, serv
   const runs = overview.runs.filter((run) => run.repoId === scope);
   const inFlight = runs.filter((run) => !isRunTerminal(run.state));
   const otherNeeds = overview.runs.filter((run) => run.repoId !== scope && !isRunTerminal(run.state) && run.pendingItems.length > 0);
-  const queue = pendingQueue(runs);
-  if (serverScoped) {
-    return {
-      runs,
-      inFlight,
-      queue,
-      otherNeedsYouRuns: otherNeeds.length,
-      otherNeedsYouHasDecision: otherNeeds.some((run) => run.pendingItems.some((item) => item.kind === 'decision')),
-      summary: overview.summary,
-    };
-  }
-  const needsRuns = inFlight.filter((run) => run.pendingItems.length > 0);
-  const allPending = needsRuns.flatMap((run) => run.pendingItems);
-  let measured: number | null = null;
-  let unmeasuredSessions = 0;
-  let premiumRequests: number | null = null;
-  for (const run of runs) {
-    if (run.usage.measured !== null) measured = (measured ?? 0) + run.usage.measured;
-    unmeasuredSessions += run.usage.unmeasuredSessions;
-    if (run.usage.premiumRequests !== null) premiumRequests = (premiumRequests ?? 0) + run.usage.premiumRequests;
-  }
-  const mergedCredits = runs
-    .filter((run) => run.state === 'completed' && run.usage.measured !== null && run.usage.unmeasuredSessions === 0)
-    .map((run) => run.usage.measured as number)
-    .toSorted((a, b) => a - b);
-  const mid = Math.floor(mergedCredits.length / 2);
-  const medianVal = mergedCredits.length === 0 ? null
-    : mergedCredits.length % 2 === 1 ? mergedCredits[mid]!
-    : Math.round(((mergedCredits[mid - 1]! + mergedCredits[mid]!) / 2) * 100) / 100;
   return {
     runs,
     inFlight,
-    queue,
+    queue: pendingQueue(runs),
     otherNeedsYouRuns: otherNeeds.length,
     otherNeedsYouHasDecision: otherNeeds.some((run) => run.pendingItems.some((item) => item.kind === 'decision')),
-    summary: {
-      ...overview.summary,
-      runsInFlight: inFlight.length,
-      activeSessions: inFlight.reduce((total, run) => total + run.liveSessions, 0),
-      needsYouRuns: needsRuns.length,
-      needsYouHasDecision: allPending.some((item) => item.kind === 'decision'),
-      oldestWaitAt: allPending.length === 0 ? null : allPending.map((item) => item.since).toSorted()[0]!,
-      prsOpened: runs.filter((run) => run.pull !== null).length,
-      prsMerged: runs.filter((run) => run.state === 'completed').length,
-      prsClosedUnmerged: runs.filter((run) => run.pull?.status === 'closed').length,
-      credits: {
-        measured: measured === null ? null : Math.round(measured * 100) / 100,
-        unmeasuredSessions,
-        premiumRequests: premiumRequests === null ? null : Math.round(premiumRequests * 100) / 100,
-      },
-      medianCreditsPerMergedPr: { value: medianVal, sampleSize: mergedCredits.length },
-    },
+    summary: overview.summary,
   };
 }

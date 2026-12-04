@@ -474,6 +474,28 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   await expect.element(page.getByRole('status')).toHaveTextContent('Merge outcome could not be confirmed yet. Use Recheck to verify on GitHub.');
   await unmount(instance);
 
+  // Confirm merge invalidates cleanly if polling observes a newer PR head SHA while confirmation is open
+  let currentSha = 'a41c9e2123456';
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/runs/run-43/pull') return Response.json({ pull: { ...livePull.pull, headSha: currentSha } });
+      return Response.json(readyDetail);
+    }));
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
+    await expect.element(page.getByRole('button', { name: 'Confirm merge', exact: true })).toBeVisible();
+    currentSha = 'new-commit-sha';
+    await vi.advanceTimersByTimeAsync(8_500);
+    await expect.element(page.getByRole('alert')).toHaveTextContent('New commits landed on the pull request. Refresh and review before merging.');
+    await expect.element(page.getByRole('button', { name: 'Confirm merge', exact: true })).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+    await unmount(instance!);
+    instance = undefined;
+  }
+
   // Degraded GET /pull (503) shows inline PR warning + fallback merge card (without stale-SHA merge button) while tabs remain usable
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/runs/run-43/pull') return new Response(null, { status: 503 });

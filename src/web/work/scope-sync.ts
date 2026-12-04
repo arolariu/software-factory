@@ -40,8 +40,7 @@ async function readAllPages<Item>(basePath: string, signal: AbortSignal): Promis
   const items = [...(first.items ?? [])];
   let cursor = first.nextCursor ?? null;
   for (let page = 1; cursor && page < maxSnapshotPages; page += 1) {
-    const sep = basePath.includes('?') ? '&' : '?';
-    const next = await readPortal<SnapshotPage<Item>>(`${basePath}${sep}cursor=${encodeURIComponent(cursor)}`, signal);
+    const next = await readPortal<SnapshotPage<Item>>(`${basePath}&cursor=${encodeURIComponent(cursor)}`, signal);
     items.push(...(next.items ?? []));
     cursor = next.nextCursor ?? null;
   }
@@ -125,7 +124,7 @@ export async function syncConnections(targets: readonly Connection[], signal: Ab
         body: '{}',
       });
       ok += 1;
-      if (res?.operationId) operations.push(res.operationId);
+      if (res.operationId) operations.push(res.operationId);
     } catch {
       // continue syncing remaining connections in scope
     }
