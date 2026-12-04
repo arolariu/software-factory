@@ -228,6 +228,7 @@ it("names an issue's run and closes Start run on it, and leaves issues alone whe
     key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const, author: null,
     createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
     launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+    workflowStatus: null, triage: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
   });
   expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual(row('42'));
   expect(runs.issueRows(alice, 'gone')(row('42'))).toEqual(row('42'));

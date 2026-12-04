@@ -23,6 +23,8 @@ const migrations: readonly Migration[] = [
   { version: 12, sql: readMigration('./012-capability-stores.sql') },
   { version: 13, sql: readMigration('./013-run-merge-effect.sql') },
   { version: 14, sql: readMigration('./014-piece-retry-guidance-and-skip.sql') },
+  { version: 15, sql: readMigration('./20261204193500-repositories-issue-effects.sql') },
+  { version: 16, sql: readMigration('./20261204203500-repositories-issue-effect-stage.sql') },
 ];
 
 const requiredTables = [
@@ -36,12 +38,14 @@ const requiredTables = [
   'run_review_rounds', 'run_effects', 'run_requests', 'run_activity',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
+  'repository_issue_effects',
 ];
 const requiredIndexes = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',
   'one_pending_control_per_task',
   'one_active_run_per_issue', 'runs_due', 'runs_by_connection', 'one_approved_revision', 'run_session_ids',
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
+  'repository_issue_effects_unsettled',
 ];
 
 export const schemaVersion = migrations.length;

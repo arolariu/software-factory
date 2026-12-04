@@ -18,6 +18,7 @@ const issue = {
   key: '42', title: 'Sample', url: 'https://github.com/org/repo/issues/42', state: 'open' as 'open' | 'closed',
   author: null, createdAt: '2026-11-26T21:32:00Z', assignees: [], revision: 'head-1', taskId: null,
   linkedPr: null, launch: { available: false as const, reasonCode: 'UNVERIFIED' },
+  workflowStatus: null, triage: { available: false as const, reasonCode: 'UNVERIFIED' },
 };
 let directory: string;
 let db: ReturnType<typeof openDatabase>;
@@ -636,6 +637,7 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
       author: { id: '42', displayName: 'me' }, createdAt: '2026-12-03T10:00:00.000Z', assignees: [],
       revision: '2026-12-03T10:00:00.000Z', taskId: null, linkedPr: null,
       launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+      workflowStatus: null, triage: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     },
   };
   const createIssue = vi.fn(() => created);

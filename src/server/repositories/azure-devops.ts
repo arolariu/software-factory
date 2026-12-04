@@ -46,6 +46,7 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       state: category === 'Completed' || category === 'Removed' ? 'closed' : 'open',
       author: person(fields['System.CreatedBy']), createdAt: text(fields['System.CreatedDate']),
       assignees: assigned ? [assigned] : [], revision: id(data['rev']), taskId: null, linkedPr: null, launch: disabled,
+      workflowStatus: null, triage: disabled,
     };
   }
 
@@ -119,6 +120,15 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       const head = text(record(item['lastMergeSourceCommit'])['commitId']);
       if (head !== revision) throw new ApiFailure('PR_REVISION_CHANGED');
       return { headRevision: head, availability: disabled, passed: null, total: null, items: null };
+    },
+    async issueActionCapability() {
+      return { available: false, reasonCode: 'PLATFORM_UNSUPPORTED' } as const;
+    },
+    async applyIssueAction() {
+      throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    },
+    async reconcileIssueAction() {
+      return { state: 'unknown' as const };
     },
   };
 }
