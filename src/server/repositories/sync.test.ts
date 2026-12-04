@@ -79,6 +79,9 @@ it('defaults automatic Sync to enabled with a positive cooldown and accepts expl
 it.each([
   { FACTORY_REPOSITORY_AUTO_SYNC: '' },
   { FACTORY_REPOSITORY_AUTO_SYNC: 'yes' },
+  { FACTORY_REPOSITORY_AUTO_SYNC: 'constructor' },
+  { FACTORY_REPOSITORY_AUTO_SYNC: 'toString' },
+  { FACTORY_REPOSITORY_AUTO_SYNC: '__proto__' },
   { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '' },
   { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '0' },
   { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '-1' },

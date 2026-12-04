@@ -48,9 +48,12 @@ const pageLimit = (input: { limit?: string }) => Number(input.limit ?? '50');
 export function parseRepositoryAutoSyncPolicy(env: Partial<Pick<NodeJS.ProcessEnv,
   'FACTORY_REPOSITORY_AUTO_SYNC' | 'FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS'>>): RepositoryAutoSyncPolicy {
   const configured = env.FACTORY_REPOSITORY_AUTO_SYNC;
-  const enabled = configured === undefined ? defaultRepositoryAutoSyncPolicy.enabled
-    : ({ '1': true, 'true': true, '0': false, 'false': false } as const)[configured];
-  if (enabled === undefined) throw new Error('FACTORY_REPOSITORY_AUTO_SYNC must be 1, true, 0, or false.');
+  let enabled = defaultRepositoryAutoSyncPolicy.enabled;
+  if (configured !== undefined) {
+    if (configured === '1' || configured === 'true') enabled = true;
+    else if (configured === '0' || configured === 'false') enabled = false;
+    else throw new Error('FACTORY_REPOSITORY_AUTO_SYNC must be 1, true, 0, or false.');
+  }
   const cooldownValue = env.FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS;
   const cooldownMs = cooldownValue === undefined
     ? defaultRepositoryAutoSyncPolicy.cooldownMs
