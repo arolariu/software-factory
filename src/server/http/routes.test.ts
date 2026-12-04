@@ -627,3 +627,25 @@ it('serves run refresh, live PR details, and merge routes with auth and CSRF', a
   expect(stale.statusCode).toBe(409);
   expect(stale.json()).toMatchObject({ code: 'PULL_HEAD_CHANGED' });
 });
+
+it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201 response', async () => {
+  const f = fixtures();
+  const created = {
+    issue: {
+      key: '32', title: 'Test issue', url: 'https://github.com/org/repo/issues/32', state: 'open' as const,
+      author: { id: '42', displayName: 'me' }, createdAt: '2026-12-03T10:00:00.000Z', assignees: [],
+      revision: '2026-12-03T10:00:00.000Z', taskId: null, linkedPr: null,
+      launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+    },
+  };
+  const createIssue = vi.fn(() => created);
+  const app = await server({ ...f, repositories: { ...f.repositories, createIssue } });
+
+  expect((await app.inject({ method: 'POST', url: '/api/connections/c/issues', payload: { title: 'No auth' } })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url: '/api/connections/c/issues', headers: { cookie }, payload: { title: 'No csrf' } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: '/api/connections/c/issues', headers, payload: { title: '' } })).statusCode).toBe(400);
+  const ok = await app.inject({ method: 'POST', url: '/api/connections/c/issues', headers, payload: { title: 'Test issue', body: 'Details', labels: ['bug'] } });
+  expect(ok.statusCode).toBe(201);
+  expect(ok.json()).toEqual(created);
+  expect(createIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', { title: 'Test issue', body: 'Details', labels: ['bug'] });
+});

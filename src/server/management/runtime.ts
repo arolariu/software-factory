@@ -95,7 +95,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     const stop = () => { clearInterval(timer); lifecycle.abort(); configured?.stop(); };
     const syncConnection = configured
       ? (requester: { id: string }, connectionId: string) => {
-          void Promise.resolve(configured.portal.modules.operations.sync(requester, connectionId)).catch(() => {});
+          void Promise.resolve().then(() => configured.portal.modules.operations.sync(requester, connectionId)).catch(() => {});
         }
       : undefined;
     return {

@@ -23,6 +23,8 @@ import { createTaskUsage } from '../persistence/task-usage.js';
 import { readCloudTaskEvidence } from '../tasks/cloud-task-status.js';
 import { createTaskOutcomes } from '../persistence/task-outcomes.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
+import { createGitHubRest } from '../runs/github/rest.js';
+import { neutralizeGitHubText } from '../runs/instructions.js';
 
 export interface IdentityFiles { configFile: string; keyFile: string }
 type LaunchOptions = LaunchRuntime | { approvedTarget: TrialTarget; probe?: typeof probeCloudTaskWithSdk };
@@ -217,31 +219,21 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
     const owner = encodeURIComponent(connection.target.scope);
     const repo = encodeURIComponent(connection.target.name);
-    const response = await request(`${origin}/repos/${owner}/${repo}/issues`, {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        'User-Agent': 'software-factory',
-      },
-      body: JSON.stringify({
-        title: input.title.trim(),
-        ...(input.body !== undefined && { body: input.body }),
-        ...(input.labels && input.labels.length > 0 && { labels: input.labels }),
-      }),
-    }).catch(() => { throw new ApiFailure('PROVIDER_ERROR'); });
-    if (response.status === 401 || response.status === 403) throw new ApiFailure('ACCESS_DENIED');
-    if (response.status === 404 || response.status === 410) throw new ApiFailure('ACCESS_DENIED');
-    if (!response.ok) throw new ApiFailure('PROVIDER_ERROR');
-    const raw = await response.json() as {
+    const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
+    const title = neutralizeGitHubText(input.title.trim());
+    const body = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
+    const { data: raw } = await rest.request<{
       number?: number; title?: string; html_url?: string; created_at?: string; updated_at?: string;
       user?: { id?: number | string; login?: string } | null;
       assignees?: { id?: number | string; login?: string }[];
-    };
-    if (typeof raw.number !== 'number' || typeof raw.title !== 'string' || typeof raw.created_at !== 'string') {
+    }>('POST', `/repos/${owner}/${repo}/issues`, {
+      body: {
+        title,
+        ...(body !== undefined && { body }),
+        ...(input.labels && input.labels.length > 0 && { labels: input.labels }),
+      },
+    });
+    if (!raw || typeof raw.number !== 'number' || typeof raw.title !== 'string' || typeof raw.created_at !== 'string') {
       throw new ApiFailure('PROVIDER_ERROR');
     }
     const key = String(raw.number);
@@ -263,7 +255,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     });
     // Kick off a background sync so the local snapshot picks up the newly created work item immediately.
-    void Promise.resolve(repositories.sync(requester, connectionId)).catch(() => {});
+    void Promise.resolve().then(() => repositories.sync(requester, connectionId)).catch(() => {});
     return { issue };
   }
   const portal = {
