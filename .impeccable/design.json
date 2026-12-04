@@ -1,0 +1,175 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-26T21:39:28+02:00",
+  "title": "Design System: Software Factory",
+  "extensions": {
+    "colorMeta": {
+      "action-indigo": {"role":"primary","displayName":"Action Indigo","tonalRamp":["oklch(15% .020 280)","oklch(24% .040 280)","oklch(35% .060 280)","oklch(46% .075 280)","oklch(58% .085 280)","oklch(70% .065 280)","oklch(83% .038 280)","oklch(95% .013 280)"]},
+      "action-hover": {"role":"primary","displayName":"Action Indigo Hover","tonalRamp":["oklch(15% .020 281)","oklch(24% .040 281)","oklch(35% .060 281)","oklch(46% .075 281)","oklch(58% .085 281)","oklch(70% .065 281)","oklch(83% .038 281)","oklch(95% .013 281)"]},
+      "on-action": {"role":"primary","displayName":"Action Foreground","tonalRamp":["oklch(15% 0 0)","oklch(24% 0 0)","oklch(35% 0 0)","oklch(46% 0 0)","oklch(58% 0 0)","oklch(70% 0 0)","oklch(83% 0 0)","oklch(95% 0 0)"]},
+      "violet-selection": {"role":"primary","displayName":"Violet Selection","tonalRamp":["oklch(15% .020 290)","oklch(24% .027 290)","oklch(35% .027 290)","oklch(46% .027 290)","oklch(58% .027 290)","oklch(70% .027 290)","oklch(83% .027 290)","oklch(95% .013 290)"]},
+      "proof-rail": {"role":"secondary","displayName":"Pale Proof Rail","tonalRamp":["oklch(15% .020 275)","oklch(24% .040 275)","oklch(35% .054 275)","oklch(46% .054 275)","oklch(58% .054 275)","oklch(70% .054 275)","oklch(83% .038 275)","oklch(95% .013 275)"]},
+      "rail-ink": {"role":"secondary","displayName":"Rail Ink","tonalRamp":["oklch(15% .013 286)","oklch(24% .013 286)","oklch(35% .013 286)","oklch(46% .013 286)","oklch(58% .013 286)","oklch(70% .013 286)","oklch(83% .013 286)","oklch(95% .013 286)"]},
+      "rail-muted": {"role":"secondary","displayName":"Muted Rail Ink","tonalRamp":["oklch(15% .020 280)","oklch(24% .040 280)","oklch(35% .045 280)","oklch(46% .045 280)","oklch(58% .045 280)","oklch(70% .045 280)","oklch(83% .038 280)","oklch(95% .013 280)"]},
+      "rail-selection": {"role":"secondary","displayName":"Rail Selection","tonalRamp":["oklch(15% .020 279)","oklch(24% .040 279)","oklch(35% .060 279)","oklch(46% .075 279)","oklch(58% .077 279)","oklch(70% .065 279)","oklch(83% .038 279)","oklch(95% .013 279)"]},
+      "rail-rule": {"role":"secondary","displayName":"Rail Rule","tonalRamp":["oklch(15% .020 277)","oklch(24% .040 277)","oklch(35% .059 277)","oklch(46% .059 277)","oklch(58% .059 277)","oklch(70% .059 277)","oklch(83% .038 277)","oklch(95% .013 277)"]},
+      "lilac-header": {"role":"secondary","displayName":"Lilac Header","tonalRamp":["oklch(15% .015 278)","oklch(24% .015 278)","oklch(35% .015 278)","oklch(46% .015 278)","oklch(58% .015 278)","oklch(70% .015 278)","oklch(83% .015 278)","oklch(95% .013 278)"]},
+      "link-blue": {"role":"secondary","displayName":"Link Blue","tonalRamp":["oklch(15% .020 259)","oklch(24% .040 259)","oklch(35% .060 259)","oklch(46% .075 259)","oklch(58% .085 259)","oklch(70% .065 259)","oklch(83% .038 259)","oklch(95% .013 259)"]},
+      "question-amber": {"role":"tertiary","displayName":"Question Amber","tonalRamp":["oklch(15% .020 81)","oklch(24% .037 81)","oklch(35% .037 81)","oklch(46% .037 81)","oklch(58% .037 81)","oklch(70% .037 81)","oklch(83% .037 81)","oklch(95% .013 81)"]},
+      "question-ink": {"role":"tertiary","displayName":"Question Ink","tonalRamp":["oklch(15% .020 53)","oklch(24% .040 53)","oklch(35% .060 53)","oklch(46% .075 53)","oklch(58% .085 53)","oklch(70% .065 53)","oklch(83% .038 53)","oklch(95% .013 53)"]},
+      "destructive-red": {"role":"tertiary","displayName":"Destructive Red","tonalRamp":["oklch(15% .020 22)","oklch(24% .040 22)","oklch(35% .060 22)","oklch(46% .075 22)","oklch(58% .085 22)","oklch(70% .065 22)","oklch(83% .038 22)","oklch(95% .013 22)"]},
+      "destructive-tint": {"role":"tertiary","displayName":"Destructive Tint","tonalRamp":["oklch(15% .020 11)","oklch(24% .022 11)","oklch(35% .022 11)","oklch(46% .022 11)","oklch(58% .022 11)","oklch(70% .022 11)","oklch(83% .022 11)","oklch(95% .013 11)"]},
+      "canvas": {"role":"neutral","displayName":"Cool Canvas","tonalRamp":["oklch(15% .007 277)","oklch(24% .007 277)","oklch(35% .007 277)","oklch(46% .007 277)","oklch(58% .007 277)","oklch(70% .007 277)","oklch(83% .007 277)","oklch(95% .007 277)"]},
+      "record-surface": {"role":"neutral","displayName":"Record Surface","tonalRamp":["oklch(15% 0 0)","oklch(24% 0 0)","oklch(35% 0 0)","oklch(46% 0 0)","oklch(58% 0 0)","oklch(70% 0 0)","oklch(83% 0 0)","oklch(95% 0 0)"]},
+      "quiet-surface": {"role":"neutral","displayName":"Quiet Surface","tonalRamp":["oklch(15% .008 286)","oklch(24% .008 286)","oklch(35% .008 286)","oklch(46% .008 286)","oklch(58% .008 286)","oklch(70% .008 286)","oklch(83% .008 286)","oklch(95% .008 286)"]},
+      "ink": {"role":"neutral","displayName":"Ink","tonalRamp":["oklch(15% .020 275)","oklch(24% .040 275)","oklch(35% .059 275)","oklch(46% .059 275)","oklch(58% .059 275)","oklch(70% .059 275)","oklch(83% .038 275)","oklch(95% .013 275)"]},
+      "muted-ink": {"role":"neutral","displayName":"Muted Ink","tonalRamp":["oklch(15% .020 272)","oklch(24% .040 272)","oklch(35% .045 272)","oklch(46% .045 272)","oklch(58% .045 272)","oklch(70% .045 272)","oklch(83% .038 272)","oklch(95% .013 272)"]},
+      "divider": {"role":"neutral","displayName":"Divider","tonalRamp":["oklch(15% .020 278)","oklch(24% .024 278)","oklch(35% .024 278)","oklch(46% .024 278)","oklch(58% .024 278)","oklch(70% .024 278)","oklch(83% .024 278)","oklch(95% .013 278)"]},
+      "control-stroke": {"role":"neutral","displayName":"Control Stroke","tonalRamp":["oklch(15% .020 279)","oklch(24% .040 279)","oklch(35% .050 279)","oklch(46% .050 279)","oklch(58% .050 279)","oklch(70% .050 279)","oklch(83% .038 279)","oklch(95% .013 279)"]}
+    },
+    "typographyMeta": {
+      "headline": {"displayName":"Page Headline","purpose":"Name the active workspace or view."},
+      "title": {"displayName":"Section Title","purpose":"Name the dialog or the detail pane."},
+      "row-title": {"displayName":"Compact Title","purpose":"Identify an issue toggle or settings group."},
+      "body": {"displayName":"Workbench Body","purpose":"Work descriptions, controls, and navigation."},
+      "label": {"displayName":"Record Metadata","purpose":"Chips, field terms, and repository metadata."},
+      "question-label": {"displayName":"Question Label","purpose":"Name the work waiting for an answer."},
+      "provenance": {"displayName":"Build Provenance","purpose":"Show build provenance in the proof rail."}
+    },
+    "shadows": [
+      {"name":"ambient-overlay-light","value":"0 14px 32px rgba(32, 37, 66, .22)","purpose":"Elevation for the account popover and native dialogs."}
+    ],
+    "motion": [
+      {"name":"proof-chevron","value":"transform .16s ease-out","purpose":"Rotate the issue disclosure chevron only when reduced motion is not requested."}
+    ],
+    "breakpoints": [
+      {"name":"laptop-register","value":"1080px"},
+      {"name":"wrap","value":"1000px"},
+      {"name":"stack","value":"680px"}
+    ]
+  },
+  "components": [
+    {
+      "name":"Session Attention Strip",
+      "kind":"button",
+      "refersTo":"attention-strip",
+      "description":"Filter the existing session list by a requester action without changing the header count.",
+      "html":"<div class=\"ds-attention\" role=\"group\" aria-label=\"Filter sessions needing attention\"><button type=\"button\" aria-pressed=\"true\">Needs your answer <strong class=\"ds-question\">1</strong></button><button type=\"button\" aria-pressed=\"false\">Reconnect required <strong>1</strong></button><button type=\"button\" aria-pressed=\"false\">Needs recovery <strong>1</strong></button></div>",
+      "css":".ds-attention { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; border: 1px solid var(--cp-border, #d4d7e8); border-radius: 4px; background: var(--cp-surface-soft, #f4f4fa); } .ds-attention button { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; padding: 3px 8px; border: 1px solid var(--cp-border-strong, #8387a8); border-radius: 4px; background: var(--cp-surface, #fff); color: var(--cp-text, #242949); font: 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; } .ds-attention button[aria-pressed=\"true\"] { color: var(--cp-accent, #413a9d); background: var(--cp-accent-soft, #e9e7fb); border-color: var(--cp-accent, #413a9d); } .ds-attention button:focus-visible { outline: 2px solid var(--cp-link, #2456a5); outline-offset: 2px; } .ds-question { color: var(--waiting-text, #81410e); background: var(--waiting-bg, #fff0d7); padding: 0 4px; border-radius: 4px; }"
+    },
+    {
+      "name":"Session Freshness Notice",
+      "kind":"card",
+      "refersTo":"freshness-notice",
+      "description":"Distinguish last-known data from a fresh read without calling the session live.",
+      "html":"<p class=\"ds-freshness\" role=\"status\">Could not refresh. Showing the last successful read, not live session status.</p>",
+      "css":".ds-freshness { margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--cp-border-strong, #8387a8); border-radius: 4px; background: var(--cp-surface, #fff); color: var(--cp-text, #242949); font: 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; }"
+    },
+    {
+      "name":"Primary Button",
+      "kind":"button",
+      "refersTo":"button-primary",
+      "description":"Start, save, or send with a filled action.",
+      "html":"<button type=\"button\" class=\"ds-primary\">Start task</button>",
+      "css":".ds-primary { cursor: pointer; font: 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; min-height: 28px; padding: 3px 8px; border: 1px solid var(--cp-accent, #413a9d); border-radius: 4px; background: var(--cp-accent, #413a9d); color: var(--cp-accent-fg, #fff); } .ds-primary:hover { background: var(--cp-accent-hover, #352e82); } .ds-primary:focus-visible { outline: 2px solid var(--cp-link, #2456a5); outline-offset: 2px; }"
+    },
+    {
+      "name":"Secondary Button",
+      "kind":"button",
+      "refersTo":"button-secondary",
+      "description":"Keep sync, view, and dismiss actions outlined.",
+      "html":"<button type=\"button\" class=\"ds-secondary\">Sync</button>",
+      "css":".ds-secondary { cursor: pointer; font: 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; min-height: 28px; padding: 3px 8px; border: 1px solid var(--cp-border-strong, #8387a8); border-radius: 4px; background: var(--cp-surface, #fff); color: var(--cp-text, #242949); } .ds-secondary:hover { background: var(--cp-surface-soft, #f4f4fa); } .ds-secondary:focus-visible { outline: 2px solid var(--cp-link, #2456a5); outline-offset: 2px; }"
+    },
+    {
+      "name":"Destructive Text Button",
+      "kind":"button",
+      "refersTo":"button-danger",
+      "description":"Distinguish archive and removal from neighboring view actions.",
+      "html":"<button type=\"button\" class=\"ds-danger\">Archive task</button>",
+      "css":".ds-danger { cursor: pointer; font: 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; min-height: 28px; padding: 3px 8px; border: 1px solid var(--cp-border-strong, #8387a8); border-radius: 4px; background: var(--cp-surface, #fff); color: var(--cp-danger, #bc2634); } .ds-danger:hover { background: var(--cp-surface-soft, #f4f4fa); } .ds-danger:focus-visible { outline: 2px solid var(--cp-link, #2456a5); outline-offset: 2px; }"
+    },
+    {
+      "name":"Tinted Destructive Button",
+      "kind":"button",
+      "refersTo":"button-danger-tinted",
+      "description":"Mark the inline close action before it opens confirmation.",
+      "html":"<button type=\"button\" class=\"ds-danger-tinted\">Close issue</button>",
+      "css":".ds-danger-tinted { cursor: pointer; font: 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; min-height: 28px; padding: 3px 8px; border: 1px solid var(--cp-danger, #bc2634); border-radius: 4px; background: var(--danger-soft, #fce8ea); color: var(--cp-danger, #bc2634); } .ds-danger-tinted:hover { text-decoration: underline; } .ds-danger-tinted:focus-visible { outline: 2px solid var(--cp-link, #2456a5); outline-offset: 2px; }"
+    },
+    {
+      "name":"Destructive Confirmation",
+      "kind":"button",
+      "refersTo":"button-destructive",
+      "description":"Use the solid destructive fill for the final confirmation.",
+      "html":"<button type=\"button\" class=\"ds-destructive\">Stop and archive</button>",
+      "css":".ds-destructive { cursor: pointer; font: 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; min-height: 28px; padding: 3px 8px; border: 1px solid var(--cp-danger, #bc2634); border-radius: 4px; background: var(--cp-danger, #bc2634); color: var(--cp-accent-fg, #fff); } .ds-destructive:hover { filter: brightness(.92); } .ds-destructive:focus-visible { outline: 2px solid var(--cp-link, #2456a5); outline-offset: 2px; }"
+    },
+    {
+      "name":"Dialog Field",
+      "kind":"input",
+      "refersTo":"field",
+      "description":"Put a visible label above a strong-outlined field.",
+      "html":"<label class=\"ds-field-label\">Extra instructions<textarea class=\"ds-field\" rows=\"3\" placeholder=\"Optional instructions for this run\"></textarea></label>",
+      "css":".ds-field-label { display: grid; gap: 4px; font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; color: var(--cp-text, #242949); } .ds-field { box-sizing: border-box; width: 100%; min-height: 28px; padding: 4px 6px; font: inherit; color: inherit; background: var(--cp-surface, #fff); border: 1px solid var(--cp-border-strong, #8387a8); border-radius: 4px; } .ds-field::placeholder { opacity: 1; color: var(--cp-text-muted, #535b76); } .ds-field:focus-visible { outline: 2px solid var(--cp-link, #2456a5); outline-offset: 2px; } .ds-field:disabled { color: var(--cp-text-muted, #535b76); background: var(--cp-surface-soft, #f4f4fa); }"
+    },
+    {
+      "name":"Proof Rail Navigation",
+      "kind":"nav",
+      "refersTo":"rail-link",
+      "description":"Mark the current rail destination with a filled, ruled link.",
+      "html":"<nav class=\"ds-rail-nav\" aria-label=\"Factory navigation\"><a class=\"ds-rail-link\" href=\"#repo-settings\" aria-current=\"page\">Repo settings</a><a class=\"ds-rail-link\" href=\"#factory-settings\">Factory settings</a></nav>",
+      "css":".ds-rail-nav { display: grid; gap: 4px; padding: 10px 8px; background: var(--rail-bg, #f0f1fa); color: var(--rail-text, #242949); font: 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; } .ds-rail-link { display: block; min-height: 26px; padding: 3px 6px; color: inherit; text-decoration: none; border: 1px solid transparent; border-radius: 4px; } .ds-rail-link:hover, .ds-rail-link[aria-current=\"page\"] { background: var(--rail-selected, #e9e7fb); } .ds-rail-link[aria-current=\"page\"] { border-color: var(--rail-rule, #d4d7e8); font-weight: 650; } .ds-rail-link:focus-visible { outline: 2px solid var(--cp-link, #2456a5); outline-offset: 2px; } @media (max-width: 680px) { .ds-rail-nav { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 8px; } .ds-rail-link { min-height: 28px; padding: 3px 4px; font-size: 12px; } }"
+    },
+    {
+      "name":"Record Metadata Chip",
+      "kind":"chip",
+      "refersTo":"metadata-chip",
+      "description":"Keep issue metadata small, wrapped, and neutral.",
+      "html":"<span class=\"ds-meta-chip\">Assigned to: Unassigned</span>",
+      "css":".ds-meta-chip { display: inline-block; font: 12px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; font-variant-numeric: tabular-nums; padding: 0 4px; border: 1px solid var(--cp-border, #d4d7e8); border-radius: 4px; background: var(--cp-surface-soft, #f4f4fa); color: var(--cp-text-muted, #535b76); overflow-wrap: anywhere; }"
+    },
+    {
+      "name":"Waiting Question Flag",
+      "kind":"chip",
+      "refersTo":"question-flag",
+      "description":"Use amber only when a person needs to answer.",
+      "html":"<p class=\"ds-question-flag\">Waiting for your answer · linked issue #43</p>",
+      "css":".ds-question-flag { width: fit-content; margin: 4px 0 0; padding: 1px 5px; border-radius: 4px; background: var(--waiting-bg, #fff0d7); color: var(--waiting-text, #81410e); font: 650 12px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name":"Record Sheet and Inline Proof Row",
+      "kind":"card",
+      "refersTo":"record-list",
+      "description":"Open the violet-selected record in place and keep neighboring rows flat.",
+      "html":"<section class=\"ds-record-list\" aria-label=\"Repository results\"><details class=\"ds-proof-row\"><summary class=\"ds-proof-toggle\"><svg class=\"ds-proof-chevron\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m7 5 5 5-5 5\"/></svg><strong>#42 · Fix pagination on large imports</strong></summary><div class=\"ds-proof-sheet\"><strong>Description</strong><div>Large imports repeat the last record from the previous page.</div></div></details><details class=\"ds-proof-row\" open><summary class=\"ds-proof-toggle\"><svg class=\"ds-proof-chevron\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m7 5 5 5-5 5\"/></svg><strong>#43 · Retry stalled imports</strong></summary><div class=\"ds-proof-sheet\"><strong>Description</strong><div>Retry transient import failures instead of leaving the job stalled.</div></div></details><details class=\"ds-proof-row\"><summary class=\"ds-proof-toggle\"><svg class=\"ds-proof-chevron\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m7 5 5 5-5 5\"/></svg><strong>#44 · Trim duplicate API response fields</strong></summary><div class=\"ds-proof-sheet\"><strong>Description</strong><div>Remove redundant metadata from the catalog response.</div></div></details></section>",
+      "css":".ds-record-list { background: var(--cp-surface, #fff); color: var(--cp-text, #242949); border: 1px solid var(--cp-border, #d4d7e8); border-radius: 4px; font: 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; font-variant-numeric: tabular-nums; } .ds-proof-row { padding: 3px 8px; } .ds-proof-row + .ds-proof-row { border-top: 1px solid var(--cp-border, #d4d7e8); } .ds-proof-row[open] { background: var(--cp-accent-soft, #e9e7fb); } .ds-proof-toggle { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px; cursor: pointer; padding: 3px 4px; border: 1px solid transparent; border-radius: 4px; font-size: 13px; } .ds-proof-toggle::-webkit-details-marker { display: none; } .ds-proof-row:not([open]) .ds-proof-toggle:hover { background: var(--cp-surface-soft, #f4f4fa); } .ds-proof-toggle:focus-visible { outline: 2px solid var(--cp-link, #2456a5); outline-offset: 2px; } .ds-proof-chevron { display: block; width: 17px; height: 17px; } .ds-proof-row[open] .ds-proof-chevron { color: var(--cp-accent, #413a9d); transform: rotate(90deg); } .ds-proof-sheet { display: grid; gap: 8px; margin-top: 4px; padding: 8px; border: 1px solid var(--cp-border, #d4d7e8); border-radius: 4px; background: var(--cp-surface, #fff); overflow-wrap: anywhere; } @media (prefers-reduced-motion: no-preference) { .ds-proof-chevron { transition: transform .16s ease-out; } }"
+    }
+  ],
+  "narrative": {
+    "northStar":"Production Proof",
+    "overview":"Production Proof is a compact, light-only workbench: a pale proof rail, a lilac header, and clean white record sheets. The shell stays small so more records and their metadata fit on screen.\n\nThe signature is a violet row that opens its source record in place. Issue triage and session supervision share the same legible row structure, while the controls for reading, starting, and removing work remain distinct. This system records the final standalone HTML preview and its sample states, not a Svelte application or production code.",
+    "keyCharacteristics":[
+      "Pale proof rail, lilac header, and flat, ruled record surfaces.",
+      "Violet selection and an inline evidence sheet that keeps the queue in place.",
+      "Amber only when a human answer is needed; red for destructive actions.",
+      "One light palette at every width, independent of OS theme."
+    ],
+    "rules":[
+      {"name":"The Question-Only Amber Rule","body":"Reserve amber for work waiting on a human answer; do not use it for ordinary progress, selection, or emphasis.","section":"colors"},
+      {"name":"The Visible Consequence Rule","body":"Keep destructive actions red and labeled; reserve the solid red fill for confirmation.","section":"colors"},
+      {"name":"The Figures Stay Aligned Rule","body":"Use tabular numerals for comparable values; reserve the mono treatment for provenance and source identifiers, not ordinary prose.","section":"typography"},
+      {"name":"The Flat Records Rule","body":"Use fill and dividers to separate work records; save ambient shadow for a surface that overlays the workbench.","section":"elevation"}
+    ],
+    "dos":[
+      "Do keep one ruled list and open supporting evidence inside its row without reordering the queue.",
+      "Do pair the question flag with words that say a reply is needed, and keep destructive controls explicitly labeled.",
+      "Do keep read, launch, and destructive controls visually distinct and preserve visible keyboard focus."
+    ],
+    "donts":[
+      "Don't use amber for selection, success, routine progress, or decoration.",
+      "Don't make ordinary record rows look like floating cards; use the shared sheet and its dividers.",
+      "Don't make opening a record look or behave like starting a task."
+    ]
+  }
+}

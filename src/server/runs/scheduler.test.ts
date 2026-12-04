@@ -6,7 +6,7 @@ const piece = (pieceId: string, ordinal: number, patch: Partial<PieceRecord> = {
   runId: 'run-1', pieceId, ordinal, title: `Piece ${pieceId}`, scope: 'Scope', acceptanceChecks: ['Tests pass'], dependsOn: [],
   state: 'filed', blocker: null, issueNumber: 50 + ordinal, issueId: `I_${ordinal}`, issueUrl: null, prNumber: null, prUrl: null,
   headSha: null, headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null,
-  checksWaitStartedAt: null, assignedAt: null, attempts: 0, updatedAt: 0, ...patch,
+  checksWaitStartedAt: null, assignedAt: null, attempts: 0, retryGuidance: null, updatedAt: 0, ...patch,
 });
 const ids = (pieces: readonly PieceRecord[]) => pieces.map((piece) => piece.pieceId);
 

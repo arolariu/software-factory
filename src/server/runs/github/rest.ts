@@ -8,7 +8,7 @@ import { bearerHeaders, record } from '../../provider-http.js';
 export type ApiVersion = '2022-11-28' | '2026-03-10';
 export type Query = Record<string, string | number | readonly (string | number)[]>;
 export interface GitHubRest {
-  request<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string,
+  request<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string,
     options?: { body?: unknown; query?: Query; apiVersion?: ApiVersion }): Promise<{ status: number; data: T; link: string | null }>;
   paginate<T>(path: string, options: { query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string }):
     Promise<{ items: T[]; complete: boolean }>;   // key = array property of an object page (e.g. 'check_runs')
@@ -21,7 +21,8 @@ const writeSpacingMs = 1_000;
 const defaultRetryAfterSeconds = 60;
 const minimumRetryAfterSeconds = 1;
 const failures = new Map<number, ApiFailure['code']>([
-  [401, 'AUTH_REQUIRED'], [403, 'ACCESS_DENIED'], [404, 'NOT_FOUND'], [410, 'NOT_FOUND'], [422, 'INVALID_REQUEST'],
+  [401, 'AUTH_REQUIRED'], [403, 'ACCESS_DENIED'], [404, 'NOT_FOUND'], [405, 'INVALID_REQUEST'], [409, 'INVALID_REQUEST'],
+  [410, 'NOT_FOUND'], [422, 'INVALID_REQUEST'],
 ]);
 // The latest write slot per SHA-256 token digest, shared by every client in the process.
 const lastWrites = new Map<string, number>();

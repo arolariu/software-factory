@@ -110,7 +110,7 @@ export function createIdentity({ db, vault, origin, registry, redeem, refresh, n
     let newRef: string | undefined;
     let previousRef: string | undefined;
     let supersededRef: string | undefined;
-    let result: { redirectTo: string; sessionId?: string };
+    let result: { redirectTo: string; sessionId?: string; connectionId?: string };
     try {
       result = db.transaction(() => {
         authorize?.();
@@ -127,9 +127,10 @@ export function createIdentity({ db, vault, origin, registry, redeem, refresh, n
           id: old?.id ?? randomUUID(), user_id: person.user_id, identity_id: person.id, purpose,
           host_id: registration.hostId, registration_binding: registration.binding,
         };
+        let connectedId: string | undefined;
         if (purpose === 'repository') {
           if (!proof.repo) throw new ApiFailure('PROVIDER_ERROR');
-          if (old) store.persistConnection(person, registration, intent, proof.repo, old.id);
+          if (old) connectedId = store.persistConnection(person, registration, intent, proof.repo, old.id);
         }
         newRef = vault.put(vaultBinding(grant), proof.tokens);
         previousRef = old?.credential_ref;
@@ -137,7 +138,9 @@ export function createIdentity({ db, vault, origin, registry, redeem, refresh, n
           (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref,revoked_at) VALUES (?,?,?,?,?,?,?,NULL)
           ON CONFLICT(id) DO UPDATE SET credential_ref=excluded.credential_ref,revoked_at=NULL,superseded_by=NULL`)
           .run(grant.id, grant.user_id, grant.identity_id, grant.host_id, grant.purpose, grant.registration_binding, newRef);
-        if (purpose === 'repository' && proof.repo && !old) store.persistConnection(person, registration, intent, proof.repo, grant.id);
+        if (purpose === 'repository' && proof.repo && !old) {
+          connectedId = store.persistConnection(person, registration, intent, proof.repo, grant.id);
+        }
         if (previousAccount && previousAccount.id !== grant.id) {
           db.prepare('UPDATE delegated_grants SET superseded_by=?,revoked_at=? WHERE id=?')
             .run(grant.id, now(), previousAccount.id);
@@ -145,7 +148,7 @@ export function createIdentity({ db, vault, origin, registry, redeem, refresh, n
             .run(grant.id, grant.user_id, previousAccount.id);
           supersededRef = previousAccount.credential_ref;
         }
-        if (purpose !== 'portal') return { redirectTo: destination[purpose] };
+        if (purpose !== 'portal') return { redirectTo: destination[purpose], ...(connectedId && { connectionId: connectedId }) };
         db.prepare('DELETE FROM portal_sessions WHERE session_hash=?').run(sha256Hex(sessionId));
         return { redirectTo: '/', sessionId: store.createSession(person.user_id, person.id, registration).sessionId };
       }).immediate();

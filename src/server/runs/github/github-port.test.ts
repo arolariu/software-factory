@@ -497,3 +497,25 @@ it('rejects malformed provider payloads as PROVIDER_ERROR', async () => {
   await expect(port.installationPermissions()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
   await expect(port.copilotAssignable()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
+
+it('parses live PR metadata and merges a pull request via PUT with sha and merge_method', async () => {
+  const { fetcher, port } = github(
+    Response.json({
+      ...pull, title: 'Add plan and ADR for issue #32', mergeable: true, mergeable_state: 'clean',
+      additions: 83, deletions: 0, changed_files: 2,
+    }),
+    Response.json({ merged: true, sha: 'merged-sha-1' }),
+    new Response(JSON.stringify({ message: 'Head branch was modified' }), { status: 409 }),
+    new Response(JSON.stringify({ message: 'Forbidden' }), { status: 403 }),
+  );
+  expect(await port.pull(15)).toMatchObject({
+    number: 15, title: 'Add plan and ADR for issue #32', mergeable: true, mergeableState: 'clean',
+    additions: 83, deletions: 0, changedFiles: 2,
+  });
+  expect(await port.mergePull(15, { method: 'squash', sha: 'abc123' })).toEqual({ sha: 'merged-sha-1' });
+  await expect(port.mergePull(15, { method: 'merge', sha: 'old' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(port.mergePull(15, { method: 'rebase', sha: 'abc123' })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(sent(fetcher)[1]).toEqual({
+    method: 'PUT', url: `${repo}/pulls/15/merge`, body: { merge_method: 'squash', sha: 'abc123' },
+  });
+});

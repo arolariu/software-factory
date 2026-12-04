@@ -2,13 +2,23 @@ import { expect, it } from 'vitest';
 import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailTargets, type Route } from './routes.js';
 
 const route = (page: Route['page'], rail: Route['rail'], title: string, more: Partial<Route> = {}): Route =>
-  ({ page, rail, title, scoped: false, connectionId: null, view: null, ...more });
+  ({ page, rail, title, scoped: false, connectionId: null, view: null, runId: null, ...more });
 const issues = (connectionId: string | null = null) => route('workbench', 'issues', 'Issues', { connectionId, view: 'issues' });
 const settings = route('settings', 'settings', 'Settings');
+const overview = route('overview', 'overview', 'Overview', { scoped: true });
+const insights = route('insights', 'insights', 'Insights', { scoped: true });
 const missing = route('not-found', null, 'Page not found');
 
 it.each([
-  ['/', issues()],
+  ['/', overview],
+  ['/overview', overview],
+  ['/runs', route('runs', 'runs', 'Runs', { scoped: true })],
+  ['/runs/run-1', route('run-detail', 'runs', 'Run', { runId: 'run-1' })],
+  ['/runs/run%2Fbad', missing],
+  ['/issues', route('issues', 'issues', 'Issues', { scoped: true })],
+  ['/pull-requests', route('pull-requests', 'pull-requests', 'Pull requests', { scoped: true })],
+  ['/insights', insights],
+  ['/statistics', insights],
   ['/connections', issues()],
   ['/connections/r.1', issues('r.1')],
   ['/connections/r.1/issues', issues('r.1')],
@@ -17,14 +27,12 @@ it.each([
   ['/connections/r.1/pull-requests?state=active', route('workbench', 'pull-requests', 'Pull requests', { connectionId: 'r.1', view: 'pull-requests' })],
   ['/connections/r.1/runs?run=x', route('workbench', 'runs', 'Active runs', { connectionId: 'r.1', view: 'runs' })],
   ['/active-sessions', route('active-sessions', 'runs', 'Active Sessions', { scoped: true })],
-  ['/statistics', route('statistics', 'insights', 'Statistics', { scoped: true })],
   ['/setup', settings],
   ['/settings', settings],
   ['/settings/', settings],
   ['/settings/factory', settings],
   ['/settings/copilot', settings],
   ['/settings/repository', settings],
-  ['/overview', route('overview', 'overview', 'Overview')],
   ['/settings/skills', route('skills', 'skills', 'Skills')],
   ['/settings/mcp-servers', route('mcp-servers', 'mcp-servers', 'MCP servers')],
   ['/nowhere', missing],
@@ -39,26 +47,22 @@ it.each([
 const connections = [{ id: 'a', repoId: 'ra' }, { id: 'b:1', repoId: 'rb' }];
 const hrefs = (targets: RailTargets) => Object.fromEntries(railEntries.map(({ id }) => [id, railHref(id, targets)]));
 
-it('links each rail entry, opening the workbench on the connection it showed last', () => {
+it('links each rail entry to its canonical control room route', () => {
   expect(hrefs({ scope: null, connections, lastConnectionId: 'b:1' })).toEqual({
-    overview: '/overview', runs: '/active-sessions', issues: '/connections/b%3A1/issues?state=open',
-    'pull-requests': '/connections/b%3A1/pull-requests?state=active', insights: '/statistics',
+    overview: '/overview', runs: '/runs', issues: '/issues',
+    'pull-requests': '/pull-requests', insights: '/insights',
     skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', settings: '/settings',
   });
 });
 
-it('opens the first connection when the last one is gone, and / without connections', () => {
-  expect(railHref('issues', { scope: null, connections, lastConnectionId: 'gone' })).toBe('/connections/a/issues?state=open');
-  expect(railHref('issues', { scope: null, connections: [], lastConnectionId: 'a' })).toBe('/');
-  expect(railHref('pull-requests', { scope: null, connections: [], lastConnectionId: null })).toBe('/');
-});
-
-it('follows the scope', () => {
+it('follows the scope on every scope-aware rail entry', () => {
   const targets = { scope: 'rb', connections, lastConnectionId: 'a' };
-  expect(railHref('issues', targets)).toBe('/connections/b%3A1/issues?state=open');
-  expect(railHref('runs', targets)).toBe('/active-sessions?repo=rb');
-  expect(railHref('insights', targets)).toBe('/statistics?repo=rb');
-  expect(railHref('runs', { ...targets, scope: 'github:9' })).toBe('/active-sessions?repo=github%3A9');
+  expect(railHref('overview', targets)).toBe('/overview?repo=rb');
+  expect(railHref('issues', targets)).toBe('/issues?repo=rb');
+  expect(railHref('pull-requests', targets)).toBe('/pull-requests?repo=rb');
+  expect(railHref('runs', targets)).toBe('/runs?repo=rb');
+  expect(railHref('insights', targets)).toBe('/insights?repo=rb');
+  expect(railHref('runs', { ...targets, scope: 'github:9' })).toBe('/runs?repo=github%3A9');
 });
 
 it('builds a workbench path with the connection encoded, and the state when given', () => {

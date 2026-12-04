@@ -1,7 +1,7 @@
 ---
 version: 1
 slug: "portal"
-primary_target: "portal"
+primary_target: "src/web/AppShell.svelte"
 related_targets: []
 ---
 

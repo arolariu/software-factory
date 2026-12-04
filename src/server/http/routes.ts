@@ -8,7 +8,7 @@ import type { GatedEffect, PortalModules, PortalOptions, Requester } from './por
 import { ApiFailure, sendProblem } from './problems.js';
 
 const cookieName = 'factory_session';
-const cookieOptions = { httpOnly: true, secure: true, sameSite: 'lax', path: '/' } as const;
+const cookieOptionsFor = (secure: boolean) => ({ httpOnly: true, secure, sameSite: 'lax', path: '/' }) as const;
 const sessionIdPattern = /^[A-Za-z0-9_-]{1,256}$/;
 const noStore = (reply: FastifyReply) => reply.header('Cache-Control', 'no-store');
 
@@ -45,13 +45,14 @@ export function sessionId(request: FastifyRequest): string | undefined {
   return cookie && sessionIdPattern.test(cookie) ? cookie : undefined;
 }
 
-export function setSession(reply: FastifyReply, session: string) {
+export function setSession(reply: FastifyReply, session: string, secure = true) {
   if (!sessionIdPattern.test(session)) throw new ApiFailure('INTERNAL_ERROR');
-  reply.setCookie(cookieName, session, cookieOptions);
+  reply.setCookie(cookieName, session, cookieOptionsFor(secure));
 }
 
 export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptions,
   preSession?: PortalModules['identity']['csrf']): void {
+  const secureCookies = !options || options.publicOrigin.startsWith('https:');
   app.register(cookiePlugin);
   function modules(): PortalModules {
     if (!options) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
@@ -123,7 +124,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
 
   route('GET', '/api/auth/csrf', {}, async (request, reply) => {
     const csrf = await (preSession ?? modules().identity.csrf)(sessionId(request));
-    if (csrf.sessionId !== undefined) setSession(reply, csrf.sessionId);
+    if (csrf.sessionId !== undefined) setSession(reply, csrf.sessionId, secureCookies);
     return json(reply, s.csrf, { csrfToken: csrf.csrfToken });
   });
   route('GET', '/api/auth/github/hosts', {}, async (_request, reply) =>
@@ -150,13 +151,13 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     });
     const target = result.redirectTo;
     if (!isPortalPath(target)) throw new ApiFailure('INTERNAL_ERROR');
-    if (result.sessionId !== undefined) setSession(reply, result.sessionId);
+    if (result.sessionId !== undefined) setSession(reply, result.sessionId, secureCookies);
     return reply.redirect(target, 303);
   });
   route('POST', '/api/auth/logout', { body: 'empty' }, async (request, reply) => {
     const principal = await requester(request);
     await modules().identity.logout(principal, await verifyUnsafe(request));
-    reply.clearCookie(cookieName, cookieOptions);
+    reply.clearCookie(cookieName, cookieOptionsFor(secureCookies));
     return reply.code(204).send();
   });
 
@@ -197,7 +198,17 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     (m, p, r) => runs(m).options(p, r.params.id, r.query));
   read('/api/connections/:id/runs', { params: 'byId', querystring: 'runQuery' }, 'runs',
     (m, p, r) => runs(m).list(p, r.params.id, r.query));
+  read('/api/runs', { querystring: 'runsOverviewQuery' }, 'runsOverview', (m, p, r) => {
+    const readOverview = runs(m).overview;
+    if (!readOverview) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return readOverview(p, r.query);
+  });
   read('/api/runs/:id', { params: 'byId' }, 'runDetail', (m, p, r) => runs(m).detail(p, r.params.id));
+  read('/api/runs/:id/pull', { params: 'byId' }, 'runPull', (m, p, r) => {
+    const readPull = runs(m).pull;
+    if (!readPull) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return readPull(p, r.params.id);
+  });
   read('/api/copilot/run-defaults', {}, 'runDefaults', (m, p) => runs(m).defaults(p));
 
   async function command(request: FastifyRequest, effect?: GatedEffect) {
@@ -246,6 +257,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const { principal, ports } = await command(request, { kind: 'remove', connectionId });
     return accepted(reply, 'operations', await ports.operations.remove(principal, connectionId));
   });
+  route('POST', '/api/connections/:id/issues', { params: 'byId', body: 'createIssue' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const create = ports.repositories.createIssue;
+    if (!create) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return reply.code(201).send(validated(s.issueCreated, await create(principal, request.params.id, request.body)));
+  });
   route('POST', '/api/connections/:id/issues/:key/close', { params: 'byKey', body: 'closeIssue' }, async (request, reply) => {
     const { id: connectionId, key: workItemKey } = request.params;
     const { principal, ports } = await command(request, { kind: 'close', connectionId, workItemKey });
@@ -271,6 +288,19 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const { principal, ports } = await command(request);
     const runId = request.params.id;
     return acceptedRun(reply, runId, operation(await runs(ports).stop(principal, runId)));
+  });
+  route('POST', '/api/runs/:id/refresh', { params: 'byId' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const refresh = runs(ports).refresh;
+    if (!refresh) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return json(reply, s.runDetail, await refresh(principal, request.params.id));
+  });
+  route('POST', '/api/runs/:id/merge', { params: 'byId', body: 'mergeRun' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const merge = runs(ports).merge;
+    if (!merge) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const result = await merge(principal, request.params.id, request.body);
+    return reply.header('Cache-Control', 'no-store').code(result.statusCode).send(validated(s.runDetail, result.detail));
   });
   route('PUT', '/api/copilot/run-defaults', { body: 'runDefaults' }, async (request, reply) => {
     const { principal, ports } = await command(request);

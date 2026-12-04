@@ -18,6 +18,7 @@ export interface ManagementRoutes {
   settings?: ManagementSettings | undefined;
   stores?: CapabilityStores | undefined;
   disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
+  syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
 }
 
 export function registerManagementRoutes(app: FastifyInstance, management: ManagementRoutes, identity?: PortalModules['identity']) {
@@ -93,8 +94,13 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
     schema: { params: FlowPath }, errorHandler: sendProblem,
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const completed = authorization.complete(await verified(request), request.params.id);
-    if (completed.sessionId) setSession(reply, completed.sessionId);
+    const id = await verified(request);
+    const completed = authorization.complete(id, request.params.id);
+    if (completed.sessionId) setSession(reply, completed.sessionId, management.origin.startsWith('https:'));
+    if (completed.connectionId && management.syncConnection) {
+      const requester = await resolveRequester(completed.sessionId ?? id);
+      if (requester) management.syncConnection(requester, completed.connectionId);
+    }
     return reply.code(204).send();
   });
   app.get('/api/settings/instance', {

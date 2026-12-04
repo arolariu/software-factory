@@ -47,6 +47,24 @@ it('shows initials for two-word and one-word names, opens on Settings, and close
   await expect.element(page.getByRole('button', { name: 'Account: me', exact: true })).toHaveTextContent('ME');
 });
 
+it('renders the GitHub avatar photo when avatarUrl is set and falls back to initials on error', async () => {
+  app = mount(AccountMenu, {
+    target,
+    props: {
+      me: { user: { id: 'u1', displayName: 'Alex Olariu', avatarUrl: 'https://avatars.githubusercontent.com/u/1?v=4' }, accounts: [] },
+      copilot: null,
+      onSignOut: vi.fn(),
+    },
+  });
+  const img = target.querySelector('img.avatar-img') as HTMLImageElement | null;
+  expect(img?.getAttribute('src')).toBe('https://avatars.githubusercontent.com/u/1?v=4');
+  await page.getByRole('button', { name: 'Account: Alex Olariu', exact: true }).click();
+  expect(target.querySelector('img.panel-avatar')?.getAttribute('src')).toBe('https://avatars.githubusercontent.com/u/1?v=4');
+  img?.dispatchEvent(new Event('error'));
+  await expect.element(page.getByRole('button', { name: 'Account: Alex Olariu', exact: true })).toHaveTextContent('AO');
+  document.body.click();
+});
+
 it('shows the default Copilot account, falls back to the first account, shows not linked when empty, and signs out', async () => {
   const onSignOut = vi.fn();
   app = mount(AccountMenu, {

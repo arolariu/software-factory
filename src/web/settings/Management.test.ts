@@ -151,8 +151,16 @@ it('links Copilot separately and shows models and account quota in their reporte
     throw new Error('Unexpected management request');
   });
   vi.stubGlobal('fetch', wire);
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText')
+    .mockRejectedValueOnce(new Error('denied'))
+    .mockResolvedValueOnce(undefined);
   const root = mountSetup();
   await click(root, 'Link GitHub Copilot');
+  await click(root, 'Copy code');
+  await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('ABCD-EFGH'));
+  await click(root, 'Copy code');
+  await vi.waitFor(() => expect(root.textContent).toContain('Copied'));
+  writeText.mockRestore();
   await click(root, 'Check approval');
   await click(root, 'Use owner-copilot as default');
   await vi.waitFor(() => {

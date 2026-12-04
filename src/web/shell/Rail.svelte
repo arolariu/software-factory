@@ -1,11 +1,16 @@
+<script module lang="ts">
+  export interface RailBadge { text: string; label?: string; tone?: 'decision' | 'action' | 'muted' }
+</script>
+
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
   import When from '../format/When.svelte';
   import { icons } from './icons.js';
   import { railEntries, type RailEntry, type RailId, type Route } from './routes.js';
 
-  const { route, hrefs, build, open, onClose, summary = null }: {
-    route: Route; hrefs: Record<RailId, string>; build: ApiDto<'build'> | null; open: boolean; onClose: () => void; summary?: string | null;
+  const { route, hrefs, build, open, onClose, summary = null, badges = {} }: {
+    route: Route; hrefs: Record<RailId, string>; build: ApiDto<'build'> | null; open: boolean; onClose: () => void;
+    summary?: string | null; badges?: Partial<Record<RailId, RailBadge>>;
   } = $props();
   const uid = $props.id();
   const work = railEntries.filter((entry) => entry.group === 'work');
@@ -20,10 +25,18 @@
 <svelte:window onkeydown={(event) => { if (open && event.key === 'Escape') onClose(); }} />
 
 {#snippet link({ id, label, icon }: RailEntry)}
+  {@const badge = badges[id]}
   <li>
     <a href={hrefs[id]} aria-current={route.rail === id ? 'page' : undefined}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons[icon]} vector-effect="non-scaling-stroke" /></svg>
-      {label}
+      <span class="nav-label">{label}</span>
+      {#if badge}
+        <span class="badge" data-tone={badge.tone ?? 'muted'} data-numeric title={badge.label ? `${badge.text} ${badge.label}` : undefined}>
+          {#if badge.tone === 'decision' || badge.tone === 'action'}<span aria-hidden="true">! </span>{/if}
+          <span>{badge.text}</span>
+          {#if badge.label}<span class="sr-only">{` ${badge.label}`}</span>{/if}
+        </span>
+      {/if}
     </a>
   </li>
 {/snippet}
@@ -74,9 +87,22 @@
     border-inline-end: 1px solid var(--line);
   }
   .brand { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; margin-block-end: 10px; padding-inline: var(--space-2); font-size: var(--text-section); font-weight: 700; }
-  .mark { display: grid; place-items: center; inline-size: 24px; block-size: 24px; border-radius: var(--radius); background: var(--action); color: var(--surface); font-size: var(--text-label); }
+  .mark { display: grid; place-items: center; inline-size: 24px; block-size: 24px; border-radius: var(--radius); background: linear-gradient(135deg, var(--action) 0%, #6355d4 100%); color: var(--surface); font-size: var(--text-label); box-shadow: 0 2px 6px color-mix(in srgb, var(--action) 28%, transparent); }
   ul { margin: 0; padding: 0; list-style: none; }
   nav a { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; padding-inline: var(--space-3); border-radius: var(--radius); color: var(--ink); text-decoration: none; transition: background-color var(--motion); }
+  .nav-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge {
+    margin-inline-start: auto;
+    padding: 0 6px;
+    border-radius: var(--radius);
+    font-size: var(--text-label);
+    font-weight: 650;
+    line-height: 1.4;
+    color: var(--muted);
+  }
+  .badge[data-tone='decision'] { background: var(--amber-fill); color: var(--amber-ink); }
+  .badge[data-tone='action'] { border: 1px solid var(--stroke); background: var(--surface); color: var(--ink); }
+  .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   nav a:hover { background: var(--selection); }
   nav a[aria-current] { background: var(--selection); color: var(--action-hover); font-weight: 600; box-shadow: inset 2px 0 var(--action); }
   svg { flex: none; inline-size: 16px; block-size: 16px; color: var(--muted); }

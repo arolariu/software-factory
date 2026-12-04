@@ -601,3 +601,51 @@ it('reads and saves run defaults', async () => {
   expect(runs.saveDefaults).toHaveBeenCalledOnce();
   expect((await app.inject('/api/copilot/run-defaults')).statusCode).toBe(401);
 });
+
+it('serves run refresh, live PR details, and merge routes with auth and CSRF', async () => {
+  const base = runFixtures();
+  const detail = base.detail();
+  const refresh = vi.fn(() => detail);
+  const pull = vi.fn(() => ({ pull: null }));
+  const merge = vi.fn(() => ({ statusCode: 200 as const, detail }));
+  const app = await server({ ...fixtures(), runs: { ...base, refresh, pull, merge } });
+
+  expect((await app.inject({ method: 'POST', url: '/api/runs/run%3A1/refresh', headers })).statusCode).toBe(200);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(requester, 'run:1');
+
+  expect((await app.inject({ url: '/api/runs/run%3A1/pull', headers: { cookie } })).json()).toEqual({ pull: null });
+  expect(pull).toHaveBeenCalledExactlyOnceWith(requester, 'run:1');
+
+  const mergePayload = { requestId: 'merge-1', method: 'squash', expectedHeadSha: 'abc123' };
+  const merged = await app.inject({ method: 'POST', url: '/api/runs/run%3A1/merge', headers, payload: mergePayload });
+  expect(merged.statusCode).toBe(200);
+  expect(merge).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', mergePayload);
+
+  // Stale head SHA surfaces 409 PULL_HEAD_CHANGED
+  merge.mockImplementationOnce(() => { throw new ApiFailure('PULL_HEAD_CHANGED'); });
+  const stale = await app.inject({ method: 'POST', url: '/api/runs/run%3A1/merge', headers, payload: mergePayload });
+  expect(stale.statusCode).toBe(409);
+  expect(stale.json()).toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+});
+
+it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201 response', async () => {
+  const f = fixtures();
+  const created = {
+    issue: {
+      key: '32', title: 'Test issue', url: 'https://github.com/org/repo/issues/32', state: 'open' as const,
+      author: { id: '42', displayName: 'me' }, createdAt: '2026-12-03T10:00:00.000Z', assignees: [],
+      revision: '2026-12-03T10:00:00.000Z', taskId: null, linkedPr: null,
+      launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+    },
+  };
+  const createIssue = vi.fn(() => created);
+  const app = await server({ ...f, repositories: { ...f.repositories, createIssue } });
+
+  expect((await app.inject({ method: 'POST', url: '/api/connections/c/issues', payload: { title: 'No auth' } })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url: '/api/connections/c/issues', headers: { cookie }, payload: { title: 'No csrf' } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: '/api/connections/c/issues', headers, payload: { title: '' } })).statusCode).toBe(400);
+  const ok = await app.inject({ method: 'POST', url: '/api/connections/c/issues', headers, payload: { title: 'Test issue', body: 'Details', labels: ['bug'] } });
+  expect(ok.statusCode).toBe(201);
+  expect(ok.json()).toEqual(created);
+  expect(createIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', { title: 'Test issue', body: 'Details', labels: ['bug'] });
+});

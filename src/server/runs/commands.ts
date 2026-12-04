@@ -69,11 +69,14 @@ export function createRunCommands(deps: {
     if (run.state === 'needs_recovery' || parked(run)) store.resume(run.id);
   }
 
-  function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[]): void {
+  function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], guidance?: string): void {
+    const trimmed = guidance?.trim();
+    const retryGuidance = trimmed ? trimmed : null;
+    if (retryGuidance !== null) store.addActivity(run.id, 'note', 'Retry requested with additional context', piece.pieceId);
     // A GitHub-managed piece is implemented again in the run's pull request: the pieces phase asks Copilot to implement a pending
     // piece, under its next attempt.
     if (run.workMode === 'github_managed') {
-      store.updatePiece(run.id, piece.pieceId, { state: 'pending', blocker: null });
+      store.updatePiece(run.id, piece.pieceId, { state: 'pending', blocker: null, retryGuidance });
       return;
     }
     const closed = piece.state === 'closed';
@@ -88,12 +91,25 @@ export function createRunCommands(deps: {
         if (effect.pieceId === piece.pieceId && effect.state !== 'failed') effects.abandon(effect.id, 'PROVIDER_ERROR');
       }
     }
-    store.updatePiece(run.id, piece.pieceId, { state: 'filed', blocker: null, ...(closed && reopened(piece)) });
+    store.updatePiece(run.id, piece.pieceId, { state: 'filed', blocker: null, retryGuidance, ...(closed && reopened(piece)) });
     for (const dependent of pieces) {
       if (dependent.blocker === 'prerequisite_closed' && dependent.dependsOn.includes(piece.pieceId)) {
         store.updatePiece(run.id, dependent.pieceId, { blocker: null });
       }
     }
+  }
+
+  function skipPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[]): void {
+    for (const effect of effects.unsettled(run.id)) {
+      if (effect.pieceId === piece.pieceId && effect.state !== 'failed') effects.abandon(effect.id, 'PROVIDER_ERROR');
+    }
+    store.updatePiece(run.id, piece.pieceId, { state: 'skipped', blocker: null, retryGuidance: null, checksWaitStartedAt: null });
+    for (const dependent of pieces) {
+      if (dependent.blocker === 'prerequisite_closed' && dependent.dependsOn.includes(piece.pieceId)) {
+        store.updatePiece(run.id, dependent.pieceId, { blocker: null });
+      }
+    }
+    store.addActivity(run.id, 'state', `Piece ${piece.ordinal} skipped`, piece.pieceId);
   }
 
   return {
@@ -156,9 +172,12 @@ export function createRunCommands(deps: {
         if (input.action === 'retry_review') {
           ensure(actions.retryReview);
           store.updatePiece(runId, piece.pieceId, { blocker: null });
+        } else if (input.action === 'skip_piece') {
+          ensure(actions.skipPiece);
+          skipPiece(run, piece, pieces);
         } else {
           ensure(actions.retryPiece);
-          retryPiece(run, piece, pieces);
+          retryPiece(run, piece, pieces, input.guidance);
         }
         if (parked(run)) store.resume(runId);
       });

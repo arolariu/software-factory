@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: []
+amended_by: [0026]
 ---
 
 # GitHub-managed runs use one draft pull request, from plan to review
@@ -50,7 +50,8 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 14. The factory MUST approve, as the owner within the run (ADR 0011 rule 7), workflow runs GitHub holds for approval on the pull request's head, unless the pull request changes `.github/workflows/**` or `copilot-setup-steps`; then it MUST raise a `workflow_approval` Needs you item and wait. It MUST NOT approve a deployment review, or approve when the head changed or the file list is incomplete. _[proposed]_
 15. Review topics MUST go into the fix-pass comment, because the review API takes none; Copilot code review stays generic and reads the repository's instructions from the head branch. _[proposed]_
 16. Review requests MUST be handled by response: `409` waits for the pending review; `422` (not eligible, or no quota) skips review with a visible reason and makes the run `ready_for_review`, "not reviewed"; `429` and `503` retry with backoff; `403 ACTOR_FLAGGED` means `needs_attention`. No findings skips the fix pass. _[proposed]_
-17. After the last round the run MUST be `ready_for_review`; the factory MUST NOT mark the pull request ready, approve it or merge it. _[proposed]_
+17. After the last round the run MUST be `ready_for_review`; the factory MUST NOT merge or approve the pull request automatically.
+    - *Amended 2026-12-03 by [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md) (accepted):* an explicit owner click on **Merge pull request** in the portal is authorized via the `merge_pull` effect (and `mark_ready` if still draft). _[proposed]_
 
 ### Talk, stop and recover
 
@@ -58,7 +59,7 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 19. A task in `waiting_for_user` MUST raise a `question` Needs you item linking the task; the answer is posted as an `@copilot` comment. A spike decides how the question's text is read. _[proposed]_
 20. Stop MUST end the factory's own actions at once (no comments, approvals or review requests), then cancel the agent task if GitHub's API allows, else link the owner to stop it on GitHub. A spike decides which. _[proposed]_
 21. Usage MUST come from the agent tasks API, as in PR #22, and unmeasured usage MUST never show as zero. _[proposed]_
-22. Every write MUST be an effect in the ledger: `assign_copilot`, `post_comment` (implement, revise, fix, steer, answer, retry, reject), `request_copilot_review`, `approve_workflow_run`, `close_pull_request`, `unassign_copilot`, and `cancel_agent_task` if the spike finds an API. Every comment MUST carry a hidden marker with the run and effect ids. _[proposed]_
+22. Every write MUST be an effect in the ledger: `assign_copilot`, `post_comment` (implement, revise, fix, steer, answer, retry, reject), `request_copilot_review`, `approve_workflow_run`, `mark_ready`, `merge_pull` (owner-initiated per [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)), `close_pull_request`, `unassign_copilot`, and `cancel_agent_task` if the spike finds an API. Every comment MUST carry a hidden marker with the run and effect ids. _[proposed]_
 23. After a restart, `reconcile` MUST re-read assignees, agent tasks, the pull request's commits, marked comments and review requests before acting again. _[proposed]_
 
 ## Considered options

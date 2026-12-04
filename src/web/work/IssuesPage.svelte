@@ -1,0 +1,505 @@
+<script lang="ts">
+  import type { ApiDto } from '../../shared/api/schemas.js';
+  import MarkdownPreview from '../format/MarkdownPreview.svelte';
+  import When from '../format/When.svelte';
+  import { sanitizeHtml } from '../markdown.js';
+  import { readPortal, requestVersion } from '../portal-read.js';
+  import { createPageLoader } from '../runs/page-loader.svelte.js';
+  import RunLaunch from '../runs/RunLaunch.svelte';
+  import { reasonText } from '../runs/labels.js';
+  import Coverage from '../shell/Coverage.svelte';
+  import { useShell } from '../shell/context.js';
+  import { icons } from '../shell/icons.js';
+  import PageHeader from '../shell/PageHeader.svelte';
+  import SignedOutPanel from '../shell/SignedOutPanel.svelte';
+  import StatusChip from '../status/StatusChip.svelte';
+  import {
+    loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
+    type Connection, type TruncatedSnapshot,
+  } from './scope-sync.js';
+
+  type IssueRow = ApiDto<'issue'>['issue'];
+  interface ScopedIssue { connection: Connection; item: IssueRow }
+  interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
+
+  const shell = useShell();
+  const uid = $props.id();
+  const detailReads = requestVersion();
+
+  let stateFilter = $state<'open' | 'closed'>('open');
+  let query = $state('');
+  let hasRunOnly = $state(false);
+  let unassignedOnly = $state(false);
+  let syncing = $state(false);
+  let syncNote = $state('');
+  let loadingMore = $state(false);
+  let rowsOverride = $state<ScopedIssue[] | null>(null);
+  let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
+
+  let creating = $state(new URLSearchParams(location.search).get('new') === '1');
+  let targetConnectionId = $state('');
+  let newTitle = $state('');
+  let newBody = $state('');
+  let newLabels = $state('');
+  let createBusy = $state(false);
+  let createError = $state('');
+  let createdRows = $state<ScopedIssue[]>([]);
+
+  let expandedKey = $state<string | null>(null);
+  let detail = $state<ApiDto<'issue'> | null>(null);
+  let detailLoading = $state(false);
+  let detailError = $state('');
+  let startedRunId = $state<string | null>(null);
+
+  const loader = createPageLoader<IssuesData>(
+    async (signal) => {
+      const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
+      const targets = splitScopeConnections(items, shell.scope).checked;
+      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], failed: [], truncated: [] }, freshness: null };
+      const loaded = await loadScopedSnapshots<IssueRow>(
+        targets,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
+        signal,
+      );
+      rowsOverride = null;
+      remainingTruncated = null;
+      return {
+        data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, failed: loaded.failed, truncated: loaded.truncated },
+        freshness: loaded.freshness,
+      };
+    },
+    'Issues could not be loaded. Try again.',
+    {
+      watchScope: true,
+      pollMs: 4_000,
+      pollWhile: (d) => d.unsynced.length > 0 && !syncing,
+      onBeforeLoad: () => { expandedKey = null; detail = null; detailError = ''; startedRunId = null; },
+    },
+  );
+
+  const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const githubTargets = $derived(scopeParts.checked.filter((c) => c.provider === 'github'));
+  const selectedCreateConn = $derived(
+    githubTargets.find((c) => c.id === targetConnectionId) ?? githubTargets[0] ?? null,
+  );
+  const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
+  const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
+  function mergeCreated(base: readonly ScopedIssue[]): ScopedIssue[] {
+    if (stateFilter !== 'open' || createdRows.length === 0) return [...base];
+    const seen = new Set(base.map((r) => rowId(r.connection.id, r.item.key)));
+    return [...createdRows.filter((r) => !seen.has(rowId(r.connection.id, r.item.key))), ...base];
+  }
+
+  async function submitWorkItem(event: SubmitEvent) {
+    event.preventDefault();
+    const conn = selectedCreateConn;
+    const title = newTitle.trim();
+    if (!conn || !title) return;
+    createBusy = true;
+    createError = '';
+    try {
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
+      const labels = newLabels.split(',').map((s) => s.trim()).filter(Boolean);
+      const payload: ApiDto<'createIssue'> = { title };
+      if (newBody.trim()) payload.body = newBody.trim();
+      if (labels.length > 0) payload.labels = labels;
+      const { issue } = await readPortal<ApiDto<'issueCreated'>>(
+        `/api/connections/${encodeURIComponent(conn.id)}/issues`,
+        loader.signal,
+        {
+          method: 'POST',
+          headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+      );
+      createdRows = [{ connection: conn, item: issue }, ...createdRows];
+      syncNote = `✨ Created work item #${issue.key} in ${conn.name}.`;
+      newTitle = '';
+      newBody = '';
+      newLabels = '';
+      creating = false;
+      stateFilter = 'open';
+      expandedKey = rowId(conn.id, issue.key);
+      shell.refreshSummary?.();
+    } catch {
+      createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
+    } finally {
+      createBusy = false;
+    }
+  }
+
+  function filterRows(rows: readonly ScopedIssue[]): ScopedIssue[] {
+    const q = query.trim().toLowerCase();
+    return rows
+      .filter(({ connection, item: issue }) => {
+        if (hasRunOnly && !issue.run) return false;
+        if (unassignedOnly && issue.assignees.length > 0) return false;
+        if (q && !`#${issue.key} ${issue.title} ${connection.name} ${issue.author?.displayName ?? ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .toSorted((left, right) => right.item.createdAt.localeCompare(left.item.createdAt));
+  }
+
+  async function toggleIssue(entry: ScopedIssue) {
+    const id = rowId(entry.connection.id, entry.item.key);
+    if (expandedKey === id) {
+      expandedKey = null;
+      detail = null;
+      detailError = '';
+      startedRunId = null;
+      return;
+    }
+    expandedKey = id;
+    detail = null;
+    detailError = '';
+    startedRunId = null;
+    detailLoading = true;
+    const ticket = detailReads.next();
+    try {
+      const loaded = await readPortal<ApiDto<'issue'>>(
+        `/api/connections/${encodeURIComponent(entry.connection.id)}/issues/${encodeURIComponent(entry.item.key)}`,
+        loader.signal,
+      );
+      if (detailReads.current(ticket)) detail = loaded;
+    } catch {
+      if (detailReads.current(ticket)) detailError = 'Issue details could not be loaded.';
+    } finally {
+      if (detailReads.current(ticket)) detailLoading = false;
+    }
+  }
+
+  async function syncScope() {
+    if (syncing || scopeParts.checked.length === 0) return;
+    syncing = true;
+    syncNote = '';
+    try {
+      syncNote = await syncConnections(scopeParts.checked, loader.signal);
+      await loader.load();
+    } catch {
+      syncNote = 'Sync could not be started. Try again.';
+    } finally {
+      syncing = false;
+    }
+  }
+
+  async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedIssue[]) {
+    loadingMore = true;
+    try {
+      const more = await loadMoreSnapshotPages<IssueRow>(
+        list,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
+        loader.signal,
+      );
+      rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
+      remainingTruncated = more.truncated;
+    } finally {
+      loadingMore = false;
+    }
+  }
+
+  function switchState(next: 'open' | 'closed') {
+    if (stateFilter === next) return;
+    stateFilter = next;
+    void loader.load();
+  }
+</script>
+
+<div class="work-page">
+  <PageHeader title="Issues" {context}>
+    {#snippet controls()}
+      <div class="seg-toggle" role="group" aria-label="Issue state">
+        <button type="button" aria-pressed={stateFilter === 'open'} onclick={() => switchState('open')}>Open</button>
+        <button type="button" aria-pressed={stateFilter === 'closed'} onclick={() => switchState('closed')}>Closed</button>
+      </div>
+    {/snippet}
+    {#snippet actions()}
+      {#if !loader.signedOut && scopeParts.checked.length > 0}
+        <button type="button" onclick={() => void syncScope()} disabled={syncing}>
+          {syncing ? 'Syncing…' : 'Sync'}
+        </button>
+        {#if githubTargets.length > 0}
+          <button type="button" class="primary" aria-expanded={creating} onclick={() => { creating = !creating; createError = ''; }}>
+            {creating ? 'Close' : '✨ New work item'}
+          </button>
+        {/if}
+      {/if}
+    {/snippet}
+  </PageHeader>
+
+  {#if loader.signedOut}
+    <SignedOutPanel
+      heading="Sign in to browse issues and start runs"
+      detail="Connect your GitHub or Azure DevOps repositories in Settings to triage open issues and launch Copilot team runs."
+    />
+  {:else if loader.errorText && !loader.data}
+    <div class="sheet state-panel">
+      <p class="state-heading">Issues are unavailable</p>
+      <p class="muted">{loader.errorText}</p>
+      <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
+    </div>
+  {:else if loader.loading && !loader.data}
+    <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading issues…</p></div>
+  {:else if loader.data && loader.data.connections.length === 0}
+    <div class="sheet state-panel">
+      <p class="state-heading">No repositories connected</p>
+      <p class="muted">Connect a GitHub or Azure DevOps repository in Settings to sync issues and start runs.</p>
+      <a class="primary" href="/settings/repository">Connect a repository</a>
+    </div>
+  {:else if loader.data}
+    {@const loadedRows = rowsOverride ?? loader.data.rows}
+    {@const rows = mergeCreated(loadedRows)}
+    {@const notSyncedRepos = loader.data.unsynced}
+    {@const failedRepos = loader.data.failed}
+    {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
+    {@const filtered = filterRows(rows)}
+    {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
+    {#if creating && selectedCreateConn}
+      <form class="sheet composer roomy" onsubmit={(e) => void submitWorkItem(e)}>
+        <div class="composer-head">
+          <h2>✨ Create work item</h2>
+          <p class="muted">Creates a GitHub issue under your account so you can immediately launch a Copilot run on it.</p>
+        </div>
+        {#if createError}<p class="notice" role="alert">{createError}</p>{/if}
+        <div class="composer-fields">
+          {#if githubTargets.length > 1}
+            <div class="field">
+              <label for={`${uid}-repo`}>Repository</label>
+              <select id={`${uid}-repo`} value={selectedCreateConn.id} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; }}>
+                {#each githubTargets as conn (conn.id)}
+                  <option value={conn.id}>{conn.name}</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+          <label>
+            Title
+            <input type="text" bind:value={newTitle} required maxlength="256" placeholder="Short summary of the change or bug…" />
+          </label>
+          <label>
+            Description (Markdown)
+            <textarea rows="4" bind:value={newBody} placeholder="Context, acceptance criteria, or links…"></textarea>
+          </label>
+          <label>
+            Labels (optional, comma-separated)
+            <input type="text" bind:value={newLabels} placeholder="enhancement, frontend" />
+          </label>
+        </div>
+        <div class="composer-actions">
+          <button type="submit" class="primary" disabled={createBusy || !newTitle.trim()}>
+            {createBusy ? 'Creating…' : 'Create work item'}
+          </button>
+          <button type="button" onclick={() => { creating = false; createError = ''; }} disabled={createBusy}>Cancel</button>
+        </div>
+      </form>
+    {/if}
+    <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
+
+    {#if failedRepos.length > 0}
+      <p class="sheet notice" role="alert">
+        {`Could not load issues for ${failedRepos.map((c) => c.name).join(', ')}.`}
+      </p>
+    {/if}
+
+    {#if truncatedRepos.length > 0}
+      <p class="sheet notice sync-banner" role="status">
+        {`Showing partial results for ${truncatedRepos.map((t) => t.connection.name).join(', ')}.`}
+        <button type="button" class="quiet-action" onclick={() => void loadMore(truncatedRepos, loadedRows)} disabled={loadingMore}>
+          {loadingMore ? 'Loading…' : 'Load more'}
+        </button>
+      </p>
+    {/if}
+
+    {#if notSyncedRepos.length > 0}
+      <p class="sheet notice sync-banner">
+        {`${notSyncedRepos.map((c) => c.name).join(', ')} ${notSyncedRepos.length === 1 ? 'has' : 'have'} not synced yet.`}
+        <button type="button" class="quiet-action" onclick={() => void syncScope()} disabled={syncing}>Sync now</button>
+      </p>
+    {/if}
+
+    <div class="sheet controls-bar">
+      <label class="sr-only" for={`${uid}-search`}>Search issues</label>
+      <input id={`${uid}-search`} class="search-input" type="search" bind:value={query} placeholder="Filter by #number, title, author, or repository…" />
+      <div class="facets" role="group" aria-label="Issue filters">
+        <button type="button" class="facet" aria-pressed={hasRunOnly} onclick={() => { hasRunOnly = !hasRunOnly; }}>
+          Has active run <span data-numeric>{rows.filter((r) => r.item.run).length}</span>
+        </button>
+        <button type="button" class="facet" aria-pressed={unassignedOnly} onclick={() => { unassignedOnly = !unassignedOnly; }}>
+          Unassigned <span data-numeric>{rows.filter((r) => r.item.assignees.length === 0).length}</span>
+        </button>
+      </div>
+      <span class="muted count-meta" data-numeric>{plural(filtered.length, 'issue', 'issues')}</span>
+    </div>
+
+    {#if filtered.length === 0}
+      <div class="sheet state-panel">
+        <p class="state-heading">{`No ${stateFilter} issues match`}</p>
+        <p class="muted">{query || hasRunOnly || unassignedOnly ? 'Clear or adjust the filters to see more issues.' : `No ${stateFilter} issues found in the synced snapshots.`}</p>
+      </div>
+    {:else}
+      <section class="sheet" aria-label="Issues list">
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Issues table">
+          <table class="work-table" data-numeric>
+            <thead>
+              <tr>
+                <th scope="col">Issue</th>
+                <th scope="col">Title</th>
+                {#if shell.scope === null}<th scope="col">Repository</th>{/if}
+                <th scope="col">Run / PR</th>
+                <th scope="col">Assignees</th>
+                <th scope="col">Opened</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each filtered as entry (rowId(entry.connection.id, entry.item.key))}
+                {@const issue = entry.item}
+                {@const key = rowId(entry.connection.id, issue.key)}
+                {@const isOpen = expandedKey === key}
+                <tr class:open-row={isOpen}>
+                  <td class="mono">{`#${issue.key}`}</td>
+                  <td class="title-cell">
+                    <button type="button" class="row-toggle" aria-expanded={isOpen} onclick={() => void toggleIssue(entry)}>
+                      {issue.title}
+                    </button>
+                  </td>
+                  {#if shell.scope === null}
+                    <td class="muted repo-cell">{entry.connection.name}</td>
+                  {/if}
+                  <td>
+                    {#if issue.run}
+                      <a class="run-link" href={`/runs/${encodeURIComponent(issue.run.runId)}`}>
+                        <StatusChip status={{ family: 'working', label: issue.run.relation === 'parent' ? 'Run in flight' : 'Piece of run' }} />
+                      </a>
+                    {:else if issue.linkedPr}
+                      <a href={issue.linkedPr.url} target="_blank" rel="noreferrer">{`PR #${issue.linkedPr.key}`}</a>
+                    {:else}
+                      <span class="muted">{issue.state === 'open' ? 'No run' : '—'}</span>
+                    {/if}
+                  </td>
+                  <td class="muted">
+                    {issue.assignees.length > 0 ? issue.assignees.map((a) => a.displayName).join(', ') : 'Unassigned'}
+                  </td>
+                  <td class="muted"><When at={issue.createdAt} ago /></td>
+                </tr>
+                {#if isOpen}
+                  <tr class="detail-row">
+                    <td colspan={shell.scope === null ? 6 : 5}>
+                      <div class="detail-panel roomy">
+                        <div class="detail-bar">
+                          <a class="control-link" href={issue.url} target="_blank" rel="noreferrer">
+                            <span>{`Open on ${entry.connection.provider === 'github' ? 'GitHub' : 'Azure DevOps'}`}</span>
+                            <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
+                          </a>
+                          {#if startedRunId}
+                            <a class="primary" href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
+                          {:else if issue.run}
+                            <a class="primary" href={`/runs/${encodeURIComponent(issue.run.runId)}`}>Open run</a>
+                          {:else if issue.state === 'open' && issue.run === null}
+                            <RunLaunch
+                              connectionId={entry.connection.id}
+                              {issue}
+                              lifetime={loader.signal}
+                              onStarted={(runId) => { startedRunId = runId; shell.refreshSummary?.(); }}
+                              onAccessLost={() => false}
+                            />
+                          {:else if !issue.launch.available}
+                            <span class="muted">{reasonText(issue.launch.reasonCode)}</span>
+                          {/if}
+                        </div>
+
+                        {#if detailLoading}
+                          <p class="muted">Loading issue details…</p>
+                        {:else if detailError}
+                          <p class="muted">{detailError}</p>
+                        {:else if detail}
+                          {#if detail.description.content.trim()}
+                            {#if detail.description.format === 'text'}
+                              <p class="pre-body">{detail.description.content}</p>
+                            {:else if detail.description.format === 'markdown'}
+                              <div class="md-body"><MarkdownPreview markdown={detail.description.content} /></div>
+                            {:else}
+                              <div class="md-body">{@html sanitizeHtml(detail.description.content)}</div>
+                            {/if}
+                          {:else}
+                            <p class="muted">No description provided.</p>
+                          {/if}
+                          {#if detail.comments.items.length > 0}
+                            <div class="comments-block">
+                              <strong>{`Recent comments (${detail.comments.items.length})`}</strong>
+                              <ul class="comments-list">
+                                {#each detail.comments.items.slice(0, 5) as comment (comment.id)}
+                                  <li>
+                                    <span class="comment-meta">
+                                      <strong>{comment.author?.displayName ?? 'Unknown'}</strong>
+                                      <span class="muted"><When at={comment.createdAt} ago /></span>
+                                    </span>
+                                    <p class="comment-text">{comment.body.content}</p>
+                                  </li>
+                                {/each}
+                              </ul>
+                            </div>
+                          {/if}
+                        {/if}
+                      </div>
+                    </td>
+                  </tr>
+                {/if}
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .work-page { display: grid; gap: var(--space-4); }
+  .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .seg-toggle { display: inline-flex; }
+  .seg-toggle button { border-radius: 0; border-color: var(--line); }
+  .seg-toggle button:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+  .seg-toggle button:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-inline-start: -1px; }
+  .seg-toggle button[aria-pressed='true'] { position: relative; z-index: 1; border-color: var(--action); background: var(--selection); color: var(--action-hover); }
+
+  .sync-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .controls-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+  .search-input { flex: 1 1 240px; min-inline-size: 0; }
+  .facets { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .facet { display: inline-flex; align-items: center; gap: var(--space-1); border-color: var(--line); font-size: var(--text-label); }
+  .facet[aria-pressed='true'] { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
+  .count-meta { margin-inline-start: auto; font-size: var(--text-label); }
+
+  .table-wrap { overflow-x: auto; }
+  .work-table { inline-size: 100%; border-collapse: collapse; text-align: left; }
+  .work-table th, .work-table td { padding: 6px var(--space-3); border-block-start: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+  .work-table thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
+  .work-table tbody tr:hover { background: var(--quiet); }
+  .open-row { background: var(--selection); }
+  .detail-row td { padding: 0; white-space: normal; background: var(--selection); }
+  .detail-panel { display: grid; gap: var(--space-3); padding: var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); }
+  .detail-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+  .mono { font: var(--text-label)/1.4 var(--mono); color: var(--muted); }
+  .title-cell { white-space: normal; min-inline-size: 220px; }
+  .row-toggle { border: 0; padding: 0; background: transparent; color: var(--ink); font-weight: 600; text-align: left; }
+  .row-toggle:hover { background: transparent; color: var(--link); text-decoration: underline; }
+  .repo-cell { max-inline-size: 160px; overflow: hidden; text-overflow: ellipsis; }
+  .run-link { text-decoration: none; }
+  .ext-icon { inline-size: 13px; block-size: 13px; }
+  .pre-body { margin: 0; white-space: pre-wrap; }
+  .md-body :global(p) { margin: 0 0 var(--space-2); }
+  .md-body :global(p:last-child) { margin-block-end: 0; }
+  .comments-block { display: grid; gap: var(--space-2); padding-block-start: var(--space-3); border-block-start: 1px solid var(--line); }
+  .comments-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+  .comments-list li { display: grid; gap: 2px; padding: var(--space-2) var(--space-3); background: var(--quiet); border-radius: var(--radius); }
+  .comment-meta { display: flex; gap: var(--space-2); font-size: var(--text-label); }
+  .comment-text { margin: 0; white-space: pre-wrap; }
+  .composer { display: grid; gap: var(--space-4); padding: var(--space-5); border-color: var(--action); animation: sf-reveal 180ms ease-out both; }
+  .composer-head { display: grid; gap: var(--space-1); }
+  .composer-head h2 { margin: 0; font-size: var(--text-section); font-weight: 700; }
+  .composer-head p { margin: 0; font-size: var(--text-body); }
+  .composer-fields { display: grid; gap: var(--space-3); }
+  .composer-fields :where(label, .field) { display: grid; gap: var(--space-1); font-size: var(--text-label); font-weight: 600; color: var(--muted); }
+  .composer-fields textarea { inline-size: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke); border-radius: var(--radius); font: inherit; color: var(--ink); }
+  .composer-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+</style>

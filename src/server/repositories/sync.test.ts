@@ -294,3 +294,22 @@ it('leaves interrupted work recoverable and does not claim new work during shutd
     expect(api.pullRequests(requester, 'conn', { state: 'closed' }).items?.[0]).toMatchObject({ state: 'merged', origin: 'factory' });
     expect(api.pullRequests(requester, 'conn', { state: 'active' }).items).toEqual([]);
   });
+
+  it('keeps the returned sync operation pending through a follow-up fetch requested mid-sync', async () => {
+    const api = service();
+    let releaseFirst: (() => void) | undefined;
+    issues
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseFirst = () => resolve([row('1')]); }))
+      .mockResolvedValueOnce([row('1'), row('2'), row('3')]);
+    const first = api.sync(requester, 'conn');
+    const running = api.runNextOperation();
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+    expect(api.sync(requester, 'conn')).toEqual(first);
+    releaseFirst!();
+    await running;
+    // Returned operation stays queued (pending) until the follow-up fetch finishes.
+    expect(api.read(requester, first.operationId).state).toBe('queued');
+    expect(await api.runNextOperation()).toBe(true);
+    expect(api.read(requester, first.operationId).state).toBe('completed');
+    expect(api.issues(requester, 'conn', { state: 'open' }).items?.map((item) => item.key)).toEqual(['1', '2', '3']);
+  });

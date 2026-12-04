@@ -4,6 +4,7 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [svelte()],
+  optimizeDeps: { include: ['mermaid'] },
   test: {
     include: ['src/web/**/*.test.ts'],
     exclude: ['**/*.e2e.test.ts'],

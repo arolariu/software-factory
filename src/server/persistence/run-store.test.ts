@@ -333,7 +333,7 @@ it('updates a piece only from the expected states', () => {
   const pending = {
     state: 'pending', blocker: null, issueNumber: null, issueId: null, issueUrl: null, prNumber: null, prUrl: null, headSha: null,
     headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
-    assignedAt: null, attempts: 0, updatedAt: 1_000,
+    assignedAt: null, attempts: 0, retryGuidance: null, updatedAt: 1_000,
   };
   expect(store.pieces(runId)).toEqual(plan.pieces.map(({ id, ...piece }, index) => ({
     runId, pieceId: id, ordinal: index + 1, ...piece, ...pending,

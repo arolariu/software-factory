@@ -1,6 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { desktopOrigin, startServer, StartupAssetsError } from '../main.js';
+import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../main.js';
 import { InstanceLockError } from '../persistence/instance-lock.js';
 import { ManagementVaultError, OwnerAppError } from './runtime.js';
 
@@ -36,7 +36,7 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
       management: {
         publicOrigin: desktopOrigin,
         loadVaultKey: () => frame.subarray(32),
-        ...(options.githubClientId === undefined ? {} : { githubClientId: options.githubClientId }),
+        githubClientId: options.githubClientId ?? defaultGitHubClientId,
       },
     });
     try { server = await starting; }

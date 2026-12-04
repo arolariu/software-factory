@@ -104,7 +104,14 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
       generation=excluded.generation,failed=1`).run(original.id, kind, original.generation);
     return { name: kind, state: retained ? 'unchanged' : 'failed' };
   }
+  const followUpSyncs = new Set<string>();
+
   function finish(job: Job, state: Job['state'], problem: string | null, sources: SourceResults | null) {
+    if (followUpSyncs.delete(job.id) && problem !== 'ACCESS_DENIED' && problem !== 'ACCESS_UNVERIFIED') {
+      db.prepare("UPDATE repository_sync SET state='queued',problem_code=NULL,sources=NULL,created_at=? WHERE id=? AND state='running'")
+        .run(now(), job.id);
+      return;
+    }
     db.prepare("UPDATE repository_sync SET state=?,problem_code=?,sources=? WHERE id=? AND state='running'")
       .run(state, problem, sources ? JSON.stringify(sources) : null, job.id);
   }
@@ -212,9 +219,13 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
     sync(requester: Requester, id: string) {
       const { found } = connection(id, requester);
       const job = db.transaction(() => {
-        const queued = db.prepare<[string, number], { id: string }>(`SELECT id FROM repository_sync
+        const queued = db.prepare<[string, number], { id: string; state: string }>(`SELECT id, state FROM repository_sync
           WHERE connection_id=? AND generation=? AND state IN ('queued','running')`).get(id, found.generation);
-        if (queued) return queued.id;
+        if (queued) {
+          // If a sync is already running, requeue the same job on completion so callers wait for the follow-up snapshot.
+          if (queued.state === 'running') followUpSyncs.add(queued.id);
+          return queued.id;
+        }
         const operationId = randomUUID();
         db.prepare("INSERT INTO repository_sync VALUES (?,?,?,?,'queued',NULL,NULL,?)")
           .run(operationId, id, requester.id, found.generation, now());

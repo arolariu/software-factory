@@ -7,8 +7,11 @@
   import { workModeLabel } from '../runs/labels.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import ShortcutSetting from '../shell/ShortcutSetting.svelte';
+  import { useShell } from '../shell/context.js';
   import { pageTitles } from '../shell/routes.js';
   import DefaultLoadouts from './DefaultLoadouts.svelte';
+
+  const shell = useShell();
 
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
   type RunDefaults = ApiDto<'runDefaults'>;
@@ -42,6 +45,7 @@
   const quotaLabels = new Map([['chat', 'Chat'], ['completions', 'Completions'], ['premium_interactions', 'Premium interactions']]);
   let flow = $state<Flow>();
   let flowState = $state<FlowStatus['state']>('pending');
+  let copiedCode = $state(false);
   const flowHelp: Partial<Record<FlowStatus['state'], string>> = {
     failed: 'GitHub approval could not be verified. Check the GitHub App installation and approved read permissions if you were connecting a repository, then try again.',
     expired: 'That device code expired. Cancel this attempt and request a new code.',
@@ -124,10 +128,20 @@
   }
 
   function start(intent: AuthorizationIntent) {
+    copiedCode = false;
     void perform(async () => {
       flow = await mutate<Flow>('/api/authorization/flows', 'POST', intent);
       flowState = 'pending';
     });
+  }
+
+  async function copyDeviceCode(userCode: string) {
+    try {
+      await navigator.clipboard.writeText(userCode);
+      copiedCode = true;
+    } catch {
+      copiedCode = false;
+    }
   }
 
   function check(current: Flow) {
@@ -139,6 +153,7 @@
         await mutate(`${path}/complete`, 'POST');
         flow = undefined;
         await load();
+        shell.refreshSession?.();
       }
     });
   }
@@ -254,7 +269,12 @@
       <p role="status">{recovery}</p>
     {:else}
       <p>Open <a href="https://github.com/login/device" target="_blank" rel="noreferrer">GitHub device approval</a> and enter this code. Then return here to check approval.</p>
-      <strong class="device-code">{flow.browserInstructions.userCode}</strong>
+      <div class="device-code-row">
+        <code class="device-code">{flow.browserInstructions.userCode}</code>
+        <button type="button" onclick={() => void copyDeviceCode(current.browserInstructions.userCode)}>
+          {copiedCode ? 'Copied' : 'Copy code'}
+        </button>
+      </div>
     {/if}
     <p class="muted" aria-live="polite">{`Authorization: ${flowState}`}</p>
     <div class="controls">
@@ -274,6 +294,7 @@
       <button type="button" disabled={busy} onclick={() => void perform(async () => {
         await mutate('/api/auth/logout', 'POST');
         await load();
+        shell.refreshSession?.();
       })}>Sign out</button>
       </div>
     </div>
@@ -294,6 +315,7 @@
             <button class="danger-action" type="button" disabled={busy} onclick={() => void perform(async () => {
               await mutate(`/api/connections/${encodeURIComponent(connection.id)}/authorization`, 'DELETE');
               await load();
+              shell.refreshSession?.();
             })}>{`Disconnect ${connection.name}`}</button>
           </li>
         {/each}
@@ -450,7 +472,9 @@
   .account p:last-child { margin-bottom: 0; }
   .controls, form, li { display: flex; flex-wrap: wrap; gap: .5rem; }
   .approval { min-block-size: 9rem; }
-  .device-code { display: inline-block; font: var(--text-figure)/1.2 var(--mono); font-weight: 650; letter-spacing: .05em; background: var(--selection); border: 1px solid var(--line); border-radius: var(--radius); padding: .3rem .6rem; }
+  .device-code-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-block: var(--space-2); }
+  .device-code { display: inline-block; font: var(--text-figure)/1.2 var(--mono); font-weight: 650; letter-spacing: .05em; background: var(--quiet); color: var(--ink); border: 1px solid var(--stroke); border-radius: var(--radius); padding: .35rem .7rem; user-select: all; }
+  .device-code::selection { background: var(--action); color: var(--surface); }
   .policy { margin-block: .2rem .7rem; }
   form { align-items: end; }
   label { display: grid; gap: .25rem; max-inline-size: 100%; color: var(--muted); font-weight: 600; }

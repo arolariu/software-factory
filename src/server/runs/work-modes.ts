@@ -1,7 +1,7 @@
 import type { SessionPatch } from '../persistence/run-store.js';
 import { proceed, refusal, type EffectResult } from './effects-runner.js';
 import { linkEvidence } from './evidence.js';
-import { implementerInstructions } from './instructions.js';
+import { implementerInstructions, retryFollowUpText } from './instructions.js';
 import type { ImplementerObservation, PhaseContext, WorkModeStrategy } from './phase.js';
 import { linkWaitMs } from './review-policy.js';
 import { verifiedSessionUrl } from './session-url.js';
@@ -52,7 +52,7 @@ function instructions(ctx: PhaseContext, piece: PieceRecord): string {
   const { pieceId: id, title, scope, acceptanceChecks, dependsOn } = piece;
   return implementerInstructions({
     workMode: 'factory_managed', piece: { id, title, scope, acceptanceChecks, dependsOn }, issueNumber: piece.issueNumber as number,
-    parentNumber: run.parentIssueNumber, planSummary: approved.plan.summary,
+    parentNumber: run.parentIssueNumber, planSummary: approved.plan.summary, guidance: piece.retryGuidance,
   });
 }
 
@@ -154,7 +154,7 @@ async function followUp(ctx: PhaseContext, piece: PieceRecord, input: FollowUp, 
     store.updateSession(row.id, { ...sent, active: true });
     // Until the task changes after this moment, a finished state it reports is the one the retry continues from.
     if (attempt !== undefined) {
-      store.updatePiece(run.id, piece.pieceId, { state: 'implementing', assignedAt: ctx.now(), attempts: attempt }, ['filed']);
+      store.updatePiece(run.id, piece.pieceId, { state: 'implementing', assignedAt: ctx.now(), attempts: attempt, retryGuidance: null }, ['filed']);
     }
   });
   return 'sent';
@@ -181,7 +181,7 @@ async function start(ctx: PhaseContext, piece: PieceRecord): Promise<void> {
   });
   if (result.status === 'failed') return refused(ctx, piece, attempt, effect, result.code, row);
   if (proceed(ctx, result) !== null) {
-    store.updatePiece(run.id, piece.pieceId, { state: 'implementing', attempts: attempt }, ['filed']);
+    store.updatePiece(run.id, piece.pieceId, { state: 'implementing', attempts: attempt, retryGuidance: null }, ['filed']);
   }
 }
 
@@ -255,7 +255,7 @@ export function createWorkMode(): WorkModeStrategy {
       const attempt = piece.attempts + 1;
       const subject = `mention:${piece.pieceId}:retry-${attempt}`;
       if (piece.prNumber !== null) {
-        await followUp(ctx, piece, { text: 'Continue this piece on its pull request.', subject }, attempt);
+        await followUp(ctx, piece, { text: retryFollowUpText('Continue this piece on its pull request.', piece.retryGuidance), subject }, attempt);
         return;
       }
       const opened = await unlinked(ctx, piece);
@@ -266,7 +266,7 @@ export function createWorkMode(): WorkModeStrategy {
       // A follow-up already under way is never sent again, so only a first send needs the pull request's number.
       const issue = `#${piece.issueNumber}`;
       const pullRequest = opened === null ? 'your pull request' : `pull request #${opened}`;
-      const text = `Make ${pullRequest} close ${issue}: add "Closes ${issue}" to its description.`;
+      const text = retryFollowUpText(`Make ${pullRequest} close ${issue}: add "Closes ${issue}" to its description.`, piece.retryGuidance);
       await followUp(ctx, piece, { text, subject }, attempt);
     },
   };

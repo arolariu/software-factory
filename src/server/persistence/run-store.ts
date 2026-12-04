@@ -15,7 +15,7 @@ export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attention
   | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
-export type SessionPatch = Partial<Pick<SessionRecord, 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
+export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
   | 'readMarker' | 'turnEndedAt' | 'active' | 'usageSource' | 'usage'>>;
 export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId'>;
 export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'>>;
@@ -41,7 +41,8 @@ type PieceRow = {
   state: PieceState; blocker: PieceRecord['blocker']; issue_number: number | null; issue_id: string | null; issue_url: string | null;
   pr_number: number | null; pr_url: string | null; head_sha: string | null; head_ref: string | null; rounds_used: number;
   open_findings: number | null; checks: PieceRecord['checks']; checks_passed: number | null; checks_total: number | null;
-  checks_wait_started_at: number | null; assigned_at: number | null; attempts: number; updated_at: number;
+  checks_wait_started_at: number | null; assigned_at: number | null; attempts: number;
+  retry_guidance: string | null; updated_at: number;
 };
 type SessionRow = {
   id: string; run_id: string; piece_id: string | null; role: SessionRole; work_mode: WorkMode; model: string;
@@ -90,7 +91,8 @@ const toPiece = (row: PieceRow): PieceRecord => ({
   state: row.state, blocker: row.blocker, issueNumber: row.issue_number, issueId: row.issue_id, issueUrl: row.issue_url,
   prNumber: row.pr_number, prUrl: row.pr_url, headSha: row.head_sha, headRef: row.head_ref, roundsUsed: row.rounds_used,
   openFindings: row.open_findings, checks: row.checks, checksPassed: row.checks_passed, checksTotal: row.checks_total,
-  checksWaitStartedAt: row.checks_wait_started_at, assignedAt: row.assigned_at, attempts: row.attempts, updatedAt: row.updated_at,
+  checksWaitStartedAt: row.checks_wait_started_at, assignedAt: row.assigned_at, attempts: row.attempts,
+  retryGuidance: row.retry_guidance, updatedAt: row.updated_at,
 });
 const toSession = (row: SessionRow): SessionRecord => ({
   id: row.id, runId: row.run_id, pieceId: row.piece_id, role: row.role, workMode: row.work_mode, model: row.model,
@@ -159,7 +161,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const pieceRow = db.prepare<[string, string], PieceRow>('SELECT * FROM run_pieces WHERE run_id=? AND piece_id=?');
   const writePiece = db.prepare(`UPDATE run_pieces SET state=?,blocker=?,issue_number=?,issue_id=?,issue_url=?,pr_number=?,pr_url=?,
     head_sha=?,head_ref=?,rounds_used=?,open_findings=?,checks=?,checks_passed=?,checks_total=?,checks_wait_started_at=?,
-    assigned_at=?,attempts=?,updated_at=? WHERE run_id=? AND piece_id=?`);
+    assigned_at=?,attempts=?,retry_guidance=?,updated_at=? WHERE run_id=? AND piece_id=?`);
   const sessionRows = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,rowid');
   const sessionRow = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE id=?');
   const activeSessionRow = db.prepare<[string, SessionRole, string | null], SessionRow>(`SELECT * FROM run_sessions
@@ -167,7 +169,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const insertSession = db.prepare<unknown[], SessionRow>(`INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,
     reasoning_effort,session_id,head_sha,pending_turn_id,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)
     ON CONFLICT DO NOTHING RETURNING *`);
-  const writeSession = db.prepare(`UPDATE run_sessions SET session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
+  const writeSession = db.prepare(`UPDATE run_sessions SET model=?,session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
     observed_at=?,read_marker=?,turn_ended_at=?,active=?,usage_source=?,ai_credits=?,premium_requests=?,updated_at=? WHERE id=?`);
   const roundRows = db.prepare<[string, string], RoundRow>('SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt');
   const roundRow = db.prepare<[string, string, number], RoundRow>(
@@ -253,7 +255,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const next = { ...toPiece(row), ...patch };
     writePiece.run(next.state, next.blocker, next.issueNumber, next.issueId, next.issueUrl, next.prNumber, next.prUrl, next.headSha,
       next.headRef, next.roundsUsed, next.openFindings, next.checks, next.checksPassed, next.checksTotal, next.checksWaitStartedAt,
-      next.assignedAt, next.attempts, now(), runId, pieceId);
+      next.assignedAt, next.attempts, next.retryGuidance, now(), runId, pieceId);
     return true;
   });
   const updateSession = db.transaction((id: string, patch: SessionPatch) => {
@@ -261,7 +263,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (!row) return;
     const next = { ...toSession(row), ...patch };
     const usage = next.usage ?? { aiCredits: null, premiumRequests: null };
-    writeSession.run(next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
+    writeSession.run(next.model, next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
       next.turnEndedAt, Number(next.active), next.usageSource, usage.aiCredits, usage.premiumRequests, now(), id);
   });
   const updateRound = db.transaction((runId: string, pieceId: string, attempt: number, patch: RoundPatch) => {

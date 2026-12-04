@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { safeMarkdown, sanitizeHtml } from './markdown.js';
+import { safeMarkdown, sanitizeHtml, sanitizeSvg, splitMarkdownSegments } from './markdown.js';
 
 it('drops scripts, event handlers and non-https links', () => {
   expect(safeMarkdown('<img src=x onerror=alert(1)>[a](javascript:alert(1)) **b**')).toBe('<p><a>a</a> <strong>b</strong></p>\n');
@@ -9,4 +9,45 @@ it('keeps provider HTML to the portal allowlist', () => {
   expect(sanitizeHtml(
     '<p title="t" class="c">Provider <a href="https://example.com" onclick="steal()">link</a></p><img alt="decorative"><script>alert(1)</script>',
   )).toBe('<p title="t">Provider <a href="https://example.com">link</a></p>');
+});
+
+it('preserves headings and splits tagged or untagged Mermaid fences from markdown', () => {
+  const md = [
+    '## Architecture',
+    '',
+    'Intro text.',
+    '',
+    '```mermaid',
+    'flowchart LR',
+    '  A[Owner] --> B[Factory]',
+    '```',
+    '',
+    '```',
+    'sequenceDiagram',
+    '  Owner->>Factory: Approve',
+    '```',
+    '',
+    '```ts',
+    'const x = 1;',
+    '```',
+    '',
+    '```mermaid',
+    '   ',
+    '```',
+  ].join('\n');
+  const segments = splitMarkdownSegments(md);
+  expect(segments).toHaveLength(4);
+  expect(segments[0]).toEqual({ kind: 'html', html: '<h2>Architecture</h2>\n<p>Intro text.</p>\n' });
+  expect(segments[1]).toEqual({ kind: 'mermaid', source: 'flowchart LR\n  A[Owner] --> B[Factory]' });
+  expect(segments[2]).toEqual({ kind: 'mermaid', source: 'sequenceDiagram\n  Owner->>Factory: Approve' });
+  expect(segments[3]?.kind).toBe('html');
+  expect(splitMarkdownSegments('   ')).toEqual([]);
+});
+
+it('strips unsafe scripts and foreignObject from SVG output', () => {
+  const clean = sanitizeSvg('<svg><g onclick="evil()"><script>alert(1)</script><foreignObject><div>x</div></foreignObject><rect width="10" height="10"/></g></svg>');
+  expect(clean).toContain('<rect');
+  expect(clean).not.toContain('script');
+  expect(clean).not.toContain('onclick');
+  expect(clean).not.toContain('foreignObject');
 });
