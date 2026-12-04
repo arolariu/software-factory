@@ -89,10 +89,14 @@ it('waits on indeterminate mergeability until the copied deadline, then fails sa
   expect(store.conflictStage(run.id)?.outcome).toBe('running');
 
   clock.now = store.conflictStage(run.id)!.deadlineAt;
+  const newerHead = 'commit-after-conflict-check';
+  pull.headSha = newerHead;
   await githubConflicts(ctx());
 
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
-  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT', expectedHeadSha: newerHead,
+  });
 });
 
 it('does not treat a conflict on an unsupported target branch as resolvable', async () => {

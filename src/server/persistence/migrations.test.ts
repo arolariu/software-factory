@@ -277,26 +277,43 @@ it('migration 15 adds the conflict stage without changing existing run data or e
       INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
         repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
         parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
-        state,next_poll_at,created_at,updated_at)
+        pull_number,pull_url,pull_head_sha,state,next_poll_at,created_at,updated_at)
         VALUES ('run-1','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','7',7,'Test',
-        'https://github.com/org/repo/issues/7','github_managed','gpt-5','auto','auto',0,'ready_for_review',1,1,1);
+        'https://github.com/org/repo/issues/7','github_managed','gpt-5','auto','auto',0,33,
+        'https://github.com/org/repo/pull/33','abc','ready_for_review',1,1,1);
       INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
         VALUES ('eff-1','run-1',NULL,'merge_pull','merge:33:abc','confirmed','merged',1,1,1,1);
       INSERT INTO run_activity (run_id,piece_id,kind,label,occurred_at)
         VALUES ('run-1',NULL,'state','Ready for review',1);
+      INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+        repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+        parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+        pull_number,pull_url,pull_head_sha,state,next_poll_at,created_at,updated_at)
+        VALUES ('run-2','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','8',8,'Other',
+        'https://github.com/org/repo/issues/8','factory_managed','gpt-5','auto','auto',0,34,
+        'https://github.com/org/repo/pull/34','def','ready_for_review',1,1,1);
     `);
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(15);
-    expect(db.prepare("SELECT state FROM runs WHERE id='run-1'").get()).toEqual({ state: 'ready_for_review' });
+    expect(db.prepare("SELECT state FROM runs WHERE id='run-1'").get()).toEqual({ state: 'resolving_conflicts' });
     expect(db.prepare("SELECT id,kind FROM run_effects WHERE run_id='run-1'").all())
       .toEqual([{ id: 'eff-1', kind: 'merge_pull' }]);
-    expect(db.prepare("SELECT label FROM run_activity WHERE run_id='run-1'").all()).toEqual([{ label: 'Ready for review' }]);
-    db.exec(`UPDATE runs SET state='resolving_conflicts', resume_state='resolving_conflicts' WHERE id='run-1';
-      INSERT INTO run_conflict_stages
-        (run_id,outcome,attempts,max_attempts,expected_base_sha,expected_head_sha,started_at,deadline_at,problem_code,updated_at)
-        VALUES ('run-1','running',0,3,NULL,'abc',1,1800001,NULL,1)`);
-    expect(db.prepare("SELECT outcome,max_attempts,deadline_at FROM run_conflict_stages WHERE run_id='run-1'").get())
-      .toEqual({ outcome: 'running', max_attempts: 3, deadline_at: 1800001 });
+    expect(db.prepare("SELECT label FROM run_activity WHERE run_id='run-1' ORDER BY id").all()).toEqual([
+      { label: 'Ready for review' }, { label: 'Resolving conflicts' },
+    ]);
+    expect(db.prepare(`SELECT outcome,max_attempts,expected_head_sha,started_at,deadline_at
+      FROM run_conflict_stages WHERE run_id='run-1'`).get()).toMatchObject({
+      outcome: 'running', max_attempts: 3, expected_head_sha: 'abc',
+    });
+    const stage = db.prepare<[string], { started_at: number; deadline_at: number }>(
+      "SELECT started_at,deadline_at FROM run_conflict_stages WHERE run_id=?",
+    ).get('run-1') as { started_at: number; deadline_at: number };
+    expect(stage.deadline_at - stage.started_at).toBe(1_800_000);
+    expect(db.prepare("SELECT state,next_poll_at FROM runs WHERE id='run-1'").get()).toEqual({
+      state: 'resolving_conflicts', next_poll_at: stage.started_at,
+    });
+    expect(db.prepare("SELECT state FROM runs WHERE id='run-2'").get()).toEqual({ state: 'ready_for_review' });
+    expect(db.prepare("SELECT run_id FROM run_conflict_stages WHERE run_id='run-2'").get()).toBeUndefined();
   } finally {
     db.close();
   }

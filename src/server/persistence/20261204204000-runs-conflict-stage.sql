@@ -79,3 +79,30 @@ CREATE TABLE run_conflict_stages (
   CHECK (attempts <= max_attempts),
   CHECK ((outcome = 'failed') = (problem_code IS NOT NULL))
 ) STRICT;
+
+INSERT INTO run_conflict_stages
+  (run_id, outcome, attempts, max_attempts, expected_base_sha, expected_head_sha,
+    started_at, deadline_at, problem_code, updated_at)
+SELECT id, 'running', 0, conflict_max_attempts, NULL, pull_head_sha,
+  CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+  (CAST(strftime('%s', 'now') AS INTEGER) * 1000) + conflict_stage_ms,
+  NULL, CAST(strftime('%s', 'now') AS INTEGER) * 1000
+FROM runs
+WHERE state = 'ready_for_review'
+  AND work_mode = 'github_managed'
+  AND pull_head_sha IS NOT NULL;
+
+UPDATE runs
+SET state = 'resolving_conflicts',
+  next_poll_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+  updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+WHERE state = 'ready_for_review'
+  AND work_mode = 'github_managed'
+  AND pull_head_sha IS NOT NULL;
+
+INSERT INTO run_activity (run_id, piece_id, kind, label, occurred_at)
+SELECT id, NULL, 'state', 'Resolving conflicts', updated_at
+FROM runs
+WHERE state = 'resolving_conflicts'
+  AND work_mode = 'github_managed'
+  AND pull_head_sha IS NOT NULL;

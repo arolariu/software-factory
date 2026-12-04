@@ -9,8 +9,8 @@ const timedOut = 'CONFLICT_RESOLUTION_TIMEOUT';
 
 function fail(ctx: PhaseContext, pull: PullInfo, code: string, note: string): void {
   ctx.store.atomic(() => {
-    const stage = ctx.store.startConflictStage(ctx.run.id, pull.headSha);
-    ctx.store.updateConflictStage(ctx.run.id, { outcome: 'failed', problemCode: code, expectedHeadSha: stage.expectedHeadSha });
+    ctx.store.startConflictStage(ctx.run.id, pull.headSha);
+    ctx.store.updateConflictStage(ctx.run.id, { outcome: 'failed', problemCode: code, expectedHeadSha: pull.headSha });
     ctx.store.transition(ctx.run.id, ['working', 'needs_attention', 'resolving_conflicts'], 'needs_attention',
       { attentionCode: code, attentionNote: note });
     ctx.store.addActivity(ctx.run.id, 'note', note);
