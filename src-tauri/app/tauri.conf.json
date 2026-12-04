@@ -14,16 +14,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
     "publisher": "arolariu",
     "shortDescription": "A portal for one owner to coordinate Copilot work.",
     "longDescription": "Software Factory coordinates repository work through a local Factory server and Copilot runtimes.",
     "category": "DeveloperTool",
-    "icon": ["icons/icon.ico"],
-    "windows": {
-      "nsis": {
-        "installMode": "currentUser"
-      }
-    }
+    "icon": ["icons/icon.ico"]
   }
 }

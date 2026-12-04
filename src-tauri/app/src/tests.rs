@@ -9,12 +9,7 @@ fn configuration_exposes_no_window_before_readiness_or_native_permissions() {
     let config: serde_json::Value =
         serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
     assert_eq!(config["app"]["windows"], serde_json::json!([]));
-    assert_eq!(
-        config["bundle"]["windows"]["nsis"]["installMode"],
-        "currentUser"
-    );
     assert_eq!(config["bundle"]["active"], true);
-    assert_eq!(config["bundle"]["targets"], serde_json::json!(["nsis"]));
     assert_eq!(config["app"]["security"]["freezePrototype"], true);
 
     let package: serde_json::Value =
@@ -28,6 +23,43 @@ fn configuration_exposes_no_window_before_readiness_or_native_permissions() {
         serde_json::from_str(include_str!("../capabilities/desktop-minimal.json")).unwrap();
     assert_eq!(capability["permissions"], serde_json::json!([]));
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
+}
+
+#[test]
+fn declares_exact_cross_platform_bundle_targets() {
+    let linux: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.linux.conf.json")).unwrap();
+    let windows: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
+    let macos: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+
+    assert_eq!(
+        linux,
+        serde_json::json!({ "bundle": { "targets": ["appimage"] } })
+    );
+    assert_eq!(
+        windows,
+        serde_json::json!({ "bundle": { "targets": ["msi"] } })
+    );
+    assert_eq!(
+        macos,
+        serde_json::json!({ "bundle": { "targets": ["dmg"] } })
+    );
+}
+
+#[test]
+fn keeps_e2e_capability_out_of_production() {
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_eq!(config["app"]["windows"], serde_json::json!([]));
+    assert_eq!(config["bundle"].get("targets"), None);
+    assert_eq!(config["bundle"].get("windows"), None);
+    assert_eq!(config["app"]["security"].get("capabilities"), None);
+
+    let capability: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/desktop-minimal.json")).unwrap();
+    assert_eq!(capability["permissions"], serde_json::json!([]));
 }
 
 fn url(value: &str) -> Url {
