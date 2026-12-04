@@ -1,7 +1,8 @@
 export type Freshness =
   | { kind: 'read' | 'synced'; at: string }
   | { kind: 'stale'; since: string }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable' }
+  | { kind: 'syncing' };
 
 const sameDayFormat = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const otherDayFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -13,6 +14,7 @@ function isSameLocalDay(left: Date, right: Date): boolean {
 }
 
 export function freshnessLabel(freshness: Freshness, now: number): { lead: string; time: string | null; iso: string | null } {
+  if (freshness.kind === 'syncing') return { lead: 'Syncing', time: null, iso: null };
   if (freshness.kind === 'unavailable') return { lead: 'Unavailable', time: null, iso: null };
   const raw = freshness.kind === 'stale' ? freshness.since : freshness.at;
   const parsed = new Date(raw);

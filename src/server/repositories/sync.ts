@@ -27,7 +27,7 @@ export interface RepositoryAutoSyncPolicy { enabled: boolean; cooldownMs: number
 type Source = 'work_items' | 'pull_requests';
 type SourceResults = NonNullable<OperationView['sources']>;
 type Snapshot<Row> =
-  | { freshness: 'unavailable' | 'not_synced'; items: null; fetchedAt: null; nextCursor: null }
+  | { freshness: 'unavailable' | 'not_synced' | 'syncing'; items: null; fetchedAt: null; nextCursor: null }
   | { freshness: 'current' | 'stale'; items: Row[]; fetchedAt: string; nextCursor: string | null };
 type Paging = { cursor?: string; limit?: string };
 type Job = {
@@ -140,6 +140,9 @@ export function createRepositoryService({
     const meta = source.get(id, kind, found.generation);
     if (!meta?.revision || meta.fetched_at === null) {
       if (query.cursor) throw new ApiFailure('SNAPSHOT_CHANGED');
+      if (activeJob.get(id, found.generation)) {
+        return { freshness: 'syncing', items: null, fetchedAt: null, nextCursor: null };
+      }
       const freshness = meta?.failed ? 'unavailable' : 'not_synced';
       if (freshness === 'unavailable') recoverAutomatically(requester, id);
       return { freshness, items: null, fetchedAt: null, nextCursor: null };

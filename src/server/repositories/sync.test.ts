@@ -120,7 +120,7 @@ it('returns an unavailable snapshot before the automatically queued Sync finishe
   const running = api.runNextOperation();
   await vi.waitFor(() => expect(release).toBeDefined());
   expect(api.read(requester, operation).state).toBe('running');
-  expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
+  expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('syncing');
   await Promise.resolve();
   expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
   release!();

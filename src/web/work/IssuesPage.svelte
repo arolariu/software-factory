@@ -20,7 +20,7 @@
 
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
-  interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
+  interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; syncing: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
 
   const shell = useShell();
   const uid = $props.id();
@@ -55,7 +55,7 @@
     async (signal) => {
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
       const targets = splitScopeConnections(items, shell.scope).checked;
-      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], failed: [], truncated: [] }, freshness: null };
+      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
       const loaded = await loadScopedSnapshots<IssueRow>(
         targets,
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
@@ -64,7 +64,7 @@
       rowsOverride = null;
       remainingTruncated = null;
       return {
-        data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, failed: loaded.failed, truncated: loaded.truncated },
+        data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, syncing: loaded.syncing, failed: loaded.failed, truncated: loaded.truncated },
         freshness: loaded.freshness,
       };
     },
@@ -72,7 +72,7 @@
     {
       watchScope: true,
       pollMs: 4_000,
-      pollWhile: (d) => d.unsynced.length > 0 && !syncing,
+      pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
       onBeforeLoad: () => { expandedKey = null; detail = null; detailError = ''; startedRunId = null; },
     },
   );
@@ -249,6 +249,7 @@
     {@const loadedRows = rowsOverride ?? loader.data.rows}
     {@const rows = mergeCreated(loadedRows)}
     {@const notSyncedRepos = loader.data.unsynced}
+    {@const syncingRepos = loader.data.syncing}
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
@@ -313,6 +314,12 @@
       <p class="sheet notice sync-banner">
         {`${notSyncedRepos.map((c) => c.name).join(', ')} ${notSyncedRepos.length === 1 ? 'has' : 'have'} not synced yet.`}
         <button type="button" class="quiet-action" onclick={() => void syncScope()} disabled={syncing}>Sync now</button>
+      </p>
+    {/if}
+
+    {#if syncingRepos.length > 0}
+      <p class="sheet notice sync-banner" role="status">
+        {`Syncing ${syncingRepos.map((c) => c.name).join(', ')} in the background…`}
       </p>
     {/if}
 

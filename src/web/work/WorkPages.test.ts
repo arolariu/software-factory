@@ -43,6 +43,32 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
+it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
+  let snapshotReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) {
+      snapshotReads += 1;
+      if (snapshotReads === 1) {
+        return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+      }
+      if (snapshotReads === 2) {
+        return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
+      }
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(1), { timeout: 6_000 });
+  await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
+  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(2), { timeout: 6_000 });
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+});
+
 it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
   const synced: string[] = [];
   const createdPayloads: unknown[] = [];

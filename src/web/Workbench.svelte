@@ -63,6 +63,8 @@
         : { kind: 'synced', at: snapshot.fetchedAt });
     } else if (snapshot?.freshness === 'unavailable' || (!snapshot && alert)) {
       shell.reportFreshness({ kind: 'unavailable' });
+    } else if (snapshot?.freshness === 'syncing') {
+      shell.reportFreshness({ kind: 'syncing' });
     } else {
       shell.reportFreshness(null);
     }
@@ -411,7 +413,7 @@
     {:else if snapshot?.items}
       <div class="state-panel"><p class="state-heading">No records match this view.</p><p class="muted">Try another tab or Sync to check for new activity.</p></div>
     {:else if snapshot}
-      <div class="state-panel"><p class="state-heading">{snapshot.freshness === 'not_synced' ? 'Sync to load issues and pull requests.' : 'This source is unavailable. Try Sync again.'}</p></div>
+      <div class="state-panel"><p class="state-heading">{snapshot.freshness === 'syncing' ? 'This source is syncing in the background…' : snapshot.freshness === 'not_synced' ? 'Sync to load issues and pull requests.' : 'This source is unavailable. Try Sync again.'}</p></div>
     {/if}
   {:else if selected}
     <div class="state-panel"><p class="state-heading">This connection needs attention. Open Settings to reconnect it.</p><a href="/settings/factory">Open Settings</a></div>
