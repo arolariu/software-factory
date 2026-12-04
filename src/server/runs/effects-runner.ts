@@ -39,6 +39,7 @@ export class RunStopping extends Error {
 export const reconcileDelayMs = 10_000;
 // An effect proven absent after this many attempts whose outcome went uncertain fails instead of being retried.
 export const maxUncertainAttempts = 3;
+export const copilotReviewWaitMs = 1_800_000;
 const haltedStates = new Set<RunState>([...terminalRunStates, 'stopping']);
 // A marker search reaches this far back before the effect's reservation, for clock skew between the factory and GitHub.
 const markerWindowMs = 300_000;
@@ -201,6 +202,13 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
   // An effect proven absent is released for another attempt, until its uncertain attempts reach the cap: it then fails, as
   // an abandoned effect does, and its phase takes the refused path.
   async function reconcile(ctx: PhaseContext, effect: EffectRecord): Promise<'confirmed' | 'absent' | 'unknown'> {
+    if (effect.kind === 'request_copilot_review' && now() - effect.reservedAt >= copilotReviewWaitMs) {
+      store.atomic(() => {
+        effects.abandon(effect.id, 'PROVIDER_ERROR');
+        if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
+      });
+      return 'absent';
+    }
     let ref: string | null;
     try {
       ref = await lookup(ctx, effect);

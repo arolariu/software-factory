@@ -382,6 +382,21 @@ it('releases an uncertain native review request when no review exists for its he
   expect(find('request_copilot_review', subject)).toMatchObject({ state: 'reserved', attempts: 1, providerRef: null });
 });
 
+it('abandons an uncertain native review request at its fallback deadline', async () => {
+  const { ctx, runner, ports, clock, find } = fixture('github_managed');
+  ports.state.pulls.push(draftPull(50));
+  const subject = copilotReviewSubject(50, 'abc');
+  const input = { pieceId: 'p1', kind: 'request_copilot_review', subject } as const;
+  ports.fault('github.requestCopilotReview', 'lose');
+  await runner.perform(ctx, input, async () => {
+    const requested = await ports.github.requestCopilotReview({ pullNumber: 50 });
+    return 'providerRef' in requested ? requested.providerRef : 'retry';
+  });
+  clock.now += 1_800_000;
+  await expect(runner.settle(ctx)).resolves.toEqual([]);
+  expect(find('request_copilot_review', subject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+});
+
 it('leaves an uncertain comment unresolved until a complete search of the comments since its reservation settles it', async () => {
   const { ctx, runner, ports, clock, run, find } = fixture();
   const input = { pieceId: null, kind: 'post_comment', subject: 'comment:plan' } as const;

@@ -852,9 +852,13 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   ports.copilot.task(reviewTask, 'idle');
   await tick();
 
-  // 5. With no checks, the piece becomes ready, the PR is marked ready, and the run enters ready_for_review.
+  // 5. The clean mention review schedules native Copilot code review and waits for it.
+  await tick();
+  expect(store.pieces(gh.id)[0]?.state).toBe('in_review');
+  ports.copilot.completeReview(pullNumber, ports.state.pulls[0]!.headSha, []);
   await tick();
   expect(store.pieces(gh.id)[0]?.state).toBe('ready');
+  // With no checks, the PR is marked ready and the run enters ready_for_review.
   await tick();
   expect(ports.state.pulls[0]?.draft).toBe(false);
   expect(store.run(gh.id)?.state).toBe('ready_for_review');
