@@ -30,6 +30,18 @@ export function readRun(runId: string, signal: AbortSignal): Promise<ApiDto<'run
   return readPortal(runPath(runId), signal);
 }
 
+export function refreshRun(runId: string, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
+  return post(`${runPath(runId)}/refresh`, {}, signal);
+}
+
+export function readRunPull(runId: string, signal: AbortSignal): Promise<ApiDto<'runPull'>> {
+  return readPortal(`${runPath(runId)}/pull`, signal);
+}
+
+export function mergeRun(runId: string, input: ApiDto<'mergeRun'>, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
+  return post(`${runPath(runId)}/merge`, input, signal);
+}
+
 export function decidePlan(runId: string, input: ApiDto<'planDecision'>, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {
   return post(`${runPath(runId)}/plan-decisions`, input, signal);
 }

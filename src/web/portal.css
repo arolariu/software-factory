@@ -94,12 +94,23 @@ a:hover { text-decoration-thickness: 2px; }
   text-decoration: none;
   font-weight: 600;
 }
-.primary { border-color: var(--action); background: var(--action); color: var(--surface); }
-.primary:hover:not(:disabled) { border-color: var(--action-hover); background: var(--action-hover); }
-.primary:disabled { border-color: var(--line); background: var(--quiet); color: var(--muted); }
-.control-link { border: 1px solid var(--stroke); color: var(--ink); background: var(--surface); }
-.control-link:hover, .quiet-action:hover:not(:disabled) { background: var(--selection); }
-.quiet-action { border-color: transparent; background: transparent; color: var(--action-hover); }
+.primary {
+  border-color: var(--action);
+  background: linear-gradient(135deg, var(--action) 0%, #584cc4 100%);
+  color: var(--surface);
+  transition: transform var(--motion), box-shadow var(--motion), background var(--motion);
+}
+.primary:hover:not(:disabled) {
+  border-color: var(--action-hover);
+  background: linear-gradient(135deg, var(--action-hover) 0%, #4b3fb5 100%);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--action) 28%, transparent);
+  transform: translateY(-1px);
+}
+.primary:active:not(:disabled) { transform: translateY(0); box-shadow: none; }
+.primary:disabled { border-color: var(--line); background: var(--quiet); color: var(--muted); transform: none; box-shadow: none; }
+.control-link { border: 1px solid var(--stroke); color: var(--ink); background: var(--surface); transition: background-color var(--motion), border-color var(--motion), transform var(--motion); }
+.control-link:hover, .quiet-action:hover:not(:disabled) { background: var(--selection); border-color: var(--action); }
+.quiet-action { border-color: transparent; background: transparent; color: var(--action-hover); transition: background-color var(--motion), color var(--motion); }
 .danger-action { color: var(--danger); }
 .danger-action:hover:not(:disabled) { background: var(--danger-surface); }
 .compact-list :where(button, .primary, .control-link, .quiet-action) { min-height: var(--target); padding-block: 0; }
@@ -115,6 +126,19 @@ a:hover { text-decoration-thickness: 2px; }
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  transition: border-color var(--motion);
+}
+@keyframes sf-reveal {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes sf-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 38%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .primary, .control-link, .quiet-action, .sheet { transition: none; animation: none; }
+  .primary:hover:not(:disabled) { transform: none; box-shadow: none; }
 }
 .muted { color: var(--muted); }
 .chip {

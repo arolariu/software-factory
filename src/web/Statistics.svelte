@@ -3,7 +3,6 @@
   import { readReport } from './report-read.svelte.js';
   import Coverage from './shell/Coverage.svelte';
   import { useShell } from './shell/context.js';
-  import { pageTitles } from './shell/routes.js';
   const uid = $props.id();
   const shell = useShell();
   const report = readReport<'statistics'>('/api/statistics', 'Statistics are unavailable. Try again later.');
@@ -16,7 +15,7 @@
     : unchecked.length > 0 ? `${checkedCount} of ${checkedCount + unchecked.length} repositories` : 'All repositories');
 </script>
 
-<ReportFrame title={pageTitles.statistics} {context} {report}>
+<ReportFrame title="Statistics" {context} {report}>
   {#if stats}
     {#if shell.scope !== null}
       {#if scopedRepo}

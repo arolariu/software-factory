@@ -23,6 +23,9 @@ const reasons = new Map(Object.entries({
   ACTION_UNAVAILABLE: "That action isn't available anymore.",
   PIECE_BUSY: "Wait for the piece's current session to finish.",
   REVISION_LIMIT: 'A plan can have at most 3 revisions. Approve or reject this one.',
+  PULL_HEAD_CHANGED: 'New commits landed on the pull request. Refresh and review before merging.',
+  ACCESS_DENIED: 'GitHub refused the request. Confirm the GitHub App has write permissions on pull requests.',
+  INVALID_REQUEST: 'GitHub could not merge this pull request yet. Check conflicts, required reviews, or branch rules.',
 }));
 
 const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });

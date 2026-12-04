@@ -9,9 +9,11 @@
 
   const uid = $props.id();
   let open = $state(false);
+  let brokenUrl = $state<string | null>(null);
   let root = $state<HTMLDivElement>();
   let trigger = $state<HTMLButtonElement>();
   let panel = $state<HTMLDivElement>();
+  const avatarUrl = $derived(me?.user.avatarUrl && me.user.avatarUrl !== brokenUrl ? me.user.avatarUrl : null);
 
   function initials(name: string): string {
     const words = name.trim().split(/\s+/).filter(Boolean);
@@ -56,14 +58,27 @@
 
 {#if me}
   <div class="account" bind:this={root}>
-    <button class="avatar" type="button" bind:this={trigger}
+    <button class="avatar" class:has-photo={avatarUrl !== null} type="button" bind:this={trigger}
       aria-label={`Account: ${me.user.displayName}`}
       aria-expanded={open}
       aria-controls={`${uid}-account`}
-      onclick={() => { open = !open; }}>{initials(me.user.displayName)}</button>
+      onclick={() => { open = !open; }}>
+      {#if avatarUrl}
+        <img class="avatar-img" src={avatarUrl} alt="" referrerpolicy="no-referrer" onerror={() => { brokenUrl = avatarUrl; }} />
+      {:else}
+        {initials(me.user.displayName)}
+      {/if}
+    </button>
     <div class="panel" id={`${uid}-account`} hidden={!open} bind:this={panel}>
-      <p class="signed-in">{`Signed in as ${me.user.displayName}`}</p>
-      {#if copilotLine}<p class="copilot muted">{copilotLine}</p>{/if}
+      <div class="profile-head">
+        {#if avatarUrl}
+          <img class="panel-avatar" src={avatarUrl} alt="" referrerpolicy="no-referrer" />
+        {/if}
+        <div>
+          <p class="signed-in">{`Signed in as ${me.user.displayName}`}</p>
+          {#if copilotLine}<p class="copilot muted">{copilotLine}</p>{/if}
+        </div>
+      </div>
       <div class="actions">
         <a class="item" href="/settings" onclick={() => { open = false; }}>Settings</a>
         <button class="item" type="button" onclick={() => { open = false; onSignOut(); }}>Sign out</button>
@@ -82,12 +97,19 @@
     inline-size: var(--control);
     block-size: var(--control);
     padding: 0;
+    overflow: hidden;
     border-radius: 50%;
     background: var(--surface);
     color: var(--ink);
     font-size: var(--text-label);
     font-weight: 700;
+    transition: transform var(--motion), box-shadow var(--motion);
   }
+  .avatar:hover { transform: scale(1.06); box-shadow: 0 0 0 2px var(--selection); }
+  .avatar.has-photo { border-color: var(--action); }
+  .avatar-img { inline-size: 100%; block-size: 100%; object-fit: cover; display: block; }
+  .profile-head { display: flex; align-items: center; gap: var(--space-3); }
+  .panel-avatar { inline-size: 32px; block-size: 32px; border-radius: 50%; object-fit: cover; flex: none; border: 1px solid var(--line); }
   .panel {
     position: absolute;
     z-index: 3;

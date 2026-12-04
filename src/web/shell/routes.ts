@@ -1,7 +1,9 @@
 import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
 import type { IconName } from './icons.js';
 
-export type PageId = 'workbench' | 'active-sessions' | 'statistics' | 'settings' | 'overview' | 'skills' | 'mcp-servers' | 'not-found';
+export type PageId =
+  | 'overview' | 'runs' | 'run-detail' | 'issues' | 'pull-requests' | 'insights'
+  | 'workbench' | 'active-sessions' | 'settings' | 'skills' | 'mcp-servers' | 'not-found';
 export type RailId = 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'skills' | 'mcp-servers' | 'settings';
 export type WorkbenchView = 'issues' | 'pull-requests' | 'runs';
 
@@ -9,9 +11,10 @@ export interface Route {
   page: PageId;
   rail: RailId | null;
   title: string;                 // the page's h1, and the document title before " · Software Factory"
-  scoped: boolean;               // the page narrows by ?repo=: true for active-sessions and statistics only
+  scoped: boolean;               // the page narrows by ?repo=
   connectionId: string | null;   // a workbench path's connection, decoded
   view: WorkbenchView | null;    // a workbench path's view
+  runId: string | null;          // a /runs/:runId path's run id, decoded
 }
 
 export interface RailEntry { id: RailId; label: string; icon: IconName; group: 'work' | 'factory' }
@@ -35,23 +38,31 @@ export const railEntries: readonly RailEntry[] = [
 
 // Each page's h1, which the document title repeats. The workbench's title is its view's.
 export const pageTitles: Readonly<Record<Exclude<PageId, 'workbench'>, string>> = {
-  'active-sessions': 'Active Sessions', statistics: 'Statistics', settings: 'Settings', overview: 'Overview',
+  overview: 'Overview', runs: 'Runs', 'run-detail': 'Run', issues: 'Issues', 'pull-requests': 'Pull requests',
+  insights: 'Insights', 'active-sessions': 'Active Sessions', settings: 'Settings',
   skills: 'Skills', 'mcp-servers': 'MCP servers', 'not-found': 'Page not found',
 };
 export const viewTitles: Readonly<Record<WorkbenchView, string>> = { issues: 'Issues', 'pull-requests': 'Pull requests', runs: 'Active runs' };
 
-const page = (id: Exclude<PageId, 'workbench'>, rail: RailId | null, scoped = false): Route =>
-  ({ page: id, rail, title: pageTitles[id], scoped, connectionId: null, view: null });
+const page = (id: Exclude<PageId, 'workbench'>, rail: RailId | null, scoped = false, runId: string | null = null): Route =>
+  ({ page: id, rail, title: pageTitles[id], scoped, connectionId: null, view: null, runId });
 const settings = page('settings', 'settings');
+const overview = page('overview', 'overview', true);
+const insights = page('insights', 'insights', true);
 const pages = new Map<string, Route>([
+  ['/', overview],
+  ['/overview', overview],
+  ['/runs', page('runs', 'runs', true)],
+  ['/issues', page('issues', 'issues', true)],
+  ['/pull-requests', page('pull-requests', 'pull-requests', true)],
+  ['/insights', insights],
+  ['/statistics', insights],
   ['/active-sessions', page('active-sessions', 'runs', true)],
-  ['/statistics', page('statistics', 'insights', true)],
   ['/setup', settings],
   ['/settings', settings],
   ['/settings/factory', settings],
   ['/settings/copilot', settings],
   ['/settings/repository', settings],
-  ['/overview', page('overview', 'overview')],
   ['/settings/skills', page('skills', 'skills')],
   ['/settings/mcp-servers', page('mcp-servers', 'mcp-servers')],
 ]);
@@ -62,13 +73,14 @@ const views = new Map<string, Pick<Route, 'rail'> & { view: WorkbenchView }>([
   ['pull-requests', { view: 'pull-requests', rail: 'pull-requests' }],
   ['runs', { view: 'runs', rail: 'runs' }],
 ]);
+const runDetailPath = /^\/runs\/([^/]+)$/;
 const workbenchPath = /^\/connections(?:\/([^/]+)(?:\/([^/]+))?)?$/;
-const connectionPattern = new RegExp(`^${opaqueIdSegment}$`);
+const opaquePattern = new RegExp(`^${opaqueIdSegment}$`);
 
-function decodeConnection(segment: string): string | null {
+function decodeOpaque(segment: string): string | null {
   try {
     const id = decodeURIComponent(segment);
-    return connectionPattern.test(id) ? id : null;
+    return opaquePattern.test(id) ? id : null;
   } catch {
     return null;
   }
@@ -78,30 +90,31 @@ export function routeOf(url: URL): Route {
   const path = url.pathname.length > 1 ? url.pathname.replace(/\/$/, '') : url.pathname;
   const fixed = pages.get(path);
   if (fixed) return { ...fixed };
-  const match = path === '/' ? [path] : workbenchPath.exec(path);
+  const runMatch = runDetailPath.exec(path);
+  if (runMatch) {
+    const runId = decodeOpaque(runMatch[1]!);
+    return runId ? page('run-detail', 'runs', false, runId) : { ...notFound };
+  }
+  const match = workbenchPath.exec(path);
   const [, segment, name = 'issues'] = match ?? [];
   const view = match && views.get(name);
-  const connectionId = segment === undefined ? null : decodeConnection(segment);
+  const connectionId = segment === undefined ? null : decodeOpaque(segment);
   if (!view || (segment !== undefined && connectionId === null)) return { ...notFound };
-  return { page: 'workbench', rail: view.rail, title: viewTitles[view.view], scoped: false, connectionId, view: view.view };
+  return { page: 'workbench', rail: view.rail, title: viewTitles[view.view], scoped: false, connectionId, view: view.view, runId: null };
 }
 
 const narrowed = (path: string, scope: string | null) => scope === null ? path : `${path}?repo=${encodeURIComponent(scope)}`;
 
-export function railHref(id: RailId, { scope, connections, lastConnectionId }: RailTargets): string {
+export function railHref(id: RailId, { scope }: RailTargets): string {
   switch (id) {
-    case 'overview': return '/overview';
+    case 'overview': return narrowed('/overview', scope);
+    case 'runs': return narrowed('/runs', scope);
+    case 'issues': return narrowed('/issues', scope);
+    case 'pull-requests': return narrowed('/pull-requests', scope);
+    case 'insights': return narrowed('/insights', scope);
     case 'skills': return '/settings/skills';
     case 'mcp-servers': return '/settings/mcp-servers';
     case 'settings': return '/settings';
-    case 'runs': return narrowed('/active-sessions', scope);
-    case 'insights': return narrowed('/statistics', scope);
-    case 'issues':
-    case 'pull-requests': {
-      const target = connections.find((connection) => connection.repoId === scope)
-        ?? connections.find((connection) => connection.id === lastConnectionId) ?? connections[0];
-      return target ? workbenchHref(target.id, id, id === 'issues' ? 'open' : 'active') : '/';
-    }
   }
 }
 

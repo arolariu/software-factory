@@ -18,7 +18,8 @@
 
 <style>
   .freshness { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; white-space: nowrap; }
-  .mark { flex: none; inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--slate-mark); }
-  .mark.stale { background: transparent; border: 1.5px solid var(--slate-mark); }
-  .mark.unavailable { background: var(--red-mark); }
+  .mark { flex: none; inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--green-mark); color: var(--green-mark); animation: sf-pulse 2.4s ease-in-out infinite; }
+  .mark.stale { background: transparent; border: 1.5px solid var(--slate-mark); animation: none; }
+  .mark.unavailable { background: var(--red-mark); animation: none; }
+  @media (prefers-reduced-motion: reduce) { .mark { animation: none; } }
 </style>
