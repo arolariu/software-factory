@@ -451,5 +451,5 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   clock.now += 20_000;
   openSpy.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2))
     .mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
-  await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'GRANT_REAUTH_REQUIRED' });
 });

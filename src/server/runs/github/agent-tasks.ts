@@ -74,12 +74,23 @@ export function createAgentTasks({ rest, resolver, owner, name, repoId }: {
   // The agent tasks API takes the Copilot grant; reading pull requests may need the repository grant instead.
   const pullReader = resolver ?? rest;
 
-  // Lists the repository's pull requests on first use, once per port call.
+  // Lists recent pull requests on first use, and falls back to open pull requests if the 300-PR listing was truncated.
   function pullListing() {
-    let listing: Promise<Static<typeof listedPull>[]> | undefined;
-    return () => listing ??= pullReader.paginate(`/repos/${repo}/pulls`, {
+    let listing: Promise<{ items: Static<typeof listedPull>[]; complete: boolean }> | undefined;
+    let openListing: Promise<Static<typeof listedPull>[]> | undefined;
+    const all = () => listing ??= pullReader.paginate(`/repos/${repo}/pulls`, {
       apiVersion, maxPages: 3, query: { state: 'all', sort: 'created', direction: 'desc' },
+    }).then(({ items, complete }) => ({ items: payload(Type.Array(listedPull), items), complete }));
+    const open = () => openListing ??= pullReader.paginate(`/repos/${repo}/pulls`, {
+      apiVersion, maxPages: 3, query: { state: 'open', sort: 'updated', direction: 'desc' },
     }).then(({ items }) => payload(Type.Array(listedPull), items));
+    return async (id: number): Promise<number | null> => {
+      const recent = await all();
+      const found = recent.items.find((pull) => pull.id === id);
+      if (found) return found.number;
+      if (recent.complete) return null;
+      return (await open()).find((pull) => pull.id === id)?.number ?? null;
+    };
   }
 
   async function byGlobalId(globalId: string): Promise<number | null> {
@@ -91,7 +102,7 @@ export function createAgentTasks({ rest, resolver, owner, name, repoId }: {
   async function pullNumber({ id, global_id: globalId }: Static<typeof artifact>['data'], pulls: ReturnType<typeof pullListing>) {
     const byNode = !globalId ? null : await byGlobalId(globalId);
     if (byNode !== null || id === undefined) return byNode;
-    return (await pulls()).find((pull) => pull.id === id)?.number ?? null;
+    return pulls(id);
   }
 
   async function pullNumbers(artifacts: readonly Static<typeof artifact>[], pulls: ReturnType<typeof pullListing>) {

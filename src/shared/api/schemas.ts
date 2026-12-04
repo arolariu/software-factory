@@ -392,7 +392,7 @@ export const ApiSchemas = {
       actions: object({ retryPiece: availability, retryReview: availability }),
     })),
     sessions: Type.Array(object({
-      id, sessionId: Type.Optional(nullable(id)), role: sessionRole, pieceId: nullable(id), model: modelName,
+      id, sessionId: Type.Optional(nullable(nonempty)), role: sessionRole, pieceId: nullable(id), model: modelName,
       state: nullable(agentState), observedAt: nullable(at), url: nullable(url),
       usage: nullable(object({ source: names('tasks_api', 'sdk'), aiCredits: nullable(credits), premiumRequests: nullable(credits) })),
     })),
@@ -437,7 +437,12 @@ export const ApiSchemas = {
         total: count,
         items: Type.Array(object({ name: text, status: nonempty, conclusion: nullable(text), url: nullable(url) })),
       }),
-      documents: object({ plan: nullable(Type.String()), adr: nullable(Type.String()) }),
+      documents: object({
+        plan: nullable(Type.String()),
+        adr: nullable(Type.String()),
+        planTruncated: Type.Optional(Type.Boolean()),
+        adrTruncated: Type.Optional(Type.Boolean()),
+      }),
     })),
   }),
   runDefaults: runDefaultsBody,

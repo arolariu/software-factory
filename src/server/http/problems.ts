@@ -10,6 +10,7 @@ const problems = {
   CAPABILITY_UNAVAILABLE: [409, 'Capability unavailable'],
   CONNECTION_ACCOUNT_CONFLICT: [409, 'Connection account conflict'],
   COPILOT_REAUTH_REQUIRED: [409, 'Copilot reauthorization required'],
+  GRANT_REAUTH_REQUIRED: [409, 'Repository or Copilot reauthorization required'],
   COPILOT_REPO_IDENTITY_MISMATCH: [409, 'Copilot and repository identities differ'],
   ISSUE_CHANGED: [409, 'Issue has changed'],
   PR_REVISION_CHANGED: [409, 'Pull request revision has changed'],

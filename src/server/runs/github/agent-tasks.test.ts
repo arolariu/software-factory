@@ -146,7 +146,21 @@ it('reads at most 3 pages of tasks and 3 pages of pull requests', async () => {
     : Response.json({ tasks: [{ ...task, sessions: undefined, artifacts: [{ provider: 'github', type: 'pull', data: { id: 7015 } }] }] },
       next('/agents/repos/octo-org/widgets/tasks')));
   expect((await tasks.tasksSince('42', 0)).map(({ pullNumbers }) => pullNumbers)).toEqual([[], [], []]);
-  expect(fetcher).toHaveBeenCalledTimes(6);
+  expect(fetcher).toHaveBeenCalledTimes(9);
+});
+
+it('falls back to open pull requests when a numeric PR ID falls outside the 300 most recently created PRs', async () => {
+  const { fetcher, tasks } = agentTasks();
+  const next = { headers: { link: `<${api}/repos/octo-org/widgets/pulls?page=next>; rel="next"` } };
+  fetcher.mockImplementation(async (url) => {
+    const href = String(url);
+    if (href.includes('/agents/')) {
+      return Response.json({ ...task, artifacts: [{ provider: 'github', type: 'pull', data: { id: 9999, global_id: '' } }] });
+    }
+    if (href.includes('state=open')) return Response.json([{ id: 9999, number: 12 }]);
+    return Response.json([{ id: 1, number: 1 }], next);
+  });
+  expect(await tasks.task('task-old-open')).toMatchObject({ pullNumbers: [12] });
 });
 
 it('returns null for a missing task', async () => {

@@ -56,7 +56,7 @@ export interface MergeRunInput { requestId: string; method: MergeMethod; expecte
 export interface MergeRunResult { status: 'merged' | 'uncertain' }
 
 const accessLossProblem: Record<AccessLostCode, ApiFailure['code']> = {
-  REAUTH_REQUIRED: 'AUTH_REQUIRED',
+  REAUTH_REQUIRED: 'GRANT_REAUTH_REQUIRED',
   ACCESS_LOST: 'ACCESS_DENIED',
   ACCOUNT_CHANGED: 'ACCESS_UNVERIFIED',
   TARGET_GONE: 'NOT_FOUND',

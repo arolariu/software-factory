@@ -103,6 +103,7 @@
       const code = problemCode(error);
       if (confirming === 'merge') { confirming = null; confirmMergeSha = ''; }
       problem = code ? describeError(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
+      if (code === 'GRANT_REAUTH_REQUIRED') void loader.load();
     } finally {
       busy = false;
     }
@@ -692,6 +693,14 @@
                   </div>
                 </div>
                 <div class="md-preview">{@html safeMarkdown(livePullDocText(livePull, activeDoc))}</div>
+                {#if (activeDoc === 'plan' && livePull.documents.planTruncated) || (activeDoc === 'adr' && livePull.documents.adrTruncated)}
+                  <p class="pr-warn">
+                    Preview truncated at 64 KB.
+                    {#if detail.plan?.documents}
+                      <a href={activeDoc === 'adr' ? detail.plan.documents.adr : detail.plan.documents.plan} target="_blank" rel="noreferrer">Open full document on GitHub</a>
+                    {/if}
+                  </p>
+                {/if}
                 {#if livePull.files.length > 0}
                   <div class="pr-files">
                     <strong>{`Files in PR #${livePull.number} (${livePull.files.length}${livePull.filesComplete ? '' : '+'})`}</strong>

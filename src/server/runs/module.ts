@@ -68,7 +68,7 @@ export function createRuns(deps: {
   const clipDoc = (text: string | null) => text === null ? null : text.slice(0, maxLiveDocChars);
 
   type CachedFiles = { files: { path: string; previousPath: string | null }[]; complete: boolean };
-  type CachedDocs = { plan: string | null; adr: string | null };
+  type CachedDocs = { plan: string | null; adr: string | null; planTruncated: boolean; adrTruncated: boolean };
   const filesBySha = new Map<string, CachedFiles>();
   const docsBySha = new Map<string, CachedDocs>();
   const livePullCache = new Map<string, { at: number; value: ApiDto<'runPull'> }>();
@@ -81,8 +81,13 @@ export function createRuns(deps: {
     map.set(key, value);
   }
 
+  function clearRunCaches(runId: string) {
+    for (const key of livePullCache.keys()) if (key.includes(`:${runId}:`)) livePullCache.delete(key);
+    for (const key of filesBySha.keys()) if (key.startsWith(`${runId}:`)) filesBySha.delete(key);
+  }
+
   const pullAccessProblem: Record<AccessLostCode, ApiFailure['code']> = {
-    REAUTH_REQUIRED: 'AUTH_REQUIRED',
+    REAUTH_REQUIRED: 'GRANT_REAUTH_REQUIRED',
     ACCESS_LOST: 'ACCESS_DENIED',
     ACCOUNT_CHANGED: 'ACCESS_UNVERIFIED',
     TARGET_GONE: 'NOT_FOUND',
@@ -132,7 +137,8 @@ export function createRuns(deps: {
     async pull(requester, runId) {
       const run = visibleRun(requester, runId);
       if (run.pull === null) return { pull: null };
-      const cacheKey = `${requester.id}:${runId}:${run.connectionGeneration}`;
+      const storedPlanSha = store.revisions(runId).at(-1)?.headSha ?? '';
+      const cacheKey = `${requester.id}:${runId}:${run.connectionGeneration}:${storedPlanSha}`;
       const cached = livePullCache.get(cacheKey);
       if (cached && now() - cached.at < livePullTtlMs) return cached.value;
       const github = await openForLivePull(run);
@@ -140,8 +146,8 @@ export function createRuns(deps: {
       if (live === null) return { pull: null };
       const paths = documentPaths(run.parentIssueNumber);
       // Read plan preview documents at the stored revision's SHA so the preview matches what Approve launches.
-      const planSha = store.revisions(runId).at(-1)?.headSha ?? live.headSha;
-      const filesKey = `${runId}:${live.headSha}`;
+      const planSha = storedPlanSha || live.headSha;
+      const filesKey = `${runId}:${live.baseRef}:${live.headSha}`;
       const docsKey = `${runId}:${planSha}`;
       const cachedFiles = filesBySha.get(filesKey);
       const cachedDocs = docsBySha.get(docsKey);
@@ -156,7 +162,12 @@ export function createRuns(deps: {
           github.fileAt(paths.plan, planSha),
           github.fileAt(paths.adr, planSha),
         ]).then(([planDoc, adrDoc]) => {
-          const pair = { plan: clipDoc(planDoc), adr: clipDoc(adrDoc) };
+          const pair: CachedDocs = {
+            plan: clipDoc(planDoc),
+            adr: clipDoc(adrDoc),
+            planTruncated: planDoc !== null && planDoc.length > maxLiveDocChars,
+            adrTruncated: adrDoc !== null && adrDoc.length > maxLiveDocChars,
+          };
           cacheSet(docsBySha, docsKey, pair);
           return pair;
         }),
@@ -205,13 +216,13 @@ export function createRuns(deps: {
     },
     async refresh(requester, runId) {
       const run = visibleRun(requester, runId);
-      livePullCache.delete(`${requester.id}:${runId}:${run.connectionGeneration}`);
+      clearRunCaches(runId);
       if (!isTerminal(run.state)) await engine.refreshRun(runId);
       return reads.detail(requester, runId);
     },
     async merge(requester, runId, input) {
-      const run = visibleRun(requester, runId);
-      livePullCache.delete(`${requester.id}:${runId}:${run.connectionGeneration}`);
+      visibleRun(requester, runId);
+      clearRunCaches(runId);
       const outcome = await engine.mergeRun(requester.id, runId, input);
       return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
     },

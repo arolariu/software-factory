@@ -85,10 +85,14 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
     : row.role === 'implementer' ? ctx.run.implementer.model : ctx.run.reviewer.model;
   const providerPicked = (ctx.run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
   const resolvedModel = providerPicked && task.model ? task.model : undefined;
+  const switchedTask = row.sessionId !== null && row.sessionId !== task.id;
+  const usagePatch = measured
+    ? { usageSource: measured.source, usage: measured.usage }
+    : (switchedTask ? { usageSource: null, usage: null } : {});
   const record = (patch: SessionPatch) => ctx.store.updateSession(row.id, {
     sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
     ...(resolvedModel !== undefined && { model: resolvedModel }),
-    ...(measured && { usageSource: measured.source, usage: measured.usage }), ...patch,
+    ...usagePatch, ...patch,
   });
   if (busy.has(task.state)) {
     record({ readMarker: task.updatedAt });

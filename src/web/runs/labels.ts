@@ -11,6 +11,7 @@ const reasons = new Map(Object.entries({
   COPILOT_NOT_ASSIGNABLE: "Copilot can't be assigned issues in this repository.",
   COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
   COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
+  GRANT_REAUTH_REQUIRED: 'Reconnect your GitHub or Copilot authorization in Settings to continue.',
   CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
   CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
   MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",

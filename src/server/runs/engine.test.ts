@@ -994,7 +994,7 @@ it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck with
   expect(store.run(gh.id)?.state).toBe('ready_for_review');
   open.mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
   await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-auth', method: 'squash', expectedHeadSha: pull.headSha }))
-    .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    .rejects.toMatchObject({ code: 'GRANT_REAUTH_REQUIRED' });
   expect(store.run(gh.id)).toMatchObject({ state: 'needs_auth', attentionCode: 'REAUTH_REQUIRED' });
 
   // 4. Re-drafted PR after a failed merge gets a fresh per-request mark_ready effect and completes even if Stop races mid-merge

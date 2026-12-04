@@ -432,15 +432,17 @@ it('hydrates summary-only tasks from tasks.task(id) to capture usage and resolve
   clock.now += 60_000;
   const secondTask = ports.copilot.newTask(43, 'in_progress');
   task(secondTask).model = 'gpt-5.4';
+  task(secondTask).usage = { aiCredits: 4.2, premiumRequests: null };
   task(secondTask).hasSessionDetail = true;
   expect(await progress(reviewer.id)).toEqual({ kind: 'working' });
-  expect(row(reviewer.id).model).toBe('gpt-5.4');
+  expect(row(reviewer.id)).toMatchObject({ model: 'gpt-5.4', usage: { aiCredits: 4.2, premiumRequests: null } });
   clock.now += 30_000;
   const thirdTask = ports.copilot.newTask(43, 'in_progress');
   task(thirdTask).model = 'claude-opus-4.5';
+  task(thirdTask).usage = null;
   task(thirdTask).hasSessionDetail = true;
   expect(await progress(reviewer.id)).toEqual({ kind: 'working' });
-  expect(row(reviewer.id).model).toBe('claude-opus-4.5');
+  expect(row(reviewer.id)).toMatchObject({ model: 'claude-opus-4.5', usageSource: null, usage: null });
 });
 
 it("reads only the run's three most recently observed tasks again", async () => {
