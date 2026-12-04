@@ -37,6 +37,10 @@ flowchart LR
 - The intent of the issue is unknown, so an approved piece may not match it.
   Mitigation: the piece is small and changes no product code.
 
+## Revision note
+
+The requester reviewed this plan and asked for no changes to its content. This note only records that review.
+
 ## Pieces
 
 1. `confirm-run-flow`: record the outcome of the trial run in the pull request.
