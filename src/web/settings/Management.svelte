@@ -75,12 +75,19 @@
     });
   }
 
-  async function perform(action: () => Promise<void>) {
+  async function perform(action: () => Promise<void>, saving = false) {
     if (busy) return;
     busy = true;
     message = '';
     try { await action(); }
-    catch { if (!lifetime.signal.aborted) message = 'That action could not be completed. Check your session or try again.'; }
+    catch (error) {
+      if (lifetime.signal.aborted) return;
+      message = 'That action could not be completed. Check your session or try again.';
+      if (saving) {
+        console.error('Settings save failed', error);
+        shell.notifyToast({ kind: 'error', message });
+      }
+    }
     finally { busy = false; }
   }
 
@@ -184,7 +191,8 @@
         version: previous.version, repositoryEnabled: previous.repositoryEnabled, teamRuns: teamRunsMode,
       });
       showTeamRuns(settings);
-    });
+      shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
+    }, true);
   }
 
   function checkCatalog(accountId: string) {
@@ -228,7 +236,8 @@
         workMode: runWorkMode || null, plannerModel: plannerModel || null, implementerModel: implementerModel || null,
         reviewerModel: reviewerModel || null,
       }));
-    });
+      shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
+    }, true);
   }
 
   // Not through perform: the catalog takes a few seconds, and the rest of Settings stays usable meanwhile.
