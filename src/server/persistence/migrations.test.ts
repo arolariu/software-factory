@@ -318,3 +318,45 @@ it('migration 15 adds the conflict stage without changing existing run data or e
     db.close();
   }
 });
+
+it.each([
+  ['null', null],
+  ['empty', ''],
+  ['overlong', 'x'.repeat(201)],
+] as const)('holds an existing merge-ready GitHub run with a %s pull head in attention', (label, head) => {
+  const db = new SQLite(':memory:');
+  try {
+    db.pragma('foreign_keys = ON');
+    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
+      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip'];
+    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
+    db.exec(`
+      INSERT INTO users VALUES ('u1');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('r1','github','github.com','1','2','https://github.com/org/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+    `);
+    const pull = head === null ? { number: null, url: null, head: null } : { number: 33, url: 'https://github.com/o/r/pull/33', head };
+    db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+      repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+      parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+      pull_number,pull_url,pull_head_sha,state,next_poll_at,created_at,updated_at)
+      VALUES ('run-${label}','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','7',7,'Test',
+      'https://github.com/org/repo/issues/7','github_managed','gpt-5','auto','auto',0,?,?,?,'ready_for_review',1,1,1)`)
+      .run(pull.number, pull.url, pull.head);
+
+    migrate(db);
+
+    const runId = `run-${label}`;
+    expect(db.prepare("SELECT state,resume_state,attention_code FROM runs WHERE id=?").get(runId)).toEqual({
+      state: 'needs_attention', resume_state: 'ready_for_review', attention_code: 'PULL_HEAD_INVALID',
+    });
+    expect(db.prepare("SELECT run_id FROM run_conflict_stages WHERE run_id=?").get(runId)).toBeUndefined();
+    expect(db.prepare("SELECT label FROM run_activity WHERE run_id=? ORDER BY id").all(runId))
+      .toEqual([{ label: 'Needs attention: invalid pull head SHA' }]);
+  } finally {
+    db.close();
+  }
+});

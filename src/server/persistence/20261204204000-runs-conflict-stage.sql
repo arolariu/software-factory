@@ -80,6 +80,24 @@ CREATE TABLE run_conflict_stages (
   CHECK ((outcome = 'failed') = (problem_code IS NOT NULL))
 ) STRICT;
 
+UPDATE runs
+SET state = 'needs_attention',
+  resume_state = 'ready_for_review',
+  attention_code = 'PULL_HEAD_INVALID',
+  attention_note = 'The recorded pull-request head SHA is missing or invalid; verify the pull request before retrying.',
+  next_poll_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+  updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+WHERE state = 'ready_for_review'
+  AND work_mode = 'github_managed'
+  AND (pull_head_sha IS NULL OR length(pull_head_sha) NOT BETWEEN 1 AND 200);
+
+INSERT INTO run_activity (run_id, piece_id, kind, label, occurred_at)
+SELECT id, NULL, 'state', 'Needs attention: invalid pull head SHA', updated_at
+FROM runs
+WHERE state = 'needs_attention'
+  AND work_mode = 'github_managed'
+  AND attention_code = 'PULL_HEAD_INVALID';
+
 INSERT INTO run_conflict_stages
   (run_id, outcome, attempts, max_attempts, expected_base_sha, expected_head_sha,
     started_at, deadline_at, problem_code, updated_at)
@@ -90,7 +108,7 @@ SELECT id, 'running', 0, conflict_max_attempts, NULL, pull_head_sha,
 FROM runs
 WHERE state = 'ready_for_review'
   AND work_mode = 'github_managed'
-  AND pull_head_sha IS NOT NULL;
+  AND length(pull_head_sha) BETWEEN 1 AND 200;
 
 UPDATE runs
 SET state = 'resolving_conflicts',
@@ -98,11 +116,11 @@ SET state = 'resolving_conflicts',
   updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
 WHERE state = 'ready_for_review'
   AND work_mode = 'github_managed'
-  AND pull_head_sha IS NOT NULL;
+  AND length(pull_head_sha) BETWEEN 1 AND 200;
 
 INSERT INTO run_activity (run_id, piece_id, kind, label, occurred_at)
 SELECT id, NULL, 'state', 'Resolving conflicts', updated_at
 FROM runs
 WHERE state = 'resolving_conflicts'
   AND work_mode = 'github_managed'
-  AND pull_head_sha IS NOT NULL;
+  AND length(pull_head_sha) BETWEEN 1 AND 200;
