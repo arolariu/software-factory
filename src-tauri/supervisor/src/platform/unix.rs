@@ -6,7 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FORCE_GRACE: Duration = Duration::from_secs(1);
 const FORCE_PROOF_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -14,6 +13,7 @@ pub(crate) struct OwnedChild {
     child: Child,
     group: libc::pid_t,
     finished: bool,
+    force_requested: bool,
 }
 
 impl OwnedChild {
@@ -33,6 +33,7 @@ impl OwnedChild {
             child,
             group,
             finished: false,
+            force_requested: false,
         })
     }
 
@@ -50,21 +51,18 @@ impl OwnedChild {
         }
 
         let deadline = Instant::now() + timeout;
-        let terminate_at = deadline
-            .checked_sub(FORCE_GRACE)
-            .unwrap_or_else(Instant::now);
-        let mut termination_requested = false;
+        let mut leader_status = None;
         loop {
-            if leader_exited(self.group)? {
-                return self.finish(deadline);
+            if leader_status.is_none() && leader_exited(self.group)? {
+                leader_status = Some(self.child.wait()?);
             }
-
-            let now = Instant::now();
-            if !termination_requested && now >= terminate_at {
-                signal_group(self.group, libc::SIGTERM)?;
-                termination_requested = true;
+            if let Some(status) = leader_status
+                && !group_exists(self.group)?
+            {
+                self.finished = true;
+                return Ok(status);
             }
-            if now >= deadline {
+            if Instant::now() >= deadline {
                 return self.force_stop_tree();
             }
             thread::sleep(POLL_INTERVAL);
@@ -72,40 +70,16 @@ impl OwnedChild {
     }
 
     pub(crate) fn force_stop_tree(&mut self) -> io::Result<ExitStatus> {
-        if leader_exited(self.group)? {
-            return self.finish(Instant::now() + FORCE_PROOF_TIMEOUT);
+        if self.finished {
+            return self.child.wait();
         }
 
-        signal_group(self.group, libc::SIGTERM)?;
-        let deadline = Instant::now() + FORCE_PROOF_TIMEOUT;
-        loop {
-            if leader_exited(self.group)? {
-                return self.finish(deadline);
-            }
-            if Instant::now() >= deadline {
-                signal_group(self.group, libc::SIGKILL)?;
-                return self.finish(Instant::now() + FORCE_PROOF_TIMEOUT);
-            }
-            thread::sleep(POLL_INTERVAL);
+        if !self.force_requested {
+            signal_group(self.group, libc::SIGKILL)?;
+            self.force_requested = true;
         }
-    }
-
-    fn finish(&mut self, deadline: Instant) -> io::Result<ExitStatus> {
         let status = self.child.wait()?;
-        // The guardian can exit before descendants that share its process group.
-        if group_exists(self.group) {
-            signal_group(self.group, libc::SIGTERM)?;
-            let grace_deadline = std::cmp::min(
-                deadline,
-                Instant::now()
-                    .checked_add(FORCE_GRACE)
-                    .unwrap_or_else(Instant::now),
-            );
-            if wait_for_group_to_disappear(self.group, grace_deadline).is_err() {
-                signal_group(self.group, libc::SIGKILL)?;
-                wait_for_group_to_disappear(self.group, Instant::now() + FORCE_PROOF_TIMEOUT)?;
-            }
-        }
+        wait_for_group_to_disappear(self.group, Instant::now() + FORCE_PROOF_TIMEOUT)?;
         self.finished = true;
         Ok(status)
     }
@@ -120,16 +94,22 @@ impl Drop for OwnedChild {
 }
 
 fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
-    let result = unsafe { libc::kill(-group, signal) };
-    if result == 0 || last_error() == libc::ESRCH {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    loop {
+        let result = unsafe { libc::kill(-group, signal) };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error().unwrap_or(0) {
+            libc::ESRCH => return Ok(()),
+            libc::EINTR => continue,
+            _ => return Err(error),
+        }
     }
 }
 
 fn leader_exited(group: libc::pid_t) -> io::Result<bool> {
-    // WNOWAIT keeps the guardian's PID and group identity reserved until cleanup is settled.
+    // WNOWAIT lets cleanup observe exit without reaping the guardian during the poll.
     let mut status = 0;
     loop {
         let result =
@@ -148,7 +128,7 @@ fn leader_exited(group: libc::pid_t) -> io::Result<bool> {
 }
 
 fn wait_for_group_to_disappear(group: libc::pid_t, deadline: Instant) -> io::Result<()> {
-    while group_exists(group) {
+    while group_exists(group)? {
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -160,9 +140,19 @@ fn wait_for_group_to_disappear(group: libc::pid_t, deadline: Instant) -> io::Res
     Ok(())
 }
 
-fn group_exists(group: libc::pid_t) -> bool {
-    let result = unsafe { libc::kill(-group, 0) };
-    result == 0 || last_error() != libc::ESRCH
+fn group_exists(group: libc::pid_t) -> io::Result<bool> {
+    loop {
+        let result = unsafe { libc::kill(-group, 0) };
+        if result == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error().unwrap_or(0) {
+            libc::ESRCH => return Ok(false),
+            libc::EINTR => continue,
+            _ => return Err(error),
+        }
+    }
 }
 
 fn last_error() -> libc::c_int {

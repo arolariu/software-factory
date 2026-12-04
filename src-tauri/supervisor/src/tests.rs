@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use super::{
     Sidecar,
     guardian::{GuardianOptions, run},
@@ -313,6 +316,43 @@ fn process_identity(root: &Path, name: &str) -> (libc::pid_t, libc::pid_t) {
     )
 }
 
+#[cfg(unix)]
+static TERM_MARKER_FD: AtomicI32 = AtomicI32::new(-1);
+
+#[cfg(unix)]
+extern "C" fn record_sigterm(_: libc::c_int) {
+    let descriptor = TERM_MARKER_FD.load(Ordering::Relaxed);
+    if descriptor >= 0 {
+        let marker = b"T";
+        let _ = unsafe { libc::write(descriptor, marker.as_ptr().cast(), marker.len()) };
+    }
+}
+
+#[cfg(unix)]
+fn signal_process(process: libc::pid_t, signal: libc::c_int) {
+    assert_eq!(unsafe { libc::kill(process, signal) }, 0);
+}
+
+#[cfg(unix)]
+fn process_exists(process: libc::pid_t) -> bool {
+    let result = unsafe { libc::kill(process, 0) };
+    if result == 0 {
+        return true;
+    }
+    let error = io::Error::last_os_error().raw_os_error().unwrap();
+    assert!(matches!(error, libc::ESRCH | libc::EPERM));
+    error == libc::EPERM
+}
+
+#[cfg(unix)]
+fn wait_for_process_exit(process: libc::pid_t) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while process_exists(process) {
+        assert!(Instant::now() < deadline, "process {process} did not exit");
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 fn guardian_fixture(root: &Path) -> Command {
     let mut fixture = test_fixture("tests::guardian_process_fixture");
     fixture
@@ -448,6 +488,55 @@ fn guardian_and_node_share_owned_process_group() {
     assert_eq!(guardian.1, node.1);
 }
 
+#[cfg(unix)]
+#[test]
+fn stop_tree_kills_term_ignoring_descendant_after_leader_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let lock = InstanceLock::acquire(data.path()).unwrap();
+    let mut command = guardian_fixture(root.path());
+    command.env("FACTORY_TEST_DESCENDANT_IGNORES_TERM", "1");
+    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+
+    read_line_marker(&mut output, "guardian ");
+    let mut control = owned.take_stdin().unwrap();
+    control.write_all(&[8; 64]).unwrap();
+    control.flush().unwrap();
+    read_line_marker(&mut output, "ready ");
+    let (node_port, descendant_port) = tree_ports(root.path());
+    let guardian = process_identity(root.path(), "guardian-process");
+    let node = process_identity(root.path(), "node-process");
+    let descendant = process_identity(root.path(), "descendant-process");
+    assert_eq!(guardian.0, guardian.1);
+    assert_eq!(guardian.1, node.1);
+    assert_eq!(guardian.1, descendant.1);
+
+    signal_process(node.0, libc::SIGTERM);
+    drop(control);
+    wait_for_process_exit(node.0);
+    assert!(process_exists(descendant.0));
+    TcpStream::connect((Ipv4Addr::LOCALHOST, descendant_port)).unwrap();
+
+    assert!(
+        owned
+            .stop_tree(Duration::from_millis(250))
+            .unwrap()
+            .success()
+    );
+    listener_closes(node_port);
+    listener_closes(descendant_port);
+    wait_for_process_exit(descendant.0);
+    assert_eq!(
+        fs::metadata(root.path().join("descendant-term"))
+            .unwrap()
+            .len(),
+        0
+    );
+    drop(lock);
+    assert!(InstanceLock::acquire(data.path()).is_ok());
+}
+
 #[test]
 fn forced_supervisor_exit_kills_guardian_descendants() {
     let root = tempfile::tempdir().unwrap();
@@ -533,7 +622,14 @@ fn guardian_node_fixture() {
     write_process_identity(&root, "node-process");
     fs::write(root.join("node-started"), b"started").unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let mut descendant = test_fixture("tests::descendant_listener_fixture")
+    let mut descendant_command = if env::var_os("FACTORY_TEST_DESCENDANT_IGNORES_TERM").is_some() {
+        test_fixture("tests::term_ignoring_descendant_fixture")
+    } else {
+        test_fixture("tests::descendant_listener_fixture")
+    };
+    #[cfg(unix)]
+    descendant_command.env("FACTORY_TEST_GUARDIAN_ROOT", &root);
+    let mut descendant = descendant_command
         .spawn()
         .expect("could not start real descendant listener fixture");
     let descendant_port = read_marker(&mut descendant, "listening ")
@@ -553,6 +649,37 @@ fn guardian_node_fixture() {
     } else {
         thread::sleep(Duration::from_secs(30));
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "subprocess fixture for the process-group cleanup test"]
+fn term_ignoring_descendant_fixture() {
+    use std::os::fd::AsRawFd;
+
+    let Some(root) = env::var_os("FACTORY_TEST_GUARDIAN_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let marker = fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(root.join("descendant-term"))
+        .unwrap();
+    TERM_MARKER_FD.store(marker.as_raw_fd(), Ordering::Relaxed);
+    let previous = unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            record_sigterm as *const () as libc::sighandler_t,
+        )
+    };
+    assert_ne!(previous, libc::SIG_ERR);
+    write_process_identity(&root, "descendant-process");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    println!("listening {}", listener.local_addr().unwrap().port());
+    io::stdout().flush().unwrap();
+    thread::sleep(Duration::from_secs(30));
 }
 
 #[test]

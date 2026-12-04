@@ -450,11 +450,8 @@ mod platform {
         }
 
         fn force_stop_inherited_group(&mut self) -> io::Result<()> {
-            // This failure path intentionally terminates the guardian with its unresponsive Node tree.
-            signal_group(self.group, libc::SIGTERM)?;
-            thread::sleep(FORCE_GRACE);
-            signal_group(self.group, libc::SIGKILL)?;
-            Ok(())
+            // The supervisor proves group disappearance after this atomic forced shutdown.
+            signal_group(self.group, libc::SIGKILL)
         }
     }
 
