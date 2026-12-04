@@ -518,3 +518,93 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   await page.getByRole('tab', { name: /Plan/ }).click();
   await expect.element(page.getByRole('region', { name: 'Plan revisions' }).getByText('Split retry scheduler and telemetry.')).toBeVisible();
 });
+
+it('supports retrying a failed piece with additional context, skipping a failed piece, grouping checks, and rendering Mermaid diagrams', async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  const failedDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    pieces: [
+      {
+        ...sampleDetail.pieces[0]!,
+        id: 'p1', ordinal: 1, title: 'Publish verified installer', state: 'implementing', blocker: 'implementer_failed',
+        label: 'The implementer failed', blockerNote: 'Copilot made no changes',
+        actions: { retryPiece: ok, retryReview: off, skipPiece: ok },
+      },
+      {
+        ...sampleDetail.pieces[1]!,
+        id: 'p2', ordinal: 2, title: 'Skipped piece', state: 'skipped', blocker: null, label: null,
+        actions: { retryPiece: off, retryReview: off, skipPiece: off },
+      },
+    ],
+    pendingItems: [{
+      id: 'rp-1', kind: 'action', type: 'retry_piece', label: 'Retry piece',
+      detail: 'Piece 1 · Publish verified installer', pieceId: 'p1', pieceOrdinal: 1,
+      since: '2026-12-03T12:00:00.000Z', actionLabel: 'Retry piece', externalUrl: null,
+    }],
+    attention: { code: 'PIECES_BLOCKED', note: null },
+  };
+  const livePullWithMermaid = {
+    pull: {
+      number: 84, url: 'https://github.com/contoso/catalog-api/pull/84', title: 'Add desktop installer',
+      state: 'open', draft: true, merged: false, mergeable: true, mergeableState: 'clean',
+      headRef: 'copilot/issue-43', baseRef: 'main', headSha: 'a41c9e2123456',
+      additions: 120, deletions: 8, changedFiles: 3,
+      files: [{ path: 'docs/plans/issue-43/plan.md', previousPath: null }],
+      filesComplete: true,
+      checks: {
+        passed: 3, failed: 1, pending: 1, total: 5,
+        items: [
+          { name: 'copilot', status: 'completed', conclusion: 'success', url: 'https://github.com/contoso/catalog-api/runs/1' },
+          { name: 'copilot', status: 'completed', conclusion: 'success', url: 'https://github.com/contoso/catalog-api/runs/2' },
+          { name: 'ci / docs', status: 'completed', conclusion: 'skipped', url: null },
+          { name: 'ci / lint', status: 'queued', conclusion: null, url: null },
+          { name: 'ci / build', status: 'completed', conclusion: 'failure', url: 'https://github.com/contoso/catalog-api/runs/3' },
+        ],
+      },
+      documents: {
+        plan: '## Architecture\n\n```mermaid\nflowchart LR\n  A[Owner] --> B[Factory]\n```',
+        adr: null, planTruncated: false, adrTruncated: false,
+      },
+    },
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json(livePullWithMermaid);
+    if (init?.method === 'POST') {
+      posts.push({ url, body: JSON.parse(String(init.body)) });
+      return Response.json({ operationId: 'op-act' }, { status: 202 });
+    }
+    return Response.json(failedDetail);
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Copilot made no changes').first()).toBeVisible();
+  await expect.element(page.getByText('×2')).toBeVisible();
+  await expect.element(page.getByText('ci / build')).toBeVisible();
+
+  // Retry piece with additional guidance
+  await page.getByLabelText(/Additional context for Copilot/).fill('Skip code signing and only update docs/desktop.md');
+  await page.getByRole('button', { name: 'Retry piece', exact: true }).first().click();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0]?.body).toMatchObject({
+    action: 'retry_piece', pieceId: 'p1', guidance: 'Skip code signing and only update docs/desktop.md',
+  });
+  await expect.element(page.getByRole('status')).toHaveTextContent('Retrying piece 1 with your guidance.');
+
+  // Skip button in the Pieces table opens confirmation in the recovery card and supports cancel
+  await page.getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect.element(page.getByText(/Skip piece 1\?/)).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  // Skip piece from recovery card confirms and posts skip_piece
+  await page.getByRole('button', { name: 'Skip piece', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm skip', exact: true }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]?.body).toMatchObject({ action: 'skip_piece', pieceId: 'p1' });
+
+  // Plan tab renders the Mermaid diagram as an SVG
+  await page.getByRole('tab', { name: /Plan/ }).click();
+  await expect.element(page.getByRole('img', { name: 'Rendered Mermaid diagram' })).toBeVisible();
+});

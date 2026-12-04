@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
-  import { safeMarkdown } from '../markdown.js';
   import { accessProblem, problemCode, requestVersion } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
   import { icons } from '../shell/icons.js';
@@ -14,9 +14,9 @@
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
   import {
-    activePieceProgress, availableDocs, buildStations, livePullDocText, mergeabilityText, mergeHeadSha, mergeSummaryText,
-    pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats, revisionDiff, revisionsOf, roleCostBreakdown,
-    sortSessionsForRun, type LivePull, type Piece,
+    activePieceProgress, availableDocs, buildStations, checkBadgeFamily, groupPullChecks, livePullDocText,
+    mergeabilityText, mergeHeadSha, mergeSummaryText, pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats,
+    revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type LivePull, type Piece,
   } from './run-detail-model.js';
 
   const { runId }: { runId: string } = $props();
@@ -45,6 +45,8 @@
   let problem = $state('');
   let requestingChanges = $state(false);
   let feedback = $state('');
+  let retryGuidanceByPiece = $state<Record<string, string>>({});
+  let confirmingSkipPieceId = $state<string | null>(null);
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
   let confirmMergeSha = $state('');
   const pullReads = requestVersion();
@@ -94,6 +96,7 @@
       notice = typeof okMessage === 'function' ? okMessage(result) : okMessage;
       requestingChanges = false;
       feedback = '';
+      confirmingSkipPieceId = null;
       confirming = null;
       confirmMergeSha = '';
       await loader.load();
@@ -134,9 +137,27 @@
       action === 'retry_planning' ? 'Retrying planning.' : 'Rechecking GitHub status.');
   }
 
-  function pieceCommand(action: 'retry_piece' | 'retry_review', piece: Piece) {
+  function pieceCommand(action: 'retry_piece' | 'retry_review' | 'skip_piece', piece: Piece, rawGuidance?: string) {
+    if (action === 'retry_piece') {
+      const guidance = (rawGuidance ?? retryGuidanceByPiece[piece.id] ?? '').trim();
+      const body = guidance
+        ? { requestId: crypto.randomUUID(), action, pieceId: piece.id, guidance }
+        : { requestId: crypto.randomUUID(), action, pieceId: piece.id };
+      void send(() => runAction(runId, body, loader.signal), () => {
+        retryGuidanceByPiece = { ...retryGuidanceByPiece, [piece.id]: '' };
+        return guidance
+          ? `Retrying piece ${piece.ordinal} with your guidance.`
+          : `Retrying piece ${piece.ordinal}.`;
+      });
+      return;
+    }
+    if (action === 'skip_piece') {
+      void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal),
+        `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`);
+      return;
+    }
     void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal),
-      action === 'retry_piece' ? `Retrying piece ${piece.ordinal}.` : `Retrying review of piece ${piece.ordinal}.`);
+      `Retrying review of piece ${piece.ordinal}.`);
   }
 
   function confirmStop() {
@@ -390,6 +411,55 @@
                 {/if}
               {/if}
             </article>
+          {:else if item.type === 'retry_piece' && item.pieceId}
+            {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
+            <article id={`pending-${item.id}`} class="sheet pending-card roomy recovery-card" data-kind={item.kind}>
+              <div class="pending-top">
+                <div class="pending-body">
+                  <div class="pending-meta">
+                    <StatusChip status={{ family: 'failed', label: targetPiece?.label ?? item.label }} />
+                    <strong class="recovery-title">{item.detail}</strong>
+                    <span class="muted">·</span>
+                    <span class="muted"><When at={item.since} ago /></span>
+                  </div>
+                  {#if targetPiece?.blockerNote}
+                    <p class="recovery-reason">{targetPiece.blockerNote}</p>
+                  {/if}
+                </div>
+              </div>
+              {#if targetPiece && targetPiece.actions.retryPiece.available}
+                {#if confirmingSkipPieceId === targetPiece.id}
+                  <div class="inline-confirm">
+                    <p>{`Skip piece ${targetPiece.ordinal}? Software Factory marks this piece skipped and moves the run forward without implementing it.`}</p>
+                    <div class="inline-actions">
+                      <button type="button" class="danger-solid" onclick={() => pieceCommand('skip_piece', targetPiece)} disabled={busy}>Confirm skip</button>
+                      <button type="button" onclick={() => { confirmingSkipPieceId = null; }} disabled={busy}>Cancel</button>
+                    </div>
+                  </div>
+                {:else}
+                  <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); pieceCommand('retry_piece', targetPiece); }}>
+                    <label class="guidance-label" for={`${uid}-guidance-${targetPiece.id}`}>
+                      Additional context for Copilot <span class="muted">(optional)</span>
+                    </label>
+                    <textarea
+                      id={`${uid}-guidance-${targetPiece.id}`}
+                      rows="2"
+                      maxlength="4000"
+                      value={retryGuidanceByPiece[targetPiece.id] ?? ''}
+                      oninput={(e) => { retryGuidanceByPiece = { ...retryGuidanceByPiece, [targetPiece.id]: e.currentTarget.value }; }}
+                      placeholder="Tell Copilot what to fix, focus on, or do differently on this retry…"
+                      disabled={busy}
+                    ></textarea>
+                    <div class="inline-actions">
+                      <button type="submit" class="primary" disabled={busy}>Retry piece</button>
+                      {#if targetPiece.actions.skipPiece?.available}
+                        <button type="button" class="danger-action" onclick={() => { confirmingSkipPieceId = targetPiece.id; }} disabled={busy}>Skip piece</button>
+                      {/if}
+                    </div>
+                  </form>
+                {/if}
+              {/if}
+            </article>
           {:else}
             <article id={`pending-${item.id}`} class="sheet pending-card" data-kind={item.kind}>
               <div class="pending-body">
@@ -397,7 +467,9 @@
                   <StatusChip status={{ family: pendingFamily(item.kind), label: item.label }} />
                   <span class="muted">{`${item.detail} · `}</span><When at={item.since} ago />
                 </div>
-                <p class="pending-copy">{pendingCopy(item, detail.attention?.note ?? null)}</p>
+                {#if pendingCopy(item, detail.attention?.note ?? null) !== item.detail}
+                  <p class="pending-copy">{pendingCopy(item, detail.attention?.note ?? null)}</p>
+                {/if}
               </div>
               <div class="pending-action">
                 {#if item.externalUrl}
@@ -409,11 +481,6 @@
                   <button type="button" onclick={() => runCommand('retry_planning')} disabled={busy}>Retry planning</button>
                 {:else if item.type === 'recheck' && detail.actions.recheck.available}
                   <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
-                {:else if item.type === 'retry_piece' && item.pieceId}
-                  {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
-                  {#if targetPiece?.actions.retryPiece.available}
-                    <button type="button" onclick={() => pieceCommand('retry_piece', targetPiece)} disabled={busy}>Retry piece</button>
-                  {/if}
                 {:else if item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
                   {#if targetPiece?.actions.retryReview.available}
@@ -511,7 +578,12 @@
                         <td class="nowrap">{pieceCreditsText(detail.sessions, piece.id)}</td>
                         <td class="nowrap">
                           {#if piece.actions.retryPiece.available}
-                            <button type="button" onclick={() => pieceCommand('retry_piece', piece)} disabled={busy}>Retry piece</button>
+                            <div class="inline-actions">
+                              <button type="button" onclick={() => pieceCommand('retry_piece', piece)} disabled={busy}>Retry piece</button>
+                              {#if piece.actions.skipPiece?.available}
+                                <button type="button" class="danger-action" onclick={() => { confirmingSkipPieceId = piece.id; }} disabled={busy}>Skip</button>
+                              {/if}
+                            </div>
                           {:else if piece.actions.retryReview.available}
                             <button type="button" onclick={() => pieceCommand('retry_review', piece)} disabled={busy}>Retry review</button>
                           {:else if piece.pr}
@@ -580,16 +652,20 @@
           </section>
 
           {#if livePull && livePull.checks.items.length > 0}
+            {@const groupedChecks = groupPullChecks(livePull.checks.items)}
             <section class="sheet" aria-label="Pull request checks">
               <div class="card-head">
                 <h2>{`Pull request checks (${livePull.checks.passed}/${livePull.checks.total})`}</h2>
-                <span class="muted">{`${livePull.headRef} · ${livePull.headSha.slice(0, 7)}`}</span>
+                <span class="mono muted">{`${livePull.headRef} · ${livePull.headSha.slice(0, 7)}`}</span>
               </div>
-              <ul class="checks-list">
-                {#each livePull.checks.items as check, idx (`${check.name}:${idx}`)}
+              <ul class="checks-list" data-numeric>
+                {#each groupedChecks as check, idx (`${check.name}:${idx}`)}
                   <li>
-                    <span class="check-name">{check.name}</span>
-                    <span class="chip">{check.conclusion ?? check.status}</span>
+                    <span class="check-name">
+                      {check.name}
+                      {#if check.count > 1}<span class="check-repeat muted">{`×${check.count}`}</span>{/if}
+                    </span>
+                    <StatusChip status={{ family: checkBadgeFamily(check.status, check.conclusion), label: check.conclusion ?? check.status }} />
                     {#if check.url}
                       <a href={check.url} target="_blank" rel="noreferrer">Details</a>
                     {/if}
@@ -692,7 +768,7 @@
                     {/each}
                   </div>
                 </div>
-                <div class="md-preview">{@html safeMarkdown(livePullDocText(livePull, activeDoc))}</div>
+                <div class="md-preview"><MarkdownPreview markdown={livePullDocText(livePull, activeDoc)} /></div>
                 {#if (activeDoc === 'plan' && livePull.documents.planTruncated) || (activeDoc === 'adr' && livePull.documents.adrTruncated)}
                   <p class="pr-warn">
                     Preview truncated at 64 KB.
@@ -946,6 +1022,11 @@
   }
   .pending-card[data-kind='decision'] { background: var(--amber-fill); border-color: var(--amber-mark); }
   .pending-card[data-kind='action'] { border-color: var(--stroke); }
+  .recovery-card { background: color-mix(in srgb, var(--red-fill) 32%, var(--surface)); border-color: color-mix(in srgb, var(--red-ink) 45%, var(--line)); }
+  .recovery-title { color: var(--ink); font-weight: 650; }
+  .recovery-reason { margin: 2px 0 0; color: var(--red-ink); font-size: var(--text-body); font-weight: 500; }
+  .guidance-label { font-size: var(--text-label); font-weight: 650; color: var(--ink); }
+  .check-repeat { margin-inline-start: 6px; font-weight: 500; font-size: var(--text-label); }
   .pending-card.roomy { display: grid; justify-content: stretch; }
   .pending-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
   .doc-links { display: flex; gap: var(--space-2); }
@@ -1021,9 +1102,9 @@
   }
   .checks-list li:first-child { border-block-start: 0; }
   .check-name { font-weight: 600; color: var(--ink); flex: 1 1 180px; }
-  .plan-docs { display: grid; gap: var(--space-3); }
+  .plan-docs { display: grid; grid-template-columns: minmax(0, 1fr); min-inline-size: 0; gap: var(--space-3); }
   .docs-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-  .md-preview { font-size: var(--text-body); line-height: 1.55; color: var(--ink); overflow-x: auto; }
+  .md-preview { min-inline-size: 0; font-size: var(--text-body); line-height: 1.55; color: var(--ink); }
   .md-preview :global(h1), .md-preview :global(h2), .md-preview :global(h3) { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-section); }
   .md-preview :global(pre) { padding: var(--space-3); border-radius: var(--radius); background: var(--quiet); overflow-x: auto; font-size: var(--text-label); }
   .pr-files { display: grid; gap: var(--space-1); padding-block-start: var(--space-3); border-block-start: 1px solid var(--line); }

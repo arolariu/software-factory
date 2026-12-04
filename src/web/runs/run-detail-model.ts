@@ -73,6 +73,46 @@ export function revisionsOf(detail: RunDetail): readonly Revision[] {
   return detail.plan ? [{ ...detail.plan, decidedAt: null, createdAt: detail.run.updatedAt }] : [];
 }
 
+export interface GroupedCheck {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url: string | null;
+  count: number;
+}
+
+const passConclusions = new Set(['success', 'neutral', 'skipped']);
+
+export function groupPullChecks(items: readonly LivePull['checks']['items'][number][]): GroupedCheck[] {
+  const out: GroupedCheck[] = [];
+  const passedByKey = new Map<string, GroupedCheck>();
+  for (const item of items) {
+    const isPassed = item.conclusion !== null && passConclusions.has(item.conclusion);
+    if (isPassed) {
+      const key = `${item.name}::${item.conclusion}`;
+      const existing = passedByKey.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (item.url) existing.url = item.url;
+        continue;
+      }
+      const entry: GroupedCheck = { name: item.name, status: item.status, conclusion: item.conclusion, url: item.url, count: 1 };
+      passedByKey.set(key, entry);
+      out.push(entry);
+    } else {
+      out.push({ name: item.name, status: item.status, conclusion: item.conclusion, url: item.url, count: 1 });
+    }
+  }
+  return out;
+}
+
+export function checkBadgeFamily(status: string, conclusion: string | null): 'ready' | 'failed' | 'working' | 'waiting' {
+  if (conclusion === 'success') return 'ready';
+  if (conclusion === 'failure' || conclusion === 'timed_out' || conclusion === 'cancelled' || conclusion === 'action_required') return 'failed';
+  if (conclusion === 'neutral' || conclusion === 'skipped') return 'waiting';
+  return status === 'in_progress' || status === 'queued' || status === 'pending' ? 'working' : 'waiting';
+}
+
 export function buildStations(
   detail: RunDetail,
   revisions: readonly Revision[],
@@ -80,16 +120,17 @@ export function buildStations(
   livePull: LivePull | null = null,
 ): Station[] {
   const { run, pieces, plan, pull } = detail;
+  const settled = (state: string) => state === 'ready' || state === 'merged' || state === 'skipped';
   const activePiece = pieces.find((p) => p.state === 'implementing' || p.state === 'in_review' || p.state === 'revising')
     ?? pieces.find((p) => p.blocker !== null)
-    ?? pieces.find((p) => p.state !== 'ready' && p.state !== 'merged');
+    ?? pieces.find((p) => !settled(p.state));
   const approved = revisions.find((rev) => rev.decision === 'approve');
   const anyDecision = pending.some((item) => item.kind === 'decision');
   const prLabel = pullStatus(run.state, detail.attention?.code ?? null).toLowerCase();
 
   const planDone = revisions.length > 0 && run.state !== 'planning';
   const approveDone = Boolean(approved);
-  const buildDone = pieces.length > 0 && pieces.every((p) => p.state === 'ready' || p.state === 'merged');
+  const buildDone = pieces.length > 0 && pieces.every((p) => settled(p.state));
   const mergeDone = run.state === 'completed';
 
   const planState: StationState = planDone ? 'done'
@@ -229,7 +270,7 @@ export function revisionDiff(prev: Revision, next: Revision) {
 
 export function activePieceProgress(pieces: readonly Piece[]): { label: string; round: string } {
   if (pieces.length === 0) return { label: '—', round: '—' };
-  const current = pieces.find((p) => p.state !== 'ready' && p.state !== 'merged') ?? pieces.at(-1)!;
+  const current = pieces.find((p) => p.state !== 'ready' && p.state !== 'merged' && p.state !== 'skipped') ?? pieces.at(-1)!;
   return { label: `${current.ordinal} of ${pieces.length}`, round: `${current.round} of 2 used` };
 }
 

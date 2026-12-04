@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
-  import { safeMarkdown, sanitizeHtml } from '../markdown.js';
+  import { sanitizeHtml } from '../markdown.js';
   import { readPortal, requestVersion } from '../portal-read.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import RunLaunch from '../runs/RunLaunch.svelte';
@@ -194,10 +195,6 @@
     } finally {
       loadingMore = false;
     }
-  }
-
-  function renderBody(body: ApiDto<'issue'>['description']): string {
-    return body.format === 'markdown' ? safeMarkdown(body.content) : sanitizeHtml(body.content);
   }
 
   function switchState(next: 'open' | 'closed') {
@@ -418,8 +415,10 @@
                           {#if detail.description.content.trim()}
                             {#if detail.description.format === 'text'}
                               <p class="pre-body">{detail.description.content}</p>
+                            {:else if detail.description.format === 'markdown'}
+                              <div class="md-body"><MarkdownPreview markdown={detail.description.content} /></div>
                             {:else}
-                              <div class="md-body">{@html renderBody(detail.description)}</div>
+                              <div class="md-body">{@html sanitizeHtml(detail.description.content)}</div>
                             {/if}
                           {:else}
                             <p class="muted">No description provided.</p>

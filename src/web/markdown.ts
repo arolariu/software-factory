@@ -1,14 +1,64 @@
 import DOMPurify from 'dompurify';
-import { marked } from 'marked';
+import { marked, type Token } from 'marked';
+
+export type MarkdownSegment =
+  | { kind: 'html'; html: string }
+  | { kind: 'mermaid'; source: string };
+
+const mermaidHeader = /^\s*(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|gitGraph|mindmap|timeline|journey|quadrantChart|requirementDiagram|C4Context|C4Container|C4Component|C4Deployment|block-beta|architecture-beta|xychart-beta)\b/;
+
+function isMermaidFence(token: Token): token is Token & { type: 'code'; text: string; lang?: string } {
+  if (token.type !== 'code' || typeof token.text !== 'string') return false;
+  const lang = typeof token.lang === 'string' ? token.lang.trim().toLowerCase() : '';
+  return lang === 'mermaid' || (lang === '' && mermaidHeader.test(token.text));
+}
 
 // Provider and skill text is untrusted, so only plain structure and http(s) links survive.
 export function sanitizeHtml(html: string): string {
   return DOMPurify.sanitize(html, {
-    ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td'],
+    ALLOWED_TAGS: [
+      'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'del', 'sup', 'sub',
+      'p', 'br', 'strong', 'em', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'a',
+      'table', 'thead', 'tbody', 'tr', 'th', 'td',
+    ],
     ALLOWED_ATTR: ['href', 'title'], ALLOWED_URI_REGEXP: /^https?:\/\//i, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+  });
+}
+
+export function sanitizeSvg(svg: string): string {
+  return DOMPurify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'foreignObject'],
+    FORBID_ATTR: ['onload', 'onerror', 'onclick', 'onmouseover', 'onfocus'],
   });
 }
 
 export function safeMarkdown(markdown: string): string {
   return sanitizeHtml(marked.parse(markdown, { async: false }));
+}
+
+// Splits markdown into sanitized HTML chunks and raw Mermaid sources so diagrams render safely without
+// exposing arbitrary class names or HTML from untrusted provider text.
+export function splitMarkdownSegments(markdown: string): MarkdownSegment[] {
+  const tokens = marked.lexer(markdown);
+  const segments: MarkdownSegment[] = [];
+  let buffer: Token[] = [];
+  const flush = () => {
+    if (buffer.length === 0) return;
+    const list = Object.assign([...buffer], { links: tokens.links });
+    const html = sanitizeHtml(marked.parser(list));
+    if (html.trim()) segments.push({ kind: 'html', html });
+    buffer = [];
+  };
+  for (const token of tokens) {
+    if (isMermaidFence(token)) {
+      flush();
+      const source = token.text.trim();
+      if (source) segments.push({ kind: 'mermaid', source });
+    } else {
+      buffer.push(token);
+    }
+  }
+  flush();
+  return segments;
 }
