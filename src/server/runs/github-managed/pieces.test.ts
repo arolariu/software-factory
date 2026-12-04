@@ -397,6 +397,24 @@ it('honors provider backoff for deferred API review requests without exceeding t
   expect(current().nextPollAt).toBe(startedAt + copilotReviewWaitMs);
 });
 
+it('honors observation backoff without exceeding the API review timeout', async () => {
+  const { clock, ports, tick, current, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: ports.state.pulls[0]!.headSha, providerRef: 'RR_observe', state: 'pending', findings: [],
+    });
+    return { status: 'pending', providerRef: 'RR_observe' };
+  });
+  await tick();
+  const startedAt = clock.now;
+  clock.now = startedAt + copilotReviewWaitMs - 45_000;
+  vi.spyOn(ports.github, 'observeCopilotReview').mockRejectedValueOnce(new ApiFailure('RATE_LIMITED', 120));
+  await tick();
+  expect(current().nextPollAt).toBe(startedAt + copilotReviewWaitMs);
+});
+
 it('fails open when observing the API review fails', async () => {
   const { ports, tick, piece, rounds, notes, implemented, reviewed } = fixture();
   await implemented();

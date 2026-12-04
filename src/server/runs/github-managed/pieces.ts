@@ -310,9 +310,15 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
     store.updateRound(run.id, piece.pieceId, stored.attempt, { apiReviewProviderRef: requested.ref });
     store.addActivity(run.id, 'note', 'Copilot API review: scheduled', piece.pieceId);
   }
-  const observed = await github.observeCopilotReview({
-    pullNumber: pull.number, headSha, providerRef: requested.ref,
-  });
+  let observed: Awaited<ReturnType<typeof github.observeCopilotReview>>;
+  try {
+    observed = await github.observeCopilotReview({ pullNumber: pull.number, headSha, providerRef: requested.ref });
+  } catch (error) {
+    if (!(error instanceof ApiFailure) || error.code !== 'RATE_LIMITED') throw error;
+    const deadline = startedAt + copilotReviewWaitMs;
+    store.schedule(run.id, Math.min(ctx.now() + (error.retryAfter ?? 60) * 1_000, deadline));
+    return true;
+  }
   if (observed.status === 'pending') return true;
   if (observed.status === 'absent') return true;
   if (observed.status === 'skipped') {

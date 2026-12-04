@@ -45,7 +45,7 @@ The session role that proposes a run's plan without changing code.
 The session role that changes code for one piece or one task.
 
 **Reviewer**:
-The session role that reviews one pull-request head and pushes nothing.
+The session role that reviews one pull-request head without changing product code. The GitHub-managed mention reviewer commits only the designated verdict file; other reviewers push nothing.
 _Avoid_: Auditor, checker
 
 **Review round**:

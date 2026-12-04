@@ -36,6 +36,7 @@ flowchart TB
     direction LR
     c4["(4) Cloud agent commits the plan<br/>and opens a draft PR"]
     c8["(8) Cloud agent implements<br/>on the same PR"]
+    cReview["Cloud agent performs the mention review<br/>and commits only the verdict file"]
     c13["(13) Copilot code review<br/>comments on the head"]
     c15["(15) Cloud agent pushes fixes<br/>on the same PR"]
   end
@@ -47,10 +48,10 @@ flowchart TB
   f7 -->|"implement"| c8
   c8 --> g9 --> f10
   f10 -->|"workflow files changed"| oWorkflow
-  c8 -->|"turn ended"| f11
-  f11 -->|"changes_requested and a fix round left"| f14 --> c15
-  f11 -->|"changes_requested and no fix round left"| checks
-  f11 -->|"approve, zero findings"| f12 --> c13
+  c8 -->|"turn ended"| f11 --> cReview
+  cReview -->|"changes_requested and a fix round left"| f14 --> c15
+  cReview -->|"changes_requested and no fix round left"| checks
+  cReview -->|"approve, zero findings"| f12 --> c13
   c13 -->|"findings and a fix round left"| f14 --> c15
   c13 -->|"findings and no fix round left"| checks
   c13 -->|"clean or skipped after bounded wait"| checks["Existing checks"]
@@ -64,7 +65,7 @@ flowchart TB
   classDef external fill:#6b6b6b,stroke:#4d4d4d,color:#ffffff
   class o1,o6,oWorkflow,o18 person
   class f2,f5,f7,fReject,f10,f11,f12,f14,f16,f17 planned
-  class g3,g9,c4,c8,c13,c15 external
+  class g3,g9,c4,c8,cReview,c13,c15 external
 ```
 
 ## Legend
@@ -82,7 +83,7 @@ flowchart TB
 - `ready_for_review` is a run state proposed in ADR 0018, and so are the Needs you kinds.
 - Every factory step that writes to GitHub (2, 7, 10, 11, 12, 14, 16 and the reject path) is an effect in the ledger, reserved first and confirmed by GitHub's reference; every comment carries a hidden marker.
 - Step 9 can follow any push by Copilot, plan commits included, and the run doesn't wait for checks. The factory never approves a held run when the pull request changes `.github/workflows/` or `copilot-setup-steps`, a deployment review, a moved head or an incomplete file list.
-- A review round starts with step 11. Step 12 runs only after an explicit clean mention verdict and is idempotent per head SHA. Native review waits at most 30 minutes; a terminal skip warns and continues, while findings go through step 14 and return to step 11 on the new head. Both review sources share at most 2 fix rounds.
+- A review round starts with step 11. Copilot performs that mention review and changes only its verdict file. Step 12 runs only after an explicit clean verdict and is idempotent per head SHA. Native review waits at most 30 minutes; a terminal skip warns and continues, while findings go through step 14 and return to step 11 on the new head. Both review sources share at most 2 fix rounds.
 - Not drawn: questions and steering (both `@copilot` comments, see [S5](s5-github-managed-run.md)), Stop, and the `needs_attention` paths (see [M2](m2-github-agent-task-states.md)).
 - Step 18: merge is owner-initiated through ADR 0026. Where approving reviews are required, someone other than the owner must approve because Copilot's pull request is attributed to the owner; the factory never merges automatically.
 
