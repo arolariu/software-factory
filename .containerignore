@@ -387,6 +387,11 @@ src/web/work/**
 src/web/insights/**
 !src/web/insights/InsightsPage.svelte
 !src/web/insights/InsightsPage.test.ts
+!src/web/information/
+src/web/information/**
+!src/web/information/runtime-information.ts
+!src/web/information/InformationPage.svelte
+!src/web/information/InformationPage.test.ts
 !scripts/
 scripts/**
 !scripts/build-artifacts.sh

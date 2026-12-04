@@ -83,6 +83,7 @@ it.each([
   ['/connections/r.1/pull-requests?state=active', 'Pull requests', 'Pull requests'],
   ['/connections/r.1/runs', 'Runs', 'Active runs'],
   ['/active-sessions', 'Runs', 'Active Sessions'],
+  ['/information', 'Information', 'Information'],
   ['/statistics', 'Insights', 'Insights'],
   ['/setup', 'Settings', 'Settings'],
   ['/settings/copilot', 'Settings', 'Settings'],
@@ -112,6 +113,20 @@ it('moves between pages without reloading', async () => {
   expect(location.pathname).toBe('/active-sessions');
   expect(current()).toEqual(['Runs']);
   expect(reads(wire, '/api/build')).toBe(1);
+});
+
+it('opens Information as a read-only page with active navigation', async () => {
+  show('/settings');
+  await expect.element(railLink('Information')).toBeVisible();
+  await railLink('Information').click();
+  await expect.element(page.getByRole('heading', { name: 'Information', exact: true, level: 1 })).toBeVisible();
+  expect(location.pathname).toBe('/information');
+  expect(current()).toEqual(['Information']);
+  expect(document.title).toBe('Information · Software Factory');
+  for (const name of ['GitHub-managed', 'Factory-managed', 'BYOC (Bring-Your-Own-Compute)']) {
+    await expect.element(page.getByRole('heading', { name, exact: true, level: 2 })).toBeVisible();
+  }
+  expect(main()?.querySelectorAll('input, select, textarea, button')).toHaveLength(0);
 });
 
 it("follows the workbench's own view links", async () => {
