@@ -204,10 +204,16 @@ export const ApiSchemas = {
       kind: names('chat', 'completions', 'premium_interactions'), unit: Type.Literal('requests'),
       used: credits, limit: nullable(credits), unlimited: Type.Boolean(), resetsAt: nullable(at),
     }))),
-    credits: nullable(object({
-      unit: Type.Literal('ai_credits'), used: credits, limit: nullable(credits),
-      unlimited: Type.Boolean(), resetsAt: nullable(at),
-    })),
+    credits: nullable(Type.Union([
+      object({
+        unit: Type.Literal('ai_credits'), used: credits, limit: nullable(credits),
+        unlimited: Type.Literal(false), resetsAt: nullable(at),
+      }),
+      object({
+        unit: Type.Literal('ai_credits'), used: credits, limit: Type.Null(),
+        unlimited: Type.Literal(true), resetsAt: nullable(at),
+      }),
+    ])),
   }),
   copilotDefault: object({ accountId: nullable(id) }),
   connections: list(object({

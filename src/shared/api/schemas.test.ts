@@ -44,7 +44,8 @@ it('validates the Copilot AI-credit balance without confusing request quota or d
   expect(Value.Check(s.copilotCatalog, catalog(null))).toBe(true);
   for (const invalid of [
     undefined, { ...finite, unit: 'requests' }, { ...finite, used: -1 }, { ...finite, limit: -1 },
-    { ...finite, unlimited: undefined }, { ...finite, resetsAt: 'not-a-date' }, { ...finite, raw: 'not-for-ui' },
+    { ...finite, limit: 100, unlimited: true }, { ...finite, unlimited: undefined },
+    { ...finite, resetsAt: 'not-a-date' }, { ...finite, raw: 'not-for-ui' },
   ]) {
     expect(Value.Check(s.copilotCatalog, catalog(invalid))).toBe(false);
   }
