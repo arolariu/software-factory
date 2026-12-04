@@ -302,6 +302,18 @@ export const ApiSchemas = {
     body: Type.Optional(Type.String({ maxLength: 65536 })),
     labels: Type.Optional(Type.Array(nonempty, { maxItems: 20 })),
   }),
+  draftIssue: object({
+    prompt: Type.Optional(Type.String({ maxLength: 4000 })),
+    title: Type.Optional(Type.String({ maxLength: 256 })),
+    body: Type.Optional(Type.String({ maxLength: 20_000 })),
+    labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 })),
+    mode: Type.Optional(names('generate', 'enhance')),
+  }),
+  draftedIssue: object({
+    title: Type.String({ minLength: 1, maxLength: 256 }),
+    body: Type.String({ minLength: 1, maxLength: 20_000 }),
+    labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 }),
+  }),
   issueCreated: object({ issue: issueRow }),
   taskAccepted: object({ taskId: id, state: Type.Literal('queued') }),
   operationAccepted: object({ operationId: id }),
