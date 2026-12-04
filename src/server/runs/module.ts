@@ -62,8 +62,24 @@ export function createRuns(deps: {
 
   const maxLiveFiles = 100;
   const maxLiveDocChars = 65_536;
+  const maxCacheEntries = 64;
+  const livePullTtlMs = 15_000;
   const passConclusions = new Set(['success', 'neutral', 'skipped']);
   const clipDoc = (text: string | null) => text === null ? null : text.slice(0, maxLiveDocChars);
+
+  type CachedFiles = { files: { path: string; previousPath: string | null }[]; complete: boolean };
+  type CachedDocs = { plan: string | null; adr: string | null };
+  const filesBySha = new Map<string, CachedFiles>();
+  const docsBySha = new Map<string, CachedDocs>();
+  const livePullCache = new Map<string, { at: number; value: ApiDto<'runPull'> }>();
+
+  function cacheSet<V>(map: Map<string, V>, key: string, value: V) {
+    if (map.size >= maxCacheEntries) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    map.set(key, value);
+  }
 
   const pullAccessProblem: Record<AccessLostCode, ApiFailure['code']> = {
     REAUTH_REQUIRED: 'AUTH_REQUIRED',
@@ -74,13 +90,21 @@ export function createRuns(deps: {
     GENERATION_ADVANCED: 'ACCESS_UNVERIFIED',
   };
 
+  async function openRepoPort(run: NonNullable<ReturnType<typeof store.run>>) {
+    return access.openRepository ? await access.openRepository(run) : (await access.open(run)).github;
+  }
+
   async function openForLivePull(run: NonNullable<ReturnType<typeof store.run>>) {
     try {
-      return await access.open(run);
-    } catch (error) {
-      if (error instanceof RunAccessLost && error.code === 'GENERATION_ADVANCED' && error.generation !== null) {
-        return await access.open({ ...run, connectionGeneration: error.generation });
+      try {
+        return await openRepoPort(run);
+      } catch (error) {
+        if (error instanceof RunAccessLost && error.code === 'GENERATION_ADVANCED' && error.generation !== null) {
+          return await openRepoPort({ ...run, connectionGeneration: error.generation });
+        }
+        throw error;
       }
+    } catch (error) {
       if (error instanceof RunAccessLost) throw new ApiFailure(pullAccessProblem[error.code]);
       throw error;
     }
@@ -108,16 +132,34 @@ export function createRuns(deps: {
     async pull(requester, runId) {
       const run = visibleRun(requester, runId);
       if (run.pull === null) return { pull: null };
-      const { github } = await openForLivePull(run);
+      const cacheKey = `${requester.id}:${runId}:${run.connectionGeneration}`;
+      const cached = livePullCache.get(cacheKey);
+      if (cached && now() - cached.at < livePullTtlMs) return cached.value;
+      const github = await openForLivePull(run);
       const live = await github.pull(run.pull.number);
       if (live === null) return { pull: null };
       const paths = documentPaths(run.parentIssueNumber);
-      const [fileListing, checkRuns, statuses, planDoc, adrDoc] = await Promise.all([
-        github.pullFiles(live.number),
+      // Read plan preview documents at the stored revision's SHA so the preview matches what Approve launches.
+      const planSha = store.revisions(runId).at(-1)?.headSha ?? live.headSha;
+      const filesKey = `${runId}:${live.headSha}`;
+      const docsKey = `${runId}:${planSha}`;
+      const cachedFiles = filesBySha.get(filesKey);
+      const cachedDocs = docsBySha.get(docsKey);
+      const [fileListing, checkRuns, statuses, docs] = await Promise.all([
+        cachedFiles ? Promise.resolve(cachedFiles) : github.pullFiles(live.number).then((listing) => {
+          cacheSet(filesBySha, filesKey, listing);
+          return listing;
+        }),
         github.checkRuns(live.headSha),
         github.statuses(live.headSha),
-        github.fileAt(paths.plan, live.headSha),
-        github.fileAt(paths.adr, live.headSha),
+        cachedDocs ? Promise.resolve(cachedDocs) : Promise.all([
+          github.fileAt(paths.plan, planSha),
+          github.fileAt(paths.adr, planSha),
+        ]).then(([planDoc, adrDoc]) => {
+          const pair = { plan: clipDoc(planDoc), adr: clipDoc(adrDoc) };
+          cacheSet(docsBySha, docsKey, pair);
+          return pair;
+        }),
       ]);
       const items = [
         ...checkRuns.map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion, url: c.url })),
@@ -136,7 +178,7 @@ export function createRuns(deps: {
         else if (item.conclusion && passConclusions.has(item.conclusion)) passed += 1;
         else failed += 1;
       }
-      return {
+      const value: ApiDto<'runPull'> = {
         pull: {
           number: live.number,
           url: live.url,
@@ -155,17 +197,21 @@ export function createRuns(deps: {
           files: fileListing.files.slice(0, maxLiveFiles),
           filesComplete: fileListing.complete && fileListing.files.length <= maxLiveFiles,
           checks: { passed, failed, pending, total: items.length, items },
-          documents: { plan: clipDoc(planDoc), adr: clipDoc(adrDoc) },
+          documents: docs,
         },
       };
+      cacheSet(livePullCache, cacheKey, { at: now(), value });
+      return value;
     },
     async refresh(requester, runId) {
       const run = visibleRun(requester, runId);
+      livePullCache.delete(`${requester.id}:${runId}:${run.connectionGeneration}`);
       if (!isTerminal(run.state)) await engine.refreshRun(runId);
       return reads.detail(requester, runId);
     },
     async merge(requester, runId, input) {
-      visibleRun(requester, runId);
+      const run = visibleRun(requester, runId);
+      livePullCache.delete(`${requester.id}:${runId}:${run.connectionGeneration}`);
       const outcome = await engine.mergeRun(requester.id, runId, input);
       return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
     },

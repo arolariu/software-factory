@@ -81,7 +81,10 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const task = selected.hasSessionDetail === false ? (await ctx.ports.tasks.task(selected.id)) ?? selected : selected;
   const sessionUrl = verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url });
   const measured = pickUsage(task.usage, null);
-  const resolvedModel = row.model === 'auto' && task.model ? task.model : undefined;
+  const configuredModel = row.role === 'planner' ? ctx.run.planner.model
+    : row.role === 'implementer' ? ctx.run.implementer.model : ctx.run.reviewer.model;
+  const providerPicked = (ctx.run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
+  const resolvedModel = providerPicked && task.model ? task.model : undefined;
   const record = (patch: SessionPatch) => ctx.store.updateSession(row.id, {
     sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
     ...(resolvedModel !== undefined && { model: resolvedModel }),

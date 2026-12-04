@@ -426,6 +426,21 @@ it('hydrates summary-only tasks from tasks.task(id) to capture usage and resolve
   }]);
   detailSpy.mockResolvedValueOnce(null);
   expect(await progress(reviewer.id)).toEqual({ kind: 'working' });
+
+  // When a follow-up row first observes an earlier task's model and then moves to a new task,
+  // configured role model ('auto') allows updating to the new task's resolved model.
+  clock.now += 60_000;
+  const secondTask = ports.copilot.newTask(43, 'in_progress');
+  task(secondTask).model = 'gpt-5.4';
+  task(secondTask).hasSessionDetail = true;
+  expect(await progress(reviewer.id)).toEqual({ kind: 'working' });
+  expect(row(reviewer.id).model).toBe('gpt-5.4');
+  clock.now += 30_000;
+  const thirdTask = ports.copilot.newTask(43, 'in_progress');
+  task(thirdTask).model = 'claude-opus-4.5';
+  task(thirdTask).hasSessionDetail = true;
+  expect(await progress(reviewer.id)).toEqual({ kind: 'working' });
+  expect(row(reviewer.id).model).toBe('claude-opus-4.5');
 });
 
 it("reads only the run's three most recently observed tasks again", async () => {

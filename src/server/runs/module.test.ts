@@ -438,11 +438,18 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   expect(merged.detail.run.state).toBe('completed');
 
   // After a repository reconnect (GENERATION_ADVANCED), reading live PR details on a completed run still succeeds,
-  // and REAUTH_REQUIRED maps to a typed AUTH_REQUIRED ApiFailure rather than 500.
+  // second-attempt REAUTH_REQUIRED maps cleanly to AUTH_REQUIRED (not 500), and documents read at stored revision SHA.
   const openSpy = vi.spyOn(world.access, 'open');
+  clock.now += 20_000;
   openSpy.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
   const afterReconnect = await runs.port.pull!(alice, runId);
   expect(afterReconnect.pull?.number).toBe(pullNumber);
-  openSpy.mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
+  // Within 15s TTL, repeated pull() is served from cache without extra GitHub calls.
+  const callsBeforeCache = ports.calls.length;
+  expect((await runs.port.pull!(alice, runId)).pull?.number).toBe(pullNumber);
+  expect(ports.calls.length).toBe(callsBeforeCache);
+  clock.now += 20_000;
+  openSpy.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2))
+    .mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
   await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
 });

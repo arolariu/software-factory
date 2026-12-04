@@ -278,7 +278,7 @@ export function createRunEngine(deps: {
     store.schedule(runId, now() + pollMs.waiting);
   }
 
-  async function advanceOne(due: RunRecord, signal: AbortSignal | undefined) {
+  async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
     store.schedule(due.id, now() + cadence(due));
     try {
       const opened = await open(due, signal);
@@ -290,6 +290,11 @@ export function createRunEngine(deps: {
       if (opened.settled || await settled(current())) await dispatch(current());
     } catch (error) {
       recover(due.id, error, signal);
+      if (propagateErrors && !(error instanceof RunStopping) && !signal?.aborted) {
+        if (error instanceof RunAccessLost) throw new ApiFailure(accessLossProblem[error.code]);
+        if (error instanceof ApiFailure) throw error;
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
     }
   }
 
@@ -309,17 +314,52 @@ export function createRunEngine(deps: {
   }
 
   function finishMerged(runId: string, requesterId: string, requestId: string, signed: string): MergeRunResult {
-    store.atomic(() => {
+    return store.atomic(() => {
       for (const row of store.sessions(runId).filter(({ active }) => active)) store.updateSession(row.id, { active: false });
-      store.transition(runId, ['ready_for_review'], 'completed', { attentionCode: null, attentionNote: null });
+      const current = store.run(runId);
+      // Once GitHub has merged the PR, complete the run even if Stop landed concurrently mid-request.
+      const moved = current?.state === 'completed' ||
+        store.transition(runId, ['ready_for_review', 'stopping'], 'completed', { attentionCode: null, attentionNote: null });
+      if (!moved) throw new ApiFailure('ACTION_UNAVAILABLE');
       store.recordRequest(requesterId, requestId, 'action', signed, runId);
+      return { status: 'merged' as const };
     });
-    return { status: 'merged' };
   }
 
   function releaseFailed(runId: string, kind: EffectKind, subject: string) {
     const existing = effects.find(runId, kind, subject);
     if (existing?.state === 'failed') effects.release(existing.id);
+  }
+
+  // Opens repository-only GitHub access for merge when available so revoking Copilot never blocks merging.
+  async function openForMerge(run: RunRecord, signal: AbortSignal | undefined): Promise<Opened | undefined> {
+    if (!access.openRepository) return open(run, signal);
+    const repoPorts = (github: Awaited<ReturnType<NonNullable<RunAccess['openRepository']>>>): RunPorts => ({
+      github,
+      tasks: {
+        task: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
+        tasksSince: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
+      },
+      sessions: {
+        start: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
+        send: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
+        readTurn: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
+      },
+    });
+    try {
+      return { ctx: context(run, repoPorts(await access.openRepository(run, signal)), signal), settled: false };
+    } catch (error) {
+      const generation = error instanceof RunAccessLost && error.code === 'GENERATION_ADVANCED' ? error.generation : null;
+      if (generation === null) throw error;
+      const reopened = { ...run, connectionGeneration: generation };
+      const ctx = context(reopened, repoPorts(await access.openRepository(reopened, signal)), signal);
+      if (!(await settled(ctx))) return undefined;
+      const waiting = effects.unsettled(run.id)
+        .some(({ state, updatedAt }) => state !== 'failed' && now() - updatedAt < reconcileDelayMs);
+      if (waiting) return undefined;
+      store.advanceGeneration(run.id, generation);
+      return { ctx, settled: true };
+    }
   }
 
   async function executeMerge(requesterId: string, runId: string, input: MergeRunInput, signal: AbortSignal | undefined):
@@ -336,15 +376,15 @@ export function createRunEngine(deps: {
     if (pendingMerge) throw new ApiFailure('ACTION_UNAVAILABLE');
 
     try {
-      const opened = await open(run, signal);
-      if (!opened) return { status: 'uncertain' };
+      const opened = await openForMerge(run, signal);
+      if (!opened) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
       const ctx = { ...opened.ctx, run: store.run(runId) as RunRecord };
       const pull = await ctx.ports.github.pull(run.pull.number);
       if (pull?.merged === true) return finishMerged(runId, requesterId, input.requestId, signed);
       if (!pull || pull.state !== 'open') throw new ApiFailure('ACTION_UNAVAILABLE');
       if (pull.headSha !== input.expectedHeadSha) throw new ApiFailure('PULL_HEAD_CHANGED');
 
-      const readySubject = `ready:${pull.number}`;
+      const readySubject = `ready:${pull.number}:${input.requestId}`;
       const mergeSubject = `merge:${pull.number}:${input.expectedHeadSha}`;
       releaseFailed(runId, 'mark_ready', readySubject);
       releaseFailed(runId, 'merge_pull', mergeSubject);
@@ -405,7 +445,7 @@ export function createRunEngine(deps: {
         const run = store.run(runId);
         if (!run || isTerminal(run.state)) return;
         store.schedule(runId, now());
-        await advanceOne(store.run(runId) as RunRecord, signal);
+        await advanceOne(store.run(runId) as RunRecord, signal, true);
       });
     },
     mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {

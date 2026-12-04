@@ -996,6 +996,30 @@ it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck with
   await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-auth', method: 'squash', expectedHeadSha: pull.headSha }))
     .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
   expect(store.run(gh.id)).toMatchObject({ state: 'needs_auth', attentionCode: 'REAUTH_REQUIRED' });
+
+  // 4. Re-drafted PR after a failed merge gets a fresh per-request mark_ready effect and completes even if Stop races mid-merge
+  store.resume(gh.id);
+  pull.draft = true;
+  ports.fault('github.mergePull', 'refuse', 'INVALID_REQUEST');
+  await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-draft-1', method: 'squash', expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(pull.draft).toBe(false);
+  // Owner converts PR back to draft; next merge request marks it ready again!
+  pull.draft = true;
+  const origMerge = ports.github.mergePull;
+  vi.spyOn(ports.github, 'mergePull').mockImplementationOnce(async (num, inp) => {
+    store.transition(gh.id, ['ready_for_review'], 'stopping');
+    return origMerge(num, inp);
+  });
+  await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-draft-2', method: 'squash', expectedHeadSha: pull.headSha }))
+    .resolves.toEqual({ status: 'merged' });
+  expect(pull.draft).toBe(false);
+  expect(store.run(gh.id)?.state).toBe('completed');
+
+  // 5. Explicit refreshRun surfaces provider failure instead of silently succeeding
+  const ghErr = seedRun(db, store, { workMode: 'github_managed' });
+  open.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  await expect(engine.refreshRun(ghErr.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
 it('unblocks a piece once a later tick confirms its effect', async () => {

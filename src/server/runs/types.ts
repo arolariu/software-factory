@@ -154,4 +154,7 @@ export class RunAccessLost extends Error {
     this.generation = generation;
   }
 }
-export interface RunAccess { open(run: RunRecord, signal?: AbortSignal): Promise<RunPorts> }
+export interface RunAccess {
+  open(run: RunRecord, signal?: AbortSignal): Promise<RunPorts>;
+  openRepository?(run: RunRecord, signal?: AbortSignal): Promise<GitHubPort>;
+}
