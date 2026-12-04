@@ -292,7 +292,12 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
     if (result.status === 'skipped') return `skipped:${result.reason}`;
     throw new ApiFailure('RATE_LIMITED', result.retryAfter);
   });
-  if (requested.status === 'deferred' || requested.status === 'uncertain') return true;
+  if (requested.status === 'deferred') {
+    const deadline = startedAt + copilotReviewWaitMs;
+    store.schedule(run.id, Math.min(ctx.now() + requested.retryAfter * 1_000, deadline));
+    return true;
+  }
+  if (requested.status === 'uncertain') return true;
   if (requested.status === 'failed') {
     skipApiReview(ctx, piece, stored, requested.code);
     return false;

@@ -380,6 +380,23 @@ it('fails open after an API review timeout and after definitive unavailable outc
   }
 });
 
+it('honors provider backoff for deferred API review requests without exceeding the timeout', async () => {
+  const { clock, ports, tick, current, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async () =>
+    ({ status: 'retry', reason: 'RATE_LIMITED', retryAfter: 120 }));
+  await tick();
+  expect(current().nextPollAt).toBe(clock.now + 120_000);
+
+  const startedAt = clock.now;
+  clock.now = startedAt + copilotReviewWaitMs - 30_000;
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async () =>
+    ({ status: 'retry', reason: 'PROVIDER_ERROR' }));
+  await tick();
+  expect(current().nextPollAt).toBe(startedAt + copilotReviewWaitMs);
+});
+
 it('fails open when observing the API review fails', async () => {
   const { ports, tick, piece, rounds, notes, implemented, reviewed } = fixture();
   await implemented();
