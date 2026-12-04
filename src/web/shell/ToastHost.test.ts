@@ -29,7 +29,8 @@ it('renders independent status toasts in a fixed bottom-right region', async () 
   await tick();
   const region = page.getByRole('region', { name: 'Notifications' });
   await expect.element(region).toBeVisible();
-  await vi.waitFor(() => expect(page.getByRole('status').elements()).toHaveLength(2));
+  await expect.element(region).toHaveAttribute('aria-live', 'polite');
+  await vi.waitFor(() => expect(target.querySelectorAll('[data-toast]')).toHaveLength(2));
   const styles = getComputedStyle(region.element());
   expect(styles.position).toBe('fixed');
   expect(styles.bottom).not.toBe('auto');
@@ -67,7 +68,7 @@ it('activates once with pointer, Enter or Space, then removes the toast', async 
   expect(pointer).toHaveBeenCalledOnce();
   expect(enter).toHaveBeenCalledOnce();
   expect(space).toHaveBeenCalledOnce();
-  await vi.waitFor(() => expect(page.getByRole('status').elements()).toHaveLength(0));
+  await vi.waitFor(() => expect(target.querySelectorAll('[data-toast]')).toHaveLength(0));
 });
 
 it('does not activate while an owner explicitly dismisses a toast', async () => {
@@ -76,7 +77,7 @@ it('does not activate while an owner explicitly dismisses a toast', async () => 
   await tick();
   await page.getByRole('button', { name: 'Dismiss notification: Open run.' }).click();
   expect(activate).not.toHaveBeenCalled();
-  await vi.waitFor(() => expect(page.getByRole('status').elements()).toHaveLength(0));
+  await vi.waitFor(() => expect(target.querySelectorAll('[data-toast]')).toHaveLength(0));
 });
 
 it('auto-dismisses each toast on its own timer', async () => {
@@ -112,5 +113,24 @@ it('keeps an activation available across unrelated queue changes and clears time
   await tick();
   expect(toasts.entries).toEqual([]);
   toasts.runActivation(999);
-  await vi.waitFor(() => expect(page.getByRole('status').elements()).toHaveLength(0));
+  toasts.resume(999);
+  await vi.waitFor(() => expect(target.querySelectorAll('[data-toast]')).toHaveLength(0));
+});
+
+it('keeps a focused toast available, then resumes its timer after focus leaves', async () => {
+  await unmount(app!);
+  app = undefined;
+  toasts.dispose();
+  vi.useFakeTimers();
+  toasts = createToastQueue();
+  app = mount(ToastHost, { target, props: { toasts } });
+  toasts.show('Keyboard action.', vi.fn());
+  await tick();
+  const activate = page.getByRole('button', { name: 'Keyboard action.' }).element() as HTMLButtonElement;
+  activate.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+  await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await expect.element(page.getByText('Keyboard action.', { exact: true })).toBeVisible();
+  activate.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await expect.element(page.getByText('Keyboard action.', { exact: true })).not.toBeInTheDocument();
 });

@@ -4,9 +4,11 @@
   let { toasts }: { toasts: ToastQueue } = $props();
 </script>
 
-<section class="toast-region" aria-label="Notifications">
+<section class="toast-region" aria-label="Notifications" aria-live="polite" aria-relevant="additions">
   {#each toasts.entries as toast (toast.id)}
-    <div class="toast" role="status" aria-live="polite" aria-atomic="true">
+    <div class="toast" data-toast role="group" aria-atomic="true"
+      onmouseenter={() => toasts.pause(toast.id)} onmouseleave={() => toasts.resume(toast.id)}
+      onfocusin={() => toasts.pause(toast.id)} onfocusout={() => toasts.resume(toast.id)}>
       {#if toast.activate}
         <button class="toast-activate" type="button" onclick={() => toasts.runActivation(toast.id)}>{toast.message}</button>
       {:else}

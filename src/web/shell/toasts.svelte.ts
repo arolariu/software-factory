@@ -11,6 +11,8 @@ export interface ToastQueue {
   show(message: string, activate?: () => void): void;
   dismiss(id: number): void;
   runActivation(id: number): void;
+  pause(id: number): void;
+  resume(id: number): void;
   dispose(): void;
 }
 
@@ -19,10 +21,14 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
   let entries = $state<ToastEntry[]>([]);
   const timers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  function dismiss(id: number) {
+  function pause(id: number) {
     const timer = timers.get(id);
     if (timer !== undefined) clearTimeout(timer);
     timers.delete(id);
+  }
+
+  function dismiss(id: number) {
+    pause(id);
     entries = entries.filter((toast) => toast.id !== id);
   }
 
@@ -42,6 +48,12 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
     },
     dismiss,
     runActivation,
+    pause,
+    resume(id) {
+      if (!entries.some((toast) => toast.id === id)) return;
+      pause(id);
+      timers.set(id, setTimeout(() => dismiss(id), durationMs));
+    },
     dispose() {
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
