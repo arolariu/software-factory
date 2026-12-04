@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: []
+amended_by: [0026]
 ---
 
 # Each factory has one owner, and every capability it ships is on
@@ -32,6 +32,7 @@ A Software Factory instance belongs to one person, its owner: the GitHub account
 5. **Unfinished means unmerged.** Unfinished work stays on its branch. A proof that fails blocks merging what depends on it; it never ships as a disabled switch.
 6. **Preconditions, not gates.** An action MAY be unavailable only because a real precondition fails: the owner isn't signed in; a grant or a GitHub App permission is missing; the platform doesn't support the runtime; no paired runner is online; a quota is exhausted. The API answers with a precondition reason (for example `CAPABILITY_UNAVAILABLE` with `GRANT_MISSING`, `RUNNER_OFFLINE` or `PLATFORM_UNSUPPORTED`; the API spec fixes the codes), and the portal shows the reason and the fix. `CAPABILITY_UNAVAILABLE` MUST NOT be caused by a switch.
 7. **The owner's click stays.** Every action that writes outside the factory MUST start from an explicit owner action: publishing a work item; starting, stopping or retrying a run; approving a plan; pairing or unpairing a runner; installing a plugin; adding an MCP server or a secret. Once the owner starts a run, its runtime acts for the owner within that run's limits. Merging stays on the platform.
+   - *Amended 2026-12-03 by [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md) (accepted):* automatic merging remains prohibited, while an explicit owner click on **Merge pull request** in the portal is authorized through the effect ledger (`merge_pull`, bound to the expected head SHA).
 8. **Settings are values, not switches.** Limits and defaults (pieces per run, sessions at once, review rounds, plan revisions, default runtime, default models) are values the owner can tune, with safe defaults. No value removes a capability, so a limit can't be set to zero.
 
 ## Considered options

@@ -2,9 +2,11 @@
   import { onMount, untrack } from 'svelte';
   import type { ApiDto } from '../shared/api/schemas.js';
   import ActiveSessions from './ActiveSessions.svelte';
+  import OverviewPage from './overview/OverviewPage.svelte';
+  import { formatCreditsCompact, type RunsOverview } from './runs/control-room-client.js';
   import Workbench from './Workbench.svelte';
   import PlaceholderPage from './shell/PlaceholderPage.svelte';
-  import Rail from './shell/Rail.svelte';
+  import Rail, { type RailBadge } from './shell/Rail.svelte';
   import ScopePicker from './shell/ScopePicker.svelte';
   import TopBar from './shell/TopBar.svelte';
   import AccountMenu from './shell/AccountMenu.svelte';
@@ -25,7 +27,7 @@
   const navigation = createNavigation();
   const route = $derived(routeOf(navigation.url));
   const address = $derived(navigation.url.href);
-  const pageKey = $derived(`${route.page}:${navigation.visit}`);
+  const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${navigation.visit}`);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
   let connections = $state.raw<readonly Connection[] | null>(null);
   let remembered = $state(sessionStorage.getItem(scopeStorageKey));
@@ -47,13 +49,21 @@
   let build = $state<ApiDto<'build'> | null>(null);
   let me = $state<ApiDto<'me'> | null>(null);
   let copilot = $state<ApiDto<'copilotAccounts'> | null>(null);
+  let runsSummary = $state<RunsOverview['summary'] | null>(null);
+  let runsUnchecked = $state(0);
+  let skillsCount = $state<number | null>(null);
+  let mcpCount = $state<number | null>(null);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
   let shortcutsOpen = $state(false);
   let Palette = $state<typeof import('./shell/CommandPalette.svelte').default | null>(null);
   let Shortcuts = $state<typeof import('./shell/ShortcutsDialog.svelte').default | null>(null);
-  let StatisticsPage = $state<typeof import('./Statistics.svelte').default | null>(null);
+  let RunsPage = $state<typeof import('./runs/RunsPage.svelte').default | null>(null);
+  let RunDetailPage = $state<typeof import('./runs/RunDetailPage.svelte').default | null>(null);
+  let IssuesPage = $state<typeof import('./work/IssuesPage.svelte').default | null>(null);
+  let PullRequestsPage = $state<typeof import('./work/PullRequestsPage.svelte').default | null>(null);
+  let InsightsPage = $state<typeof import('./insights/InsightsPage.svelte').default | null>(null);
   let ManagementPage = $state<typeof import('./settings/Management.svelte').default | null>(null);
   let SkillsPage = $state<typeof import('./settings/SkillsPage.svelte').default | null>(null);
   let McpServersPage = $state<typeof import('./settings/McpServersPage.svelte').default | null>(null);
@@ -68,6 +78,27 @@
     const accounts = copilot.items.length === 1 ? '1 Copilot account' : `${copilot.items.length} Copilot accounts`;
     return `${repos} · ${accounts}`;
   });
+  const badges = $derived.by<Partial<Record<RailId, RailBadge>>>(() => {
+    const next: Partial<Record<RailId, RailBadge>> = {};
+    if (runsSummary && runsSummary.needsYouRuns > 0) {
+      next.runs = {
+        text: `${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns}`,
+        label: 'needing you',
+        tone: runsSummary.needsYouHasDecision ? 'decision' : 'action',
+      };
+    } else if (runsSummary && runsSummary.runsInFlight > 0) {
+      next.runs = { text: String(runsSummary.runsInFlight), label: 'in flight', tone: 'muted' };
+    }
+    if (skillsCount !== null && skillsCount > 0) next.skills = { text: String(skillsCount), tone: 'muted' };
+    if (mcpCount !== null && mcpCount > 0) next['mcp-servers'] = { text: String(mcpCount), tone: 'muted' };
+    return next;
+  });
+  const weeklyCreditsLabel = $derived.by(() => {
+    if (!runsSummary) return null;
+    const { measured, unmeasuredSessions } = runsSummary.credits;
+    if (measured === null && unmeasuredSessions === 0) return null;
+    return `${formatCreditsCompact(runsSummary.credits)} credits this week`;
+  });
   const readKey = createKeyReader(() => shortcuts.mode);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
@@ -78,6 +109,84 @@
   let shellController: AbortController | null = null;
   let stopAccessChecks: (() => void) | null = null;
 
+  function loadShellSummary() {
+    if (!shellController || shellController.signal.aborted) return;
+    const { signal } = shellController;
+    fetch('/api/runs?range=7d', { signal })
+      .then(async (response) => {
+        if (!response.ok || signal.aborted) return;
+        const body = await response.json() as Partial<RunsOverview>;
+        if (body.summary) {
+          runsSummary = body.summary;
+          runsUnchecked = Array.isArray(body.unchecked) ? body.unchecked.length : 0;
+        }
+      })
+      .catch(() => {});
+  }
+
+  function loadSession() {
+    if (!shellController || shellController.signal.aborted) return;
+    const { signal } = shellController;
+    fetch('/api/me', { signal })
+      .then(async (response) => {
+        const body = response.ok ? await response.json() as Partial<ApiDto<'me'>> : null;
+        if (!signal.aborted) {
+          me = body?.user && typeof body.user.displayName === 'string' ? body as ApiDto<'me'> : null;
+        }
+      })
+      .catch(() => {});
+    fetch('/api/copilot/accounts', { signal })
+      .then(async (response) => {
+        const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
+        if (!signal.aborted) copilot = Array.isArray(body?.items) ? body as ApiDto<'copilotAccounts'> : null;
+      })
+      .catch(() => {});
+    fetch('/api/connections', { signal })
+      .then(async (response) => {
+        if (!response.ok) {
+          if (!signal.aborted && response.status === 401) {
+            connections = null;
+            runsSummary = null;
+            runsUnchecked = 0;
+            skillsCount = null;
+            mcpCount = null;
+            stopAccessChecks?.();
+            stopAccessChecks = null;
+          }
+          return;
+        }
+        const { items } = await response.json() as Partial<ApiDto<'connections'>>;
+        if (!Array.isArray(items) || signal.aborted) return;
+        connections = items;
+        if (items.length > 0) {
+          loadShellSummary();
+          fetch('/api/skills', { signal })
+            .then(async (res) => {
+              const body = res.ok ? await res.json() as { items?: unknown[] } : null;
+              if (!signal.aborted && Array.isArray(body?.items)) skillsCount = body.items.length;
+            })
+            .catch(() => {});
+          fetch('/api/mcp-servers', { signal })
+            .then(async (res) => {
+              const body = res.ok ? await res.json() as { items?: unknown[] } : null;
+              if (!signal.aborted && Array.isArray(body?.items)) mcpCount = body.items.length;
+            })
+            .catch(() => {});
+        }
+        if (!stopAccessChecks) {
+          stopAccessChecks = startAccessChecks(async () => {
+            try {
+              const answer = await requestAccessCheck(null, signal);
+              if (Array.isArray(answer?.items)) applyConnections(answer.items);
+            } catch (error) {
+              if (accessProblem(error) === 'AUTH_REQUIRED') stopAccessChecks?.();
+            }
+          });
+        }
+      })
+      .catch(() => {});
+  }
+
   provideShell({
     locationChanged: navigation.sync,
     get scope() { return scope; },
@@ -86,6 +195,8 @@
     get accessVersion() { return accessVersion; },
     checkAccess,
     reportFreshness(next) { freshness = next; },
+    refreshSummary: loadShellSummary,
+    refreshSession: loadSession,
   });
 
   function applyConnections(next: readonly Connection[]) {
@@ -94,6 +205,7 @@
       next.some((item) => connections?.find((prev) => prev.id === item.id)?.access !== item.access)
     )) {
       accessVersion += 1;
+      loadShellSummary();
     }
     connections = next;
   }
@@ -127,12 +239,22 @@
       me = null;
       connections = null;
       copilot = null;
+      runsSummary = null;
+      runsUnchecked = 0;
+      skillsCount = null;
+      mcpCount = null;
       stopAccessChecks?.();
       stopAccessChecks = null;
       navigation.go('/settings');
     } catch {
       if (!shellController.signal.aborted) signOutError = true;
     }
+  }
+
+  function openNeedsYou() {
+    unknownRepository = false;
+    remember(null);
+    navigation.go('/runs?needs=1', { state: { scope: null } });
   }
 
   function remember(repoId: string | null) {
@@ -217,7 +339,11 @@
   });
 
   $effect(() => {
-    if (route.page === 'statistics' && !StatisticsPage) void import('./Statistics.svelte').then((mod) => { StatisticsPage = mod.default; });
+    if (route.page === 'runs' && !RunsPage) void import('./runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
+    if (route.page === 'run-detail' && !RunDetailPage) void import('./runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
+    if (route.page === 'issues' && !IssuesPage) void import('./work/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
+    if (route.page === 'pull-requests' && !PullRequestsPage) void import('./work/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
+    if (route.page === 'insights' && !InsightsPage) void import('./insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
     if (route.page === 'settings' && !ManagementPage) void import('./settings/Management.svelte').then((mod) => { ManagementPage = mod.default; });
     if (route.page === 'skills' && !SkillsPage) void import('./settings/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
     if (route.page === 'mcp-servers' && !McpServersPage) void import('./settings/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
@@ -271,35 +397,12 @@
     fetch('/api/build', { signal: controller.signal })
       .then(async (response) => { if (response.ok && !controller.signal.aborted) build = await response.json(); })
       .catch(() => {});
-    fetch('/api/me', { signal: controller.signal })
-      .then(async (response) => {
-        const body = response.ok ? await response.json() as Partial<ApiDto<'me'>> : null;
-        if (!controller.signal.aborted && body?.user && typeof body.user.displayName === 'string') me = body as ApiDto<'me'>;
-      })
-      .catch(() => {});
-    fetch('/api/copilot/accounts', { signal: controller.signal })
-      .then(async (response) => {
-        const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
-        if (!controller.signal.aborted && Array.isArray(body?.items)) copilot = body as ApiDto<'copilotAccounts'>;
-      })
-      .catch(() => {});
-    // Any answer but a list of connections leaves them unknown.
-    fetch('/api/connections', { signal: controller.signal })
-      .then(async (response) => {
-        const { items } = response.ok ? await response.json() as Partial<ApiDto<'connections'>> : {};
-        if (!Array.isArray(items) || controller.signal.aborted) return;
-        connections = items;
-        stopAccessChecks = startAccessChecks(async () => {
-          try {
-            const answer = await requestAccessCheck(null, controller.signal);
-            if (Array.isArray(answer?.items)) applyConnections(answer.items);
-          } catch (error) {
-            if (accessProblem(error) === 'AUTH_REQUIRED') stopAccessChecks?.();
-          }
-        });
-      })
-      .catch(() => {});
+    loadSession();
+    const summaryTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && connections && connections.length > 0) loadShellSummary();
+    }, 30_000);
     return () => {
+      clearInterval(summaryTimer);
       wide.removeEventListener('change', syncWide);
       stopAccessChecks?.();
       stopAccessChecks = null;
@@ -314,7 +417,7 @@
 
 <div class="shell">
   <a class="skip" href="#workspace">Skip to workspace</a>
-  <Rail {route} {hrefs} {build} {summary} open={railOpen} onClose={closeRail} />
+  <Rail {route} {hrefs} {build} {summary} {badges} open={railOpen} onClose={closeRail} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
       <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
@@ -328,6 +431,16 @@
     {/snippet}
     {#snippet end()}
       <Freshness {freshness} />
+      {#if runsSummary && runsSummary.needsYouRuns > 0}
+        <button type="button" class="needs-pill" data-decision={runsSummary.needsYouHasDecision ? 'true' : 'false'}
+          data-numeric onclick={openNeedsYou}>
+          {runsUnchecked > 0 ? `≥ ${runsSummary.needsYouRuns}` : runsSummary.needsYouRuns}
+          {runsSummary.needsYouRuns === 1 ? 'needs you' : 'need you'}
+        </button>
+      {/if}
+      {#if weeklyCreditsLabel}
+        <a class="credits-pill" href={hrefs.insights} data-numeric>{weeklyCreditsLabel}</a>
+      {/if}
       <AccountMenu {me} {copilot} onSignOut={signOut} />
     {/snippet}
   </TopBar>
@@ -341,12 +454,22 @@
       <p class="notice" role="status">That link's repository isn't one of your connections, so all repositories are shown.</p>
     {/if}
     {#key pageKey}
-      {#if route.page === 'workbench'}
+      {#if route.page === 'overview'}
+        <OverviewPage connectionsCount={connections?.length ?? null} copilotCount={copilot?.items.length ?? null} />
+      {:else if route.page === 'runs'}
+        {#if RunsPage}<RunsPage />{/if}
+      {:else if route.page === 'run-detail' && route.runId}
+        {#if RunDetailPage}<RunDetailPage runId={route.runId} />{/if}
+      {:else if route.page === 'issues'}
+        {#if IssuesPage}<IssuesPage />{/if}
+      {:else if route.page === 'pull-requests'}
+        {#if PullRequestsPage}<PullRequestsPage />{/if}
+      {:else if route.page === 'insights'}
+        {#if InsightsPage}<InsightsPage />{/if}
+      {:else if route.page === 'workbench'}
         <Workbench />
       {:else if route.page === 'active-sessions'}
         <ActiveSessions />
-      {:else if route.page === 'statistics'}
-        {#if StatisticsPage}<StatisticsPage />{/if}
       {:else if route.page === 'settings'}
         {#if ManagementPage}<ManagementPage />{/if}
       {:else if route.page === 'skills'}
@@ -354,7 +477,7 @@
       {:else if route.page === 'mcp-servers'}
         {#if McpServersPage}<McpServersPage />{/if}
       {:else}
-        <PlaceholderPage page={route.page} {hrefs} />
+        <PlaceholderPage {hrefs} />
       {/if}
     {/key}
   </main>
@@ -387,6 +510,36 @@
     color: var(--muted);
     font: var(--text-label)/1.2 var(--mono);
   }
+  .needs-pill {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--target);
+    padding: 0 var(--space-3);
+    border: 1px solid var(--stroke);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--text-label);
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .needs-pill:hover { background: var(--quiet); }
+  .needs-pill[data-decision='true'] {
+    border-color: transparent;
+    background: var(--amber-fill);
+    color: var(--amber-ink);
+  }
+  .needs-pill[data-decision='true']:hover {
+    background: color-mix(in srgb, var(--amber-fill) 82%, var(--amber-mark) 18%);
+  }
+  .credits-pill {
+    color: var(--muted);
+    font-size: var(--text-label);
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .credits-pill:hover { color: var(--link); text-decoration: underline; }
   @media (max-width: 767.98px) {
     .shell { grid-template-columns: minmax(0, 1fr); }
     main { grid-column: 1; }

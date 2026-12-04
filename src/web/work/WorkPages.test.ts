@@ -1,0 +1,540 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import { shellContext } from '../shell/context.js';
+import IssuesPage from './IssuesPage.svelte';
+import PullRequestsPage from './PullRequestsPage.svelte';
+
+let target: HTMLDivElement;
+let instance: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (instance) await unmount(instance);
+  instance = undefined;
+  vi.unstubAllGlobals();
+  target.remove();
+});
+
+const connections = [
+  {
+    id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', provider: 'github', host: 'github.com',
+    repositoryUrl: 'https://github.com/contoso/catalog-api', accountLabel: 'alice', state: 'connected', access: 'checked',
+  },
+];
+
+const sampleIssue = {
+  key: '42', title: 'Add cursor pagination', url: 'https://github.com/contoso/catalog-api/issues/42',
+  state: 'open', author: { id: 'u1', displayName: 'Alice' }, createdAt: '2026-12-02T10:00:00.000Z',
+  assignees: [], revision: 'rev-1', taskId: null, linkedPr: null,
+  launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
+  run: { runId: 'run-42', relation: 'parent' },
+};
+
+const samplePull = {
+  key: '84', title: 'Implement cursor pagination', url: 'https://github.com/contoso/catalog-api/pull/84',
+  sourceBranch: 'copilot/issue-42', targetBranch: 'main', state: 'active', draft: true,
+  author: { id: 'u1', displayName: 'Alice' }, origin: 'factory',
+  checks: { headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4 },
+  session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
+};
+
+it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
+  const synced: string[] = [];
+  const createdPayloads: unknown[] = [];
+  let failCreate = true;
+  const twoGitHub = [connections[0]!, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' }];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: twoGitHub });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') {
+      synced.push(url);
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      if (failCreate) { failCreate = false; return new Response(null, { status: 403 }); }
+      createdPayloads.push(JSON.parse(String(init.body)));
+      return Response.json({
+        issue: { ...sampleIssue, key: String(98 + createdPayloads.length), title: 'New feature request', run: null, launch: { available: true } },
+      }, { status: 201 });
+    }
+    if (url.includes('/issues/42')) {
+      return Response.json({
+        issue: sampleIssue,
+        description: { format: 'markdown', content: 'Cursor **spec** details.' },
+        fields: [], related: [],
+        comments: { items: [{ id: 'cm1', author: { id: 'u2', displayName: 'Bob' }, createdAt: '2026-12-02T12:00:00.000Z', body: { format: 'text', content: 'Looks good' } }], nextCursor: null },
+      });
+    }
+    if (url.includes('/c1/issues?state=')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
+    }
+    if (url.includes('/c2/issues?state=')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  await expect.element(page.getByText('contoso/catalog-api')).toBeVisible();
+
+  // Expand row in place and collapse
+  await page.getByRole('button', { name: 'Add cursor pagination' }).click();
+  await expect.element(page.getByText('Looks good')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Open run' })).toHaveAttribute('href', '/runs/run-42');
+  await page.getByRole('button', { name: 'Add cursor pagination' }).click();
+  await expect.element(page.getByText('Looks good')).not.toBeInTheDocument();
+
+  // Filter & Sync
+  await page.getByRole('button', { name: /Has active run/ }).click();
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  await page.getByRole('button', { name: /Unassigned/ }).click();
+  await page.getByPlaceholder('Filter by #number, title, author, or repository…').fill('cursor');
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await vi.waitFor(() => expect(synced).toEqual(['/api/connections/c1/sync', '/api/connections/c2/sync']));
+
+  // Create work item flow: cancel, switch repo, error first, success with body/labels, then title-only
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Repository').selectOptions('c2');
+  await page.getByLabelText('Title').fill('New feature request');
+  await page.getByLabelText('Description (Markdown)').fill('Details here');
+  await page.getByLabelText('Labels (optional, comma-separated)').fill('enhancement, ui');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByText(/Could not create the work item/)).toBeVisible();
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(createdPayloads).toEqual([
+    { title: 'New feature request', body: 'Details here', labels: ['enhancement', 'ui'] },
+  ]));
+  await expect.element(page.getByText(/Created work item #99/)).toBeVisible();
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Quick title only');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(createdPayloads).toHaveLength(2));
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+});
+
+it('handles unsynced repos, empty connections, errors, plain/html issue bodies, and PR edge filters', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [] });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('No repositories connected')).toBeVisible();
+  await unmount(instance);
+
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('No repositories connected')).toBeVisible();
+  await unmount(instance);
+
+  // Unsynced + error states
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+    return new Response(null, { status: 503 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/have not synced yet|has not synced yet/)).toBeVisible();
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  await expect.element(page.getByText('Sync could not be started. Try again.')).toBeVisible();
+  await unmount(instance);
+
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/have not synced yet|has not synced yet/)).toBeVisible();
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  await expect.element(page.getByText('Sync could not be started. Try again.')).toBeVisible();
+  await unmount(instance);
+
+  // PR filters (Factory, Mine, Draft, Closed, Search), Sync, empty checks, unknown check, error + Retry
+  let failPrs = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (failPrs) { failPrs = false; return new Response(null, { status: 503 }); }
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') return Response.json({ operationId: 'op-1' }, { status: 202 });
+    if (url.includes('/checks?')) {
+      return Response.json({
+        headRevision: 'abc1234', availability: { available: true }, passed: 0, total: 0,
+        items: { items: [], nextCursor: null },
+      });
+    }
+    if (url.includes('/pull-requests?')) {
+      return Response.json({
+        freshness: 'stale', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [
+          { ...samplePull, state: 'active', draft: false, origin: 'factory', author: null, session: null, checks: { headRevision: 'abc1234', availability: { available: true }, passed: 0, total: 0 } },
+          { ...samplePull, key: '86', title: 'Merged PR', state: 'merged', draft: false, origin: 'mine', checks: null },
+          { ...samplePull, key: '85', title: 'Closed PR', state: 'closed', draft: false, origin: 'other', checks: { headRevision: 'def', availability: { available: false, reasonCode: 'UNAVAILABLE' }, passed: null, total: null } },
+        ],
+      });
+    }
+    return new Response(null, { status: 503 });
+  }));
+  instance = mount(PullRequestsPage, { target, context: shellContext({ scope: 'r1', scopeName: 'contoso/catalog-api' }) });
+  await expect.element(page.getByText('Pull requests are unavailable')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: /Factory/ }).click();
+  await page.getByRole('button', { name: /Factory/ }).click();
+  await page.getByRole('button', { name: /Mine/ }).click();
+  await page.getByRole('button', { name: /Draft/ }).click();
+  await expect.element(page.getByText('No active pull requests match')).toBeVisible();
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await page.getByPlaceholder('Filter by #number, title, branch, or repository…').fill('Implement');
+  await page.getByRole('button', { name: /Draft/ }).click();
+  await page.getByRole('button', { name: /Mine/ }).click();
+  await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
+  await expect.element(page.getByText('No individual check runs reported.')).toBeVisible();
+  await page.getByPlaceholder('Filter by #number, title, branch, or repository…').fill('');
+  await page.getByRole('button', { name: 'Merged PR' }).click();
+  await page.getByRole('button', { name: 'Active', exact: true }).click();
+  await unmount(instance);
+
+  // Pull requests checks fetch failure + unchecked repo + partial multi-repo sync
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') {
+      return Response.json({
+        items: [
+          connections[0]!,
+          { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/second', access: 'checked' },
+          { ...connections[0]!, id: 'c3', repoId: 'r3', name: 'contoso/unchecked', access: 'unchecked' },
+        ],
+      });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/c1/sync') && init?.method === 'POST') return Response.json({ operationId: 'op-1' }, { status: 202 });
+    if (url.includes('/c2/sync') && init?.method === 'POST') return new Response(null, { status: 503 });
+    if (url.includes('/checks?')) return new Response(null, { status: 503 });
+    if (url.includes('/c1/pull-requests?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
+    return new Response(null, { status: 503 });
+  }));
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
+  await expect.element(page.getByText('Detailed check runs are unavailable for this head revision.')).toBeVisible();
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(page.getByText('Sync requested for 1 of 2 repositories.')).toBeVisible();
+  await unmount(instance);
+
+  // Issues error + Retry + plain/html/empty description + piece run + RunLaunch + scoped view + detail error
+  let failIssues = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (failIssues) { failIssues = false; return new Response(null, { status: 503 }); }
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0]!, provider: 'azure_devops' }] });
+    if (url.includes('/issues/50')) {
+      return Response.json({
+        issue: { ...sampleIssue, key: '50', title: 'Plain text issue', author: null, run: { runId: 'r-piece', relation: 'piece' }, linkedPr: null, assignees: [{ id: 'u1', displayName: 'Alice' }], launch: { available: false, reasonCode: 'NOT_GITHUB_COM' } },
+        description: { format: 'text', content: 'Plain description body' },
+        fields: [], related: [], comments: { items: [], nextCursor: null },
+      });
+    }
+    if (url.includes('/issues/52')) {
+      return Response.json({
+        issue: { ...sampleIssue, key: '52', title: 'Html open issue', run: null, linkedPr: { key: '90', url: 'https://dev.azure.com/org/proj/_git/r/pullrequest/90' }, assignees: [], launch: { available: true } },
+        description: { format: 'html', content: '<p>HTML body</p>' },
+        fields: [], related: [], comments: { items: [{ id: 'cm2', author: null, createdAt: '2026-12-02T12:00:00.000Z', body: { format: 'text', content: 'Anon note' } }], nextCursor: null },
+      });
+    }
+    if (url.includes('/run-options')) return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
+    if (url.includes('/issues/53')) {
+      return Response.json({
+        issue: { ...sampleIssue, key: '53', title: 'Empty body issue', run: undefined, linkedPr: null, assignees: [], launch: { available: false, reasonCode: 'NOT_GITHUB_COM' } },
+        description: { format: 'text', content: '   ' },
+        fields: [], related: [], comments: { items: [], nextCursor: null },
+      });
+    }
+    if (url.includes('/issues/51')) return new Response(null, { status: 503 });
+    if (url.includes('/issues?')) {
+      return Response.json({
+        freshness: 'stale', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [
+          { ...sampleIssue, key: '50', title: 'Plain text issue', author: null, run: { runId: 'r-piece', relation: 'piece' }, linkedPr: null, assignees: [{ id: 'u1', displayName: 'Alice' }], launch: { available: false, reasonCode: 'NOT_GITHUB_COM' } },
+          { ...sampleIssue, key: '52', title: 'Html open issue', run: null, linkedPr: { key: '90', url: 'https://dev.azure.com/org/proj/_git/r/pullrequest/90' }, assignees: [], launch: { available: true } },
+          { ...sampleIssue, key: '53', title: 'Empty body issue', run: undefined, linkedPr: null, assignees: [], launch: { available: false, reasonCode: 'NOT_GITHUB_COM' } },
+          { ...sampleIssue, key: '51', title: 'Broken detail issue', state: 'closed', run: undefined, linkedPr: null, launch: { available: false, reasonCode: 'ISSUE_CLOSED' } },
+        ],
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({ scope: 'r1', scopeName: 'contoso/catalog-api' }) });
+  await expect.element(page.getByText('Issues are unavailable')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByText('Plain text issue')).toBeVisible();
+  await page.getByRole('button', { name: /Has active run/ }).click();
+  await page.getByRole('button', { name: /Unassigned/ }).click();
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  await page.getByRole('button', { name: /Has active run/ }).click();
+  await page.getByRole('button', { name: /Unassigned/ }).click();
+  await page.getByRole('button', { name: 'Plain text issue' }).click();
+  await expect.element(page.getByText('Plain description body')).toBeVisible();
+  await page.getByRole('button', { name: 'Html open issue' }).click();
+  await expect.element(page.getByText('HTML body')).toBeVisible();
+  await page.getByRole('button', { name: 'Empty body issue' }).click();
+  await expect.element(page.getByText('No description provided.')).toBeVisible();
+  await page.getByRole('button', { name: 'Broken detail issue' }).click();
+  await expect.element(page.getByText('Issue details could not be loaded.')).toBeVisible();
+});
+
+it('creates a new GitHub work item inline and surfaces creation errors', async () => {
+  let failCreate = true;
+  const secondRepo = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/payments' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, secondRepo] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
+    if (url === '/api/connections/c2/issues' && init?.method === 'POST') {
+      if (failCreate) {
+        failCreate = false;
+        return new Response(null, { status: 403 });
+      }
+      return Response.json({
+        issue: { ...sampleIssue, key: '88', title: 'Add health metrics', labels: ['telemetry'] },
+      }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: '✨ New work item' })).toBeVisible();
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Repository').selectOptions('c2');
+  await page.getByLabelText('Title').fill('Add health metrics');
+  await page.getByLabelText('Description (Markdown)').fill('Track p95 latency');
+  await page.getByLabelText('Labels (optional, comma-separated)').fill('telemetry, ops');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.');
+
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByText('✨ Created work item #88 in contoso/payments.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Add health metrics' })).toBeVisible();
+
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.element(page.getByRole('heading', { name: '✨ Create work item' })).not.toBeInTheDocument();
+});
+
+it('aggregates pull requests across repositories, filters, and expands individual checks in place', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/checks?')) {
+      return Response.json({
+        headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4,
+        items: {
+          items: [
+            { id: 'ck1', name: 'unit-tests', state: 'passed', url: 'https://github.com/contoso/catalog-api/runs/1' },
+            { id: 'ck2', name: 'contract-tests', state: 'failed', url: null },
+            { id: 'ck3', name: 'lint-check', state: 'unknown', url: null },
+          ],
+          nextCursor: null,
+        },
+      });
+    }
+    if (url.includes('/pull-requests?state=')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  await expect.element(page.getByText('3/4 passed')).toBeVisible();
+
+  await page.getByRole('button', { name: /Failing checks/ }).click();
+  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+
+  // Expand checks in place
+  await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
+  await expect.element(page.getByText('unit-tests')).toBeVisible();
+  await expect.element(page.getByText('contract-tests')).toBeVisible();
+});
+
+it('shows signed-out panels cleanly for both Issues and Pull requests', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  await unmount(instance);
+
+  // Follows nextCursor pagination, surfaces unavailable repositories, and polls sync operations to completion
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/outage-repo' };
+  let opChecks = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') return Response.json({ operationId: 'op-sync-1' }, { status: 202 });
+    if (url === '/api/connections/c2/sync' && init?.method === 'POST') return new Response(null, { status: 503 });
+    if (url === '/api/operations/op-sync-1') {
+      opChecks += 1;
+      return Response.json({ id: 'op-sync-1', kind: 'sync', state: opChecks >= 2 ? 'partial' : 'running', problemCode: null });
+    }
+    if (url.includes('/c1/issues?state=open&cursor=p2')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [{ ...sampleIssue, key: '99', title: 'Page two issue' }], nextCursor: null,
+      });
+    }
+    if (url.includes('/c1/issues?state=open')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [sampleIssue], nextCursor: 'p2',
+      });
+    }
+    if (url.includes('/c2/issues?')) {
+      return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Page two issue')).toBeVisible();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/outage-repo.');
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await vi.waitFor(() => expect(opChecks).toBeGreaterThanOrEqual(2));
+  await unmount(instance);
+
+  // PullRequestsPage surfaces rejected snapshot reads and truncated partial results with Load more
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    return new Response(null, { status: 502 });
+  }));
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load pull requests for contoso/catalog-api.');
+  await unmount(instance);
+
+  const pageOf = (url: string) => {
+    const match = /cursor=(?:pr-)?cur-(\d+)/.exec(url);
+    return match ? Number(match[1]) : 1;
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    const n = pageOf(url);
+    return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: [{ ...sampleIssue, key: String(200 + n), title: `Paged issue ${n}` }],
+      nextCursor: n >= 11 ? null : `cur-${n + 1}`,
+    });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Paged issue 11')).toBeVisible();
+  await unmount(instance);
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    const n = pageOf(url);
+    return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: [{ ...samplePull, key: String(300 + n), title: `Paged PR ${n}` }],
+      nextCursor: n >= 11 ? null : `pr-cur-${n + 1}`,
+    });
+  }));
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Paged PR 11')).toBeVisible();
+  await unmount(instance);
+
+  // Load more recovers from SNAPSHOT_CHANGED by reloading from page 1 and resetting the cursor
+  let snapshotChangedOnce = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.includes('cursor=cur-11') && snapshotChangedOnce) {
+      snapshotChangedOnce = false;
+      return Response.json({ code: 'SNAPSHOT_CHANGED', message: 'Snapshot changed.' }, { status: 409 });
+    }
+    const n = pageOf(url);
+    if (!snapshotChangedOnce) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:05:00.000Z',
+        items: [{ ...sampleIssue, key: '900', title: 'Fresh snapshot issue' }],
+        nextCursor: null,
+      });
+    }
+    return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: [{ ...sampleIssue, key: String(200 + n), title: `Paged issue ${n}` }],
+      nextCursor: `cur-${n + 1}`,
+    });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Fresh snapshot issue')).toBeVisible();
+  await expect.element(page.getByText(/Showing partial results/)).not.toBeInTheDocument();
+  await unmount(instance);
+
+  // Unsynced work page auto-polls every 4s without overlapping a slow in-flight poll
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    let syncedNow = false;
+    let slowResolve: (() => void) | undefined;
+    let pollCalls = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+      if (!syncedNow) return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+      pollCalls += 1;
+      if (pollCalls === 1) {
+        await new Promise<void>((resolve) => { slowResolve = resolve; });
+      }
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
+    }));
+    instance = mount(IssuesPage, { target, context: shellContext({}) });
+    await expect.element(page.getByText(/has not synced yet\./)).toBeVisible();
+    syncedNow = true;
+    await vi.advanceTimersByTimeAsync(4_500);
+    await vi.waitFor(() => expect(slowResolve).toBeDefined());
+    // While the first poll is still in flight, another tick must not overlap or discard it.
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(pollCalls).toBe(1);
+    slowResolve!();
+    await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+    // Once synced, another interval tick does not re-poll
+    await vi.advanceTimersByTimeAsync(4_500);
+    await unmount(instance);
+    instance = undefined;
+
+    // PullRequestsPage auto-polls unsynced repos too
+    syncedNow = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+      if (!syncedNow) return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
+    }));
+    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    await expect.element(page.getByText(/has not synced yet\./)).toBeVisible();
+    syncedNow = true;
+    await vi.advanceTimersByTimeAsync(4_500);
+    await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+    await unmount(instance!);
+    instance = undefined;
+  }
+
+  // Snapshot 401 propagates to signed-out panel rather than showing an empty list
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    return new Response(null, { status: 401 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  await unmount(instance);
+
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Sign in to track pull requests and checks')).toBeVisible();
+});

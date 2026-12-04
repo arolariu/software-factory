@@ -60,8 +60,18 @@ export type FakePorts = RunPorts & {
 
 const pending = (): TurnRead => ({ status: 'pending', activity: [] });
 const issueRef = ({ number, id, url }: IssueRef): IssueRef => ({ number, id, url });
-const pullInfo = ({ number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin }: FakePull): PullInfo =>
-  ({ number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin });
+const pullInfo = ({
+  number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
+  title, mergeable, mergeableState, additions, deletions, changedFiles,
+}: FakePull): PullInfo => ({
+  number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
+  ...(title !== undefined && { title }),
+  ...(mergeable !== undefined && { mergeable }),
+  ...(mergeableState !== undefined && { mergeableState }),
+  ...(additions !== undefined && { additions }),
+  ...(deletions !== undefined && { deletions }),
+  ...(changedFiles !== undefined && { changedFiles }),
+});
 
 function existing<T>(value: T | undefined): T {
   if (value === undefined) throw new ApiFailure('NOT_FOUND');
@@ -190,6 +200,13 @@ export function createFakePorts(): FakePorts {
     }),
     closingIssueNumbers: (pullNumber) => call('github.closingIssueNumbers', () => [...pullOf(pullNumber).closingIssueNumbers]),
     markReadyForReview: (pullNumber) => call('github.markReadyForReview', () => { pullOf(pullNumber).draft = false; }),
+    mergePull: (pullNumber, { sha }) => call('github.mergePull', () => {
+      const pull = pullOf(pullNumber);
+      if (pull.headSha !== sha) throw new ApiFailure('INVALID_REQUEST');
+      pull.merged = true;
+      pull.state = 'closed';
+      return { sha: `merged-${sha}` };
+    }),
     fileAt: (path, ref) => call('github.fileAt', () => state.files.get(ref)?.get(path) ?? null),
     compare: (base, head) => call('github.compare', () => {
       const before = state.files.get(base);

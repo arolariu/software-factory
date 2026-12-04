@@ -240,13 +240,21 @@ it('describes the pieces with their labels, review rounds and actions', () => {
       issue: { number: 57, url: 'https://github.com/org/repo/issues/57' },
       pr: { number: 61, url: 'https://github.com/org/repo/pull/61', headSha: 'abc123' }, checks: 'pending', checkCounts: null,
       round: 1, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
-      actions: { retryPiece: { available: false, reasonCode: 'NOT_NEEDED' }, retryReview: { available: false, reasonCode: 'SESSION_ACTIVE' } },
+      actions: {
+        retryPiece: { available: false, reasonCode: 'NOT_NEEDED' },
+        retryReview: { available: false, reasonCode: 'SESSION_ACTIVE' },
+        skipPiece: { available: false, reasonCode: 'SESSION_ACTIVE' },
+      },
     },
     {
       id: 'p2', ordinal: 2, title: 'Docs for large imports', state: 'blocked', blocker: null, dependsOn: ['p1'],
       label: 'Waiting · blocked by #57 (merge PR #61)', issue: { number: 58, url: 'https://github.com/org/repo/issues/58' },
       pr: null, checks: null, checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
-      actions: { retryPiece: { available: false, reasonCode: 'NOT_NEEDED' }, retryReview: { available: false, reasonCode: 'NOT_NEEDED' } },
+      actions: {
+        retryPiece: { available: false, reasonCode: 'NOT_NEEDED' },
+        retryReview: { available: false, reasonCode: 'NOT_NEEDED' },
+        skipPiece: { available: false, reasonCode: 'NOT_NEEDED' },
+      },
     },
   ]);
 

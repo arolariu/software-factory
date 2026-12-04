@@ -11,6 +11,7 @@ const reasons = new Map(Object.entries({
   COPILOT_NOT_ASSIGNABLE: "Copilot can't be assigned issues in this repository.",
   COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
   COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
+  GRANT_REAUTH_REQUIRED: 'Reconnect your GitHub or Copilot authorization in Settings to continue.',
   CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
   CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
   MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
@@ -23,6 +24,14 @@ const reasons = new Map(Object.entries({
   ACTION_UNAVAILABLE: "That action isn't available anymore.",
   PIECE_BUSY: "Wait for the piece's current session to finish.",
   REVISION_LIMIT: 'A plan can have at most 3 revisions. Approve or reject this one.',
+  PULL_HEAD_CHANGED: 'New commits landed on the pull request. Refresh and review before merging.',
+  ACCESS_DENIED: 'GitHub refused the request. Check repository permissions and try again.',
+  INVALID_REQUEST: 'The request could not be completed. Refresh and check the run before retrying.',
+}));
+
+const mergeReasons = new Map(Object.entries({
+  ACCESS_DENIED: 'GitHub refused the merge. Confirm the GitHub App has pull_requests: write permission on this repository.',
+  INVALID_REQUEST: 'GitHub could not merge this pull request yet. Check conflicts, required reviews, or branch protection rules.',
 }));
 
 const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
@@ -30,6 +39,10 @@ const counted = (count: number, one: string, many: string) => `${amount.format(c
 
 export function reasonText(code: string): string {
   return reasons.get(code) ?? 'Unavailable · reason not recognized';
+}
+
+export function mergeReasonText(code: string): string {
+  return mergeReasons.get(code) ?? reasonText(code);
 }
 
 export function workModeText(mode: string): string {

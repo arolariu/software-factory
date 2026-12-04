@@ -7,7 +7,7 @@ const taskStates = ['queued', 'starting', 'running', 'waiting_input', 'publishin
 const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review', 'completed',
   'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed'];
 const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged', 'closed', 'failed',
-  'needs_recovery'];
+  'needs_recovery', 'skipped'];
 const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain', 'prerequisite_closed',
   'workflow_approval', 'deployment_approval'];
 const agentStates = ['queued', 'in_progress', 'completed', 'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled'];

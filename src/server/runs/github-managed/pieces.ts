@@ -45,8 +45,9 @@ export function pieceOrder(pieces: readonly PieceRecord[]): PieceRecord[] {
   return ordered;
 }
 
-// Pieces run one at a time, so the next piece starts only once every earlier piece is ready.
-const currentPiece = ({ run, store }: PhaseContext) => pieceOrder(store.pieces(run.id)).find(({ state }) => state !== 'ready');
+// Pieces run one at a time, so the next piece starts only once every earlier piece is ready or skipped.
+const currentPiece = ({ run, store }: PhaseContext) =>
+  pieceOrder(store.pieces(run.id)).find(({ state }) => state !== 'ready' && state !== 'skipped');
 
 // Ends a request without its work. The piece waits for the requester's retry, which is offered once the request's row is
 // retired, and the round the request belonged to fails.
@@ -78,10 +79,10 @@ async function requestImplementation(ctx: PhaseContext, piece: PieceRecord, pull
   const attempts = piece.attempts + 1;
   const posted = await mention(ctx, pull, {
     role: 'implementer', pieceId: piece.pieceId, subject: `mention:implement:${piece.pieceId}:${attempts}`,
-    body: implementMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece) }),
+    body: implementMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece), guidance: piece.retryGuidance }),
   });
   if (posted.status === 'sent') {
-    store.updatePiece(run.id, piece.pieceId, { state: 'implementing', attempts, assignedAt: ctx.now(), blocker: null });
+    store.updatePiece(run.id, piece.pieceId, { state: 'implementing', attempts, assignedAt: ctx.now(), blocker: null, retryGuidance: null });
   } else if (posted.status === 'failed') {
     block(ctx, piece, { blocker: 'implementer_failed', attempts }, { note: posted.note });
   }

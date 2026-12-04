@@ -91,6 +91,18 @@ export function createRunAccess(deps: { identity: AccessIdentity; fetcher: typeo
       return ports(requester, connection, run.copilotAccountId, { ...repository, repoId: run.providerRepoId },
         (copilotToken) => sessionPort({ token: copilotToken, repository, expectedLogin: run.requesterLogin }));
     },
+    async openRepository(run) {
+      const requester = { id: run.requesterId };
+      const connection = connected(requester, run.connectionId, run.providerRepoId);
+      if (connection.generation < run.connectionGeneration) throw new RunAccessLost('ACCESS_LOST');
+      if (connection.identityId !== run.identityId) throw new RunAccessLost('ACCOUNT_CHANGED');
+      if (connection.generation > run.connectionGeneration) throw new RunAccessLost('GENERATION_ADVANCED', connection.generation);
+      const repositoryToken = await token(async () => (await identity.readTokens(connection.grantId, requester)).accessToken);
+      return createGitHubPort({
+        rest: createGitHubRest({ token: repositoryToken, fetcher }),
+        owner: run.repoOwner, name: run.repoName, repoId: run.providerRepoId,
+      });
+    },
     async forRequester(requester, connectionId, accountId) {
       const connection = connected(requester, connectionId);
       const repository = { owner: connection.target.scope, name: connection.target.name };

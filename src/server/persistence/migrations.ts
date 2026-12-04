@@ -21,6 +21,8 @@ const migrations: readonly Migration[] = [
   { version: 10, sql: readMigration('./010-task-start-options.sql') },
   { version: 11, sql: readMigration('./011-team-runs.sql') },
   { version: 12, sql: readMigration('./012-capability-stores.sql') },
+  { version: 13, sql: readMigration('./013-run-merge-effect.sql') },
+  { version: 14, sql: readMigration('./014-piece-retry-guidance-and-skip.sql') },
 ];
 
 const requiredTables = [
@@ -42,6 +44,8 @@ const requiredIndexes = [
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
 ];
 
+export const schemaVersion = migrations.length;
+
 export function hasCurrentSchema(db: SQLite.Database): boolean {
   if (!db.open || db.pragma('user_version', { simple: true }) !== migrations.length) return false;
   const rows = db.prepare("SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'index')")
@@ -61,7 +65,17 @@ export function migrate(db: SQLite.Database, steps = migrations): void {
   const apply = db.transaction(({ version: next, sql }: Migration) => {
     if (version() >= next) return;
     db.exec(sql);
+    const fkErrors = db.pragma('foreign_key_check') as unknown[];
+    if (fkErrors.length > 0) throw new Error('Migration violated foreign key constraints.');
     db.pragma(`user_version = ${next}`);
   });
-  for (const step of steps.slice(version())) apply.immediate(step);
+  const pending = steps.slice(version());
+  if (pending.length === 0) return;
+  const fkEnabled = db.pragma('foreign_keys', { simple: true }) === 1;
+  if (fkEnabled) db.pragma('foreign_keys = OFF');
+  try {
+    for (const step of pending) apply.immediate(step);
+  } finally {
+    if (fkEnabled) db.pragma('foreign_keys = ON');
+  }
 }

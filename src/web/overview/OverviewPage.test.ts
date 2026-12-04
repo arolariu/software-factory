@@ -1,0 +1,206 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import type { RunsOverview } from '../runs/control-room-client.js';
+import { shellContext } from '../shell/context.js';
+import OverviewPage from './OverviewPage.svelte';
+
+let target: HTMLDivElement;
+let instance: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (instance) await unmount(instance);
+  instance = undefined;
+  vi.unstubAllGlobals();
+  target.remove();
+});
+
+const sampleOverview: RunsOverview = {
+  days: 7,
+  repositories: [
+    { id: 'repo-1', connectionId: 'c1', name: 'contoso/catalog-api', provider: 'github' },
+    { id: 'repo-2', connectionId: 'c2', name: 'contoso/web-portal', provider: 'github' },
+  ],
+  unchecked: [],
+  runs: [
+    {
+      runId: 'run-1', connectionId: 'c1', repoId: 'repo-1', repoName: 'contoso/catalog-api', workItemKey: '42',
+      title: 'Fix pagination on large imports', issueUrl: 'https://github.com/contoso/catalog-api/issues/42',
+      state: 'awaiting_approval', workMode: 'github_managed', stage: 'approve', attention: null,
+      pendingItems: [{
+        id: 'plan', kind: 'decision', type: 'plan_approval', label: 'Plan approval', detail: 'Plan v2 · 3 pieces',
+        pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:00:00.000Z', actionLabel: 'Review plan', externalUrl: null,
+      }],
+      pull: { number: 84, url: 'https://github.com/contoso/catalog-api/pull/84', status: 'draft' },
+      pieces: [], liveSessions: 0, plannerModel: 'claude-sonnet-5',
+      usage: { measured: 3.4, unmeasuredSessions: 0, premiumRequests: 1 },
+      hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 2,
+      createdAt: '2026-12-02T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
+    },
+    {
+      runId: 'run-2', connectionId: 'c2', repoId: 'repo-2', repoName: 'contoso/web-portal', workItemKey: '77',
+      title: 'Keyboard navigation for queue', issueUrl: 'https://github.com/contoso/web-portal/issues/77',
+      state: 'working', workMode: 'github_managed', stage: 'build', attention: null, pendingItems: [],
+      pull: { number: 82, url: 'https://github.com/contoso/web-portal/pull/82', status: 'draft' },
+      pieces: [
+        { id: 'p1', ordinal: 1, title: 'Shortcut map', state: 'ready', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0 },
+        { id: 'p2', ordinal: 2, title: 'Focus ring', state: 'implementing', blocker: null, checks: 'pending', checkCounts: null, round: 0, openFindings: null },
+      ],
+      liveSessions: 1, plannerModel: 'claude-sonnet-5',
+      usage: { measured: 6.2, unmeasuredSessions: 1, premiumRequests: 2 },
+      hasFailedChecks: true, usedAllReviewRounds: true, planRevisions: 1,
+      createdAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-03T11:00:00.000Z',
+    },
+  ],
+  summary: {
+    runsInFlight: 2, activeSessions: 1, needsYouRuns: 1, needsYouHasDecision: true, oldestWaitAt: '2026-12-03T10:00:00.000Z',
+    prsOpened: 2, prsMerged: 1, prsClosedUnmerged: 0,
+    credits: { measured: 9.6, unmeasuredSessions: 1, premiumRequests: 3 },
+    medianCreditsPerMergedPr: { value: 6.4, sampleSize: 1 },
+    dailyCredits: [
+      { date: '2026-11-27', credits: 2.1, unmeasuredSessions: 0, partial: false },
+      { date: '2026-11-28', credits: 4.5, unmeasuredSessions: 0, partial: false },
+      { date: '2026-12-03', credits: 3.0, unmeasuredSessions: 1, partial: true },
+    ],
+    dailyRunsInFlight: [
+      { date: '2026-11-27', count: 1 },
+      { date: '2026-12-03', count: 2 },
+    ],
+    models: [
+      { model: 'claude-sonnet-5', role: 'planner', source: 'chosen', credits: 3.4, sessions: 2, unmeasuredSessions: 0 },
+      { model: 'gpt-5', role: 'implementer', source: 'provider', credits: 6.2, sessions: 1, unmeasuredSessions: 1 },
+    ],
+    friction: { usedAllReviewRounds: 1, failedChecks: 1, agentQuestions: 0, planRevisionsRequested: 1, strayChanges: 0, retries: 2 },
+  },
+};
+
+it('renders the full control room Overview, stage filtering, CreditsChart table toggle, and date-range reload', async () => {
+  const fetchMock = vi.fn(async (url: string) => Response.json(url.includes('range=30d') ? { ...sampleOverview, days: 30, range: '30d' } : sampleOverview));
+  vi.stubGlobal('fetch', fetchMock);
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+
+  await expect.element(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  await expect.element(page.getByText('Fix pagination on large imports').first()).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Review plan' })).toHaveAttribute('href', '/runs/run-1#pending-plan');
+  await expect.element(page.getByText('≥ 9.6')).toBeVisible();
+  await expect.element(page.getByText('claude-sonnet-5')).toBeVisible();
+
+  // Filter Runs in flight via interactive pipeline stage strip
+  await page.getByRole('button', { name: /Build/ }).click();
+  await expect.element(page.getByText('Keyboard navigation for queue')).toBeVisible();
+  await page.getByRole('button', { name: /All in flight/ }).click();
+
+  // Toggle Credits by day chart to accessible table view
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await expect.element(page.getByText('2026-11-27')).toBeVisible();
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+
+  // Change date range to 30d
+  const thirtyDays = Array.from({ length: 30 }, (_, i) => ({
+    date: new Date(Date.parse('2026-11-04T00:00:00Z') + i * 86_400_000).toISOString().slice(0, 10),
+    credits: i === 29 ? null : (i % 5) + 1,
+    unmeasuredSessions: i === 29 ? 1 : 0,
+    partial: i === 29,
+  }));
+  fetchMock.mockImplementationOnce(async () => Response.json({
+    ...sampleOverview,
+    days: 30,
+    range: '30d',
+    runs: [
+      {
+        ...sampleOverview.runs[0]!,
+        pendingItems: [{
+          ...sampleOverview.runs[0]!.pendingItems[0]!,
+          type: 'question', actionLabel: 'Open in GitHub', externalUrl: 'https://github.com/contoso/catalog-api/pull/84',
+        }],
+      },
+      {
+        ...sampleOverview.runs[1]!,
+        stage: 'held',
+        pieces: [{ ...sampleOverview.runs[1]!.pieces[1]!, state: 'in_review' }],
+        pull: null,
+      },
+    ],
+    summary: { ...sampleOverview.summary, dailyCredits: thirtyDays },
+  }));
+  await page.getByLabelText('Date range').selectOptions('30d');
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/runs?range=30d', expect.any(Object)));
+  await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
+  await page.getByRole('button', { name: /Held/ }).click();
+  await page.getByRole('button', { name: /Held/ }).click();
+  await page.getByRole('button', { name: /Plan/ }).click();
+  await page.getByRole('button', { name: /Plan/ }).click();
+  await page.getByRole('button', { name: /Plan/ }).click();
+  await expect.element(page.getByText(/No runs in planning right now/)).toBeVisible();
+  await page.getByRole('button', { name: 'Show all stages' }).click();
+  // Switch back to 7d with an action pending item, unchecked repo, unmeasured model, hourly buckets, and all-reported credits
+  const hourlyBuckets = Array.from({ length: 12 }, (_, i) => ({
+    date: `${String(i * 2).padStart(2, '0')}:00`,
+    credits: i % 3 === 0 ? 1.5 : null,
+    unmeasuredSessions: i === 11 ? 1 : 0,
+    partial: i === 11,
+  }));
+  fetchMock.mockImplementationOnce(async () => Response.json({
+    ...sampleOverview,
+    unchecked: [{ id: 'repo-u', connectionId: 'cu', name: 'contoso/unchecked', provider: 'github' }],
+    runs: [{
+      ...sampleOverview.runs[0]!,
+      state: 'working',
+      pieces: [],
+      usage: { measured: null, unmeasuredSessions: 1, premiumRequests: null },
+      pendingItems: [{
+        id: 'rc', kind: 'action', type: 'recheck', label: 'Recovery', detail: 'Mention unconfirmed',
+        pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+      }],
+    }],
+    summary: {
+      ...sampleOverview.summary,
+      needsYouHasDecision: false,
+      dailyCredits: hourlyBuckets,
+      credits: { measured: 5.0, unmeasuredSessions: 0, premiumRequests: 1 },
+      models: [{ model: 'gpt-5', role: 'implementer', source: 'provider', credits: null, sessions: 1, unmeasuredSessions: 1 }],
+    },
+  }));
+  await page.getByLabelText('Date range').selectOptions('7d');
+  await expect.element(page.getByText('all sessions reported')).toBeVisible();
+  // Trigger a refresh failure while data is already on screen to exercise stale error notice
+  fetchMock.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+  await page.getByLabelText('Date range').selectOptions('1h');
+  await expect.element(page.getByRole('alert')).toBeVisible();
+});
+
+it('shows signed-out panel on 401 and onboarding checklist across partial setup states', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Sign in to open your control room')).toBeVisible();
+  await unmount(instance);
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...sampleOverview, runs: [],
+    summary: { ...sampleOverview.summary, runsInFlight: 0, needsYouRuns: 0, credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null }, dailyCredits: [], models: [] },
+  })));
+  instance = mount(OverviewPage, { target, props: { connectionsCount: 1, copilotCount: 0 }, context: shellContext({}) });
+  await expect.element(page.getByText('Connected')).toBeVisible();
+  await expect.element(page.getByText(/Nothing needs you right now/)).toBeVisible();
+  await unmount(instance);
+
+  instance = mount(OverviewPage, { target, props: { connectionsCount: 0, copilotCount: 1 }, context: shellContext({}) });
+  await expect.element(page.getByText('Linked')).toBeVisible();
+});
+
+it('surfaces cross-repository needs-you notice when narrowed and retries on server failure', async () => {
+  let calls = 0;
+  vi.stubGlobal('fetch', vi.fn(async () => ++calls === 1 ? new Response(null, { status: 503 }) : Response.json(sampleOverview)));
+  const setScope = vi.fn();
+  instance = mount(OverviewPage, { target, context: shellContext({ scope: 'repo-2', scopeName: 'contoso/web-portal', setScope }) });
+  await expect.element(page.getByText('Overview is unavailable')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByText(/1 more run needs you in other repositories/)).toBeVisible();
+  await page.getByRole('button', { name: 'Show all repositories', exact: true }).click();
+  expect(setScope).toHaveBeenCalledWith(null);
+});

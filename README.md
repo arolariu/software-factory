@@ -21,7 +21,7 @@ npm run build
 npm start
 ```
 
-Open `http://127.0.0.1:3000`. With no identity configuration, `npm start` listens on loopback and creates the ignored `data` directory beside `dist` on first run. Set `FACTORY_DATA_DIR` to use a different existing private, writable directory, or set `PORT` to change the port. Container and configured identity deployments retain their `/data` default. `/healthz` checks schema readiness; `/api/build` returns artifact metadata.
+Open `http://127.0.0.1:3000`. Software Factory always runs in live mode with the public `arolariu-software-factory` GitHub App Client ID (`Iv23liltv4OpmsNxSuQU`) baked in (overrideable via `FACTORY_GITHUB_CLIENT_ID`). Locally, `npm start` listens on loopback (`http://127.0.0.1:3000`) and creates the ignored `data` directory beside `dist` on first run. Set `FACTORY_DATA_DIR` to use a different existing private, writable directory, or set `PORT` to change the port. Container deployments (`--container`) retain `/data` and require a canonical HTTPS `FACTORY_PUBLIC_ORIGIN`. `/healthz` checks schema readiness; `/api/build` returns artifact metadata.
 
 ### Configure delegated identity
 

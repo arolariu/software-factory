@@ -111,10 +111,10 @@ portal() {
   local volume=$1
   if [[ $engine == podman ]]; then
     podman run -d --name "$token" --read-only --cap-drop ALL --security-opt no-new-privileges \
-      --stop-timeout 10 -v "$volume:/data" -p '127.0.0.1::3000' "$tag" >/dev/null
+      --stop-timeout 10 --env FACTORY_PUBLIC_ORIGIN=https://factory.test -v "$volume:/data" -p '127.0.0.1::3000' "$tag" >/dev/null
     address=$(podman port "$token" 3000/tcp)
   else
-    create "$token" "{\"Image\":\"$tag\",\"StopTimeout\":10,\"HostConfig\":{
+    create "$token" "{\"Image\":\"$tag\",\"StopTimeout\":10,\"Env\":[\"FACTORY_PUBLIC_ORIGIN=https://factory.test\"],\"HostConfig\":{
       \"ReadonlyRootfs\":true,\"CapDrop\":[\"ALL\"],\"SecurityOpt\":[\"no-new-privileges\"],
       \"Binds\":[\"$volume:/data\"],\"PortBindings\":{\"3000/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"\"}]}}}"
     address=127.0.0.1:$(api GET "/containers/$token/json" |
@@ -173,13 +173,13 @@ mount_job() {
 expect_bad_storage() {
   local name="$token-fail" volume=${1:-} options='{}' state attempt
   if [[ $engine == podman ]]; then
-    local -a args=(--env FACTORY_DATA_DIR=/tmp)
-    if [[ -n $volume ]]; then args=(-v "$volume:/data"); fi
+    local -a args=(--env FACTORY_PUBLIC_ORIGIN=https://factory.test --env FACTORY_DATA_DIR=/tmp)
+    if [[ -n $volume ]]; then args=(--env FACTORY_PUBLIC_ORIGIN=https://factory.test -v "$volume:/data"); fi
     podman run -d --name "$name" "${args[@]}" "$tag" >/dev/null
   else
     name=$token-job
-    if [[ -n $volume ]]; then options="{\"HostConfig\":{\"Binds\":[\"$volume:/data\"]}}"
-    else options='{"Env":["FACTORY_DATA_DIR=/tmp"]}'; fi
+    if [[ -n $volume ]]; then options="{\"Env\":[\"FACTORY_PUBLIC_ORIGIN=https://factory.test\"],\"HostConfig\":{\"Binds\":[\"$volume:/data\"]}}"
+    else options='{"Env":["FACTORY_PUBLIC_ORIGIN=https://factory.test","FACTORY_DATA_DIR=/tmp"]}'; fi
     create "$name" "{\"Image\":\"$tag\",${options:1}"
   fi
   for ((attempt=0; attempt<20; attempt++)); do

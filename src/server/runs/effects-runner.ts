@@ -55,13 +55,13 @@ const doneLabels: Record<EffectKind, string> = {
   create_session: 'Started a session', resume_session: 'Resumed a session', create_issue: 'Created an issue',
   link_sub_issue: 'Linked a sub-issue', add_dependency: 'Added a dependency', post_comment: 'Posted a comment',
   assign_copilot: 'Assigned Copilot', unassign_copilot: 'Unassigned Copilot', approve_workflow_run: 'Approved a workflow run',
-  mark_ready: 'Marked the pull request ready for review',
+  mark_ready: 'Marked the pull request ready for review', merge_pull: 'Merged the pull request',
 };
 const actions: Record<EffectKind, string> = {
   create_session: 'create session', resume_session: 'resume session', create_issue: 'create issue',
   link_sub_issue: 'link sub-issue', add_dependency: 'add dependency', post_comment: 'post comment',
   assign_copilot: 'assign Copilot', unassign_copilot: 'unassign Copilot', approve_workflow_run: 'approve workflow run',
-  mark_ready: 'mark the pull request ready for review',
+  mark_ready: 'mark the pull request ready for review', merge_pull: 'merge the pull request',
 };
 
 // An effect on the whole run has no piece of its own, but its subject may still name the piece it concerns.
@@ -134,6 +134,8 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       return (await github.workflowRuns(second)).some((candidate) => candidate.id === first && isHeldRun(candidate)) ? null : first;
     case 'mark_ready':
       return (await github.pull(Number(first)))?.draft === false ? 'ready' : null;
+    case 'merge_pull':
+      return (await github.pull(Number(first)))?.merged === true ? 'merged' : null;
   }
 }
 

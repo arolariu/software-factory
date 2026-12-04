@@ -31,6 +31,7 @@ export interface PortalModules {
     checkAccess: Read<'connections', [string | null]>;
     issues: Read<'issues', [string, ApiDto<'issueQuery'>]>;
     issue: Read<'issue', [string, string, ApiDto<'issueDetailQuery'>]>;
+    createIssue?: Read<'issueCreated', [string, ApiDto<'createIssue'>]>;
     pullRequests: Read<'pullRequests', [string, ApiDto<'prQuery'>]>;
     checks: Read<'checks', [string, string, ApiDto<'checkQuery'>]>;
     closeIssue: Read<'issueClosed', [string, string, ApiDto<'closeIssue'>]>;
@@ -59,7 +60,12 @@ export interface PortalModules {
     options: Read<'runOptions', [string, ApiDto<'runOptionsQuery'>]>;
     start: Read<'runAccepted', [string, ApiDto<'startRun'>]>;
     list: Read<'runs', [string, ApiDto<'runQuery'>]>;
+    overview?: Read<'runsOverview', [ApiDto<'runsOverviewQuery'>]>;
     detail: Read<'runDetail', [string]>;
+    pull?: Read<'runPull', [string]>;
+    refresh?: Read<'runDetail', [string]>;
+    merge?: (requester: Requester, runId: string, input: ApiDto<'mergeRun'>) =>
+      Result<{ statusCode: 200 | 202; detail: ApiDto<'runDetail'> }>;
     decide: Read<'operationAccepted', [string, ApiDto<'planDecision'>]>;
     act: Read<'operationAccepted', [string, ApiDto<'runAction'>]>;
     stop: Read<'operationAccepted', [string]>;

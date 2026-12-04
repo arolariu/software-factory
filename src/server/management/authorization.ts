@@ -201,7 +201,14 @@ export function createAuthorizationService({ db, vault, setup, registry, identit
           }).immediate();
         }
         if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') retry(row.interval_ms + 5_000);
-        else finish(row, 'failed');
+        else {
+          console.warn('Authorization poll failed:', {
+            flowId: row.id,
+            purpose: context.purpose,
+            code: error instanceof ApiFailure ? error.code : 'UNEXPECTED',
+          });
+          finish(row, 'failed');
+        }
       }
     },
   };

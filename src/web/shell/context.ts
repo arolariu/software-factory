@@ -9,12 +9,14 @@ export interface ShellPorts {
   readonly accessVersion: number;       // increases whenever a check changes any connection's access
   checkAccess(connectionId: string): Promise<void>;
   reportFreshness(freshness: Freshness | null): void;
+  refreshSummary?(): void;
+  refreshSession?(): void;
 }
 
 const key = Symbol('shell');
 const standalone: ShellPorts = {
   locationChanged() {}, scope: null, scopeName: null, setScope() {},
-  accessVersion: 0, checkAccess: () => Promise.resolve(), reportFreshness() {},
+  accessVersion: 0, checkAccess: () => Promise.resolve(), reportFreshness() {}, refreshSummary() {}, refreshSession() {},
 };
 
 export function provideShell(ports: ShellPorts): void {

@@ -25,10 +25,10 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await fitsEachWidth(page, 'The workbench');
   await page.setViewportSize({ width: 1080, height: 720 });
   await rail.getByRole('link', { name: 'Insights', exact: true }).click();
-  await expect(page).toHaveURL(/\/statistics$/);
-  await expect(page).toHaveTitle('Statistics · Software Factory');
+  await expect(page).toHaveURL(/\/insights$/);
+  await expect(page).toHaveTitle('Insights · Software Factory');
   await expect(page.locator('body')).not.toContainText('Welcome to Vite');
-  await fitsEachWidth(page, 'Statistics');
+  await fitsEachWidth(page, 'Insights');
   await page.setViewportSize({ width: 390, height: 720 });
   const menu = page.getByRole('button', { name: 'Menu' });
   await menu.click();
@@ -38,9 +38,12 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await expect(menu).toBeFocused();
   await page.setViewportSize({ width: 1080, height: 720 });
   await page.goto('/overview');
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview', exact: true })).toBeVisible();
+  await fitsEachWidth(page, 'Overview');
+  await page.setViewportSize({ width: 1080, height: 720 });
   await page.keyboard.press('Control+k');
   await expect(page.getByRole('combobox', { name: 'Go to a page or repository' })).toBeFocused();
   await page.keyboard.type('ins');
   await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(/\/statistics$/);
+  await expect(page).toHaveURL(/\/insights$/);
 });

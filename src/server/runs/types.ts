@@ -6,14 +6,14 @@ export const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 
 export type RunState = (typeof runStates)[number];
 export const terminalRunStates = ['completed', 'rejected', 'stopped', 'failed'] as const satisfies readonly RunState[];
 export const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged',
-  'closed', 'failed', 'needs_recovery'] as const;
+  'closed', 'failed', 'needs_recovery', 'skipped'] as const;
 export type PieceState = (typeof pieceStates)[number];
 export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
   'prerequisite_closed', 'workflow_approval', 'deployment_approval'] as const;
 export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
-  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready'] as const;
+  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready', 'merge_pull'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
 export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
@@ -49,7 +49,8 @@ export interface PieceRecord {
   dependsOn: string[]; state: PieceState; blocker: PieceBlocker | null; issueNumber: number | null; issueId: string | null;
   issueUrl: string | null; prNumber: number | null; prUrl: string | null; headSha: string | null; headRef: string | null;
   roundsUsed: number; openFindings: number | null; checks: ChecksState | null; checksPassed: number | null;
-  checksTotal: number | null; checksWaitStartedAt: number | null; assignedAt: number | null; attempts: number; updatedAt: number;
+  checksTotal: number | null; checksWaitStartedAt: number | null; assignedAt: number | null; attempts: number;
+  retryGuidance: string | null; updatedAt: number;
 }
 // readMarker is the session task's updatedAt when a read last found its pending turn pending; turnEndedAt is when the factory
 // first saw that turn end. Both belong to the pending turn and are cleared when the session is sent a new one.
@@ -74,9 +75,12 @@ export interface ActivityRecord { id: number; runId: string; pieceId: string | n
 
 export interface IssueRef { number: number; id: string; url: string }
 export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[] }
+export type MergeMethod = 'squash' | 'merge' | 'rebase';
 export interface PullInfo {
   number: number; url: string; headSha: string; headRef: string; headRepoId: string; baseRef: string;
   state: 'open' | 'closed'; merged: boolean; draft: boolean; authorLogin: string | null;
+  title?: string; mergeable?: boolean | null; mergeableState?: string | null;
+  additions?: number | null; deletions?: number | null; changedFiles?: number | null;
 }
 export interface PullFile { path: string; previousPath: string | null }
 export interface CheckRun { name: string; status: string; conclusion: string | null; url: string | null }
@@ -87,6 +91,7 @@ export interface WorkflowRunInfo {
 export interface AgentTask {
   id: string; state: AgentTaskState; createdAt: number; updatedAt: number; creatorId: string | null; pullNumbers: number[];
   url: string | null; usage: SessionUsage | null; error: string | null;
+  model?: string | null; hasSessionDetail?: boolean;
 }
 export interface ActivityEvent { kind: 'turn_started' | 'turn_ended' | 'tool'; label: string; at: number }
 export type TurnRead =
@@ -116,6 +121,7 @@ export interface GitHubPort {
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
   // Leaves a pull request that isn't a draft as it is.
   markReadyForReview(pullNumber: number): Promise<void>;
+  mergePull(pullNumber: number, input: { method: MergeMethod; sha: string }): Promise<{ sha: string }>;
   // A file's text at a commit; null when the commit has no file at the path, and '' when GitHub doesn't inline its content.
   fileAt(path: string, ref: string): Promise<string | null>;
   // The files changed from base to head. A listing that reaches GitHub's limit of 300 files is incomplete, and so is the empty
@@ -149,4 +155,7 @@ export class RunAccessLost extends Error {
     this.generation = generation;
   }
 }
-export interface RunAccess { open(run: RunRecord, signal?: AbortSignal): Promise<RunPorts> }
+export interface RunAccess {
+  open(run: RunRecord, signal?: AbortSignal): Promise<RunPorts>;
+  openRepository?(run: RunRecord, signal?: AbortSignal): Promise<GitHubPort>;
+}

@@ -74,14 +74,18 @@ it("lists the rail's entries in order", async () => {
 });
 
 it.each([
-  ['/', 'Issues', 'Issues'],
+  ['/', 'Overview', 'Overview'],
+  ['/overview', 'Overview', 'Overview'],
+  ['/runs', 'Runs', 'Runs'],
+  ['/issues', 'Issues', 'Issues'],
+  ['/pull-requests', 'Pull requests', 'Pull requests'],
+  ['/insights', 'Insights', 'Insights'],
   ['/connections/r.1/pull-requests?state=active', 'Pull requests', 'Pull requests'],
   ['/connections/r.1/runs', 'Runs', 'Active runs'],
   ['/active-sessions', 'Runs', 'Active Sessions'],
-  ['/statistics', 'Insights', 'Statistics'],
+  ['/statistics', 'Insights', 'Insights'],
   ['/setup', 'Settings', 'Settings'],
   ['/settings/copilot', 'Settings', 'Settings'],
-  ['/overview', 'Overview', 'Overview'],
   ['/settings/skills', 'Skills', 'Skills'],
   ['/settings/mcp-servers', 'MCP servers', 'MCP servers'],
   ['/nowhere', null, 'Page not found'],
@@ -98,10 +102,10 @@ it('moves between pages without reloading', async () => {
   await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();
   expect(document.activeElement).not.toBe(main());
   await railLink('Insights').click();
-  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
-  expect(location.pathname).toBe('/statistics');
+  await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
+  expect(location.pathname).toBe('/insights');
   expect(current()).toEqual(['Insights']);
-  expect(document.title).toBe('Statistics · Software Factory');
+  expect(document.title).toBe('Insights · Software Factory');
   expect(document.activeElement).toBe(main());
   history.back();
   await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();
@@ -130,20 +134,14 @@ it("follows the workbench's own view links", async () => {
   expect(reads(wire, '/api/connections')).toBe(connectionReads);
 });
 
-it.each([
-  ['/overview', 'Overview', "What needs you, what's moving and what it cost", "The Overview isn't here yet",
-    "It will show what needs you, what's moving and what it cost, once runs are tracked across repositories. Until then, Runs lists the sessions that need you, and Insights shows outcomes and credits.",
-    [['Runs', '/active-sessions'], ['Insights', '/statistics']]],
-  ['/nowhere', 'Page not found', 'This address has no page', "There's no page at this address", 'Check the link, or choose a page from the rail.',
-    [['Issues', '/']]],
-] as const)('shows the placeholders and the missing page (%s)', async (path, title, context, heading, text, links) => {
-  show(path);
+it('shows the missing page on unknown routes', async () => {
+  show('/nowhere');
   const workspace = page.getByRole('main');
-  await expect.element(workspace.getByRole('heading', { level: 1 })).toHaveTextContent(title);
-  await expect.element(workspace.getByText(context, { exact: true })).toBeVisible();
-  await expect.element(workspace.getByText(heading, { exact: true })).toBeVisible();
-  await expect.element(workspace.getByText(text, { exact: true })).toBeVisible();
-  expect(workspace.getByRole('link').elements().map((link) => [link.textContent?.trim(), link.getAttribute('href')])).toEqual(links);
+  await expect.element(workspace.getByRole('heading', { level: 1 })).toHaveTextContent('Page not found');
+  await expect.element(workspace.getByText('This address has no page', { exact: true })).toBeVisible();
+  await expect.element(workspace.getByText("There's no page at this address", { exact: true })).toBeVisible();
+  expect(workspace.getByRole('link').elements().map((link) => [link.textContent?.trim(), link.getAttribute('href')]))
+    .toEqual([['Overview', '/overview'], ['Runs', '/runs'], ['Issues', '/issues']]);
 });
 
 it('collapses the rail behind Menu below 768 CSS px', async () => {
@@ -177,7 +175,7 @@ it('closes the narrow-window rail on navigation, from its backdrop, and when foc
   await menu.click();
   await insights.click();
   await expect.element(insights).not.toBeVisible();
-  expect(location.pathname).toBe('/statistics');
+  expect(location.pathname).toBe('/insights');
   expect(document.activeElement).toBe(main());
   await menu.click();
   await expect.element(insights).toBeVisible();
@@ -260,7 +258,7 @@ it('renders local provenance as plain text instead of inventing links', async ()
 
 it('shows signed-out state and unavailable provenance when the artifact is unstamped', async () => {
   show('/');
-  await vi.waitFor(() => expect(main()?.textContent).toContain('Signed out. Use Settings to sign in.'));
+  await vi.waitFor(() => expect(main()?.textContent).toContain('Sign in to open your control room'));
   expect(footer()?.textContent).toContain('Build provenance unavailable');
   expect(footer()?.querySelector('a')).toBeNull();
 });
@@ -331,8 +329,8 @@ it('narrows to ?repo= and remembers it', async () => {
   show('/statistics?repo=rb', undefined, connected());
   await expect.poll(scopeLabel).toBe('contoso/web-portal');
   await expect.poll(() => sessionStorage.getItem('factory.scope')).toBe('rb');
-  await expect.element(railLink('Runs')).toHaveAttribute('href', '/active-sessions?repo=rb');
-  await expect.element(railLink('Issues')).toHaveAttribute('href', '/connections/b%3A1/issues?state=open');
+  await expect.element(railLink('Runs')).toHaveAttribute('href', '/runs?repo=rb');
+  await expect.element(railLink('Issues')).toHaveAttribute('href', '/issues?repo=rb');
   expect(where()).toBe('/statistics?repo=rb');
 });
 
@@ -346,14 +344,14 @@ it('falls back to All for an unknown ?repo=, with a notice', async () => {
   expect(sessionStorage.getItem('factory.scope')).toBeNull();
   expect(scopeLabel()).toBe('All repositories');
   await railLink('Runs').click();
-  await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Runs', exact: true })).toBeVisible();
   await expect.element(notice).not.toBeInTheDocument();
   const shared = document.createElement('a');
   shared.href = '/statistics?repo=nope';
   shared.textContent = 'A shared link';
   main()?.append(shared);
   await page.elementLocator(shared).click();
-  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
   await expect.element(notice).toBeVisible();
   expect(where()).toBe('/statistics');
 });
@@ -375,7 +373,7 @@ it("drops a remembered repository that's gone, silently", async () => {
   expect(reads(wire, '/api/connections')).toBe(1);
   expect(scopeLabel()).toBe('All repositories');
   expect(where()).toBe('/statistics');
-  await expect.element(railLink('Runs')).toHaveAttribute('href', '/active-sessions');
+  await expect.element(railLink('Runs')).toHaveAttribute('href', '/runs');
   expect(page.getByText(unknownRepository).elements()).toEqual([]);
 });
 
@@ -436,7 +434,7 @@ it('restores the scope with Back', async () => {
 
 it('brings All back with Back, and the repository with Forward', async () => {
   show('/statistics', undefined, connected());
-  await expect.element(railLink('Issues')).toHaveAttribute('href', '/connections/a/issues?state=open');
+  await expect.element(railLink('Issues')).toHaveAttribute('href', '/issues');
   await choose('contoso/web-portal · GitHub');
   await expect.poll(where).toBe('/statistics?repo=rb');
   await expect.poll(scopeLabel).toBe('contoso/web-portal');
@@ -454,13 +452,13 @@ it('brings back All on a workbench page seen under All', async () => {
   show('/connections/a/issues?state=open', undefined, connected());
   const tabs = page.getByRole('navigation', { name: 'Repositories' });
   await expect.element(tabs).toBeVisible();
-  await expect.element(railLink('Issues')).toHaveAttribute('href', '/connections/a/issues?state=open');
+  await expect.element(railLink('Issues')).toHaveAttribute('href', '/issues');
   await railLink('Insights').click();
-  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
   await choose('contoso/web-portal · GitHub');
-  await expect.poll(where).toBe('/statistics?repo=rb');
+  await expect.poll(where).toBe('/insights?repo=rb');
   history.back();
-  await expect.poll(where).toBe('/statistics');
+  await expect.poll(where).toBe('/insights');
   history.back();
   await expect.poll(where).toBe('/connections/a/issues?state=open');
   await expect.element(tabs).toBeVisible();
@@ -489,12 +487,12 @@ it('remembers a scope chosen on a page the scope does not narrow', async () => {
   await expect.poll(scopeLabel).toBe('contoso/catalog-api');
   expect(where()).toBe('/settings/skills');
   expect(sessionStorage.getItem('factory.scope')).toBe('ra');
-  await expect.element(railLink('Insights')).toHaveAttribute('href', '/statistics?repo=ra');
+  await expect.element(railLink('Insights')).toHaveAttribute('href', '/insights?repo=ra');
 });
 
 it('stays usable signed out', async () => {
   show('/statistics?repo=x');
-  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
   await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
   await expect.element(picker()).toBeVisible();
   expect(picker().getByRole('button').elements().map((button) => button.textContent?.trim())).toEqual(['All repositories']);
@@ -505,7 +503,7 @@ it('stays usable signed out', async () => {
 
 it('stays usable when reading connections fails without 401', async () => {
   show('/statistics?repo=x', undefined, () => new Response(null, { status: 503 }));
-  await expect.element(page.getByRole('heading', { name: 'Statistics', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
   await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
   await expect.element(picker()).toBeVisible();
   expect(picker().getByRole('button').elements().map((button) => button.textContent?.trim())).toEqual(['All repositories']);
@@ -712,7 +710,7 @@ it('opens and closes the command palette on Ctrl+K and the search button, and ru
 
   await userEvent.keyboard('{Control>}k{/Control}');
   await dialog.getByRole('option', { name: 'Insights' }).click();
-  await expect.poll(where).toBe('/statistics?repo=rb');
+  await expect.poll(where).toBe('/insights?repo=rb');
 });
 
 it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt mode', async () => {
@@ -743,7 +741,7 @@ it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt
 
   // G then I goes to Issues.
   await userEvent.keyboard('gi');
-  await expect.poll(where).toBe('/connections/a/issues?state=open');
+  await expect.poll(where).toBe('/issues');
 
   // Turning single keys off still leaves Ctrl K.
   shortcuts.set('off');
@@ -834,4 +832,109 @@ it('keeps a long repository name inside 320 CSS px', async () => {
   const box = picker().element().getBoundingClientRect();
   expect(box.left).toBeGreaterThanOrEqual(0);
   expect(box.right).toBeLessThanOrEqual(320);
+});
+
+it('shows top-bar needs-you and weekly credits pills plus rail counts, and clears scope when opening needs-you', async () => {
+  show('/overview?repo=rb', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog, portal] });
+    if (url === '/api/skills') return Response.json({ items: [{ name: 'a' }, { name: 'b' }] });
+    if (url === '/api/mcp-servers') return Response.json({ items: [{ name: 'm1' }] });
+    if (url.startsWith('/api/runs')) {
+      return Response.json({
+        days: 7, repositories: [], unchecked: [], runs: [],
+        summary: {
+          runsInFlight: 3, activeSessions: 1, needsYouRuns: 2, needsYouHasDecision: true, oldestWaitAt: null,
+          prsOpened: 2, prsMerged: 1, prsClosedUnmerged: 0,
+          credits: { measured: 46.2, unmeasuredSessions: 1, premiumRequests: 2 },
+          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+          dailyCredits: [], dailyRunsInFlight: [], models: [],
+          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+        },
+      });
+    }
+    return new Response(null, { status: 401 });
+  });
+  const pill = page.getByRole('button', { name: '2 need you', exact: true });
+  await expect.element(pill).toBeVisible();
+  await expect.element(pill).toHaveAttribute('data-decision', 'true');
+  await expect.element(page.getByRole('link', { name: '≥ 46.2 credits this week', exact: true })).toBeVisible();
+  await expect.element(rail().getByText('2', { exact: true }).first()).toBeVisible();
+  await pill.click();
+  await expect.poll(where).toBe('/runs?needs=1');
+  await expect.poll(scopeLabel).toBe('All repositories');
+  await unmount(app!);
+
+  // Action-only needs-you pill with unchecked repos, then calm in-flight muted rail count
+  show('/overview', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url.startsWith('/api/runs')) {
+      return Response.json({
+        days: 7, repositories: [], unchecked: [{ id: 'ru', connectionId: 'cu', name: 'unchecked', provider: 'github' }], runs: [],
+        summary: {
+          runsInFlight: 1, activeSessions: 0, needsYouRuns: 1, needsYouHasDecision: false, oldestWaitAt: null,
+          prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
+          credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+          dailyCredits: [], dailyRunsInFlight: [], models: [],
+          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+        },
+      });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await expect.element(page.getByRole('button', { name: '≥ 1 needs you', exact: true })).toHaveAttribute('data-decision', 'false');
+  await unmount(app!);
+
+  show('/overview', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url.startsWith('/api/runs')) {
+      return Response.json({
+        days: 7, repositories: [], unchecked: [], runs: [],
+        summary: {
+          runsInFlight: 3, activeSessions: 1, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null,
+          prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
+          credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+          dailyCredits: [], dailyRunsInFlight: [], models: [],
+          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+        },
+      });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await expect.element(rail().getByText('3', { exact: true })).toBeVisible();
+});
+
+it('refreshes the top bar avatar and repository scope immediately when signing in through Settings', async () => {
+  let signedIn = false;
+  show('/settings', undefined, (url, init?: RequestInit) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', pairingAvailable: false, paired: false, signInAvailable: true });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/authorization/flows' && init?.method === 'POST') {
+      return Response.json({ flowId: 'f1', expiresAt: Date.now() + 60_000, browserInstructions: { url: 'https://github.com/login/device', userCode: 'ABCD-1234' } });
+    }
+    if (url === '/api/authorization/flows') return Response.json({ flow: null });
+    if (url === '/api/authorization/flows/f1') return Response.json({ state: 'ready' });
+    if (url === '/api/authorization/flows/f1/complete' && init?.method === 'POST') {
+      signedIn = true;
+      return new Response(null, { status: 204 });
+    }
+    if (!signedIn) return new Response(null, { status: 401 });
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Alex Olariu', avatarUrl: 'https://avatars.githubusercontent.com/u/1?v=4' }, accounts: [] });
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
+    if (url === '/api/settings/instance') return Response.json({ version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false });
+    if (url === '/api/copilot/default-loadouts') return Response.json({ version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } } });
+    if (url === '/api/copilot/default-loadouts/preview') return Response.json({ roles: { planner: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, implementer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, reviewer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] } } });
+    if (url === '/api/settings/skills' || url === '/api/settings/mcp-servers') return Response.json({ items: [], nextCursor: null });
+    if (url.startsWith('/api/runs')) return new Response(null, { status: 404 });
+    if (url === '/api/access-checks') return Response.json({ items: [catalog] });
+    return new Response(null, { status: 404 });
+  });
+  await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign in with GitHub', exact: true }).click();
+  await page.getByRole('button', { name: 'Check approval', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Account: Alex Olariu', exact: true })).toBeVisible();
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  await expect.element(picker().getByRole('button', { name: 'contoso/catalog-api · GitHub', exact: true })).toBeVisible();
 });

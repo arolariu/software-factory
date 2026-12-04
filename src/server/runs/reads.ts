@@ -5,6 +5,7 @@ import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RequestKind, RunStore } from '../persistence/run-store.js';
 import { pieceOfActiveRun } from './capabilities.js';
+import { buildControlRoomRun, resolveTimeRange, runPendingItems, summarizeControlRoom, type RunMaterial } from './control-room.js';
 import { documentPaths, documentUrl } from './github-managed/documents.js';
 import { pieceNotes } from './github-managed/pieces.js';
 import { gateNotes } from './pull-checks.js';
@@ -102,7 +103,7 @@ function creditUsage(sessions: readonly SessionRecord[]): Row['usage'] {
 
 function sessionView(run: RunRecord, session: SessionRecord): Detail['sessions'][number] {
   return {
-    id: session.id, role: session.role, pieceId: session.pieceId, model: session.model, state: session.providerState,
+    id: session.id, sessionId: session.sessionId, role: session.role, pieceId: session.pieceId, model: session.model, state: session.providerState,
     observedAt: session.observedAt === null ? null : iso(session.observedAt),
     url: verifiedSessionUrl(run, session),
     usage: session.usageSource === null || session.usage === null ? null : { source: session.usageSource, ...session.usage },
@@ -119,9 +120,11 @@ function issueOf(run: RunRecord, piece: PieceRecord | undefined) {
 
 export function createRunReads(deps: {
   store: RunStore; effects: RunEffects;
-  access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; cursorKey: Uint8Array; now?: () => number;
+  access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
+  connections?(requester: Requester): ApiDto<'connections'>;
+  cursorKey: Uint8Array; now?: () => number;
 }) {
-  const { store, cursorKey } = deps;
+  const { store, cursorKey, now = Date.now } = deps;
   // The prefix keeps cursors signed with the same key for other lists from passing as run cursors.
   const mac = (encoded: string) => createHmac('sha256', cursorKey).update(`runs.${encoded}`).digest();
 
@@ -212,13 +215,26 @@ export function createRunReads(deps: {
       return {
         run: row(run, pieces, sessions),
         pull: run.pull === null ? null : { number: run.pull.number, url: run.pull.url },
+        meta: {
+          connectionId: run.connectionId,
+          repoId: run.repoId,
+          repoName: `${run.repoOwner}/${run.repoName}`,
+          startedBy: run.requesterLogin,
+          createdAt: iso(run.createdAt),
+        },
         planner: run.planner,
         implementer: run.implementer,
         reviewer: run.reviewer,
         attention: needsRequester.has(run.state) && run.attentionCode !== null
           ? { code: run.attentionCode, note: run.attentionNote } : null,
+        pendingItems: runPendingItems(run, revisions, pieces, sessions),
         plan: latest ? planView(run, latest) : null,
         previousPlan: previous ? planView(run, previous) : null,
+        revisions: revisions.map((rev) => ({
+          ...planView(run, rev),
+          decidedAt: rev.decidedAt === null ? null : iso(rev.decidedAt),
+          createdAt: iso(rev.createdAt),
+        })),
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
         pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs)),
         sessions: sessions.map((session) => sessionView(run, session)),
@@ -227,6 +243,39 @@ export function createRunReads(deps: {
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),
       };
+    },
+    overview(requester: Requester, query: ApiDto<'runsOverviewQuery'> = {}): ApiDto<'runsOverview'> {
+      const { range, spec } = resolveTimeRange(query);
+      const connected = deps.connections?.(requester).items ?? [];
+      const repositories = connected
+        .filter(({ access }) => access === 'checked')
+        .map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
+      const unchecked = connected
+        .filter(({ access }) => access === 'unchecked')
+        .map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
+      const nameByConnection = new Map(connected.map(({ id, name }) => [id, name]));
+      const allRuns = visibleRuns(requester, false);
+      const repoId = query.repoId;
+      const cutoff = now() - spec.windowMs;
+      const allMaterials: RunMaterial[] = allRuns.map((run) => {
+        const pieces = store.pieces(run.id);
+        const inScope = !repoId || run.repoId === repoId;
+        const needsDetail = inScope && (!isTerminal(run.state) || run.updatedAt >= cutoff || run.createdAt >= cutoff);
+        return {
+          run,
+          repoName: nameByConnection.get(run.connectionId) ?? `${run.repoOwner}/${run.repoName}`,
+          revisions: store.revisions(run.id),
+          pieces,
+          sessions: store.sessions(run.id),
+          rounds: needsDetail ? pieces.flatMap((piece) => store.rounds(run.id, piece.pieceId)) : [],
+          activity: needsDetail ? store.activity(run.id, 100) : [],
+        };
+      });
+      const allBuilt = allMaterials.map(buildControlRoomRun);
+      const scopedMaterials = repoId ? allMaterials.filter(({ run }) => run.repoId === repoId) : allMaterials;
+      const scopedBuilt = repoId ? allBuilt.filter((run) => run.repoId === repoId) : allBuilt;
+      const summary = summarizeControlRoom(scopedMaterials, scopedBuilt, range, now());
+      return { days: spec.days, range, repositories, unchecked, runs: allBuilt, summary };
     },
     // How a repository's issues belong to its nonterminal runs: as a run's parent issue, or as a piece's sub-issue by the run's
     // records. Every requester's runs count, since none of these issues can start another run, but a run is named only to its

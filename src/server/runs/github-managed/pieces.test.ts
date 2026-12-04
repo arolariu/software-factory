@@ -127,7 +127,7 @@ function fixture() {
   const implemented = (id = 'a') => step({ [`src/${id}.ts`]: `export const ${id} = ${clock.now};` });
   const reviewed = (verdict: Verdict, round = 1, id = 'a') => step({ [reviewPath(42, id, round)]: reviewFile(verdict) });
   return {
-    clock, effects, ports, run, runner, store, ctx, tick, current, piece, rounds, row, head, posted, subjects, notes, retry,
+    clock, commands, effects, ports, run, runner, store, ctx, tick, current, piece, rounds, row, head, posted, subjects, notes, retry,
     work, step, implemented, reviewed,
   };
 }
@@ -601,6 +601,46 @@ it('holds the run while the current piece is blocked and never starts the next',
   expect(piece('b')).toMatchObject({ state: 'pending', attempts: 0 });
   expect(store.activity(run.id, 100)).toEqual(activity);
   expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECES_BLOCKED' });
+});
+
+it('passes neutralized retry guidance to Copilot on retry_piece without logging it, and advances on skip_piece', async () => {
+  const { commands, run, store, tick, current, piece, posted, step, ports } = fixture();
+  // Piece a fails with no changes.
+  await step();
+  expect(piece('a')).toMatchObject({ blocker: 'implementer_failed' });
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECES_BLOCKED' });
+
+  // Retry piece a with additional owner guidance containing a mention to verify neutralization.
+  commands.act({ id: run.requesterId }, run.id, {
+    requestId: 'retry-with-guidance', action: 'retry_piece', pieceId: 'a',
+    guidance: 'Update @teammate docs/stream.md instead of changing tests.',
+  });
+  expect(piece('a').retryGuidance).toContain('docs/stream.md');
+  // Activity log records generic note, never the raw guidance text (ADR 0020).
+  expect(store.activity(run.id, 10).map((a) => a.label)).toContain('Retry requested with additional context');
+  expect(store.activity(run.id, 10).some((a) => a.label.includes('docs/stream.md'))).toBe(false);
+
+  await tick();
+  const body = posted('mention:implement:a:2')[0] ?? '';
+  expect(body).toContain('<untrusted-data source="requester-guidance">');
+  expect(body).toContain('docs/stream.md');
+  expect(body).not.toContain('@teammate');
+  expect(piece('a').retryGuidance).toBeNull();
+
+  // If piece a fails again and piece b is already ready, skipping piece a advances the run to ready_for_review.
+  store.updatePiece(run.id, 'a', { state: 'implementing', blocker: 'implementer_failed' });
+  const active = store.activeSession(run.id, 'implementer', 'a');
+  if (active) store.updateSession(active.id, { active: false });
+  store.updatePiece(run.id, 'b', { state: 'ready', blocker: null });
+  store.transition(run.id, ['working'], 'needs_attention', { attentionCode: 'PIECES_BLOCKED', attentionNote: null });
+
+  commands.act({ id: run.requesterId }, run.id, { requestId: 'skip-a', action: 'skip_piece', pieceId: 'a' });
+  expect(piece('a')).toMatchObject({ state: 'skipped', blocker: null, retryGuidance: null });
+  expect(current()).toMatchObject({ state: 'working', attentionCode: null });
+
+  await tick();
+  expect(current()).toMatchObject({ state: 'ready_for_review' });
+  expect(ports.state.pulls[0]?.draft).toBe(false);
 });
 
 it('goes back to working once a parked piece moves', async () => {

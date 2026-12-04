@@ -40,11 +40,22 @@ export function createGitHubDeviceFlow(fetcher = fetch, clock = Date.now) {
       if (error === 'slow_down') return { kind: 'slow_down' };
       if (error === 'expired_token') return { kind: 'expired' };
       if (error === 'access_denied') return { kind: 'denied' };
-      const { access_token: token, refresh_token: refresh, expires_in: expiry } = body;
-      if (error !== undefined || body['token_type'] !== 'bearer' || typeof token !== 'string' || !token.startsWith('ghu_') ||
-          typeof refresh !== 'string' || !refresh || typeof expiry !== 'number' || !Number.isSafeInteger(expiry) ||
-          expiry < 1 || expiry > 31_536_000) throw new ApiFailure('PROVIDER_ERROR');
-      return { kind: 'authorized', tokens: { accessToken: token, refreshToken: refresh, expiresAt: clock() + expiry * 1_000 } };
+      const { access_token: token, refresh_token: refresh, expires_in: expiry, token_type: tokenType } = body;
+      const validType = typeof tokenType === 'string' && tokenType.toLowerCase() === 'bearer';
+      const validToken = typeof token === 'string' && (token.startsWith('ghu_') || token.startsWith('gho_'));
+      const validRefresh = refresh === undefined || (typeof refresh === 'string' && refresh.length > 0);
+      const validExpiry = expiry === undefined || (typeof expiry === 'number' && Number.isSafeInteger(expiry) && expiry >= 1 && expiry <= 31_536_000);
+      if (error !== undefined || !validType || !validToken || !validRefresh || !validExpiry) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      return {
+        kind: 'authorized',
+        tokens: {
+          accessToken: token,
+          refreshToken: refresh === undefined ? null : refresh,
+          expiresAt: expiry === undefined ? null : clock() + expiry * 1_000,
+        },
+      };
     },
   };
 }

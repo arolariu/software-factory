@@ -39,7 +39,7 @@ const pieceStates = byFamily({
   working: { implementing: 'Implementing', in_review: 'In review', revising: 'Revising' },
   ready: { ready: 'Ready' },
   done: { merged: 'Merged' },
-  stopped: { closed: 'Closed without merge' },
+  stopped: { closed: 'Closed without merge', skipped: 'Skipped' },
   action: { needs_recovery: 'Needs recovery' },
   failed: { failed: 'Failed' },
 });

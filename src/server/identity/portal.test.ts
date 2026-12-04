@@ -650,3 +650,51 @@ it('serves team runs with the owner setting in management mode, and not in the c
     for (const root of roots) rmSync(root, { recursive: true });
   }
 });
+
+it('creates a GitHub issue with neutralized text, shared rate-limit handling, and safe background sync', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, data, transport } = world;
+    let postedBody: Record<string, unknown> | undefined;
+    transport.mockImplementation(async (url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/repos/me/disposable/issues')) {
+        postedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return Response.json({
+          number: 99, title: String(postedBody['title']), html_url: 'https://github.com/me/disposable/issues/99',
+          created_at: '2026-12-03T22:00:00.000Z', updated_at: '2026-12-03T22:01:00.000Z',
+          user: { id: 42, login: 'me' }, assignees: [{ id: 42, login: 'me' }],
+        }, { status: 201 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const created = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Fix @copilot &#64;mention', body: '<!-- forged --> ping @owner', labels: ['bug'] },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().issue).toMatchObject({ key: '99', state: 'open', author: { id: '42', displayName: 'me' } });
+    expect(String(postedBody?.['title'])).toContain('@\u200bcopilot');
+    expect(String(postedBody?.['title'])).toContain('&\u200b#64;');
+    expect(String(postedBody?.['body'])).toContain('&lt;!-- forged -->');
+    expect(String(postedBody?.['body'])).toContain('@\u200bowner');
+
+    // Rate-limited GitHub response maps to 429 RATE_LIMITED with Retry-After.
+    transport.mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '12' } }));
+    const limited = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Rate limited' },
+    });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toMatchObject({ code: 'RATE_LIMITED' });
+
+    // Unknown connection -> 404; unverified grant -> 503; denied grant -> 403.
+    expect((await server.inject({ method: 'POST', url: '/api/connections/missing/issues', headers, payload: { title: 'x' } })).statusCode).toBe(404);
+    data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(connection.id);
+    expect((await server.inject({ method: 'POST', url: `/api/connections/${connection.id}/issues`, headers, payload: { title: 'x' } })).statusCode).toBe(503);
+    data.prepare('UPDATE connection_access SET denied_at=? WHERE connection_id=?').run(Date.now(), connection.id);
+    expect((await server.inject({ method: 'POST', url: `/api/connections/${connection.id}/issues`, headers, payload: { title: 'x' } })).statusCode).toBe(403);
+  } finally {
+    await world.close();
+  }
+});

@@ -1,0 +1,203 @@
+import { expect, it } from 'vitest';
+import type { RunDetail } from './control-room-client.js';
+import {
+  activePieceProgress, buildStations, pendingCopy, pieceChecksText, pieceCreditsText,
+  revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type Piece, type Revision,
+} from './run-detail-model.js';
+
+const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
+
+const basePiece = (patch: Partial<Piece> = {}): Piece => ({
+  id: 'p1', ordinal: 1, title: 'Piece 1', state: 'pending', blocker: null, dependsOn: [],
+  label: null, issue: null, pr: null, checks: null, checkCounts: null, round: 0, openFindings: null,
+  review: null, blockerNote: null, note: null, previousPrs: [],
+  actions: { retryPiece: off, retryReview: off },
+  ...patch,
+});
+
+const baseDetail = (patch: Partial<RunDetail> = {}): RunDetail => ({
+  run: {
+    runId: 'r1', workItemKey: '42', title: 'Test', issueUrl: 'https://github.com/o/r/issues/42',
+    state: 'planning', workMode: 'github_managed', pieceCounts: {}, liveSessions: 0,
+    usage: { measured: null, unmeasuredSessions: 0 }, updatedAt: '2026-12-03T10:00:00.000Z',
+  },
+  pull: null,
+  planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+  implementer: { model: 'gpt-5', reasoningEffort: null },
+  reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
+  attention: null,
+  plan: null,
+  previousPlan: null,
+  revisionsLeft: 3,
+  pieces: [],
+  sessions: [],
+  actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: off },
+  activity: [],
+  observedAt: null,
+  ...patch,
+});
+
+it('builds stations across planning, planner waiting, awaiting approval, building, reviewing, ready, and completed', () => {
+  // Planning with planner waiting
+  const d1 = baseDetail({ attention: { code: 'PLANNER_WAITING', note: null } });
+  expect(buildStations(d1, [], []).map((s) => s.state)).toEqual(['decision', 'future', 'future', 'future', 'future']);
+
+  // Plan v1 without documents, awaiting approval
+  const rev1: Revision = {
+    revision: 1, summary: 'S', pieces: [], decision: null, feedback: null, documents: null, outsideFiles: null,
+    decidedAt: null, createdAt: '2026-12-03T10:00:00.000Z',
+  };
+  const d2 = baseDetail({ run: { ...baseDetail().run, state: 'awaiting_approval' }, plan: rev1 });
+  expect(revisionsOf(d2)).toHaveLength(1);
+  expect(revisionsOf(baseDetail())).toEqual([]);
+  expect(buildStations(d2, [rev1], []).map((s) => [s.state, s.fact])).toEqual([
+    ['done', 'v1'], ['decision', 'waiting on you'], ['future', 'after approval'], ['future', 'after build'], ['future', 'no PR yet'],
+  ]);
+
+  // Approved plan, piece implementing with agent_waiting decision
+  const approved: Revision = { ...rev1, decision: 'approve' };
+  const p1 = basePiece({ state: 'implementing', blocker: 'agent_waiting', round: 1 });
+  const d3 = baseDetail({
+    run: { ...baseDetail().run, state: 'working' },
+    pull: { number: 9, url: 'https://github.com/o/r/pull/9' },
+    plan: approved,
+    pieces: [p1],
+  });
+  const pendingDecision = [{
+    id: 'q', kind: 'decision' as const, type: 'question' as const, label: 'Question', detail: 'Copilot',
+    pieceId: 'p1', pieceOrdinal: 1, since: '2026-12-03T10:00:00.000Z', actionLabel: 'Open', externalUrl: null,
+  }];
+  expect(buildStations(d3, [approved], pendingDecision).map((s) => s.state)).toEqual(['done', 'done', 'decision', 'future', 'future']);
+  expect(buildStations(d3, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'active', 'future', 'future']);
+
+  // Piece in review with and without decision
+  const d4 = baseDetail({ ...d3, pieces: [basePiece({ state: 'in_review', round: 2 })] });
+  expect(buildStations(d4, [approved], pendingDecision).map((s) => s.state)).toEqual(['done', 'done', 'future', 'decision', 'future']);
+  expect(buildStations(d4, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'future', 'active', 'future']);
+
+  // Ready for review and completed
+  const readyPiece = basePiece({ state: 'ready' });
+  const d5 = baseDetail({ ...d3, run: { ...d3.run, state: 'ready_for_review' }, pieces: [readyPiece] });
+  expect(buildStations(d5, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'active']);
+  const d6 = baseDetail({ ...d3, run: { ...d3.run, state: 'completed' }, pieces: [basePiece({ state: 'merged' })] });
+  expect(buildStations(d6, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
+});
+
+it('formats checks, piece credits, role cost breakdown, pending copies, diffs, progress, and session sort order', () => {
+  expect(pieceChecksText(basePiece({ checks: 'failed', checkCounts: { passed: 2, total: 4 } }))).toEqual({ text: '2/4 · failed', failed: true });
+  expect(pieceChecksText(basePiece({ checks: 'passed', checkCounts: { passed: 4, total: 4 } }))).toEqual({ text: '4/4 passed', failed: false });
+  expect(pieceChecksText(basePiece({ checks: 'pending', checkCounts: { passed: 2, total: 4 } }))).toEqual({ text: '2/4 · pending', failed: false });
+  expect(pieceChecksText(basePiece({ checks: null, checkCounts: { passed: 4, total: 4 } }))).toEqual({ text: '4/4', failed: false });
+  expect(pieceChecksText(basePiece({ checks: 'none' }))).toEqual({ text: 'No checks', failed: false });
+  expect(pieceChecksText(basePiece({ checks: 'failed' }))).toEqual({ text: 'Checks failed', failed: true });
+  expect(pieceChecksText(basePiece({ checks: null }))).toEqual({ text: '—', failed: false });
+
+  const sessions: RunDetail['sessions'] = [
+    { id: 's1', role: 'planner', pieceId: null, model: 'm1', state: 'completed', observedAt: '2026-12-03T09:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 1.5, premiumRequests: 1 } },
+    { id: 's2', role: 'implementer', pieceId: 'p1', model: 'm2', state: 'waiting_for_user', observedAt: '2026-12-03T10:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 2.5, premiumRequests: null } },
+    { id: 's3', role: 'reviewer', pieceId: 'p1', model: 'm3', state: 'in_progress', observedAt: null, url: null, usage: null },
+  ];
+  expect(pieceCreditsText(sessions, 'p1')).toBe('≥ 2.5');
+  expect(pieceCreditsText(sessions, 'missing')).toBe('—');
+  expect(roleCostBreakdown(sessions)).toMatchObject({ max: 2.5, premiumTotal: 1 });
+  // Cumulative GitHub task usage shared across two rows with the same sessionId counts only the latest observation once
+  const sharedTaskSessions: RunDetail['sessions'] = [
+    { id: 'r1', sessionId: 'task-shared', role: 'planner', pieceId: null, model: 'm1', state: 'completed', observedAt: '2026-12-03T09:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 2.0, premiumRequests: 1 } },
+    { id: 'r2', sessionId: 'task-shared', role: 'implementer', pieceId: 'p1', model: 'm1', state: 'completed', observedAt: '2026-12-03T10:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 5.0, premiumRequests: 2 } },
+  ];
+  expect(roleCostBreakdown(sharedTaskSessions)).toMatchObject({
+    premiumTotal: 2,
+    rows: [
+      { role: 'planner', sessions: 1, credits: null },
+      { role: 'implementer', sessions: 1, credits: 5 },
+      { role: 'reviewer', sessions: 0, credits: null },
+    ],
+  });
+  expect(pieceCreditsText(sharedTaskSessions, 'p1')).toBe('5');
+  expect(sortSessionsForRun(sessions).map((s) => s.id)).toEqual(['s2', 's3', 's1']);
+
+  expect(pendingCopy({
+    id: 'a', kind: 'decision', type: 'checks_approval', label: 'Checks', detail: 'Fallback',
+    pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:00:00.000Z', actionLabel: 'Review', externalUrl: null,
+  }, null)).toContain('Workflow changes');
+  expect(pendingCopy({
+    id: 'b', kind: 'action', type: 'recheck', label: 'Recovery', detail: 'Fallback',
+    pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+  }, 'Custom note')).toBe('Custom note');
+  expect(pendingCopy({
+    id: 'c', kind: 'action', type: 'recheck', label: 'Recovery', detail: 'Fallback',
+    pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+  }, null)).toBe('Fallback');
+
+  const prev: Revision = {
+    revision: 1, summary: 'v1', decision: 'request_changes', feedback: 'fix', documents: null, outsideFiles: null,
+    decidedAt: null, createdAt: '2026-12-03T09:00:00.000Z',
+    pieces: [
+      { id: 'p1', title: 'Keep', scope: 'old', acceptanceChecks: [], dependsOn: [] },
+      { id: 'p2', title: 'Drop', scope: 'drop', acceptanceChecks: [], dependsOn: [] },
+    ],
+  };
+  const next: Revision = {
+    ...prev, revision: 2,
+    pieces: [
+      { id: 'p1', title: 'Keep', scope: 'new', acceptanceChecks: [], dependsOn: [] },
+      { id: 'p3', title: 'Add', scope: 'add', acceptanceChecks: [], dependsOn: ['p1'] },
+    ],
+  };
+  const diff = revisionDiff(prev, next);
+  expect(diff.added.map((p) => p.id)).toEqual(['p3']);
+  expect(diff.removed.map((p) => p.id)).toEqual(['p2']);
+  expect(diff.changed.map((p) => p.id)).toEqual(['p1']);
+  // Acceptance check changes alone are detected as changed pieces
+  const checksOnly = revisionDiff(prev, {
+    ...prev,
+    pieces: [
+      { ...prev.pieces[0]!, acceptanceChecks: ['New check'] },
+      prev.pieces[1]!,
+    ],
+  });
+  expect(checksOnly.changed.map((p) => p.id)).toEqual(['p1']);
+
+  expect(activePieceProgress([])).toEqual({ label: '—', round: '—' });
+  expect(activePieceProgress([basePiece({ state: 'ready', ordinal: 1, round: 1 })])).toEqual({ label: '1 of 1', round: '1 of 2 used' });
+});
+
+it('describes live PR mergeability and reflects live checks on the Merge station', async () => {
+  const { availableDocs, livePullDocText, mergeabilityText, mergeHeadSha, mergeSummaryText, pullDiffStats } = await import('./run-detail-model.js');
+  expect(mergeabilityText({ draft: true, merged: false, mergeable: true, mergeableState: 'draft' })).toBe('Draft PR');
+  expect(mergeabilityText({ draft: false, merged: true, mergeable: null, mergeableState: null })).toBe('Merged');
+  expect(mergeabilityText({ draft: false, merged: false, mergeable: false, mergeableState: 'dirty' })).toBe('Merge conflicts');
+  expect(mergeabilityText({ draft: false, merged: false, mergeable: true, mergeableState: 'clean' })).toBe('Ready to merge');
+  expect(mergeabilityText({ draft: false, merged: false, mergeable: true, mergeableState: 'blocked' })).toBe('Blocked by repo rules');
+  expect(mergeabilityText({ draft: false, merged: false, mergeable: true, mergeableState: 'unstable' })).toBe('Checks failing');
+  expect(mergeabilityText({ draft: false, merged: false, mergeable: null, mergeableState: 'unknown' })).toBe('Checking mergeability…');
+
+  const samplePull = {
+    number: 33, url: 'https://github.com/contoso/catalog-api/pull/33', title: 'Add plan', state: 'open' as const,
+    draft: false, merged: false, mergeable: true, mergeableState: 'clean', headRef: 'copilot/issue-32',
+    baseRef: 'main', headSha: 'abc1234', additions: 10, deletions: 2, changedFiles: 2, files: [], filesComplete: true,
+    checks: { passed: 4, failed: 0, pending: 0, total: 4, items: [] }, documents: { plan: 'P', adr: 'A' },
+  };
+  expect(mergeSummaryText(samplePull)).toBe('Ready to merge · 4/4 checks passed.');
+  expect(mergeSummaryText({ ...samplePull, draft: true, checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] } }))
+    .toBe('Draft PR · No checks reported · Will mark ready for review before merging.');
+  expect(livePullDocText(samplePull, 'plan')).toBe('P');
+  expect(livePullDocText(samplePull, 'adr')).toBe('A');
+  expect(availableDocs(samplePull)).toEqual(['plan', 'adr']);
+  expect(availableDocs({ ...samplePull, documents: { plan: null, adr: null } })).toEqual([]);
+  expect(livePullDocText({ ...samplePull, documents: { plan: null, adr: 'A' } }, 'plan')).toBe('A');
+  expect(livePullDocText({ ...samplePull, documents: { plan: null, adr: null } }, 'plan')).toBe('');
+  expect(pullDiffStats(samplePull)).toBe('+10 −2 · 2 files');
+  expect(pullDiffStats({ ...samplePull, changedFiles: null, files: [{ path: 'a.ts', previousPath: null }] })).toBe('+10 −2 · 1 file');
+  expect(pullDiffStats({ ...samplePull, additions: null })).toBeNull();
+
+  const ready = baseDetail({
+    run: { ...baseDetail().run, state: 'ready_for_review' },
+    pull: { number: 33, url: 'https://github.com/contoso/catalog-api/pull/33' },
+  });
+  expect(mergeHeadSha(ready, samplePull)).toBe('abc1234');
+  expect(mergeHeadSha(ready, null)).toBe('');
+  expect(mergeHeadSha({ ...ready, plan: { revision: 1, summary: 'S', pieces: [], decision: null, feedback: null, documents: { headSha: 'def5678', plan: 'https://example.com/p', adr: 'https://example.com/a' }, outsideFiles: 0 } }, null)).toBe('');
+  const stations = buildStations(ready, [], [], samplePull);
+  expect(stations.at(-1)?.fact).toBe('PR #33 · 4/4 checks');
+});
