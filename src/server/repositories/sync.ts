@@ -44,6 +44,7 @@ export const defaultRepositoryAutoSyncPolicy: Readonly<RepositoryAutoSyncPolicy>
 };
 const errorCode = (error: unknown) => error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
 const pageLimit = (input: { limit?: string }) => Number(input.limit ?? '50');
+const automaticReason = 'unavailable';
 
 export function parseRepositoryAutoSyncPolicy(env: Partial<Pick<NodeJS.ProcessEnv,
   'FACTORY_REPOSITORY_AUTO_SYNC' | 'FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS'>>): RepositoryAutoSyncPolicy {
@@ -75,7 +76,12 @@ export function createRepositoryService({
   const sourceRows = db.prepare<[string, Source, string, number, number], { ordinal: number; payload: string }>(`
     SELECT ordinal,payload FROM repository_rows WHERE connection_id=? AND source=? AND view_state=? AND ordinal>?
     ORDER BY ordinal LIMIT ?`);
+  const activeJob = db.prepare<[string, number], { id: string; state: string }>(`SELECT id, state FROM repository_sync
+    WHERE connection_id=? AND generation=? AND state IN ('queued','running')`);
   const { encode: cursor, decode: position } = createCursorCodec(cursorKey);
+  const followUpSyncs = new Set<string>();
+  const automaticJobs = new Set<string>();
+  const automaticTriggers = new Map<string, number>();
 
   function connection(id: string, requester: Requester, cached = false) {
     const found = access.resolve(id, requester);
@@ -89,12 +95,54 @@ export function createRepositoryService({
     access.resolve(original.id, principal)?.generation === original.generation &&
     access.readGrant(original.id, principal) !== 'denied';
 
+  function queueSync(requester: Requester, id: string, followUp = true) {
+    const { found } = connection(id, requester);
+    const job = db.transaction(() => {
+      const queued = activeJob.get(id, found.generation);
+      if (queued) {
+        if (followUp && queued.state === 'running') followUpSyncs.add(queued.id);
+        return { operationId: queued.id, created: false };
+      }
+      const operationId = randomUUID();
+      db.prepare("INSERT INTO repository_sync VALUES (?,?,?,?,'queued',NULL,NULL,?)")
+        .run(operationId, id, requester.id, found.generation, now());
+      return { operationId, created: true };
+    }).immediate();
+    return job;
+  }
+
+  function recoverAutomatically(requester: Requester, id: string) {
+    if (!automaticSync.enabled) return;
+    const triggeredAt = automaticTriggers.get(id);
+    if (triggeredAt !== undefined && now() - triggeredAt < automaticSync.cooldownMs) return;
+    void Promise.resolve().then(() => {
+      const retriggeredAt = automaticTriggers.get(id);
+      if (retriggeredAt !== undefined && now() - retriggeredAt < automaticSync.cooldownMs) return;
+      try {
+        const queued = queueSync(requester, id, false);
+        if (!queued.created) return;
+        automaticTriggers.set(id, now());
+        automaticJobs.add(queued.operationId);
+        console.info('Automatic repository Sync queued.', {
+          connectionId: id, operationId: queued.operationId, reason: automaticReason,
+        });
+      } catch {
+        automaticTriggers.set(id, now());
+        console.error('Automatic repository Sync could not be queued.', {
+          connectionId: id, reason: automaticReason,
+        });
+      }
+    });
+  }
+
   function snapshot<Row>(requester: Requester, id: string, kind: Source, query: Paging & { state: string }): Snapshot<Row> {
     const { found } = connection(id, requester, true);
     const meta = source.get(id, kind, found.generation);
     if (!meta?.revision || meta.fetched_at === null) {
       if (query.cursor) throw new ApiFailure('SNAPSHOT_CHANGED');
-      return { freshness: meta?.failed ? 'unavailable' : 'not_synced', items: null, fetchedAt: null, nextCursor: null };
+      const freshness = meta?.failed ? 'unavailable' : 'not_synced';
+      if (freshness === 'unavailable') recoverAutomatically(requester, id);
+      return { freshness, items: null, fetchedAt: null, nextCursor: null };
     }
     // A successful read in another provider scope cannot renew this source's cached rows.
     if (now() - meta.fetched_at >= freshnessWindow || now() < meta.fetched_at) throw new ApiFailure('ACCESS_UNVERIFIED');
@@ -132,16 +180,15 @@ export function createRepositoryService({
       generation=excluded.generation,failed=1`).run(original.id, kind, original.generation);
     return { name: kind, state: retained ? 'unchanged' : 'failed' };
   }
-  const followUpSyncs = new Set<string>();
-
   function finish(job: Job, state: Job['state'], problem: string | null, sources: SourceResults | null) {
     if (followUpSyncs.delete(job.id) && problem !== 'ACCESS_DENIED' && problem !== 'ACCESS_UNVERIFIED') {
       db.prepare("UPDATE repository_sync SET state='queued',problem_code=NULL,sources=NULL,created_at=? WHERE id=? AND state='running'")
         .run(now(), job.id);
-      return;
+      return false;
     }
     db.prepare("UPDATE repository_sync SET state=?,problem_code=?,sources=? WHERE id=? AND state='running'")
       .run(state, problem, sources ? JSON.stringify(sources) : null, job.id);
+    return true;
   }
 
   async function live<T>(requester: Requester, id: string, call: (client: RepositoryProvider, repo: RepositoryAccess) => Promise<T>): Promise<T> {
@@ -183,7 +230,7 @@ export function createRepositoryService({
       { kind: 'work_items', schema: ApiSchemas.issues, result: issues },
       { kind: 'pull_requests', schema: ApiSchemas.pullRequests, result: pullRequests },
     ] as const;
-    db.transaction(() => {
+    return db.transaction(() => {
       const outcomes: SourceResults = [];
       let completed = 0;
       for (const { kind, schema, result } of sources) {
@@ -198,19 +245,28 @@ export function createRepositoryService({
       outcomes.push(sessionsUnavailable);
       if (completed > 0) access.recordVerification(active.id, requester, active.generation);
       const state = completed === catalog.length ? 'completed' : completed > 0 ? 'partial' : 'failed';
-      finish(job, state, state === 'completed' ? null : 'PROVIDER_ERROR', outcomes);
+      const problem = state === 'completed' ? null : 'PROVIDER_ERROR';
+      return { state, terminal: finish(job, state, problem, outcomes) };
     }).immediate();
   }
 
   function failJob(job: Job, requester: Requester, original: RepositoryAccess | undefined, code: string) {
-    db.transaction(() => {
+    return db.transaction(() => {
       let outcomes: SourceResults | null = null;
       if (original?.generation === job.generation) {
         if (code === 'ACCESS_DENIED') access.deny(original.id, requester, original.generation);
         else if (current(original, requester)) outcomes = [...catalog.map((kind) => failSource(original, kind)), sessionsUnavailable];
       }
-      finish(job, 'failed', code, outcomes);
+      return { state: 'failed' as const, terminal: finish(job, 'failed', code, outcomes) };
     }).immediate();
+  }
+
+  function reportAutomaticOutcome(job: Job, state: Job['state'], problemCode: string | null, terminal: boolean) {
+    if (!terminal || !automaticJobs.delete(job.id) || state === 'completed') return;
+    console.error('Automatic repository Sync failed.', {
+      connectionId: job.connection_id, operationId: job.id, reason: automaticReason,
+      reasonCode: problemCode ?? 'PROVIDER_ERROR',
+    });
   }
 
   return {
@@ -246,21 +302,7 @@ export function createRepositoryService({
       });
     },
     sync(requester: Requester, id: string) {
-      const { found } = connection(id, requester);
-      const job = db.transaction(() => {
-        const queued = db.prepare<[string, number], { id: string; state: string }>(`SELECT id, state FROM repository_sync
-          WHERE connection_id=? AND generation=? AND state IN ('queued','running')`).get(id, found.generation);
-        if (queued) {
-          // If a sync is already running, requeue the same job on completion so callers wait for the follow-up snapshot.
-          if (queued.state === 'running') followUpSyncs.add(queued.id);
-          return queued.id;
-        }
-        const operationId = randomUUID();
-        db.prepare("INSERT INTO repository_sync VALUES (?,?,?,?,'queued',NULL,NULL,?)")
-          .run(operationId, id, requester.id, found.generation, now());
-        return operationId;
-      }).immediate();
-      return { operationId: job };
+      return { operationId: queueSync(requester, id).operationId };
     },
     read(requester: Requester, id: string): OperationView {
       const job = byJob.get(id);
@@ -288,10 +330,13 @@ export function createRepositoryService({
           throw new ApiFailure('ACCESS_DENIED');
         }
         if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
-        storeResults(job, original, requester, results);
+        const outcome = storeResults(job, original, requester, results);
+        reportAutomaticOutcome(job, outcome.state, outcome.state === 'completed' ? null : 'PROVIDER_ERROR', outcome.terminal);
       } catch (error) {
         if (signal?.aborted) return true;
-        failJob(job, requester, original, errorCode(error));
+        const code = errorCode(error);
+        const outcome = failJob(job, requester, original, code);
+        reportAutomaticOutcome(job, outcome.state, code, outcome.terminal);
       }
       return true;
     },
