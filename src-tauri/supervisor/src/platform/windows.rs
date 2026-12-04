@@ -1,5 +1,4 @@
 use std::{
-    fs::File,
     io, mem,
     os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -14,11 +13,15 @@ use std::{
 use windows_sys::Win32::System::{
     JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     },
     Threading::CREATE_NO_WINDOW,
 };
+
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+const FORCE_PROOF_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) struct OwnedChild {
     child: Child,
@@ -27,12 +30,7 @@ pub(crate) struct OwnedChild {
 }
 
 impl OwnedChild {
-    pub(crate) fn spawn<T>(
-        command: &mut Command,
-        _lock: Option<&File>,
-        before_spawn: impl FnOnce() -> io::Result<T>,
-    ) -> io::Result<(Self, T)> {
-        let prepared = before_spawn()?;
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
         let job = create_job()?;
         let mut child = command.creation_flags(CREATE_NO_WINDOW).spawn()?;
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
@@ -41,14 +39,11 @@ impl OwnedChild {
             let _ = child.wait();
             return Err(error);
         }
-        Ok((
-            Self {
-                child,
-                job,
-                finished: false,
-            },
-            prepared,
-        ))
+        Ok(Self {
+            child,
+            job,
+            finished: false,
+        })
     }
 
     pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
@@ -66,7 +61,8 @@ impl OwnedChild {
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(status) = self.child.try_wait()? {
-                terminate_job(&self.job)?;
+                let proof_deadline = Instant::now() + FORCE_PROOF_TIMEOUT;
+                terminate_active_job(&self.job, proof_deadline)?;
                 self.finished = true;
                 return Ok(status);
             }
@@ -78,8 +74,10 @@ impl OwnedChild {
     }
 
     pub(crate) fn force_stop_tree(&mut self) -> io::Result<ExitStatus> {
-        terminate_job(&self.job)?;
+        let deadline = Instant::now() + FORCE_PROOF_TIMEOUT;
+        terminate_active_job(&self.job, deadline)?;
         let status = self.child.wait()?;
+        wait_for_empty_job(&self.job, deadline)?;
         self.finished = true;
         Ok(status)
     }
@@ -115,9 +113,43 @@ fn create_job() -> io::Result<OwnedHandle> {
     Ok(job)
 }
 
-fn terminate_job(job: &OwnedHandle) -> io::Result<()> {
+fn active_processes(job: &OwnedHandle) -> io::Result<u32> {
+    let mut information = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    let mut returned = 0;
+    if unsafe {
+        QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicAccountingInformation,
+            (&raw mut information).cast(),
+            mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            &raw mut returned,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(information.ActiveProcesses)
+}
+
+fn terminate_active_job(job: &OwnedHandle, deadline: Instant) -> io::Result<()> {
+    if active_processes(job)? == 0 {
+        return Ok(());
+    }
     if unsafe { TerminateJobObject(job.as_raw_handle(), 1) } == 0 {
         return Err(io::Error::last_os_error());
+    }
+    wait_for_empty_job(job, deadline)
+}
+
+fn wait_for_empty_job(job: &OwnedHandle, deadline: Instant) -> io::Result<()> {
+    while active_processes(job)? != 0 {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "The desktop guardian job did not become empty.",
+            ));
+        }
+        thread::sleep(POLL_INTERVAL);
     }
     Ok(())
 }

@@ -19,6 +19,7 @@ pub(crate) struct RuntimePaths {
     stage: PathBuf,
     node: PathBuf,
     sidecar: PathBuf,
+    guardian: PathBuf,
 }
 
 impl RuntimePaths {
@@ -29,9 +30,13 @@ impl RuntimePaths {
         }
 
         #[cfg(windows)]
-        let node_relative: PathBuf = "node.exe".into();
+        let (node_relative, guardian_relative): (PathBuf, PathBuf) =
+            ("node.exe".into(), "factory-desktop-guardian.exe".into());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let node_relative = PathBuf::from("bin").join("node");
+        let (node_relative, guardian_relative) = (
+            PathBuf::from("bin").join("node"),
+            PathBuf::from("factory-desktop-guardian"),
+        );
 
         let node = resolve_regular_package_file(&stage, &node_relative)?;
         let sidecar = resolve_regular_package_file(
@@ -42,10 +47,12 @@ impl RuntimePaths {
                 .join("desktop-sidecar.js")
                 .as_path(),
         )?;
+        let guardian = resolve_regular_package_file(&stage, &guardian_relative)?;
         Ok(Self {
             stage,
             node,
             sidecar,
+            guardian,
         })
     }
 
@@ -59,6 +66,10 @@ impl RuntimePaths {
 
     pub(crate) fn sidecar(&self) -> &Path {
         &self.sidecar
+    }
+
+    pub(crate) fn guardian(&self) -> &Path {
+        &self.guardian
     }
 }
 
@@ -115,10 +126,6 @@ impl InstanceLock {
         file.try_lock().map_err(io::Error::from)?;
         validate_lock_file(&file)?;
         Ok(Self { _file: file })
-    }
-
-    pub(crate) fn file(&self) -> &File {
-        &self._file
     }
 }
 

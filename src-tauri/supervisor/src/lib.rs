@@ -1,8 +1,9 @@
 use std::{
     fmt::Write as _,
     io::{self, Write},
+    mem,
     path::Path,
-    process::{Command, ExitStatus, Stdio},
+    process::{ChildStdout, Command, ExitStatus, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
@@ -13,6 +14,8 @@ use zeroize::Zeroizing;
 use platform::{InstanceLock, OwnedChild, RuntimePaths};
 use readiness::read_ready;
 
+#[doc(hidden)]
+pub mod guardian;
 mod platform;
 mod readiness;
 
@@ -22,7 +25,7 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 pub struct Sidecar {
     child: OwnedChild,
     control: Option<std::process::ChildStdin>,
-    _lock: InstanceLock,
+    lock: Option<InstanceLock>,
     token: Zeroizing<[u8; 32]>,
     port: u16,
 }
@@ -37,8 +40,15 @@ impl Sidecar {
         let data_dir = std::fs::canonicalize(data_dir)?;
         let lock = InstanceLock::acquire(&data_dir)?;
         let runtime = RuntimePaths::resolve(stage)?;
-        let mut command = Command::new(runtime.node());
+        let key = factory_desktop_vault_key::load_or_initialize(&data_dir)?;
+        let mut token = Zeroizing::new([0_u8; 32]);
+        getrandom::fill(token.as_mut_slice())
+            .map_err(|_| io::Error::other("Could not generate the desktop channel token."))?;
+        let mut command = Command::new(runtime.guardian());
         command
+            .arg(runtime.node())
+            .arg(runtime.stage())
+            .arg("--")
             .arg(runtime.sidecar())
             .arg(&data_dir)
             .current_dir(runtime.stage())
@@ -52,19 +62,13 @@ impl Sidecar {
         if let Some(client_id) = github_client_id {
             command.arg(client_id);
         }
-        let (mut child, (key, token)) = OwnedChild::spawn(&mut command, Some(lock.file()), || {
-            let key = factory_desktop_vault_key::load_or_initialize(&data_dir)?;
-            let mut token = Zeroizing::new([0_u8; 32]);
-            getrandom::fill(token.as_mut_slice())
-                .map_err(|_| io::Error::other("Could not generate the desktop channel token."))?;
-            Ok::<_, io::Error>((key, token))
-        })?;
+        let mut child = OwnedChild::spawn(&mut command)?;
         let control = child.take_stdin();
         let output = child.take_stdout();
         let mut started = Self {
             child,
             control,
-            _lock: lock,
+            lock: Some(lock),
             token,
             port: 0,
         };
@@ -80,18 +84,7 @@ impl Sidecar {
         input.write_all(frame.as_slice())?;
         drop(frame);
         drop(key);
-        let (send, receive) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("factory-desktop-ready".into())
-            .spawn(move || {
-                let _ = send.send(read_ready(output));
-            })?;
-        started.port = receive.recv_timeout(START_TIMEOUT).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Desktop readiness was not received.",
-            )
-        })??;
+        started.port = started.wait_for_readiness(output)?;
         Ok(started)
     }
 
@@ -110,13 +103,59 @@ impl Sidecar {
 
     pub fn stop(&mut self) -> io::Result<ExitStatus> {
         self.control.take();
-        self.child.stop_tree(STOP_TIMEOUT)
+        let status = self.child.stop_tree(STOP_TIMEOUT)?;
+        if !status.success() {
+            return Err(io::Error::other(
+                "The desktop guardian did not complete child-tree cleanup.",
+            ));
+        }
+        self.lock.take();
+        Ok(status)
+    }
+
+    fn wait_for_readiness(&mut self, output: ChildStdout) -> io::Result<u16> {
+        thread::scope(|scope| {
+            let (send, receive) = mpsc::sync_channel(1);
+            let reader = scope.spawn(move || {
+                let _ = send.send(read_ready(output));
+            });
+            match receive.recv_timeout(START_TIMEOUT) {
+                Ok(result) => {
+                    reader.join().map_err(|_| {
+                        io::Error::other("Desktop readiness reader could not finish.")
+                    })?;
+                    result
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.child.force_stop_tree()?;
+                    reader.join().map_err(|_| {
+                        io::Error::other("Desktop readiness reader could not finish.")
+                    })?;
+                    Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Desktop readiness was not received.",
+                    ))
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    reader.join().map_err(|_| {
+                        io::Error::other("Desktop readiness reader could not finish.")
+                    })?;
+                    Err(io::Error::other(
+                        "Desktop readiness pipe closed unexpectedly.",
+                    ))
+                }
+            }
+        })
     }
 }
 
 impl Drop for Sidecar {
     fn drop(&mut self) {
-        let _ = self.stop();
+        if self.stop().is_err()
+            && let Some(lock) = self.lock.take()
+        {
+            mem::forget(lock);
+        }
     }
 }
 

@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[[bin]]
+name = "factory-desktop-guardian"
+path = "src/bin/guardian.rs"
+test = false
+
 [dependencies]
 factory-desktop-vault-key = { path = "../vault-key" }
 getrandom = "=0.3.4"
