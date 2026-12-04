@@ -449,19 +449,59 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
   await expect.element(page.getByText('Paged PR 11')).toBeVisible();
   await unmount(instance);
 
-  // Unsynced work page auto-polls every 4s until synced, and scope changes clear stale data before loading
+  // Load more recovers from SNAPSHOT_CHANGED by reloading from page 1 and resetting the cursor
+  let snapshotChangedOnce = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.includes('cursor=cur-11') && snapshotChangedOnce) {
+      snapshotChangedOnce = false;
+      return Response.json({ code: 'SNAPSHOT_CHANGED', message: 'Snapshot changed.' }, { status: 409 });
+    }
+    const n = pageOf(url);
+    if (!snapshotChangedOnce) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:05:00.000Z',
+        items: [{ ...sampleIssue, key: '900', title: 'Fresh snapshot issue' }],
+        nextCursor: null,
+      });
+    }
+    return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: [{ ...sampleIssue, key: String(200 + n), title: `Paged issue ${n}` }],
+      nextCursor: `cur-${n + 1}`,
+    });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Fresh snapshot issue')).toBeVisible();
+  await expect.element(page.getByText(/Showing partial results/)).not.toBeInTheDocument();
+  await unmount(instance);
+
+  // Unsynced work page auto-polls every 4s without overlapping a slow in-flight poll
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   try {
     let syncedNow = false;
+    let slowResolve: (() => void) | undefined;
+    let pollCalls = 0;
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
       if (!syncedNow) return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+      pollCalls += 1;
+      if (pollCalls === 1) {
+        await new Promise<void>((resolve) => { slowResolve = resolve; });
+      }
       return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
     }));
     instance = mount(IssuesPage, { target, context: shellContext({}) });
     await expect.element(page.getByText(/has not synced yet\./)).toBeVisible();
     syncedNow = true;
     await vi.advanceTimersByTimeAsync(4_500);
+    await vi.waitFor(() => expect(slowResolve).toBeDefined());
+    // While the first poll is still in flight, another tick must not overlap or discard it.
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(pollCalls).toBe(1);
+    slowResolve!();
     await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
     // Once synced, another interval tick does not re-poll
     await vi.advanceTimersByTimeAsync(4_500);

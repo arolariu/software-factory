@@ -22,9 +22,11 @@ export function createPageLoader<T>(
   let loading = $state(true);
   let signedOut = $state(false);
   let errorText = $state('');
+  let inFlight = 0;
 
   async function load() {
     const ticket = reads.next();
+    inFlight += 1;
     loading = data === null;
     errorText = '';
     options.onBeforeLoad?.();
@@ -45,6 +47,7 @@ export function createPageLoader<T>(
         shell.reportFreshness(data ? { kind: 'stale', since: new Date().toISOString() } : { kind: 'unavailable' });
       }
     } finally {
+      inFlight -= 1;
       if (reads.current(ticket)) loading = false;
     }
   }
@@ -66,7 +69,7 @@ export function createPageLoader<T>(
     void load();
     const timer = options.pollMs
       ? setInterval(() => {
-          if (document.visibilityState !== 'visible' || signedOut) return;
+          if (document.visibilityState !== 'visible' || signedOut || inFlight > 0) return;
           if (options.pollWhile && (!data || !options.pollWhile(data))) return;
           void load();
         }, options.pollMs)

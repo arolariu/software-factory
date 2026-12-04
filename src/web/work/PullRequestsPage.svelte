@@ -38,7 +38,7 @@
   let syncing = $state(false);
   let syncNote = $state('');
   let loadingMore = $state(false);
-  let extraRows = $state<ScopedPull[]>([]);
+  let rowsOverride = $state<ScopedPull[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
 
   let expandedKey = $state<string | null>(null);
@@ -55,7 +55,7 @@
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
         signal,
       );
-      extraRows = [];
+      rowsOverride = null;
       remainingTruncated = null;
       return {
         data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, failed: loaded.failed, truncated: loaded.truncated },
@@ -75,7 +75,7 @@
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
 
-  async function loadMore(list: readonly TruncatedSnapshot[]) {
+  async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedPull[]) {
     loadingMore = true;
     try {
       const more = await loadMoreSnapshotPages<PullRow>(
@@ -83,7 +83,7 @@
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
         loader.signal,
       );
-      extraRows = [...extraRows, ...more.entries];
+      rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       remainingTruncated = more.truncated;
     } finally {
       loadingMore = false;
@@ -196,7 +196,7 @@
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
   {:else if loader.data}
-    {@const rows = [...loader.data.rows, ...extraRows]}
+    {@const rows = rowsOverride ?? loader.data.rows}
     {@const notSyncedRepos = loader.data.unsynced}
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
@@ -213,7 +213,7 @@
     {#if truncatedRepos.length > 0}
       <p class="sheet notice sync-banner" role="status">
         {`Showing partial results for ${truncatedRepos.map((t) => t.connection.name).join(', ')}.`}
-        <button type="button" class="quiet-action" onclick={() => void loadMore(truncatedRepos)} disabled={loadingMore}>
+        <button type="button" class="quiet-action" onclick={() => void loadMore(truncatedRepos, rows)} disabled={loadingMore}>
           {loadingMore ? 'Loading…' : 'Load more'}
         </button>
       </p>

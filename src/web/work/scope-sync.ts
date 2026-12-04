@@ -1,5 +1,5 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { accessProblem, readPortal } from '../portal-read.js';
+import { accessProblem, problemCode, readPortal } from '../portal-read.js';
 import type { Freshness } from '../shell/freshness.js';
 
 export type Connection = ApiDto<'connections'>['items'][number];
@@ -105,15 +105,27 @@ export async function loadMoreSnapshotPages<Item>(
   remaining: readonly TruncatedSnapshot[],
   pathFor: (connection: Connection) => string,
   signal: AbortSignal,
-): Promise<{ entries: { connection: Connection; item: Item }[]; truncated: TruncatedSnapshot[] }> {
+): Promise<{
+  entries: { connection: Connection; item: Item }[];
+  truncated: TruncatedSnapshot[];
+  reloadedIds: Set<string>;
+}> {
   const entries: { connection: Connection; item: Item }[] = [];
   const truncated: TruncatedSnapshot[] = [];
+  const reloadedIds = new Set<string>();
   for (const { connection, nextCursor } of remaining) {
-    const snapshot = await readPagesFrom<Item>(pathFor(connection), signal, nextCursor);
+    let snapshot: SnapshotPage<Item>;
+    try {
+      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, nextCursor);
+    } catch (error) {
+      if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
+      reloadedIds.add(connection.id);
+      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, null);
+    }
     for (const item of snapshot.items ?? []) entries.push({ connection, item });
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }
-  return { entries, truncated };
+  return { entries, truncated, reloadedIds };
 }
 
 async function waitForSyncOperation(operationId: string, signal: AbortSignal): Promise<string> {

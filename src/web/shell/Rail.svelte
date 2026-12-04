@@ -102,6 +102,7 @@
   }
   .badge[data-tone='decision'] { background: var(--amber-fill); color: var(--amber-ink); }
   .badge[data-tone='action'] { border: 1px solid var(--stroke); background: var(--surface); color: var(--ink); }
+  .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   nav a:hover { background: var(--selection); }
   nav a[aria-current] { background: var(--selection); color: var(--action-hover); font-weight: 600; box-shadow: inset 2px 0 var(--action); }
   svg { flex: none; inline-size: 16px; block-size: 16px; color: var(--muted); }
