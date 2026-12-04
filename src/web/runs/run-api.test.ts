@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem, problemCode } from '../portal-read.js';
-import { decidePlan, readRun, readRunOptions, readRuns, runAction, startRun, stopRun } from './run-api.js';
+import { confirmedRunId, decidePlan, readRun, readRunOptions, readRuns, runAction, startRun, stopRun } from './run-api.js';
 
 type Call = { url: string; init: RequestInit | undefined };
 
@@ -74,4 +74,11 @@ it('surfaces problem codes', async () => {
   const signedOut = await stopRun('run:1', signal).catch((error: unknown) => error);
   expect(accessProblem(signedOut)).toBe('AUTH_REQUIRED');
   expect(calls.map(({ url }) => url)).toEqual(['/api/auth/csrf']);
+});
+
+it('confirms only a planning receipt with a safe run id', () => {
+  expect(confirmedRunId({ runId: 'run:1', state: 'planning' })).toBe('run:1');
+  expect(() => confirmedRunId({ runId: 'not/a/run', state: 'planning' })).toThrow('Unconfirmed receipt');
+  expect(() => confirmedRunId({ runId: 'run:1', state: 'queued' } as unknown as ApiDto<'runAccepted'>))
+    .toThrow('Unconfirmed receipt');
 });

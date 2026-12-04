@@ -1,9 +1,11 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
 import { readPortal } from '../portal-read.js';
 
 const connectionPath = (connectionId: string) => `/api/connections/${encodeURIComponent(connectionId)}`;
 const runPath = (runId: string) => `/api/runs/${encodeURIComponent(runId)}`;
 export type RunLaunch = Omit<ApiDto<'startRun'>, 'startRequestId' | 'workItemKey'>;
+const cleanRunId = new RegExp(`^${opaqueIdSegment}$`);
 
 async function post<T>(url: string, body: unknown, signal: AbortSignal): Promise<T> {
   const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
@@ -19,6 +21,13 @@ export function readRunOptions(connectionId: string, copilotAccountId: string | 
 
 export function startRun(connectionId: string, input: ApiDto<'startRun'>, signal: AbortSignal): Promise<ApiDto<'runAccepted'>> {
   return post(`${connectionPath(connectionId)}/runs`, input, signal);
+}
+
+export function confirmedRunId(receipt: ApiDto<'runAccepted'>): string {
+  if (receipt.state !== 'planning' || typeof receipt.runId !== 'string' || !cleanRunId.test(receipt.runId)) {
+    throw new Error('Unconfirmed receipt');
+  }
+  return receipt.runId;
 }
 
 export function defaultRunLaunch(options: ApiDto<'runOptions'>): RunLaunch | undefined {

@@ -1,10 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
   import { problemCode, requestVersion } from '../portal-read.js';
   import { reasonText, workModeLabel } from './labels.js';
-  import { defaultRunLaunch, readRunOptions, startRun } from './run-api.js';
+  import { confirmedRunId, defaultRunLaunch, readRunOptions, startRun } from './run-api.js';
 
   type Options = ApiDto<'runOptions'>;
   type WorkMode = keyof Options['workModes'];
@@ -19,7 +18,6 @@
   const panel = new AbortController();
   const starts = requestVersion();
   const fieldId = $props.id();
-  const cleanId = new RegExp(`^${opaqueIdSegment}$`);
   const modes = [
     ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
     ['factory_managed', `${workModeLabel.factory_managed} (live sessions)`],
@@ -113,8 +111,8 @@
     problem = '';
     try {
       const receipt = await startRun(connectionId, input, lifetime);
-      if (receipt.state !== 'planning' || typeof receipt.runId !== 'string' || !cleanId.test(receipt.runId)) throw new Error('Unconfirmed receipt');
-      if (starts.current(ticket)) onStarted(receipt.runId);
+      const runId = confirmedRunId(receipt);
+      if (starts.current(ticket)) onStarted(runId);
     } catch (error) {
       if (lifetime.aborted || onAccessLost(error) || !starts.current(ticket)) return;
       const code = problemCode(error);

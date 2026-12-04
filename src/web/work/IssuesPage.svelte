@@ -5,7 +5,9 @@
   import { sanitizeHtml } from '../markdown.js';
   import { readPortal, requestVersion } from '../portal-read.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
-  import { defaultRunLaunch, readRunOptions, startRun, type RunLaunch as RunLaunchInput } from '../runs/run-api.js';
+  import {
+    confirmedRunId, defaultRunLaunch, readRunOptions, startRun, type RunLaunch as RunLaunchInput,
+  } from '../runs/run-api.js';
   import RunLaunch from '../runs/RunLaunch.svelte';
   import { reasonText } from '../runs/labels.js';
   import Coverage from '../shell/Coverage.svelte';
@@ -111,11 +113,12 @@
       const receipt = await startRun(pending.connection.id, {
         startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
       }, loader.signal);
+      const runId = confirmedRunId(receipt);
       createdRows = createdRows.map((row) =>
         row.connection.id === pending.connection.id && row.item.key === pending.issue.key
-          ? { ...row, item: { ...row.item, run: { runId: receipt.runId, relation: 'parent' } } }
+          ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } }
           : row);
-      startedRunId = receipt.runId;
+      startedRunId = runId;
       syncNote = `✨ Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.`;
       pendingRun = null;
       shell.refreshSummary?.();
@@ -476,7 +479,8 @@
                             <a class="primary" href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
                           {:else if issue.run}
                             <a class="primary" href={`/runs/${encodeURIComponent(issue.run.runId)}`}>Open run</a>
-                          {:else if issue.state === 'open' && issue.run === null}
+                          {:else if issue.state === 'open' && issue.run === null &&
+                            !(pendingRun?.connection.id === entry.connection.id && pendingRun.issue.key === issue.key)}
                             <RunLaunch
                               connectionId={entry.connection.id}
                               {issue}

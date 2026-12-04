@@ -486,11 +486,42 @@ it('does not start after creation failure and retries only the run start after i
   ));
   expect(createAttempts).toBe(2);
   expect(startAttempts).toBe(1);
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Retry starting run' }).click();
   await vi.waitFor(() => expect(startAttempts).toBe(2));
   expect(createAttempts).toBe(2);
   expect(startBodies[1]).toEqual(startBodies[0]);
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-92');
+});
+
+it('keeps an unconfirmed start receipt retryable without changing its request', async () => {
+  const starts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
+      issue: { ...sampleIssue, key: '93', title: 'Retry receipt', run: null, launch: { available: true } },
+    }, { status: 201 });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return starts.length === 1
+        ? Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })
+        : Response.json({ runId: 'run-93', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Retry receipt');
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Retry starting run' }).element()).not.toBeNull());
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  expect(starts[1]).toEqual(starts[0]);
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-93');
 });
 
 it('aggregates pull requests across repositories, filters, and expands individual checks in place', async () => {
