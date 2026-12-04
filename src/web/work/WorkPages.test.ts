@@ -380,7 +380,7 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
     if (url === '/api/connections/c2/sync' && init?.method === 'POST') return new Response(null, { status: 503 });
     if (url === '/api/operations/op-sync-1') {
       opChecks += 1;
-      return Response.json({ id: 'op-sync-1', kind: 'sync', state: opChecks >= 2 ? 'completed' : 'running', problemCode: null });
+      return Response.json({ id: 'op-sync-1', kind: 'sync', state: opChecks >= 2 ? 'partial' : 'running', problemCode: null });
     }
     if (url.includes('/c1/issues?state=open&cursor=p2')) {
       return Response.json({
@@ -406,7 +406,7 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
   await vi.waitFor(() => expect(opChecks).toBeGreaterThanOrEqual(2));
   await unmount(instance);
 
-  // PullRequestsPage surfaces rejected snapshot reads too
+  // PullRequestsPage surfaces rejected snapshot reads and truncated partial results with Load more
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     return new Response(null, { status: 502 });
@@ -414,6 +414,77 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load pull requests for contoso/catalog-api.');
   await unmount(instance);
+
+  const pageOf = (url: string) => {
+    const match = /cursor=(?:pr-)?cur-(\d+)/.exec(url);
+    return match ? Number(match[1]) : 1;
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    const n = pageOf(url);
+    return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: [{ ...sampleIssue, key: String(200 + n), title: `Paged issue ${n}` }],
+      nextCursor: n >= 11 ? null : `cur-${n + 1}`,
+    });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Paged issue 11')).toBeVisible();
+  await unmount(instance);
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    const n = pageOf(url);
+    return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: [{ ...samplePull, key: String(300 + n), title: `Paged PR ${n}` }],
+      nextCursor: n >= 11 ? null : `pr-cur-${n + 1}`,
+    });
+  }));
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Paged PR 11')).toBeVisible();
+  await unmount(instance);
+
+  // Unsynced work page auto-polls every 4s until synced, and scope changes clear stale data before loading
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    let syncedNow = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+      if (!syncedNow) return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
+    }));
+    instance = mount(IssuesPage, { target, context: shellContext({}) });
+    await expect.element(page.getByText(/has not synced yet\./)).toBeVisible();
+    syncedNow = true;
+    await vi.advanceTimersByTimeAsync(4_500);
+    await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+    // Once synced, another interval tick does not re-poll
+    await vi.advanceTimersByTimeAsync(4_500);
+    await unmount(instance);
+    instance = undefined;
+
+    // PullRequestsPage auto-polls unsynced repos too
+    syncedNow = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+      if (!syncedNow) return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
+    }));
+    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    await expect.element(page.getByText(/has not synced yet\./)).toBeVisible();
+    syncedNow = true;
+    await vi.advanceTimersByTimeAsync(4_500);
+    await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+    await unmount(instance!);
+    instance = undefined;
+  }
 
   // Snapshot 401 propagates to signed-out panel rather than showing an empty list
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {

@@ -112,7 +112,7 @@
     }
     const passed = withCounts.reduce((sum, p) => sum + (p.checkCounts?.passed ?? 0), 0);
     const total = withCounts.reduce((sum, p) => sum + (p.checkCounts?.total ?? 0), 0);
-    return { text: `${passed}/${total}`, failed: passed < total || run.hasFailedChecks };
+    return { text: `${passed}/${total}`, failed: run.hasFailedChecks };
   }
 
   function statusFor(run: ControlRoomRun) {

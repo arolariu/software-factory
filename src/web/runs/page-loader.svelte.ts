@@ -13,7 +13,7 @@ export interface LoadResult<T> {
 export function createPageLoader<T>(
   fetcher: (signal: AbortSignal) => Promise<LoadResult<T>>,
   unavailableText: string,
-  options: { watchScope?: boolean; onBeforeLoad?: () => void; pollMs?: number } = {},
+  options: { watchScope?: boolean; onBeforeLoad?: () => void; pollMs?: number; pollWhile?: (current: T) => boolean } = {},
 ) {
   const shell = useShell();
   const lifetime = new AbortController();
@@ -55,6 +55,7 @@ export function createPageLoader<T>(
     const version = shell.accessVersion;
     const scope = options.watchScope ? shell.scope : undefined;
     if (seenVersion !== undefined && (version !== seenVersion || scope !== seenScope)) {
+      if (scope !== seenScope) data = null;
       void load();
     }
     seenVersion = version;
@@ -65,7 +66,9 @@ export function createPageLoader<T>(
     void load();
     const timer = options.pollMs
       ? setInterval(() => {
-          if (document.visibilityState === 'visible' && !signedOut) void load();
+          if (document.visibilityState !== 'visible' || signedOut) return;
+          if (options.pollWhile && (!data || !options.pollWhile(data))) return;
+          void load();
         }, options.pollMs)
       : undefined;
     return () => {

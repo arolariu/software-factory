@@ -378,7 +378,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
           { name: 'ci / lint', status: 'in_progress', conclusion: null, url: null },
         ],
       },
-      documents: { plan: '## Problem\n\nLive plan markdown body.', adr: '## Decision\n\nLive ADR markdown body.' },
+      documents: { plan: '## Problem\n\nLive plan markdown body.', adr: '## Decision\n\nLive ADR markdown body.', planTruncated: true, adrTruncated: true },
     },
   };
   let refreshed = false;
@@ -428,11 +428,13 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await vi.waitFor(() => expect(refreshed).toBe(true));
 
-  // Plan tab renders inline plan.md and switches to adr.md and back
+  // Plan tab renders inline plan.md (with truncation warning) and switches to adr.md and back
   await page.getByRole('tab', { name: /Plan/ }).click();
   await expect.element(page.getByText('Live plan markdown body.')).toBeVisible();
+  await expect.element(page.getByText(/Preview truncated at 64 KB\./)).toBeVisible();
   await page.getByRole('button', { name: 'adr.md', exact: true }).click();
   await expect.element(page.getByText('Live ADR markdown body.')).toBeVisible();
+  await expect.element(page.getByText(/Preview truncated at 64 KB\./)).toBeVisible();
   await page.getByRole('button', { name: 'plan.md', exact: true }).click();
   await expect.element(page.getByText('Live plan markdown body.')).toBeVisible();
 
@@ -449,11 +451,16 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   expect(mergePayload).toMatchObject({ method: 'rebase', expectedHeadSha: 'a41c9e2123456' });
   await unmount(instance);
 
-  // Uncertain 202 merge response does NOT announce "Pull request merged."
+  // Uncertain 202 merge response does NOT announce "Pull request merged.", and 409 GRANT_REAUTH_REQUIRED stays signed in
+  let grantReauthOnce = true;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url === '/api/runs/run-43/pull') return Response.json(livePull);
     if (url === '/api/runs/run-43/merge' && init?.method === 'POST') {
+      if (grantReauthOnce) {
+        grantReauthOnce = false;
+        return Response.json({ code: 'GRANT_REAUTH_REQUIRED' }, { status: 409 });
+      }
       return Response.json({
         ...readyDetail,
         run: { ...readyDetail.run, state: 'needs_recovery' },
@@ -469,6 +476,9 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm merge', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Reconnect your GitHub or Copilot authorization in Settings to continue.');
   await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm merge', exact: true }).click();
   await expect.element(page.getByRole('status')).toHaveTextContent('Merge outcome could not be confirmed yet. Use Recheck to verify on GitHub.');

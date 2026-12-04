@@ -83,10 +83,11 @@
     if (runsSummary && runsSummary.needsYouRuns > 0) {
       next.runs = {
         text: `${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns}`,
+        label: 'needing you',
         tone: runsSummary.needsYouHasDecision ? 'decision' : 'action',
       };
     } else if (runsSummary && runsSummary.runsInFlight > 0) {
-      next.runs = { text: String(runsSummary.runsInFlight), tone: 'muted' };
+      next.runs = { text: String(runsSummary.runsInFlight), label: 'in flight', tone: 'muted' };
     }
     if (skillsCount !== null && skillsCount > 0) next.skills = { text: String(skillsCount), tone: 'muted' };
     if (mcpCount !== null && mcpCount > 0) next['mcp-servers'] = { text: String(mcpCount), tone: 'muted' };

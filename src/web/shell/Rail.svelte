@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export interface RailBadge { text: string; tone?: 'decision' | 'action' | 'muted' }
+  export interface RailBadge { text: string; label?: string; tone?: 'decision' | 'action' | 'muted' }
 </script>
 
 <script lang="ts">
@@ -30,7 +30,13 @@
     <a href={hrefs[id]} aria-current={route.rail === id ? 'page' : undefined}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons[icon]} vector-effect="non-scaling-stroke" /></svg>
       <span class="nav-label">{label}</span>
-      {#if badge}<span class="badge" data-tone={badge.tone ?? 'muted'} data-numeric>{badge.text}</span>{/if}
+      {#if badge}
+        <span class="badge" data-tone={badge.tone ?? 'muted'} data-numeric title={badge.label ? `${badge.text} ${badge.label}` : undefined}>
+          {#if badge.tone === 'decision' || badge.tone === 'action'}<span aria-hidden="true">! </span>{/if}
+          <span>{badge.text}</span>
+          {#if badge.label}<span class="sr-only">{` ${badge.label}`}</span>{/if}
+        </span>
+      {/if}
     </a>
   </li>
 {/snippet}

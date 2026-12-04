@@ -10,12 +10,13 @@
   import StatusChip from '../status/StatusChip.svelte';
   import type { Status } from '../status/families.js';
   import {
-    loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections, type Connection,
+    loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
+    type Connection, type TruncatedSnapshot,
   } from './scope-sync.js';
 
   type PullRow = NonNullable<ApiDto<'pullRequests'>['items']>[number];
   interface ScopedPull { connection: Connection; item: PullRow }
-  interface PullsData { connections: Connection[]; rows: ScopedPull[]; unsynced: Connection[]; failed: Connection[] }
+  interface PullsData { connections: Connection[]; rows: ScopedPull[]; unsynced: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
 
   const shell = useShell();
   const uid = $props.id();
@@ -36,6 +37,9 @@
   let failingOnly = $state(false);
   let syncing = $state(false);
   let syncNote = $state('');
+  let loadingMore = $state(false);
+  let extraRows = $state<ScopedPull[]>([]);
+  let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
 
   let expandedKey = $state<string | null>(null);
   let checksDetail = $state<ApiDto<'checks'> | null>(null);
@@ -45,29 +49,46 @@
     async (signal) => {
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
       const targets = splitScopeConnections(items, shell.scope).checked;
-      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], failed: [] }, freshness: null };
+      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], failed: [], truncated: [] }, freshness: null };
       const loaded = await loadScopedSnapshots<PullRow>(
         targets,
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
         signal,
       );
-      return { data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, failed: loaded.failed }, freshness: loaded.freshness };
+      extraRows = [];
+      remainingTruncated = null;
+      return {
+        data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, failed: loaded.failed, truncated: loaded.truncated },
+        freshness: loaded.freshness,
+      };
     },
     'Pull requests could not be loaded. Try again.',
-    { watchScope: true, onBeforeLoad: () => { expandedKey = null; checksDetail = null; } },
+    {
+      watchScope: true,
+      pollMs: 4_000,
+      pollWhile: (d) => d.unsynced.length > 0 && !syncing,
+      onBeforeLoad: () => { expandedKey = null; checksDetail = null; },
+    },
   );
-
-  $effect(() => {
-    if (!loader.data || loader.data.unsynced.length === 0) return;
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && !syncing) void loader.load();
-    }, 4_000);
-    return () => clearInterval(timer);
-  });
 
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
+
+  async function loadMore(list: readonly TruncatedSnapshot[]) {
+    loadingMore = true;
+    try {
+      const more = await loadMoreSnapshotPages<PullRow>(
+        list,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
+        loader.signal,
+      );
+      extraRows = [...extraRows, ...more.entries];
+      remainingTruncated = more.truncated;
+    } finally {
+      loadingMore = false;
+    }
+  }
 
   function hasFailing(pull: PullRow): boolean {
     const c = pull.checks;
@@ -175,9 +196,10 @@
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
   {:else if loader.data}
-    {@const rows = loader.data.rows}
+    {@const rows = [...loader.data.rows, ...extraRows]}
     {@const notSyncedRepos = loader.data.unsynced}
     {@const failedRepos = loader.data.failed}
+    {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
     {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
@@ -185,6 +207,15 @@
     {#if failedRepos.length > 0}
       <p class="sheet notice" role="alert">
         {`Could not load pull requests for ${failedRepos.map((c) => c.name).join(', ')}.`}
+      </p>
+    {/if}
+
+    {#if truncatedRepos.length > 0}
+      <p class="sheet notice sync-banner" role="status">
+        {`Showing partial results for ${truncatedRepos.map((t) => t.connection.name).join(', ')}.`}
+        <button type="button" class="quiet-action" onclick={() => void loadMore(truncatedRepos)} disabled={loadingMore}>
+          {loadingMore ? 'Loading…' : 'Load more'}
+        </button>
       </p>
     {/if}
 
