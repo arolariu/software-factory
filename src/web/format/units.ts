@@ -25,8 +25,8 @@ export function formatAiCredits(nanoAiu: number): string {
 
 export function formatAiCreditsUsdEstimate(measuredCredits: number | null | undefined): string | null {
   if (measuredCredits === null || measuredCredits === undefined || !Number.isFinite(measuredCredits) || measuredCredits < 0) return null;
+  if (measuredCredits === 0) return usd.format(0);
   const amount = measuredCredits * USD_PER_AI_CREDIT;
-  if (amount === 0) return usd.format(0);
-  if (amount > 0 && amount < 0.01) return '< $0.01';
+  if (amount < 0.01) return '< $0.01';
   return usd.format(amount);
 }

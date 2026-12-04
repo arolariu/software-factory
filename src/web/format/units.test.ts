@@ -35,6 +35,7 @@ it('converts AI credits to estimated USD with two decimal places', () => {
 
 it('shows a positive estimate below one cent as a lower-bound value', () => {
   expect(formatAiCreditsUsdEstimate(0.5)).toBe('< $0.01');
+  expect(formatAiCreditsUsdEstimate(Number.MIN_VALUE)).toBe('< $0.01');
 });
 
 it('does not format missing or invalid AI credit values', () => {
