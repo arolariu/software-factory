@@ -35,26 +35,70 @@ export type TimeRange = '1h' | '3h' | '6h' | '24h' | '3d' | '7d' | '14d' | '30d'
 interface RangeSpec {
   windowMs: number;
   days: number;
+  unit: 'minute' | 'hour' | 'day' | 'month' | 'year';
+  step: number;
   buckets: number;
-  stepMs: number;
-  format: (at: number) => string;
 }
 
 const rangeSpecs: Record<TimeRange, RangeSpec> = {
-  '1h': { windowMs: hourMs, days: 1, buckets: 6, stepMs: 10 * 60_000, format: (at) => iso(at).slice(11, 16) },
-  '3h': { windowMs: 3 * hourMs, days: 1, buckets: 6, stepMs: 30 * 60_000, format: (at) => iso(at).slice(11, 16) },
-  '6h': { windowMs: 6 * hourMs, days: 1, buckets: 6, stepMs: hourMs, format: (at) => `${iso(at).slice(11, 13)}:00` },
-  '24h': { windowMs: dayMs, days: 1, buckets: 12, stepMs: 2 * hourMs, format: (at) => `${iso(at).slice(11, 13)}:00` },
-  '3d': { windowMs: 3 * dayMs, days: 3, buckets: 3, stepMs: dayMs, format: dayKey },
-  '7d': { windowMs: 7 * dayMs, days: 7, buckets: 7, stepMs: dayMs, format: dayKey },
-  '14d': { windowMs: 14 * dayMs, days: 14, buckets: 14, stepMs: dayMs, format: dayKey },
-  '30d': { windowMs: 30 * dayMs, days: 30, buckets: 30, stepMs: dayMs, format: dayKey },
-  '3m': { windowMs: 90 * dayMs, days: 90, buckets: 12, stepMs: 7.5 * dayMs, format: dayKey },
-  '6m': { windowMs: 180 * dayMs, days: 180, buckets: 12, stepMs: 15 * dayMs, format: dayKey },
-  '1y': { windowMs: 365 * dayMs, days: 365, buckets: 12, stepMs: 30.4 * dayMs, format: (at) => iso(at).slice(0, 7) },
-  '3y': { windowMs: 3 * 365 * dayMs, days: 1095, buckets: 12, stepMs: 91.25 * dayMs, format: (at) => iso(at).slice(0, 7) },
-  '10y': { windowMs: 10 * 365 * dayMs, days: 3650, buckets: 10, stepMs: 365 * dayMs, format: (at) => iso(at).slice(0, 4) },
+  '1h': { windowMs: hourMs, days: 1, unit: 'minute', step: 10, buckets: 6 },
+  '3h': { windowMs: 3 * hourMs, days: 1, unit: 'minute', step: 30, buckets: 6 },
+  '6h': { windowMs: 6 * hourMs, days: 1, unit: 'hour', step: 1, buckets: 6 },
+  '24h': { windowMs: dayMs, days: 1, unit: 'hour', step: 2, buckets: 12 },
+  '3d': { windowMs: 3 * dayMs, days: 3, unit: 'day', step: 1, buckets: 3 },
+  '7d': { windowMs: 7 * dayMs, days: 7, unit: 'day', step: 1, buckets: 7 },
+  '14d': { windowMs: 14 * dayMs, days: 14, unit: 'day', step: 1, buckets: 14 },
+  '30d': { windowMs: 30 * dayMs, days: 30, unit: 'day', step: 1, buckets: 30 },
+  '3m': { windowMs: 90 * dayMs, days: 90, unit: 'month', step: 1, buckets: 3 },
+  '6m': { windowMs: 180 * dayMs, days: 180, unit: 'month', step: 1, buckets: 6 },
+  '1y': { windowMs: 365 * dayMs, days: 365, unit: 'month', step: 1, buckets: 12 },
+  '3y': { windowMs: 3 * 365 * dayMs, days: 1095, unit: 'year', step: 1, buckets: 3 },
+  '10y': { windowMs: 10 * 365 * dayMs, days: 3650, unit: 'year', step: 1, buckets: 10 },
 };
+
+function buildBuckets(spec: RangeSpec, now: number) {
+  const d = new Date(now);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  const day = d.getUTCDate();
+  const h = d.getUTCHours();
+  const min = d.getUTCMinutes();
+
+  const starts: number[] = [];
+  for (let i = 0; i < spec.buckets; i += 1) {
+    const back = (spec.buckets - 1 - i) * spec.step;
+    if (spec.unit === 'minute') {
+      const slotMin = Math.floor(min / spec.step) * spec.step;
+      starts.push(Date.UTC(y, m, day, h, slotMin) - back * 60_000);
+    } else if (spec.unit === 'hour') {
+      const slotHour = Math.floor(h / spec.step) * spec.step;
+      starts.push(Date.UTC(y, m, day, slotHour) - back * hourMs);
+    } else if (spec.unit === 'day') {
+      starts.push(Date.UTC(y, m, day - back));
+    } else if (spec.unit === 'month') {
+      starts.push(Date.UTC(y, m - back, 1));
+    } else {
+      starts.push(Date.UTC(y - back, 0, 1));
+    }
+  }
+
+  return starts.map((start, index) => {
+    const end = index === starts.length - 1 ? now + 1 : starts[index + 1]!;
+    const label = spec.unit === 'minute' ? iso(start).slice(11, 16)
+      : spec.unit === 'hour' ? `${iso(start).slice(11, 13)}:00`
+      : spec.unit === 'day' ? dayKey(start)
+      : spec.unit === 'month' ? iso(start).slice(0, 7)
+      : iso(start).slice(0, 4);
+    return {
+      date: label,
+      start,
+      end,
+      credits: null as number | null,
+      unmeasuredSessions: 0,
+      partial: index === starts.length - 1,
+    };
+  });
+}
 
 export function resolveTimeRange(query: ApiDto<'runsOverviewQuery'>): { range: TimeRange; spec: RangeSpec } {
   const candidate = query.range as TimeRange | undefined;
@@ -382,26 +426,8 @@ export function summarizeControlRoom(
 ): ControlRoomSummary {
   const range: TimeRange = typeof rangeOrDays === 'number' ? (rangeOrDays === 30 ? '30d' : '7d') : rangeOrDays;
   const spec = rangeSpecs[range];
-  const cutoff = now - spec.windowMs;
-  const buckets = Array.from({ length: spec.buckets }, (_, index) => {
-    const start = now - (spec.buckets - index) * spec.stepMs;
-    const end = index === spec.buckets - 1 ? now + 1 : start + spec.stepMs;
-    return {
-      date: spec.format(index === spec.buckets - 1 ? now : start + spec.stepMs / 2),
-      start,
-      end,
-      credits: null as number | null,
-      unmeasuredSessions: 0,
-      partial: index === spec.buckets - 1,
-    };
-  });
-  // Ensure unique labels when coarse formatting lands on the same prefix.
-  const seen = new Map<string, number>();
-  for (const bucket of buckets) {
-    const count = seen.get(bucket.date) ?? 0;
-    seen.set(bucket.date, count + 1);
-    if (count > 0) bucket.date = `${bucket.date} (${count + 1})`;
-  }
+  const buckets = buildBuckets(spec, now);
+  const cutoff = buckets[0]?.start ?? (now - spec.windowMs);
 
   const inFlight = built.filter((run) => !isTerminal(run.state as RunRecord['state']));
   const needsYou = inFlight.filter((run) => run.pendingItems.length > 0);
@@ -451,32 +477,34 @@ export function summarizeControlRoom(
       strayChanges += activity.filter((entry) => strayLabels.has(entry.label)).length
         + revisions.filter((rev) => (rev.outsideFiles ?? 0) > 0).length;
       retries += pieces.reduce((total, piece) => total + Math.max(0, piece.attempts - 1), 0);
+    }
 
-      for (const session of countedSessions(sessions)) {
-        const at = session.observedAt ?? session.updatedAt;
-        const credits = session.usage?.aiCredits ?? null;
-        const premium = session.usage?.premiumRequests ?? null;
-        if (credits === null) unmeasuredSessions += 1;
-        else measuredCredits = (measuredCredits ?? 0) + credits;
-        if (premium !== null) premiumRequests = (premiumRequests ?? 0) + premium;
+    // Aggregate session credits, chart buckets, and model usage strictly by each session's own timestamp.
+    for (const session of countedSessions(sessions)) {
+      const at = session.observedAt ?? session.updatedAt;
+      if (at < cutoff || at > now) continue;
+      const credits = session.usage?.aiCredits ?? null;
+      const premium = session.usage?.premiumRequests ?? null;
+      if (credits === null) unmeasuredSessions += 1;
+      else measuredCredits = (measuredCredits ?? 0) + credits;
+      if (premium !== null) premiumRequests = (premiumRequests ?? 0) + premium;
 
-        const bucket = buckets.find((b) => at >= b.start && at < b.end);
-        if (bucket) {
-          if (credits === null) bucket.unmeasuredSessions += 1;
-          else bucket.credits = (bucket.credits ?? 0) + credits;
-        }
-
-        const source: 'chosen' | 'provider' = run.workMode === 'github_managed' && session.role !== 'planner'
-          ? 'provider' : 'chosen';
-        const key = `${session.model}::${session.role}::${source}`;
-        const existing = modelMap.get(key) ?? {
-          model: session.model, role: session.role, source, credits: null, sessions: 0, unmeasuredSessions: 0,
-        };
-        existing.sessions += 1;
-        if (credits === null) existing.unmeasuredSessions += 1;
-        else existing.credits = (existing.credits ?? 0) + credits;
-        modelMap.set(key, existing);
+      const bucket = buckets.find((b) => at >= b.start && at < b.end);
+      if (bucket) {
+        if (credits === null) bucket.unmeasuredSessions += 1;
+        else bucket.credits = (bucket.credits ?? 0) + credits;
       }
+
+      const source: 'chosen' | 'provider' = run.workMode === 'github_managed' && session.role !== 'planner'
+        ? 'provider' : 'chosen';
+      const key = `${session.model}::${session.role}::${source}`;
+      const existing = modelMap.get(key) ?? {
+        model: session.model, role: session.role, source, credits: null, sessions: 0, unmeasuredSessions: 0,
+      };
+      existing.sessions += 1;
+      if (credits === null) existing.unmeasuredSessions += 1;
+      else existing.credits = (existing.credits ?? 0) + credits;
+      modelMap.set(key, existing);
     }
   }
 

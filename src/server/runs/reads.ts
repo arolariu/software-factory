@@ -103,7 +103,7 @@ function creditUsage(sessions: readonly SessionRecord[]): Row['usage'] {
 
 function sessionView(run: RunRecord, session: SessionRecord): Detail['sessions'][number] {
   return {
-    id: session.id, role: session.role, pieceId: session.pieceId, model: session.model, state: session.providerState,
+    id: session.id, sessionId: session.sessionId, role: session.role, pieceId: session.pieceId, model: session.model, state: session.providerState,
     observedAt: session.observedAt === null ? null : iso(session.observedAt),
     url: verifiedSessionUrl(run, session),
     usage: session.usageSource === null || session.usage === null ? null : { source: session.usageSource, ...session.usage },
@@ -255,7 +255,7 @@ export function createRunReads(deps: {
         .map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
       const nameByConnection = new Map(connected.map(({ id, name }) => [id, name]));
       const allRuns = visibleRuns(requester, false);
-      const materials: RunMaterial[] = allRuns.map((run) => {
+      const allMaterials: RunMaterial[] = allRuns.map((run) => {
         const pieces = store.pieces(run.id);
         return {
           run,
@@ -267,9 +267,12 @@ export function createRunReads(deps: {
           activity: store.activity(run.id, 100),
         };
       });
-      const runs = materials.map(buildControlRoomRun);
-      const summary = summarizeControlRoom(materials, runs, range, now());
-      return { days: spec.days, range, repositories, unchecked, runs, summary };
+      const allBuilt = allMaterials.map(buildControlRoomRun);
+      const repoId = query.repoId;
+      const scopedMaterials = repoId ? allMaterials.filter(({ run }) => run.repoId === repoId) : allMaterials;
+      const scopedBuilt = repoId ? allBuilt.filter((run) => run.repoId === repoId) : allBuilt;
+      const summary = summarizeControlRoom(scopedMaterials, scopedBuilt, range, now());
+      return { days: spec.days, range, repositories, unchecked, runs: allBuilt, summary };
     },
     // How a repository's issues belong to its nonterminal runs: as a run's parent issue, or as a piece's sub-issue by the run's
     // records. Every requester's runs count, since none of these issues can start another run, but a run is named only to its

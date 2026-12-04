@@ -34,8 +34,9 @@
   let range = $state<TimeRange>('7d');
   let selectedStage = $state<RunStage | null>(null);
   const loader = createPageLoader<RunsOverview>(
-    async (signal) => ({ data: await readRunsOverview(range, signal) }),
+    async (signal) => ({ data: await readRunsOverview(range, signal, shell.scope) }),
     'Overview data could not be loaded. Try again.',
+    { watchScope: true },
   );
 
   const context = $derived.by(() => {
@@ -104,7 +105,7 @@
     </div>
   {:else if loader.data}
     {@const overview = loader.data}
-    {@const scoped = scopeOverview(overview, shell.scope)}
+    {@const scoped = scopeOverview(overview, shell.scope, true)}
     {@const unchecked = overview.unchecked}
     {@const checkedCount = overview.repositories.length}
     {@const s = scoped.summary}

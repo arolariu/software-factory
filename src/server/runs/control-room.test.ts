@@ -183,6 +183,17 @@ it('builds a full cross-repository overview with pending items, daily credits, m
     expect(ranged.range).toBe(range);
     expect(ranged.summary.dailyCredits.length).toBeGreaterThan(0);
   }
+
+  // Calendar-aligned 7d buckets never skip a calendar day (e.g. at 06:39 UTC) and repoId scopes summary server-side
+  clock.now = Date.parse('2026-12-04T06:39:00Z');
+  const sevenDay = reads.overview(alice, { range: '7d' });
+  expect(sevenDay.summary.dailyCredits.map((b) => b.date)).toEqual([
+    '2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04',
+  ]);
+  const emptyRepoScope = reads.overview(alice, { range: '7d', repoId: 'other-repo' });
+  expect(emptyRepoScope.summary.runsInFlight).toBe(0);
+  expect(emptyRepoScope.summary.credits.measured).toBeNull();
+  expect(emptyRepoScope.summary.models).toEqual([]);
 });
 
 it('derives every pending item variant cleanly and sorts decisions before actions', () => {

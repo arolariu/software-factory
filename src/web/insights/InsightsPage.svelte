@@ -25,7 +25,7 @@
   const loader = createPageLoader<InsightsData>(
     async (signal) => {
       const [runsResult, statsResult] = await Promise.allSettled([
-        readRunsOverview(range, signal),
+        readRunsOverview(range, signal, shell.scope),
         readPortal<ApiDto<'statistics'>>('/api/statistics', signal),
       ]);
       for (const r of [runsResult, statsResult]) {
@@ -37,6 +37,7 @@
       return { data: { overview, stats } };
     },
     'Insights could not be loaded. Try again.',
+    { watchScope: true },
   );
 
   const context = $derived.by(() => {
@@ -111,7 +112,7 @@
   {:else if loader.data}
     {@const overview = loader.data.overview}
     {@const stats = loader.data.stats}
-    {@const scoped = overview ? scopeOverview(overview, shell.scope) : null}
+    {@const scoped = overview ? scopeOverview(overview, shell.scope, true) : null}
     {@const unchecked = overview?.unchecked ?? stats?.unchecked ?? []}
     {@const checkedCount = (overview?.repositories ?? stats?.repositories ?? []).length}
     {@const totalModelCredits = (overview?.summary.models ?? []).reduce((sum, item) => sum + (item.credits ?? 0), 0)}

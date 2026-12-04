@@ -100,6 +100,20 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
   expect(pieceCreditsText(sessions, 'p1')).toBe('≥ 2.5');
   expect(pieceCreditsText(sessions, 'missing')).toBe('—');
   expect(roleCostBreakdown(sessions)).toMatchObject({ max: 2.5, premiumTotal: 1 });
+  // Cumulative GitHub task usage shared across two rows with the same sessionId counts only the latest observation once
+  const sharedTaskSessions: RunDetail['sessions'] = [
+    { id: 'r1', sessionId: 'task-shared', role: 'planner', pieceId: null, model: 'm1', state: 'completed', observedAt: '2026-12-03T09:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 2.0, premiumRequests: 1 } },
+    { id: 'r2', sessionId: 'task-shared', role: 'implementer', pieceId: 'p1', model: 'm1', state: 'completed', observedAt: '2026-12-03T10:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 5.0, premiumRequests: 2 } },
+  ];
+  expect(roleCostBreakdown(sharedTaskSessions)).toMatchObject({
+    premiumTotal: 2,
+    rows: [
+      { role: 'planner', sessions: 1, credits: null },
+      { role: 'implementer', sessions: 1, credits: 5 },
+      { role: 'reviewer', sessions: 0, credits: null },
+    ],
+  });
+  expect(pieceCreditsText(sharedTaskSessions, 'p1')).toBe('5');
   expect(sortSessionsForRun(sessions).map((s) => s.id)).toEqual(['s2', 's3', 's1']);
 
   expect(pendingCopy({

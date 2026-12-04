@@ -323,6 +323,7 @@ export const ApiSchemas = {
   runsOverviewQuery: object({
     days: Type.Optional(names('7', '30')),
     range: Type.Optional(names('1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y')),
+    repoId: Type.Optional(id),
   }),
   runs: page(runRow),
   runsOverview: object({
@@ -391,7 +392,7 @@ export const ApiSchemas = {
       actions: object({ retryPiece: availability, retryReview: availability }),
     })),
     sessions: Type.Array(object({
-      id, role: sessionRole, pieceId: nullable(id), model: modelName,
+      id, sessionId: Type.Optional(nullable(id)), role: sessionRole, pieceId: nullable(id), model: modelName,
       state: nullable(agentState), observedAt: nullable(at), url: nullable(url),
       usage: nullable(object({ source: names('tasks_api', 'sdk'), aiCredits: nullable(credits), premiumRequests: nullable(credits) })),
     })),

@@ -141,12 +141,32 @@ export function buildStations(
   ];
 }
 
+// Deduplicate sessions that reference the same cumulative GitHub task, keeping the latest observed snapshot.
+function dedupeTaskSessions(sessions: RunDetail['sessions']): RunDetail['sessions'] {
+  const latestByTask = new Map<string, RunDetail['sessions'][number]>();
+  const untasked: RunDetail['sessions'] = [];
+  for (const session of sessions) {
+    const taskId = session.sessionId ?? null;
+    if (!taskId) {
+      untasked.push(session);
+      continue;
+    }
+    const kept = latestByTask.get(taskId);
+    if (!kept || (session.observedAt ?? '') >= (kept.observedAt ?? '')) {
+      latestByTask.set(taskId, session);
+    }
+  }
+  return [...untasked, ...latestByTask.values()];
+}
+
 export function roleCostBreakdown(sessions: RunDetail['sessions']) {
   const roles = ['planner', 'implementer', 'reviewer'] as const;
+  const deduped = dedupeTaskSessions(sessions);
   const rows = roles.map((role) => {
     const matching = sessions.filter((s) => s.role === role);
+    const counted = deduped.filter((s) => s.role === role);
     let credits: number | null = null;
-    for (const s of matching) {
+    for (const s of counted) {
       if (s.usage && s.usage.aiCredits !== null) credits = (credits ?? 0) + s.usage.aiCredits;
     }
     return {
@@ -157,7 +177,7 @@ export function roleCostBreakdown(sessions: RunDetail['sessions']) {
     };
   });
   const max = Math.max(1, ...rows.map((r) => r.credits ?? 0));
-  const premiumTotal = sessions.reduce<number | null>((sum, s) => {
+  const premiumTotal = deduped.reduce<number | null>((sum, s) => {
     const p = s.usage?.premiumRequests ?? null;
     return p === null ? sum : (sum ?? 0) + p;
   }, null);
@@ -178,7 +198,7 @@ export function pieceChecksText(piece: Piece): { text: string; failed: boolean }
 }
 
 export function pieceCreditsText(sessions: RunDetail['sessions'], pieceId: string): string {
-  const matching = sessions.filter((s) => s.pieceId === pieceId);
+  const matching = dedupeTaskSessions(sessions).filter((s) => s.pieceId === pieceId);
   if (matching.length === 0) return '—';
   let sum: number | null = null;
   let unmeasured = 0;

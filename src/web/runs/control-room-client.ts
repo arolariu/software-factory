@@ -28,8 +28,10 @@ export function timeRangeLabel(range: TimeRange): string {
   return timeRanges.find((r) => r.id === range)?.label ?? 'Last 7 days';
 }
 
-export function readRunsOverview(range: TimeRange, signal: AbortSignal): Promise<RunsOverview> {
-  return readPortal<RunsOverview>(`/api/runs?range=${encodeURIComponent(range)}`, signal);
+export function readRunsOverview(range: TimeRange, signal: AbortSignal, repoId: string | null = null): Promise<RunsOverview> {
+  const params = new URLSearchParams({ range });
+  if (repoId) params.set('repoId', repoId);
+  return readPortal<RunsOverview>(`/api/runs?${params}`, signal);
 }
 
 export const pipelineStages: readonly { id: Exclude<RunStage, 'held' | 'done'>; label: string }[] = [
@@ -124,7 +126,7 @@ export function runPendingHref(run: ControlRoomRun, item: PendingItem): { href: 
 }
 
 // Compute a scoped view of the overview while counting how many runs need the owner outside the selected repository.
-export function scopeOverview(overview: RunsOverview, scope: string | null) {
+export function scopeOverview(overview: RunsOverview, scope: string | null, serverScoped = false) {
   if (scope === null) {
     return {
       runs: overview.runs,
@@ -139,6 +141,16 @@ export function scopeOverview(overview: RunsOverview, scope: string | null) {
   const inFlight = runs.filter((run) => !isRunTerminal(run.state));
   const otherNeeds = overview.runs.filter((run) => run.repoId !== scope && !isRunTerminal(run.state) && run.pendingItems.length > 0);
   const queue = pendingQueue(runs);
+  if (serverScoped) {
+    return {
+      runs,
+      inFlight,
+      queue,
+      otherNeedsYouRuns: otherNeeds.length,
+      otherNeedsYouHasDecision: otherNeeds.some((run) => run.pendingItems.some((item) => item.kind === 'decision')),
+      summary: overview.summary,
+    };
+  }
   const needsRuns = inFlight.filter((run) => run.pendingItems.length > 0);
   const allPending = needsRuns.flatMap((run) => run.pendingItems);
   let measured: number | null = null;
