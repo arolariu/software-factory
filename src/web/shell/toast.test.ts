@@ -82,3 +82,14 @@ it('auto-dismisses success after five seconds and ignores a stale dismissal', as
   await vi.advanceTimersByTimeAsync(5_000);
   expect(state.active).toBeNull();
 });
+
+it('auto-dismisses an error after ten seconds', async () => {
+  vi.useFakeTimers();
+  const state: { active: ActiveToast | null } = { active: null };
+  const controller = new ToastController((next) => { state.active = next; });
+  controller.show({ kind: 'error', message: 'Save failed' });
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(state.active?.message).toBe('Save failed');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(state.active).toBeNull();
+});
