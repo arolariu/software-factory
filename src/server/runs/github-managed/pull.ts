@@ -33,5 +33,5 @@ export const githubWatch: Phase = async (ctx) => {
 
 // Records the pull request's head as the one the run has acted on.
 export function recordHead(ctx: PhaseContext, pull: PullInfo): void {
-  ctx.store.setPull(ctx.run.id, { number: pull.number, url: pull.url, headSha: pull.headSha });
+  ctx.store.setPull(ctx.run.id, { number: pull.number, url: pull.url, headSha: pull.headSha, headRef: pull.headRef });
 }

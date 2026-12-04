@@ -174,7 +174,8 @@ it('files pieces after approval', async () => {
   expect(issue(42)?.subIssueIds).toEqual(['100043', '100044']);
   expect(issue(44)?.blockedByIds).toEqual(['100043']);
   expect(ports.state.comments).toEqual([expect.objectContaining({ issueNumber: 42, authorLogin: 'alice' })]);
-  expect(await runs.port.stop(alice, runId)).toEqual({ operationId: expect.any(String) });
+  expect(await runs.port.stop(alice, runId, { requestId: 'stop-1', confirmed: true, disposition: null }))
+    .toEqual({ operationId: expect.any(String) });
   expect((await runs.port.detail(alice, runId)).run.state).toBe('stopping');
 });
 
@@ -211,7 +212,7 @@ it('holds active runs while team runs are off for them, and resumes them once th
   expect(ports.state.sessions).toHaveLength(1);
 
   // Only factory-managed work is enabled now, so a GitHub-managed run is held too.
-  await runs.port.stop(alice, factory);
+  await runs.port.stop(alice, factory, { requestId: 'stop-1', confirmed: true, disposition: null });
   ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43' });
   const github = await runs.port.start(alice, 'conn', startRun({ startRequestId: 'start-2', workItemKey: '43' }));
   state.settings = { mode: 'factory_managed' };
@@ -255,12 +256,34 @@ it("reads the requester's run commands as completed operations", async () => {
   const { runs } = world;
   const runId = await awaitingApproval(world);
   const decision = await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
-  const stop = await runs.port.stop(alice, runId);
+  const stop = await runs.port.stop(alice, runId, { requestId: 'stop-1', confirmed: true, disposition: null });
   expect(runs.operation(alice, decision.operationId))
     .toEqual({ id: decision.operationId, kind: 'plan_decision', state: 'completed', problemCode: null });
   expect(runs.operation(alice, stop.operationId)).toMatchObject({ kind: 'stop_run', state: 'completed' });
   expect(runs.operation({ id: 'mallory' }, stop.operationId)).toBeUndefined();
   expect(runs.operation(alice, 'missing')).toBeUndefined();
+});
+
+it('reads and records the live branch for a legacy Abandon stop', async () => {
+  const world = fixture();
+  const { runs, ports, db, clock } = world;
+  const runId = factoryRun(world);
+  const opened = ports.copilot.openPull({ closes: 42, files: {} });
+  const pull = ports.state.pulls[0]!;
+  createRunStore(db, () => clock.now).setPull(runId, {
+    number: opened.pullNumber, url: pull.url, headSha: pull.headSha,
+  });
+  await runs.port.stop(alice, runId, {
+    requestId: 'stop-legacy', confirmed: true, disposition: 'abandon',
+  });
+  expect(ports.calls).toContain('github.pull');
+  expect(await runs.port.detail(alice, runId)).toMatchObject({
+    run: { state: 'stopping' },
+    stop: {
+      disposition: 'abandon', pullBranch: pull.headRef,
+      cleanup: { state: 'pending', message: null },
+    },
+  });
 });
 
 // Acceptance: an account with models from only one family.
@@ -327,7 +350,7 @@ it("refuses a start on a piece of an active run, by the run's records and by the
   expect(await start('start-4', '42')).toMatchObject({ code: 'RUN_ALREADY_ACTIVE' });
   expect((await runs.port.list(alice, 'conn', active)).items.map(({ runId: id }) => id)).toEqual([runId]);
   // A piece of a run that ended is free to start its own run.
-  await runs.port.stop(alice, runId);
+  await runs.port.stop(alice, runId, { requestId: 'stop-2', confirmed: true, disposition: null });
   createRunStore(world.db, () => world.clock.now).transition(runId, ['stopping'], 'stopped');
   expect(await start('start-5', '51')).toMatchObject({ runId: expect.any(String), state: 'planning' });
 });

@@ -55,7 +55,8 @@ it('creates a run and replays its receipt', () => {
   expect(receipt.operationId).toMatch(uuid);
   expect(store.run(receipt.runId)).toEqual({
     ...newRun(), id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
-    pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
+    pendingFeedback: null, planCorrectionUsed: false, pull: null, stopDisposition: null, stopPullBranch: null,
+    stopCleanupState: null, stopCleanupMessage: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
   });
   expect(store.receipt('alice', 'start-1', 'start', 'fingerprint')).toEqual(receipt);
   expect(store.receipt('alice', 'start-2', 'start', 'fingerprint')).toBeUndefined();
@@ -162,10 +163,26 @@ it("records the run's pull request", () => {
   const runId = store.createRun(newRun());
   expect(store.run(runId)?.pull).toBeNull();
   clock.now = 2_000;
-  store.setPull(runId, { number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc' });
-  expect(store.run(runId)?.pull).toEqual({ number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc' });
+  store.setPull(runId, { number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', headRef: 'copilot/issue-42' });
+  expect(store.run(runId)?.pull).toEqual({
+    number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', headRef: 'copilot/issue-42',
+  });
   expect(store.run(runId)?.updatedAt).toBe(2_000);
   expect(() => db.prepare('UPDATE runs SET pull_url=NULL WHERE id=?').run(runId)).toThrow(/CHECK/);
+});
+
+it('records a manual stop disposition and its branch snapshot', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  store.setPull(runId, {
+    number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', headRef: 'copilot/issue-42',
+  });
+  clock.now = 2_000;
+  store.recordStop(runId, 'abandon', 'copilot/issue-42');
+  expect(store.run(runId)).toMatchObject({
+    stopDisposition: 'abandon', stopPullBranch: 'copilot/issue-42',
+    stopCleanupState: 'pending', stopCleanupMessage: null, updatedAt: 2_000,
+  });
 });
 
 it("lists the pull requests recorded on a repository's runs", () => {

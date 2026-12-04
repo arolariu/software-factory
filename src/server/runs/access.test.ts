@@ -18,8 +18,9 @@ const run: RunRecord = {
   issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'high' },
   implementer: { model: 'gpt-5', reasoningEffort: 'high' },
   reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, state: 'planning', resumeState: null,
-  attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
-  updatedAt: 0,
+  attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null,
+  stopDisposition: null, stopPullBranch: null, stopCleanupState: null, stopCleanupMessage: null,
+  nextPollAt: 0, createdAt: 0, updatedAt: 0,
 };
 const turn = { sessionId: 'session-1', turnId: 'turn-1' };
 

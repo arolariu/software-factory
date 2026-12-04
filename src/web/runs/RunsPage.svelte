@@ -132,7 +132,10 @@
     let failedCount = 0;
     for (const runId of targets) {
       try {
-        await stopRun(runId, loader.signal);
+        const hasPull = loader.data?.runs.find((run) => run.runId === runId)?.pull != null;
+        await stopRun(runId, {
+          requestId: crypto.randomUUID(), confirmed: true, disposition: hasPull ? 'draft' : null,
+        }, loader.signal);
         stoppedCount += 1;
         selectedIds.delete(runId);
       } catch {

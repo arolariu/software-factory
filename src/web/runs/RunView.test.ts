@@ -328,7 +328,10 @@ it('confirms before stopping', async () => {
   await stop.click();
   await question.getByRole('button', { name: 'Stop run' }).click();
   await expect.element(page.getByText('Stopping the run.')).toBeVisible();
-  expect(posts).toEqual([{ url: '/api/runs/run-1/stop', body: { confirmed: true } }]);
+  expect(posts).toEqual([{
+    url: '/api/runs/run-1/stop',
+    body: { requestId: expect.any(String), confirmed: true, disposition: null },
+  }]);
 });
 
 it('lists the live sessions of a stopping run and omits ended ones', async () => {

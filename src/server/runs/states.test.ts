@@ -15,8 +15,9 @@ const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   issueUrl: 'https://github.com/octo/app/issues/7', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null },
   implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, state: 'working', resumeState: null,
-  attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
-  updatedAt: 0, ...patch,
+  attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null,
+  stopDisposition: null, stopPullBranch: null, stopCleanupState: null, stopCleanupMessage: null,
+  nextPollAt: 0, createdAt: 0, updatedAt: 0, ...patch,
 });
 const revision = (number: number): RevisionRecord => ({
   runId: 'run-1', revision: number, plan: { summary: 'Plan', pieces: [] }, headSha: null, outsideFiles: null, decision: null,

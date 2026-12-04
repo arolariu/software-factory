@@ -5,14 +5,15 @@ import { ApiFailure } from '../http/problems.js';
 import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
   type PullRef, type RevisionRecord, type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole,
-  type Verdict, type WorkMode,
+  type StopCleanupState, type StopDisposition, type Verdict, type WorkMode,
 } from '../runs/types.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
 export interface Receipt { runId: string; operationId: string }
 export interface ClosedPr { number: number; url: string }
 export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attentionCode' | 'attentionNote' | 'pendingFeedback'
-  | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
+  | 'planCorrectionUsed' | 'pull' | 'stopDisposition' | 'stopPullBranch' | 'stopCleanupState' | 'stopCleanupMessage'
+  | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
 export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
@@ -30,7 +31,10 @@ type RunRow = {
   implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
   state: RunState; resume_state: RunState | null; attention_code: string | null; attention_note: string | null;
   pending_feedback: string | null; plan_correction_used: number; pull_number: number | null; pull_url: string | null;
-  pull_head_sha: string | null; next_poll_at: number; created_at: number; updated_at: number;
+  pull_head_sha: string | null; pull_head_ref: string | null;
+  stop_disposition: StopDisposition | null; stop_pull_branch: string | null;
+  stop_cleanup_state: StopCleanupState | null; stop_cleanup_message: string | null;
+  next_poll_at: number; created_at: number; updated_at: number;
 };
 type RevisionRow = {
   run_id: string; revision: number; plan_json: string; head_sha: string | null; outside_files: number | null;
@@ -77,7 +81,12 @@ const toRun = (row: RunRow): RunRecord => ({
   reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },
   state: row.state, resumeState: row.resume_state, attentionCode: row.attention_code, attentionNote: row.attention_note,
   pendingFeedback: row.pending_feedback, planCorrectionUsed: row.plan_correction_used === 1,
-  pull: row.pull_number === null ? null : { number: row.pull_number, url: row.pull_url as string, headSha: row.pull_head_sha as string },
+  pull: row.pull_number === null ? null : {
+    number: row.pull_number, url: row.pull_url as string, headSha: row.pull_head_sha as string,
+    ...(row.pull_head_ref !== null && { headRef: row.pull_head_ref }),
+  },
+  stopDisposition: row.stop_disposition, stopPullBranch: row.stop_pull_branch,
+  stopCleanupState: row.stop_cleanup_state, stopCleanupMessage: row.stop_cleanup_message,
   nextPollAt: row.next_poll_at, createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const toRevision = (row: RevisionRow): RevisionRecord => ({
@@ -146,7 +155,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,
     plan_correction_used=?,updated_at=? WHERE id=?`);
   const advance = db.prepare('UPDATE runs SET connection_generation=?,updated_at=? WHERE id=? AND connection_generation<?');
-  const writePull = db.prepare('UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,updated_at=? WHERE id=?');
+  const writePull = db.prepare('UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,pull_head_ref=?,updated_at=? WHERE id=?');
+  const writeStop = db.prepare(`UPDATE runs SET stop_disposition=?,stop_pull_branch=?,stop_cleanup_state=?,
+    stop_cleanup_message=?,updated_at=? WHERE id=?`);
   const revisionRows = db.prepare<[string], RevisionRow>('SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision');
   const lastRevision = db.prepare<[string], { last: number | null }>('SELECT max(revision) AS last FROM run_plan_revisions WHERE run_id=?');
   const insertRevision = db.prepare(`INSERT INTO run_plan_revisions (run_id,revision,plan_json,head_sha,outside_files,created_at)
@@ -321,7 +332,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     block: block.immediate,
     resume: resume.immediate,
     advanceGeneration(runId: string, generation: number): void { advance.run(generation, now(), runId, generation); },
-    setPull(runId: string, pull: PullRef): void { writePull.run(pull.number, pull.url, pull.headSha, now(), runId); },
+    setPull(runId: string, pull: PullRef): void {
+      writePull.run(pull.number, pull.url, pull.headSha, pull.headRef ?? null, now(), runId);
+    },
+    recordStop(runId: string, disposition: StopDisposition | null, pullBranch: string | null): void {
+      writeStop.run(disposition, pullBranch, disposition === null ? 'succeeded' : 'pending', null, now(), runId);
+    },
     revisions(runId: string): RevisionRecord[] { return revisionRows.all(runId).map(toRevision); },
     appendRevision: appendRevision.immediate,
     decideRevision(runId: string, revision: number, decision: 'approve' | 'request_changes' | 'reject', feedback: string | null): void {
