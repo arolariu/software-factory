@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { formatAiCredits, formatUsage } from './units.js';
+import { formatAiCredits, formatAiCreditsUsdEstimate, formatUsage, USD_PER_AI_CREDIT } from './units.js';
 
 it('shows nano-AIU as AI credits, to two decimals', () => {
   expect(formatAiCredits(812_000_000)).toBe('0.81 AI credits');
@@ -22,4 +22,25 @@ it('formats reported usage in singular or plural for each unit', () => {
   expect(formatUsage(0, 'premium_requests')).toBe('0 premium requests');
   expect(formatUsage(0.004, 'premium_requests')).toBe('< 0.01 premium requests');
   expect(formatUsage(3, 'tokens')).toBe('Usage unit not recognized');
+});
+
+it('converts AI credits to estimated USD with two decimal places', () => {
+  expect(USD_PER_AI_CREDIT).toBe(0.01);
+  expect(formatAiCreditsUsdEstimate(0)).toBe('$0.00');
+  expect(formatAiCreditsUsdEstimate(-0)).toBe('$0.00');
+  expect(formatAiCreditsUsdEstimate(1)).toBe('$0.01');
+  expect(formatAiCreditsUsdEstimate(46.2)).toBe('$0.46');
+  expect(formatAiCreditsUsdEstimate(125)).toBe('$1.25');
+});
+
+it('shows a positive estimate below one cent as a lower-bound value', () => {
+  expect(formatAiCreditsUsdEstimate(0.5)).toBe('< $0.01');
+});
+
+it('does not format missing or invalid AI credit values', () => {
+  expect(formatAiCreditsUsdEstimate(null)).toBeNull();
+  expect(formatAiCreditsUsdEstimate(undefined)).toBeNull();
+  expect(formatAiCreditsUsdEstimate(Number.NaN)).toBeNull();
+  expect(formatAiCreditsUsdEstimate(Number.POSITIVE_INFINITY)).toBeNull();
+  expect(formatAiCreditsUsdEstimate(-1)).toBeNull();
 });
