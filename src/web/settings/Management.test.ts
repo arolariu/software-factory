@@ -472,6 +472,24 @@ it('reports a team-runs error response without showing save success', async () =
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
 });
 
+it('reports a rejected team-runs save without showing save success', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const wire = signedInOwner();
+  const original = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/settings/instance' && init?.method === 'PUT') throw new Error('offline');
+    return original(url, init);
+  });
+  const root = mountSetup();
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+  await click(root, 'Save team runs');
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
+    .toContain('That action could not be completed. Check your session or try again.'));
+  expect(root.querySelector('.toast[role="status"]')).toBeNull();
+  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+});
+
 it('ignores a repeated run-default save while the PUT is pending and reports rejection', async () => {
   const pending = Promise.withResolvers<Response>();
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -490,6 +508,25 @@ it('ignores a repeated run-default save while the PUT is pending and reports rej
   await vi.waitFor(() => expect(wire.mock.calls.filter(([url, init]) =>
     url === '/api/copilot/run-defaults' && init?.method === 'PUT')).toHaveLength(1));
   pending.reject(new Error('offline'));
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
+    .toContain('That action could not be completed. Check your session or try again.'));
+  expect(root.querySelector('.toast[role="status"]')).toBeNull();
+  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  await expect.element(button).toBeEnabled();
+});
+
+it('reports a run-default error response without showing save success', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  signedInOwner((init) => init?.method === 'PUT' ? new Response(null, { status: 503 }) : json({
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null,
+  }), {
+    accounts: { items: [], defaultAccountId: null },
+    catalog: () => json({ models: [], quota: null }),
+  });
+  const root = mountSetup();
+  const button = page.getByRole('button', { name: 'Save', exact: true });
+  await expect.element(button).toBeEnabled();
+  await click(root, 'Save');
   await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
     .toContain('That action could not be completed. Check your session or try again.'));
   expect(root.querySelector('.toast[role="status"]')).toBeNull();

@@ -340,6 +340,7 @@ it('reports a rejected loadout save and logs the persistence error', async () =>
     .toContain('That action could not be completed. Check your session or try again.'));
   expect(root.querySelector('.toast[role="status"]')).toBeNull();
   expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
 });
 
 it('warns above 25 tools and reloads after a conflicting save', async () => {
@@ -677,6 +678,7 @@ it('offers the listed and declared tools of every active server, reading every p
 });
 
 it('explains a refused save with a sentence for each field', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
   const replies = [
     () => problem(422, 'INVALID_LOADOUT', { fields: [
       { field: 'roles.implementer.skills[1]', code: 'SKILL_ARCHIVED' },
@@ -694,24 +696,35 @@ it('explains a refused save with a sentence for each field', async () => {
       return replies.shift()!();
     },
   });
-  mountSetup();
+  const root = mountSetup();
   await choice('Implementer', 'repo-conventions').click();
   await toolChoice('Implementer', 'sentry', 'get_issue').click();
   const alert = region().getByRole('alert');
+  const failedSave = async (attempt: number, text: string) => {
+    await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent).toContain(text));
+    expect(root.querySelector('.toast[role="status"]')).toBeNull();
+    expect(error).toHaveBeenCalledTimes(attempt);
+    expect(error).toHaveBeenLastCalledWith('Settings save failed', expect.any(Error));
+    await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
+  };
   await save();
   await expect.element(alert).toMatchTextContent(refused);
   expect(texts(alert.element(), 'li')).toEqual([
     'Implementer · repo-conventions: This skill is archived. Restore it in Skills, or untick it.',
     'Implementer · sentry.get_issue: This tool changed. Accept its server\'s new listing first.',
   ]);
+  await failedSave(1, refused);
   await save();
   await vi.waitFor(() => expect(texts(alert.element(), 'li')).toEqual(['submit_plan is required for planner.']));
   await expect.element(alert).toMatchTextContent(refused);
+  await failedSave(2, refused);
   await save();
   await expect.element(alert).toHaveTextContent(fallback);
+  await failedSave(3, fallback);
   await save();
   await vi.waitFor(() => expect(puts).toHaveLength(4));
   await expect.element(alert).toHaveTextContent(fallback);
+  await failedSave(4, fallback);
   expect(alert.element().querySelector('li')).toBeNull();
   // A refused save keeps the choices on the page.
   await expect.element(choice('Implementer', 'repo-conventions')).toBeChecked();
