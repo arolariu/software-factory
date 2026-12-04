@@ -20,6 +20,7 @@
 
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
+  interface CreatedIssue extends ScopedIssue { description: ApiDto<'issue'>['description'] }
   interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
 
   const shell = useShell();
@@ -43,7 +44,7 @@
   let newLabels = $state('');
   let createBusy = $state(false);
   let createError = $state('');
-  let createdRows = $state<ScopedIssue[]>([]);
+  let createdRows = $state<CreatedIssue[]>([]);
 
   let expandedKey = $state<string | null>(null);
   let detail = $state<ApiDto<'issue'> | null>(null);
@@ -90,6 +91,17 @@
     return [...createdRows.filter((r) => !seen.has(rowId(r.connection.id, r.item.key))), ...base];
   }
 
+  function createdDetail(entry: ScopedIssue): ApiDto<'issue'> | null {
+    const created = createdRows.find((r) => rowId(r.connection.id, r.item.key) === rowId(entry.connection.id, entry.item.key));
+    return created ? {
+      issue: created.item,
+      description: created.description,
+      fields: [],
+      related: [],
+      comments: { items: [], nextCursor: null },
+    } : null;
+  }
+
   async function submitWorkItem(event: SubmitEvent) {
     event.preventDefault();
     const conn = selectedCreateConn;
@@ -103,7 +115,7 @@
       const payload: ApiDto<'createIssue'> = { title };
       if (newBody.trim()) payload.body = newBody.trim();
       if (labels.length > 0) payload.labels = labels;
-      const { issue } = await readPortal<ApiDto<'issueCreated'>>(
+      const { issue, description } = await readPortal<ApiDto<'issueCreated'>>(
         `/api/connections/${encodeURIComponent(conn.id)}/issues`,
         loader.signal,
         {
@@ -112,7 +124,7 @@
           body: JSON.stringify(payload),
         },
       );
-      createdRows = [{ connection: conn, item: issue }, ...createdRows];
+      createdRows = [{ connection: conn, item: issue, description }, ...createdRows];
       syncNote = `✨ Created work item #${issue.key} in ${conn.name}.`;
       newTitle = '';
       newBody = '';
@@ -120,6 +132,11 @@
       creating = false;
       stateFilter = 'open';
       expandedKey = rowId(conn.id, issue.key);
+      detailReads.next();
+      detailLoading = false;
+      detailError = '';
+      startedRunId = null;
+      detail = createdDetail({ connection: conn, item: issue });
       shell.refreshSummary?.();
     } catch {
       createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
@@ -150,10 +167,11 @@
       return;
     }
     expandedKey = id;
-    detail = null;
+    const cached = createdDetail(entry);
+    detail = cached;
     detailError = '';
     startedRunId = null;
-    detailLoading = true;
+    detailLoading = cached === null;
     const ticket = detailReads.next();
     try {
       const loaded = await readPortal<ApiDto<'issue'>>(
@@ -162,7 +180,7 @@
       );
       if (detailReads.current(ticket)) detail = loaded;
     } catch {
-      if (detailReads.current(ticket)) detailError = 'Issue details could not be loaded.';
+      if (detailReads.current(ticket) && cached === null) detailError = 'Issue details could not be loaded.';
     } finally {
       if (detailReads.current(ticket)) detailLoading = false;
     }
