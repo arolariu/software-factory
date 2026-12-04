@@ -15,6 +15,7 @@ it('maps the active states to mutually exclusive labels', () => {
   expect(Object.values(issueStatusLabels)).toEqual(['status: backlog', 'status: todo', 'status: in-review']);
   const labels = ['bug', ...Object.values(issueStatusLabels)];
   expect(labelsWithWorkflowStatus(labels, 'todo')).toEqual(['bug', 'status: todo']);
+  expect(labelsWithWorkflowStatus(['bug', 'Status: Backlog'], 'todo')).toEqual(['bug', 'status: todo']);
   expect(planIssueAction('backlog', '42')).toEqual({
     valid: true, plan: { kind: 'set_status', status: 'backlog', label: 'status: backlog' },
   });
@@ -71,5 +72,7 @@ it('distinguishes a current workflow status, no status, and conflicting labels',
   expect(workflowStatusFromLabels(['bug', 'status: backlog'])).toBe('backlog');
   expect(workflowStatusFromLabels(['status: todo', 'status: todo'])).toBe('todo');
   expect(workflowStatusFromLabels(['status: backlog', 'status: in-review'])).toBe('conflicting');
+  expect(workflowStatusFromLabels(['Status: Todo'])).toBe('todo');
+  expect(workflowStatusFromLabels(['Status: Backlog', 'STATUS: IN-REVIEW'])).toBe('conflicting');
   expect(workflowStatusFromLabels(['status: unknown'])).toBeNull();
 });

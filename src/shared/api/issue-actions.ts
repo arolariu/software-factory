@@ -21,7 +21,9 @@ export const issueStatusLabels = {
 } as const satisfies Record<IssueWorkflowStatus, string>;
 
 const statusByLabel = new Map<string, IssueWorkflowStatus>(
-  Object.entries(issueStatusLabels).map(([status, label]) => [label, status as IssueWorkflowStatus]),
+  Object.entries(issueStatusLabels).map(([status, label]) => [
+    label.toLocaleLowerCase(), status as IssueWorkflowStatus,
+  ]),
 );
 const reservedLabels = new Set(statusByLabel.keys());
 
@@ -41,7 +43,7 @@ export type IssueActionPlanningResult =
 
 export function workflowStatusFromLabels(labels: readonly string[]): IssueWorkflowState {
   const statuses = new Set(labels.flatMap((label) => {
-    const status = statusByLabel.get(label);
+    const status = statusByLabel.get(label.toLocaleLowerCase());
     return status === undefined ? [] : [status];
   }));
   if (statuses.size === 0) return null;
@@ -50,7 +52,7 @@ export function workflowStatusFromLabels(labels: readonly string[]): IssueWorkfl
 }
 
 export function labelsWithWorkflowStatus(labels: readonly string[], status: IssueWorkflowStatus): string[] {
-  return [...labels.filter((label) => !reservedLabels.has(label)), issueStatusLabels[status]];
+  return [...labels.filter((label) => !reservedLabels.has(label.toLocaleLowerCase())), issueStatusLabels[status]];
 }
 
 export function planIssueAction(action: IssueActionId, sourceKey: string, duplicateReference?: string):

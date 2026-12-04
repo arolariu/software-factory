@@ -264,11 +264,16 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
         assertRevision(effect, issue);
         let writesStarted = false;
         try {
-          for (const name of Object.values(issueStatusLabels)) {
-            if (name === effect.plan.label || !(issue.labels ?? []).some((label) => label.name === name)) continue;
+          const reservedByNormalizedName = new Map(
+            Object.values(issueStatusLabels).map((name) => [name.toLocaleLowerCase(), name]),
+          );
+          const selected = effect.plan.label.toLocaleLowerCase();
+          for (const label of issue.labels ?? []) {
+            const normalized = label.name.toLocaleLowerCase();
+            if (normalized === selected || !reservedByNormalizedName.has(normalized)) continue;
             writesStarted = true;
             try {
-              await rest.request('DELETE', `${repo}/issues/${effect.issueKey}/labels/${encodeURIComponent(name)}`);
+              await rest.request('DELETE', `${repo}/issues/${effect.issueKey}/labels/${encodeURIComponent(label.name)}`);
             } catch (error) {
               if (error instanceof ApiFailure && error.code === 'NOT_FOUND') continue;
               throw error;
@@ -280,9 +285,8 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
           });
           updated = await actionIssue(effect.issueKey);
           const labels = (updated.labels ?? []).map(({ name }) => name);
-          const statusLabels = new Set<string>(Object.values(issueStatusLabels));
-          const reserved = labels.filter((name) => statusLabels.has(name));
-          if (updated.state !== 'open' || reserved.length !== 1 || reserved[0] !== effect.plan.label) {
+          const reserved = labels.filter((name) => reservedByNormalizedName.has(name.toLocaleLowerCase()));
+          if (updated.state !== 'open' || reserved.length !== 1 || reserved[0]?.toLocaleLowerCase() !== selected) {
             throw new ApiFailure('PROVIDER_ERROR');
           }
         } catch (error) {
@@ -321,8 +325,9 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       const issue = await actionIssue(effect.issueKey);
       const labels = (issue.labels ?? []).map(({ name }) => name);
       if (effect.plan.kind === 'set_status') {
+        const reservedLabels = new Set(Object.values(issueStatusLabels).map((name) => name.toLocaleLowerCase()));
         const desired = workflowStatusFromLabels(labels) === effect.plan.status &&
-          Object.values(issueStatusLabels).filter((candidate) => labels.includes(candidate)).length === 1 &&
+          labels.filter((name) => reservedLabels.has(name.toLocaleLowerCase())).length === 1 &&
           issue.state === 'open';
         if (desired) return { state: 'confirmed' as const, providerRef: `${issue.id}#${issue.number}`, issue: actionIssueRow(issue) };
         return { state: issue.updated_at === effect.expectedRevision ? 'absent' as const : 'unknown' as const };

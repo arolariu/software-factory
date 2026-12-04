@@ -262,6 +262,39 @@ const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffec
     expect(fetcher.mock.calls.some(([, request]) => request?.method === 'PATCH')).toBe(false);
   });
 
+  it('matches reserved workflow labels case-insensitively and deletes their actual names', async () => {
+    const mixed = {
+      ...actionIssue,
+      labels: [
+        { name: 'bug' }, { name: 'Status: Backlog' }, { name: 'STATUS: IN-REVIEW' },
+      ],
+    };
+    const final = {
+      ...mixed, labels: [{ name: 'bug' }, { name: 'Status: Todo' }],
+    };
+    const { client, fetcher } = adapter([
+      Response.json(actionIssue),
+      ...issueLabels().map((name) => Response.json({ name })),
+      Response.json(mixed),
+      Response.json(mixed),
+      Response.json(mixed),
+      Response.json({}),
+      Response.json(final),
+      Response.json(final),
+    ]);
+    await client.applyIssueAction(actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }));
+    const writes = fetcher.mock.calls.slice(5);
+    expect(writes.map(([url, request]) => [request?.method, String(url)])).toEqual([
+      ['DELETE', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels/Status%3A%20Backlog'],
+      ['DELETE', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels/STATUS%3A%20IN-REVIEW'],
+      ['POST', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels'],
+      ['GET', 'https://api.tenant.ghe.com/repos/org/repo/issues/99'],
+    ]);
+    expect(await client.reconcileIssueAction(actionEffect({
+      kind: 'set_status', status: 'todo', label: 'status: todo',
+    }))).toMatchObject({ state: 'confirmed' });
+  });
+
   it('refuses a revision changed while labels or duplicate validation were in progress', async () => {
     const changed = { ...actionIssue, updated_at: '2026-11-27T02:00:00Z' };
     const labels = adapter([
