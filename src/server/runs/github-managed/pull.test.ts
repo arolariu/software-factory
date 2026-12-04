@@ -132,7 +132,8 @@ it('reports no pull request before the planner opens one, and the open one after
   const first = open().headSha;
   const pull: PullInfo = {
     number: 43, url: 'https://github.com/org/repo/pull/43', headSha: first, headRef: 'copilot/pull-43', headRepoId: '7',
-    baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    baseRef: 'main', state: 'open', merged: false, draft: true, mergeable: true, mergeableState: 'clean',
+    authorLogin: 'Copilot',
   };
   expect(await watchPull(ctx())).toEqual({ status: 'open', pull });
 

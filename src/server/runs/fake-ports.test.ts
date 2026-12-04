@@ -119,7 +119,8 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   const opened = await github.pull(43);
   expect(opened).toEqual({
     number: 43, url: 'https://github.com/org/repo/pull/43', headSha: expect.any(String), headRef: expect.any(String),
-    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, mergeable: true,
+    mergeableState: 'clean', authorLogin: 'Copilot',
   });
   await expect(github.closingIssueNumbers(43)).resolves.toEqual([42]);
   await expect(github.pullFiles(43)).resolves.toEqual({
