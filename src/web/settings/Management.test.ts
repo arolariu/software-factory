@@ -13,6 +13,7 @@ afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 

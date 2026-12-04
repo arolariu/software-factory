@@ -12,6 +12,7 @@ let unexpected: string[] = [];
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   const seen = unexpected;
   unexpected = [];
