@@ -209,6 +209,8 @@ The manifest rows are:
 - Create: `src-tauri/supervisor/src/platform/mod.rs`
 - Create: `src-tauri/supervisor/src/platform/windows.rs`
 - Create: `src-tauri/supervisor/src/platform/unix.rs`
+- Create: `src-tauri/supervisor/src/guardian.rs`
+- Create: `src-tauri/supervisor/src/bin/guardian.rs`
 - Modify: `src-tauri/supervisor/src/lib.rs`
 - Modify: `src-tauri/supervisor/src/tests.rs`
 - Modify: `src-tauri/supervisor/Cargo.toml`
@@ -239,7 +241,7 @@ The manifest rows are:
 
 - [ ] **Step 5: Implement platform child ownership**
 
-  Keep the Windows Job Object in `platform/windows.rs`. In `platform/unix.rs`, create a dedicated process group with `CommandExt::process_group(0)`, hold the per-data-directory advisory lock, signal the owned group gracefully and use a negative process-group kill for forced cleanup.
+  Keep the Windows Job Object in `platform/windows.rs`. In `platform/unix.rs`, create a dedicated process group with `CommandExt::process_group(0)`, hold the per-data-directory advisory lock, signal the owned group gracefully and use a negative process-group kill for forced cleanup. Spawn an exec'd `factory-desktop-guardian` instead of forking an in-process death watcher. The parent assigns the guardian to the Job/process group before writing the 64-byte frame; the guardian then spawns Node into that same group, relays the private frame/readiness pipe, and owns child cleanup if the native parent dies. One force-kill therefore reaches the guardian, Node and Node descendants atomically without a multithreaded `fork`. The guardian exits only after normal child cleanup. The supervisor observes exit without reaping (`waitid`/`WNOWAIT`), keeps the leader PID reserved through the force decision, and if the deadline expires sends one group `SIGKILL` while the leader is unreaped; only then may it reap and return. Never wait indefinitely on `Child::wait` before the bounded decision, and never signal after reaping when the PGID may have been reused.
 
 - [ ] **Step 6: Rebuild the platform-neutral `Sidecar`**
 
@@ -348,7 +350,7 @@ The manifest rows are:
 
 - [ ] **Step 4: Implement the allowlisted resource checker**
 
-  Emit `resources.paths`, `resources.sha256` and `runtime-manifest.json`. Verify architecture through packaged Node output, exactly one `better-sqlite3` prebuild, and exactly the manifest's Copilot SDK package. Refuse source maps, databases, key files, signing files, environment files, credentials, other `@github/copilot-sdk-*` packages and undeclared executables.
+  Emit `resources.paths`, `resources.sha256` and `runtime-manifest.json`. Verify architecture through packaged Node output, exactly one `better-sqlite3` prebuild, exactly the manifest's Copilot SDK package, and the matching `factory-desktop-guardian` executable. Refuse source maps, databases, key files, signing files, environment files, credentials, other `@github/copilot-sdk-*` packages and undeclared executables.
 
 - [ ] **Step 5: Build platform packages**
 
