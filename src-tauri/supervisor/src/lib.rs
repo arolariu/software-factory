@@ -127,6 +127,7 @@ impl Sidecar {
                     result
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.control.take();
                     self.child.force_stop_tree()?;
                     reader.join().map_err(|_| {
                         io::Error::other("Desktop readiness reader could not finish.")
