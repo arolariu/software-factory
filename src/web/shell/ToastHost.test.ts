@@ -1,0 +1,116 @@
+import { mount, tick, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import ToastHost from './ToastHost.svelte';
+import { createToastQueue, toastDurationMs, type ToastQueue } from './toasts.svelte.js';
+
+let target: HTMLDivElement;
+let toasts: ToastQueue;
+let app: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+  toasts = createToastQueue();
+  app = mount(ToastHost, { target, props: { toasts } });
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  toasts.dispose();
+  vi.useRealTimers();
+  target.remove();
+});
+
+it('renders independent status toasts in a fixed bottom-right region', async () => {
+  toasts.show('Run #42 started.');
+  toasts.show('Run #43 started.');
+  await tick();
+  const region = page.getByRole('region', { name: 'Notifications' });
+  await expect.element(region).toBeVisible();
+  await vi.waitFor(() => expect(page.getByRole('status').elements()).toHaveLength(2));
+  const styles = getComputedStyle(region.element());
+  expect(styles.position).toBe('fixed');
+  expect(styles.bottom).not.toBe('auto');
+  expect(styles.right).not.toBe('auto');
+  await expect.element(page.getByRole('button', { name: 'Run #42 started.' })).not.toBeInTheDocument();
+});
+
+it('dismisses one non-activating toast without affecting the others', async () => {
+  toasts.show('Run #42 started.');
+  toasts.show('Run #43 started.', vi.fn());
+  await tick();
+  await page.getByRole('button', { name: 'Dismiss notification: Run #42 started.' }).click();
+  await expect.element(page.getByText('Run #42 started.', { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByText('Run #43 started.', { exact: true })).toBeVisible();
+});
+
+it('activates once with pointer, Enter or Space, then removes the toast', async () => {
+  const pointer = vi.fn();
+  const enter = vi.fn();
+  const space = vi.fn();
+  toasts.show('Open pointer run.', pointer);
+  toasts.show('Open Enter run.', enter);
+  toasts.show('Open Space run.', space);
+  await tick();
+
+  const pointerButton = page.getByRole('button', { name: 'Open pointer run.' }).element() as HTMLButtonElement;
+  pointerButton.click();
+  pointerButton.click();
+  (page.getByRole('button', { name: 'Open Enter run.' }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard('{Enter}');
+  (page.getByRole('button', { name: 'Open Space run.' }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard(' ');
+  await tick();
+
+  expect(pointer).toHaveBeenCalledOnce();
+  expect(enter).toHaveBeenCalledOnce();
+  expect(space).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(page.getByRole('status').elements()).toHaveLength(0));
+});
+
+it('does not activate while an owner explicitly dismisses a toast', async () => {
+  const activate = vi.fn();
+  toasts.show('Open run.', activate);
+  await tick();
+  await page.getByRole('button', { name: 'Dismiss notification: Open run.' }).click();
+  expect(activate).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(page.getByRole('status').elements()).toHaveLength(0));
+});
+
+it('auto-dismisses each toast on its own timer', async () => {
+  await unmount(app!);
+  app = undefined;
+  toasts.dispose();
+  vi.useFakeTimers();
+  toasts = createToastQueue();
+  app = mount(ToastHost, { target, props: { toasts } });
+  toasts.show('First run.');
+  await tick();
+  await vi.advanceTimersByTimeAsync(1_000);
+  toasts.show('Second run.');
+  await tick();
+  await vi.advanceTimersByTimeAsync(toastDurationMs - 1_000);
+  await expect.element(page.getByText('First run.', { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByText('Second run.', { exact: true })).toBeVisible();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect.element(page.getByText('Second run.', { exact: true })).not.toBeInTheDocument();
+});
+
+it('keeps an activation available across unrelated queue changes and clears timers on disposal', async () => {
+  const activate = vi.fn();
+  toasts.show('Destination stays fixed.', activate);
+  toasts.show('Another notice.');
+  toasts.dismiss(toasts.entries[1]!.id);
+  await tick();
+  await page.getByRole('button', { name: 'Destination stays fixed.' }).click();
+  expect(activate).toHaveBeenCalledOnce();
+
+  toasts.show('Pending timer.');
+  toasts.dispose();
+  await tick();
+  expect(toasts.entries).toEqual([]);
+  toasts.runActivation(999);
+  await vi.waitFor(() => expect(page.getByRole('status').elements()).toHaveLength(0));
+});
