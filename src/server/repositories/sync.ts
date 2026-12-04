@@ -6,7 +6,9 @@ import { sha256Hex } from '../digest.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createCursorCodec } from './cursors.js';
+import { createRepositoryIssueEffects } from './issue-effects.js';
 import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
+import type { IssueActionPlan } from '../../shared/api/issue-actions.js';
 
 interface Access {
   resolve(id: string, requester: Requester): RepositoryAccess | undefined;
@@ -40,6 +42,7 @@ const errorCode = (error: unknown) => error instanceof ApiFailure ? error.code :
 const pageLimit = (input: { limit?: string }) => Number(input.limit ?? '50');
 
 export function createRepositoryService({ db, cursorKey, access, provider, now = Date.now }: Options) {
+  const issueEffects = createRepositoryIssueEffects(db, now);
   const byJob = db.prepare<[string], Job>('SELECT * FROM repository_sync WHERE id=?');
   const source = db.prepare<[string, Source, number], {
     revision: string | null; fetched_at: number | null; failed: number;
@@ -223,6 +226,13 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
         } } as ApiDto<'checks'>;
       });
     },
+    async issueAction(requester: Requester, id: string, input: {
+      requestId: string; issueKey: string; expectedRevision: string; plan: IssueActionPlan;
+    }) {
+      return live(requester, id, (client, found) => issueEffects.perform(client, {
+        connectionId: found.id, connectionGeneration: found.generation, ...input,
+      }));
+    },
     sync(requester: Requester, id: string) {
       const { found } = connection(id, requester);
       const job = db.transaction(() => {
@@ -249,7 +259,10 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
         ...(job.sources && { sources: JSON.parse(job.sources) as SourceResults }) };
     },
     recoverInterrupted() {
-      db.prepare("UPDATE repository_sync SET state='queued' WHERE state='running'").run();
+      db.transaction(() => {
+        db.prepare("UPDATE repository_sync SET state='queued' WHERE state='running'").run();
+        issueEffects.recoverInterrupted();
+      }).immediate();
     },
     async runNextOperation(signal?: AbortSignal): Promise<boolean> {
       if (signal?.aborted) return false;

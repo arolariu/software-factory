@@ -121,5 +121,14 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       if (head !== revision) throw new ApiFailure('PR_REVISION_CHANGED');
       return { headRevision: head, availability: disabled, passed: null, total: null, items: null };
     },
+    async issueActionCapability() {
+      return { available: false, reasonCode: 'PLATFORM_UNSUPPORTED' } as const;
+    },
+    async applyIssueAction() {
+      throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    },
+    async reconcileIssueAction() {
+      return { state: 'unknown' as const };
+    },
   };
 }

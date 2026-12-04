@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
+import { planIssueAction } from '../../shared/api/issue-actions.js';
 import { openDatabase } from '../persistence/open.js';
 import { createRepositoryService } from './sync.js';
 import type { RepositoryAccess, RepositoryProvider } from './provider.js';
@@ -33,6 +34,11 @@ const issues = vi.fn<RepositoryProvider['issues']>();
 const pullRequests = vi.fn<RepositoryProvider['pullRequests']>();
 const issue = vi.fn<RepositoryProvider['issue']>();
 const checks = vi.fn<RepositoryProvider['checks']>();
+const issueActionCapability = vi.fn<RepositoryProvider['issueActionCapability']>(
+  async () => ({ available: false, reasonCode: 'PLATFORM_UNSUPPORTED' }),
+);
+const applyIssueAction = vi.fn<RepositoryProvider['applyIssueAction']>();
+const reconcileIssueAction = vi.fn<RepositoryProvider['reconcileIssueAction']>();
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'factory-sync-'));
@@ -50,16 +56,61 @@ beforeEach(() => {
   pullRequests.mockReset().mockResolvedValue([]);
   issue.mockReset();
   checks.mockReset();
+  issueActionCapability.mockReset().mockResolvedValue({ available: true });
+  applyIssueAction.mockReset().mockResolvedValue({ providerRef: '999#99', issue: row('99') });
+  reconcileIssueAction.mockReset().mockResolvedValue({ state: 'absent' });
 });
 afterEach(() => { db.close(); rmSync(root, { recursive: true }); });
 
-function service(provider = () => ({ issues, pullRequests, issue, checks })) {
+const readProvider = () => ({
+  issues, pullRequests, issue, checks, issueActionCapability, applyIssueAction, reconcileIssueAction,
+});
+
+function service(provider = readProvider) {
   return createRepositoryService({
     db, cursorKey: Buffer.alloc(32), now: () => clock,
     access: { resolve, readGrant, verify, deny, recordVerification },
     provider,
   });
 }
+
+it('reserves issue actions through the live connection and replays by request id', async () => {
+  const api = service();
+  const planned = planIssueAction('done', '99');
+  if (!planned.valid) throw new Error('fixture action is invalid');
+  const input = { requestId: 'request-1', issueKey: '99', expectedRevision: 'revision-1', plan: planned.plan };
+  const first = await api.issueAction(requester, 'conn', input);
+  const replay = await api.issueAction(requester, 'conn', input);
+  expect(first).toMatchObject({ state: 'confirmed', providerRef: '999#99', connectionGeneration: 1 });
+  expect(replay).toEqual(first);
+  expect(applyIssueAction).toHaveBeenCalledTimes(1);
+  expect(issueActionCapability).toHaveBeenCalledTimes(1);
+});
+
+it('validates the requester and current connection access before an issue action', async () => {
+  const api = service();
+  const planned = planIssueAction('todo', '99');
+  if (!planned.valid) throw new Error('fixture action is invalid');
+  const input = { requestId: 'request-2', issueKey: '99', expectedRevision: 'revision-1', plan: planned.plan };
+  await expect(api.issueAction({ id: 'other' }, 'conn', input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grant = 'denied';
+  await expect(api.issueAction(requester, 'conn', input)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(applyIssueAction).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT count(*) AS count FROM repository_issue_effects').get()).toEqual({ count: 0 });
+});
+
+it('recovers interrupted repository issue effects without touching their provider', () => {
+  const api = service();
+  db.prepare(`INSERT INTO repository_issue_effects
+    (id,connection_id,request_id,connection_generation,issue_key,expected_revision,plan_json,state,
+      attempts,reserved_at,updated_at)
+    VALUES ('effect','conn','request','1','99','revision','{\"kind\":\"close\",\"reason\":\"completed\",\"duplicateOf\":null}',
+      'in_flight',1,1,1)`).run();
+  api.recoverInterrupted();
+  expect(db.prepare(`SELECT state,problem_code FROM repository_issue_effects WHERE id='effect'`).get())
+    .toEqual({ state: 'uncertain', problem_code: 'PROVIDER_ERROR' });
+  expect(applyIssueAction).not.toHaveBeenCalled();
+});
 
   it('immediately hides cached rows when one provider source denies access before its sibling settles', async () => {
     const api = service();
@@ -157,7 +208,7 @@ it.each([false, true])('marks both sources failed when Sync setup fails (previou
   let failProvider = false;
   const api = service(() => {
     if (failProvider) throw new ApiFailure('PROVIDER_ERROR');
-    return { issues, pullRequests, issue, checks };
+    return readProvider();
   });
   if (previous) {
     api.sync(requester, 'conn');
