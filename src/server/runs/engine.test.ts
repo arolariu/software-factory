@@ -1005,7 +1005,9 @@ it('merges a ready_for_review pull request through the ledger, guards stale sha,
     requestId: 'm-new-head', method: 'squash', expectedHeadSha: changedHead,
   })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   expect(store.run(gh4.id)?.state).toBe('resolving_conflicts');
-  expect(store.conflictStage(gh4.id)).toMatchObject({ outcome: 'running', expectedHeadSha: changedHead });
+  expect(store.conflictStage(gh4.id)).toMatchObject({
+    outcome: 'running', attempts: 0, expectedBaseSha: null, expectedHeadSha: changedHead, manualRecheck: true,
+  });
 });
 
 it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck within reconcileDelayMs during merge', async () => {

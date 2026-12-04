@@ -309,7 +309,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       return;
     }
     const at = now();
-    writeConflictStage.run('running', row.attempts, row.max_attempts, manualRecheck ? row.expected_base_sha : null, expectedHeadSha, at,
+    writeConflictStage.run('running', row.attempts, row.max_attempts, null, expectedHeadSha, at,
       at + (row.deadline_at - row.started_at), null, Number(manualRecheck), at, runId);
   });
 

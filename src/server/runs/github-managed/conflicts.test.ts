@@ -221,6 +221,24 @@ it('manual recheck validates a max-attempt clean head without posting a fourth r
   expect(ports.state.comments).toHaveLength(0);
 });
 
+it('counts a dirty stale-head revalidation as a new resolver attempt', async () => {
+  const { store, run, ports, pull, ctx } = fixture(true);
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, {
+    outcome: 'resolved', attempts: 2, expectedBaseSha: 'old-base', expectedHeadSha: pull.headSha,
+  });
+  const changedHead = ports.copilot.commit(pull.number, { 'src/a.ts': 'new changes' });
+  store.resetConflictStage(run.id, changedHead, true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+
+  await githubConflicts(ctx());
+
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 3, expectedBaseSha: 'base-main', expectedHeadSha: changedHead,
+  });
+  expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
+});
+
 it('fails clearly when the bound runtime has no conflict-resolution capability', async () => {
   const { store, run, pull, ctx } = fixture(false);
   Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
