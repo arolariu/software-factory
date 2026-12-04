@@ -87,7 +87,9 @@ it('builds stations across planning, planner waiting, awaiting approval, buildin
   } });
   expect(buildStations(d5, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done', 'active']);
   const d6 = baseDetail({ ...d3, run: { ...d3.run, state: 'completed' }, pieces: [basePiece({ state: 'merged' })] });
-  expect(buildStations(d6, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done', 'done']);
+  const completedStations = buildStations(d6, [approved], []);
+  expect(completedStations.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'future', 'done']);
+  expect(completedStations.find(({ id }) => id === 'resolve_conflicts')?.fact).toBe('Not recorded for this historical run');
 });
 
 it('formats checks, piece credits, role cost breakdown, pending copies, diffs, progress, and session sort order', () => {

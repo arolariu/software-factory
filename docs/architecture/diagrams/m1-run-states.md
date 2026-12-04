@@ -74,13 +74,14 @@ Which states each runtime reaches:
 | `filing`, `waiting_for_merge` | No | No | Yes: pieces and their dependencies |
 | `working` | Yes, phases `implement` and `review` | Yes, phase `implement` | Yes, while any piece moves |
 | `resolving_conflicts` | Yes, before merge readiness | No current resolver capability | Capability-dependent |
-| `ready_for_review` | After the last review round, or a skipped review | Once the draft PR is open | Every piece ready, merged or closed, one ready |
+| `ready_for_review` | After the last review round and conflict stage `skipped` or `resolved` | Once the draft PR is open | Every piece ready, merged or closed, one ready |
 | `rejected` | Yes | No | Yes |
 | `needs_attention`, `needs_auth`, `needs_recovery`, `stopping`, `stopped`, `completed`, `failed` | Yes | Yes | Yes |
 
 - **Completed early.** On GitHub-managed a merge of the run's pull request ends the run in any phase, `planning` and `awaiting_approval` included (ADR 0012); the arrows show the usual path.
 - **Changed from the runtime contract spec (Wave 2):** a blocker can open in any unblocked state except `stopping`, not only some; `stopping` goes only to `stopped`, never to `needs_auth` or `failed` (PR #22's R37); several blockers resolve by precedence; a retry from `needs_attention` or `needs_recovery` (a lost BYOC runner) may go to `queued`, `planning` or `working`; `completed` is also reached from `working` and `waiting_for_merge`.
 - **Phases.** `planning` and `awaiting_approval` are in phase `plan`. `working` is `implement` or `review`; ADR 0019 says how a BYOC run with several pieces reports its phase.
+- **Pre-merge ordering.** `resolving_conflicts` is an optional stage after review. Unknown mergeability polls within the copied deadline; a clean PR records `skipped`, and a repaired PR records `resolved`. Neither failure nor timeout reaches `ready_for_review`.
 - **Pieces.** A BYOC piece has its own states (ADR 0019); its blocker holds only the piece, and the run is blocked only when every remaining piece is.
 - State names are proposed in ADR 0018; event names such as `plan.ready` belong to ADR 0020.
 

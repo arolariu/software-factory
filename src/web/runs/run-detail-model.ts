@@ -146,7 +146,8 @@ export function buildStations(
     : approveDone && activePiece?.state === 'in_review'
       ? (anyDecision ? 'decision' : 'active')
     : 'future';
-  const conflictState: StationState = mergeDone || conflict?.outcome === 'skipped' || conflict?.outcome === 'resolved' ? 'done'
+  const conflictState: StationState = mergeDone && conflict === null || mergeDone && conflict === undefined ? 'future'
+    : mergeDone || conflict?.outcome === 'skipped' || conflict?.outcome === 'resolved' ? 'done'
     : conflict?.outcome === 'failed' || (detail.attention?.code.startsWith('CONFLICT_') ?? false) ? 'decision'
     : conflict?.outcome === 'running' || run.state === 'resolving_conflicts' ? 'active' : 'future';
   const mergeState: StationState = mergeDone ? 'done'
@@ -181,7 +182,8 @@ export function buildStations(
         : conflict?.outcome === 'resolved' ? 'Resolved'
         : conflict?.outcome === 'failed' ? `Failed · ${conflict.problemCode ?? 'resolution failed'}`
         : conflict?.outcome === 'running' ? `Running · attempt ${conflict.attempts} of ${conflict.maxAttempts}`
-        : run.state === 'resolving_conflicts' ? 'Checking mergeability' : 'after review',
+        : mergeDone ? 'Not recorded for this historical run' : run.state === 'resolving_conflicts'
+          ? 'Checking mergeability' : 'after review',
     },
     {
       id: 'merge', label: 'Merge', state: mergeState,

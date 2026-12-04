@@ -142,6 +142,13 @@ it('renders empty state, external pending actions, action buttons, +N more, read
         }],
       },
       { ...overview.runs[1]!, runId: 'run-ready', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '82', state: 'ready_for_review', stage: 'merge' },
+      {
+        ...overview.runs[1]!, runId: 'run-resolved', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '86',
+        state: 'ready_for_review', stage: 'merge', conflictStage: {
+          outcome: 'resolved', attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+          startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+        },
+      },
       { ...overview.runs[1]!, runId: 'run-work', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '83', state: 'working', stage: 'build', pull: null },
       { ...overview.runs[1]!, runId: 'run-wait', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '84', state: 'stopping', stage: 'held', pieces: [] },
       { ...overview.runs[1]!, runId: 'run-done2', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '85', state: 'stopped', stage: 'done', pull: null },
@@ -156,6 +163,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   // First render unscoped to verify external pending link + "+1 more" + failedChecks filtering
   instance = mount(RunsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('+1 more')).toBeVisible();
+  await expect.element(page.getByText('Conflicts resolved')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
   await page.getByRole('button', { name: /Approve/ }).click();
   await page.getByRole('button', { name: /Approve/ }).click();

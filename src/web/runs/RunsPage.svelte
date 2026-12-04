@@ -9,7 +9,7 @@
   import { runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
   import {
-    formatCreditsCompact, isRunTerminal, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runPendingHref,
+    conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runPendingHref,
     runProgressRank, scopeOverview, type ControlRoomRun, type RunStage, type RunsOverview,
   } from './control-room-client.js';
   import { createPageLoader } from './page-loader.svelte.js';
@@ -120,7 +120,10 @@
       const first = run.pendingItems[0]!;
       return { family: pendingFamily(first.kind), label: first.label };
     }
-    return runStatus(run.state);
+    const conflict = conflictStageLabel(run.conflictStage);
+    return conflict && run.state !== 'completed'
+      ? { family: run.conflictStage?.outcome === 'failed' ? 'action' as const : 'working' as const, label: conflict }
+      : runStatus(run.state);
   }
 
   async function stopSelected() {
@@ -392,7 +395,7 @@
                         </a>
                       </td>
                       {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
-                      <td><StatusChip status={runStatus(run.state)} /></td>
+                      <td><StatusChip status={statusFor(run)} /></td>
                       <td><PiecesBar pieces={run.pieces} /></td>
                       <td>
                         {#if run.pull}

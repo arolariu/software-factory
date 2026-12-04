@@ -1,7 +1,7 @@
 <script lang="ts">
   import When from '../format/When.svelte';
   import {
-    formatCreditsCompact, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
+    conflictStageLabel, formatCreditsCompact, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
     stageLabel, timeRangeLabel, timeRanges, type ControlRoomRun, type RunStage, type RunsOverview, type TimeRange,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
@@ -50,6 +50,10 @@
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
       return { family: pendingFamily(first.kind), label: first.label };
+    }
+    const conflict = conflictStageLabel(run.conflictStage);
+    if (conflict && run.state !== 'completed') {
+      return { family: run.conflictStage?.outcome === 'failed' ? 'action' as const : 'working' as const, label: conflict };
     }
     const base = runStatus(run.state);
     if (run.state === 'working' && run.pieces.length > 0) {

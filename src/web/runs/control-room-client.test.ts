@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import PiecesBar from './PiecesBar.svelte';
 import {
-  formatCreditsCompact, isRunTerminal, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
+  conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
   runProgressRank, scopeOverview, stageLabel, timeRangeLabel, type ControlRoomRun, type RunsOverview, type TimeRange,
 } from './control-room-client.js';
 
@@ -50,6 +50,10 @@ it('formats credits, stages, pull status chips, pending families, and progress r
   expect(timeRangeLabel('bad' as TimeRange)).toBe('Last 7 days');
   expect(pullStatusChip('ready')).toBe('ready');
   expect(pullStatusChip('other')).toBe('other');
+  expect(conflictStageLabel({
+    outcome: 'resolved', attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+    startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+  })).toBe('Conflicts resolved');
   expect(pendingFamily('decision')).toBe('decision');
   expect(pendingFamily('action')).toBe('action');
   expect(isRunTerminal('completed')).toBe(true);

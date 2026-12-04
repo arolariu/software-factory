@@ -71,6 +71,14 @@ export function pullStatusChip(status: string): string {
   return pullNames[status as keyof typeof pullNames] ?? status;
 }
 
+export function conflictStageLabel(stage: ControlRoomRun['conflictStage']): string | null {
+  if (!stage) return null;
+  if (stage.outcome === 'skipped') return 'Conflicts skipped';
+  if (stage.outcome === 'resolved') return 'Conflicts resolved';
+  if (stage.outcome === 'failed') return 'Conflict resolution failed';
+  return `Resolving conflicts · attempt ${stage.attempts} of ${stage.maxAttempts}`;
+}
+
 export function pendingFamily(kind: string): 'decision' | 'action' {
   return kind === 'decision' ? 'decision' : 'action';
 }
