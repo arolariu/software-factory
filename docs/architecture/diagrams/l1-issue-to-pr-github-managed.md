@@ -9,7 +9,7 @@ flowchart TB
     o1["(1) Owner starts a run<br/>on an issue"]
     o6["(6) Owner approves the plan,<br/>asks for changes or rejects"]
     oWorkflow["Owner approves held runs<br/>on GitHub (Needs you)"]
-    o16["(16) Owner or team<br/>merges on GitHub"]
+    o18["(18) Owner explicitly<br/>merges the pull request"]
   end
 
   subgraph laneFactory["Factory"]
@@ -19,9 +19,11 @@ flowchart TB
     f7["(7) Post the @copilot comment:<br/>implement, or revise"]
     fReject["Close the draft PR with a comment,<br/>unassign Copilot: rejected"]
     f10["(10) Approve held workflow runs<br/>as the owner"]
-    f11["(11) Request Copilot code review<br/>of the head"]
-    f13["(13) Post one @copilot fix pass<br/>with the review topics"]
-    f15["(15) Run is ready_for_review"]
+    f11["(11) Request @copilot mention review<br/>of the head"]
+    f12["(12) After an explicit clean verdict,<br/>request API fallback for that SHA"]
+    f14["(14) Post one @copilot fix pass<br/>with findings and review topics"]
+    f16["(16) Attempt mark_ready"]
+    f17["(17) Run is ready_for_review,<br/>with warning if PR stays draft"]
   end
 
   subgraph laneGitHub["GitHub"]
@@ -34,8 +36,8 @@ flowchart TB
     direction LR
     c4["(4) Cloud agent commits the plan<br/>and opens a draft PR"]
     c8["(8) Cloud agent implements<br/>on the same PR"]
-    c12["(12) Copilot code review<br/>comments on the head"]
-    c14["(14) Cloud agent pushes fixes<br/>on the same PR"]
+    c13["(13) Copilot code review<br/>comments on the head"]
+    c15["(15) Cloud agent pushes fixes<br/>on the same PR"]
   end
 
   o1 --> f2 --> g3 --> c4 --> f5 --> o6
@@ -45,19 +47,24 @@ flowchart TB
   f7 -->|"implement"| c8
   c8 --> g9 --> f10
   f10 -->|"workflow files changed"| oWorkflow
-  c8 -->|"turn ended"| f11 --> c12
-  c12 -->|"findings"| f13 --> c14
-  c12 -->|"no findings"| f15
-  c14 -->|"a round left, up to 2"| f11
-  c14 -->|"last round done"| f15
-  f15 --> o16
+  c8 -->|"turn ended"| f11
+  f11 -->|"changes_requested and a fix round left"| f14 --> c15
+  f11 -->|"changes_requested and no fix round left"| checks
+  f11 -->|"approve, zero findings"| f12 --> c13
+  c13 -->|"findings and a fix round left"| f14 --> c15
+  c13 -->|"findings and no fix round left"| checks
+  c13 -->|"clean or skipped after bounded wait"| checks["Existing checks"]
+  checks -->|"passed, timed out, or no fix round left"| f16
+  checks -->|"failed and a fix round is left"| f14
+  c15 -->|"new head returns to mention review"| f11
+  f16 --> f17 --> o18
 
   classDef person fill:#08427b,stroke:#052e56,color:#ffffff
   classDef planned fill:#1168bd,stroke:#0b4884,color:#ffffff,stroke-dasharray: 6 4
   classDef external fill:#6b6b6b,stroke:#4d4d4d,color:#ffffff
-  class o1,o6,oWorkflow,o16 person
-  class f2,f5,f7,fReject,f10,f11,f13,f15 planned
-  class g3,g9,c4,c8,c12,c14 external
+  class o1,o6,oWorkflow,o18 person
+  class f2,f5,f7,fReject,f10,f11,f12,f14,f16,f17 planned
+  class g3,g9,c4,c8,c13,c15 external
 ```
 
 ## Legend
@@ -65,19 +72,19 @@ flowchart TB
 | Look | Meaning |
 |---|---|
 | Lanes | Owner · Factory · GitHub (issues, pull requests, Actions, the agent tasks API) · Copilot (the cloud agent and Copilot code review) |
-| Dark blue | A step by the owner; step 16 may be the team's |
+| Dark blue | A step by the owner |
 | Blue, dashed border | A factory step; planned, as none of this flow is on `main` |
 | Grey | A step by GitHub or Copilot, outside systems |
-| Numbered step | The main path, in order; steps 9 and 10 run beside 11 to 14, and unnumbered boxes are side paths |
+| Numbered step | The main path, in order; steps 9 and 10 run beside 11 to 16, and unnumbered boxes are side paths |
 
 ## Notes
 
 - `ready_for_review` is a run state proposed in ADR 0018, and so are the Needs you kinds.
-- Every factory step that writes to GitHub (2, 7, 10, 11, 13 and the reject path) is an effect in the ledger, reserved first and confirmed by GitHub's reference; every comment carries a hidden marker.
+- Every factory step that writes to GitHub (2, 7, 10, 11, 12, 14, 16 and the reject path) is an effect in the ledger, reserved first and confirmed by GitHub's reference; every comment carries a hidden marker.
 - Step 9 can follow any push by Copilot, plan commits included, and the run doesn't wait for checks. The factory never approves a held run when the pull request changes `.github/workflows/` or `copilot-setup-steps`, a deployment review, a moved head or an incomplete file list.
-- A review round is steps 11 to 14. Without findings the fix pass is skipped. After the last round's fix pass the run is ready, and that fix isn't reviewed again.
+- A review round starts with step 11. Step 12 runs only after an explicit clean mention verdict and is idempotent per head SHA. Native review waits at most 30 minutes; a terminal skip warns and continues, while findings go through step 14 and return to step 11 on the new head. Both review sources share at most 2 fix rounds.
 - Not drawn: questions and steering (both `@copilot` comments, see [S5](s5-github-managed-run.md)), Stop, and the `needs_attention` paths (see [M2](m2-github-agent-task-states.md)).
-- Step 16: where approving reviews are required, someone other than the owner must approve, because Copilot's pull request is attributed to the owner. The factory never marks the pull request ready or merges it.
+- Step 18: merge is owner-initiated through ADR 0026. Where approving reviews are required, someone other than the owner must approve because Copilot's pull request is attributed to the owner; the factory never merges automatically.
 
 ## Sources
 

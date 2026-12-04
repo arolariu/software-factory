@@ -1,6 +1,6 @@
 # S5 · GitHub-managed run
 
-**Question it answers:** how does a GitHub-managed run go from the owner's start through the plan commit and the owner's decision to implementation, Copilot code review and fix passes, and `ready_for_review` (a run state proposed in ADR 0018)?
+**Question it answers:** how does a GitHub-managed run go from the owner's start through the plan commit and the owner's decision to implementation, the mention review, native Copilot code review fallback and fix passes, and `ready_for_review` (a run state proposed in ADR 0018)?
 
 ```mermaid
 sequenceDiagram
@@ -53,26 +53,70 @@ sequenceDiagram
       Owner->>GitHub: approve on GitHub, or leave it held
     end
   end
-  loop Review round r, up to 2
-    Factory->>GitHub: request Copilot code review of the head SHA
-    alt 2xx, or 409 because a review is pending
-      GitHub->>Review: review the head
-      Review->>GitHub: review comments on the head SHA
-    else 429 or 503
-      Factory->>GitHub: retry with backoff, honouring retry-after
-    else 422, not eligible or no quota
-      Factory-->>Portal: ready_for_review, marked not reviewed
-    else 403 ACTOR_FLAGGED
-      Factory-->>Portal: needs_attention
-    end
-    opt The review has findings
-      Factory->>GitHub: @copilot fix pass with the comment count, review topics and failed checks
-      GitHub->>Agent: continue on the same PR
-      Agent->>GitHub: fix commits, task ends
+  loop Review each new head until ready
+    Factory->>GitHub: @copilot mention review of the head
+    GitHub->>Agent: review and write a verdict file
+    Agent->>GitHub: explicit verdict on the current head
+    alt Mention verdict is changes_requested
+      alt A fix round remains, at most 2
+        Factory->>GitHub: @copilot fix pass with findings, review topics and failed checks
+        GitHub->>Agent: continue on the same PR
+        Agent->>GitHub: fix commits and the new head returns to mention review
+      else No fix round remains
+        Factory->>GitHub: read checks and retain open findings
+      end
+    else Mention verdict explicitly approves with no findings
+      Factory->>GitHub: request Copilot code review once for this head SHA
+      alt 201, or 409 because a review is pending
+        GitHub->>Review: review the head
+        Review->>GitHub: review comments on the head SHA
+        alt Native review is clean
+          Factory->>GitHub: read checks
+          alt Checks fail and a fix round remains
+            Factory->>GitHub: @copilot fix pass with failed checks and review topics
+            GitHub->>Agent: continue on the same PR
+            Agent->>GitHub: fix commits and the new head returns to mention review
+          else Checks pass, wait out, or the fix budget is exhausted
+            Factory-->>Portal: checks permit existing readiness or retain open failures
+          end
+        else Native review has findings and a fix round remains
+          Factory->>GitHub: @copilot fix pass with normalized findings, review topics and failed checks
+          GitHub->>Agent: continue on the same PR
+          Agent->>GitHub: fix commits and the new head returns to mention review
+        else Native review has findings and no fix round remains
+          Factory->>GitHub: read checks and retain open findings
+        end
+      else 429 or 503
+        Factory->>GitHub: retry with provider backoff, capped by the 30-minute deadline
+      else 403, 422, unavailable, malformed, ordinary error or timeout
+        Factory-->>Portal: warning, API review skipped and existing checks/readiness continue
+        Factory->>GitHub: read checks
+        alt Checks fail and a fix round remains
+          Factory->>GitHub: @copilot fix pass with failed checks and review topics
+          GitHub->>Agent: continue on the same PR
+          Agent->>GitHub: fix commits and the new head returns to mention review
+        else Checks pass, wait out, or the fix budget is exhausted
+          Factory-->>Portal: checks permit existing readiness or retain open failures
+        end
+      end
     end
   end
-  Factory-->>Portal: ready_for_review
-  Note over Owner,Review: The factory never marks the PR ready, approves it or merges it. The owner or the team does that on GitHub.
+  Factory-->>Portal: checks leave no actionable fix, or the fix-round limit is exhausted
+  Factory->>GitHub: attempt mark_ready
+  alt mark_ready refused
+    Factory-->>Portal: warning and ready_for_review with the pull request still draft
+  else marked ready
+    Factory-->>Portal: ready_for_review
+  end
+  Note over Owner,Review: Completing review attempts to mark the pull request ready. Refusal warns and keeps it draft, and the owner controls merge.
+  Owner->>Portal: Merge pull request, with the method and expected head
+  Portal->>Factory: explicit owner merge action
+  opt Pull request is still draft
+    Factory->>GitHub: mark_ready
+  end
+  Factory->>GitHub: merge the expected head
+  GitHub-->>Factory: merged
+  Factory-->>Portal: run completed
 ```
 
 ## Legend
@@ -87,10 +131,11 @@ Every step is planned, so no arrow is styled as planned: nothing in this flow is
 ## Notes
 
 - Needs you kinds and effect kinds are proposed in ADR 0018; event kinds such as `plan.ready` in ADR 0020 (proposed). "Issue 42" stands for any issue.
-- The run is created `queued` and passes straight through to `planning` once the assignment is confirmed. Polling runs for the whole run; the loop is drawn once. Each write is an effect: `assign_copilot`, `post_comment`, `request_copilot_review`, `approve_workflow_run`, `close_pull_request`, `unassign_copilot`.
+- The run is created `queued` and passes straight through to `planning` once the assignment is confirmed. Polling runs for the whole run; the loop is drawn once. Each write is an effect: `assign_copilot`, `post_comment`, `request_copilot_review`, `approve_workflow_run`, `mark_ready`, `merge_pull`, `close_pull_request`, `unassign_copilot`.
 - A question can come in any pass. Steer works like an answer: an `@copilot` comment, offered in `planning` and `working`.
 - A held workflow run can follow any push by Copilot, plan commits included. A deployment review is never approved.
-- `422` and `403 ACTOR_FLAGGED` leave the review loop. A review without findings skips the fix pass. The last round's fix pass isn't reviewed again.
+- The native fallback is part of review, not a run phase. It is bound to one head SHA and is not requested twice for that SHA. It waits at most 30 minutes, then the optional fallback is skipped with a safe warning. Findings from either review source share the 2-fix-round limit; every completed fix starts mention review again.
+- When review is complete, the factory attempts `mark_ready`; a refusal records a warning and still permits readiness, leaving the owner to mark the draft on GitHub if needed. Merge remains explicit and owner-controlled.
 - Stop isn't drawn: the factory stops its own actions at once, then cancels the agent task if an API allows it ([M2](m2-github-agent-task-states.md) shows the states).
 - Open: whether Copilot honours plan-only instructions (Spike 1), whether a task can be cancelled (Spike 3), and how a question's text is read (Spike 4), in the spec's spikes.
 
