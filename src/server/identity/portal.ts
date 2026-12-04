@@ -267,7 +267,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   async function draftIssue(requester: Requester, connectionId: string, input: ApiDto<'draftIssue'>): Promise<ApiDto<'draftedIssue'>> {
     const connection = identity.repositoryContext(connectionId, requester);
     if (!connection) throw new ApiFailure('NOT_FOUND');
-    if (identity.readGrant(connectionId, requester) === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    const access = identity.readGrant(connectionId, requester);
+    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
     let recentIssues: string[] = [];
     try {
       const snapshot = repositories.issues(requester, connectionId, { state: 'open', limit: '8' });
@@ -275,8 +276,27 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     } catch {
       recentIssues = [];
     }
+    let availableLabels: string[] = [];
+    if (connection.provider === 'github' && access === 'valid') {
+      try {
+        const { accessToken } = await identity.readTokens(connection.grantId, requester);
+        const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
+        const owner = encodeURIComponent(connection.target.scope);
+        const repo = encodeURIComponent(connection.target.name);
+        const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
+        const { data } = await rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`);
+        if (Array.isArray(data)) {
+          availableLabels = data
+            .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
+            .filter((name) => name.length > 0 && name.length <= 50)
+            .slice(0, 100);
+        }
+      } catch {
+        availableLabels = [];
+      }
+    }
     const repoName = `${connection.target.scope}/${connection.target.name}`;
-    return workItemDrafter(requester, { repoName, recentIssues, input });
+    return workItemDrafter(requester, { repoName, recentIssues, availableLabels, input });
   }
   const portal = {
     publicOrigin: setup.origin,

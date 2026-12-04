@@ -21,7 +21,10 @@ const jsonBlock = (value: unknown) => `${fence}json\n${JSON.stringify(value, nul
 // so an & that starts one (numeric with or without a ;, or named with a ;) is broken up first. Every @ is broken up,
 // because GitHub also folds look-alike letters such as U+212A KELVIN SIGN into usernames.
 export const neutralizeGitHubText = (text: string) =>
-  text.replace(/&(?=#|[A-Za-z][A-Za-z0-9]*;)/g, '&\u200b').replace(/<!--/g, '&lt;!--').replace(/@/g, '@\u200b');
+  text
+    .replace(/&(?!lt;!--)(?=#|[A-Za-z][A-Za-z0-9]*;)/g, '&\u200b')
+    .replace(/<!--/g, '&lt;!--')
+    .replace(/@(?!\u200b)/g, '@\u200b');
 const inert = neutralizeGitHubText;
 // A fence longer than any backtick run inside keeps the text from closing the span early, so it can't open other Markdown.
 const code = (text: string) => {
