@@ -57,6 +57,14 @@
     { watchScope: true, onBeforeLoad: () => { expandedKey = null; checksDetail = null; } },
   );
 
+  $effect(() => {
+    if (!loader.data || loader.data.unsynced.length === 0) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible' && !syncing) void loader.load();
+    }, 4_000);
+    return () => clearInterval(timer);
+  });
+
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;

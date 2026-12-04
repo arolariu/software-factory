@@ -104,9 +104,18 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
       generation=excluded.generation,failed=1`).run(original.id, kind, original.generation);
     return { name: kind, state: retained ? 'unchanged' : 'failed' };
   }
+  const followUpSyncs = new Map<string, { connectionId: string; requesterId: string; generation: number }>();
+
   function finish(job: Job, state: Job['state'], problem: string | null, sources: SourceResults | null) {
     db.prepare("UPDATE repository_sync SET state=?,problem_code=?,sources=? WHERE id=? AND state='running'")
       .run(state, problem, sources ? JSON.stringify(sources) : null, job.id);
+    const key = `${job.connection_id}:${job.generation}`;
+    const queuedFollowUp = followUpSyncs.get(key);
+    if (queuedFollowUp) {
+      followUpSyncs.delete(key);
+      db.prepare("INSERT INTO repository_sync VALUES (?,?,?,?,'queued',NULL,NULL,?)")
+        .run(randomUUID(), queuedFollowUp.connectionId, queuedFollowUp.requesterId, queuedFollowUp.generation, now());
+    }
   }
 
   async function live<T>(requester: Requester, id: string, call: (client: RepositoryProvider, repo: RepositoryAccess) => Promise<T>): Promise<T> {
@@ -212,9 +221,15 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
     sync(requester: Requester, id: string) {
       const { found } = connection(id, requester);
       const job = db.transaction(() => {
-        const queued = db.prepare<[string, number], { id: string }>(`SELECT id FROM repository_sync
+        const queued = db.prepare<[string, number], { id: string; state: string }>(`SELECT id, state FROM repository_sync
           WHERE connection_id=? AND generation=? AND state IN ('queued','running')`).get(id, found.generation);
-        if (queued) return queued.id;
+        if (queued) {
+          // If a sync is already running, schedule one follow-up queued sync on completion so writes made mid-sync aren't missed.
+          if (queued.state === 'running') {
+            followUpSyncs.set(`${id}:${found.generation}`, { connectionId: id, requesterId: requester.id, generation: found.generation });
+          }
+          return queued.id;
+        }
         const operationId = randomUUID();
         db.prepare("INSERT INTO repository_sync VALUES (?,?,?,?,'queued',NULL,NULL,?)")
           .run(operationId, id, requester.id, found.generation, now());

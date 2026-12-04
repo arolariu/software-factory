@@ -397,7 +397,11 @@
       .then(async (response) => { if (response.ok && !controller.signal.aborted) build = await response.json(); })
       .catch(() => {});
     loadSession();
+    const summaryTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && connections && connections.length > 0) loadShellSummary();
+    }, 30_000);
     return () => {
+      clearInterval(summaryTimer);
       wide.removeEventListener('change', syncWide);
       stopAccessChecks?.();
       stopAccessChecks = null;

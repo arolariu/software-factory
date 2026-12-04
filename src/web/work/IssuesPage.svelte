@@ -62,6 +62,14 @@
     { watchScope: true, onBeforeLoad: () => { expandedKey = null; detail = null; detailError = ''; startedRunId = null; } },
   );
 
+  $effect(() => {
+    if (!loader.data || loader.data.unsynced.length === 0) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible' && !syncing) void loader.load();
+    }, 4_000);
+    return () => clearInterval(timer);
+  });
+
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
   const githubTargets = $derived(scopeParts.checked.filter((c) => c.provider === 'github'));
   const selectedCreateConn = $derived(

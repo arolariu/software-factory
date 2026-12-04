@@ -106,7 +106,7 @@
       </svg>
     {/if}
     <p class="caption muted">
-      Today is partial.{#if totalUnmeasured > 0}{' '}{totalUnmeasured === 1 ? '1 session has' : `${totalUnmeasured} sessions have`} not reported usage, so totals are a lower bound.{/if}
+      Cumulative task usage by latest observation · today is partial.{#if totalUnmeasured > 0}{' '}{totalUnmeasured === 1 ? '1 session has' : `${totalUnmeasured} sessions have`} not reported usage, so totals are a lower bound.{/if}
     </p>
   </div>
 </section>

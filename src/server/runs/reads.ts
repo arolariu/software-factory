@@ -255,20 +255,23 @@ export function createRunReads(deps: {
         .map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
       const nameByConnection = new Map(connected.map(({ id, name }) => [id, name]));
       const allRuns = visibleRuns(requester, false);
+      const repoId = query.repoId;
+      const cutoff = now() - spec.windowMs;
       const allMaterials: RunMaterial[] = allRuns.map((run) => {
         const pieces = store.pieces(run.id);
+        const inScope = !repoId || run.repoId === repoId;
+        const needsDetail = inScope && (!isTerminal(run.state) || run.updatedAt >= cutoff || run.createdAt >= cutoff);
         return {
           run,
           repoName: nameByConnection.get(run.connectionId) ?? `${run.repoOwner}/${run.repoName}`,
           revisions: store.revisions(run.id),
           pieces,
           sessions: store.sessions(run.id),
-          rounds: pieces.flatMap((piece) => store.rounds(run.id, piece.pieceId)),
-          activity: store.activity(run.id, 100),
+          rounds: needsDetail ? pieces.flatMap((piece) => store.rounds(run.id, piece.pieceId)) : [],
+          activity: needsDetail ? store.activity(run.id, 100) : [],
         };
       });
       const allBuilt = allMaterials.map(buildControlRoomRun);
-      const repoId = query.repoId;
       const scopedMaterials = repoId ? allMaterials.filter(({ run }) => run.repoId === repoId) : allMaterials;
       const scopedBuilt = repoId ? allBuilt.filter((run) => run.repoId === repoId) : allBuilt;
       const summary = summarizeControlRoom(scopedMaterials, scopedBuilt, range, now());
