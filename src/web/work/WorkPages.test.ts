@@ -370,6 +370,51 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
   await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
   await unmount(instance);
 
+  // Follows nextCursor pagination, surfaces unavailable repositories, and polls sync operations to completion
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/outage-repo' };
+  let opChecks = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') return Response.json({ operationId: 'op-sync-1' }, { status: 202 });
+    if (url === '/api/connections/c2/sync' && init?.method === 'POST') return new Response(null, { status: 503 });
+    if (url === '/api/operations/op-sync-1') {
+      opChecks += 1;
+      return Response.json({ id: 'op-sync-1', kind: 'sync', state: opChecks >= 2 ? 'completed' : 'running', problemCode: null });
+    }
+    if (url.includes('/c1/issues?state=open&cursor=p2')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [{ ...sampleIssue, key: '99', title: 'Page two issue' }], nextCursor: null,
+      });
+    }
+    if (url.includes('/c1/issues?state=open')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [sampleIssue], nextCursor: 'p2',
+      });
+    }
+    if (url.includes('/c2/issues?')) {
+      return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Page two issue')).toBeVisible();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/outage-repo.');
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await vi.waitFor(() => expect(opChecks).toBeGreaterThanOrEqual(2));
+  await unmount(instance);
+
+  // Snapshot 401 propagates to signed-out panel rather than showing an empty list
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    return new Response(null, { status: 401 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  await unmount(instance);
+
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to track pull requests and checks')).toBeVisible();
 });

@@ -18,7 +18,7 @@
 
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
-  interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[] }
+  interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; failed: Connection[] }
 
   const shell = useShell();
   const uid = $props.id();
@@ -50,13 +50,13 @@
     async (signal) => {
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
       const targets = splitScopeConnections(items, shell.scope).checked;
-      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [] }, freshness: null };
+      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], failed: [] }, freshness: null };
       const loaded = await loadScopedSnapshots<IssueRow>(
         targets,
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
         signal,
       );
-      return { data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced }, freshness: loaded.freshness };
+      return { data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, failed: loaded.failed }, freshness: loaded.freshness };
     },
     'Issues could not be loaded. Try again.',
     { watchScope: true, onBeforeLoad: () => { expandedKey = null; detail = null; detailError = ''; startedRunId = null; } },
@@ -222,6 +222,7 @@
   {:else if loader.data}
     {@const rows = mergeCreated(loader.data.rows)}
     {@const notSyncedRepos = loader.data.unsynced}
+    {@const failedRepos = loader.data.failed}
     {@const filtered = filterRows(rows)}
     {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
     {#if creating && selectedCreateConn}
@@ -264,6 +265,12 @@
       </form>
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
+
+    {#if failedRepos.length > 0}
+      <p class="sheet notice" role="alert">
+        {`Could not load issues for ${failedRepos.map((c) => c.name).join(', ')}.`}
+      </p>
+    {/if}
 
     {#if notSyncedRepos.length > 0}
       <p class="sheet notice sync-banner">

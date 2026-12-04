@@ -1,9 +1,13 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { readPortal } from '../portal-read.js';
+import { accessProblem, readPortal } from '../portal-read.js';
 import type { Freshness } from '../shell/freshness.js';
 
 export type Connection = ApiDto<'connections'>['items'][number];
 export type WithheldRepo = { id: string; connectionId: string; name: string; provider: Connection['provider'] };
+
+const maxSnapshotPages = 10;
+const syncPollIntervalMs = 250;
+const syncMaxWaitMs = 20_000;
 
 export function splitScopeConnections(connections: readonly Connection[], scope: string | null) {
   const inScope = scope === null ? connections : connections.filter((c) => c.repoId === scope);
@@ -23,6 +27,27 @@ export function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+type SnapshotPage<Item> = {
+  freshness: 'not_synced' | 'unavailable' | 'current' | 'stale';
+  items: Item[] | null;
+  fetchedAt: string | null;
+  nextCursor?: string | null;
+};
+
+async function readAllPages<Item>(basePath: string, signal: AbortSignal): Promise<SnapshotPage<Item>> {
+  const first = await readPortal<SnapshotPage<Item>>(basePath, signal);
+  if (first.freshness === 'not_synced' || first.freshness === 'unavailable') return first;
+  const items = [...(first.items ?? [])];
+  let cursor = first.nextCursor ?? null;
+  for (let page = 1; cursor && page < maxSnapshotPages; page += 1) {
+    const sep = basePath.includes('?') ? '&' : '?';
+    const next = await readPortal<SnapshotPage<Item>>(`${basePath}${sep}cursor=${encodeURIComponent(cursor)}`, signal);
+    items.push(...(next.items ?? []));
+    cursor = next.nextCursor ?? null;
+  }
+  return { ...first, items, nextCursor: cursor };
+}
+
 export async function loadScopedSnapshots<Item>(
   targets: readonly Connection[],
   pathFor: (connection: Connection) => string,
@@ -30,27 +55,31 @@ export async function loadScopedSnapshots<Item>(
 ): Promise<{
   entries: { connection: Connection; item: Item }[];
   unsynced: Connection[];
+  failed: Connection[];
   freshness: Freshness | null;
 }> {
   const settled = await Promise.allSettled(
-    targets.map(async (connection) => {
-      const snapshot = await readPortal<{
-        freshness: 'not_synced' | 'unavailable' | 'current' | 'stale';
-        items: Item[] | null;
-        fetchedAt: string | null;
-      }>(pathFor(connection), signal);
-      return { connection, snapshot };
-    }),
+    targets.map(async (connection) => ({ connection, snapshot: await readAllPages<Item>(pathFor(connection), signal) })),
   );
   const entries: { connection: Connection; item: Item }[] = [];
   const unsynced: Connection[] = [];
+  const failed: Connection[] = [];
   let latestFetched: string | null = null;
   let anyStale = false;
-  for (const result of settled) {
-    if (result.status !== 'fulfilled') continue;
+  for (let i = 0; i < settled.length; i += 1) {
+    const result = settled[i]!;
+    if (result.status !== 'fulfilled') {
+      if (accessProblem(result.reason) === 'AUTH_REQUIRED') throw result.reason;
+      failed.push(targets[i]!);
+      continue;
+    }
     const { connection, snapshot } = result.value;
     if (snapshot.freshness === 'not_synced') {
       unsynced.push(connection);
+      continue;
+    }
+    if (snapshot.freshness === 'unavailable') {
+      failed.push(connection);
       continue;
     }
     if (snapshot.freshness === 'stale') anyStale = true;
@@ -62,25 +91,47 @@ export async function loadScopedSnapshots<Item>(
     }
   }
   const freshness: Freshness | null = latestFetched
-    ? (anyStale ? { kind: 'stale', since: latestFetched } : { kind: 'synced', at: latestFetched })
-    : null;
-  return { entries, unsynced, freshness };
+    ? (anyStale || failed.length > 0 ? { kind: 'stale', since: latestFetched } : { kind: 'synced', at: latestFetched })
+    : (failed.length > 0 ? { kind: 'unavailable' } : null);
+  return { entries, unsynced, failed, freshness };
+}
+
+async function waitForSyncOperation(operationId: string, signal: AbortSignal): Promise<'completed' | 'failed' | 'pending'> {
+  const deadline = Date.now() + syncMaxWaitMs;
+  while (!signal.aborted && Date.now() < deadline) {
+    try {
+      const op = await readPortal<ApiDto<'operation'>>(`/api/operations/${encodeURIComponent(operationId)}`, signal);
+      if (op.state === 'completed' || op.state === 'failed') return op.state;
+    } catch {
+      return 'pending';
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, syncPollIntervalMs);
+      signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+  }
+  return 'pending';
 }
 
 export async function syncConnections(targets: readonly Connection[], signal: AbortSignal): Promise<string> {
   const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
+  const operations: string[] = [];
   let ok = 0;
   for (const conn of targets) {
     try {
-      await readPortal(`/api/connections/${encodeURIComponent(conn.id)}/sync`, signal, {
+      const res = await readPortal<{ operationId?: string }>(`/api/connections/${encodeURIComponent(conn.id)}/sync`, signal, {
         method: 'POST',
         headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
         body: '{}',
       });
       ok += 1;
+      if (res?.operationId) operations.push(res.operationId);
     } catch {
       // continue syncing remaining connections in scope
     }
+  }
+  if (operations.length > 0) {
+    await Promise.all(operations.map((id) => waitForSyncOperation(id, signal)));
   }
   return ok === targets.length
     ? `Sync requested for ${plural(ok, 'repository', 'repositories')}.`
