@@ -56,4 +56,3 @@ Rejected. It is difficult to recover a timeout between duplicate-comment creatio
 - Issue action effects need a small repository-owned persistence change and corresponding data-model documentation, but no run state-machine or runtime concept changes.
 - Duplicate validation adds a read-before-write, and recovery can show `needs_recovery` or a clear retry-by-owner state instead of promising that a lost response failed.
 - Azure DevOps rows stay readable but do not gain unsupported GitHub-specific close reasons or labels. A future Azure DevOps triage capability needs its own state mapping.
-
