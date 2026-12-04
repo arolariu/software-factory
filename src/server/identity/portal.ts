@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
+import { workflowStatusFromLabels } from '../../shared/api/issue-actions.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { PortalOptions, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
@@ -226,6 +227,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       number?: number; title?: string; html_url?: string; created_at?: string; updated_at?: string;
       user?: { id?: number | string; login?: string } | null;
       assignees?: { id?: number | string; login?: string }[];
+      labels?: ({ name?: string } | string)[];
     }>('POST', `/repos/${owner}/${repo}/issues`, {
       body: {
         title,
@@ -236,6 +238,10 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     if (!raw || typeof raw.number !== 'number' || typeof raw.title !== 'string' || typeof raw.created_at !== 'string') {
       throw new ApiFailure('PROVIDER_ERROR');
     }
+    const labels = raw.labels?.flatMap((label) => {
+      if (typeof label === 'string') return [label];
+      return typeof label.name === 'string' ? [label.name] : [];
+    }) ?? input.labels ?? [];
     const key = String(raw.number);
     const issueUrl = `https://${connection.target.host}/${owner}/${repo}/issues/${key}`;
     const issue: IssueRow = withRuns(requester, connectionId)({
@@ -253,7 +259,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       taskId: null,
       linkedPr: null,
       launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
-      workflowStatus: null,
+      workflowStatus: workflowStatusFromLabels(labels),
       triage: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     });
     // Kick off a background sync so the local snapshot picks up the newly created work item immediately.
