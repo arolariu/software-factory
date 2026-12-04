@@ -50,7 +50,9 @@
   .seg[data-tone='ready'] { border-color: var(--green-mark); background: var(--green-fill); }
   .seg[data-tone='working'] { border-color: var(--blue-mark); background: var(--blue-mark); color: var(--blue-mark); animation: sf-pulse 2.2s ease-in-out infinite; }
   .seg[data-tone='decision'] { border-color: var(--amber-mark); background: var(--amber-mark); color: var(--amber-mark); animation: sf-pulse 2.2s ease-in-out infinite; }
-  @media (prefers-reduced-motion: reduce) { .seg { animation: none; } }
+  @media (prefers-reduced-motion: reduce) {
+    .seg[data-tone='working'], .seg[data-tone='decision'] { animation: none; }
+  }
   .seg[data-tone='failed'] { border-color: var(--red-mark); background: var(--red-mark); }
   .seg[data-tone='action'] { border-color: var(--ink); background: var(--surface); }
   .seg[data-tone='waiting'] { border-color: var(--slate-mark); background: var(--surface); }

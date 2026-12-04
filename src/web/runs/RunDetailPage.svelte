@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import When from '../format/When.svelte';
   import { safeMarkdown } from '../markdown.js';
-  import { accessProblem, problemCode } from '../portal-read.js';
+  import { accessProblem, problemCode, requestVersion } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
   import { icons } from '../shell/icons.js';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
@@ -10,7 +10,7 @@
   import StatusChip from '../status/StatusChip.svelte';
   import { plural } from '../work/scope-sync.js';
   import { formatCreditsCompact, pendingFamily, type RunDetail } from './control-room-client.js';
-  import { pullStatus, reasonText, workModeText } from './labels.js';
+  import { mergeReasonText, pullStatus, reasonText, workModeText } from './labels.js';
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
   import {
@@ -46,8 +46,11 @@
   let requestingChanges = $state(false);
   let feedback = $state('');
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
+  let confirmMergeSha = $state('');
+  const pullReads = requestVersion();
 
   async function loadLivePull(detail: RunDetail, signal: AbortSignal) {
+    const ticket = pullReads.next();
     if (!detail.pull) {
       livePull = null;
       pullError = '';
@@ -55,11 +58,18 @@
     }
     try {
       const result = await readRunPull(runId, signal);
+      if (!pullReads.current(ticket)) return;
       const candidate = 'pull' in result ? result.pull : null;
-      livePull = candidate && 'headSha' in candidate ? candidate : null;
+      const nextPull = candidate && 'headSha' in candidate ? candidate : null;
+      if (confirming === 'merge' && confirmMergeSha && nextPull && nextPull.headSha !== confirmMergeSha) {
+        confirming = null;
+        confirmMergeSha = '';
+        problem = reasonText('PULL_HEAD_CHANGED');
+      }
+      livePull = nextPull;
       pullError = '';
     } catch {
-      if (signal.aborted) return;
+      if (signal.aborted || !pullReads.current(ticket)) return;
       livePull = null;
       pullError = 'Live pull request details are temporarily unavailable.';
     }
@@ -75,7 +85,7 @@
     'This run could not be loaded. It may have been removed or access may have changed.',
   );
 
-  async function send<T>(work: () => Promise<T>, okMessage: string | ((result: T) => string)) {
+  async function send<T>(work: () => Promise<T>, okMessage: string | ((result: T) => string), describeError = reasonText) {
     busy = true;
     notice = '';
     problem = '';
@@ -85,13 +95,14 @@
       requestingChanges = false;
       feedback = '';
       confirming = null;
+      confirmMergeSha = '';
       await loader.load();
       shell.refreshSummary?.();
     } catch (error) {
       if (accessProblem(error) === 'AUTH_REQUIRED') { loader.markSignedOut(); return; }
       const code = problemCode(error);
-      if (confirming === 'merge') confirming = null;
-      problem = code ? reasonText(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
+      if (confirming === 'merge') { confirming = null; confirmMergeSha = ''; }
+      problem = code ? describeError(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
     } finally {
       busy = false;
     }
@@ -135,12 +146,19 @@
     void send(() => refreshRun(runId, loader.signal), 'Checked GitHub status.');
   }
 
-  function confirmMerge(expectedHeadSha: string) {
+  function openMergeConfirm(headSha: string) {
+    confirmMergeSha = headSha;
+    confirming = 'merge';
+  }
+
+  function confirmMerge() {
+    const expectedHeadSha = confirmMergeSha;
     void send(
       () => mergeRun(runId, { requestId: crypto.randomUUID(), method: mergeMethod, expectedHeadSha }, loader.signal),
       (detail) => detail.run.state === 'completed'
         ? 'Pull request merged.'
         : 'Merge outcome could not be confirmed yet. Use Recheck to verify on GitHub.',
+      mergeReasonText,
     );
   }
 
@@ -350,12 +368,12 @@
                 {livePull ? mergeSummaryText(livePull) : pendingCopy(item, detail.attention?.note ?? null)}
               </p>
               {#if detail.actions.merge?.available && mergeSha}
-                {#if confirming === 'merge'}
+                {#if confirming === 'merge' && confirmMergeSha}
                   <div class="inline-confirm">
-                    <p>{`Merge PR #${detail.pull.number} at ${mergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
+                    <p>{`Merge PR #${detail.pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
                     <div class="inline-actions">
-                      <button type="button" class="primary" onclick={() => confirmMerge(mergeSha)} disabled={busy}>Confirm merge</button>
-                      <button type="button" onclick={() => { confirming = null; }} disabled={busy}>Cancel</button>
+                      <button type="button" class="primary" onclick={confirmMerge} disabled={busy}>Confirm merge</button>
+                      <button type="button" onclick={() => { confirming = null; confirmMergeSha = ''; }} disabled={busy}>Cancel</button>
                     </div>
                   </div>
                 {:else}
@@ -366,7 +384,7 @@
                       <option value="merge">Create a merge commit</option>
                       <option value="rebase">Rebase and merge</option>
                     </select>
-                    <button type="button" class="primary" onclick={() => { confirming = 'merge'; }} disabled={busy}>Merge pull request</button>
+                    <button type="button" class="primary" onclick={() => openMergeConfirm(mergeSha)} disabled={busy}>Merge pull request</button>
                   </div>
                 {/if}
               {/if}

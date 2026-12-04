@@ -37,7 +37,7 @@
       return { data: { overview, stats } };
     },
     'Insights could not be loaded. Try again.',
-    { watchScope: true },
+    { watchScope: true, pollMs: 30_000 },
   );
 
   const context = $derived.by(() => {

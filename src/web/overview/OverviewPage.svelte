@@ -36,7 +36,7 @@
   const loader = createPageLoader<RunsOverview>(
     async (signal) => ({ data: await readRunsOverview(range, signal, shell.scope) }),
     'Overview data could not be loaded. Try again.',
-    { watchScope: true },
+    { watchScope: true, pollMs: 30_000 },
   );
 
   const context = $derived.by(() => {

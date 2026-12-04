@@ -38,6 +38,7 @@
   const loader = createPageLoader<RunsOverview>(
     async (signal) => ({ data: await readRunsOverview('30d', signal) }),
     'Runs could not be loaded. Try again.',
+    { pollMs: 30_000 },
   );
 
   const context = $derived.by(() => {

@@ -24,8 +24,13 @@ const reasons = new Map(Object.entries({
   PIECE_BUSY: "Wait for the piece's current session to finish.",
   REVISION_LIMIT: 'A plan can have at most 3 revisions. Approve or reject this one.',
   PULL_HEAD_CHANGED: 'New commits landed on the pull request. Refresh and review before merging.',
-  ACCESS_DENIED: 'GitHub refused the request. Confirm the GitHub App has write permissions on pull requests.',
-  INVALID_REQUEST: 'GitHub could not merge this pull request yet. Check conflicts, required reviews, or branch rules.',
+  ACCESS_DENIED: 'GitHub refused the request. Check repository permissions and try again.',
+  INVALID_REQUEST: 'The request could not be completed. Refresh and check the run before retrying.',
+}));
+
+const mergeReasons = new Map(Object.entries({
+  ACCESS_DENIED: 'GitHub refused the merge. Confirm the GitHub App has pull_requests: write permission on this repository.',
+  INVALID_REQUEST: 'GitHub could not merge this pull request yet. Check conflicts, required reviews, or branch protection rules.',
 }));
 
 const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
@@ -33,6 +38,10 @@ const counted = (count: number, one: string, many: string) => `${amount.format(c
 
 export function reasonText(code: string): string {
   return reasons.get(code) ?? 'Unavailable · reason not recognized';
+}
+
+export function mergeReasonText(code: string): string {
+  return mergeReasons.get(code) ?? reasonText(code);
 }
 
 export function workModeText(mode: string): string {

@@ -13,7 +13,7 @@ export interface LoadResult<T> {
 export function createPageLoader<T>(
   fetcher: (signal: AbortSignal) => Promise<LoadResult<T>>,
   unavailableText: string,
-  options: { watchScope?: boolean; onBeforeLoad?: () => void } = {},
+  options: { watchScope?: boolean; onBeforeLoad?: () => void; pollMs?: number } = {},
 ) {
   const shell = useShell();
   const lifetime = new AbortController();
@@ -63,7 +63,13 @@ export function createPageLoader<T>(
 
   onMount(() => {
     void load();
+    const timer = options.pollMs
+      ? setInterval(() => {
+          if (document.visibilityState === 'visible' && !signedOut) void load();
+        }, options.pollMs)
+      : undefined;
     return () => {
+      if (timer !== undefined) clearInterval(timer);
       reads.next();
       lifetime.abort();
       shell.reportFreshness(null);

@@ -84,9 +84,9 @@ it('builds stations across planning, planner waiting, awaiting approval, buildin
 });
 
 it('formats checks, piece credits, role cost breakdown, pending copies, diffs, progress, and session sort order', () => {
-  expect(pieceChecksText(basePiece({ checks: 'failed', checkCounts: { passed: 2, total: 4 } }))).toEqual({ text: '2/4 · 2 failed', failed: true });
+  expect(pieceChecksText(basePiece({ checks: 'failed', checkCounts: { passed: 2, total: 4 } }))).toEqual({ text: '2/4 · failed', failed: true });
   expect(pieceChecksText(basePiece({ checks: 'passed', checkCounts: { passed: 4, total: 4 } }))).toEqual({ text: '4/4 passed', failed: false });
-  expect(pieceChecksText(basePiece({ checks: 'pending', checkCounts: { passed: 2, total: 4 } }))).toEqual({ text: '2/4 · pending', failed: true });
+  expect(pieceChecksText(basePiece({ checks: 'pending', checkCounts: { passed: 2, total: 4 } }))).toEqual({ text: '2/4 · pending', failed: false });
   expect(pieceChecksText(basePiece({ checks: null, checkCounts: { passed: 4, total: 4 } }))).toEqual({ text: '4/4', failed: false });
   expect(pieceChecksText(basePiece({ checks: 'none' }))).toEqual({ text: 'No checks', failed: false });
   expect(pieceChecksText(basePiece({ checks: 'failed' }))).toEqual({ text: 'Checks failed', failed: true });
@@ -148,6 +148,15 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
   expect(diff.added.map((p) => p.id)).toEqual(['p3']);
   expect(diff.removed.map((p) => p.id)).toEqual(['p2']);
   expect(diff.changed.map((p) => p.id)).toEqual(['p1']);
+  // Acceptance check changes alone are detected as changed pieces
+  const checksOnly = revisionDiff(prev, {
+    ...prev,
+    pieces: [
+      { ...prev.pieces[0]!, acceptanceChecks: ['New check'] },
+      prev.pieces[1]!,
+    ],
+  });
+  expect(checksOnly.changed.map((p) => p.id)).toEqual(['p1']);
 
   expect(activePieceProgress([])).toEqual({ label: '—', round: '—' });
   expect(activePieceProgress([basePiece({ state: 'ready', ordinal: 1, round: 1 })])).toEqual({ label: '1 of 1', round: '1 of 2 used' });

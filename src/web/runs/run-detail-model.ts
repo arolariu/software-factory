@@ -187,8 +187,8 @@ export function roleCostBreakdown(sessions: RunDetail['sessions']) {
 export function pieceChecksText(piece: Piece): { text: string; failed: boolean } {
   if (piece.checkCounts) {
     const { passed, total } = piece.checkCounts;
-    const failed = piece.checks === 'failed' || passed < total;
-    const suffix = piece.checks === 'failed' ? ` · ${total - passed} failed`
+    const failed = piece.checks === 'failed';
+    const suffix = piece.checks === 'failed' ? ' · failed'
       : piece.checks === 'passed' ? ' passed'
       : piece.checks === 'pending' ? ' · pending' : '';
     return { text: `${passed}/${total}${suffix}`, failed };
@@ -217,7 +217,12 @@ export function revisionDiff(prev: Revision, next: Revision) {
     removed: prev.pieces.filter((p) => !nextById.has(p.id)),
     changed: next.pieces.filter((p) => {
       const old = prevById.get(p.id);
-      return old !== undefined && (old.title !== p.title || old.scope !== p.scope || old.dependsOn.join(',') !== p.dependsOn.join(','));
+      return old !== undefined && (
+        old.title !== p.title
+        || old.scope !== p.scope
+        || old.dependsOn.join(',') !== p.dependsOn.join(',')
+        || old.acceptanceChecks.join('\0') !== p.acceptanceChecks.join('\0')
+      );
     }),
   };
 }
