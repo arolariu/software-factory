@@ -71,7 +71,7 @@ wait_ready() {
 }
 
 launch_app() {
-  local name=$1 data=$2
+  local name=$1 data=$2 marker_kind=${3:-current}
   local marker="$smoke/$name-ready"
   app_pid=
   FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$marker")" \
@@ -82,7 +82,15 @@ launch_app() {
   launched_pids+=("$app_pid")
   wait_ready "$app_pid" "$marker"
   origin=$(tr -d '\r\n' < "$marker")
-  [[ $origin == http://127.0.0.1:* ]] || fail 'readiness did not report a loopback origin'
+  if [[ $marker_kind == prior && $origin == ready ]]; then
+    origin=
+  else
+    [[ $origin =~ ^http://127\.0\.0\.1:([0-9]+)/$ ]] ||
+      fail 'readiness did not report a loopback origin'
+    port=${BASH_REMATCH[1]}
+    (( 10#$port >= 1 && 10#$port <= 65535 )) ||
+      fail 'readiness reported an invalid loopback port'
+  fi
   [[ $(children_count "$app_pid") == 1 ]] || fail 'readiness did not create exactly one owned Node process'
 }
 
@@ -123,8 +131,14 @@ insert_persistence_marker() {
 }
 
 assert_persistence_marker() {
-  local runtime=$1 data=$2 factory_db
-  factory_db=$(find "$data" -name factory.sqlite -print -quit)
+  local runtime=$1 data=$2 expected_path=${3:-} factory_db
+  mapfile -t databases < <(find "$data" -name factory.sqlite -print)
+  [[ ${#databases[@]} == 1 ]] || fail 'expected exactly one Factory database'
+  factory_db=${databases[0]}
+  if [[ -n $expected_path ]]; then
+    [[ $(realpath -e -- "$factory_db") == $(realpath -e -- "$expected_path") ]] ||
+      fail 'upgraded application did not reuse the prior database path'
+  fi
   [[ -n $factory_db ]] || fail 'Factory database disappeared'
   (
     cd "$runtime"
@@ -215,12 +229,15 @@ if [[ -n $prior ]]; then
   mkdir -p -- "$upgrade_data"
   upgrade_target="$smoke/upgrade-install"
   install_and_find "$prior" "$upgrade_target"
-  launch_app prior "$upgrade_data"
+  launch_app prior "$upgrade_data" prior
   insert_persistence_marker "$runtime" "$upgrade_data"
+  mapfile -t prior_databases < <(find "$upgrade_data" -name factory.sqlite -print)
+  [[ ${#prior_databases[@]} == 1 ]] || fail 'prior install did not create exactly one database'
+  prior_database=$(realpath -e -- "${prior_databases[0]}")
   normal_close "$app_pid"
   install_and_find "$installer" "$upgrade_target"
   launch_app upgraded "$upgrade_data"
-  assert_persistence_marker "$runtime" "$upgrade_data"
+  assert_persistence_marker "$runtime" "$upgrade_data" "$prior_database"
   normal_close "$app_pid"
 fi
 
