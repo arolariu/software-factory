@@ -11,10 +11,12 @@
   import TopBar from './shell/TopBar.svelte';
   import AccountMenu from './shell/AccountMenu.svelte';
   import Freshness from './shell/Freshness.svelte';
+  import Toast from './shell/Toast.svelte';
   import { accessProblem, readPortal } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { buildCommands, type Command } from './shell/commands.js';
   import { provideShell } from './shell/context.js';
+  import { ToastController, type ActiveToast } from './shell/toast.js';
   import type { Freshness as FreshnessState } from './shell/freshness.js';
   import { icons } from './shell/icons.js';
   import { createKeyReader, shortcutLabel } from './shell/keys.js';
@@ -70,6 +72,8 @@
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
+  let toast = $state<ActiveToast | null>(null);
+  const toastController = new ToastController((next) => { toast = next; });
   const commands = $derived(buildCommands({ hrefs, connections, scope }));
   const summary = $derived.by(() => {
     if (connections === null) return null;
@@ -195,6 +199,7 @@
     get accessVersion() { return accessVersion; },
     checkAccess,
     reportFreshness(next) { freshness = next; },
+    notifyToast(notification) { toastController.show(notification); },
     refreshSummary: loadShellSummary,
     refreshSession: loadSession,
   });
@@ -406,6 +411,7 @@
       wide.removeEventListener('change', syncWide);
       stopAccessChecks?.();
       stopAccessChecks = null;
+      toastController.dispose();
       controller.abort();
       navigation.dispose();
     };
@@ -444,6 +450,9 @@
       <AccountMenu {me} {copilot} onSignOut={signOut} />
     {/snippet}
   </TopBar>
+  {#if toast}
+    {#key toast.id}<Toast {toast} ondismiss={(id) => toastController.dismiss(id)} />{/key}
+  {/if}
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>

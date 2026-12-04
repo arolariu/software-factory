@@ -293,6 +293,9 @@ src/web/shell/**
 !src/web/shell/ShortcutsDialog.svelte
 !src/web/shell/ShortcutsDialog.test.ts
 !src/web/shell/TopBar.svelte
+!src/web/shell/Toast.svelte
+!src/web/shell/toast.test.ts
+!src/web/shell/toast.ts
 !src/web/shell/access.test.ts
 !src/web/shell/access.ts
 !src/web/shell/commands.test.ts
