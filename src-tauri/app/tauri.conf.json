@@ -16,7 +16,7 @@
     "shortDescription": "A portal for one owner to coordinate Copilot work.",
     "longDescription": "Software Factory coordinates repository work through a local Factory server and Copilot runtimes.",
     "category": "DeveloperTool",
-    "icon": [],
+    "icon": ["icons/icon.ico"],
     "windows": {
       "nsis": {
         "installMode": "currentUser"

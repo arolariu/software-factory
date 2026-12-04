@@ -11,9 +11,9 @@ url.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 
+[build-dependencies]
+tauri-build.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 factory-desktop-supervisor.workspace = true
 tauri.workspace = true
-
-[target.'cfg(windows)'.build-dependencies]
-tauri-build.workspace = true
