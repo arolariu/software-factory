@@ -264,6 +264,28 @@ it("reads the requester's run commands as completed operations", async () => {
   expect(runs.operation(alice, 'missing')).toBeUndefined();
 });
 
+it('reads and records the live branch for a legacy Abandon stop', async () => {
+  const world = fixture();
+  const { runs, ports, db, clock } = world;
+  const runId = factoryRun(world);
+  const opened = ports.copilot.openPull({ closes: 42, files: {} });
+  const pull = ports.state.pulls[0]!;
+  createRunStore(db, () => clock.now).setPull(runId, {
+    number: opened.pullNumber, url: pull.url, headSha: pull.headSha,
+  });
+  await runs.port.stop(alice, runId, {
+    requestId: 'stop-legacy', confirmed: true, disposition: 'abandon',
+  });
+  expect(ports.calls).toContain('github.pull');
+  expect(await runs.port.detail(alice, runId)).toMatchObject({
+    run: { state: 'stopping' },
+    stop: {
+      disposition: 'abandon', pullBranch: pull.headRef,
+      cleanup: { state: 'pending', message: null },
+    },
+  });
+});
+
 // Acceptance: an account with models from only one family.
 it('offers a reviewer of the same family when the account enables no other, but starts no factory-managed run', async () => {
   const world = fixture();

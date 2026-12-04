@@ -30,9 +30,9 @@ function ensure(availability: Availability): void {
 export function createRunCommands(deps: {
   store: RunStore; effects: RunEffects; capabilities: RunCapabilities;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; requestKey: Uint8Array;
-  now?: () => number;
+  pullBranch?(run: RunRecord): Promise<string | null>; now?: () => number;
 }) {
-  const { store, effects, capabilities, requestKey, now = Date.now } = deps;
+  const { store, effects, capabilities, requestKey, pullBranch, now = Date.now } = deps;
   const fingerprint = (kind: RequestKind, target: string, input: unknown) =>
     createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
 
@@ -183,17 +183,24 @@ export function createRunCommands(deps: {
         if (parked(run)) store.resume(runId);
       });
     },
-    stop(requester: Requester, runId: string, input: ApiDto<'stopRun'>): ApiDto<'operationAccepted'> {
+    async stop(requester: Requester, runId: string, input: ApiDto<'stopRun'>): Promise<ApiDto<'operationAccepted'>> {
+      const run = owned(requester, runId);
+      const signed = fingerprint('stop', runId, input);
+      const replay = store.receipt(requester.id, input.requestId, 'stop', signed);
+      if (replay) return { operationId: replay.operationId };
+      const branch = run.pull === null || input.disposition === null
+        ? null
+        : run.pull.headRef ?? await pullBranch?.(run) ?? null;
+      if (input.disposition === 'abandon' && branch === null) throw new ApiFailure('ACTION_UNAVAILABLE');
       return store.atomic(() => {
         const run = owned(requester, runId);
-        const signed = fingerprint('stop', runId, input);
         const receipt = store.receipt(requester.id, input.requestId, 'stop', signed);
         if (receipt) return { operationId: receipt.operationId };
         if (!input.confirmed || !stopDispositions.has(input.disposition) ||
           (run.pull === null) !== (input.disposition === null)) {
           throw new ApiFailure('INVALID_REQUEST');
         }
-        store.recordStop(runId, input.disposition as StopDisposition | null, run.pull?.headRef ?? null);
+        store.recordStop(runId, input.disposition as StopDisposition | null, branch);
         if (!store.transition(runId, nonterminal, 'stopping')) throw new ApiFailure('ACTION_UNAVAILABLE');
         store.schedule(runId, now());
         const { operationId } = store.recordRequest(requester.id, input.requestId, 'stop', signed, runId);
