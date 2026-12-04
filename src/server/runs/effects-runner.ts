@@ -217,7 +217,13 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       if (ctx.signal?.aborted) throw error;
       const lost = lostAccess(error);
       if (lost) throw new RunAccessLost(lost);
-      if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') throw error;
+      if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {
+        if (effect.kind !== 'request_copilot_review') throw error;
+        const remaining = Math.max(0, Math.ceil(
+          (effect.reservedAt + copilotReviewWaitMs - now()) / 1_000,
+        ));
+        throw new ApiFailure('RATE_LIMITED', Math.min(retryAfterSeconds(error), remaining));
+      }
       return 'unknown';
     }
     store.atomic(() => {

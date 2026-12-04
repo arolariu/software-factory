@@ -397,6 +397,25 @@ it('abandons an uncertain native review request at its fallback deadline', async
   expect(find('request_copilot_review', subject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
 });
 
+it('caps rate-limited native review reconciliation at the fallback deadline', async () => {
+  const { ctx, runner, ports, clock } = fixture('github_managed');
+  ports.state.pulls.push(draftPull(50));
+  const subject = copilotReviewSubject(50, 'abc');
+  const input = { pieceId: 'p1', kind: 'request_copilot_review', subject } as const;
+  ports.fault('github.requestCopilotReview', 'lose');
+  await runner.perform(ctx, input, async () => {
+    const requested = await ports.github.requestCopilotReview({ pullNumber: 50 });
+    return 'providerRef' in requested ? requested.providerRef : 'retry';
+  });
+  clock.now += 1_800_000 - 45_000;
+  ports.fault('github.observeCopilotReview', 'rate_limit');
+  await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 5 });
+
+  clock.now += 40_000;
+  vi.spyOn(ports.github, 'observeCopilotReview').mockRejectedValueOnce(new ApiFailure('RATE_LIMITED', 120));
+  await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 5 });
+});
+
 it('leaves an uncertain comment unresolved until a complete search of the comments since its reservation settles it', async () => {
   const { ctx, runner, ports, clock, run, find } = fixture();
   const input = { pieceId: null, kind: 'post_comment', subject: 'comment:plan' } as const;
