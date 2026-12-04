@@ -299,16 +299,18 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
         const desired = workflowStatusFromLabels(labels) === effect.plan.status &&
           Object.values(issueStatusLabels).filter((candidate) => labels.includes(candidate)).length === 1 &&
           issue.state === 'open';
-        if (desired) return { state: 'confirmed', providerRef: `${issue.id}#${issue.number}` };
+        if (desired) return { state: 'confirmed' as const, providerRef: `${issue.id}#${issue.number}`, issue: actionIssueRow(issue) };
         return { state: issue.updated_at === effect.expectedRevision ? 'absent' as const : 'unknown' as const };
       }
       const closed = issue.state === 'closed' && issue.state_reason === effect.plan.reason;
       if (effect.plan.duplicateOf === null) {
-        if (closed) return { state: 'confirmed', providerRef: `${issue.id}#${issue.number}` };
+        if (closed) return { state: 'confirmed' as const, providerRef: `${issue.id}#${issue.number}`, issue: actionIssueRow(issue) };
         return { state: issue.updated_at === effect.expectedRevision ? 'absent' as const : 'unknown' as const };
       }
       const comments = await issueCommentState(issue.number, markerFor(effect.id), effect.reservedAt);
-      if (comments.found && closed) return { state: 'confirmed', providerRef: `${issue.id}#${issue.number}` };
+      if (comments.found && closed) return {
+        state: 'confirmed' as const, providerRef: `${issue.id}#${issue.number}`, issue: actionIssueRow(issue),
+      };
       if (comments.found && issue.state === 'open') return { state: 'duplicate_comment_confirmed' };
       if (comments.found || !comments.complete) return { state: 'unknown' };
       return { state: issue.updated_at === effect.expectedRevision ? 'absent' as const : 'unknown' as const };

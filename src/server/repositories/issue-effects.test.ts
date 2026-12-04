@@ -47,7 +47,7 @@ it('reserves and confirms a mapped issue action, and replays the request without
     const first = await effects.perform(provider, input());
     const replay = await effects.perform(provider, input());
     expect(first).toMatchObject({ state: 'confirmed', providerRef: '999#99' });
-    expect(replay).toEqual(first);
+    expect(replay).toMatchObject({ state: 'confirmed', providerRef: '999#99' });
     expect(provider.issueActionCapability).toHaveBeenCalledTimes(1);
     expect(provider.applyIssueAction).toHaveBeenCalledTimes(1);
     expect(db.prepare('SELECT count(*) AS count FROM repository_issue_effects').get()).toEqual({ count: 1 });

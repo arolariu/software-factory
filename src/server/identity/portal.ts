@@ -282,6 +282,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           return { ...result, issue: withRuns(requester, id)(withTask(requester, id, key, result.issue)) };
         },
         createIssue,
+        async issueAction(requester, id, key, input) {
+          const result = await repositories.issueAction(requester, id, key, input);
+          const issue = withRuns(requester, id)(withTask(requester, id, key, result.issue));
+          return { issue };
+        },
         pullRequests: repositories.pullRequests, checks: repositories.checks, closeIssue: disabled,
       },
       tasks: {

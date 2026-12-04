@@ -86,7 +86,7 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
     const result = await provider.reconcileIssueAction(effect);
     if (result.state === 'confirmed') {
       settleConfirmed.run(result.providerRef, now(), effect.id);
-      return read(effect.id) as RepositoryIssueEffect;
+      return { ...(read(effect.id) as RepositoryIssueEffect), issue: result.issue };
     }
     if (result.state === 'duplicate_comment_confirmed') markDuplicateComment.run(now(), effect.id);
     else if (result.state === 'absent') release.run(now(), effect.id);
@@ -114,12 +114,12 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
     try {
       const result = await provider.applyIssueAction(active);
       confirm.run(result.providerRef, now(), active.id);
-      return read(active.id) as RepositoryIssueEffect;
+      return { ...(read(active.id) as RepositoryIssueEffect), issue: result.issue };
     } catch (error) {
       const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
       if (code === 'RATE_LIMITED') {
         uncertain.run(code, now(), active.id);
-        return read(active.id) as RepositoryIssueEffect;
+        return { ...(read(active.id) as RepositoryIssueEffect), retryAfter: error instanceof ApiFailure ? error.retryAfter : undefined };
       }
       if (refused.has(code) && active.stage !== 'duplicate_comment_confirmed') {
         fail.run(code, now(), active.id);

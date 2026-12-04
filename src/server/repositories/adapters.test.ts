@@ -293,7 +293,7 @@ const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffec
         id: 1, user: { id: 42 }, body: 'Duplicate of #50\n\n<!-- software-factory issue-action-effect=effect-1 -->',
       }]),
     ]);
-    await expect(client.reconcileIssueAction(effect)).resolves.toEqual({
+    await expect(client.reconcileIssueAction(effect)).resolves.toMatchObject({
       state: 'confirmed', providerRef: '999#99',
     });
     const nextPage = { headers: {

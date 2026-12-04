@@ -300,9 +300,13 @@ export const ApiSchemas = {
   ]),
   confirmed: object({ confirmed: Type.Literal(true) }),
   issueAction: Type.Union([
-    object({ action: names(...directIssueActionIds) }),
-    object({ action: Type.Literal('duplicate-of'), duplicateOf: Type.String({ minLength: 1, maxLength: 64 }) }),
+    object({ requestId: id, expectedRevision: id, action: names(...directIssueActionIds) }),
+    object({
+      requestId: id, expectedRevision: id, action: Type.Literal('duplicate-of'),
+      duplicateOf: Type.String({ minLength: 1, maxLength: 64 }),
+    }),
   ]),
+  issueActionResult: object({ issue: issueRow }),
   closeIssue: object({ confirmed: Type.Literal(true), expectedRevision: Type.Optional(id) }),
   createIssue: object({
     title: Type.String({ minLength: 1, maxLength: 256 }),

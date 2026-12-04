@@ -263,6 +263,13 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (!create) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return reply.code(201).send(validated(s.issueCreated, await create(principal, request.params.id, request.body)));
   });
+  route('POST', '/api/connections/:id/issues/:key/actions', { params: 'byKey', body: 'issueAction' },
+    async (request, reply) => {
+      const { principal, ports } = await command(request);
+      return json(reply, s.issueActionResult, await ports.repositories.issueAction(
+        principal, request.params.id, request.params.key, request.body,
+      ));
+    });
   route('POST', '/api/connections/:id/issues/:key/close', { params: 'byKey', body: 'closeIssue' }, async (request, reply) => {
     const { id: connectionId, key: workItemKey } = request.params;
     const { principal, ports } = await command(request, { kind: 'close', connectionId, workItemKey });

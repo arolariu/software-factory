@@ -56,6 +56,7 @@ function fixtures() {
   };
   const repositories = {
     closeIssue: vi.fn(() => ({ issue: { ...issue, state: 'closed' as const } })),
+    issueAction: vi.fn(() => ({ issue })),
     connections: vi.fn(() => ({ items: [] })),
     checkAccess: vi.fn(() => ({ items: [] })),
     issues: vi.fn(() => ({ freshness: 'not_synced' as const, items: null, nextCursor: null, fetchedAt: null })),
@@ -292,6 +293,50 @@ it('checks access only as a verified command', async () => {
   await post({ connectionId: 'c' });
   expect(f.repositories.checkAccess).toHaveBeenLastCalledWith(requester, 'c');
   expect((await post({ connectionId: 'c', extra: true })).statusCode).toBe(400);
+});
+
+it('authenticates, CSRF-protects, validates, and idempotently delegates all issue actions', async () => {
+  const f = fixtures();
+  const app = await server(f);
+  const url = '/api/connections/c/issues/42/actions';
+  const base = { requestId: 'action-1', expectedRevision: 'head-1' };
+  const actions = [
+    { action: 'backlog' }, { action: 'todo' }, { action: 'in-review' },
+    { action: 'done' }, { action: 'not-planned' }, { action: 'duplicate' },
+    { action: 'duplicate-of', duplicateOf: '#51' },
+  ] as const;
+  expect((await app.inject({ method: 'POST', url, payload: { ...base, action: 'todo' } })).statusCode).toBe(401);
+  expect((await app.inject({
+    method: 'POST', url, headers: { cookie, origin }, payload: { ...base, action: 'todo' },
+  })).statusCode).toBe(403);
+  for (const action of actions) {
+    const response = await app.inject({ method: 'POST', url, headers, payload: { ...base, ...action } });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toEqual({ issue });
+  }
+  expect(f.repositories.issueAction).toHaveBeenCalledTimes(actions.length);
+  expect((await app.inject({ method: 'POST', url, headers, payload: { ...base, action: 'completed' } })).statusCode).toBe(400);
+  expect((await app.inject({
+    method: 'POST', url, headers, payload: { ...base, action: 'duplicate-of' },
+  })).statusCode).toBe(400);
+  f.repositories.issueAction.mockImplementationOnce(() => ({ issue }));
+  expect((await app.inject({
+    method: 'POST', url, headers, payload: { ...base, action: 'todo' },
+  })).statusCode).toBe(200);
+  expect((await app.inject({
+    method: 'POST', url, headers, payload: { ...base, action: 'todo' },
+  })).statusCode).toBe(200);
+  expect(f.repositories.issueAction).toHaveBeenCalledTimes(actions.length + 2);
+  for (const code of ['NOT_FOUND', 'ACCESS_DENIED', 'ACCESS_UNVERIFIED', 'CAPABILITY_UNAVAILABLE',
+    'ISSUE_CHANGED', 'PROVIDER_ERROR', 'RATE_LIMITED', 'REQUEST_ID_REUSED'] as const) {
+    f.repositories.issueAction.mockImplementationOnce(() => { throw new ApiFailure(code); });
+    const response = await app.inject({
+      method: 'POST', url, headers, payload: { ...base, action: 'todo' },
+    });
+    expect(response.json().code).toBe(code);
+    expect(response.statusCode).toBeGreaterThanOrEqual(400);
+    expect(response.body).not.toContain('secret');
+  }
 });
 
 it('requires confirmation and delegates stale question and normalized-request conflicts', async () => {

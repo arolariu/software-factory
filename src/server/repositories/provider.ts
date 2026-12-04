@@ -42,6 +42,6 @@ export interface RepositoryProvider {
   checks(key: string, revision: string): Promise<ApiDto<'checks'>>;
   issueActionCapability(): Promise<RepositoryCapability>;
   applyIssueAction(effect: RepositoryIssueEffect): Promise<{ providerRef: string; issue: IssueRow }>;
-  reconcileIssueAction(effect: RepositoryIssueEffect): Promise<{ state: 'confirmed'; providerRef: string } |
+  reconcileIssueAction(effect: RepositoryIssueEffect): Promise<{ state: 'confirmed'; providerRef: string; issue?: IssueRow } |
     { state: 'absent' | 'unknown' | 'duplicate_comment_confirmed' }>;
 }

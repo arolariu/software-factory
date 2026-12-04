@@ -8,7 +8,7 @@ import { ApiFailure } from '../http/problems.js';
 import { createCursorCodec } from './cursors.js';
 import { createRepositoryIssueEffects } from './issue-effects.js';
 import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
-import type { IssueActionPlan } from '../../shared/api/issue-actions.js';
+import { planIssueAction, type IssueActionId } from '../../shared/api/issue-actions.js';
 
 interface Access {
   resolve(id: string, requester: Requester): RepositoryAccess | undefined;
@@ -105,6 +105,23 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
     rows.forEach((row, index) => insert.run(connection.id, kind, row.state === 'merged' ? 'closed' : row.state, index,
       JSON.stringify(factoryKeys.has(row.key) ? { ...row, origin: 'factory' } : row)));
   }
+
+  const patchIssueSnapshot = db.transaction((active: RepositoryAccess, issue: IssueRow) => {
+    const meta = source.get(active.id, 'work_items', active.generation);
+    if (!meta?.revision) return;
+    db.prepare(`DELETE FROM repository_rows
+      WHERE connection_id=? AND source='work_items' AND json_extract(payload,'$.key')=?`)
+      .run(active.id, issue.key);
+    const state = issue.state;
+    const last = db.prepare<[string, string], { ordinal: number | null }>(`
+      SELECT max(ordinal) AS ordinal FROM repository_rows
+      WHERE connection_id=? AND source='work_items' AND view_state=?`).get(active.id, state);
+    db.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)')
+      .run(active.id, 'work_items', state, (last?.ordinal ?? -1) + 1, JSON.stringify(issue));
+    db.prepare(`UPDATE repository_sources SET revision=?
+      WHERE connection_id=? AND source='work_items' AND generation=?`)
+      .run(randomUUID(), active.id, active.generation);
+  }).immediate;
 
   function failSource(original: RepositoryAccess, kind: Source): SourceResults[number] {
     const retained = source.get(original.id, kind, original.generation)?.revision;
@@ -226,12 +243,37 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
         } } as ApiDto<'checks'>;
       });
     },
-    async issueAction(requester: Requester, id: string, input: {
-      requestId: string; issueKey: string; expectedRevision: string; plan: IssueActionPlan;
-    }) {
-      return live(requester, id, (client, found) => issueEffects.perform(client, {
-        connectionId: found.id, connectionGeneration: found.generation, ...input,
-      }));
+    async issueAction(requester: Requester, id: string, issueKey: string, input: ApiDto<'issueAction'>):
+      Promise<ApiDto<'issueActionResult'>> {
+      return live(requester, id, async (client, found) => {
+        const planned = planIssueAction(input.action as IssueActionId, issueKey,
+          'duplicateOf' in input ? input.duplicateOf : undefined);
+        if (!planned.valid) {
+          throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'duplicateOf', code: planned.error }]);
+        }
+        const effect = await issueEffects.perform(client, {
+          connectionId: found.id, connectionGeneration: found.generation, requestId: input.requestId,
+          issueKey, expectedRevision: input.expectedRevision, plan: planned.plan,
+        });
+        if (effect.state !== 'confirmed') {
+          if (effect.problemCode === 'RATE_LIMITED') {
+            throw new ApiFailure('RATE_LIMITED', (effect as typeof effect & { retryAfter?: number }).retryAfter);
+          }
+          if (effect.problemCode === 'ACCESS_DENIED' || effect.problemCode === 'AUTH_REQUIRED' ||
+            effect.problemCode === 'NOT_FOUND' || effect.problemCode === 'INVALID_REQUEST' ||
+            effect.problemCode === 'ISSUE_CHANGED') {
+            throw new ApiFailure(effect.problemCode);
+          }
+          throw new ApiFailure('PROVIDER_ERROR');
+        }
+        const remembered = (effect as typeof effect & { issue?: IssueRow }).issue;
+        const issue: IssueRow = {
+          ...(remembered ?? (await client.issue(issueKey, 1, null)).issue),
+          triage: { available: true },
+        };
+        patchIssueSnapshot(found, issue);
+        return { issue };
+      });
     },
     sync(requester: Requester, id: string) {
       const { found } = connection(id, requester);

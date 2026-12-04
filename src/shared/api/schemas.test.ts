@@ -182,9 +182,12 @@ it('carries the run row, operations, session owners and issue runs in the shapes
   expect(issues({ ...issue, triage: { available: false, reasonCode: 'WRITE_ACCESS_REQUIRED' } })).toBe(true);
   expect(issues({ ...issue, workflowStatus: 'ready' })).toBe(false);
   expect(issues({ ...issue, triage: { available: false } })).toBe(false);
-  expect(Value.Check(s.issueAction, { action: 'todo' })).toBe(true);
-  expect(Value.Check(s.issueAction, { action: 'done' })).toBe(true);
-  expect(Value.Check(s.issueAction, { action: 'duplicate-of', duplicateOf: '#51' })).toBe(true);
+  const actionBase = { requestId: 'request-1', expectedRevision: 'revision-1' };
+  expect(Value.Check(s.issueAction, { ...actionBase, action: 'todo' })).toBe(true);
+  expect(Value.Check(s.issueAction, { ...actionBase, action: 'done' })).toBe(true);
+  expect(Value.Check(s.issueAction, { ...actionBase, action: 'duplicate-of', duplicateOf: '#51' })).toBe(true);
+  expect(Value.Check(s.issueAction, { action: 'todo' })).toBe(false);
   expect(Value.Check(s.issueAction, { action: 'duplicate-of' })).toBe(false);
-  expect(Value.Check(s.issueAction, { action: 'completed' })).toBe(false);
+  expect(Value.Check(s.issueAction, { ...actionBase, action: 'completed' })).toBe(false);
+  expect(Value.Check(s.issueActionResult, { issue })).toBe(true);
 });
