@@ -59,7 +59,11 @@ FACTORY_DESKTOP_SMOKE_READY_FILE="$marker_windows" "$app" &
 app_pid=$!
 deadline=$((SECONDS + 15))
 while (( SECONDS < deadline )); do
-  if [[ -f $marker ]]; then break; fi
+  if [[ -f $marker ]]; then
+    kill -0 "$app_pid" 2>/dev/null ||
+      fail 'installed Tauri application exited after readiness'
+    break
+  fi
   kill -0 "$app_pid" 2>/dev/null ||
     fail 'installed Tauri application exited before readiness'
   sleep 0.1

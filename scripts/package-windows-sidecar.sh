@@ -51,6 +51,7 @@ git -C "$repo" archive "$revision" -- .npmrc package.json package-lock.json src 
   rm -- dist/server/identity/copilot-access.js dist/server/tasks/copilot-cloud-trial.js \
     dist/server/tasks/copilot-portal-trial.js dist/server/runs/proofs/prove-team-runs.js \
     dist/server/runs/proofs/proof-steps.js
+  find dist -mindepth 1 \( -type d -o -type f \) -printf '%y ./%p\0' | sort -z > "$scratch/dist.paths"
   cp -R -- dist "$staged/"
   cp -- package.json package-lock.json "$staged/"
   cd "$staged"
@@ -59,6 +60,11 @@ git -C "$repo" archive "$revision" -- .npmrc package.json package-lock.json src 
 )
 cp -- "$node_home/node.exe" "$staged/"
 find "$staged/node_modules/better-sqlite3/prebuilds" -type f ! -name win32-x64.node -delete
+(
+  cd "$staged"
+  find node_modules -mindepth 1 \( -type d -o -type f \) -printf '%y ./%p\0' |
+    sort -z > "$scratch/modules.paths"
+)
 mkdir -- "$staged/licenses" "$staged/licenses/node"
 cp -- "$node_home/LICENSE" "$staged/licenses/node/LICENSE"
 
@@ -90,8 +96,20 @@ done < <(node "$npm_cli" ls --prefix "$staged" --omit=dev --all --parseable)
 
 (
   cd "$staged"
-  find . -mindepth 1 \( -type d -o -type f \) ! -path ./resources.paths \
-    -printf '%y %p\0' | sort -z > resources.paths
+  find licenses -mindepth 1 \( -type d -o -type f \) -printf '%y ./%p\0' |
+    sort -z > "$scratch/licenses.paths"
+  : > resources.sha256
+  expected=$(mktemp)
+  {
+    cat "$scratch/dist.paths" "$scratch/modules.paths" "$scratch/licenses.paths"
+    printf 'd ./dist\\0'
+    printf 'd ./licenses\\0'
+    printf 'd ./node_modules\\0'
+    printf 'f ./node.exe\\0'
+    printf 'f ./package.json\\0'
+  } > "$expected"
+  sort -z "$expected" > resources.paths
+  rm -- "$expected"
 )
 bash "$build/scripts/check-windows-resources.sh" "$staged" "$revision"
 mkdir -p -- "$build/src-tauri/target"
