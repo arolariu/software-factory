@@ -90,6 +90,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             window.set_cookie(binding.proof)?;
             window.navigate(origin.as_url().clone())?;
             window.show()?;
+            if let Some(marker) = std::env::var_os("FACTORY_DESKTOP_SMOKE_READY_FILE") {
+                use std::io::Write as _;
+
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(marker)?;
+                file.write_all(b"ready\n")?;
+                file.sync_all()?;
+            }
             Ok(())
         })
         .build(tauri::generate_context!())?

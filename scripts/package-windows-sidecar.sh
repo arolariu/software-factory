@@ -88,6 +88,11 @@ while IFS= read -r package; do
   fi
 done < <(node "$npm_cli" ls --prefix "$staged" --omit=dev --all --parseable)
 
+(
+  cd "$staged"
+  find . -mindepth 1 \( -type d -o -type f \) ! -path ./resources.paths \
+    -printf '%y %p\0' | sort -z > resources.paths
+)
 bash "$build/scripts/check-windows-resources.sh" "$staged" "$revision"
 mkdir -p -- "$build/src-tauri/target"
 rm -rf -- "$build/src-tauri/target/desktop-resources"

@@ -10,7 +10,7 @@ revision=$2
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'revision'
 
 mapfile -t top < <(find "$root" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
-expected=(dist licenses node.exe node_modules package.json)
+expected=(dist licenses node.exe node_modules package.json resources.paths resources.sha256)
 [[ ${#top[@]} == ${#expected[@]} ]] || fail 'unexpected top-level entries'
 for index in "${!expected[@]}"; do
   [[ ${top[$index]} == "${expected[$index]}" ]] || fail "top-level entry ${top[$index]}"
@@ -62,10 +62,16 @@ while IFS= read -r -d '' executable; do
 done < <(find "$root" -type f -iname '*.exe' -print0)
 [[ $(cd "$root" && ./node.exe -p '`${process.version}:${process.platform}:${process.arch}`') \
   == 'v24.22.3:win32:x64' ]] || fail 'wrong packaged Node runtime'
+[[ -s $root/resources.paths ]] || fail 'missing recursive resource manifest'
 
 forbidden=$(find "$root" -type f \( -name '*.map' -o -name '.env' -o -name '.env.*' -o -name '*.sqlite' \
   -o -name '*.sqlite-*' -o -name '*.key' -o -name '*.pfx' -o -name '*.p12' \) -print -quit)
 [[ -z $forbidden ]] || fail "forbidden file ${forbidden#"$root/"}"
+if grep -RIlE --exclude=resources.sha256 --exclude=resources.paths \
+  '(-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|gh[opusr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})' \
+  "$root" | grep -q .; then
+  fail 'credential-like content'
+fi
 grep -Eq '"revision":"[0-9a-f]{40}"' "$root/dist/build.json" || fail 'missing build revision'
 grep -Fq "\"revision\":\"$revision\"" "$root/dist/build.json" || fail 'wrong build revision'
 
@@ -85,5 +91,10 @@ grep -Fq "\"revision\":\"$revision\"" "$root/dist/build.json" || fail 'wrong bui
   '
   rm -- factory-smoke.sqlite factory-smoke.sqlite-wal factory-smoke.sqlite-shm \
     credentials-smoke.sqlite credentials-smoke.sqlite-wal credentials-smoke.sqlite-shm 2>/dev/null || true
+  actual=$(mktemp)
+  find . -mindepth 1 \( -type d -o -type f \) ! -path ./resources.paths ! -path ./resources.sha256 \
+    -printf '%y %p\0' | sort -z > "$actual"
+  cmp -- resources.paths "$actual" || fail 'resource tree differs from recursive manifest'
+  rm -- "$actual"
   find . -type f ! -name resources.sha256 -print0 | sort -z | xargs -0 sha256sum --binary > resources.sha256
 )
