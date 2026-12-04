@@ -2,13 +2,24 @@
   import type { ToastQueue } from './toasts.svelte.js';
 
   let { toasts }: { toasts: ToastQueue } = $props();
+
+  function leavePointer(id: number, event: MouseEvent) {
+    const toast = event.currentTarget as HTMLElement;
+    if (!toast.contains(document.activeElement)) toasts.resume(id);
+  }
+
+  function leaveFocus(id: number, event: FocusEvent) {
+    const toast = event.currentTarget as HTMLElement;
+    if (event.relatedTarget instanceof Node && toast.contains(event.relatedTarget)) return;
+    if (!toast.matches(':hover')) toasts.resume(id);
+  }
 </script>
 
 <section class="toast-region" aria-label="Notifications" aria-live="polite" aria-relevant="additions">
   {#each toasts.entries as toast (toast.id)}
     <div class="toast" data-toast role="group" aria-atomic="true"
-      onmouseenter={() => toasts.pause(toast.id)} onmouseleave={() => toasts.resume(toast.id)}
-      onfocusin={() => toasts.pause(toast.id)} onfocusout={() => toasts.resume(toast.id)}>
+      onmouseenter={() => toasts.pause(toast.id)} onmouseleave={(event) => leavePointer(toast.id, event)}
+      onfocusin={() => toasts.pause(toast.id)} onfocusout={(event) => leaveFocus(toast.id, event)}>
       {#if toast.activate}
         <button class="toast-activate" type="button" onclick={() => toasts.runActivation(toast.id)}>{toast.message}</button>
       {:else}
