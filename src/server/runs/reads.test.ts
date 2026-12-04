@@ -688,6 +688,22 @@ it("shows a GitHub-managed run's pull request and plan documents", () => {
   });
 });
 
+it('projects the durable conflict stage into run detail', () => {
+  const { clock, store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  clock.now = 2_000;
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, { outcome: 'running', attempts: 2, expectedBaseSha: 'base-1' });
+  const detail = reads.detail(alice, runId);
+
+  expect(detail.conflictStage).toMatchObject({
+    outcome: 'running', attempts: 2, maxAttempts: 3, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
+  });
+  expect(detail.conflictStage?.startedAt).toBe('1970-01-01T00:00:02.000Z');
+  expect(detail.conflictStage?.deadlineAt).toBe('1970-01-01T00:30:02.000Z');
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+});
+
 it("shows a piece's latest note only when it's informational", () => {
   const { clock, store, reads, create } = fixture();
   const runId = create(42, 1_000, { workMode: 'github_managed' });

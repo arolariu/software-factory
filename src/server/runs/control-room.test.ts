@@ -86,7 +86,7 @@ it('computes run stages and pull statuses across lifecycle states', () => {
   expect(runStage({ state: 'working' }, [{ state: 'implementing' }])).toBe('build');
   expect(runStage({ state: 'working' }, [{ state: 'in_review' }])).toBe('review');
   expect(runStage({ state: 'ready_for_review' }, [])).toBe('merge');
-  expect(runStage({ state: 'resolving_conflicts' }, [])).toBe('merge');
+  expect(runStage({ state: 'resolving_conflicts' }, [])).toBe('resolve_conflicts');
   expect(runStage({ state: 'waiting_for_merge' }, [])).toBe('merge');
   expect(runStage({ state: 'needs_attention' }, [])).toBe('held');
   expect(runStage({ state: 'completed' }, [])).toBe('done');
@@ -197,6 +197,23 @@ it('builds a full cross-repository overview with pending items, daily credits, m
   expect(emptyRepoScope.summary.models).toEqual([]);
 });
 
+it('projects conflict-stage state separately from merge readiness', () => {
+  const { clock, store, reads } = fixture();
+  const runId = store.createRun(newRun(104));
+  clock.now += 1_000;
+  store.setPull(runId, { number: 35, url: 'https://github.com/org/catalog-api/pull/35', headSha: 'head-1' });
+  store.transition(runId, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, { outcome: 'running', attempts: 2, expectedBaseSha: 'base-1' });
+
+  const row = reads.overview(alice, {}).runs.find(({ runId: id }) => id === runId);
+  expect(row).toMatchObject({
+    stage: 'resolve_conflicts',
+    conflictStage: { outcome: 'running', attempts: 2, maxAttempts: 3, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1' },
+  });
+  expect(row?.pendingItems.map(({ type }) => type)).not.toContain('merge_ready');
+});
+
 it('derives every pending item variant cleanly and sorts decisions before actions', () => {
   const { store } = fixture();
   const make = (issue: number) => store.createRun(newRun(issue));
@@ -255,6 +272,10 @@ it('derives every pending item variant cleanly and sorts decisions before action
       actionLabel: 'Review & merge', externalUrl: null,
     }),
   ]);
+  store.startConflictStage(r3, 'abc');
+  store.updateConflictStage(r3, { outcome: 'running', attempts: 1, expectedBaseSha: 'base' });
+  store.transition(r3, ['ready_for_review'], 'resolving_conflicts');
+  expect(runPendingItems(store.run(r3)!, [], [], [])).toEqual([]);
 
   store.transition(r2, ['needs_auth'], 'stopping');
   expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([]);

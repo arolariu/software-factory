@@ -39,6 +39,7 @@ export const pipelineStages: readonly { id: Exclude<RunStage, 'held' | 'done'>; 
   { id: 'approve', label: 'Approve' },
   { id: 'build', label: 'Build' },
   { id: 'review', label: 'Review' },
+  { id: 'resolve_conflicts', label: 'Resolve conflicts' },
   { id: 'merge', label: 'Merge' },
 ];
 
@@ -47,6 +48,7 @@ const stageNames: Record<RunStage, string> = {
   approve: 'Plan approval',
   build: 'Building',
   review: 'Reviewing',
+  resolve_conflicts: 'Resolving conflicts',
   merge: 'Ready for review',
   held: 'Needs attention',
   done: 'Finished',
@@ -85,6 +87,7 @@ export const isRunTerminal = (state: ControlRoomRun['state']) => terminalStates.
 // Progress score so runs closest to completion sort first within each group.
 export function runProgressRank(run: ControlRoomRun): number {
   if (run.state === 'ready_for_review' || run.state === 'waiting_for_merge') return 500;
+  if (run.state === 'resolving_conflicts') return 450;
   if (run.pieces.length > 0) {
     const ready = run.pieces.filter((p) => p.state === 'ready' || p.state === 'merged').length;
     return 200 + Math.round((ready / run.pieces.length) * 200);

@@ -63,6 +63,8 @@ Phases change only by `run.phase_changed`: `plan` to `implement` on approval, `i
 
 `resolving_conflicts` is an optional pre-merge stage, not a new run phase. Its durable row copies the three-attempt and 30-minute limits, binds the expected pull-request head, and records `skipped`, `running`, `resolved` or `failed`. Indeterminate mergeability waits only until the copied deadline. A missing resolver capability or a terminal stage failure moves to `needs_attention`; neither path exposes merge readiness.
 
+Run detail and Control Room projections include the durable conflict-stage outcome, attempt count, limits, expected head/base evidence, deadline and safe problem code. Portal stage reporting uses `resolve_conflicts` between `review` and `merge`; a merge-ready decision exists only after the stage is `skipped` or `resolved`.
+
 ### Blockers and the resume state
 
 A run can have several blockers at once, each an open Needs you item. Its state shows the most urgent: `needs_auth` (nothing works without the grant, rechecks included), then `needs_recovery` (no write starts while an outcome is unknown), then `needs_attention`. `resume_state` is set when a blocker first interrupts an unblocked state and cleared on return; it is never a `needs_*` state, `stopping` or terminal. A blocker closes by evidence (a read with the renewed grant, R52; a settled recheck), by itself (a precondition holds again, as `RUNNER_OFFLINE` on a queued run), or by the owner (a retry, an answer, the fix its reason names). `needs_recovery` becomes `needs_attention` when the evidence shows the write failed or used its attempts (`EFFECT_FAILED`). A piece's blocker holds only its piece; the run is blocked when every remaining piece is (PR #17; ADR 0019).

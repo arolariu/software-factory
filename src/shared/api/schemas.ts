@@ -71,7 +71,8 @@ const usage = object({ measured: nullable(credits), unmeasuredTasks: count });
 const outcomes = { activeTasks: count, completed: count, stopped: count, failed: count, draftPrs: count, credits: usage };
 const terminalTaskState = names('completed', 'stopped', 'failed');
 const workMode = names('github_managed', 'factory_managed');
-const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review',
+const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
+  'ready_for_review',
   'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed');
 const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged', 'closed', 'failed',
   'needs_recovery', 'skipped'] as const;
@@ -108,7 +109,12 @@ const pendingItem = object({
   actionLabel: nonempty,
   externalUrl: nullable(url),
 });
-const runStage = names('plan', 'approve', 'build', 'review', 'merge', 'held', 'done');
+const runStage = names('plan', 'approve', 'build', 'review', 'resolve_conflicts', 'merge', 'held', 'done');
+const conflictStage = object({
+  outcome: names('skipped', 'running', 'resolved', 'failed'),
+  attempts: count, maxAttempts: count, expectedBaseSha: nullable(nonempty), expectedHeadSha: nonempty,
+  startedAt: at, deadlineAt: at, problemCode: nullable(reasonCode),
+});
 const checkState = names('awaiting_approval', 'none', 'pending', 'passed', 'failed');
 const pullState = names('draft', 'ready', 'merged', 'closed');
 const runUsage = object({ aiCredits: nullable(credits), premiumRequests: nullable(credits), unmeasuredSessions: count });
@@ -123,7 +129,7 @@ const runRow = object({
 });
 const controlRoomRun = object({
   runId: id, connectionId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
-  state: runState, workMode, stage: runStage,
+  state: runState, workMode, stage: runStage, conflictStage: Type.Optional(nullable(conflictStage)),
   attention: nullable(object({ code: reasonCode, note: nullable(text) })),
   pendingItems: Type.Array(pendingItem),
   pull: nullable(object({ number: count, url, status: pullState })),
@@ -361,7 +367,7 @@ export const ApiSchemas = {
     }),
   }),
   runDetail: object({
-    run: runRow,
+    run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
     pull: nullable(object({ number: count, url })),
     meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
     planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),

@@ -105,6 +105,7 @@ it('retries failed resolver sessions up to the copied attempt limit', async () =
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
   expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', attempts: runLimits.maxConflictAttempts });
   expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(3);
+  expect(store.activity(run.id, 50).map(({ label }) => label)).toContain('Conflict resolver session failed');
 });
 
 it('fails closed when a resolved head contains conflict markers', async () => {

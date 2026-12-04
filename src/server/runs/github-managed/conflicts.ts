@@ -179,8 +179,8 @@ async function followResolution(ctx: PhaseContext, pull: PullInfo, row: SessionR
   }
   if (progress.kind === 'failed') {
     retire(ctx, row);
-    ctx.store.addActivity(ctx.run.id, 'note', progress.note);
-    return retryOrFail(ctx, pull, codes.failed, progress.note);
+    ctx.store.addActivity(ctx.run.id, 'note', 'Conflict resolver session failed');
+    return retryOrFail(ctx, pull, codes.failed, 'The conflict resolver session failed. Automatic resolution will retry within the limit.');
   }
   retire(ctx, row);
   await validateResolved(ctx, pull);

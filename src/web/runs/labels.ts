@@ -27,6 +27,17 @@ const reasons = new Map(Object.entries({
   PULL_HEAD_CHANGED: 'New commits landed on the pull request. Refresh and review before merging.',
   ACCESS_DENIED: 'GitHub refused the request. Check repository permissions and try again.',
   INVALID_REQUEST: 'The request could not be completed. Refresh and check the run before retrying.',
+  CONFLICT_RESOLUTION_UNAVAILABLE: 'This runtime cannot resolve merge conflicts automatically. Resolve the pull request on GitHub.',
+  CONFLICT_TARGET_UNSUPPORTED: 'The pull request must target the repository default branch for automatic conflict resolution.',
+  CONFLICT_RESOLUTION_TIMEOUT: 'Automatic conflict resolution timed out. Review the pull request, then use Recheck.',
+  CONFLICT_RESOLUTION_FAILED: 'Automatic conflict resolution failed. Review the pull request, then use Recheck.',
+  CONFLICT_BASE_NOT_CONTAINED: 'The resolved pull request does not contain the latest default-branch commit.',
+  CONFLICT_MARKERS_PRESENT: 'Conflict markers remain in the pull request. Resolve them, then use Recheck.',
+  CONFLICT_MARKER_SCAN_INCOMPLETE: 'Software Factory could not verify every changed file. Inspect the pull request, then use Recheck.',
+  CONFLICT_CHECKS_FAILED: 'Checks failed after conflict resolution. Review the checks, then use Recheck.',
+  CONFLICT_CHECKS_BLOCKED: 'Required checks need approval on GitHub. Complete the approval, then use Recheck.',
+  CONFLICT_RESOLUTION_WAITING: 'Copilot is waiting for input on the conflict-resolution task. Continue on GitHub.',
+  PULL_HEAD_INVALID: 'The recorded pull-request head is invalid. Check the pull request on GitHub.',
 }));
 
 const mergeReasons = new Map(Object.entries({

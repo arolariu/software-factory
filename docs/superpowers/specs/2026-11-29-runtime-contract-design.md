@@ -247,6 +247,8 @@ Transitions that `RunHost.transition` allows:
 
 Conflict resolution is a runtime capability. The engine performs one shared pre-merge stage and may branch only on the capability declaration, never on a runtime name. A clean PR records `skipped`; an unavailable or failed resolution cannot enter `ready_for_review`.
 
+The normalized session role `resolver` is used only for a bounded pre-merge conflict pass. The portal reports its usage and outcome in the Run detail alongside planner, implementer and reviewer sessions. A runtime that lacks the `conflictResolution` capability reports an actionable stage failure and never falls back.
+
 ### Normalized run events
 
 Proposed in ADR 0020, which adopts this catalog ([events spec](2026-11-29-events-and-live-updates-design.md#two-records)).
@@ -497,6 +499,7 @@ Controls come from capabilities and state, never from names ([PR #20](https://gi
 | Plan and Approve stations, Plan tab | `phases.plan` | — |
 | File station, Pieces tab | `pullRequestsPerRun` is `one-per-piece` | — |
 | Review station | `phases.review` | — |
+| Resolve conflicts station | `conflictResolution` or a recorded conflict stage | Immediately before Merge |
 | Steer, noting "visible on the pull request" for `pull-request-comment` | `talksToAgent.steer` | As the `steer` row above |
 | Answer box in Needs you | A `question` item | Its text exists; else a link to the platform |
 | Approve, Request changes, Reject | `phases.plan` | `awaiting_approval` |

@@ -214,6 +214,14 @@ export function createRunReads(deps: {
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
       return {
         run: row(run, pieces, sessions),
+        conflictStage: (() => {
+          const stage = store.conflictStage(runId);
+          return stage === undefined ? null : {
+            outcome: stage.outcome, attempts: stage.attempts, maxAttempts: stage.maxAttempts,
+            expectedBaseSha: stage.expectedBaseSha, expectedHeadSha: stage.expectedHeadSha,
+            startedAt: iso(stage.startedAt), deadlineAt: iso(stage.deadlineAt), problemCode: stage.problemCode,
+          };
+        })(),
         pull: run.pull === null ? null : { number: run.pull.number, url: run.pull.url },
         meta: {
           connectionId: run.connectionId,
@@ -269,6 +277,7 @@ export function createRunReads(deps: {
           sessions: store.sessions(run.id),
           rounds: needsDetail ? pieces.flatMap((piece) => store.rounds(run.id, piece.pieceId)) : [],
           activity: needsDetail ? store.activity(run.id, 100) : [],
+          ...(store.conflictStage(run.id) && { conflictStage: store.conflictStage(run.id) as NonNullable<RunMaterial['conflictStage']> }),
         };
       });
       const allBuilt = allMaterials.map(buildControlRoomRun);

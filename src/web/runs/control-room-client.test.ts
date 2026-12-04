@@ -43,6 +43,7 @@ it('formats credits, stages, pull status chips, pending families, and progress r
   expect(formatCreditsCompact({ measured: 12.5, unmeasuredSessions: 0 })).toBe('12.5');
   expect(formatCreditsCompact({ measured: 12.5, unmeasuredSessions: 1 })).toBe('≥ 12.5');
   expect(stageLabel('review')).toBe('Reviewing');
+  expect(stageLabel('resolve_conflicts')).toBe('Resolving conflicts');
   expect(stageLabel('unknown_stage')).toBe('Unknown');
   expect(timeRangeLabel('1h')).toBe('Last 1 hour');
   expect(timeRangeLabel('10y')).toBe('Last 10 years');
@@ -55,6 +56,7 @@ it('formats credits, stages, pull status chips, pending families, and progress r
   expect(isRunTerminal('working')).toBe(false);
 
   expect(runProgressRank(makeRun({ state: 'ready_for_review' }))).toBe(500);
+  expect(runProgressRank(makeRun({ state: 'resolving_conflicts', stage: 'resolve_conflicts' }))).toBe(450);
   expect(runProgressRank(makeRun({ state: 'awaiting_approval', pieces: [] }))).toBe(150);
   expect(runProgressRank(makeRun({ state: 'planning', pieces: [] }))).toBe(50);
   expect(runProgressRank(makeRun({ state: 'needs_auth', pieces: [] }))).toBe(100);
