@@ -1,6 +1,7 @@
 use std::{
     fs::{self, OpenOptions, TryLockError},
     io::ErrorKind,
+    path::Path,
     sync::{Arc, Barrier},
 };
 
@@ -11,6 +12,19 @@ use super::{
     key_store::{InMemoryKeyStore, KeyIdentity, KeyStore},
     load_or_initialize_with,
 };
+
+#[cfg(any(unix, windows))]
+fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
 
 struct LockObservingStore;
 
@@ -76,6 +90,25 @@ fn secure_store_access_holds_the_cross_process_lock() {
         .unwrap();
     file.try_lock()
         .expect("the vault-key file lock must be released after publication");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn symlinked_publication_lock_is_rejected() {
+    let data = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let target = outside.path().join("outside.lock");
+    fs::write(&target, b"outside").unwrap();
+    symlink_file(&target, &data.path().join("desktop-vault-key.lock")).unwrap();
+    let store = InMemoryKeyStore::default();
+
+    let Err(error) = load_or_initialize_with(&store, data.path()) else {
+        panic!("a symlinked vault-key lock must not be opened");
+    };
+
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert_eq!(store.entry_count(), 0);
+    assert_eq!(fs::read(target).unwrap(), b"outside");
 }
 
 #[test]

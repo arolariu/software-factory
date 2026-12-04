@@ -66,14 +66,70 @@ fn load_or_initialize_with(store: &impl KeyStore, data_dir: &Path) -> io::Result
 }
 
 fn acquire_publication_lock(data_dir: &Path) -> io::Result<File> {
-    let lock_file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(data_dir.join(LOCK_FILE))?;
+    let path = data_dir.join(LOCK_FILE);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+
+    let lock_file = open_lock_file(&options, &path)?;
+    validate_lock_file(&lock_file)?;
     lock_file.lock()?;
+    validate_lock_file(&lock_file)?;
     Ok(lock_file)
+}
+
+#[cfg(unix)]
+fn open_lock_file(options: &OpenOptions, path: &Path) -> io::Result<File> {
+    options.open(path).map_err(|error| {
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            unsafe_lock_path_error()
+        } else {
+            error
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn open_lock_file(options: &OpenOptions, path: &Path) -> io::Result<File> {
+    options.open(path)
+}
+
+fn validate_lock_file(lock_file: &File) -> io::Result<()> {
+    let metadata = lock_file.metadata()?;
+
+    #[cfg(windows)]
+    let is_regular_file = {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    };
+
+    #[cfg(not(windows))]
+    let is_regular_file = metadata.is_file();
+
+    if !is_regular_file {
+        return Err(unsafe_lock_path_error());
+    }
+    Ok(())
+}
+
+fn unsafe_lock_path_error() -> io::Error {
+    io::Error::new(
+        ErrorKind::InvalidData,
+        "The desktop vault key lock is not a regular file.",
+    )
 }
 
 #[cfg(test)]
