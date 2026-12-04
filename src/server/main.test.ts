@@ -325,3 +325,36 @@ it('rejects legacy file-configured mode, non-loopback HTTP origins, and non-inte
     report.mockRestore();
   }
 });
+
+it('backs up both factory.sqlite and credentials.sqlite before applying pending migrations', async () => {
+  const { existsSync, readdirSync, readFileSync } = await import('node:fs');
+  const { migrate } = await import('./persistence/migrations.js');
+  const db = openDatabase(join(dataDir, 'factory.sqlite'));
+  const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+    '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
+    '011-team-runs', '012-capability-stores'];
+  migrate(db, files.map((name, index) => ({
+    version: index + 1,
+    sql: readFileSync(new URL(`./persistence/${name}.sql`, import.meta.url), 'utf8'),
+  })));
+  db.close();
+  const vault = openDatabase(join(dataDir, 'credentials.sqlite'));
+  vault.exec('CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (7);');
+  vault.close();
+
+  const server = await startServer({ dataDir, artifactDir, port: 0 });
+  await server.close();
+
+  const backups = readdirSync(join(dataDir, 'backups'));
+  expect(backups).toHaveLength(1);
+  expect(backups[0]).toMatch(/^pre-migration-v12-to-v13-/);
+  const backupDir = join(dataDir, 'backups', backups[0]!);
+  expect(existsSync(join(backupDir, 'factory.sqlite'))).toBe(true);
+  expect(existsSync(join(backupDir, 'credentials.sqlite'))).toBe(true);
+  const backedUp = openDatabase(join(backupDir, 'factory.sqlite'));
+  try {
+    expect(backedUp.pragma('user_version', { simple: true })).toBe(12);
+  } finally {
+    backedUp.close();
+  }
+});

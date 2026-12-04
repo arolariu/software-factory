@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: []
+amended_by: [0026]
 ---
 
 # GitHub-managed runs use one draft pull request, from plan to review
@@ -50,7 +50,8 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 14. The factory MUST approve, as the owner within the run (ADR 0011 rule 7), workflow runs GitHub holds for approval on the pull request's head, unless the pull request changes `.github/workflows/**` or `copilot-setup-steps`; then it MUST raise a `workflow_approval` Needs you item and wait. It MUST NOT approve a deployment review, or approve when the head changed or the file list is incomplete. _[proposed]_
 15. Review topics MUST go into the fix-pass comment, because the review API takes none; Copilot code review stays generic and reads the repository's instructions from the head branch. _[proposed]_
 16. Review requests MUST be handled by response: `409` waits for the pending review; `422` (not eligible, or no quota) skips review with a visible reason and makes the run `ready_for_review`, "not reviewed"; `429` and `503` retry with backoff; `403 ACTOR_FLAGGED` means `needs_attention`. No findings skips the fix pass. _[proposed]_
-17. After the last round the run MUST be `ready_for_review`; the factory MUST NOT merge or approve the pull request automatically. An explicit owner click on **Merge pull request** in the portal is permitted via the `merge_pull` effect (and `mark_ready` if still draft) per proposed [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md). _[proposed]_
+17. After the last round the run MUST be `ready_for_review`; the factory MUST NOT merge or approve the pull request automatically.
+    - *Amended 2026-12-03 by [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md) (accepted):* an explicit owner click on **Merge pull request** in the portal is authorized via the `merge_pull` effect (and `mark_ready` if still draft). _[proposed]_
 
 ### Talk, stop and recover
 

@@ -43,6 +43,8 @@ const requiredIndexes = [
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
 ];
 
+export const schemaVersion = migrations.length;
+
 export function hasCurrentSchema(db: SQLite.Database): boolean {
   if (!db.open || db.pragma('user_version', { simple: true }) !== migrations.length) return false;
   const rows = db.prepare("SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'index')")
