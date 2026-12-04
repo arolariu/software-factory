@@ -227,6 +227,8 @@ The script checks the ZIP against the pinned SHA-256, builds committed `HEAD` wi
 
 The native vault-key component uses Windows user-scope DPAPI and refuses to replace a missing or invalid key for an existing vault. The native supervisor owns one child per data directory. It passes the key and per-launch channel token through anonymous pipes and stops the child when the supervisor exits. The child binds an ephemeral IPv4 loopback port, and the Tauri window reaches it through a private native proxy.
 
+For a clean native runner, verify the exact installer lifecycle with `bash scripts/windows-install-smoke.sh <current-installer> [prior-installer]`. Provide the prior installer to include in-place upgrade and persistent-data verification. The harness emits the installer SHA-256 and covers WebView2 launch, browser rejection, normal and forced shutdown, missing-key failure, and relaunch.
+
 On Windows, run `cargo test --locked --manifest-path src-tauri/vault-key/Cargo.toml` to test key protection. Set `FACTORY_TEST_WINDOWS_STAGE` to the staging directory created above, then run `cargo test --locked --manifest-path src-tauri/supervisor/Cargo.toml -- --include-ignored` to test start, stop, restart, and supervisor crash with the packaged Node executable.
 
 ## Verify the Linux image

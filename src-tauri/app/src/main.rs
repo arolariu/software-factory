@@ -66,6 +66,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let origin = binding.origin.clone();
             let navigation_origin = origin.clone();
             let new_window_origin = origin.clone();
+            let readiness_origin = origin.clone();
             let window = WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -86,20 +87,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 NewWindowResponse::Deny
             })
+            .on_page_load(move |_, payload| {
+                use tauri::webview::PageLoadEvent;
+
+                if payload.event() == PageLoadEvent::Finished
+                    && readiness_origin.allows_navigation(payload.url())
+                {
+                    if let Some(marker) = std::env::var_os("FACTORY_DESKTOP_SMOKE_READY_FILE") {
+                        use std::io::Write as _;
+
+                        if let Ok(mut file) = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(marker)
+                        {
+                            let _ = writeln!(file, "{}", readiness_origin.as_url());
+                            let _ = file.sync_all();
+                        }
+                    }
+                }
+            })
             .build()?;
             window.set_cookie(binding.proof)?;
             window.navigate(origin.as_url().clone())?;
             window.show()?;
-            if let Some(marker) = std::env::var_os("FACTORY_DESKTOP_SMOKE_READY_FILE") {
-                use std::io::Write as _;
-
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(marker)?;
-                file.write_all(b"ready\n")?;
-                file.sync_all()?;
-            }
             Ok(())
         })
         .build(tauri::generate_context!())?
