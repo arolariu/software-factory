@@ -148,6 +148,11 @@ it('renders empty state, external pending actions, action buttons, +N more, read
           outcome: 'resolved', attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
           startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
         },
+        pendingItems: [{
+          id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #88',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:30:00.000Z',
+          actionLabel: 'Review & merge', externalUrl: null,
+        }],
       },
       { ...overview.runs[1]!, runId: 'run-work', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '83', state: 'working', stage: 'build', pull: null },
       { ...overview.runs[1]!, runId: 'run-wait', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '84', state: 'stopping', stage: 'held', pieces: [] },

@@ -116,14 +116,16 @@
   }
 
   function statusFor(run: ControlRoomRun) {
+    const conflict = conflictStageLabel(run.conflictStage);
+    if (conflict && (run.conflictStage?.outcome === 'skipped' || run.conflictStage?.outcome === 'resolved' ||
+      run.conflictStage?.outcome === 'running' || run.conflictStage?.outcome === 'failed')) {
+      return { family: run.conflictStage.outcome === 'failed' ? 'action' as const : 'working' as const, label: conflict };
+    }
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
       return { family: pendingFamily(first.kind), label: first.label };
     }
-    const conflict = conflictStageLabel(run.conflictStage);
-    return conflict && run.state !== 'completed'
-      ? { family: run.conflictStage?.outcome === 'failed' ? 'action' as const : 'working' as const, label: conflict }
-      : runStatus(run.state);
+    return runStatus(run.state);
   }
 
   async function stopSelected() {

@@ -125,12 +125,26 @@ it('renders the full control room Overview, stage filtering, CreditsChart table 
         pieces: [{ ...sampleOverview.runs[1]!.pieces[1]!, state: 'in_review' }],
         pull: null,
       },
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'resolved', state: 'ready_for_review', stage: 'merge',
+        pendingItems: [{
+          id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #82',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:30:00.000Z',
+          actionLabel: 'Review & merge', externalUrl: null,
+        }],
+        conflictStage: {
+          outcome: 'resolved', attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+          startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+        },
+      },
     ],
     summary: { ...sampleOverview.summary, dailyCredits: thirtyDays },
   }));
   await page.getByLabelText('Date range').selectOptions('30d');
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/runs?range=30d', expect.any(Object)));
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
+  await expect.element(page.getByText('Conflicts resolved')).toBeVisible();
   await page.getByRole('button', { name: /Held/ }).click();
   await page.getByRole('button', { name: /Held/ }).click();
   await page.getByRole('button', { name: /Plan/ }).click();

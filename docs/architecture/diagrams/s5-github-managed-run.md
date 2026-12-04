@@ -79,9 +79,11 @@ sequenceDiagram
       Factory->>GitHub: @copilot resolve conflicts against the pinned default-branch head
       Agent->>GitHub: no-force integration commit, task ends
       Factory->>GitHub: re-read head, base ancestry, changed files, markers, mergeability and checks
-      alt Revalidated
+      alt Revalidated and checks pass
         Factory-->>Portal: conflict_resolution.settled, resolved
-      else Timeout, refusal or unresolved evidence
+      else Retryable refusal, ancestry, marker, or check failure with attempts remaining
+        Factory-->>Portal: resolver.retry, next bounded attempt
+      else Timeout, incomplete evidence, terminal approval/capability failure, or attempts exhausted
         Factory-->>Portal: needs_attention with a safe action
       end
     end
