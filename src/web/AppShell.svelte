@@ -54,6 +54,7 @@
   let runsUnchecked = $state(0);
   let skillsCount = $state<number | null>(null);
   let mcpCount = $state<number | null>(null);
+  let creditsTooltipDismissed = $state(false);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
@@ -105,6 +106,10 @@
     if (estimate === null) return null;
     return `Estimated ≈ ${estimate} USD (1 credit = ${formatAiCreditsUsdEstimate(1)})`;
   });
+  function dismissCreditsTooltip(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    creditsTooltipDismissed = true;
+  }
   const readKey = createKeyReader(() => shortcuts.mode);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
@@ -445,8 +450,10 @@
         </button>
       {/if}
       {#if weeklyCreditsLabel}
-        <span class="credits-wrap">
+        <span class="credits-wrap" data-dismissed={creditsTooltipDismissed}>
           <a class="credits-pill" href={hrefs.insights} data-numeric
+            onmouseenter={() => { creditsTooltipDismissed = false; }}
+            onfocus={() => { creditsTooltipDismissed = false; }} onkeydown={dismissCreditsTooltip}
             aria-describedby={weeklyCreditsEstimate ? 'weekly-credits-estimate' : undefined}>{weeklyCreditsLabel}</a>
           {#if weeklyCreditsEstimate}
             <span class="credits-tooltip" id="weekly-credits-estimate" role="tooltip">{weeklyCreditsEstimate}</span>
@@ -556,7 +563,7 @@
   .credits-tooltip {
     position: absolute;
     z-index: 4;
-    inset-block-start: calc(100% + var(--space-2));
+    inset-block-start: 100%;
     inset-inline-end: 0;
     visibility: hidden;
     inline-size: max-content;
@@ -569,10 +576,10 @@
     font-size: var(--text-label);
     font-weight: 400;
     opacity: 0;
-    pointer-events: none;
     white-space: nowrap;
   }
-  .credits-wrap:hover .credits-tooltip, .credits-wrap:focus-within .credits-tooltip { visibility: visible; opacity: 1; }
+  .credits-wrap[data-dismissed='false']:hover .credits-tooltip,
+  .credits-wrap[data-dismissed='false']:focus-within .credits-tooltip { visibility: visible; opacity: 1; }
   @media (max-width: 767.98px) {
     .shell { grid-template-columns: minmax(0, 1fr); }
     main { grid-column: 1; }

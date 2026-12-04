@@ -865,8 +865,13 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   (creditsLink.element() as HTMLElement).focus();
   await expect.element(page.getByRole('tooltip')).toBeVisible();
   await expect.element(page.getByRole('tooltip')).toHaveTextContent(tooltipText);
+  await userEvent.keyboard('{Escape}');
+  await expect.element(page.elementLocator(target.querySelector('[role="tooltip"]')!)).not.toBeVisible();
+  expect(document.activeElement).toBe(creditsLink.element());
   (creditsLink.element() as HTMLElement).blur();
   await creditsLink.hover();
+  await expect.element(page.getByRole('tooltip')).toBeVisible();
+  await page.getByRole('tooltip').hover();
   await expect.element(page.getByRole('tooltip')).toBeVisible();
   await expect.element(rail().getByText('2', { exact: true }).first()).toBeVisible();
   await pill.click();
