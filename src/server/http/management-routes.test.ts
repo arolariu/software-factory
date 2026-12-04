@@ -121,7 +121,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
       id: 11, account: { id: 12 }, permissions: { issues: 'read', pull_requests: 'read' },
     }] }))
     .mockResolvedValueOnce(Response.json({ repositories: [{ id: 99 }] }));
-  const inspectCopilot = vi.fn(async () => ({ models: [], quota: [] }));
+  const inspectCopilot = vi.fn(async () => ({ models: [], quota: [], credits: null }));
   const management = openManagementRuntime(db, root, {
     publicOrigin: origin, githubClientId: 'factory-client', inspectCopilot,
   }, wire);
@@ -240,7 +240,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     expect((await app.inject({ method: 'POST', url: `/api/copilot/accounts/${providerAccount.id}/catalog`, headers: signed })).statusCode).toBe(404);
     expect(inspectCopilot).not.toHaveBeenCalled();
     const catalog = await app.inject({ method: 'POST', url: catalogUrl, headers: signed });
-    expect(catalog.json()).toEqual({ models: [], quota: [] });
+    expect(catalog.json()).toEqual({ models: [], quota: [], credits: null });
     expect(catalog.headers['cache-control']).toBe('no-store');
     expect(inspectCopilot).toHaveBeenCalledExactlyOnceWith('ghu_fixture');
     wire.mockResolvedValueOnce(device()).mockResolvedValueOnce(token()).mockResolvedValueOnce(profile());

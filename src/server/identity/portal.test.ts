@@ -88,6 +88,7 @@ it('binds staged cloud dispatch to both real stored grants and the approved immu
   const inspect = vi.fn(async (_token: string) => ({
     models: [{ id: 'm1', name: 'Approved model', policy: 'enabled', reasoning: ['low', 'high'], defaultReasoning: 'high' }],
     quota: [],
+    credits: null,
   }));
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
     randomBytes(32), transport, inspect, { approvedTarget: { repoId, ownerId }, probe });
@@ -631,7 +632,8 @@ it('serves team runs with the owner setting in management mode, and not in the c
   }) as [ReturnType<typeof openDatabase>, ReturnType<typeof openDatabase>];
   const managed = openManagementRuntime(managedData, roots[0]!, { publicOrigin: origin, githubClientId: 'factory-client' });
   const trial = openManagementRuntime(trialData, roots[1]!, {
-    publicOrigin: cloudTrialOrigin, githubClientId: 'factory-client', inspectCopilot: async () => ({ models: [], quota: [] }),
+    publicOrigin: cloudTrialOrigin, githubClientId: 'factory-client',
+    inspectCopilot: async () => ({ models: [], quota: [], credits: null }),
   }, fetch, { repoId: '63', ownerId: '42' });
   try {
     const runs = managed.portal?.modules.runs;
