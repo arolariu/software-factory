@@ -109,6 +109,8 @@ it('run schemas accept the documented shapes', () => {
   const retryPiece = { requestId: 'action-1', action: 'retry_piece', pieceId: 'api' };
   expect(Value.Check(s.runOptions, runOptions)).toBe(true);
   expect(Value.Check(s.startRun, startRun)).toBe(true);
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'Use small commits.\nAdd focused tests.' })).toBe(true);
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'x'.repeat(4_001) })).toBe(false);
   expect(Value.Check(s.runDetail, runDetail)).toBe(true);
   const [piece] = runDetail.pieces;
   const finding = { severity: 'low', path: 'src/search.ts', summary: 'Rename the route.' };
