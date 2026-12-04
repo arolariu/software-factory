@@ -1,0 +1,520 @@
+use std::{
+    convert::Infallible, error::Error as StdError, fmt::Write as _, io, sync::Arc, time::Duration,
+};
+
+use bytes::Bytes;
+use http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri,
+    header::{CONNECTION, COOKIE, HOST, LOCATION, ORIGIN, REFERER, SET_COOKIE},
+};
+use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
+use hyper::{body::Incoming, server::conn::http1, service::service_fn};
+use hyper_util::{
+    client::legacy::{Client, connect::HttpConnector},
+    rt::{TokioExecutor, TokioIo},
+};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::watch,
+    task::JoinHandle,
+};
+use zeroize::Zeroizing;
+
+const PROOF_COOKIE: &str = "factory_desktop_proxy";
+const CHANNEL_HEADER: &str = "x-factory-desktop-channel";
+const DESKTOP_ORIGIN: &str = "https://factory.localhost";
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+type BoxError = Box<dyn StdError + Send + Sync>;
+type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
+type ProxyClient = Client<HttpConnector, Incoming>;
+
+#[derive(Clone)]
+struct ProxyState {
+    proxy_authority: String,
+    upstream_authority: String,
+    proof: Arc<Zeroizing<String>>,
+    channel: Arc<Zeroizing<String>>,
+    client: ProxyClient,
+}
+
+pub struct NativeProxy {
+    origin: String,
+    proof: Arc<Zeroizing<String>>,
+    shutdown: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl NativeProxy {
+    pub async fn start(upstream_port: u16, channel: Zeroizing<String>) -> io::Result<Self> {
+        let proof = Arc::new(Zeroizing::new(random_hex()?));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = listener.local_addr()?;
+        let proxy_authority = address.to_string();
+        let upstream_authority = format!("127.0.0.1:{upstream_port}");
+        let client = Client::builder(TokioExecutor::new()).build_http();
+        let state = ProxyState {
+            proxy_authority,
+            upstream_authority,
+            proof: Arc::clone(&proof),
+            channel: Arc::new(channel),
+            client,
+        };
+        let (shutdown, receive) = watch::channel(false);
+        let task = tokio::spawn(run_listener(listener, state, receive));
+        Ok(Self {
+            origin: format!("http://{address}"),
+            proof,
+            shutdown,
+            task: Some(task),
+        })
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub fn proof_cookie(&self) -> cookie::Cookie<'static> {
+        cookie::Cookie::build((PROOF_COOKIE, self.proof.as_str()))
+            .domain("127.0.0.1")
+            .path("/")
+            .http_only(true)
+            .same_site(cookie::SameSite::Strict)
+            .secure(false)
+            .build()
+            .into_owned()
+    }
+
+    pub async fn stop(&mut self) {
+        let _ = self.shutdown.send(true);
+        if let Some(task) = self.task.take() {
+            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, task).await;
+        }
+    }
+}
+
+impl Drop for NativeProxy {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+    }
+}
+
+fn random_hex() -> io::Result<String> {
+    let mut bytes = Zeroizing::new([0_u8; 32]);
+    getrandom::fill(bytes.as_mut_slice())
+        .map_err(|_| io::Error::other("Could not generate the desktop proxy proof."))?;
+    let mut value = Zeroizing::new(String::with_capacity(64));
+    for byte in bytes.iter() {
+        let _ = write!(value, "{byte:02x}");
+    }
+    Ok(std::mem::take(&mut value))
+}
+
+async fn run_listener(
+    listener: TcpListener,
+    state: ProxyState,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            result = listener.accept() => {
+                let Ok((stream, _)) = result else { continue };
+                spawn_connection(stream, state.clone(), shutdown.clone());
+            }
+            _ = shutdown.changed() => break,
+        }
+    }
+}
+
+fn spawn_connection(stream: TcpStream, state: ProxyState, mut shutdown: watch::Receiver<bool>) {
+    tokio::spawn(async move {
+        let service = service_fn(move |request| {
+            let state = state.clone();
+            async move { Ok::<_, Infallible>(proxy_request(request, state).await) }
+        });
+        let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
+        tokio::pin!(connection);
+        tokio::select! {
+            _ = &mut connection => {}
+            _ = shutdown.changed() => {}
+        }
+    });
+}
+
+async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Response<ProxyBody> {
+    let Some(prepared) = prepare_request(request, &state) else {
+        return response(
+            StatusCode::NOT_FOUND,
+            Full::new(Bytes::new()).boxed_unsync(),
+        );
+    };
+    let response = match state.client.request(prepared).await {
+        Ok(response) => response,
+        Err(_) => {
+            return response(
+                StatusCode::BAD_GATEWAY,
+                Full::new(Bytes::from_static(b"Factory is unavailable.")).boxed_unsync(),
+            );
+        }
+    };
+    prepare_response(response, &state.proxy_authority)
+}
+
+fn prepare_request(
+    mut request: Request<Incoming>,
+    state: &ProxyState,
+) -> Option<Request<Incoming>> {
+    if matches!(request.method(), &Method::CONNECT | &Method::TRACE) {
+        return None;
+    }
+    if request.uri().scheme().is_some() || request.uri().authority().is_some() {
+        return None;
+    }
+    if header(&request.headers(), HOST) != Some(state.proxy_authority.as_str()) {
+        return None;
+    }
+    if header(&request.headers(), ORIGIN)
+        .is_some_and(|value| value != format!("http://{}", state.proxy_authority))
+    {
+        return None;
+    }
+    let (has_proof, cookie) = remove_proof_cookie(&request.headers(), state.proof.as_str());
+    if !has_proof {
+        return None;
+    }
+    request.headers_mut().remove(COOKIE);
+    if let Some(cookie) = cookie {
+        request
+            .headers_mut()
+            .insert(COOKIE, HeaderValue::from_str(&cookie).ok()?);
+    }
+    let path = request
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or("/");
+    *request.uri_mut() = Uri::builder()
+        .scheme("http")
+        .authority(state.upstream_authority.as_str())
+        .path_and_query(path)
+        .build()
+        .ok()?;
+    request
+        .headers_mut()
+        .insert(HOST, HeaderValue::from_str(&state.upstream_authority).ok()?);
+    request
+        .headers_mut()
+        .insert(ORIGIN, HeaderValue::from_static(DESKTOP_ORIGIN));
+    request
+        .headers_mut()
+        .remove(HeaderName::from_static(CHANNEL_HEADER));
+    request.headers_mut().insert(
+        HeaderName::from_static(CHANNEL_HEADER),
+        HeaderValue::from_str(state.channel.as_str()).ok()?,
+    );
+    request.headers_mut().remove(REFERER);
+    strip_hop_headers(request.headers_mut());
+    Some(request)
+}
+
+fn prepare_response(response: Response<Incoming>, proxy_authority: &str) -> Response<ProxyBody> {
+    let (mut parts, body) = response.into_parts();
+    strip_hop_headers(&mut parts.headers);
+    if let Some(location) = parts.headers.get(LOCATION).cloned() {
+        if let Ok(location) = location.to_str() {
+            if let Some(location) = rewrite_location(location, proxy_authority) {
+                if let Ok(value) = HeaderValue::from_str(&location) {
+                    parts.headers.insert(LOCATION, value);
+                }
+            }
+        }
+    }
+    let cookies: Vec<_> = parts
+        .headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok().map(strip_secure))
+        .filter(|value| {
+            value
+                .split(';')
+                .next()
+                .and_then(|part| part.split_once('='))
+                .is_none_or(|(name, _)| name.trim() != PROOF_COOKIE)
+        })
+        .collect();
+    parts.headers.remove(SET_COOKIE);
+    for value in cookies {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            parts.headers.append(SET_COOKIE, value);
+        }
+    }
+    Response::from_parts(parts, box_body(body))
+}
+
+fn response(status: StatusCode, body: UnsyncBoxBody<Bytes, Infallible>) -> Response<ProxyBody> {
+    Response::builder()
+        .status(status)
+        .body(body.map_err(|never| match never {}).boxed_unsync())
+        .expect("static proxy response")
+}
+
+fn box_body(body: Incoming) -> ProxyBody {
+    body.map_err(|error| Box::new(error) as BoxError)
+        .boxed_unsync()
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()
+}
+
+fn remove_proof_cookie(headers: &HeaderMap, proof: &str) -> (bool, Option<String>) {
+    let mut seen = 0;
+    let mut valid = false;
+    let mut retained = Vec::new();
+    for value in headers.get_all(COOKIE) {
+        let Ok(value) = value.to_str() else {
+            return (false, None);
+        };
+        for part in value.split(';') {
+            let part = part.trim();
+            if let Some(value) = part.strip_prefix(PROOF_COOKIE) {
+                if let Some(value) = value.strip_prefix('=') {
+                    seen += 1;
+                    if value == proof {
+                        valid = true;
+                        continue;
+                    }
+                    continue;
+                }
+            }
+            if !part.is_empty() {
+                retained.push(part.to_string());
+            }
+        }
+    }
+    (
+        seen == 1 && valid,
+        (!retained.is_empty()).then(|| retained.join("; ")),
+    )
+}
+
+fn strip_hop_headers(headers: &mut HeaderMap) {
+    let connection_names: Vec<HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
+        .collect();
+    for name in [
+        CONNECTION,
+        HeaderName::from_static("keep-alive"),
+        HeaderName::from_static("proxy-authenticate"),
+        HeaderName::from_static("proxy-authorization"),
+        HeaderName::from_static("proxy-connection"),
+        HeaderName::from_static("te"),
+        HeaderName::from_static("trailer"),
+        HeaderName::from_static("transfer-encoding"),
+        HeaderName::from_static("upgrade"),
+    ] {
+        headers.remove(name);
+    }
+    for name in connection_names {
+        headers.remove(name);
+    }
+}
+
+fn strip_secure(value: &str) -> String {
+    value
+        .split(';')
+        .filter(|part| !part.trim().eq_ignore_ascii_case("Secure"))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn rewrite_location(location: &str, proxy_authority: &str) -> Option<String> {
+    let location = url::Url::parse(location).ok()?;
+    let expected = url::Url::parse(DESKTOP_ORIGIN).ok()?;
+    if location.scheme() != expected.scheme()
+        || location.host_str() != expected.host_str()
+        || location.port_or_known_default() != expected.port_or_known_default()
+    {
+        return None;
+    }
+    let mut rewritten = format!("http://{proxy_authority}{}", location.path());
+    if let Some(query) = location.query() {
+        rewritten.push('?');
+        rewritten.push_str(query);
+    }
+    if let Some(fragment) = location.fragment() {
+        rewritten.push('#');
+        rewritten.push_str(fragment);
+    }
+    Some(rewritten)
+}
+
+#[cfg(test)]
+mod tests {
+    use http::header::CONTENT_LENGTH;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    #[test]
+    fn removes_only_the_native_proof_cookie() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_static("session=abc; factory_desktop_proxy=0123; preference=dark"),
+        );
+        let (found, retained) = remove_proof_cookie(&headers, "0123");
+        assert!(found);
+        assert_eq!(retained.as_deref(), Some("session=abc; preference=dark"));
+    }
+
+    #[test]
+    fn rejects_duplicate_or_wrong_proofs() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_static("factory_desktop_proxy=wrong; factory_desktop_proxy=right"),
+        );
+        assert_eq!(remove_proof_cookie(&headers, "right").0, false);
+    }
+
+    #[test]
+    fn keeps_cookie_attributes_except_secure() {
+        assert_eq!(
+            strip_secure("session=abc; Path=/; HttpOnly; Secure; SameSite=Lax"),
+            "session=abc; Path=/; HttpOnly; SameSite=Lax"
+        );
+    }
+
+    #[test]
+    fn rewrites_only_the_exact_desktop_origin() {
+        assert_eq!(
+            rewrite_location(
+                "https://factory.localhost/api/auth/callback?flow=1#done",
+                "127.0.0.1:43123"
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:43123/api/auth/callback?flow=1#done")
+        );
+        assert_eq!(
+            rewrite_location(
+                "https://factory.localhost.attacker.example/",
+                "127.0.0.1:43123"
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_unproved_requests_and_authoritatively_forwards_proven_requests() {
+        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let upstream_port = upstream.local_addr().unwrap().port();
+        let (observed_tx, observed_rx) = tokio::sync::oneshot::channel();
+        let observed_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(observed_tx)));
+        let upstream_task = tokio::spawn(async move {
+            let (stream, _) = upstream.accept().await.unwrap();
+            let service = service_fn(move |request: Request<Incoming>| {
+                let observed_tx = std::sync::Arc::clone(&observed_tx);
+                async move {
+                    assert_eq!(request.headers().get(ORIGIN).unwrap(), DESKTOP_ORIGIN);
+                    assert_eq!(
+                        request.headers().get(HOST).unwrap(),
+                        &format!("127.0.0.1:{upstream_port}")
+                    );
+                    assert_eq!(
+                        request
+                            .headers()
+                            .get(HeaderName::from_static(CHANNEL_HEADER))
+                            .unwrap(),
+                        "ab".repeat(32).as_str()
+                    );
+                    assert_eq!(request.headers().get(COOKIE).unwrap(), "session=opaque");
+                    if let Some(tx) = observed_tx.lock().unwrap().take() {
+                        tx.send(()).unwrap();
+                    }
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(SET_COOKIE, "session=new; Path=/; HttpOnly; Secure")
+                            .header(CONTENT_LENGTH, "2")
+                            .body(Full::new(Bytes::from_static(b"ok")).boxed_unsync())
+                            .unwrap(),
+                    )
+                }
+            });
+            http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await
+                .unwrap();
+        });
+        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)))
+            .await
+            .unwrap();
+        let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();
+
+        let denied = request(
+            &authority,
+            "Cookie: session=opaque\r\nX-Factory-Desktop-Channel: forged\r\n",
+        )
+        .await;
+        assert!(denied.starts_with("HTTP/1.1 404"));
+
+        let allowed = request(
+            &authority,
+            &format!(
+                "Cookie: session=opaque; {PROOF_COOKIE}={}\r\nX-Factory-Desktop-Channel: forged\r\n",
+                proxy.proof.as_str()
+            ),
+        )
+        .await;
+        assert!(allowed.starts_with("HTTP/1.1 200"));
+        assert!(allowed.contains("set-cookie: session=new; Path=/; HttpOnly\r\n"));
+        observed_rx.await.unwrap();
+        upstream_task.abort();
+
+        proxy.stop().await;
+        assert!(TcpStream::connect(&authority).await.is_err());
+    }
+
+    async fn request(authority: &str, extra: &str) -> String {
+        let mut stream = TcpStream::connect(authority).await.unwrap();
+        let request = format!(
+            "GET /api/test HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n{extra}\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        loop {
+            let count = stream.read(&mut buffer).await.unwrap();
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..count]);
+            if let Some(end) = find(&bytes, b"\r\n\r\n") {
+                let header = std::str::from_utf8(&bytes[..end]).unwrap();
+                let length = header
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .and_then(|value| value.parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if bytes.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+        bytes
+            .windows(needle.len())
+            .position(|value| value == needle)
+    }
+}

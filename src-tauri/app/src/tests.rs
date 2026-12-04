@@ -62,3 +62,22 @@ fn allows_navigation_only_within_the_supervised_origin() {
     assert!(!origin.allows_navigation(&url("http://127.0.0.1:43124/")));
     assert!(!origin.allows_navigation(&url("http://attacker@127.0.0.1:43123/")));
 }
+
+#[test]
+fn opens_only_nonlocal_https_urls_in_the_system_browser() {
+    assert!(crate::adapter::should_open_externally(&url(
+        "https://github.com/login/device"
+    )));
+    assert!(!crate::adapter::should_open_externally(&url(
+        "http://github.com/login/device"
+    )));
+    assert!(!crate::adapter::should_open_externally(&url(
+        "https://127.0.0.1:43123/callback"
+    )));
+    assert!(!crate::adapter::should_open_externally(&url(
+        "https://owner@example.com/callback"
+    )));
+    assert!(!crate::adapter::should_open_externally(&url(
+        "file:///C:/Factory/callback"
+    )));
+}
