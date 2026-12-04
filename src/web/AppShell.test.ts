@@ -857,7 +857,17 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   const pill = page.getByRole('button', { name: '2 need you', exact: true });
   await expect.element(pill).toBeVisible();
   await expect.element(pill).toHaveAttribute('data-decision', 'true');
-  await expect.element(page.getByRole('link', { name: '≥ 46.2 credits this week', exact: true })).toBeVisible();
+  const creditsLink = page.getByRole('link', { name: '≥ 46.2 credits this week', exact: true });
+  const tooltipText = 'Estimated ≈ $0.46 USD (1 credit = $0.01)';
+  await expect.element(creditsLink).toBeVisible();
+  await expect.element(creditsLink).toHaveAttribute('href', '/insights?repo=rb');
+  await expect.element(creditsLink).toHaveAccessibleDescription(tooltipText);
+  (creditsLink.element() as HTMLElement).focus();
+  await expect.element(page.getByRole('tooltip')).toBeVisible();
+  await expect.element(page.getByRole('tooltip')).toHaveTextContent(tooltipText);
+  (creditsLink.element() as HTMLElement).blur();
+  await creditsLink.hover();
+  await expect.element(page.getByRole('tooltip')).toBeVisible();
   await expect.element(rail().getByText('2', { exact: true }).first()).toBeVisible();
   await pill.click();
   await expect.poll(where).toBe('/runs?needs=1');
@@ -873,7 +883,7 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
         summary: {
           runsInFlight: 1, activeSessions: 0, needsYouRuns: 1, needsYouHasDecision: false, oldestWaitAt: null,
           prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
-          credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+          credits: { measured: null, unmeasuredSessions: 1, premiumRequests: null },
           medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
           dailyCredits: [], dailyRunsInFlight: [], models: [],
           friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
@@ -883,6 +893,8 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
     return new Response(null, { status: 401 });
   });
   await expect.element(page.getByRole('button', { name: '≥ 1 needs you', exact: true })).toHaveAttribute('data-decision', 'false');
+  await expect.element(page.getByRole('link', { name: '— credits this week', exact: true })).toBeVisible();
+  expect(target.querySelector('[role="tooltip"]')).toBeNull();
   await unmount(app!);
 
   show('/overview', undefined, (url) => {
