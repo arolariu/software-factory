@@ -63,10 +63,9 @@ function fixture() {
     },
     offered: () => true,
   };
-  let operations = 0;
   const commands = createRunCommands({
     store, effects, capabilities, access: (connectionId) => grants.get(connectionId) ?? 'denied', requestKey,
-    newId: () => `operation-${++operations}`, now: () => clock.now,
+    now: () => clock.now,
   });
   return { db, clock, store, effects, grants, admitted, commands };
 }
@@ -409,20 +408,53 @@ it('refuses an action that is not available with ACTION_UNAVAILABLE', () => {
   expect(() => commands.act(alice, runId, { requestId: 'action-5', action: 'retry_piece', pieceId: 'p1' })).toThrow('ACTION_UNAVAILABLE');
 });
 
-it('stops a run with a new operation each time, each one readable as a stop', () => {
+it('stops a run with an idempotent request, readable as a stop', () => {
   const { clock, store, commands } = fixture();
   const { runId } = awaiting(store);
   clock.now = 5_000;
-  const first = commands.stop(alice, runId);
+  const input = { requestId: 'stop-1', confirmed: true, disposition: null } as const;
+  const first = commands.stop(alice, runId, input);
   expect(first).toEqual({ operationId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-  expect(store.run(runId)).toMatchObject({ state: 'stopping', nextPollAt: 5_000 });
-  const second = commands.stop(alice, runId);
-  expect(second.operationId).not.toBe(first.operationId);
+  expect(store.run(runId)).toMatchObject({
+    state: 'stopping', nextPollAt: 5_000, stopDisposition: null, stopCleanupState: 'succeeded',
+  });
+  const second = commands.stop(alice, runId, input);
+  expect(second.operationId).toBe(first.operationId);
   for (const { operationId } of [first, second]) {
     expect(store.operation(operationId)).toEqual({ requesterId: 'alice', kind: 'stop', runId });
   }
   store.transition(runId, ['stopping'], 'stopped');
-  expect(() => commands.stop(alice, runId)).toThrow('ACTION_UNAVAILABLE');
+  expect(() => commands.stop(alice, runId, { ...input, requestId: 'stop-2' })).toThrow('ACTION_UNAVAILABLE');
+});
+
+it('persists a PR stop disposition idempotently and validates no-PR requests', () => {
+  const { store, commands } = fixture();
+  const noPull = awaiting(store).runId;
+  expect(() => commands.stop(alice, noPull, {
+    requestId: 'stop-pr', confirmed: true, disposition: 'draft',
+  })).toThrow('INVALID_REQUEST');
+  expect(store.run(noPull)?.state).not.toBe('stopping');
+
+  const withPull = store.createRun(newRun(43, { workMode: 'github_managed' }));
+  store.setPull(withPull, {
+    number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc', headRef: 'copilot/issue-43',
+  });
+  const first = commands.stop(alice, withPull, {
+    requestId: 'stop-pr', confirmed: true, disposition: 'abandon',
+  });
+  expect(commands.stop(alice, withPull, {
+    requestId: 'stop-pr', confirmed: true, disposition: 'abandon',
+  })).toEqual(first);
+  expect(() => commands.stop(alice, withPull, {
+    requestId: 'stop-pr', confirmed: true, disposition: 'close',
+  })).toThrow('REQUEST_ID_REUSED');
+  expect(store.run(withPull)).toMatchObject({
+    state: 'stopping', stopDisposition: 'abandon', stopPullBranch: 'copilot/issue-43',
+    stopCleanupState: 'pending', stopCleanupMessage: null,
+  });
+  expect(() => commands.stop(alice, withPull, {
+    requestId: 'stop-null', confirmed: true, disposition: null,
+  })).toThrow('INVALID_REQUEST');
 });
 
 it("hides another requester's run", () => {
@@ -433,11 +465,11 @@ it("hides another requester's run", () => {
   for (const runId of [theirs, 'missing']) {
     expect(() => commands.decide(alice, runId, decision)).toThrow('NOT_FOUND');
     expect(() => commands.act(alice, runId, { requestId: 'action-1', action: 'recheck' })).toThrow('NOT_FOUND');
-    expect(() => commands.stop(alice, runId)).toThrow('NOT_FOUND');
+    expect(() => commands.stop(alice, runId, { requestId: 'stop-1', confirmed: true, disposition: null })).toThrow('NOT_FOUND');
   }
   grants.set('conn', 'denied');
   expect(() => commands.decide(alice, mine, decision)).toThrow('NOT_FOUND');
-  expect(() => commands.stop(alice, mine)).toThrow('NOT_FOUND');
+  expect(() => commands.stop(alice, mine, { requestId: 'stop-2', confirmed: true, disposition: null })).toThrow('NOT_FOUND');
   grants.set('conn', 'unverified');
   commands.decide(alice, mine, decision);
   expect(store.run(mine)?.state).toBe('filing');

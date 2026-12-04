@@ -118,7 +118,9 @@
   }
 
   function stop() {
-    void send(() => stopRun(runId, lifetime), 'Stopping the run.');
+    void send(() => stopRun(runId, {
+      requestId: crypto.randomUUID(), confirmed: true, disposition: detail?.pull ? 'draft' : null,
+    }, lifetime), 'Stopping the run.');
   }
 
   async function focus(name: string) {

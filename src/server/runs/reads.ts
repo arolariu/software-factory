@@ -214,7 +214,14 @@ export function createRunReads(deps: {
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
       return {
         run: row(run, pieces, sessions),
-        pull: run.pull === null ? null : { number: run.pull.number, url: run.pull.url },
+        pull: run.pull === null ? null : {
+          number: run.pull.number, url: run.pull.url, headRef: run.pull.headRef ?? null,
+        },
+        stop: run.stopCleanupState === null ? null : {
+          disposition: run.stopDisposition,
+          pullBranch: run.stopPullBranch,
+          cleanup: { state: run.stopCleanupState, message: run.stopCleanupMessage },
+        },
         meta: {
           connectionId: run.connectionId,
           repoId: run.repoId,

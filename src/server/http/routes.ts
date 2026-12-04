@@ -284,10 +284,10 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const runId = request.params.id;
     return acceptedRun(reply, runId, operation(await runs(ports).act(principal, runId, request.body)));
   });
-  route('POST', '/api/runs/:id/stop', { params: 'byId', body: 'confirmed' }, async (request, reply) => {
+  route('POST', '/api/runs/:id/stop', { params: 'byId', body: 'stopRun' }, async (request, reply) => {
     const { principal, ports } = await command(request);
     const runId = request.params.id;
-    return acceptedRun(reply, runId, operation(await runs(ports).stop(principal, runId)));
+    return acceptedRun(reply, runId, operation(await runs(ports).stop(principal, runId, request.body)));
   });
   route('POST', '/api/runs/:id/refresh', { params: 'byId' }, async (request, reply) => {
     const { principal, ports } = await command(request);

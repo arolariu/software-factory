@@ -161,7 +161,9 @@
   }
 
   function confirmStop() {
-    void send(() => stopRun(runId, loader.signal), 'Stopping the run.');
+    void send(() => stopRun(runId, {
+      requestId: crypto.randomUUID(), confirmed: true, disposition: loader.data?.pull ? 'draft' : null,
+    }, loader.signal), 'Stopping the run.');
   }
 
   function checkGitHubNow() {

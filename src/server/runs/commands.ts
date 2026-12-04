@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
@@ -6,7 +6,7 @@ import type { RunEffects } from '../persistence/run-effects.js';
 import type { Receipt, RequestKind, RunStore } from '../persistence/run-store.js';
 import type { RunCapabilities } from './capabilities.js';
 import { isTerminal, pieceActions, runActions, type Availability } from './states.js';
-import { runStates, type PieceRecord, type RunRecord } from './types.js';
+import { runStates, type PieceRecord, type RunRecord, type StopDisposition } from './types.js';
 
 const nonterminal = runStates.filter((state) => !isTerminal(state));
 // A closed piece starts over as a new attempt: its pull request, review rounds and checks no longer apply, and the replacement's
@@ -18,6 +18,7 @@ const reopened = (piece: PieceRecord) => ({
 const accepted = ({ runId }: Receipt): ApiDto<'runAccepted'> => ({ runId, state: 'planning' });
 // An approved plan's pieces are filed as sub-issues, except in a GitHub-managed run, which implements them in its pull request.
 const approved = ({ workMode }: RunRecord) => workMode === 'github_managed' ? 'working' : 'filing';
+const stopDispositions = new Set<unknown>(['abandon', 'draft', 'close', null]);
 // The engine parks a run once every remaining piece needs the requester. Acting on a piece lets the engine look again, and the
 // engine parks the run again if it is still stuck.
 const parked = (run: RunRecord) => run.state === 'needs_attention' && run.attentionCode === 'PIECES_BLOCKED';
@@ -29,9 +30,9 @@ function ensure(availability: Availability): void {
 export function createRunCommands(deps: {
   store: RunStore; effects: RunEffects; capabilities: RunCapabilities;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; requestKey: Uint8Array;
-  newId?: () => string; now?: () => number;
+  now?: () => number;
 }) {
-  const { store, effects, capabilities, requestKey, newId = randomUUID, now = Date.now } = deps;
+  const { store, effects, capabilities, requestKey, now = Date.now } = deps;
   const fingerprint = (kind: RequestKind, target: string, input: unknown) =>
     createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
 
@@ -182,13 +183,20 @@ export function createRunCommands(deps: {
         if (parked(run)) store.resume(runId);
       });
     },
-    // A stop carries no request ID, so each one is a new request with its own operation.
-    stop(requester: Requester, runId: string): ApiDto<'operationAccepted'> {
+    stop(requester: Requester, runId: string, input: ApiDto<'stopRun'>): ApiDto<'operationAccepted'> {
       return store.atomic(() => {
-        owned(requester, runId);
+        const run = owned(requester, runId);
+        const signed = fingerprint('stop', runId, input);
+        const receipt = store.receipt(requester.id, input.requestId, 'stop', signed);
+        if (receipt) return { operationId: receipt.operationId };
+        if (!input.confirmed || !stopDispositions.has(input.disposition) ||
+          (run.pull === null) !== (input.disposition === null)) {
+          throw new ApiFailure('INVALID_REQUEST');
+        }
+        store.recordStop(runId, input.disposition as StopDisposition | null, run.pull?.headRef ?? null);
         if (!store.transition(runId, nonterminal, 'stopping')) throw new ApiFailure('ACTION_UNAVAILABLE');
         store.schedule(runId, now());
-        const { operationId } = store.recordRequest(requester.id, `stop:${newId()}`, 'stop', fingerprint('stop', runId, {}), runId);
+        const { operationId } = store.recordRequest(requester.id, input.requestId, 'stop', signed, runId);
         return { operationId };
       });
     },

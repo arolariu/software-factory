@@ -16,6 +16,8 @@ export const effectKinds = ['create_session', 'resume_session', 'create_issue', 
   'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready', 'merge_pull'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
+export type StopDisposition = 'abandon' | 'draft' | 'close';
+export type StopCleanupState = 'pending' | 'succeeded' | 'failed';
 export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
 export type ChecksState = 'awaiting_approval' | 'none' | 'pending' | 'passed' | 'failed';
 export type ActivityKind = 'state' | 'effect' | 'turn_started' | 'turn_ended' | 'tool' | 'note';
@@ -26,7 +28,7 @@ export interface Finding { severity: 'high' | 'medium' | 'low'; path: string; li
 export interface Verdict { verdict: 'approve' | 'changes_requested'; findings: Finding[] }
 export interface ModelChoice { model: string; reasoningEffort: string | null }
 export interface SessionUsage { aiCredits: number | null; premiumRequests: number | null }
-export interface PullRef { number: number; url: string; headSha: string }
+export interface PullRef { number: number; url: string; headSha: string; headRef?: string }
 
 // pull is a GitHub-managed run's one pull request, at the head last recorded for it; null until the planner's is found.
 export interface RunRecord {
@@ -35,8 +37,10 @@ export interface RunRecord {
   requesterLogin: string; requesterGithubId: string; workItemKey: string; parentIssueNumber: number; title: string;
   issueUrl: string; workMode: WorkMode; planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean };
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;
-  pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null; nextPollAt: number; createdAt: number;
-  updatedAt: number;
+  pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null;
+  stopDisposition: StopDisposition | null; stopPullBranch: string | null;
+  stopCleanupState: StopCleanupState | null; stopCleanupMessage: string | null;
+  nextPollAt: number; createdAt: number; updatedAt: number;
 }
 // A revision read from the run's pull request keeps the head commit it was read at and how many files outside the plan
 // documents the pull request changed then; a factory-managed revision has neither.
