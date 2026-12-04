@@ -7,21 +7,21 @@ amends: []
 amended_by: []
 ---
 
-# Create-form enhancement is a bounded, all-or-nothing Copilot turn
+# New work item enhancement is a bounded, all-or-nothing Copilot turn
 
-The create work item form enhances its current editable fields through one stateless, schema-checked, tool-less Copilot turn. The factory validates the whole proposal and retries only safe transient or malformed-output failures within one deadline; it never returns a partial proposal and never changes the owner’s form when enhancement fails.
+The **Issues → `✨ New work item`** flow, including `/issues?new=1`, enhances its inline title, description and label fields through one stateless, schema-checked, tool-less Copilot turn. The factory validates the whole proposal and retries only safe transient or malformed-output failures within one deadline; it never returns a partial proposal and never changes the owner’s New work item composer when enhancement fails.
 
 ## Context
 
-The issue reports generic, intermittent enhance failures, but the current checkout contains no create-form AI handler or backend enhancement route. The Issues page has only a direct `POST /api/connections/:id/issues`, and the shared `createIssue` schema contains title, body and labels. There is therefore no existing parser or error layer to repair in this branch.
+The requester identifies the target as the New work item composer reached from Issues or `/issues?new=1`. The issue reports generic, intermittent enhance failures there, but the current checkout contains no AI handler in `IssuesPage.svelte` or backend enhancement route. The page currently has only a direct `POST /api/connections/:id/issues`, and the shared `createIssue` schema contains title, body and labels. There is therefore no existing parser or error layer to repair in this branch; the plan must restore the action at that exact location.
 
 Accepted/proposed architecture already establishes the security and output constraints this flow needs. Drafting uses factory-managed offline Copilot sessions with no tools or customizations; untrusted repository and platform text is fenced; every actionable model result passes a schema; agent text is neutralized before a platform write; and logs, events and DTOs cannot contain prompts, transcripts, tokens or secrets. The existing issue plan parser also demonstrates bounded JSON extraction with a strict TypeBox schema.
 
-The reported behavior requires a narrow repair, not a redesign into the larger persisted drafting conversation. In particular, issue #61’s acceptance criteria preserve the current inline form and need no migration, stored conversation or publish effect.
+The reported behavior requires a narrow restoration and hardening in the inline New work item composer, not a redesign into the larger persisted drafting conversation. In particular, issue #61’s acceptance criteria preserve the current `/issues?new=1` form and need no migration, stored conversation or publish effect. The Skills page and every other Generate with AI surface remain outside scope.
 
 ## Decision
 
-1. Enhancement MUST be a stateless request over the shared API contract. It MUST accept the current editable fields plus the selected connection and MUST NOT create, save or publish anything on a platform.
+1. Enhancement MUST be a stateless request over the shared API contract for the `/issues?new=1` inline New work item composer. It MUST accept that composer’s current editable fields plus the selected connection and MUST NOT create, save or publish anything on a platform.
 2. Enhancement MUST run as one tool-less factory-managed Copilot operation. Owner and snapshot text MUST enter the model only as fenced untrusted data.
 3. The model result MUST be one complete object with the required fields. Missing, extra, empty, invalid-JSON, out-of-bounds or vocabulary-invalid values MUST fail validation; a partial field update is forbidden.
 4. A call MUST have one absolute deadline. Invalid, empty and transient network/provider responses MAY be retried, but the policy MUST be bounded (at most two automatic retries) and use short backoff inside that deadline.
@@ -29,7 +29,7 @@ The reported behavior requires a narrow repair, not a redesign into the larger p
 6. The server MUST normalize failures into stable categories, at minimum `invalid_response`, `timeout`, `network`, `auth`, `rate_limit` or `quota`, `cancelled`, and `unknown`. Transport details and source errors MUST remain server-side.
 7. Diagnostics MUST include the category, safe raw error summary, attempt count and a bounded redacted response excerpt. They MUST NOT contain credentials, authorization headers, prompts, transcripts, the full draft, or the full model response.
 8. User messages MUST be distinct and actionable for every category, MUST be trimmed of leading/trailing whitespace, and MUST state that the draft was left unchanged. The browser MUST map the stable API problem code, not parse server log text.
-9. The portal MUST replace form state only after a complete successful response. It MUST guard duplicate activation, clear loading in `finally`, support cancellation and keep the enhance action available after failure.
+9. `IssuesPage.svelte` MUST expose the action in the inline New work item composer and replace its form state only after a complete successful response. It MUST guard duplicate activation, clear loading in `finally`, support cancellation and keep the enhance action available after failure.
 10. Unit and browser tests MUST mock Copilot. They MUST prove response validation, retry boundaries, deadline behavior, classification/message mapping, state preservation and loading recovery.
 
 ## Considered options
@@ -47,7 +47,7 @@ The reported behavior requires a narrow repair, not a redesign into the larger p
 - **Good:** failures preserve the owner’s work and cannot leak a partial AI result into editable fields.
 - **Good:** category and retry behavior become independently testable instead of being embedded in a component handler.
 - **Cost:** the server owns an additional short-lived Copilot operation and must sanitize model failures at that boundary.
-- **Cost:** only create-form enhancement gains this path; the broader proposed draft module, versions and conversations remain separate follow-up work.
+- **Cost:** only the New work item composer’s Generate with AI action gains this path; the broader proposed draft module, versions and conversations, the Skills page, and other AI flows remain separate or unchanged.
 - **Risk:** Copilot/provider error shapes may evolve. A stable boundary classifier and unknown fallback limit this risk, and mocked boundary tests need updating when the SDK changes.
 - **Follow-ups:** the implementation pieces in `plan.md`; later persisted drafting work may reuse the parser and categorization but must satisfy ADR 0014’s draft/version/conversation invariants separately.
 
