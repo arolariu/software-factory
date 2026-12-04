@@ -87,6 +87,20 @@ it('reports a sanitized startup reason over the private readiness pipe', async (
   expect(String((await pending)[0])).toBe('error assets\n');
 });
 
+it('rejects invalid automatic repository Sync policy before desktop startup opens Factory data', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const pending = once(readiness, 'data');
+  const child = expect(runDesktopSidecar(control, readiness, {
+    dataDir, artifactDir,
+    env: { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '0' },
+  })).rejects.toThrow('FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS');
+  control.write(Buffer.alloc(64, 5));
+  await child;
+  expect(String((await pending)[0])).toBe('error startup\n');
+  expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
+});
+
 it.each(['locked', 'owner', 'vault', 'startup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
   let release: (() => void) | undefined;
   let path = dataDir;
