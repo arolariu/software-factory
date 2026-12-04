@@ -92,7 +92,20 @@ impl OwnedChild {
 
     fn finish(&mut self, deadline: Instant) -> io::Result<ExitStatus> {
         let status = self.child.wait()?;
-        wait_for_group_to_disappear(self.group, deadline)?;
+        // The guardian can exit before descendants that share its process group.
+        if group_exists(self.group) {
+            signal_group(self.group, libc::SIGTERM)?;
+            let grace_deadline = std::cmp::min(
+                deadline,
+                Instant::now()
+                    .checked_add(FORCE_GRACE)
+                    .unwrap_or_else(Instant::now),
+            );
+            if wait_for_group_to_disappear(self.group, grace_deadline).is_err() {
+                signal_group(self.group, libc::SIGKILL)?;
+                wait_for_group_to_disappear(self.group, Instant::now() + FORCE_PROOF_TIMEOUT)?;
+            }
+        }
         self.finished = true;
         Ok(status)
     }

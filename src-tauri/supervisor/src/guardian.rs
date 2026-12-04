@@ -349,7 +349,6 @@ mod platform {
 mod platform {
     use std::{
         io,
-        os::unix::process::CommandExt,
         process::{Child, ChildStdin, ChildStdout},
         thread,
         time::{Duration, Instant},
@@ -358,19 +357,21 @@ mod platform {
     use super::{GuardianOptions, POLL_INTERVAL, node_command};
 
     const FORCE_GRACE: Duration = Duration::from_millis(500);
-    const PROOF_TIMEOUT: Duration = Duration::from_secs(2);
 
     pub(super) struct NodeTree {
         child: Child,
+        child_pid: libc::pid_t,
         group: libc::pid_t,
         finished: bool,
     }
 
     impl NodeTree {
         pub(super) fn spawn(options: GuardianOptions) -> io::Result<Self> {
-            let mut child = node_command(&options).process_group(0).spawn()?;
-            let group = match libc::pid_t::try_from(child.id()) {
-                Ok(group) => group,
+            let group = owned_group()?;
+            // Node must inherit the guardian group so one supervisor kill reaches the full tree.
+            let mut child = node_command(&options).spawn()?;
+            let child_pid = match libc::pid_t::try_from(child.id()) {
+                Ok(pid) => pid,
                 Err(_) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -379,8 +380,23 @@ mod platform {
                     ));
                 }
             };
+            let child_group = unsafe { libc::getpgid(child_pid) };
+            if child_group == -1 {
+                let error = io::Error::last_os_error();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+            if child_group != group {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::other(
+                    "The desktop Node did not inherit the guardian process group.",
+                ));
+            }
             Ok(Self {
                 child,
+                child_pid,
                 group,
                 finished: false,
             })
@@ -396,30 +412,48 @@ mod platform {
 
         pub(super) fn stop_tree(&mut self, timeout: Duration) -> io::Result<()> {
             let deadline = Instant::now() + timeout;
-            while !leader_exited(self.group)? && Instant::now() < deadline {
+            loop {
+                if self.child.try_wait()?.is_some() {
+                    self.finished = true;
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return self.force_stop_inherited_group();
+                }
                 thread::sleep(POLL_INTERVAL);
             }
-            signal_group(self.group, libc::SIGTERM)?;
-            let force_at = Instant::now() + FORCE_GRACE;
-            while Instant::now() < force_at {
-                thread::sleep(POLL_INTERVAL);
-            }
-            signal_group(self.group, libc::SIGKILL)?;
-            let proof_deadline = Instant::now() + PROOF_TIMEOUT;
-            self.child.wait()?;
-            wait_for_group_to_disappear(self.group, proof_deadline)?;
-            self.finished = true;
-            Ok(())
         }
 
         pub(super) fn force_stop_tree(&mut self) -> io::Result<()> {
+            if self.finished {
+                return Ok(());
+            }
+            if self.child.try_wait()?.is_some() {
+                self.finished = true;
+                return Ok(());
+            }
+            signal_process(self.child_pid, libc::SIGTERM)?;
+            let force_at = Instant::now() + FORCE_GRACE;
+            loop {
+                if self.child.try_wait()?.is_some() {
+                    self.finished = true;
+                    return Ok(());
+                }
+                if Instant::now() >= force_at {
+                    signal_process(self.child_pid, libc::SIGKILL)?;
+                    self.child.wait()?;
+                    self.finished = true;
+                    return Ok(());
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+        }
+
+        fn force_stop_inherited_group(&mut self) -> io::Result<()> {
+            // This failure path intentionally terminates the guardian with its unresponsive Node tree.
             signal_group(self.group, libc::SIGTERM)?;
-            thread::sleep(POLL_INTERVAL);
+            thread::sleep(FORCE_GRACE);
             signal_group(self.group, libc::SIGKILL)?;
-            let proof_deadline = Instant::now() + PROOF_TIMEOUT;
-            self.child.wait()?;
-            wait_for_group_to_disappear(self.group, proof_deadline)?;
-            self.finished = true;
             Ok(())
         }
     }
@@ -432,22 +466,25 @@ mod platform {
         }
     }
 
-    fn leader_exited(group: libc::pid_t) -> io::Result<bool> {
-        // WNOWAIT reserves the group leader's identity until the final group signal is sent.
-        let mut status = 0;
-        loop {
-            let result =
-                unsafe { libc::waitpid(group, &raw mut status, libc::WNOHANG | libc::WNOWAIT) };
-            if result == group {
-                return Ok(true);
-            }
-            if result == 0 {
-                return Ok(false);
-            }
-            if last_error() == libc::EINTR {
-                continue;
-            }
-            return Err(io::Error::last_os_error());
+    fn owned_group() -> io::Result<libc::pid_t> {
+        let guardian = libc::pid_t::try_from(std::process::id())
+            .map_err(|_| io::Error::other("The desktop guardian process identifier is invalid."))?;
+        let group = unsafe { libc::getpgrp() };
+        if group != guardian {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The desktop guardian does not own its process group.",
+            ));
+        }
+        Ok(group)
+    }
+
+    fn signal_process(process: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
+        let result = unsafe { libc::kill(process, signal) };
+        if result == 0 || last_error() == libc::ESRCH {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
         }
     }
 
@@ -458,24 +495,6 @@ mod platform {
         } else {
             Err(io::Error::last_os_error())
         }
-    }
-
-    fn wait_for_group_to_disappear(group: libc::pid_t, deadline: Instant) -> io::Result<()> {
-        while group_exists(group) {
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "The desktop Node process group did not become empty.",
-                ));
-            }
-            thread::sleep(POLL_INTERVAL);
-        }
-        Ok(())
-    }
-
-    fn group_exists(group: libc::pid_t) -> bool {
-        let result = unsafe { libc::kill(-group, 0) };
-        result == 0 || last_error() != libc::ESRCH
     }
 
     fn last_error() -> libc::c_int {

@@ -296,6 +296,23 @@ fn read_marker(child: &mut Child, marker: &str) -> String {
     read_line_marker(&mut BufReader::new(child.stdout.take().unwrap()), marker)
 }
 
+#[cfg(unix)]
+fn write_process_identity(root: &Path, name: &str) {
+    let pid = libc::pid_t::try_from(std::process::id()).unwrap();
+    let group = unsafe { libc::getpgrp() };
+    fs::write(root.join(name), format!("{pid} {group}")).unwrap();
+}
+
+#[cfg(unix)]
+fn process_identity(root: &Path, name: &str) -> (libc::pid_t, libc::pid_t) {
+    let value = fs::read_to_string(root.join(name)).unwrap();
+    let mut value = value.split_whitespace();
+    (
+        value.next().unwrap().parse().unwrap(),
+        value.next().unwrap().parse().unwrap(),
+    )
+}
+
 fn guardian_fixture(root: &Path) -> Command {
     let mut fixture = test_fixture("tests::guardian_process_fixture");
     fixture
@@ -400,6 +417,37 @@ fn guardian_ownership_precedes_private_frame() {
     assert!(InstanceLock::acquire(data.path()).is_ok());
 }
 
+#[cfg(unix)]
+#[test]
+fn guardian_and_node_share_owned_process_group() {
+    let root = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let lock = InstanceLock::acquire(data.path()).unwrap();
+    let mut command = guardian_fixture(root.path());
+    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+
+    read_line_marker(&mut output, "guardian ");
+    let mut control = owned.take_stdin().unwrap();
+    control.write_all(&[7; 64]).unwrap();
+    control.flush().unwrap();
+    read_line_marker(&mut output, "ready ");
+    let (node_port, descendant_port) = tree_ports(root.path());
+    let guardian = process_identity(root.path(), "guardian-process");
+    let node = process_identity(root.path(), "node-process");
+
+    drop(control);
+    assert!(owned.stop_tree(Duration::from_secs(10)).unwrap().success());
+    listener_closes(node_port);
+    listener_closes(descendant_port);
+    drop(lock);
+    assert!(InstanceLock::acquire(data.path()).is_ok());
+
+    assert_eq!(guardian.0, guardian.1);
+    assert_ne!(guardian.0, node.0);
+    assert_eq!(guardian.1, node.1);
+}
+
 #[test]
 fn forced_supervisor_exit_kills_guardian_descendants() {
     let root = tempfile::tempdir().unwrap();
@@ -455,6 +503,8 @@ fn guardian_process_fixture() {
         return;
     };
     let root = PathBuf::from(root);
+    #[cfg(unix)]
+    write_process_identity(&root, "guardian-process");
     println!("guardian owned");
     io::stdout().flush().unwrap();
     run(GuardianOptions {
@@ -479,6 +529,8 @@ fn guardian_node_fixture() {
     let root = PathBuf::from(root);
     let mut frame = [0; 64];
     io::stdin().read_exact(&mut frame).unwrap();
+    #[cfg(unix)]
+    write_process_identity(&root, "node-process");
     fs::write(root.join("node-started"), b"started").unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let mut descendant = test_fixture("tests::descendant_listener_fixture")
