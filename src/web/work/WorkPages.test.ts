@@ -381,10 +381,8 @@ it('creates and starts a run with defaults while disabling every create action',
   button.click();
   button.click();
   await vi.waitFor(() => expect(issueRequests).toBe(1));
-  for (const name of ['Create work item', 'Create work item and start agentic run',
-    'Create work item and start custom agentic run', 'Cancel']) {
-    await expect.element(page.getByRole('button', { name, exact: true })).toBeDisabled();
-  }
+  await vi.waitFor(() => expect([...target.querySelectorAll<HTMLButtonElement>('form button')].every((control) => control.disabled))
+    .toBe(true));
   releaseIssue?.();
   await vi.waitFor(() => expect(starts).toHaveLength(1));
   expect(starts[0]).toEqual({
@@ -392,7 +390,7 @@ it('creates and starts a run with defaults while disabling every create action',
     copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'gpt-5' },
   });
   await expect.element(page.getByText(/created work item #90.*started a run/i)).toBeVisible();
-  await expect.element(page.getByRole('link', { name: 'Open run' })).toHaveAttribute('href', '/runs/run-90');
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-90');
 });
 
 it('validates custom starts, preserves input on cancel, and starts with chosen options', async () => {
@@ -419,7 +417,7 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   await page.getByRole('button', { name: '✨ New work item' }).click();
   const custom = page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true });
-  custom.element().click();
+  (custom.element() as HTMLButtonElement).click();
   expect(issueRequests).toBe(0);
   await page.getByLabelText('Title').fill('Custom start');
   await custom.click();
@@ -476,19 +474,23 @@ it('does not start after creation failure and retries only the run start after i
   await page.getByLabelText('Title').fill('Retry start');
   const start = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true });
   await start.click();
-  await expect.element(page.getByRole('alert')).toHaveTextContent(/Could not create the work item/);
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.',
+  );
   expect(startAttempts).toBe(0);
   await expect.element(page.getByLabelText('Title')).toHaveValue('Retry start');
 
   await start.click();
-  await expect.element(page.getByRole('alert')).toHaveTextContent(/work item #92 was created, but its run could not be started/i);
+  await vi.waitFor(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+    'Work item #92 was created, but its run could not be started. The work item will not be created again.',
+  ));
   expect(createAttempts).toBe(2);
   expect(startAttempts).toBe(1);
   await page.getByRole('button', { name: 'Retry starting run' }).click();
   await vi.waitFor(() => expect(startAttempts).toBe(2));
   expect(createAttempts).toBe(2);
   expect(startBodies[1]).toEqual(startBodies[0]);
-  await expect.element(page.getByRole('link', { name: 'Open run' })).toHaveAttribute('href', '/runs/run-92');
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-92');
 });
 
 it('aggregates pull requests across repositories, filters, and expands individual checks in place', async () => {

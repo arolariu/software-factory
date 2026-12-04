@@ -101,10 +101,13 @@
     runStartBusy = true;
     const pending = pendingRun;
     pendingRun = { ...pending, error: '' };
+    let attempted = pending;
     try {
       const options = pending.launch ? undefined : await readRunOptions(pending.connection.id, null, loader.signal);
       const launch = pending.launch ?? (options && defaultRunLaunch(options));
       if (!launch) throw new Error('Run options unavailable');
+      attempted = { ...pending, launch };
+      pendingRun = attempted;
       const receipt = await startRun(pending.connection.id, {
         startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
       }, loader.signal);
@@ -118,7 +121,7 @@
       shell.refreshSummary?.();
     } catch {
       pendingRun = {
-        ...pending,
+        ...attempted,
         error: `Work item #${pending.issue.key} was created, but its run could not be started. The work item will not be created again.`,
       };
     } finally {
