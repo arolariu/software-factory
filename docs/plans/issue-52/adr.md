@@ -23,7 +23,7 @@ Run-start success feedback is owned by an app-shell toast queue rather than by t
 
 1. The portal shell MUST own one toast queue and render its host outside keyed route content.
 2. Each confirmed successful start MUST append a new toast entry with a unique key; later entries MUST NOT replace earlier entries.
-3. `RunLaunch` MUST publish success only after its receipt passes the existing state and run-identifier validation. Pending, refused, stale, aborted and unconfirmed starts MUST NOT publish.
+3. `RunLaunch` MUST publish success after a receipt confirms the accepted `planning` state. Pending, refused, stale, aborted and otherwise unconfirmed starts MUST NOT publish; a confirmed response with no safe run identifier MUST publish without activation.
 4. A toast MUST use live status semantics. A navigable toast MUST expose a native focusable link or button and use the existing portal navigation service, not a full-page reload.
 5. Activation and explicit dismissal MUST be separate. The first activation MUST mark the toast consumed before navigation; repeated click or keyboard events MUST NOT navigate it again.
 6. Each entry MUST keep its own auto-dismiss timer. Navigating to another portal page MUST NOT destroy the host or retarget its entries.

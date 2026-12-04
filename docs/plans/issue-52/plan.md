@@ -30,7 +30,7 @@ Add one app-level toast queue and host owned by `AppShell`, and expose a narrow 
 
 The shared toast helper accepts a message and an optional activation function. A toast with no activation remains a dismissible status announcement. A toast with activation renders a keyboard-focusable control, routes through `createNavigation().go`, and guards activation before dismissing so repeated events cannot navigate twice. The host remains mounted outside the keyed page so navigation does not remove pending toasts; each entry keeps its own immutable run path and timeout.
 
-Keep receipt validation and one success publication in `RunLaunch.svelte`, immediately after a confirmed `runAccepted` response. This is the shared UI start operation already used by the Issues page and the repository workbench. Build its label from the known issue reference and title, and publish a route only when the returned run identifier is safe. The start callback continues to update the originating page, but it is not responsible for notifications or navigation. If no valid route can be formed, still publish the message without activation.
+Keep the one success publication in `RunLaunch.svelte`, immediately after a response confirms the accepted `planning` state. This is the shared UI start operation already used by the Issues page and the repository workbench. Build its label from the known issue reference and title, and publish a route only when the returned run identifier is safe. The start callback continues to update the originating page when a valid identifier exists, but it is not responsible for notifications or navigation. If the confirmed state has no valid identifier, do not offer retry as though the start failed; still publish the message without activation and without calling the route callback.
 
 ```mermaid
 flowchart TD
@@ -79,7 +79,7 @@ flowchart TD
     {
       "id": "run-start-toast",
       "title": "Show a toast for each confirmed issue-run start",
-      "scope": "Use the shared toast helper at the confirmed-success boundary in RunLaunch, which serves the Issues page and repository workbench. Include the issue reference/title when available, route to /runs/<returned-runId> through the portal navigation service, preserve the page's existing post-start callback, and publish a non-activating success toast if a safe route cannot be formed. Do not emit on pending, rejected, stale or unconfirmed requests, and leave the legacy single-task launcher and create-work-item behavior alone.",
+      "scope": "Use the shared toast helper at the confirmed-success boundary in RunLaunch, which serves the Issues page and repository workbench. Include the issue reference/title when available, route to /runs/<returned-runId> through the portal navigation service, preserve the page's existing post-start callback when an id is safe, and publish a non-activating success toast if a planning response has no safe route. Do not emit on pending, rejected, stale or otherwise unconfirmed requests, and leave the legacy single-task launcher and create-work-item behavior alone.",
       "acceptanceChecks": [
         "A successful start from either current UI entry point displays a success toast with the issue context.",
         "No toast is added while the request is pending or after a failed or unconfirmed start.",
