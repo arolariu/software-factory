@@ -127,7 +127,7 @@ The manifest rows are:
 
   Create the manifest with exactly the three table rows and add the matching platform Tauri config files with only their bundle target. Pin `@tauri-apps/cli` `2.12.6`, `@wdio/cli`, `@wdio/local-runner`, `@wdio/mocha-framework`, `@wdio/spec-reporter` `10.2.0`, `@wdio/tauri-service` and `@wdio/tauri-plugin` `1.5.1`.
 
-  Pin workspace Rust dependencies to `tauri` `2.12.6`, `tauri-build` `2.5.6`, `tauri-plugin-opener` `2.5.5`, `tauri-plugin-dialog` `2.9.0`, `tauri-plugin-wdio` and `tauri-plugin-wdio-webdriver` `1.5.1`, `keyring` `4.2.0`, `libc` `0.2.178` and `sha2` `0.11.3`. Regenerate both lockfiles with the pinned Node/npm/Rust tools.
+  Pin workspace Rust dependencies to `tauri` `2.12.6`, `tauri-build` `2.7.5`, `tauri-plugin-opener` `2.5.5`, `tauri-plugin-dialog` `2.8.0`, `tauri-plugin-wdio` and `tauri-plugin-wdio-webdriver` `1.5.1`, `keyring` `4.2.0`, `libc` `0.2.183` and `sha2` `0.11.3`. Regenerate both lockfiles with the pinned Node/npm/Rust tools.
 
 - [ ] **Step 5: Add exact desktop scripts**
 
