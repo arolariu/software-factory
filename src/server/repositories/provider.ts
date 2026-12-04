@@ -28,6 +28,7 @@ export interface RepositoryIssueEffect {
   expectedRevision: string;
   plan: IssueActionPlan;
   state: 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
+  stage: 'none' | 'duplicate_comment_confirmed';
   providerRef: string | null;
   problemCode: string | null;
   reservedAt: number;
@@ -42,5 +43,5 @@ export interface RepositoryProvider {
   issueActionCapability(): Promise<RepositoryCapability>;
   applyIssueAction(effect: RepositoryIssueEffect): Promise<{ providerRef: string; issue: IssueRow }>;
   reconcileIssueAction(effect: RepositoryIssueEffect): Promise<{ state: 'confirmed'; providerRef: string } |
-    { state: 'absent' | 'unknown' }>;
+    { state: 'absent' | 'unknown' | 'duplicate_comment_confirmed' }>;
 }

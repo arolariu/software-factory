@@ -36,14 +36,21 @@ it('uses exact GitHub tenant paths, ignores link destinations and excludes PRs f
   const { fetcher, client } = adapter([
     Response.json([ghIssue, { ...ghIssue, pull_request: {} }], next),
     Response.json([{ ...ghIssue, number: 100, state: 'closed', user: null, assignees: [] }]),
+    Response.json({ installations: [{ id: 900, account: { id: 16 }, permissions: { issues: 'write' } }] }),
   ]);
-  expect((await client.issues()).map(({ key, state }) => [key, state])).toEqual([['99', 'open'], ['100', 'closed']]);
-  expect((await adapter([Response.json([ghIssue, { ...ghIssue, number: 100, labels: [
-    { name: 'status: backlog' }, { name: 'status: in-review' },
-  ] }])]).client.issues()).map(({ workflowStatus }) => workflowStatus)).toEqual(['todo', 'conflicting']);
+  expect((await client.issues()).map(({ key, state, triage }) => [key, state, triage])).toEqual([
+    ['99', 'open', { available: true }], ['100', 'closed', { available: true }],
+  ]);
+  expect((await adapter([
+    Response.json([ghIssue, { ...ghIssue, number: 100, labels: [
+      { name: 'status: backlog' }, { name: 'status: in-review' },
+    ] }]),
+    Response.json({ installations: [{ id: 900, account: { id: 16 }, permissions: { issues: 'read' } }] }),
+  ]).client.issues()).map(({ workflowStatus }) => workflowStatus)).toEqual(['todo', 'conflicting']);
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
     'https://api.tenant.ghe.com/repositories/17/issues?state=all&per_page=100&page=1',
     'https://api.tenant.ghe.com/repositories/17/issues?state=all&per_page=100&page=2',
+    'https://api.tenant.ghe.com/user/installations?per_page=100',
   ]);
   expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe('error');
 });
@@ -151,7 +158,8 @@ const actionIssue = {
 const issueLabels = () => ['status: backlog', 'status: todo', 'status: in-review'];
 const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffect => ({
     id: 'effect-1', connectionId: 'c', requestId: 'request-1', connectionGeneration: 1, issueKey: '99',
-    expectedRevision: date, plan, state: 'in_flight', providerRef: null, problemCode: null, reservedAt: 1, updatedAt: 1,
+    expectedRevision: date, plan, state: 'in_flight', stage: 'none', providerRef: null, problemCode: null,
+    reservedAt: 1, updatedAt: 1,
   });
 
   it('replaces reserved status labels while preserving ordinary labels and keeping the issue open', async () => {
@@ -295,6 +303,28 @@ const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffec
       Response.json(actionIssue), Response.json([], nextPage), Response.json([], nextPage), Response.json([], nextPage),
     ]);
     await expect(incomplete.client.reconcileIssueAction(effect)).resolves.toEqual({ state: 'unknown' });
+  });
+
+  it('recovers a confirmed duplicate comment by closing without posting the comment again', async () => {
+    const effect = actionEffect({ kind: 'close', reason: 'duplicate', duplicateOf: 50 });
+    const marker = { id: 1, user: { id: 42 }, body: '<!-- software-factory issue-action-effect=effect-1 -->' };
+    const recovering = adapter([
+      Response.json(actionIssue), Response.json([marker]),
+    ]);
+    await expect(recovering.client.reconcileIssueAction(effect)).resolves.toEqual({
+      state: 'duplicate_comment_confirmed',
+    });
+
+    const staged = { ...effect, stage: 'duplicate_comment_confirmed' as const };
+    const partial = adapter([
+      Response.json({ ...actionIssue, updated_at: '2026-11-27T02:00:00Z' }),
+      Response.json([marker]),
+      Response.json({ ...actionIssue, state: 'closed', state_reason: 'duplicate' }),
+    ]);
+    await partial.client.applyIssueAction(staged);
+    expect(partial.fetcher).toHaveBeenCalledTimes(3);
+    expect(partial.fetcher.mock.calls.map(([, request]) => request?.method ?? 'GET'))
+      .toEqual(['GET', 'GET', 'PATCH']);
   });
 
 it('uses project WIQL and state categories instead of localized Azure Boards state names', async () => {

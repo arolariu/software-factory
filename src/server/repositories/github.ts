@@ -129,6 +129,15 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
 
   const markerFor = (id: string) => `<!-- software-factory issue-action-effect=${id} -->`;
 
+  async function readIssueActionCapability() {
+    const { items, complete } = await rest.paginate('/user/installations', { maxPages: 10, key: 'installations' });
+    const installations = payload(Type.Array(installation), items);
+    const matching = installations.find(({ account }) => String(account.id) === connection.scope);
+    if (matching?.permissions?.issues === 'write') return { available: true } as const;
+    if (!complete && matching === undefined) throw new ApiFailure('ACCESS_UNVERIFIED');
+    return issueActionUnavailable;
+  }
+
   async function ensureStatusLabels() {
     const colors = { backlog: '6f42c1', todo: '1d76db', 'in-review': '0e8a16' };
     for (const [status, name] of Object.entries(issueStatusLabels)) {
@@ -179,7 +188,9 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
   return {
     async issues() {
       const rows = await paged(`${git}/issues?state=all`).catch(listFailure);
-      return rows.filter((entry) => !entry['pull_request']).map(issueRow);
+      const issues = rows.filter((entry) => !entry['pull_request']).map(issueRow);
+      const capability = await readIssueActionCapability();
+      return issues.map((issue) => ({ ...issue, triage: capability }));
     },
     async pullRequests() {
       return (await paged(`${git}/pulls?state=all`).catch(listFailure)).map(pullRow);
@@ -227,15 +238,23 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
         throw error;
       }
     },
-    async issueActionCapability() {
-      const { items, complete } = await rest.paginate('/user/installations', { maxPages: 10, key: 'installations' });
-      const installations = payload(Type.Array(installation), items);
-      const matching = installations.find(({ account }) => String(account.id) === connection.scope);
-      if (matching?.permissions?.issues === 'write') return { available: true };
-      if (!complete && matching === undefined) throw new ApiFailure('ACCESS_UNVERIFIED');
-      return issueActionUnavailable;
-    },
+    issueActionCapability: readIssueActionCapability,
     async applyIssueAction(effect) {
+      if (effect.stage === 'duplicate_comment_confirmed') {
+        if (effect.plan.kind !== 'close' || effect.plan.duplicateOf === null) throw new ApiFailure('PROVIDER_ERROR');
+        const issue = await actionIssue(effect.issueKey);
+        const comments = await issueCommentState(issue.number, markerFor(effect.id), effect.reservedAt);
+        if (!comments.found) throw new ApiFailure('PROVIDER_ERROR');
+        if (issue.state === 'closed') {
+          if (issue.state_reason !== effect.plan.reason) throw new ApiFailure('PROVIDER_ERROR');
+          return { providerRef: `${issue.id}#${issue.number}`, issue: actionIssueRow(issue) };
+        }
+        const updated = payload(issueActionDetail, (await rest.request('PATCH', `${repo}/issues/${effect.issueKey}`, {
+          body: { state: 'closed', state_reason: effect.plan.reason },
+        })).data);
+        if (updated.pull_request) throw new ApiFailure('PROVIDER_ERROR');
+        return { providerRef: `${updated.id}#${updated.number}`, issue: actionIssueRow(updated) };
+      }
       let issue = await actionIssue(effect.issueKey);
       assertRevision(effect, issue);
       let updated: Static<typeof issueActionDetail>;
@@ -290,6 +309,7 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       }
       const comments = await issueCommentState(issue.number, markerFor(effect.id), effect.reservedAt);
       if (comments.found && closed) return { state: 'confirmed', providerRef: `${issue.id}#${issue.number}` };
+      if (comments.found && issue.state === 'open') return { state: 'duplicate_comment_confirmed' };
       if (comments.found || !comments.complete) return { state: 'unknown' };
       return { state: issue.updated_at === effect.expectedRevision ? 'absent' as const : 'unknown' as const };
     },

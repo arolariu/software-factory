@@ -7,13 +7,13 @@ import type { RepositoryIssueEffect, RepositoryProvider } from './provider.js';
 type EffectRow = {
   id: string; connection_id: string; request_id: string; connection_generation: number; issue_key: string;
   expected_revision: string; plan_json: string; state: RepositoryIssueEffect['state']; provider_ref: string | null;
-  problem_code: string | null; attempts: number; reserved_at: number; updated_at: number;
+  stage: RepositoryIssueEffect['stage']; problem_code: string | null; attempts: number; reserved_at: number; updated_at: number;
 };
 
 const toEffect = (row: EffectRow): RepositoryIssueEffect => ({
   id: row.id, connectionId: row.connection_id, requestId: row.request_id,
   connectionGeneration: row.connection_generation, issueKey: row.issue_key, expectedRevision: row.expected_revision,
-  plan: JSON.parse(row.plan_json) as IssueActionPlan, state: row.state, providerRef: row.provider_ref,
+  plan: JSON.parse(row.plan_json) as IssueActionPlan, state: row.state, stage: row.stage, providerRef: row.provider_ref,
   problemCode: row.problem_code, reservedAt: row.reserved_at, updatedAt: row.updated_at,
 });
 
@@ -43,6 +43,9 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
     SET state='uncertain',problem_code=?,updated_at=? WHERE id=? AND state='in_flight'`);
   const release = db.prepare(`UPDATE repository_issue_effects
     SET state='reserved',problem_code=NULL,updated_at=? WHERE id=? AND state='uncertain'`);
+  const markDuplicateComment = db.prepare(`UPDATE repository_issue_effects
+    SET state='reserved',stage='duplicate_comment_confirmed',problem_code=NULL,updated_at=?
+    WHERE id=? AND state='uncertain'`);
   const interrupted = db.prepare(`UPDATE repository_issue_effects
     SET state='uncertain',problem_code='PROVIDER_ERROR',updated_at=? WHERE state='in_flight'`);
 
@@ -71,7 +74,8 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
     return effect;
   }).immediate;
 
-  function assertReplay(effect: RepositoryIssueEffect, input: Parameters<typeof reserve>[0]) {
+  type EffectInput = Parameters<typeof reserve>[0];
+  function assertReplay(effect: Pick<RepositoryIssueEffect, 'connectionGeneration' | 'issueKey' | 'expectedRevision' | 'plan'>, input: EffectInput) {
     if (effect.connectionGeneration !== input.connectionGeneration || effect.issueKey !== input.issueKey ||
       effect.expectedRevision !== input.expectedRevision || JSON.stringify(effect.plan) !== JSON.stringify(input.plan)) {
       throw new ApiFailure('REQUEST_ID_REUSED');
@@ -84,43 +88,68 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
       settleConfirmed.run(result.providerRef, now(), effect.id);
       return read(effect.id) as RepositoryIssueEffect;
     }
-    if (result.state === 'absent') release.run(now(), effect.id);
+    if (result.state === 'duplicate_comment_confirmed') markDuplicateComment.run(now(), effect.id);
+    else if (result.state === 'absent') release.run(now(), effect.id);
     return read(effect.id) as RepositoryIssueEffect;
   }
+
+  const inFlight = new Map<string, { input: EffectInput; promise: Promise<RepositoryIssueEffect> }>();
+  const performNow = async (provider: RepositoryProvider, input: EffectInput) => {
+    const prior = find(input.connectionId, input.requestId);
+    if (prior) assertReplay(prior, input);
+    if (prior?.state === 'confirmed') return prior;
+    if (prior?.state === 'uncertain') {
+      const reconciled = await reconcile(provider, prior);
+      if (reconciled.stage !== 'duplicate_comment_confirmed') return reconciled;
+    }
+    if (prior?.state === 'failed') throw new ApiFailure(prior.problemCode === 'RATE_LIMITED' ? 'RATE_LIMITED' :
+      refused.has(prior.problemCode ?? '') ? prior.problemCode as ApiFailure['code'] : 'PROVIDER_ERROR');
+    if (prior?.state === 'in_flight') throw new ApiFailure('PROVIDER_ERROR');
+    const capability = await provider.issueActionCapability();
+    if (!capability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const effect = reserve(input);
+    const begun = begin.get(now(), effect.id);
+    if (!begun) throw new ApiFailure('PROVIDER_ERROR');
+    const active = toEffect(begun);
+    try {
+      const result = await provider.applyIssueAction(active);
+      confirm.run(result.providerRef, now(), active.id);
+      return read(active.id) as RepositoryIssueEffect;
+    } catch (error) {
+      const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
+      if (code === 'RATE_LIMITED') {
+        uncertain.run(code, now(), active.id);
+        return read(active.id) as RepositoryIssueEffect;
+      }
+      if (refused.has(code) && active.stage !== 'duplicate_comment_confirmed') {
+        fail.run(code, now(), active.id);
+        if (error instanceof ApiFailure) throw error;
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      uncertain.run(code, now(), active.id);
+      return read(active.id) as RepositoryIssueEffect;
+    }
+  };
 
   return {
     reserve,
     find,
-    async perform(provider: RepositoryProvider, input: Parameters<typeof reserve>[0]) {
-      const prior = find(input.connectionId, input.requestId);
-      if (prior) assertReplay(prior, input);
-      if (prior?.state === 'confirmed') return prior;
-      if (prior?.state === 'uncertain') return reconcile(provider, prior);
-      if (prior?.state === 'failed') throw new ApiFailure(prior.problemCode === 'RATE_LIMITED' ? 'RATE_LIMITED' :
-        refused.has(prior.problemCode ?? '') ? prior.problemCode as ApiFailure['code'] : 'PROVIDER_ERROR');
-      const capability = await provider.issueActionCapability();
-      if (!capability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const effect = reserve(input);
-      const begun = begin.get(now(), effect.id);
-      if (!begun) return effect;
-      const active = toEffect(begun);
+    async perform(provider: RepositoryProvider, input: EffectInput) {
+      const key = JSON.stringify([input.connectionId, input.requestId]);
+      const existing = inFlight.get(key);
+      if (existing) {
+        assertReplay({
+          connectionGeneration: existing.input.connectionGeneration, issueKey: existing.input.issueKey,
+          expectedRevision: existing.input.expectedRevision, plan: existing.input.plan,
+        }, input);
+        return existing.promise;
+      }
+      const promise = performNow(provider, input);
+      inFlight.set(key, { input, promise });
       try {
-        const result = await provider.applyIssueAction(active);
-        confirm.run(result.providerRef, now(), active.id);
-        return read(active.id) as RepositoryIssueEffect;
-      } catch (error) {
-        const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
-        if (code === 'RATE_LIMITED') {
-          uncertain.run(code, now(), active.id);
-          return read(active.id) as RepositoryIssueEffect;
-        }
-        if (refused.has(code)) {
-          fail.run(code, now(), active.id);
-          if (error instanceof ApiFailure) throw error;
-          throw new ApiFailure('PROVIDER_ERROR');
-        }
-        uncertain.run(code, now(), active.id);
-        return read(active.id) as RepositoryIssueEffect;
+        return await promise;
+      } finally {
+        if (inFlight.get(key)?.promise === promise) inFlight.delete(key);
       }
     },
     reconcile,

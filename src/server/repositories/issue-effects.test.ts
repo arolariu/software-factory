@@ -143,3 +143,75 @@ it('marks a rate-limited write uncertain and reconciles before it can be repeate
       .toEqual({ attempts: 1 });
   } finally { db.close(); }
 });
+
+it('persists a confirmed duplicate-comment stage and retries only the missing close', async () => {
+  const { db, effects, provider } = fixture();
+  try {
+    const duplicate = planIssueAction('duplicate-of', '99', '#50');
+    if (!duplicate.valid) throw new Error('fixture action is invalid');
+    const duplicateInput = { ...input(), plan: duplicate.plan };
+    provider.applyIssueAction
+      .mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'))
+      .mockResolvedValueOnce({ providerRef: '999#99', issue: row });
+    provider.reconcileIssueAction.mockResolvedValueOnce({ state: 'duplicate_comment_confirmed' });
+
+    expect(await effects.perform(provider, duplicateInput)).toMatchObject({ state: 'uncertain' });
+    expect(await effects.perform(provider, duplicateInput)).toMatchObject({ state: 'confirmed' });
+    expect(provider.applyIssueAction).toHaveBeenCalledTimes(2);
+    expect(provider.applyIssueAction.mock.calls[1]?.[0]).toMatchObject({
+      stage: 'duplicate_comment_confirmed',
+    });
+    expect(effects.find('connection', 'request-1')).toMatchObject({
+      stage: 'duplicate_comment_confirmed', state: 'confirmed',
+    });
+  } finally { db.close(); }
+});
+
+it('keeps a refused recovery close retryable with its durable comment stage', async () => {
+  const { db, effects, provider } = fixture();
+  try {
+    const duplicate = planIssueAction('duplicate-of', '99', '#50');
+    if (!duplicate.valid) throw new Error('fixture action is invalid');
+    const duplicateInput = { ...input(), plan: duplicate.plan };
+    provider.applyIssueAction
+      .mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'))
+      .mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+    provider.reconcileIssueAction.mockResolvedValue({ state: 'duplicate_comment_confirmed' });
+
+    await effects.perform(provider, duplicateInput);
+    expect(await effects.perform(provider, duplicateInput)).toMatchObject({
+      state: 'uncertain', problemCode: 'ACCESS_DENIED', stage: 'duplicate_comment_confirmed',
+    });
+    expect(provider.applyIssueAction.mock.calls[1]?.[0]).toMatchObject({
+      stage: 'duplicate_comment_confirmed',
+    });
+  } finally { db.close(); }
+});
+
+it('coalesces concurrent submissions with the same request id onto one provider write', async () => {
+  const { db, effects, provider } = fixture();
+  try {
+    let release: (() => void) | undefined;
+    provider.applyIssueAction.mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ providerRef: '999#99', issue: row });
+    }));
+    const first = effects.perform(provider, input());
+    const second = effects.perform(provider, input());
+    await vi.waitFor(() => expect(provider.applyIssueAction).toHaveBeenCalledTimes(1));
+    release?.();
+    const [one, two] = await Promise.all([first, second]);
+    expect(one).toEqual(two);
+    expect(one).toMatchObject({ state: 'confirmed' });
+    expect(provider.issueActionCapability).toHaveBeenCalledTimes(1);
+  } finally { db.close(); }
+});
+
+it('never returns a persisted in-flight row as a completed action receipt', async () => {
+  const { db, effects, provider } = fixture();
+  try {
+    const reserved = effects.reserve(input());
+    db.prepare(`UPDATE repository_issue_effects SET state='in_flight',attempts=1 WHERE id=?`).run(reserved.id);
+    await expect(effects.perform(provider, input())).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(provider.applyIssueAction).not.toHaveBeenCalled();
+  } finally { db.close(); }
+});
