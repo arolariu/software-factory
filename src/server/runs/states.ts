@@ -30,10 +30,10 @@ export function deriveWorkingState(pieces: readonly PieceRecord[]):
   'working' | 'waiting_for_merge' | 'ready_for_review' | 'completed' | 'needs_attention' {
   const stateOf = new Map(pieces.map(({ pieceId, state }) => [pieceId, state]));
   const waitsOnlyForMerges = ({ state, blocker, dependsOn }: PieceRecord) => {
-    const unmerged = dependsOn.filter((id) => stateOf.get(id) !== 'merged');
+    const unmerged = dependsOn.filter((id) => stateOf.get(id) !== 'merged' && stateOf.get(id) !== 'skipped');
     return state === 'blocked' && blocker === null && unmerged.length > 0 && unmerged.every((id) => stateOf.get(id) === 'ready');
   };
-  const remaining = pieces.filter(({ state }) => state !== 'merged' && state !== 'closed');
+  const remaining = pieces.filter(({ state }) => state !== 'merged' && state !== 'closed' && state !== 'skipped');
   if (remaining.length === 0) return 'completed';
   if (remaining.every(({ state }) => state === 'ready')) return 'ready_for_review';
   if (remaining.some(({ state, blocker }) => progressing.has(state) && blocker === null)) return 'working';
@@ -61,16 +61,19 @@ export function runActions(input: { run: RunRecord; revisions: readonly Revision
 }
 
 export function pieceActions(input: { run: RunRecord; piece: PieceRecord; implementerActive: boolean; reviewerActive: boolean }):
-  Record<'retryPiece' | 'retryReview', Availability> {
+  Record<'retryPiece' | 'retryReview' | 'skipPiece', Availability> {
   const { run, piece, implementerActive, reviewerActive } = input;
   const halted = haltReason(run.state);
   const pullClosed = pullClosedReason(run);
   const retryable = piece.state === 'failed' || piece.state === 'closed' || piece.blocker === 'implementer_failed' ||
     piece.blocker === 'prerequisite_closed';
+  const skippable = retryable || piece.blocker === 'reviewer_failed' || piece.blocker === 'effect_uncertain';
   return {
     retryPiece: availability(halted, pullClosed, check(!implementerActive, 'SESSION_ACTIVE'), check(retryable, 'NOT_NEEDED')),
     retryReview: availability(halted, pullClosed, check(!reviewerActive, 'SESSION_ACTIVE'),
       check(piece.blocker === 'reviewer_failed', 'NOT_NEEDED')),
+    skipPiece: availability(halted, pullClosed, check(!implementerActive && !reviewerActive, 'SESSION_ACTIVE'),
+      check(skippable, 'NOT_NEEDED')),
   };
 }
 

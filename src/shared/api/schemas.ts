@@ -74,7 +74,7 @@ const workMode = names('github_managed', 'factory_managed');
 const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review',
   'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed');
 const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged', 'closed', 'failed',
-  'needs_recovery'] as const;
+  'needs_recovery', 'skipped'] as const;
 const pieceState = names(...pieceStates);
 const pieceBlocker = names('implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
   'prerequisite_closed', 'workflow_approval', 'deployment_approval');
@@ -389,7 +389,7 @@ export const ApiSchemas = {
       note: nullable(text),
       // The piece's pull requests that were closed without merging, oldest first; a replacement closes the same sub-issue.
       previousPrs: Type.Array(object({ number: count, url })),
-      actions: object({ retryPiece: availability, retryReview: availability }),
+      actions: object({ retryPiece: availability, retryReview: availability, skipPiece: Type.Optional(availability) }),
     })),
     sessions: Type.Array(object({
       id, sessionId: Type.Optional(nullable(nonempty)), role: sessionRole, pieceId: nullable(id), model: modelName,
@@ -409,7 +409,12 @@ export const ApiSchemas = {
   ]),
   runAction: Type.Union([
     object({ requestId: id, action: names('retry_planning', 'recheck') }),
-    object({ requestId: id, action: names('retry_review', 'retry_piece'), pieceId: id }),
+    object({ requestId: id, action: Type.Literal('retry_review'), pieceId: id }),
+    object({
+      requestId: id, action: Type.Literal('retry_piece'), pieceId: id,
+      guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
+    }),
+    object({ requestId: id, action: Type.Literal('skip_piece'), pieceId: id }),
   ]),
   mergeRun: object({ requestId: id, method: Type.Enum(['squash', 'merge', 'rebase']), expectedHeadSha: nonempty }),
   runPull: object({

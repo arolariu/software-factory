@@ -6,7 +6,7 @@ const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord =
   runId: 'run-1', pieceId, ordinal: 1, title: `Piece ${pieceId}`, scope: 'Scope', acceptanceChecks: ['Tests pass'], dependsOn: [],
   state: 'filed', blocker: null, issueNumber: null, issueId: null, issueUrl: null, prNumber: null, prUrl: null, headSha: null,
   headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
-  assignedAt: null, attempts: 0, updatedAt: 0, ...patch,
+  assignedAt: null, attempts: 0, retryGuidance: null, updatedAt: 0, ...patch,
 });
 const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   id: 'run-1', requesterId: 'user-1', connectionId: 'conn-1', repoId: 'repo-1', identityId: 'identity-1', connectionGeneration: 1,
@@ -152,9 +152,9 @@ it('offers only Stop on a closed pull request', () => {
     approve: undecided, requestChanges: undecided, reject: undecided, retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' },
     recheck: closed, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
   });
-  expect(pieceActions({ run: held, piece: failedFix, ...idle })).toEqual({ retryPiece: closed, retryReview: closed });
+  expect(pieceActions({ run: held, piece: failedFix, ...idle })).toEqual({ retryPiece: closed, retryReview: closed, skipPiece: closed });
   expect(pieceActions({ run: held, piece: failedReviewer, ...idle, implementerActive: true, reviewerActive: true }))
-    .toEqual({ retryPiece: closed, retryReview: closed });
+    .toEqual({ retryPiece: closed, retryReview: closed, skipPiece: closed });
 });
 
 it.each([

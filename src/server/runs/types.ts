@@ -6,7 +6,7 @@ export const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 
 export type RunState = (typeof runStates)[number];
 export const terminalRunStates = ['completed', 'rejected', 'stopped', 'failed'] as const satisfies readonly RunState[];
 export const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged',
-  'closed', 'failed', 'needs_recovery'] as const;
+  'closed', 'failed', 'needs_recovery', 'skipped'] as const;
 export type PieceState = (typeof pieceStates)[number];
 export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
   'prerequisite_closed', 'workflow_approval', 'deployment_approval'] as const;
@@ -49,7 +49,8 @@ export interface PieceRecord {
   dependsOn: string[]; state: PieceState; blocker: PieceBlocker | null; issueNumber: number | null; issueId: string | null;
   issueUrl: string | null; prNumber: number | null; prUrl: string | null; headSha: string | null; headRef: string | null;
   roundsUsed: number; openFindings: number | null; checks: ChecksState | null; checksPassed: number | null;
-  checksTotal: number | null; checksWaitStartedAt: number | null; assignedAt: number | null; attempts: number; updatedAt: number;
+  checksTotal: number | null; checksWaitStartedAt: number | null; assignedAt: number | null; attempts: number;
+  retryGuidance: string | null; updatedAt: number;
 }
 // readMarker is the session task's updatedAt when a read last found its pending turn pending; turnEndedAt is when the factory
 // first saw that turn end. Both belong to the pending turn and are cleared when the session is sent a new one.

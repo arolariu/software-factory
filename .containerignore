@@ -55,6 +55,7 @@ src/server/persistence/**
 !src/server/persistence/011-team-runs.sql
 !src/server/persistence/012-capability-stores.sql
 !src/server/persistence/013-run-merge-effect.sql
+!src/server/persistence/014-piece-retry-guidance-and-skip.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -340,6 +341,9 @@ src/web/format/**
 !src/web/format/clock.svelte.ts
 !src/web/format/units.ts
 !src/web/format/units.test.ts
+!src/web/format/MermaidDiagram.svelte
+!src/web/format/MarkdownPreview.svelte
+!src/web/format/MarkdownPreview.test.ts
 !src/web/status/
 src/web/status/**
 !src/web/status/families.ts

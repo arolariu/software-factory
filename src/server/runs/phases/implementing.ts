@@ -3,7 +3,7 @@ import type { ImplementerObservation, Phase, PhaseContext } from '../phase.js';
 import { startablePieces } from '../scheduler.js';
 import type { PieceRecord, PieceState, RoundRecord, SessionRole, Verdict } from '../types.js';
 
-const settled = new Set<PieceState>(['merged', 'closed']);
+const settled = new Set<PieceState>(['merged', 'closed', 'skipped']);
 const observable = new Set<PieceState>(['implementing', 'revising']);
 
 // Retires the piece's active sessions in these roles, which have nothing left to do for it. Retry piece waits until its
@@ -49,8 +49,8 @@ async function settle(ctx: PhaseContext): Promise<void> {
 function unblock(ctx: PhaseContext): void {
   const { run, store } = ctx;
   const pieces = store.pieces(run.id);
-  const merged = new Set(pieces.filter(({ state }) => state === 'merged').map(({ pieceId }) => pieceId));
-  for (const piece of pieces.filter(({ state, dependsOn }) => state === 'blocked' && dependsOn.every((id) => merged.has(id)))) {
+  const satisfied = new Set(pieces.filter(({ state }) => state === 'merged' || state === 'skipped').map(({ pieceId }) => pieceId));
+  for (const piece of pieces.filter(({ state, dependsOn }) => state === 'blocked' && dependsOn.every((id) => satisfied.has(id)))) {
     store.updatePiece(run.id, piece.pieceId, { state: 'filed' });
   }
 }

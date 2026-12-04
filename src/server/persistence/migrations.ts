@@ -22,6 +22,7 @@ const migrations: readonly Migration[] = [
   { version: 11, sql: readMigration('./011-team-runs.sql') },
   { version: 12, sql: readMigration('./012-capability-stores.sql') },
   { version: 13, sql: readMigration('./013-run-merge-effect.sql') },
+  { version: 14, sql: readMigration('./014-piece-retry-guidance-and-skip.sql') },
 ];
 
 const requiredTables = [
@@ -64,7 +65,17 @@ export function migrate(db: SQLite.Database, steps = migrations): void {
   const apply = db.transaction(({ version: next, sql }: Migration) => {
     if (version() >= next) return;
     db.exec(sql);
+    const fkErrors = db.pragma('foreign_key_check') as unknown[];
+    if (fkErrors.length > 0) throw new Error('Migration violated foreign key constraints.');
     db.pragma(`user_version = ${next}`);
   });
-  for (const step of steps.slice(version())) apply.immediate(step);
+  const pending = steps.slice(version());
+  if (pending.length === 0) return;
+  const fkEnabled = db.pragma('foreign_keys', { simple: true }) === 1;
+  if (fkEnabled) db.pragma('foreign_keys = OFF');
+  try {
+    for (const step of pending) apply.immediate(step);
+  } finally {
+    if (fkEnabled) db.pragma('foreign_keys = ON');
+  }
 }
