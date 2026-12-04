@@ -190,11 +190,11 @@ The manifest rows are:
 
 - [ ] **Step 5: Implement the platform-neutral state machine**
 
-  In `lib.rs`, check for `credentials.sqlite`, load through the selected store, create a 32-byte random key only for a genuinely new data set, and publish once. Map unavailable secure stores to actionable `io::Error` values without including secret bytes or provider messages.
+  In `lib.rs`, check for `credentials.sqlite`, then hold the private data directory's persistent `desktop-vault-key.lock` across store load/create/publish. Create a 32-byte random key only for a genuinely new data set and publish once; this lock makes the `create_if_absent` guarantee inter-process rather than an assumption about the supervisor. Map unavailable secure stores to actionable `io::Error` values without including secret bytes or provider messages.
 
 - [ ] **Step 6: Verify generic and platform behavior**
 
-  Run `cargo test --locked --manifest-path src-tauri/vault-key/Cargo.toml`. On Windows, also run the existing DPAPI tests. On Linux/macOS, run the native key-store test only inside the isolated runner keyring session.
+  Run `cargo test --locked --manifest-path src-tauri/vault-key/Cargo.toml`. On Windows, also run the existing DPAPI tests. Add one ignored native Unix keyring test that the Linux/macOS smoke environment runs with `--include-ignored` inside its isolated Secret Service/Keychain session.
 
   Expected: all generic and available platform tests pass; an existing vault is never changed when its key is absent.
 
