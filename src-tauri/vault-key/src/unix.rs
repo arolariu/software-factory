@@ -1,4 +1,4 @@
-use std::{io, os::unix::ffi::OsStrExt, sync::Mutex};
+use std::{io, os::unix::ffi::OsStrExt};
 
 use keyring::{Entry, Error as KeyringError};
 use sha2::{Digest, Sha256};
@@ -9,7 +9,6 @@ use crate::{
 };
 
 const SERVICE: &str = "dev.arolariu.softwarefactory.desktop-vault";
-static CREATE_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) struct UnixKeyStore;
 
@@ -25,6 +24,11 @@ fn account(identity: &KeyIdentity) -> String {
 
 fn entry(identity: &KeyIdentity) -> io::Result<Entry> {
     Entry::new(SERVICE, &account(identity)).map_err(|_| unavailable_store_error())
+}
+
+#[cfg(test)]
+pub(crate) fn entry_for_test(identity: &KeyIdentity) -> io::Result<Entry> {
+    entry(identity)
 }
 
 #[cfg(target_os = "linux")]
@@ -49,9 +53,6 @@ impl KeyStore for UnixKeyStore {
     }
 
     fn create_if_absent(&self, identity: &KeyIdentity, key: &VaultKey) -> io::Result<VaultKey> {
-        let _guard = CREATE_LOCK
-            .lock()
-            .map_err(|_| io::Error::other("The desktop vault key store is unavailable."))?;
         if let Some(existing) = self.load(identity)? {
             return Ok(existing);
         }

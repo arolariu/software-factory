@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs::{self, OpenOptions, TryLockError},
     io::ErrorKind,
     sync::{Arc, Barrier},
 };
@@ -7,9 +7,47 @@ use std::{
 use tempfile::tempdir;
 
 use super::{
-    key_store::{InMemoryKeyStore, KeyIdentity},
+    VaultKey,
+    key_store::{InMemoryKeyStore, KeyIdentity, KeyStore},
     load_or_initialize_with,
 };
+
+struct LockObservingStore;
+
+impl LockObservingStore {
+    fn assert_lock_is_held(identity: &KeyIdentity) {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(identity.data_dir().join("desktop-vault-key.lock"))
+            .unwrap();
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) => {}
+            Ok(()) => {
+                panic!("secure-store access occurred without holding the vault-key file lock")
+            }
+            Err(TryLockError::Error(error)) => {
+                panic!("could not probe the vault-key file lock: {error}")
+            }
+        }
+    }
+}
+
+impl KeyStore for LockObservingStore {
+    fn load(&self, identity: &KeyIdentity) -> std::io::Result<Option<VaultKey>> {
+        Self::assert_lock_is_held(identity);
+        Ok(None)
+    }
+
+    fn create_if_absent(
+        &self,
+        identity: &KeyIdentity,
+        key: &VaultKey,
+    ) -> std::io::Result<VaultKey> {
+        Self::assert_lock_is_held(identity);
+        Ok(key.clone())
+    }
+}
 
 #[test]
 fn creates_and_reopens_one_key() {
@@ -23,6 +61,21 @@ fn creates_and_reopens_one_key() {
 
     assert_eq!(first.as_slice(), reopened.as_slice());
     assert_eq!(reopened_store.entry_count(), 1);
+}
+
+#[test]
+fn secure_store_access_holds_the_cross_process_lock() {
+    let data = tempdir().unwrap();
+
+    load_or_initialize_with(&LockObservingStore, data.path()).unwrap();
+
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data.path().join("desktop-vault-key.lock"))
+        .unwrap();
+    file.try_lock()
+        .expect("the vault-key file lock must be released after publication");
 }
 
 #[test]
@@ -80,6 +133,60 @@ fn concurrent_initialization_returns_one_key() {
     assert_eq!(store.entry_count(), 1);
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix {
+    use keyring::{Entry, Error as KeyringError};
+
+    use super::*;
+    use crate::unix::{UnixKeyStore, entry_for_test};
+
+    struct CredentialCleanup {
+        entry: Option<Entry>,
+    }
+
+    impl CredentialCleanup {
+        fn new(entry: Entry) -> Self {
+            Self { entry: Some(entry) }
+        }
+
+        fn delete(&mut self) -> Result<(), KeyringError> {
+            if let Some(entry) = &self.entry {
+                entry.delete_credential()?;
+            }
+            self.entry = None;
+            Ok(())
+        }
+    }
+
+    impl Drop for CredentialCleanup {
+        fn drop(&mut self) {
+            if let Some(entry) = &self.entry {
+                let _ = entry.delete_credential();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated native Secret Service or Keychain session"]
+    fn native_keyring_creates_reloads_and_cleans_up() {
+        let data = tempdir().unwrap();
+        let identity = KeyIdentity::from_data_dir(data.path()).unwrap();
+        let entry = entry_for_test(&identity).unwrap();
+        let mut cleanup = CredentialCleanup::new(entry);
+
+        let created = load_or_initialize_with(&UnixKeyStore, data.path()).unwrap();
+        fs::write(data.path().join("credentials.sqlite"), b"vault").unwrap();
+        let reloaded = load_or_initialize_with(&UnixKeyStore, data.path()).unwrap();
+
+        assert_eq!(created.as_slice(), reloaded.as_slice());
+        cleanup.delete().unwrap();
+        assert!(matches!(
+            entry_for_test(&identity).unwrap().get_secret(),
+            Err(KeyringError::NoEntry)
+        ));
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -135,6 +242,17 @@ mod windows {
         barrier.wait();
         let key = load_or_initialize(data.path()).unwrap();
         assert_eq!(key.as_slice(), peer.join().unwrap().as_slice());
-        assert_eq!(fs::read_dir(data.path()).unwrap().count(), 1);
+        let mut files: Vec<_> = fs::read_dir(data.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                std::ffi::OsString::from("desktop-vault-key.lock"),
+                std::ffi::OsString::from(KEY_FILE),
+            ]
+        );
     }
 }

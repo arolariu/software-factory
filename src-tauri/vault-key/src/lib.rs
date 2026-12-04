@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs::{self, File, OpenOptions},
     io::{self, ErrorKind},
     path::Path,
 };
@@ -17,9 +17,9 @@ mod windows;
 
 pub type VaultKey = Zeroizing<[u8; 32]>;
 
+const LOCK_FILE: &str = "desktop-vault-key.lock";
+
 /// Loads the platform-protected key from the canonical application data directory.
-///
-/// The caller must own the single-instance lock before accessing the credential vault.
 pub fn load_or_initialize(data_dir: &Path) -> io::Result<VaultKey> {
     #[cfg(windows)]
     {
@@ -43,6 +43,7 @@ pub fn load_or_initialize(data_dir: &Path) -> io::Result<VaultKey> {
 
 fn load_or_initialize_with(store: &impl KeyStore, data_dir: &Path) -> io::Result<VaultKey> {
     let identity = KeyIdentity::from_data_dir(data_dir)?;
+    let _lock_file = acquire_publication_lock(identity.data_dir())?;
     if let Some(key) = store.load(&identity)? {
         return Ok(key);
     }
@@ -62,6 +63,17 @@ fn load_or_initialize_with(store: &impl KeyStore, data_dir: &Path) -> io::Result
     getrandom::fill(key.as_mut_slice())
         .map_err(|_| io::Error::other("Could not generate a desktop vault key."))?;
     store.create_if_absent(&identity, &key)
+}
+
+fn acquire_publication_lock(data_dir: &Path) -> io::Result<File> {
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data_dir.join(LOCK_FILE))?;
+    lock_file.lock()?;
+    Ok(lock_file)
 }
 
 #[cfg(test)]
