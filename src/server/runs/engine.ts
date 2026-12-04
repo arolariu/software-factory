@@ -6,6 +6,7 @@ import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
 import { githubPieces } from './github-managed/pieces.js';
+import { githubConflicts } from './github-managed/conflicts.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
@@ -22,7 +23,8 @@ import { createWorkMode } from './work-modes.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
-type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces' | 'githubWatch';
+type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces'
+  | 'githubConflicts' | 'githubWatch';
 // An opened run's context, and whether opening it already settled its effects (after a reconnect).
 type Opened = { ctx: PhaseContext; settled: boolean };
 const workingStates: readonly RunState[] = ['working', 'waiting_for_merge', 'ready_for_review'];
@@ -75,16 +77,18 @@ export function createRunEngine(deps: {
   recoverInterrupted(): void;
 } {
   const {
-    store, effects, access, workModes = () => createWorkMode(), offered = () => true,
+    store, effects, access, workModes = (mode) => createWorkMode(mode), offered = () => true,
     requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
   } = deps;
-  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubWatch, ...deps.phases };
+  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubConflicts, githubWatch,
+    ...deps.phases };
   const runner = createEffectsRunner({ effects, store, now });
   const phaseFor: Partial<Record<RunState, Phase>> = {
     planning: phases.planning, filing: phases.filing, working: work, waiting_for_merge: work, ready_for_review: work,
   };
   const githubPhaseFor: Partial<Record<RunState, Phase>> = {
     planning: phases.githubPlanning, awaiting_approval: phases.githubWatch, working: phases.githubPieces,
+    resolving_conflicts: phases.githubConflicts,
     ready_for_review: phases.githubWatch,
   };
   let running: Promise<void> | undefined;

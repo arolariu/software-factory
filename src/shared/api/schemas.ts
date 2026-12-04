@@ -314,7 +314,10 @@ export const ApiSchemas = {
       id: modelName, name: text, family: nonempty, supportedEfforts: Type.Array(nonempty), workModes: Type.Array(workMode),
     })) }),
     defaults: nullable(object({ workMode, planner: modelChoice, implementer: modelChoice, reviewer: modelChoice })),
-    limits: object({ maxPieces: count, maxParallel: count, maxPlanRevisions: count, maxReviewRounds: count }),
+    limits: object({
+      maxPieces: count, maxParallel: count, maxPlanRevisions: count, maxReviewRounds: count,
+      maxConflictAttempts: count, conflictStageMs: count,
+    }),
   }),
   startRun: object({ startRequestId: id, workItemKey: id, copilotAccountId: id, workMode,
     planner: Type.Optional(modelChoice), implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice) }),

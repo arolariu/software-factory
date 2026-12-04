@@ -86,6 +86,7 @@ it('computes run stages and pull statuses across lifecycle states', () => {
   expect(runStage({ state: 'working' }, [{ state: 'implementing' }])).toBe('build');
   expect(runStage({ state: 'working' }, [{ state: 'in_review' }])).toBe('review');
   expect(runStage({ state: 'ready_for_review' }, [])).toBe('merge');
+  expect(runStage({ state: 'resolving_conflicts' }, [])).toBe('merge');
   expect(runStage({ state: 'waiting_for_merge' }, [])).toBe('merge');
   expect(runStage({ state: 'needs_attention' }, [])).toBe('held');
   expect(runStage({ state: 'completed' }, [])).toBe('done');

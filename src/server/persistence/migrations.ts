@@ -23,6 +23,7 @@ const migrations: readonly Migration[] = [
   { version: 12, sql: readMigration('./012-capability-stores.sql') },
   { version: 13, sql: readMigration('./013-run-merge-effect.sql') },
   { version: 14, sql: readMigration('./014-piece-retry-guidance-and-skip.sql') },
+  { version: 15, sql: readMigration('./20261204204000-runs-conflict-stage.sql') },
 ];
 
 const requiredTables = [
@@ -33,7 +34,7 @@ const requiredTables = [
   'management_flows', 'management_flow_admission', 'management_settings', 'management_audit',
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
-  'run_review_rounds', 'run_effects', 'run_requests', 'run_activity',
+  'run_review_rounds', 'run_effects', 'run_requests', 'run_activity', 'run_conflict_stages',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
 ];

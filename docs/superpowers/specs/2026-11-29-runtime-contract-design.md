@@ -240,10 +240,12 @@ Transitions that `RunHost.transition` allows:
 - `planning` → `awaiting_approval`, `needs_attention`, `needs_recovery`.
 - `awaiting_approval` → `planning` (changes), `filing` or `working` (approved), `rejected`.
 - `filing` → `working`, `needs_recovery`.
-- `working` → `ready_for_review`, `waiting_for_merge`, `completed`, `needs_attention`, `needs_recovery`; `waiting_for_merge` → `working`, `ready_for_review`, `completed`.
+- `working` → `resolving_conflicts`, `waiting_for_merge`, `completed`, `needs_attention`, `needs_recovery`; `resolving_conflicts` → `ready_for_review` or `needs_attention`; `waiting_for_merge` → `working`, `ready_for_review`, `completed`.
 - `ready_for_review` → `completed` once every pull request is merged or closed, or `working` when a BYOC piece starts or on a retry. On GitHub-managed a merge completes the run from any phase (ADR 0012).
 - A `needs_*` state → another as the precedence changes, and back to the state the first blocker interrupted (`resume_state`, PR #22) when the last blocker closes; `needs_recovery` → `needs_attention` when the evidence shows a failure (`EFFECT_FAILED`).
 - `needs_attention` or `needs_recovery` → `queued`, `planning` or `working` on a retry, as the run engine spec's Retries allow; a BYOC run in `needs_recovery` with `RUNNER_LOST` changes runner only by the `session` target with `runnerId`, a move.
+
+Conflict resolution is a runtime capability. The engine performs one shared pre-merge stage and may branch only on the capability declaration, never on a runtime name. A clean PR records `skipped`; an unavailable or failed resolution cannot enter `ready_for_review`.
 
 ### Normalized run events
 

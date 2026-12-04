@@ -23,7 +23,8 @@ stateDiagram-v2
   working --> waiting_for_merge : every movable piece waits for a merge
   waiting_for_merge --> working : a blocking PR merged
   waiting_for_merge --> ready_for_review : nothing left to start
-  working --> ready_for_review : the work is ready for the owner
+  working --> resolving_conflicts : the work is ready; inspect mergeability
+  resolving_conflicts --> ready_for_review : no conflicts, or conflicts resolved
   ready_for_review --> working : a piece starts, or a retry
   working --> completed : every PR merged or closed
   ready_for_review --> completed : every PR merged or closed
@@ -37,6 +38,12 @@ stateDiagram-v2
   note right of queued
     Every run is created queued.
     GitHub-managed passes straight through.
+  end note
+  note right of resolving_conflicts
+    This optional pre-merge stage is shared by runtimes.
+    A clean pull request records a skipped outcome; a dirty
+    pull request runs only through a declared resolver capability.
+    A failure or timeout holds the run in needs_attention.
   end note
   note right of needs_auth
     Blocked on the owner. A blocker can open in any state
@@ -66,6 +73,7 @@ Which states each runtime reaches:
 | `planning`, `awaiting_approval` | Yes: the plan commit on the draft PR | No: no plan phase | Yes: the planner session |
 | `filing`, `waiting_for_merge` | No | No | Yes: pieces and their dependencies |
 | `working` | Yes, phases `implement` and `review` | Yes, phase `implement` | Yes, while any piece moves |
+| `resolving_conflicts` | Yes, before merge readiness | No current resolver capability | Capability-dependent |
 | `ready_for_review` | After the last review round, or a skipped review | Once the draft PR is open | Every piece ready, merged or closed, one ready |
 | `rejected` | Yes | No | Yes |
 | `needs_attention`, `needs_auth`, `needs_recovery`, `stopping`, `stopped`, `completed`, `failed` | Yes | Yes | Yes |

@@ -26,7 +26,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces' | 'githubWatch';
+type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces'
+  | 'githubConflicts' | 'githubWatch';
 const plan: Plan = {
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
@@ -63,6 +64,7 @@ function fixture(phases: Partial<Record<PhaseName, Phase>> = {}) {
     planning: vi.fn<Phase>(async () => {}), filing: vi.fn<Phase>(async () => {}),
     implementing: vi.fn<Phase>(async () => {}), reviewing: vi.fn<Phase>(async () => {}),
     githubPlanning: vi.fn<Phase>(async () => {}), githubPieces: vi.fn<Phase>(async () => {}),
+    githubConflicts: vi.fn<Phase>(async () => {}),
     githubWatch: vi.fn<Phase>(async () => {}), ...phases,
   };
   let ids = 0;
@@ -751,12 +753,16 @@ it('routes a GitHub-managed run to the GitHub phases by state', async () => {
   store.transition(factory.id, ['planning'], 'stopped');
   const gh = seedRun(db, store, { workMode: 'github_managed' });
 
-  const cases: { state: RunRecord['state']; code?: string; expected: 'githubPlanning' | 'githubPieces' | 'githubWatch' | null }[] = [
+  const cases: {
+    state: RunRecord['state']; code?: string;
+    expected: 'githubPlanning' | 'githubPieces' | 'githubConflicts' | 'githubWatch' | null;
+  }[] = [
     { state: 'planning', expected: 'githubPlanning' },
     { state: 'needs_attention', code: 'PLANNER_WAITING', expected: 'githubPlanning' },
     { state: 'awaiting_approval', expected: 'githubWatch' },
     { state: 'working', expected: 'githubPieces' },
     { state: 'needs_attention', code: 'PIECES_BLOCKED', expected: 'githubPieces' },
+    { state: 'resolving_conflicts', expected: 'githubConflicts' },
     { state: 'ready_for_review', expected: 'githubWatch' },
     { state: 'waiting_for_merge', expected: null },
   ];
@@ -767,7 +773,7 @@ it('routes a GitHub-managed run to the GitHub phases by state', async () => {
     for (const name of ['planning', 'filing', 'implementing', 'reviewing'] as const) {
       expect(phases[name]).not.toHaveBeenCalled();
     }
-    for (const name of ['githubPlanning', 'githubPieces', 'githubWatch'] as const) {
+    for (const name of ['githubPlanning', 'githubPieces', 'githubConflicts', 'githubWatch'] as const) {
       if (name === expected) expect(phases[name]).toHaveBeenCalledOnce();
       else expect(phases[name]).not.toHaveBeenCalled();
     }

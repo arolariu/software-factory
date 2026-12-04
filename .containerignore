@@ -56,6 +56,7 @@ src/server/persistence/**
 !src/server/persistence/012-capability-stores.sql
 !src/server/persistence/013-run-merge-effect.sql
 !src/server/persistence/014-piece-retry-guidance-and-skip.sql
+!src/server/persistence/20261204204000-runs-conflict-stage.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/

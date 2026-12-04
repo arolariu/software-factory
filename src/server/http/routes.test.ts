@@ -444,7 +444,10 @@ function runFixtures() {
     options: vi.fn(() => ({
       copilotAccountId: null, start: closed, workModes: { github_managed: closed, factory_managed: closed },
       models: { availability: closed, items: [] }, defaults: null,
-      limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
+      limits: {
+        maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+        maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+      },
     })),
     start: vi.fn((): ApiDto<'runAccepted'> => ({ runId: 'run:1', state: 'planning' })),
     list: vi.fn(() => ({ items: [runRow], nextCursor: null })),

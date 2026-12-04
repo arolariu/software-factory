@@ -714,6 +714,9 @@ it('moves on with a note when marking ready is refused', async () => {
   await tick();
   expect(current()).toMatchObject({ state: 'ready_for_review', attentionCode: null });
   const note = "Couldn't mark the pull request ready for review (ACCESS_DENIED). Mark it ready on GitHub.";
-  expect(notes()).toEqual([[note, null]]);
+  expect(notes()).toEqual([
+    ['Conflict resolution skipped: no merge conflicts', null],
+    [note, null],
+  ]);
   expect(ports.state.pulls[0]!.draft).toBe(true);
 });

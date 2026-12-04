@@ -117,7 +117,7 @@ export function runStage(run: Pick<RunRecord, 'state'>, pieces: readonly Pick<Pi
   if (isTerminal(run.state)) return 'done';
   if (run.state === 'planning' || run.state === 'filing') return 'plan';
   if (run.state === 'awaiting_approval') return 'approve';
-  if (run.state === 'ready_for_review' || run.state === 'waiting_for_merge') return 'merge';
+  if (run.state === 'resolving_conflicts' || run.state === 'ready_for_review' || run.state === 'waiting_for_merge') return 'merge';
   if (run.state === 'working') {
     const active = pieces.find(({ state }) => state === 'implementing' || state === 'in_review' || state === 'revising');
     return active?.state === 'in_review' ? 'review' : 'build';

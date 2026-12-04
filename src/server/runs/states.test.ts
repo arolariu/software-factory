@@ -15,6 +15,7 @@ const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   issueUrl: 'https://github.com/octo/app/issues/7', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null },
   implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, state: 'working', resumeState: null,
+  conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
   updatedAt: 0, ...patch,
 });

@@ -47,7 +47,8 @@ The store is SQLite in WAL mode with one writer (ADR 0004); PR #22's migration a
 | `filing` | `working` | Filing confirmed | — | `piece.filed` | — |
 | `working` | `waiting_for_merge` | Every movable piece waits for a merge | — | — | Opens `merge_needed` |
 | `waiting_for_merge` | `working`, `ready_for_review` | A blocking pull request merged; nothing left to start | — | `pr.state_changed` | Resolves or closes `merge_needed` |
-| `working` | `ready_for_review` | Work ready: last round or review skipped; pull request opened; every piece ready, merged or closed | — | — | — |
+| `working` | `resolving_conflicts` | Work ready: last round or review skipped; inspect the pull request before merge readiness | A supported pull request target and a runtime-declared conflict capability | `conflict_resolution.started` | — |
+| `resolving_conflicts` | `ready_for_review` | No conflicts (`skipped`) or conflicts resolved and revalidated | Mergeability is no longer conflicted; required checks pass | `conflict_resolution.settled` | — |
 | `ready_for_review` | `working` | A piece starts; a retry | — | — | — |
 | `working`, `waiting_for_merge`, `ready_for_review` | `completed` | Every pull request merged, or closed where the runtime counts that as done | GitHub-managed: from any phase on a merge (ADR 0012) | `pr.state_changed` | Closes all |
 | Unblocked, not `stopping` | A `needs_*` state | A blocker opens | [Precedence](#blockers-and-the-resume-state) | — | Opens `grant_renewal`, `recovery` or `attention` |
@@ -59,6 +60,8 @@ The store is SQLite in WAL mode with one writer (ADR 0004); PR #22's migration a
 | Non-terminal, not `stopping` | `failed` | Work item, repository or account gone, verified (`ISSUE_GONE`, `REPOSITORY_GONE`) | — | — | Closes all run-scoped |
 
 Phases change only by `run.phase_changed`: `plan` to `implement` on approval, `implement` to `review` when a round starts, back when work returns for fixes (ADR 0019 says how several pieces report it). Each row is one transaction: the run row (`state`, `resume_state`, `state_reason`, `last_event_seq`), its events, its Needs you items and the notices `run.listed` and `needs_you.changed` (ADR 0020). The event hub hears of it after the commit.
+
+`resolving_conflicts` is an optional pre-merge stage, not a new run phase. Its durable row copies the three-attempt and 30-minute limits, binds the expected pull-request head, and records `skipped`, `running`, `resolved` or `failed`. Indeterminate mergeability waits only until the copied deadline. A missing resolver capability or a terminal stage failure moves to `needs_attention`; neither path exposes merge readiness.
 
 ### Blockers and the resume state
 

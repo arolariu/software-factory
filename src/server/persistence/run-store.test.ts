@@ -55,6 +55,7 @@ it('creates a run and replays its receipt', () => {
   expect(receipt.operationId).toMatch(uuid);
   expect(store.run(receipt.runId)).toEqual({
     ...newRun(), id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
+    conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
     pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
   });
   expect(store.receipt('alice', 'start-1', 'start', 'fingerprint')).toEqual(receipt);

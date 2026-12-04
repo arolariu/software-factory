@@ -285,6 +285,7 @@ export function createFakePorts(): FakePorts {
       state.pulls.push({
         number, url: `https://github.com/${owner}/${name}/pull/${number}`, headSha: snapshot(new Map(Object.entries(files))),
         headRef: `copilot/pull-${number}`, headRepoId: id, baseRef: defaultBranch, state: 'open', merged: false, draft: true,
+        mergeable: true, mergeableState: 'clean',
         authorLogin: 'Copilot', files: Object.keys(files).map((path) => ({ path, previousPath: null })), complete: true,
         closingIssueNumbers: [closes],
       });

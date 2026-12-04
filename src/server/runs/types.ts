@@ -1,8 +1,12 @@
-export const runLimits = { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 } as const;
+export const runLimits = {
+  maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+  maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+} as const;
 export const workModes = ['github_managed', 'factory_managed'] as const;
 export type WorkMode = (typeof workModes)[number];
-export const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review',
-  'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed'] as const;
+export const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
+  'ready_for_review', 'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped',
+  'failed'] as const;
 export type RunState = (typeof runStates)[number];
 export const terminalRunStates = ['completed', 'rejected', 'stopped', 'failed'] as const satisfies readonly RunState[];
 export const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged',
@@ -34,6 +38,7 @@ export interface RunRecord {
   copilotAccountId: string; repoOwner: string; repoName: string; providerRepoId: string; defaultBranch: string;
   requesterLogin: string; requesterGithubId: string; workItemKey: string; parentIssueNumber: number; title: string;
   issueUrl: string; workMode: WorkMode; planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean };
+  conflictLimits: { maxAttempts: number; timeoutMs: number };
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;
   pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null; nextPollAt: number; createdAt: number;
   updatedAt: number;
@@ -72,6 +77,11 @@ export interface EffectRecord {
   reservedAt: number; updatedAt: number;
 }
 export interface ActivityRecord { id: number; runId: string; pieceId: string | null; kind: ActivityKind; label: string; occurredAt: number }
+export type ConflictStageOutcome = 'skipped' | 'running' | 'resolved' | 'failed';
+export interface ConflictStageRecord {
+  runId: string; outcome: ConflictStageOutcome; attempts: number; maxAttempts: number; expectedBaseSha: string | null;
+  expectedHeadSha: string; startedAt: number; deadlineAt: number; problemCode: string | null; updatedAt: number;
+}
 
 export interface IssueRef { number: number; id: string; url: string }
 export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[] }
