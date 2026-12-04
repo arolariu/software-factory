@@ -784,6 +784,158 @@ it('summarises the connections and Copilot accounts in the rail foot', async () 
   expect(footer()?.querySelector('.summary')).toBeNull();
 });
 
+it('loads credits for the default account and refreshes them after Settings selects another account', async () => {
+  let defaultAccountId: string | null = 'work';
+  const accounts = () => ({
+    items: [
+      { id: 'work', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'verified' },
+      { id: 'personal', host: 'github.com', accountLabel: 'personal', state: 'connected', entitlement: 'verified' },
+    ],
+    defaultAccountId,
+  });
+  const catalogReads: string[] = [];
+  show('/settings', undefined, (url, init) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', signInAvailable: false, paired: true });
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/settings/instance') {
+      return Response.json({ version: 1, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: true });
+    }
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/copilot/accounts') return Response.json(accounts());
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'credits-csrf' });
+    if (url === '/api/copilot/accounts/default' && init?.method === 'PUT') {
+      defaultAccountId = (JSON.parse(String(init.body)) as { accountId: string }).accountId;
+      return new Response(null, { status: 204 });
+    }
+    const selected = /^\/api\/copilot\/accounts\/([^/]+)\/catalog$/.exec(url)?.[1];
+    if (selected && init?.method === 'POST') {
+      catalogReads.push(decodeURIComponent(selected));
+      return Response.json(selected === 'work'
+        ? { models: [], quota: [], credits: { unit: 'ai_credits', used: 12, limit: 100, unlimited: false, resetsAt: null } }
+        : { models: [], quota: [], credits: { unit: 'ai_credits', used: 7, limit: 20, unlimited: false, resetsAt: null } });
+    }
+    if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
+    if (url.startsWith('/api/copilot/default-loadouts')) return Response.json({
+      version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } },
+    });
+    return Response.json({ items: [], nextCursor: null });
+  });
+
+  await expect.element(page.getByText('12 / 100 AI credits', { exact: true })).toBeVisible();
+  const summary = footer()?.querySelector('.summary');
+  expect(summary?.textContent).toBe('0 repositories · 2 Copilot accounts');
+  expect(summary?.nextElementSibling?.classList.contains('credits')).toBe(true);
+  await page.getByRole('button', { name: 'Use personal as default', exact: true }).click();
+  await expect.element(page.getByText('7 / 20 AI credits', { exact: true })).toBeVisible();
+  expect(catalogReads).toEqual(['work', 'personal']);
+});
+
+it('ignores an old account balance and shows an unavailable fallback for catalog failures', async () => {
+  const old = Promise.withResolvers<Response>();
+  let defaultAccountId: string | null = 'work';
+  show('/settings', undefined, (url, init) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', signInAvailable: false, paired: true });
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/settings/instance') {
+      return Response.json({ version: 1, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: true });
+    }
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/copilot/accounts') return Response.json({
+      items: [
+        { id: 'work', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'verified' },
+        { id: 'personal', host: 'github.com', accountLabel: 'personal', state: 'connected', entitlement: 'verified' },
+      ],
+      defaultAccountId,
+    });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'credits-csrf' });
+    if (url === '/api/copilot/accounts/default' && init?.method === 'PUT') {
+      defaultAccountId = (JSON.parse(String(init.body)) as { accountId: string }).accountId;
+      return new Response(null, { status: 204 });
+    }
+    if (url === '/api/copilot/accounts/work/catalog' && init?.method === 'POST') return old.promise;
+    if (url === '/api/copilot/accounts/personal/catalog' && init?.method === 'POST') return new Response(null, { status: 503 });
+    if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
+    if (url.startsWith('/api/copilot/default-loadouts')) return Response.json({
+      version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } },
+    });
+    return Response.json({ items: [], nextCursor: null });
+  });
+
+  await expect.element(page.getByRole('button', { name: 'Use personal as default', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Use personal as default', exact: true }).click();
+  await expect.element(page.getByText('Credits unavailable', { exact: true })).toBeVisible();
+  old.resolve(Response.json({
+    models: [], quota: [], credits: { unit: 'ai_credits', used: 99, limit: 100, unlimited: false, resetsAt: null },
+  }));
+  await vi.waitFor(() => expect(footer()?.textContent).not.toContain('99 / 100 AI credits'));
+  expect(footer()?.textContent).toContain('Credits unavailable');
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+});
+
+it('shows the unavailable rail state when no Copilot account is selected', async () => {
+  show('/overview', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [] });
+    if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
+    return new Response(null, { status: 401 });
+  });
+  await expect.element(page.getByText('Credits unavailable', { exact: true })).toBeVisible();
+  expect(footer()?.textContent).toContain('0 repositories · 0 Copilot accounts');
+});
+
+it('does not let an older account-list refresh replace a newer default selection', async () => {
+  let defaultAccountId: string | null = 'work';
+  let deferNextAccounts = false;
+  const delayedAccounts = Promise.withResolvers<Response>();
+  const items = [
+    { id: 'work', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'verified' },
+    { id: 'personal', host: 'github.com', accountLabel: 'personal', state: 'connected', entitlement: 'verified' },
+  ];
+  show('/settings', undefined, (url, init) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', signInAvailable: false, paired: true });
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/settings/instance') {
+      return Response.json({ version: 1, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: true });
+    }
+    if (url === '/api/connections') return Response.json({ items: [] });
+    if (url === '/api/copilot/accounts') {
+      if (deferNextAccounts) {
+        deferNextAccounts = false;
+        return delayedAccounts.promise;
+      }
+      return Response.json({ items, defaultAccountId });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'credits-csrf' });
+    if (url === '/api/copilot/accounts/default' && init?.method === 'PUT') {
+      defaultAccountId = (JSON.parse(String(init.body)) as { accountId: string | null }).accountId;
+      deferNextAccounts = defaultAccountId === 'personal';
+      return new Response(null, { status: 204 });
+    }
+    if (url === '/api/copilot/accounts/work/catalog' && init?.method === 'POST') {
+      return Response.json({ models: [], quota: [], credits: {
+        unit: 'ai_credits', used: 1, limit: 10, unlimited: false, resetsAt: null,
+      } });
+    }
+    if (url === '/api/copilot/accounts/personal/catalog' && init?.method === 'POST') {
+      return Response.json({ models: [], quota: [], credits: {
+        unit: 'ai_credits', used: 8, limit: 10, unlimited: false, resetsAt: null,
+      } });
+    }
+    if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
+    if (url.startsWith('/api/copilot/default-loadouts')) return Response.json({
+      version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } },
+    });
+    return Response.json({ items: [], nextCursor: null });
+  });
+
+  await expect.element(page.getByText('1 / 10 AI credits', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Use personal as default', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Clear default', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Clear default', exact: true }).click();
+  await expect.element(page.getByText('1 / 10 AI credits', { exact: true })).toBeVisible();
+  delayedAccounts.resolve(Response.json({ items, defaultAccountId: 'personal' }));
+  await vi.waitFor(() => expect(footer()?.textContent).not.toContain('8 / 10 AI credits'));
+});
+
 it('signs out through the account menu, stops access checks, and goes to Settings', async () => {
   const logouts: (HeadersInit | undefined)[] = [];
   show('/settings/skills', undefined, (url, init?: RequestInit) => {

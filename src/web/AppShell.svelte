@@ -11,7 +11,7 @@
   import TopBar from './shell/TopBar.svelte';
   import AccountMenu from './shell/AccountMenu.svelte';
   import Freshness from './shell/Freshness.svelte';
-  import { accessProblem, readPortal } from './portal-read.js';
+  import { accessProblem, readCopilotCatalog, readPortal, requestVersion } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { buildCommands, type Command } from './shell/commands.js';
   import { provideShell } from './shell/context.js';
@@ -19,6 +19,7 @@
   import { icons } from './shell/icons.js';
   import { createKeyReader, shortcutLabel } from './shell/keys.js';
   import { shortcuts } from './shell/preferences.svelte.js';
+  import type { CopilotCredits } from './shell/rail-credits.js';
   import { createNavigation } from './shell/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, scopeStorageKey, type Connection } from './shell/scope.js';
@@ -49,6 +50,8 @@
   let build = $state<ApiDto<'build'> | null>(null);
   let me = $state<ApiDto<'me'> | null>(null);
   let copilot = $state<ApiDto<'copilotAccounts'> | null>(null);
+  let credits = $state<CopilotCredits | null>(null);
+  let creditsLoading = $state(false);
   let runsSummary = $state<RunsOverview['summary'] | null>(null);
   let runsUnchecked = $state(0);
   let skillsCount = $state<number | null>(null);
@@ -108,6 +111,7 @@
   let shownKey: string | undefined;
   let shellController: AbortController | null = null;
   let stopAccessChecks: (() => void) | null = null;
+  const creditLoads = requestVersion();
 
   function loadShellSummary() {
     if (!shellController || shellController.signal.aborted) return;
@@ -124,9 +128,29 @@
       .catch(() => {});
   }
 
+  async function loadCredits(accounts: ApiDto<'copilotAccounts'>) {
+    const account = accounts.items.find((item) => item.id === accounts.defaultAccountId) ?? accounts.items[0];
+    const ticket = creditLoads.next();
+    credits = null;
+    creditsLoading = !!account && account.state !== 'needs_auth';
+    if (!shellController || shellController.signal.aborted || !account || account.state === 'needs_auth') return;
+    try {
+      const { signal } = shellController;
+      const catalog = await readCopilotCatalog(account.id, signal);
+      if (!signal.aborted && creditLoads.current(ticket)) credits = catalog.credits;
+    } catch {
+      if (creditLoads.current(ticket) && !shellController.signal.aborted) credits = null;
+    } finally {
+      if (creditLoads.current(ticket) && !shellController.signal.aborted) creditsLoading = false;
+    }
+  }
+
   function loadSession() {
     if (!shellController || shellController.signal.aborted) return;
     const { signal } = shellController;
+    const accountTicket = creditLoads.next();
+    credits = null;
+    creditsLoading = true;
     fetch('/api/me', { signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'me'>> : null;
@@ -138,9 +162,22 @@
     fetch('/api/copilot/accounts', { signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
-        if (!signal.aborted) copilot = Array.isArray(body?.items) ? body as ApiDto<'copilotAccounts'> : null;
+        if (!signal.aborted && creditLoads.current(accountTicket)) {
+          copilot = Array.isArray(body?.items) ? body as ApiDto<'copilotAccounts'> : null;
+          if (copilot) void loadCredits(copilot);
+          else {
+            creditLoads.next();
+            creditsLoading = false;
+          }
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!signal.aborted && creditLoads.current(accountTicket)) {
+          creditLoads.next();
+          credits = null;
+          creditsLoading = false;
+        }
+      });
     fetch('/api/connections', { signal })
       .then(async (response) => {
         if (!response.ok) {
@@ -239,6 +276,9 @@
       me = null;
       connections = null;
       copilot = null;
+      creditLoads.next();
+      credits = null;
+      creditsLoading = false;
       runsSummary = null;
       runsUnchecked = 0;
       skillsCount = null;
@@ -417,7 +457,7 @@
 
 <div class="shell">
   <a class="skip" href="#workspace">Skip to workspace</a>
-  <Rail {route} {hrefs} {build} {summary} {badges} open={railOpen} onClose={closeRail} />
+  <Rail {route} {hrefs} {build} {summary} {badges} {credits} {creditsLoading} open={railOpen} onClose={closeRail} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
       <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
