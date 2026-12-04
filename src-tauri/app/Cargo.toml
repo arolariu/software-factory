@@ -9,14 +9,21 @@ publish.workspace = true
 name = "software-factory"
 path = "src/main.rs"
 
+[features]
+desktop-e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
+
 [dependencies]
 bytes.workspace = true
 cookie.workspace = true
+factory-desktop-supervisor.workspace = true
 getrandom.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+tauri-plugin-opener.workspace = true
 tauri-plugin-wdio = { workspace = true, optional = true }
 tauri-plugin-wdio-webdriver = { workspace = true, optional = true }
 tokio.workspace = true
@@ -30,7 +37,4 @@ serde_json.workspace = true
 tauri-build.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-factory-desktop-supervisor.workspace = true
-tauri.workspace = true
-tauri-plugin-opener.workspace = true
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

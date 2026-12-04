@@ -170,15 +170,16 @@ fn prepare_request(
     if request.uri().scheme().is_some() || request.uri().authority().is_some() {
         return None;
     }
-    if header(&request.headers(), HOST) != Some(state.proxy_authority.as_str()) {
+    if header(request.headers(), HOST) != Some(state.proxy_authority.as_str()) {
         return None;
     }
-    if header(&request.headers(), ORIGIN)
-        .is_some_and(|value| value != format!("http://{}", state.proxy_authority))
-    {
+    if !accepts_proxy_origin(
+        request.headers(),
+        &format!("http://{}", state.proxy_authority),
+    ) {
         return None;
     }
-    let (has_proof, cookie) = remove_proof_cookie(&request.headers(), state.proof.as_str());
+    let (has_proof, cookie) = remove_proof_cookie(request.headers(), state.proof.as_str());
     if !has_proof {
         return None;
     }
@@ -220,14 +221,12 @@ fn prepare_request(
 fn prepare_response(response: Response<Incoming>, proxy_authority: &str) -> Response<ProxyBody> {
     let (mut parts, body) = response.into_parts();
     strip_hop_headers(&mut parts.headers);
-    if let Some(location) = parts.headers.get(LOCATION).cloned() {
-        if let Ok(location) = location.to_str() {
-            if let Some(location) = rewrite_location(location, proxy_authority) {
-                if let Ok(value) = HeaderValue::from_str(&location) {
-                    parts.headers.insert(LOCATION, value);
-                }
-            }
-        }
+    if let Some(location) = parts.headers.get(LOCATION).cloned()
+        && let Ok(location) = location.to_str()
+        && let Some(location) = rewrite_location(location, proxy_authority)
+        && let Ok(value) = HeaderValue::from_str(&location)
+    {
+        parts.headers.insert(LOCATION, value);
     }
     let cookies: Vec<_> = parts
         .headers
@@ -263,8 +262,16 @@ fn box_body(body: Incoming) -> ProxyBody {
         .boxed_unsync()
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name)?.to_str().ok()
+}
+
+fn accepts_proxy_origin(headers: &HeaderMap, expected: &str) -> bool {
+    let mut origins = headers.get_all(ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    origins.next().is_none() && origin.to_str().is_ok_and(|origin| origin == expected)
 }
 
 fn remove_proof_cookie(headers: &HeaderMap, proof: &str) -> (bool, Option<String>) {
@@ -277,15 +284,15 @@ fn remove_proof_cookie(headers: &HeaderMap, proof: &str) -> (bool, Option<String
         };
         for part in value.split(';') {
             let part = part.trim();
-            if let Some(value) = part.strip_prefix(PROOF_COOKIE) {
-                if let Some(value) = value.strip_prefix('=') {
-                    seen += 1;
-                    if value == proof {
-                        valid = true;
-                        continue;
-                    }
+            if let Some(value) = part.strip_prefix(PROOF_COOKIE)
+                && let Some(value) = value.strip_prefix('=')
+            {
+                seen += 1;
+                if value == proof {
+                    valid = true;
                     continue;
                 }
+                continue;
             }
             if !part.is_empty() {
                 retained.push(part.to_string());
@@ -379,7 +386,7 @@ mod tests {
             COOKIE,
             HeaderValue::from_static("factory_desktop_proxy=wrong; factory_desktop_proxy=right"),
         );
-        assert_eq!(remove_proof_cookie(&headers, "right").0, false);
+        assert!(!remove_proof_cookie(&headers, "right").0);
     }
 
     #[test]
@@ -407,6 +414,51 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn requests_with_untrusted_proxy_origin_are_rejected() {
+        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let upstream_port = upstream.local_addr().unwrap().port();
+        let upstream_task = tokio::spawn(async move {
+            let (stream, _) = upstream.accept().await.unwrap();
+            let service = service_fn(move |_request: Request<Incoming>| async move {
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_LENGTH, "2")
+                        .body(Full::new(Bytes::from_static(b"ok")).boxed_unsync())
+                        .unwrap(),
+                )
+            });
+            http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await
+                .unwrap();
+        });
+        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)))
+            .await
+            .unwrap();
+        let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();
+        let proof = format!("{PROOF_COOKIE}={}", proxy.proof.as_str());
+
+        let mismatched = request(
+            &authority,
+            &format!("Cookie: {proof}\r\nOrigin: https://attacker.example\r\n"),
+        )
+        .await;
+        assert!(mismatched.starts_with("HTTP/1.1 404"));
+
+        let mut malformed_headers = format!("Cookie: {proof}\r\nOrigin: ").into_bytes();
+        malformed_headers.push(0xff);
+        malformed_headers.extend_from_slice(b"\r\n");
+        let malformed = request_bytes(&authority, &malformed_headers).await;
+        assert!(malformed.starts_with(b"HTTP/1.1 404"));
+
+        let omitted = request(&authority, &format!("Cookie: {proof}\r\n")).await;
+        assert!(omitted.starts_with("HTTP/1.1 200"));
+        upstream_task.abort();
+        proxy.stop().await;
     }
 
     #[tokio::test]
@@ -481,11 +533,17 @@ mod tests {
     }
 
     async fn request(authority: &str, extra: &str) -> String {
+        String::from_utf8(request_bytes(authority, extra.as_bytes()).await).unwrap()
+    }
+
+    async fn request_bytes(authority: &str, extra: &[u8]) -> Vec<u8> {
         let mut stream = TcpStream::connect(authority).await.unwrap();
-        let request = format!(
-            "GET /api/test HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n{extra}\r\n"
-        );
-        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut request =
+            format!("GET /api/test HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n")
+                .into_bytes();
+        request.extend_from_slice(extra);
+        request.extend_from_slice(b"\r\n");
+        stream.write_all(&request).await.unwrap();
         let mut bytes = Vec::new();
         let mut buffer = [0_u8; 1024];
         loop {
@@ -509,7 +567,7 @@ mod tests {
                 }
             }
         }
-        String::from_utf8(bytes).unwrap()
+        bytes
     }
 
     fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {

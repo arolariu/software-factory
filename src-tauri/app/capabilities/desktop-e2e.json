@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-e2e",
+  "description": "WebdriverIO commands are available only in feature-gated desktop E2E builds.",
+  "windows": ["main"],
+  "permissions": ["wdio:default"]
+}

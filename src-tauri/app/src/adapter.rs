@@ -1,11 +1,7 @@
-use std::io;
+use std::{fs, io, path::Path, sync::Mutex};
 
 use url::Url;
 
-#[cfg(windows)]
-use std::{fs, path::Path, sync::Mutex};
-
-#[cfg(windows)]
 use crate::proxy::NativeProxy;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,35 +54,20 @@ impl DesktopOrigin {
     }
 }
 
-pub fn should_open_externally(target: &Url) -> bool {
-    target.scheme() == "https"
-        && target.host_str() == Some("github.com")
-        && target.port_or_known_default() == Some(443)
-        && target.path() == "/login/device"
-        && target.username().is_empty()
-        && target.password().is_none()
-        && target.query().is_none()
-        && target.fragment().is_none()
-}
-
-#[cfg(windows)]
 pub struct WindowBinding {
     pub origin: DesktopOrigin,
     pub proof: cookie::Cookie<'static>,
 }
 
-#[cfg(windows)]
 struct DesktopSession {
     sidecar: factory_desktop_supervisor::Sidecar,
     proxy: NativeProxy,
 }
 
-#[cfg(windows)]
 pub struct DesktopAdapter {
     session: Mutex<Option<DesktopSession>>,
 }
 
-#[cfg(windows)]
 impl Default for DesktopAdapter {
     fn default() -> Self {
         Self {
@@ -95,7 +76,6 @@ impl Default for DesktopAdapter {
     }
 }
 
-#[cfg(windows)]
 impl DesktopAdapter {
     pub fn start(
         &self,
@@ -142,7 +122,6 @@ impl DesktopAdapter {
     }
 }
 
-#[cfg(windows)]
 impl Drop for DesktopAdapter {
     fn drop(&mut self) {
         self.stop();

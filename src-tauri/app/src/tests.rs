@@ -5,7 +5,7 @@ use url::Url;
 use crate::adapter::DesktopOrigin;
 
 #[test]
-fn configuration_exposes_no_window_before_readiness_or_native_permissions() {
+fn production_capability_has_no_native_permissions() {
     let config: serde_json::Value =
         serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
     assert_eq!(config["app"]["windows"], serde_json::json!([]));
@@ -63,6 +63,32 @@ fn keeps_e2e_capability_out_of_production() {
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../capabilities/desktop-minimal.json")).unwrap();
     assert_eq!(capability["permissions"], serde_json::json!([]));
+
+    let app_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let e2e_config: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(app_dir.join("tauri.e2e.conf.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        e2e_config,
+        serde_json::json!({
+            "app": {
+                "security": {
+                    "capabilities": ["desktop-e2e"]
+                }
+            }
+        })
+    );
+    let e2e_capability: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(app_dir.join("capabilities/desktop-e2e.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(e2e_capability["identifier"], "desktop-e2e");
+    assert_eq!(e2e_capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(
+        e2e_capability["permissions"],
+        serde_json::json!(["wdio:default"])
+    );
 }
 
 fn url(value: &str) -> Url {
@@ -108,32 +134,44 @@ fn allows_navigation_only_within_the_supervised_origin() {
 }
 
 #[test]
-fn opens_only_the_supported_provider_approval_url_in_the_system_browser() {
-    assert!(crate::adapter::should_open_externally(&url(
-        "https://github.com/login/device"
-    )));
-    assert!(!crate::adapter::should_open_externally(&url(
-        "http://github.com/login/device"
-    )));
-    assert!(!crate::adapter::should_open_externally(&url(
-        "https://127.0.0.1:43123/callback"
-    )));
-    assert!(!crate::adapter::should_open_externally(&url(
-        "https://owner@example.com/callback"
-    )));
-    assert!(!crate::adapter::should_open_externally(&url(
-        "file:///C:/Factory/callback"
-    )));
-    assert!(!crate::adapter::should_open_externally(&url(
-        "https://example.com/login"
-    )));
-    assert!(!crate::adapter::should_open_externally(&url(
-        "https://github.com/"
-    )));
-    assert!(!crate::adapter::should_open_externally(&url(
-        "https://github.com/login/device?redirect=https://example.com"
-    )));
-    assert!(!crate::adapter::should_open_externally(&url(
-        "https://github.com.evil.example/login/device"
-    )));
+fn external_https_urls_open_outside_webview() {
+    for value in [
+        "https://github.com/login/device",
+        "https://github.com/arolariu/software-factory/pull/36",
+        "https://dev.azure.com/arolariu/software-factory/_workitems/edit/42",
+        "https://example.com:443/work-items/42?view=details#activity",
+    ] {
+        assert!(
+            crate::external::should_open_externally(&url(value)),
+            "blocked {value}"
+        );
+    }
+}
+
+#[test]
+fn loopback_credentials_and_non_https_stay_blocked() {
+    for value in [
+        "http://github.com/login/device",
+        "https://127.0.0.1/callback",
+        "https://127.1/callback",
+        "https://[::1]/callback",
+        "https://192.0.2.42/callback",
+        "https://[2001:db8::42]/callback",
+        "https://localhost/callback",
+        "https://desktop.localhost/callback",
+        "https://LOCALHOST./callback",
+        "https://owner@example.com/callback",
+        "https://:secret@example.com/callback",
+        "https://owner:secret@example.com/callback",
+        "https://example.com:8443/callback",
+        "file:///C:/Factory/callback",
+        "javascript:alert('factory')",
+        "data:text/html,factory",
+        "custom://factory.example/callback",
+    ] {
+        assert!(
+            !crate::external::should_open_externally(&url(value)),
+            "accepted {value}"
+        );
+    }
 }
