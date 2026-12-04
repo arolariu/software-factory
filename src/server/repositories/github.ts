@@ -1,5 +1,5 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { issueStatusLabels, labelsWithWorkflowStatus, workflowStatusFromLabels } from '../../shared/api/issue-actions.js';
+import { issueStatusLabels, workflowStatusFromLabels } from '../../shared/api/issue-actions.js';
 import { ApiFailure } from '../http/problems.js';
 import { publicHttpsUrl, record } from '../provider-http.js';
 import { createGitHubRest, lookup, payload } from '../runs/github/rest.js';
@@ -262,10 +262,35 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
         await ensureStatusLabels();
         issue = await actionIssue(effect.issueKey);
         assertRevision(effect, issue);
-        const labels = (issue.labels ?? []).map(({ name }) => name);
-        updated = payload(issueActionDetail, (await rest.request('PATCH', `${repo}/issues/${effect.issueKey}`, {
-          body: { state: 'open', labels: labelsWithWorkflowStatus(labels, effect.plan.status) },
-        })).data);
+        let writesStarted = false;
+        try {
+          for (const name of Object.values(issueStatusLabels)) {
+            if (name === effect.plan.label || !(issue.labels ?? []).some((label) => label.name === name)) continue;
+            writesStarted = true;
+            try {
+              await rest.request('DELETE', `${repo}/issues/${effect.issueKey}/labels/${encodeURIComponent(name)}`);
+            } catch (error) {
+              if (error instanceof ApiFailure && error.code === 'NOT_FOUND') continue;
+              throw error;
+            }
+          }
+          writesStarted = true;
+          await rest.request('POST', `${repo}/issues/${effect.issueKey}/labels`, {
+            body: { labels: [effect.plan.label] },
+          });
+          updated = await actionIssue(effect.issueKey);
+          const labels = (updated.labels ?? []).map(({ name }) => name);
+          const statusLabels = new Set<string>(Object.values(issueStatusLabels));
+          const reserved = labels.filter((name) => statusLabels.has(name));
+          if (updated.state !== 'open' || reserved.length !== 1 || reserved[0] !== effect.plan.label) {
+            throw new ApiFailure('PROVIDER_ERROR');
+          }
+        } catch (error) {
+          if (writesStarted && (!(error instanceof ApiFailure) || error.code !== 'RATE_LIMITED')) {
+            throw new ApiFailure('PROVIDER_ERROR');
+          }
+          throw error;
+        }
       } else {
         let commentCreated = false;
         if (effect.plan.duplicateOf !== null) {

@@ -43,6 +43,7 @@ const pageLimit = (input: { limit?: string }) => Number(input.limit ?? '50');
 
 export function createRepositoryService({ db, cursorKey, access, provider, now = Date.now }: Options) {
   const issueEffects = createRepositoryIssueEffects(db, now);
+  const connectionLocks = new Map<string, Promise<void>>();
   const byJob = db.prepare<[string], Job>('SELECT * FROM repository_sync WHERE id=?');
   const source = db.prepare<[string, Source, number], {
     revision: string | null; fetched_at: number | null; failed: number;
@@ -51,6 +52,21 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
     SELECT ordinal,payload FROM repository_rows WHERE connection_id=? AND source=? AND view_state=? AND ordinal>?
     ORDER BY ordinal LIMIT ?`);
   const { encode: cursor, decode: position } = createCursorCodec(cursorKey);
+
+  async function serializeConnection<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    const previous = connectionLocks.get(id) ?? Promise.resolve();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const queued = previous.catch(() => undefined).then(() => gate);
+    connectionLocks.set(id, queued);
+    await previous.catch(() => undefined);
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (connectionLocks.get(id) === queued) connectionLocks.delete(id);
+    }
+  }
 
   function connection(id: string, requester: Requester, cached = false) {
     const found = access.resolve(id, requester);
@@ -245,7 +261,7 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
     },
     async issueAction(requester: Requester, id: string, issueKey: string, input: ApiDto<'issueAction'>):
       Promise<ApiDto<'issueActionResult'>> {
-      return live(requester, id, async (client, found) => {
+      return serializeConnection(id, () => live(requester, id, async (client, found) => {
         const planned = planIssueAction(input.action as IssueActionId, issueKey,
           'duplicateOf' in input ? input.duplicateOf : undefined);
         if (!planned.valid) {
@@ -273,7 +289,7 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
         };
         patchIssueSnapshot(found, issue);
         return { issue };
-      });
+      }));
     },
     sync(requester: Requester, id: string) {
       const { found } = connection(id, requester);
@@ -310,22 +326,25 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
       if (signal?.aborted) return false;
       const job = claimJob();
       if (!job) return false;
-      const requester = { id: job.user_id };
-      let original: RepositoryAccess | undefined;
-      try {
-        original = access.resolve(job.connection_id, requester);
-        assertRunnable(original, job, requester);
-        const results = await fetchSources(original, requester);
-        if (signal?.aborted) return true;
-        if (results.some((item) => item.status === 'rejected' && errorCode(item.reason) === 'ACCESS_DENIED')) {
-          throw new ApiFailure('ACCESS_DENIED');
+      await serializeConnection(job.connection_id, async () => {
+        if (signal?.aborted) return;
+        const requester = { id: job.user_id };
+        let original: RepositoryAccess | undefined;
+        try {
+          original = access.resolve(job.connection_id, requester);
+          assertRunnable(original, job, requester);
+          const results = await fetchSources(original, requester);
+          if (signal?.aborted) return;
+          if (results.some((item) => item.status === 'rejected' && errorCode(item.reason) === 'ACCESS_DENIED')) {
+            throw new ApiFailure('ACCESS_DENIED');
+          }
+          if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
+          storeResults(job, original, requester, results);
+        } catch (error) {
+          if (signal?.aborted) return;
+          failJob(job, requester, original, errorCode(error));
         }
-        if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
-        storeResults(job, original, requester, results);
-      } catch (error) {
-        if (signal?.aborted) return true;
-        failJob(job, requester, original, errorCode(error));
-      }
+      });
       return true;
     },
   };

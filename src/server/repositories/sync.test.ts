@@ -184,6 +184,32 @@ it('patches status and close results into the affected snapshots and preserves i
   expect(applyIssueAction).toHaveBeenCalledTimes(2);
 });
 
+it('serializes a sync save and issue-action patch for the same connection', async () => {
+  const api = service();
+  let releaseSync = () => {};
+  issues.mockImplementationOnce(() => new Promise((resolve) => {
+    releaseSync = () => resolve([row('1'), row('2')]);
+  }));
+  api.sync(requester, 'conn');
+  const syncing = api.runNextOperation();
+  await vi.waitFor(() => expect(issues).toHaveBeenCalledTimes(1));
+
+  const updated = {
+    ...row('1'), revision: 'revision-2', workflowStatus: 'todo' as const, triage: { available: true as const },
+  };
+  applyIssueAction.mockResolvedValueOnce({ providerRef: '1#1', issue: updated });
+  const acting = api.issueAction(requester, 'conn', '1', {
+    requestId: 'concurrent-sync', expectedRevision: 'revision-1', action: 'todo',
+  });
+  await Promise.resolve();
+  expect(applyIssueAction).not.toHaveBeenCalled();
+
+  releaseSync();
+  await Promise.all([syncing, acting]);
+  expect(api.issues(requester, 'conn', { state: 'open' }).items).toContainEqual(updated);
+  expect(applyIssueAction).toHaveBeenCalledTimes(1);
+});
+
 it('invalidates snapshot cursors without clearing the source fetched time or failed state', async () => {
   const api = service();
   api.sync(requester, 'conn');
@@ -500,6 +526,30 @@ it('leaves interrupted work recoverable and does not claim new work during shutd
   api.recoverInterrupted();
   expect(await api.runNextOperation()).toBe(true);
   expect(api.read(requester, op.operationId).state).toBe('completed');
+});
+
+it('does not fetch a claimed sync after shutdown wins the connection lock', async () => {
+  const api = service();
+  let releaseAction = () => {};
+  applyIssueAction.mockImplementationOnce(() => new Promise((resolve) => {
+    releaseAction = () => resolve({ providerRef: '1#1', issue: row('1') });
+  }));
+  const action = api.issueAction(requester, 'conn', '1', {
+    requestId: 'lock-shutdown', expectedRevision: 'revision', action: 'todo',
+  });
+  await vi.waitFor(() => expect(applyIssueAction).toHaveBeenCalledTimes(1));
+
+  const op = api.sync(requester, 'conn');
+  const stop = new AbortController();
+  const syncing = api.runNextOperation(stop.signal);
+  await Promise.resolve();
+  stop.abort();
+  releaseAction();
+  await Promise.all([action, syncing]);
+
+  expect(issues).not.toHaveBeenCalled();
+  expect(pullRequests).not.toHaveBeenCalled();
+  expect(api.read(requester, op.operationId).state).toBe('running');
 });
 
   it('uses the exact task publication key for Factory provenance and indexes merged PRs with closed PRs', async () => {

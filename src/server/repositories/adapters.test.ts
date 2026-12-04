@@ -172,11 +172,21 @@ const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffec
         .map((name) => Response.json({ name })),
       Response.json(actionIssue),
       Response.json(updated),
+      Response.json(updated),
+      Response.json(updated),
+      Response.json(updated),
     ]);
     const result = await client.applyIssueAction(actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }));
     expect(result.issue).toMatchObject({ key: '99', state: 'open', workflowStatus: 'todo' });
-    const request = fetcher.mock.calls.at(-1)?.[1];
-    expect(JSON.parse(String(request?.body))).toEqual({ state: 'open', labels: ['bug', 'status: todo'] });
+    const writes = fetcher.mock.calls.slice(5);
+    expect(writes.map(([url, request]) => [request?.method, String(url)])).toEqual([
+      ['DELETE', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels/status%3A%20backlog'],
+      ['DELETE', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels/status%3A%20in-review'],
+      ['POST', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels'],
+      ['GET', 'https://api.tenant.ghe.com/repos/org/repo/issues/99'],
+    ]);
+    expect(JSON.parse(String(writes[2]?.[1]?.body))).toEqual({ labels: ['status: todo'] });
+    expect(writes.every(([, request]) => request?.method !== 'PATCH')).toBe(true);
     expect(fetcher.mock.calls.slice(1, 4).every(([url]) => String(url).includes('/labels/'))).toBe(true);
   });
 
@@ -188,10 +198,47 @@ const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffec
       Response.json({ name: 'status: todo' }),
       Response.json({ name: 'status: in-review' }),
       Response.json({ ...actionIssue, labels: [] }),
+      Response.json({}),
       Response.json({ ...actionIssue, labels: [{ name: 'status: backlog' }] }),
     ]);
     await client.applyIssueAction(actionEffect({ kind: 'set_status', status: 'backlog', label: 'status: backlog' }));
     expect(fetcher.mock.calls[2]?.[1]?.method).toBe('POST');
+  });
+
+  it('treats a missing reserved label as an already completed scoped deletion', async () => {
+    const final = {
+      ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: todo' }],
+    };
+    const { client, fetcher } = adapter([
+      Response.json({ ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: backlog' }] }),
+      ...issueLabels().map((name) => Response.json({ name })),
+      Response.json({ ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: backlog' }] }),
+      new Response('', { status: 404 }),
+      Response.json({}),
+      Response.json(final),
+    ]);
+    await expect(client.applyIssueAction(
+      actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }),
+    )).resolves.toMatchObject({ issue: { workflowStatus: 'todo' } });
+    expect(fetcher.mock.calls.slice(5).map(([, request]) => request?.method)).toEqual(['DELETE', 'POST', 'GET']);
+  });
+
+  it.each([
+    ['deletion', 403, [new Response('', { status: 403 })]],
+    ['addition', 422, [Response.json({}), new Response('', { status: 422 })]],
+  ] as const)('marks a partial status-label %s failure as uncertain', async (_write, _status, responses) => {
+    const scoped = {
+      ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: backlog' }],
+    };
+    const { client } = adapter([
+      Response.json(scoped),
+      ...issueLabels().map((name) => Response.json({ name })),
+      Response.json(scoped),
+      ...responses,
+    ]);
+    await expect(client.applyIssueAction(
+      actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }),
+    )).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
   });
 
   it('re-reads the source after label creation and preserves labels added concurrently', async () => {
@@ -203,11 +250,16 @@ const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffec
       ...Object.values(issueLabels()).map((name) => Response.json({ name })),
       Response.json(refreshed),
       Response.json(refreshed),
+      Response.json(refreshed),
+      Response.json({ ...refreshed, labels: [
+        { name: 'bug' }, { name: 'priority: high' }, { name: 'status: todo' },
+      ] }),
     ]);
     await client.applyIssueAction(actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }));
-    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({
-      state: 'open', labels: ['bug', 'priority: high', 'status: todo'],
-    });
+    const methods = fetcher.mock.calls.map(([, request]) => request?.method ?? 'GET');
+    expect(methods).toEqual(['GET', 'GET', 'GET', 'GET', 'GET', 'DELETE', 'POST', 'GET']);
+    expect(JSON.parse(String(fetcher.mock.calls[6]?.[1]?.body))).toEqual({ labels: ['status: todo'] });
+    expect(fetcher.mock.calls.some(([, request]) => request?.method === 'PATCH')).toBe(false);
   });
 
   it('refuses a revision changed while labels or duplicate validation were in progress', async () => {
