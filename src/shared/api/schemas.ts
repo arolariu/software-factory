@@ -302,7 +302,7 @@ export const ApiSchemas = {
     body: Type.Optional(Type.String({ maxLength: 65536 })),
     labels: Type.Optional(Type.Array(nonempty, { maxItems: 20 })),
   }),
-  issueCreated: object({ issue: issueRow }),
+  issueCreated: object({ issue: issueRow, description: bodyText }),
   taskAccepted: object({ taskId: id, state: Type.Literal('queued') }),
   operationAccepted: object({ operationId: id }),
   issueClosed: object({ issue: object({ ...issueRow.properties, state: Type.Literal('closed') }) }),

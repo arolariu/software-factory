@@ -637,6 +637,7 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
       revision: '2026-12-03T10:00:00.000Z', taskId: null, linkedPr: null,
       launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     },
+    description: { format: 'markdown' as const, content: 'Details' },
   };
   const createIssue = vi.fn(() => created);
   const app = await server({ ...f, repositories: { ...f.repositories, createIssue } });

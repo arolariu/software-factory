@@ -174,6 +174,9 @@ it('carries the run row, operations, session owners and issue runs in the shapes
   const issues = (item: object) => Value.Check(s.issues, { freshness: 'current', items: [item], nextCursor: null, fetchedAt: issue.createdAt });
   expect(issues(issue)).toBe(true);
   expect(issues({ ...issue, run: null })).toBe(true);
+  expect(Value.Check(s.issueCreated, { issue, description: { format: 'markdown', content: 'Created **details**' } })).toBe(true);
+  expect(Value.Check(s.issueCreated, { issue, description: { format: 'markdown', content: '' } })).toBe(true);
+  expect(Value.Check(s.issueCreated, { issue })).toBe(false);
   for (const run of [{ runId: 'run-1', relation: 'child' }, { runId: 'run-1' }, 'run-1']) expect(issues({ ...issue, run })).toBe(false);
   expect(issues({ ...issue, runId: 'run-1' })).toBe(false);
 });

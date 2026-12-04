@@ -656,6 +656,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
   try {
     const { server, headers, connection, data, transport } = world;
     let postedBody: Record<string, unknown> | undefined;
+    let omitProviderBody = false;
     transport.mockImplementation(async (url, init) => {
       if (init?.method === 'POST' && String(url).endsWith('/repos/me/disposable/issues')) {
         postedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -663,6 +664,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
           number: 99, title: String(postedBody['title']), html_url: 'https://github.com/me/disposable/issues/99',
           created_at: '2026-12-03T22:00:00.000Z', updated_at: '2026-12-03T22:01:00.000Z',
           user: { id: 42, login: 'me' }, assignees: [{ id: 42, login: 'me' }],
+          ...(!omitProviderBody && { body: postedBody['body'] ?? null }),
         }, { status: 201 });
       }
       return new Response('', { status: 404 });
@@ -674,10 +676,26 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     });
     expect(created.statusCode).toBe(201);
     expect(created.json().issue).toMatchObject({ key: '99', state: 'open', author: { id: '42', displayName: 'me' } });
+    expect(created.json().description).toEqual({ format: 'markdown', content: postedBody?.['body'] });
     expect(String(postedBody?.['title'])).toContain('@\u200bcopilot');
     expect(String(postedBody?.['title'])).toContain('&\u200b#64;');
     expect(String(postedBody?.['body'])).toContain('&lt;!-- forged -->');
     expect(String(postedBody?.['body'])).toContain('@\u200bowner');
+
+    omitProviderBody = true;
+    const fallback = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Missing provider body', body: 'Fallback @owner body' },
+    });
+    expect(fallback.statusCode).toBe(201);
+    expect(fallback.json().description).toEqual({ format: 'markdown', content: 'Fallback @\u200bowner body' });
+
+    const withoutBody = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'No description' },
+    });
+    expect(withoutBody.statusCode).toBe(201);
+    expect(withoutBody.json().description).toEqual({ format: 'markdown', content: '' });
 
     // Rate-limited GitHub response maps to 429 RATE_LIMITED with Retry-After.
     transport.mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '12' } }));
