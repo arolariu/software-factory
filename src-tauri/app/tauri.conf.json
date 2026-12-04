@@ -9,7 +9,8 @@
   "app": {
     "windows": [],
     "security": {
-      "freezePrototype": true
+      "freezePrototype": true,
+      "capabilities": ["desktop-minimal"]
     }
   },
   "bundle": {

@@ -55,7 +55,10 @@ fn keeps_e2e_capability_out_of_production() {
     assert_eq!(config["app"]["windows"], serde_json::json!([]));
     assert_eq!(config["bundle"].get("targets"), None);
     assert_eq!(config["bundle"].get("windows"), None);
-    assert_eq!(config["app"]["security"].get("capabilities"), None);
+    assert_eq!(
+        config["app"]["security"]["capabilities"],
+        serde_json::json!(["desktop-minimal"])
+    );
 
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../capabilities/desktop-minimal.json")).unwrap();
