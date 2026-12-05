@@ -103,6 +103,9 @@
   );
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
+  const sameTriage = (left: IssueRow['triage'], right: IssueRow['triage']) =>
+    left.available === right.available &&
+    (!('reasonCode' in left) || ('reasonCode' in right && left.reasonCode === right.reasonCode));
 
   $effect(() => {
     const data = loader.data;
@@ -123,6 +126,9 @@
            !incompleteConnections.has(connectionId))) {
         delete reconciled[key];
         changed = true;
+      } else if (current && !sameTriage(current.triage, overlay.issue.triage)) {
+        reconciled[key] = { ...overlay, issue: { ...overlay.issue, triage: current.triage } };
+        changed = true;
       }
     }
     if (changed) actionRows = reconciled;
@@ -137,7 +143,7 @@
       const overlay = actionRows[rowId(entry.connection.id, entry.item.key)];
       if (!overlay || overlay.sourceRevision !== entry.item.revision) return [entry];
       if (overlay.issue.state === 'closed' && stateFilter === 'open') return [];
-      return [{ ...entry, item: overlay.issue }];
+      return [{ ...entry, item: { ...overlay.issue, triage: entry.item.triage } }];
     });
   }
 
@@ -239,7 +245,7 @@
     if (entry.connection.provider !== 'github') return 'Issue triage is supported for GitHub repositories only.';
     if (!entry.item.triage?.available) {
       const code = entry.item.triage?.reasonCode;
-      if (code === 'WRITE_ACCESS_REQUIRED') return 'You need write access to this repository.';
+      if (code === 'WRITE_ACCESS_REQUIRED' || code === 'ISSUES_NOT_PERMITTED') return 'You need write access to this repository.';
       if (code === 'PLATFORM_UNSUPPORTED') return 'This provider does not support issue triage.';
       if (code === 'ACCESS_UNVERIFIED') return 'Repository access must be verified before triage is available.';
       return reasonText(code ?? 'CAPABILITY_UNAVAILABLE');

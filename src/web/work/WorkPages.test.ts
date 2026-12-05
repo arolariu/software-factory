@@ -619,6 +619,73 @@ it('focuses the active issue-state control after closing the only visible issue'
   ));
 });
 
+it('preserves action status when the same issue revision loses triage capability', async () => {
+  const available = { ...sampleIssue, workflowStatus: 'backlog', triage: { available: true } };
+  let revoked = false;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?state=closed')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null,
+      });
+    }
+    if (url.includes('/issues?state=open')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [{
+          ...available,
+          triage: revoked
+            ? { available: false, reasonCode: 'ISSUES_NOT_PERMITTED' }
+            : { available: true },
+        }],
+      });
+    }
+    if (url.endsWith('/actions') && init?.method === 'POST') {
+      return Response.json({ issue: { ...available, workflowStatus: 'todo', revision: 'rev-2' } });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  const trigger = page.getByRole('button', { name: 'Triage issue #42: Add cursor pagination' });
+  await trigger.click();
+  await page.getByRole('menuitem', { name: 'Todo', exact: true }).click();
+  const row = page.getByRole('row').filter({ hasText: 'Add cursor pagination' });
+  await vi.waitFor(() => expect(row.element().textContent).toContain('Todo'));
+
+  revoked = true;
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+
+  await vi.waitFor(() => expect(row.element().textContent).toContain('Todo'));
+  await expect.element(trigger).toBeDisabled();
+  await expect.element(page.getByText('You need write access to this repository.')).toBeVisible();
+});
+
+it('explains the GitHub provider reason for missing Issues write permission', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?state=open')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [{
+          ...sampleIssue,
+          workflowStatus: 'backlog',
+          triage: { available: false, reasonCode: 'ISSUES_NOT_PERMITTED' },
+        }],
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', {
+    name: 'Triage issue #42: Add cursor pagination',
+  })).toBeDisabled();
+  await expect.element(page.getByText('You need write access to this repository.')).toBeVisible();
+});
+
 it('triages GitHub issue rows with grouped, keyboard, pending, confirmation, validation, and rollback behavior', async () => {
   const available = (overrides: Record<string, unknown> = {}) => ({
     ...sampleIssue, workflowStatus: 'backlog', triage: { available: true }, ...overrides,
