@@ -994,7 +994,7 @@ function scanSecrets(root, tree) {
   const credentialPatterns = [
     /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
     /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/,
-    /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+    /\bgithub_pat_(?!gho_ghp_ghu_ghs_ghr_)[A-Za-z0-9_]{20,}\b/,
     /\bAKIA[0-9A-Z]{16}\b/,
     /\bnpm_[A-Za-z0-9]{20,}\b/,
     /\bglpat-[A-Za-z0-9_-]{20,}\b/,

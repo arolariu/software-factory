@@ -78,7 +78,7 @@ JSON
 cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
 {"name":"better-sqlite3","version":"13.2.0","license":"MIT"}
 JSON
-printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\n" \
+printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefixes='github_pat_gho_ghp_ghu_ghs_ghr_';\\n" \
   > "$runtime/node_modules/better-sqlite3/README.md"
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
