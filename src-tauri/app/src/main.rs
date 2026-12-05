@@ -12,47 +12,106 @@ pub mod adapter;
 mod external;
 mod proxy;
 
-fn main() {
-    if run().is_err() {
-        eprintln!("Software Factory could not start.");
-        std::process::exit(1);
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+const STARTUP_EXIT_CODE: i32 = 1;
+const STARTUP_ERROR_MESSAGE: &str = "Software Factory could not start. Close any other running instance, verify that the installation is complete and that the data directory is writable, then try again.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StartupFailure {
+    Builder,
+    Setup,
+    Run(i32),
+}
+
+impl std::fmt::Display for StartupFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builder => formatter.write_str("the desktop application could not be built"),
+            Self::Setup => formatter.write_str("desktop startup failed"),
+            Self::Run(code) => {
+                write!(formatter, "the desktop application exited with code {code}")
+            }
+        }
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn main() {
+    let adapter = Arc::new(adapter::DesktopAdapter::default());
+    let exit_code = finish_startup(
+        run(Arc::clone(&adapter)),
+        || adapter.stop(),
+        show_startup_error,
+    );
+    if exit_code != 0 {
+        std::process::exit(exit_code);
+    }
+}
+
+fn finish_startup(
+    result: Result<(), StartupFailure>,
+    stop: impl FnOnce(),
+    show_error: impl FnOnce(),
+) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(failure) => {
+            stop();
+            eprintln!("Software Factory could not start: {failure}");
+            show_error();
+            STARTUP_EXIT_CODE
+        }
+    }
+}
+
+fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
     use tauri::{Manager as _, RunEvent};
 
+    let setup_failed = Arc::new(AtomicBool::new(false));
+    let setup_failed_for_hook = Arc::clone(&setup_failed);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(adapter::DesktopAdapter::default());
+        .manage(Arc::clone(&adapter));
     #[cfg(feature = "desktop-e2e")]
     let builder = builder
         .plugin(tauri_plugin_wdio::init())
         .plugin(tauri_plugin_wdio_webdriver::init());
 
-    builder
-        .setup(|app| {
+    let app = builder
+        .setup(move |app| {
             if start_shell(app).is_err() {
-                show_startup_error(app);
+                app.state::<Arc<adapter::DesktopAdapter>>().stop();
+                setup_failed_for_hook.store(true, Ordering::Release);
+                app.handle().exit(STARTUP_EXIT_CODE);
             }
             Ok(())
         })
-        .build(tauri::generate_context!())?
-        .run(|app, event| {
-            let stop = match event {
-                RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
-                RunEvent::WindowEvent {
-                    label,
-                    event: tauri::WindowEvent::CloseRequested { .. },
-                    ..
-                } => label == "main",
-                _ => false,
-            };
-            if stop {
-                app.state::<adapter::DesktopAdapter>().stop();
-            }
-        });
-    Ok(())
+        .build(tauri::generate_context!())
+        .map_err(|_| StartupFailure::Builder)?;
+    let exit_code = app.run_return(|app, event| {
+        let stop = match event {
+            RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
+            RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { .. },
+                ..
+            } => label == "main",
+            _ => false,
+        };
+        if stop {
+            app.state::<Arc<adapter::DesktopAdapter>>().stop();
+        }
+    });
+    if setup_failed.load(Ordering::Acquire) {
+        Err(StartupFailure::Setup)
+    } else if exit_code == 0 {
+        Ok(())
+    } else {
+        Err(StartupFailure::Run(exit_code))
+    }
 }
 
 fn start_shell<R: tauri::Runtime>(
@@ -70,7 +129,7 @@ fn start_shell<R: tauri::Runtime>(
         .unwrap_or(app.path().resource_dir()?.join("runtime"));
     let data_dir = app.path().app_data_dir()?;
     let github_client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
-    let binding = app.state::<adapter::DesktopAdapter>().start(
+    let binding = app.state::<Arc<adapter::DesktopAdapter>>().start(
         &stage_dir,
         &data_dir,
         github_client_id.as_deref(),
@@ -124,22 +183,13 @@ fn start_shell<R: tauri::Runtime>(
     Ok(())
 }
 
-fn show_startup_error<R: tauri::Runtime>(app: &tauri::App<R>) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
-    let app_handle = app.handle().clone();
-    let dialog = app
-        .dialog()
-        .message(
-            "Software Factory could not start. Check that no other instance is running, the installation is intact and the data directory is writable, then try again.",
-        )
-        .title("Software Factory")
-        .kind(MessageDialogKind::Error)
-        .buttons(MessageDialogButtons::Ok);
-    let _dialog = std::thread::spawn(move || {
-        let _ = dialog.blocking_show();
-        app_handle.exit(1);
-    });
+fn show_startup_error() {
+    let _ = rfd::MessageDialog::new()
+        .set_title("Software Factory")
+        .set_description(STARTUP_ERROR_MESSAGE)
+        .set_level(rfd::MessageLevel::Error)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }
 
 fn open_external(url: &url::Url) {

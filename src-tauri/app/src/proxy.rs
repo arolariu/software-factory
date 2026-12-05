@@ -173,6 +173,7 @@ fn prepare_request(
     if header(request.headers(), HOST) != Some(state.proxy_authority.as_str()) {
         return None;
     }
+    strip_hop_headers(request.headers_mut());
     if !accepts_proxy_origin(
         request.headers(),
         &format!("http://{}", state.proxy_authority),
@@ -206,15 +207,11 @@ fn prepare_request(
     request
         .headers_mut()
         .insert(ORIGIN, HeaderValue::from_static(DESKTOP_ORIGIN));
-    request
-        .headers_mut()
-        .remove(HeaderName::from_static(CHANNEL_HEADER));
     request.headers_mut().insert(
         HeaderName::from_static(CHANNEL_HEADER),
         HeaderValue::from_str(state.channel.as_str()).ok()?,
     );
     request.headers_mut().remove(REFERER);
-    strip_hop_headers(request.headers_mut());
     Some(request)
 }
 
@@ -473,6 +470,7 @@ mod tests {
                 let observed_tx = std::sync::Arc::clone(&observed_tx);
                 async move {
                     assert_eq!(request.headers().get(ORIGIN).unwrap(), DESKTOP_ORIGIN);
+                    assert_eq!(request.headers().get_all(ORIGIN).iter().count(), 1);
                     assert_eq!(
                         request.headers().get(HOST).unwrap(),
                         &format!("127.0.0.1:{upstream_port}")
@@ -484,6 +482,15 @@ mod tests {
                             .unwrap(),
                         "ab".repeat(32).as_str()
                     );
+                    assert_eq!(
+                        request
+                            .headers()
+                            .get_all(HeaderName::from_static(CHANNEL_HEADER))
+                            .iter()
+                            .count(),
+                        1
+                    );
+                    assert!(request.headers().get(CONNECTION).is_none());
                     assert_eq!(request.headers().get(COOKIE).unwrap(), "session=opaque");
                     if let Some(tx) = observed_tx.lock().unwrap().take() {
                         tx.send(()).unwrap();
@@ -518,7 +525,7 @@ mod tests {
         let allowed = request(
             &authority,
             &format!(
-                "Cookie: session=opaque; {PROOF_COOKIE}={}\r\nX-Factory-Desktop-Channel: forged\r\n",
+                "Cookie: session=opaque; {PROOF_COOKIE}={}\r\nOrigin: https://attacker.example\r\nX-Factory-Desktop-Channel: forged\r\nConnection: origin, x-factory-desktop-channel\r\n",
                 proxy.proof.as_str()
             ),
         )

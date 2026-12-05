@@ -175,3 +175,43 @@ fn loopback_credentials_and_non_https_stay_blocked() {
         );
     }
 }
+
+#[test]
+fn startup_failures_stop_before_showing_one_dialog_and_exit_failure() {
+    use std::cell::RefCell;
+
+    use crate::{StartupFailure, finish_startup};
+
+    for failure in [
+        StartupFailure::Builder,
+        StartupFailure::Setup,
+        StartupFailure::Run(7),
+    ] {
+        let actions = RefCell::new(Vec::new());
+        let exit_code = finish_startup(
+            Err(failure),
+            || actions.borrow_mut().push("stop"),
+            || actions.borrow_mut().push("dialog"),
+        );
+
+        assert_eq!(exit_code, 1);
+        assert_eq!(actions.into_inner(), ["stop", "dialog"]);
+    }
+}
+
+#[test]
+fn successful_startup_does_not_repeat_cleanup_or_show_a_dialog() {
+    use std::cell::RefCell;
+
+    use crate::finish_startup;
+
+    let actions = RefCell::new(Vec::new());
+    let exit_code = finish_startup(
+        Ok(()),
+        || actions.borrow_mut().push("stop"),
+        || actions.borrow_mut().push("dialog"),
+    );
+
+    assert_eq!(exit_code, 0);
+    assert!(actions.into_inner().is_empty());
+}

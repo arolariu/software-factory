@@ -1146,6 +1146,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rfd",
  "serde_json",
  "tauri",
  "tauri-build",
