@@ -115,13 +115,23 @@
     return { text: `${passed}/${total}`, failed: run.hasFailedChecks };
   }
 
+  function settledConflict(run: ControlRoomRun): string | null {
+    const outcome = run.conflictStage?.outcome;
+    return outcome === 'skipped' || outcome === 'resolved' ? conflictStageLabel(run.conflictStage) : null;
+  }
+
   function statusFor(run: ControlRoomRun) {
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
-      const conflict = first.type === 'merge_ready' ? conflictStageLabel(run.conflictStage) : null;
-      return { family: pendingFamily(first.kind), label: conflict ? `${first.label} · ${conflict}` : first.label };
+      const conflict = first.type === 'merge_ready' ? settledConflict(run) : null;
+      return {
+        family: pendingFamily(first.kind),
+        label: conflict === null ? first.label : `${first.label} · ${conflict}`,
+      };
     }
-    return runStatus(run.state);
+    const base = runStatus(run.state);
+    const conflict = run.state === 'ready_for_review' || run.state === 'waiting_for_merge' ? settledConflict(run) : null;
+    return conflict === null ? base : { family: base.family, label: `${base.label} · ${conflict}` };
   }
 
   async function stopSelected() {

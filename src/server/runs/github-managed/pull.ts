@@ -27,18 +27,21 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
   return { status: 'settled' };
 }
 
+// A ready pull can become conflicted when its base moves. Re-enter the bounded resolution stage instead of waiting for an
+// owner merge click to discover the change.
 export const githubWatch: Phase = async (ctx) => {
   const watched = await watchPull(ctx);
-  if (watched.status === 'open' && ctx.run.state === 'ready_for_review' &&
-    classifyMergeability(watched.pull) === 'conflicted') {
-    ctx.store.atomic(() => {
-      ctx.store.resetConflictStage(ctx.run.id, watched.pull.headSha, true);
-      ctx.store.transition(ctx.run.id, ['ready_for_review'], 'resolving_conflicts',
-        { attentionCode: null, attentionNote: null });
-      ctx.store.addActivity(ctx.run.id, 'note', 'Pull request has new merge conflicts; resolving conflicts again');
-      ctx.store.schedule(ctx.run.id, ctx.now());
-    });
-  }
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  if (watched.status !== 'open' || run.state !== 'ready_for_review') return;
+  const stage = ctx.store.conflictStage(run.id);
+  if (stage === undefined || (stage.outcome !== 'skipped' && stage.outcome !== 'resolved')) return;
+  if (stage.expectedHeadSha === watched.pull.headSha && classifyMergeability(watched.pull) === 'clean') return;
+  ctx.store.atomic(() => {
+    ctx.store.resetConflictStage(run.id, watched.pull.headSha, true);
+    ctx.store.transition(run.id, ['ready_for_review'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
+    ctx.store.addActivity(run.id, 'note', 'Pull request needs conflict validation again');
+    ctx.store.schedule(run.id, ctx.now());
+  });
 };
 
 // Records the pull request's head as the one the run has acted on.

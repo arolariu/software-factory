@@ -140,7 +140,7 @@ export interface GitHubPort {
   // A file's text at a commit; null when the commit has no file at the path, and '' when GitHub doesn't inline its content.
   fileAt(path: string, ref: string): Promise<string | null>;
   fileForScan(path: string, ref: string): Promise<FileScan>;
-  branch(ref: string): Promise<{ sha: string } | null>;
+  branch(ref: string): Promise<{ sha: string; requiredCheckContexts?: readonly string[] } | null>;
   // The files changed from base to head. A listing that reaches GitHub's limit of 300 files is incomplete, and so is the empty
   // one given when GitHub can't compare the commits or leaves the file list out.
   compare(base: string, head: string): Promise<{ files: PullFile[]; complete: boolean }>;

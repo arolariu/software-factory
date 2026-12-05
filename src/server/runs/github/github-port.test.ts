@@ -353,12 +353,19 @@ it('reads a file at a commit', async () => {
 it('reads branch heads and scan-safe file content', async () => {
   const text = '<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n';
   const { fetcher, port } = github(
-    Response.json({ commit: { sha: 'base-1' } }),
+    Response.json({
+      commit: { sha: 'base-1' }, protected: true,
+      protection: { required_status_checks: {
+        contexts: ['legacy'], checks: [{ context: 'required', app_id: null }],
+      } },
+    }),
     Response.json({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') }),
     new Response('', { status: 404 }),
     Response.json({ type: 'file', encoding: 'none', content: '' }),
   );
-  await expect(port.branch('main')).resolves.toEqual({ sha: 'base-1' });
+  await expect(port.branch('main')).resolves.toEqual({
+    sha: 'base-1', requiredCheckContexts: ['legacy', 'required'],
+  });
   await expect(port.fileForScan('src/a.ts', 'head-1')).resolves.toEqual({ status: 'text', text });
   await expect(port.fileForScan('src/deleted.ts', 'head-1')).resolves.toEqual({ status: 'missing' });
   await expect(port.fileForScan('src/big.ts', 'head-1')).resolves.toEqual({ status: 'unavailable' });

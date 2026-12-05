@@ -138,6 +138,42 @@ it('leaves a stopping run to Stop', async () => {
   }
 });
 
+it('reopens conflict resolution when a ready pull request becomes conflicted', async () => {
+  const { clock, ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'resolving_conflicts', attentionCode: null, attentionNote: null, nextPollAt: clock.now,
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 0, expectedBaseSha: null, expectedHeadSha: pull.headSha, manualRecheck: true,
+  });
+});
+
+it('revalidates a ready pull request while GitHub mergeability is indeterminate', async () => {
+  const { ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, {
+    outcome: 'resolved', attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+  });
+  Object.assign(pull, { mergeable: null, mergeableState: 'unknown' });
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedBaseSha: null, expectedHeadSha: pull.headSha, manualRecheck: true,
+  });
+});
+
 it('reports no pull request before the planner opens one, and the open one after', async () => {
   const { ctx, ports, run, store, open } = fixture();
   expect(await watchPull(ctx())).toEqual({ status: 'none' });

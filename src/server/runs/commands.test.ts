@@ -385,6 +385,30 @@ it('rechecks a failed conflict stage without exceeding its copied attempt limit'
   });
 });
 
+it('preserves the expected base while Recheck follows an outstanding resolver', () => {
+  const { store, commands } = fixture();
+  const runId = working(store);
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, {
+    outcome: 'failed', attempts: 1, problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
+  });
+  store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto', reasoningEffort: null,
+    sessionId: 'resolver-task', headSha: 'head-1', pendingTurnId: 'mention:resolve-conflicts:43:1:base-1:head-1',
+  });
+  store.transition(runId, ['working'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT', attentionNote: 'Resolution timed out.',
+  });
+
+  commands.act(alice, runId, { requestId: 'action-conflict-outstanding', action: 'recheck' });
+
+  expect(store.conflictStage(runId)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1', manualRecheck: true,
+  });
+});
+
 it('does not offer recheck when migrated pull evidence has no pull number to re-read', () => {
   const { db, store, commands } = fixture();
   const runId = working(store);
@@ -410,6 +434,31 @@ it('rechecks from validated stage evidence when the stored pull head is malforme
   db.prepare('UPDATE runs SET pull_head_sha=? WHERE id=?').run('', runId);
   commands.act(alice, runId, { requestId: 'action-recheck-valid-head', action: 'recheck' });
   expect(store.conflictStage(runId)).toMatchObject({ outcome: 'running', expectedHeadSha: 'head-2' });
+});
+
+it('rechecks a later conflict failure from validated stage head evidence, not malformed run evidence', () => {
+  const { db, store, commands } = fixture();
+  const runId = working(store);
+  const validHead = 'validated-head';
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: validHead });
+  store.transition(runId, ['working'], 'needs_attention', {
+    attentionCode: 'PULL_HEAD_INVALID', attentionNote: 'Invalid recorded head.',
+  });
+  db.prepare('UPDATE runs SET pull_head_sha=? WHERE id=?').run('x'.repeat(201), runId);
+
+  commands.act(alice, runId, { requestId: 'action-invalid-head-1', action: 'recheck' });
+  store.startConflictStage(runId, validHead);
+  store.updateConflictStage(runId, {
+    outcome: 'failed', attempts: 1, problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: validHead,
+  });
+  store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_FAILED', attentionNote: 'Resolver failed.',
+  });
+
+  expect(() => commands.act(alice, runId, { requestId: 'action-invalid-head-2', action: 'recheck' })).not.toThrow();
+  expect(store.conflictStage(runId)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedHeadSha: validHead, manualRecheck: true,
+  });
 });
 
 it('hands a run parked on its pieces back to the engine after a retry or a recheck', () => {

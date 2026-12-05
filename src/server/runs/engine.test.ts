@@ -1028,7 +1028,8 @@ it('does not merge a resolved pull request after its target or head repository c
     })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
     expect(pull.draft).toBe(true);
     expect(pull.merged).toBe(false);
-    expect(store.conflictStage(gh.id)?.outcome).toBe('resolved');
+    expect(store.run(gh.id)?.state).toBe('resolving_conflicts');
+    expect(store.conflictStage(gh.id)?.outcome).toBe('running');
   }
 });
 
@@ -1051,7 +1052,8 @@ it('rechecks the resolved target after marking the pull request ready', async ()
     requestId: 'm-target-after-ready', method: 'squash', expectedHeadSha: pull.headSha,
   })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   expect(pull.merged).toBe(false);
-  expect(store.conflictStage(gh.id)?.outcome).toBe('resolved');
+  expect(store.run(gh.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(gh.id)?.outcome).toBe('running');
 });
 
 it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck within reconcileDelayMs during merge', async () => {
@@ -1113,6 +1115,134 @@ it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck with
   const ghErr = seedRun(db, store, { workMode: 'github_managed' });
   open.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
   await expect(engine.refreshRun(ghErr.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+it('expires conflict resolution locally before opening provider access', async () => {
+  const { clock, store, open, phases, engine, run } = fixture();
+  store.transition(run.id, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(run.id, 'head-1');
+  const deadline = clock.now + 1_000;
+  store.updateConflictStage(run.id, { deadlineAt: deadline });
+  store.schedule(run.id, clock.now + 60_000);
+  clock.now = deadline;
+
+  await engine.runNext();
+
+  expect(open).not.toHaveBeenCalled();
+  expect(phases.githubConflicts).not.toHaveBeenCalled();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  });
+});
+
+it('wakes a resolving run no later than its copied conflict deadline after rate limiting', async () => {
+  const { clock, store, ports, engine, run } = fixture();
+  store.transition(run.id, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(run.id, 'head-1');
+  const deadline = clock.now + 1_000;
+  store.updateConflictStage(run.id, { deadlineAt: deadline });
+  ports.fault('github.issue', 'rate_limit');
+
+  await engine.runNext();
+
+  expect(store.run(run.id)?.nextPollAt).toBe(deadline);
+});
+
+it('expires conflict resolution after reauthorization before dispatching the GitHub phase', async () => {
+  const { db, clock, store, phases, engine, run: factory } = fixture();
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  store.transition(run.id, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(run.id, 'head-1');
+  const deadline = clock.now + 1_000;
+  store.updateConflictStage(run.id, { deadlineAt: deadline });
+  store.transition(run.id, ['resolving_conflicts'], 'needs_auth', {
+    attentionCode: 'REAUTH_REQUIRED', attentionNote: null,
+  });
+  store.schedule(run.id, deadline + 60_000);
+  clock.now = deadline;
+
+  await engine.runNext();
+
+  expect(phases.githubConflicts).not.toHaveBeenCalled();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  });
+});
+
+it.each(['baseRef', 'headRepoId'] as const)(
+  'revalidates a resolved conflict stage when the live %s changes',
+  async (field) => {
+    const { db, store, ports, engine, run: factory } = fixture({ githubWatch });
+    store.transition(factory.id, ['planning'], 'stopped');
+    const run = seedRun(db, store, { workMode: 'github_managed' });
+    const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'a.ts': '1' } });
+    const pull = ports.state.pulls[0]!;
+    store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+    store.transition(run.id, ['planning'], 'ready_for_review');
+    store.startConflictStage(run.id, pull.headSha);
+    store.updateConflictStage(run.id, {
+      outcome: 'resolved', attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+    });
+    if (field === 'baseRef') pull.baseRef = 'release';
+    else pull.headRepoId = 'fork';
+
+    await expect(engine.mergeRun('alice', run.id, {
+      requestId: `m-${field}`, method: 'squash', expectedHeadSha: pull.headSha,
+    })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+
+    expect(pull.merged).toBe(false);
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  },
+);
+
+it('allows a clean skipped stage to merge on a retargeted pull request', async () => {
+  const { db, store, ports, engine, run: factory } = fixture({ githubWatch });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'a.ts': '1' } });
+  const pull = ports.state.pulls[0]!;
+  Object.assign(pull, { baseRef: 'release', headRepoId: 'fork', draft: false });
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+
+  await expect(engine.mergeRun('alice', run.id, {
+    requestId: 'm-skipped-target', method: 'squash', expectedHeadSha: pull.headSha,
+  })).resolves.toEqual({ status: 'merged' });
+
+  expect(store.run(run.id)?.state).toBe('completed');
+});
+
+it('rechecks the target and head repository again after marking a repaired pull request ready', async () => {
+  const { db, store, ports, engine, run: factory } = fixture({ githubWatch });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'a.ts': '1' } });
+  const pull = ports.state.pulls[0]!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, {
+    outcome: 'resolved', attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+  });
+  const markReady = ports.github.markReadyForReview;
+  ports.github.markReadyForReview = async (number) => {
+    await markReady(number);
+    pull.baseRef = 'release';
+  };
+
+  await expect(engine.mergeRun('alice', run.id, {
+    requestId: 'm-ready-target', method: 'squash', expectedHeadSha: pull.headSha,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+
+  expect(pull.draft).toBe(false);
+  expect(pull.merged).toBe(false);
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
 });
 
 it('unblocks a piece once a later tick confirms its effect', async () => {

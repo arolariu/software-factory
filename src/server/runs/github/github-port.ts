@@ -29,7 +29,17 @@ const user = Type.Object({ login: text, id: databaseId });
 const repositoryDetail = Type.Object({
   id: databaseId, default_branch: text, permissions: Type.Optional(Type.Object({ push: Type.Optional(Type.Boolean()) })),
 });
-const branchDetail = Type.Object({ commit: Type.Object({ sha: text }) });
+const requiredStatusChecks = Type.Object({
+  contexts: Type.Optional(Type.Array(Type.String())),
+  checks: Type.Optional(Type.Array(Type.Object({ context: Type.String() }))),
+});
+const branchDetail = Type.Object({
+  commit: Type.Object({ sha: text }),
+  protection: Type.Optional(Type.Union([
+    Type.Object({ required_status_checks: Type.Optional(Type.Union([requiredStatusChecks, Type.Null()])) }),
+    Type.Null(),
+  ])),
+});
 const nonNegative = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const nullableCount = Type.Optional(Type.Union([nonNegative, Type.Null()]));
 const pullDetail = Type.Object({
@@ -232,7 +242,13 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     },
     async branch(ref) {
       const data = await lookup(read(branchDetail, `${base}/branches/${encodeURIComponent(ref)}`));
-      return data && { sha: data.commit.sha };
+      if (!data) return null;
+      const checks = data.protection?.required_status_checks;
+      const requiredCheckContexts = [...new Set([
+        ...(checks?.contexts ?? []),
+        ...(checks?.checks?.map(({ context }) => context) ?? []),
+      ])];
+      return { sha: data.commit.sha, requiredCheckContexts };
     },
     async compare(baseSha, headSha) {
       const data = await lookup(read(comparison, `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));

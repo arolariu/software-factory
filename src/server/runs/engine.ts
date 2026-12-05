@@ -273,23 +273,48 @@ export function createRunEngine(deps: {
     const lost = lostAccess(error);
     if (lost) return accessLost(runId, lost);
     if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {
-      return store.schedule(runId, now() + retryAfterSeconds(error) * 1_000);
+      return schedule(runId, now() + retryAfterSeconds(error) * 1_000);
     }
     if (signal?.aborted) return;
     console.error('Team run worker failed.');
     const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
     const note = `GitHub status check failed (${code}); retrying automatically`;
     if (store.activity(runId, 1)[0]?.label !== note) store.addActivity(runId, 'note', note);
-    store.schedule(runId, now() + pollMs.waiting);
+    schedule(runId, now() + pollMs.waiting);
+  }
+
+  function schedule(runId: string, at: number): void {
+    const run = store.run(runId);
+    const stage = run?.state === 'resolving_conflicts' ? store.conflictStage(runId) : undefined;
+    store.schedule(runId, stage?.outcome === 'running' ? Math.min(at, stage.deadlineAt) : at);
+  }
+
+  function expireConflict(runId: string): boolean {
+    const run = store.run(runId);
+    const stage = store.conflictStage(runId);
+    if (run?.state !== 'resolving_conflicts' || stage?.outcome !== 'running' || now() < stage.deadlineAt) return false;
+    store.atomic(() => {
+      store.updateConflictStage(runId, {
+        outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+      });
+      store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
+        attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+        attentionNote: 'Automatic conflict resolution timed out before the stage completed.',
+      });
+      store.addActivity(runId, 'note', 'Automatic conflict resolution timed out before the stage completed.');
+    });
+    return true;
   }
 
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
-    store.schedule(due.id, now() + cadence(due));
+    if (expireConflict(due.id)) return;
+    schedule(due.id, now() + cadence(due));
     try {
       const opened = await open(due, signal);
       if (!opened) return;
       if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
       if (!offer(due.id)) return;
+      if (expireConflict(due.id)) return;
       // The run as it is now: a stop may have landed while the tick awaited the provider.
       const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
       if (opened.settled || await settled(current())) await dispatch(current());
@@ -402,10 +427,12 @@ export function createRunEngine(deps: {
       const conflictStage = liveStage;
       const supportedRepairTarget = (current: PullInfo) => conflictStage?.outcome !== 'resolved' ||
         (current.baseRef === run.defaultBranch && current.headRepoId === run.providerRepoId);
-      if (!supportedRepairTarget(pull)) throw new ApiFailure('ACTION_UNAVAILABLE');
       if (conflictStage === undefined ||
         (conflictStage.outcome !== 'skipped' && conflictStage.outcome !== 'resolved') ||
-        conflictStage.expectedHeadSha !== pull.headSha || classifyMergeability(pull) !== 'clean') {
+        conflictStage.expectedHeadSha !== pull.headSha || classifyMergeability(pull) !== 'clean' ||
+        !supportedRepairTarget(pull) ||
+        (conflictStage.outcome === 'resolved' &&
+          (pull.baseRef !== run.defaultBranch || pull.headRepoId !== run.providerRepoId))) {
         revalidate(pull.headSha);
         throw new ApiFailure('ACTION_UNAVAILABLE');
       }
@@ -434,9 +461,11 @@ export function createRunEngine(deps: {
         }
         if (marked.status === 'deferred') throw new ApiFailure('RATE_LIMITED', marked.retryAfter);
         const current = await ctx.ports.github.pull(pull.number);
-        if (current && !supportedRepairTarget(current)) throw new ApiFailure('ACTION_UNAVAILABLE');
         if (!current || current.state !== 'open' || current.headSha !== input.expectedHeadSha ||
-          classifyMergeability(current) !== 'clean') {
+          classifyMergeability(current) !== 'clean' ||
+          !supportedRepairTarget(current) ||
+          (conflictStage.outcome === 'resolved' &&
+            (current.baseRef !== run.defaultBranch || current.headRepoId !== run.providerRepoId))) {
           if (current?.state === 'open') revalidate(current.headSha);
           throw new ApiFailure(current?.headSha !== input.expectedHeadSha ? 'PULL_HEAD_CHANGED' : 'ACTION_UNAVAILABLE');
         }
