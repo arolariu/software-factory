@@ -135,6 +135,9 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo): Promise<void
     return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
   }
   const fresh = await ctx.ports.github.pull(pull.number);
+  if (ctx.now() >= stage.deadlineAt) {
+    return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
+  }
   if (!fresh || fresh.headSha !== pull.headSha || fresh.baseRef !== run.defaultBranch ||
     fresh.headRepoId !== run.providerRepoId) return;
   if (classifyMergeability(fresh) !== 'clean') return;

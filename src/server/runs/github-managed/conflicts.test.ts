@@ -1,5 +1,5 @@
 import SQLite from 'better-sqlite3';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore } from '../../persistence/run-store.js';
@@ -100,6 +100,32 @@ it('resolves a conflicted pull request after the agent pushes a marker-free merg
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'resolved', attempts: 1, expectedHeadSha: pull.headSha, problemCode: null,
   });
+});
+
+it('times out if the final pull request read completes after the validation deadline', async () => {
+  const { clock, store, run, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.commit(pull.number, { 'src/a.ts': 'merged\n' });
+  ports.copilot.task(ports.state.tasks.at(-1)!.id, 'completed');
+  Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
+
+  const readPull = ports.github.pull;
+  let reads = 0;
+  vi.spyOn(ports.github, 'pull').mockImplementation(async (number) => {
+    const result = await readPull(number);
+    if (++reads === 2) clock.now = store.conflictStage(run.id)!.deadlineAt;
+    return result;
+  });
+  await githubConflicts(ctx());
+
+  expect(reads).toBe(2);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
 });
 
 it('retries failed resolver sessions up to the copied attempt limit', async () => {
