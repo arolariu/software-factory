@@ -8,10 +8,11 @@ import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ListingFailure, supportedProtocolVersions, type HttpTransport } from '../capabilities/mcp-listing.js';
 import { createCapabilityStores } from '../capabilities/module.js';
-import type { SkillGenerator } from '../capabilities/skill-generation.js';
+import { createSkillGenerator, type SkillGenerator } from '../capabilities/skill-generation.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
+import type { CloudEvent } from '../tasks/cloud-launch.js';
 import { registerCapabilityRoutes, type CapabilityGuard } from './capability-routes.js';
 import { ApiFailure } from './problems.js';
 
@@ -123,6 +124,51 @@ it('generates a validated proposal without writing a skill', async () => {
     { id: 'owner' }, 'Help review TypeScript pull requests.', expect.any(AbortSignal),
   );
   expect((await get(skills, 'owner')).json().items).toHaveLength(before);
+});
+
+it('validates model output through the route and persists only the explicitly saved edit', async () => {
+  let output = '```markdown\n---\nname: generated-skill\ndescription: Generated\n---\nBody\n```';
+  const stop = vi.fn(async () => {});
+  const generator = createSkillGenerator({
+    token: async () => 'fixture',
+    create: async () => ({
+      start: async () => {},
+      forceStop: stop,
+      getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+      listModels: async () => [],
+      createSession: async () => {
+        let emit: (event: CloudEvent) => void;
+        return {
+          on(handler) { emit = handler; return () => {}; },
+          async send() {
+            queueMicrotask(() => {
+              emit({ type: 'assistant.message', data: { originatingMessageId: 'message', content: output, toolRequests: [] } });
+              emit({ type: 'session.idle', data: {} });
+            });
+            return 'message';
+          },
+        };
+      },
+    }),
+  });
+  generate.mockImplementation(generator);
+  const before = (await get(skills, 'owner')).json().items;
+  const proposal = await post(`${skills}/generate`, { description: 'Make a useful skill' });
+  expect(proposal.statusCode).toBe(200);
+  expect((await get(skills, 'owner')).json().items).toEqual(before);
+  const edited = `${proposal.json().skillMd}\nReviewed by the owner.`;
+  const saved = await post(skills, { files: [{ path: 'SKILL.md', text: edited }] });
+  expect(saved.statusCode).toBe(201);
+  const id = saved.json().detail.skill.id as string;
+  const version = await get(`${skills}/${id}/versions/1`, 'owner');
+  expect(version.json().files).toEqual([{ path: 'SKILL.md', text: edited }]);
+
+  output = '---\nname: Bad Name\ndescription: Invalid\n---\nBody';
+  const invalid = await post(`${skills}/generate`, { description: 'Make another skill' });
+  expect(invalid.statusCode).toBe(422);
+  expect(invalid.json()).toMatchObject({ code: 'INVALID_SKILL', fields: [{ field: 'name', code: 'NAME_INVALID' }] });
+  expect((await get(skills, 'owner')).json().items).toHaveLength(before.length + 1);
+  expect(stop).toHaveBeenCalledTimes(2);
 });
 
 it('requires owner authentication and CSRF before generating, and validates the description shape', async () => {
