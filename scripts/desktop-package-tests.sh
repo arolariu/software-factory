@@ -206,6 +206,20 @@ grep -Fq 'export PATH="$(dirname -- "$packaged_node"):$PATH"' \
   fail 'packager does not put the pinned Node on PATH'
 grep -Fq 'NPM_CONFIG_USERCONFIG=' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not isolate npm user configuration'
+first_product_code=$(
+  node "$runtime_tool" msi-product-code --revision "$revision"
+)
+second_product_code=$(
+  node "$runtime_tool" msi-product-code --revision "$revision"
+)
+[[ $first_product_code == "$second_product_code" &&
+   $first_product_code =~ ^\{[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$ ]] ||
+  fail 'MSI product code is not deterministic UUID-shaped'
+grep -Fq 'Id="__FACTORY_PRODUCT_CODE__"' \
+  src-tauri/app/windows/msi-per-user.wxs ||
+  fail 'WiX template does not use the deterministic product-code placeholder'
+grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not derive the MSI product code'
 grep -Fq 'cp -- package.json package-lock.json "$stage/"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not stage the production lockfile for npm ci'

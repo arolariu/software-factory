@@ -1276,6 +1276,23 @@ function selectTarget(options) {
   process.stdout.write(canonicalJson({ ...row, ...definition, copilotExecutables: undefined }));
 }
 
+function msiProductCode(options) {
+  assertOnlyOptions(options, new Set(['revision']), ['revision']);
+  if (!revisionPattern.test(options.revision)) {
+    fail('revision must be a full Git SHA-1');
+  }
+  const digest = createHash('sha1')
+    .update(`Software Factory desktop MSI\0${options.revision}`)
+    .digest();
+  const bytes = Buffer.from(digest.subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex').toUpperCase();
+  process.stdout.write(
+    `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}}\n`,
+  );
+}
+
 function main() {
   const [command, ...arguments_] = process.argv.slice(2);
   const options = parseOptions(arguments_);
@@ -1287,6 +1304,8 @@ function main() {
     validateIcons(options);
   } else if (command === 'collect-licenses') {
     collectLicenses(options);
+  } else if (command === 'msi-product-code') {
+    msiProductCode(options);
   } else if (command === 'validate-targets') {
     if (Object.keys(options).length) fail('validate-targets takes no options');
     readTargets();
@@ -1294,7 +1313,7 @@ function main() {
     selectTarget(options);
   } else {
     fail(
-      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|validate-icons|validate-targets|target> --...',
+      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-product-code|validate-icons|validate-targets|target> --...',
     );
   }
 }

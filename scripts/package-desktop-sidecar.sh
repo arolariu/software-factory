@@ -55,6 +55,10 @@ selected=$(
 IFS='|' read -r \
   archive archive_sha256 node_executable sqlite_prebuild copilot_package \
   bundle node_platform node_arch guardian <<< "$selected"
+msi_product_code=null
+if [[ $bundle == msi ]]; then
+  msi_product_code=$(node "$manifest_tool" msi-product-code --revision "$revision")
+fi
 
 case "$target:$(uname -s):$(uname -m)" in
   x86_64-unknown-linux-gnu:Linux:x86_64) ;;
@@ -132,6 +136,16 @@ build="$scratch/build"
 stage="$scratch/runtime"
 mkdir -- "$build" "$stage"
 git -C "$repo" archive --format=tar "$revision" | tar -xf - -C "$build"
+if [[ $bundle == msi ]]; then
+  node -e '
+    const fs = require("node:fs");
+    const [file, productCode] = process.argv.slice(1);
+    const source = fs.readFileSync(file, "utf8");
+    const matches = source.match(/__FACTORY_PRODUCT_CODE__/g) ?? [];
+    if (matches.length !== 1) throw new Error("WiX product-code placeholder count is invalid");
+    fs.writeFileSync(file, source.replace("__FACTORY_PRODUCT_CODE__", productCode));
+  ' "$build/src-tauri/app/windows/msi-per-user.wxs" "$msi_product_code"
+fi
 
 export RUSTUP_TOOLCHAIN=$rust_toolchain
 export SOURCE_DATE_EPOCH=$commit_epoch
@@ -283,6 +297,7 @@ node --input-type=module - \
   "$archive_sha256" \
   "$sqlite_prebuild" \
   "$copilot_package" \
+  "$msi_product_code" \
   "$build/src-tauri/target/desktop-resources/runtime-manifest.json" \
   "$build/src-tauri/target/desktop-resources/resources.sha256" <<'NODE'
 import { createHash } from 'node:crypto';
@@ -299,6 +314,7 @@ const [
   nodeArchiveSha256,
   sqlitePrebuild,
   copilotPackage,
+  msiProductCode,
   runtimeManifestPath,
   resourcesSha256Path,
 ] = process.argv.slice(2);
@@ -324,6 +340,7 @@ const evidence = {
     resourcesSha256: digest(resourcesSha256Path),
     sqlitePrebuild,
     copilotPackage,
+    msiProductCode: msiProductCode === 'null' ? null : msiProductCode,
     manifest: runtimeManifest,
   },
   package: {
