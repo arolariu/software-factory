@@ -1,0 +1,339 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+fail() {
+  printf 'Desktop packaging failed: %s\n' "$1" >&2
+  exit 1
+}
+
+[[ $# == 2 ]] ||
+  fail 'Usage: package-desktop-sidecar.sh <target> <new-output-directory>'
+
+target=$1
+repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
+script_dir="$repo/scripts"
+manifest_tool="$script_dir/desktop-resource-manifest.mjs"
+node_version=24.22.3
+npm_version=12.2.3
+rust_toolchain=1.95.0
+revision=$(git -C "$repo" rev-parse --verify HEAD)
+[[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'HEAD is not a full Git revision'
+
+unix_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -u "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+output=$(unix_path "$2")
+parent=$(dirname -- "$output")
+[[ -d $parent ]] || fail 'The output parent must be an existing directory'
+parent=$(cd -- "$parent" && pwd -P)
+output="$parent/$(basename -- "$output")"
+[[ ! -e $output && ! -L $output ]] ||
+  fail 'The output directory must not already exist'
+
+mapfile -t selected < <(
+  node "$manifest_tool" target --target "$target" |
+    node -e '
+      let source = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (chunk) => { source += chunk; });
+      process.stdin.on("end", () => {
+        const row = JSON.parse(source);
+        for (const field of [
+          "archive", "sha256", "nodeExecutable", "sqlitePrebuild",
+          "copilotPackage", "bundle", "platform", "arch", "guardian"
+        ]) process.stdout.write(`${row[field]}\n`);
+      });
+    '
+)
+[[ ${#selected[@]} == 9 ]] || fail "Unknown desktop target $target"
+archive=${selected[0]}
+archive_sha256=${selected[1]}
+node_executable=${selected[2]}
+sqlite_prebuild=${selected[3]}
+copilot_package=${selected[4]}
+bundle=${selected[5]}
+node_platform=${selected[6]}
+node_arch=${selected[7]}
+guardian=${selected[8]}
+
+case "$target:$(uname -s):$(uname -m)" in
+  x86_64-unknown-linux-gnu:Linux:x86_64) ;;
+  x86_64-pc-windows-msvc:MINGW*:x86_64 | x86_64-pc-windows-msvc:MSYS*:x86_64) ;;
+  aarch64-apple-darwin:Darwin:arm64) ;;
+  *)
+    fail "Target $target must be built on its matching native host"
+    ;;
+esac
+
+commit_epoch=$(git -C "$repo" show -s --format=%ct "$revision")
+[[ $commit_epoch =~ ^[0-9]+$ ]] || fail 'Cannot determine the source commit timestamp'
+built_at=$(node -e \
+  'process.stdout.write(new Date(Number(process.argv[1]) * 1000).toISOString())' \
+  "$commit_epoch")
+
+scratch=$(mktemp -d -- "$parent/.factory-desktop-package.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+download="$scratch/$archive"
+node_url="https://nodejs.org/dist/v$node_version/$archive"
+curl --fail --location --retry 3 --show-error --silent "$node_url" --output "$download"
+
+sha256_file() {
+  node -e '
+    const { createHash } = require("node:crypto");
+    const { readFileSync } = require("node:fs");
+    process.stdout.write(createHash("sha256").update(readFileSync(process.argv[1])).digest("hex"));
+  ' "$1"
+}
+
+[[ $(sha256_file "$download") == "$archive_sha256" ]] ||
+  fail "Node archive $archive does not match its pinned SHA-256"
+
+extract="$scratch/node"
+mkdir -- "$extract"
+tar -xf "$download" -C "$extract"
+node_home=$(find "$extract" -mindepth 1 -maxdepth 1 -type d -print -quit)
+[[ -n $node_home && $(find "$extract" -mindepth 1 -maxdepth 1 -type d | wc -l) -eq 1 ]] ||
+  fail 'The Node archive did not contain one release directory'
+packaged_node="$node_home/$node_executable"
+[[ -f $packaged_node ]] || fail "The Node archive is missing $node_executable"
+[[ $("$packaged_node" -p '`${process.version}:${process.platform}:${process.arch}`') \
+  == "v$node_version:$node_platform:$node_arch" ]] ||
+  fail 'The downloaded Node runtime does not match the target'
+
+bundled_npm=
+for candidate in \
+  "$node_home/node_modules/npm/bin/npm-cli.js" \
+  "$node_home/lib/node_modules/npm/bin/npm-cli.js"
+do
+  if [[ -f $candidate ]]; then bundled_npm=$candidate; break; fi
+done
+[[ -n $bundled_npm ]] || fail 'The downloaded Node archive does not contain npm'
+
+export NPM_CONFIG_CACHE="$scratch/npm-cache"
+export npm_config_cache="$scratch/npm-cache"
+"$packaged_node" "$bundled_npm" install --prefix "$scratch/tools" \
+  --no-package-lock --ignore-scripts --no-audit --no-fund "npm@$npm_version"
+npm_cli="$scratch/tools/node_modules/npm/bin/npm-cli.js"
+[[ $("$packaged_node" "$npm_cli" --version) == "$npm_version" ]] ||
+  fail "The build did not resolve npm $npm_version"
+
+build="$scratch/build"
+stage="$scratch/runtime"
+mkdir -- "$build" "$stage"
+git -C "$repo" archive --format=tar "$revision" | tar -xf - -C "$build"
+
+export RUSTUP_TOOLCHAIN=$rust_toolchain
+export SOURCE_DATE_EPOCH=$commit_epoch
+export TZ=UTC
+[[ $(rustc --version) =~ ^rustc\ 1\.95\.0\  ]] ||
+  fail "The build requires Rust $rust_toolchain"
+[[ $(rustup target list --installed | grep -Fx "$target") == "$target" ]] ||
+  fail "Rust target $target is not installed"
+
+(
+  cd "$build"
+  BUILD_REVISION="$revision" \
+  BUILD_TIMESTAMP="$built_at" \
+  BUILD_RUN_URL="${BUILD_RUN_URL:-}" \
+    "$packaged_node" "$npm_cli" ci \
+      --include=dev --include=optional --ignore-scripts --strict-peer-deps \
+      --no-audit --no-fund
+  BUILD_REVISION="$revision" \
+  BUILD_TIMESTAMP="$built_at" \
+  BUILD_RUN_URL="${BUILD_RUN_URL:-}" \
+    "$packaged_node" "$npm_cli" run build
+
+  rm -f -- \
+    dist/server/identity/copilot-access.js \
+    dist/server/tasks/copilot-cloud-trial.js \
+    dist/server/tasks/copilot-portal-trial.js \
+    dist/server/runs/proofs/prove-team-runs.js \
+    dist/server/runs/proofs/proof-steps.js
+  [[ -f dist/server/main.js && -f dist/server/management/desktop-sidecar.js ]] ||
+    fail 'The product build omitted the desktop runtime'
+
+  cp -R -- dist "$stage/"
+  cp -- package.json "$stage/package.json"
+  cd "$stage"
+  "$packaged_node" "$npm_cli" ci \
+    --omit=dev --include=optional --ignore-scripts --strict-peer-deps \
+    --no-audit --no-fund
+  rm -f -- package-lock.json node_modules/.package-lock.json
+  rm -rf -- node_modules/.bin
+)
+
+prebuilds="$stage/node_modules/better-sqlite3/prebuilds"
+[[ -d $prebuilds ]] || fail 'better-sqlite3 prebuilds were not installed'
+find "$prebuilds" -maxdepth 1 -type f ! -name "$sqlite_prebuild" -delete
+[[ $(find "$prebuilds" -maxdepth 1 -type f | wc -l) -eq 1 ]] ||
+  fail "better-sqlite3 does not contain exactly $sqlite_prebuild"
+
+find "$stage/node_modules" -type f -name '*.map' -delete
+find "$stage/node_modules" -depth \
+  \( -name .github -o -name .git -o -name .cache -o -name coverage \
+     -o -name test -o -name tests -o -name __tests__ \
+     -o -name fixture -o -name fixtures -o -name benchmark \
+     -o -name benchmarks \) -type d -exec rm -rf -- {} +
+find "$stage/node_modules" -type f \
+  \( -name '.npmignore' -o -name '.gitignore' -o -name '.yarnrc*' \
+     -o -name '*.test.js' -o -name '*.test.mjs' -o -name '*.test.cjs' \
+     -o -name '*.spec.js' -o -name '*.spec.mjs' -o -name '*.spec.cjs' \) \
+  -delete
+
+mkdir -p -- "$stage/licenses/node" "$stage/licenses/packages"
+cp -- "$node_home/LICENSE" "$stage/licenses/node/LICENSE"
+node "$manifest_tool" collect-licenses --root "$stage"
+
+(
+  cd "$build"
+  cargo build --locked \
+    --manifest-path src-tauri/Cargo.toml \
+    --release --target "$target" \
+    --bin factory-desktop-guardian
+)
+guardian_output="$build/src-tauri/target/$target/release/$guardian"
+[[ -f $guardian_output ]] || fail "Cargo did not produce $guardian"
+cp -- "$guardian_output" "$stage/$guardian"
+
+node_dir=$(dirname -- "$node_executable")
+mkdir -p -- "$stage/$node_dir"
+cp -- "$packaged_node" "$stage/$node_executable"
+chmod +x "$stage/$node_executable" "$stage/$guardian" 2>/dev/null || true
+
+node "$manifest_tool" create \
+  --root "$stage" \
+  --target "$target" \
+  --revision "$revision" \
+  --built-at "$built_at"
+bash "$build/scripts/check-desktop-resources.sh" "$stage" "$target" "$revision"
+
+rm -rf -- "$build/src-tauri/target/desktop-resources"
+mkdir -p -- "$build/src-tauri/target"
+mv -- "$stage" "$build/src-tauri/target/desktop-resources"
+
+case "$bundle" in
+  appimage) extension=AppImage ;;
+  msi) extension=msi ;;
+  dmg) extension=dmg ;;
+  *) fail "Unsupported bundle $bundle" ;;
+esac
+platform_config="$build/src-tauri/app/tauri.$(
+  case "$bundle" in
+    appimage) printf linux ;;
+    msi) printf windows ;;
+    dmg) printf macos ;;
+  esac
+).conf.json"
+
+(
+  cd "$build"
+  "$packaged_node" node_modules/@tauri-apps/cli/tauri.js build \
+    --config src-tauri/app/tauri.conf.json \
+    --config src-tauri/app/tauri.package.conf.json \
+    --config "$platform_config" \
+    --target "$target" \
+    --bundles "$bundle" \
+    --ci \
+    --no-sign
+)
+
+bundle_directory="$build/src-tauri/target/$target/release/bundle/$bundle"
+mapfile -d '' package_files < <(
+  find "$bundle_directory" -maxdepth 1 -type f -iname "*.$extension" -print0
+)
+[[ ${#package_files[@]} == 1 ]] ||
+  fail "Tauri produced ${#package_files[@]} $extension packages instead of one"
+if find "$bundle_directory" -maxdepth 1 -type f -iname '*.exe' -print -quit | grep -q .; then
+  fail 'Tauri produced an executable installer'
+fi
+package=${package_files[0]}
+package_name=$(basename -- "$package")
+
+package_output="$scratch/output"
+mkdir -- "$package_output"
+cp -- "$package" "$package_output/$package_name"
+cp -- "$build/src-tauri/target/desktop-resources/runtime-manifest.json" "$package_output/"
+cp -- "$build/src-tauri/target/desktop-resources/resources.paths" "$package_output/"
+cp -- "$build/src-tauri/target/desktop-resources/resources.sha256" "$package_output/"
+package_sha256=$(sha256_file "$package_output/$package_name")
+printf '%s  %s\n' "$package_sha256" "$package_name" > "$package_output/package.sha256"
+
+node --input-type=module - \
+  "$package_output/build-evidence.json" \
+  "$package_output/$package_name" \
+  "$package_sha256" \
+  "$target" \
+  "$bundle" \
+  "$revision" \
+  "$built_at" \
+  "$archive" \
+  "$archive_sha256" \
+  "$sqlite_prebuild" \
+  "$copilot_package" \
+  "$build/src-tauri/target/desktop-resources/runtime-manifest.json" \
+  "$build/src-tauri/target/desktop-resources/resources.sha256" <<'NODE'
+import { createHash } from 'node:crypto';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
+const [
+  evidencePath,
+  packagePath,
+  packageSha256,
+  target,
+  bundle,
+  revision,
+  builtAt,
+  nodeArchive,
+  nodeArchiveSha256,
+  sqlitePrebuild,
+  copilotPackage,
+  runtimeManifestPath,
+  resourcesSha256Path,
+] = process.argv.slice(2);
+const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const runtimeManifest = JSON.parse(readFileSync(runtimeManifestPath, 'utf8'));
+const evidence = {
+  schemaVersion: 1,
+  mode: 'production',
+  target,
+  bundle,
+  revision,
+  builtAt,
+  source: 'committed-git-archive',
+  node: {
+    version: '24.22.3',
+    archive: nodeArchive,
+    archiveSha256: nodeArchiveSha256,
+  },
+  npm: { version: '12.2.3' },
+  rust: { toolchain: '1.95.0', locked: true },
+  runtime: {
+    manifestSha256: digest(runtimeManifestPath),
+    resourcesSha256: digest(resourcesSha256Path),
+    sqlitePrebuild,
+    copilotPackage,
+    manifest: runtimeManifest,
+  },
+  package: {
+    name: packagePath.split(/[\\/]/).at(-1),
+    bytes: statSync(packagePath).size,
+    sha256: packageSha256,
+  },
+  commands: {
+    package: `bash scripts/package-desktop-sidecar.sh ${target} <new-output-directory>`,
+    guardian: `cargo build --locked --release --target ${target} --bin factory-desktop-guardian`,
+    tauri: `tauri build --bundles ${bundle} --target ${target} --no-sign`,
+  },
+};
+writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
+NODE
+
+mv -- "$package_output" "$output"
+[[ ! -e $package_output ]] || fail 'Packaging did not publish the output directory'
+printf 'Built %s production package for %s in %s (%s)\n' \
+  "$bundle" "$revision" "$output" "$package_sha256"

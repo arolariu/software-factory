@@ -14,7 +14,11 @@ if [[ -z $revision ]]; then
   revision=$(git rev-parse HEAD 2>/dev/null || true)
 fi
 if [[ -z $built_at && -n $revision ]]; then
-  built_at=$(date -u '+%Y-%m-%dT%H:%M:%S.000Z')
+  commit_time=$(git show -s --format=%ct "$revision" 2>/dev/null || true)
+  if [[ $commit_time =~ ^[0-9]+$ ]]; then
+    built_at=$(node -e 'process.stdout.write(new Date(Number(process.argv[1]) * 1000).toISOString())' \
+      "$commit_time")
+  fi
 fi
 
 [[ -z $revision || $revision =~ ^[0-9a-f]{40}$ ]] || fail BUILD_REVISION
@@ -22,7 +26,11 @@ fi
 if [[ -n $built_at ]]; then
   [[ $built_at =~ $timestamp_pattern ]] || fail BUILD_TIMESTAMP
   if [[ ${#built_at} -eq 20 ]]; then built_at="${built_at%Z}.000Z"; fi
-  normalized=$(date -u -d "$built_at" '+%Y-%m-%dT%H:%M:%S.%3NZ' 2>/dev/null) || fail BUILD_TIMESTAMP
+  normalized=$(node -e '
+    const value = new Date(process.argv[1]);
+    if (Number.isNaN(value.valueOf())) process.exit(1);
+    process.stdout.write(value.toISOString());
+  ' "$built_at") || fail BUILD_TIMESTAMP
   [[ $normalized == "$built_at" ]] || fail BUILD_TIMESTAMP
 fi
 

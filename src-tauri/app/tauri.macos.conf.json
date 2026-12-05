@@ -1,5 +1,9 @@
 {
   "bundle": {
-    "targets": ["dmg"]
+    "targets": ["dmg"],
+    "macOS": {
+      "hardenedRuntime": true,
+      "minimumSystemVersion": "11"
+    }
   }
 }

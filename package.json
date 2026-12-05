@@ -13,6 +13,7 @@
     "check": "tsc --noEmit && tsc -p tsconfig.test.json && svelte-check --tsconfig ./tsconfig.web.json",
     "desktop:e2e": "wdio run tests/desktop/wdio.conf.ts",
     "desktop:package": "bash scripts/package-desktop-sidecar.sh",
+    "desktop:package:test": "bash scripts/desktop-package-tests.sh",
     "desktop:smoke": "bash scripts/desktop-package-smoke.sh",
     "test": "vitest run",
     "coverage": "vitest run --coverage && vitest run --config vitest.ui.config.ts --coverage",

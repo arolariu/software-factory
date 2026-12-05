@@ -40,11 +40,29 @@ fn declares_exact_cross_platform_bundle_targets() {
     );
     assert_eq!(
         windows,
-        serde_json::json!({ "bundle": { "targets": ["msi"] } })
+        serde_json::json!({
+            "bundle": {
+                "targets": ["msi"],
+                "windows": {
+                    "wix": {
+                        "upgradeCode": "d170233e-c048-5c19-9bc4-8fe8196b1eb9",
+                        "template": "./windows/msi-per-user.wxs"
+                    }
+                }
+            }
+        })
     );
     assert_eq!(
         macos,
-        serde_json::json!({ "bundle": { "targets": ["dmg"] } })
+        serde_json::json!({
+            "bundle": {
+                "targets": ["dmg"],
+                "macOS": {
+                    "hardenedRuntime": true,
+                    "minimumSystemVersion": "11"
+                }
+            }
+        })
     );
 }
 
