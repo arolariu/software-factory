@@ -87,6 +87,16 @@ printf "const redacted = { password: 'secret123' };\\nconst help = { client_secr
   > "$runtime/node_modules/better-sqlite3/README.md"
 printf 'e.ProgressToken=e.createMessageConnection=e.NullLogger;const definition={"$type":"RegexToken","regex":"/[A-Za-z0-9_]+/" };password=requestCurrentURL;token=StringPrototypeSlice;\\n' \
   > "$runtime/node_modules/better-sqlite3/scanner-source.js"
+node --input-type=module - "$runtime/node_modules/better-sqlite3/scanner-diagnostics.bin" <<'NODE'
+import { writeFileSync } from 'node:fs';
+writeFileSync(
+  process.argv[2],
+  Buffer.concat([
+    Buffer.from('wsse:Password\0\0\0http://schemas.xmlsoap.org/ws/2005/02/trust'),
+    Buffer.from('\0\0PKeyAuth AuthToken="\0\0\0PKeyAuth Context="'),
+  ]),
+);
+NODE
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
 {"name":"@github/copilot-sdk","version":"1.0.34","license":"MIT","dependencies":{"dompurify":"3.4.18"},"optionalDependencies":{"$copilot_package":"1.0.34"}}
