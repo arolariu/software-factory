@@ -200,6 +200,9 @@ grep -Fq 'NPM_CONFIG_USERCONFIG=' scripts/package-desktop-sidecar.sh ||
 grep -Fq 'cp -- package.json package-lock.json "$stage/"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not stage the production lockfile for npm ci'
+grep -Fq 'find "$stage/node_modules" -depth -type d -name .bin' \
+  scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not prune nested npm binary links'
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   grep -Fq 'System32/tar.exe' scripts/package-desktop-sidecar.sh ||
     fail 'packager does not use native Windows ZIP extraction'

@@ -174,8 +174,10 @@ export TZ=UTC
     --omit=dev --include=optional --ignore-scripts --strict-peer-deps \
     --no-audit --no-fund
   rm -f -- package-lock.json node_modules/.package-lock.json
-  rm -rf -- node_modules/.bin
 )
+
+find "$stage/node_modules" -depth -type d -name .bin -exec rm -rf -- {} +
+find "$stage/node_modules" -type f -name .package-lock.json -delete
 
 prebuilds="$stage/node_modules/better-sqlite3/prebuilds"
 [[ -d $prebuilds ]] || fail 'better-sqlite3 prebuilds were not installed'
