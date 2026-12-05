@@ -27,6 +27,7 @@ it('preserves provider units, unlimited quota, policy-disabled models and model 
       { kind: 'chat', unit: 'requests', used: 0, limit: null, unlimited: true, resetsAt: null },
       { kind: 'premium_interactions', unit: 'requests', used: 12, limit: 100, unlimited: false, resetsAt: '2026-12-01T00:00:00.000Z' },
     ],
+    credits: null,
   });
 });
 
@@ -34,28 +35,28 @@ it('retains the available source and distinguishes missing quota, malformed data
   expect(await inspectCatalog({
     getAuthStatus: authenticated, listModels: async () => [{ id: 'kept', name: 'Kept', policy: { state: 'enabled' } }],
     rpc: { account: { getQuota: async () => { throw new Error('SDK details never reach the DTO'); } } },
-  })).toEqual({ models: [{ id: 'kept', name: 'Kept', policy: 'enabled', reasoning: [], defaultReasoning: null }], quota: null });
+  })).toEqual({ models: [{ id: 'kept', name: 'Kept', policy: 'enabled', reasoning: [], defaultReasoning: null }], quota: null, credits: null });
   expect(await inspectCatalog({
     getAuthStatus: authenticated, listModels: async () => [],
     rpc: { account: { getQuota: async () => ({ quotaSnapshots: { chat: { usedRequests: -2 } } }) } },
-  })).toEqual({ models: [], quota: null });
+  })).toEqual({ models: [], quota: null, credits: null });
   expect(await inspectCatalog({
     getAuthStatus: authenticated, listModels: async () => [{ id: 'bad' }],
     rpc: { account: { getQuota: async () => ({ quotaSnapshots: {} }) } },
-  })).toEqual({ models: null, quota: [] });
+  })).toEqual({ models: null, quota: [], credits: null });
   expect(await inspectCatalog({
     getAuthStatus: authenticated, listModels: async () => { throw new Error('Catalog unavailable'); },
     rpc: { account: { getQuota: async () => ({
       quotaSnapshots: { chat: { isUnlimitedEntitlement: false, usedRequests: 0, entitlementRequests: 0 } },
     }) } },
   })).toEqual({
-    models: null, quota: [{ kind: 'chat', unit: 'requests', used: 0, limit: 0, unlimited: false, resetsAt: null }],
+    models: null, quota: [{ kind: 'chat', unit: 'requests', used: 0, limit: 0, unlimited: false, resetsAt: null }], credits: null,
   });
   expect(await inspectCatalog({
     getAuthStatus: authenticated, listModels: async () => [{ id: 'a', name: 'Terms required', policy: { state: 'unconfigured' } }],
     rpc: { account: { getQuota: async () => ({ quotaSnapshots: null }) } },
   })).toEqual({
-    models: [{ id: 'a', name: 'Terms required', policy: 'unconfigured', reasoning: [], defaultReasoning: null }], quota: null,
+    models: [{ id: 'a', name: 'Terms required', policy: 'unconfigured', reasoning: [], defaultReasoning: null }], quota: null, credits: null,
   });
 });
 
@@ -114,7 +115,7 @@ it('shows only prices associated with an unambiguous SDK billing unit', async ()
 });
 
 it('coalesces requests for one credential, caps concurrency, and rejects data after credential rotation', async () => {
-  const pending = Promise.withResolvers<{ models: null; quota: null }>();
+  const pending = Promise.withResolvers<{ models: null; quota: null; credits: null }>();
   const tokenForAccount = vi.fn(async (id: string) => `${id}-v1`);
   const inspect = vi.fn(() => pending.promise);
   const read = createCopilotCatalog(tokenForAccount, inspect);
@@ -126,9 +127,9 @@ it('coalesces requests for one credential, caps concurrency, and rejects data af
   expect(inspect.mock.calls).toHaveLength(4);
   tokenForAccount.mockImplementation(async (id) => id === 'a' ? `${id}-v2` : `${id}-v1`);
   const mismatch = expect(Promise.all([first, duplicate])).rejects.toThrow('ACCESS_UNVERIFIED');
-  pending.resolve({ models: null, quota: null });
+  pending.resolve({ models: null, quota: null, credits: null });
   await mismatch;
-  expect(await Promise.all(others)).toEqual(Array(3).fill({ models: null, quota: null }));
-  expect(await read(user, 'a')).toEqual({ models: null, quota: null });
+  expect(await Promise.all(others)).toEqual(Array(3).fill({ models: null, quota: null, credits: null }));
+  expect(await read(user, 'a')).toEqual({ models: null, quota: null, credits: null });
   expect(inspect.mock.calls).toHaveLength(5);
 });

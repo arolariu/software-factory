@@ -125,7 +125,7 @@ it('does not start a cloud trial against an existing Factory data directory', as
     dataDir, artifactDir, port: 0, cloudTrial: { repoId: '63', ownerId: '42' },
     management: {
       publicOrigin: 'https://factory-trial.localhost:3444', githubClientId: 'app',
-      inspectCopilot: async () => ({ models: [], quota: [] }),
+      inspectCopilot: async () => ({ models: [], quota: [], credits: null }),
     },
   })).rejects.toThrow('empty data directory');
 });
@@ -133,7 +133,7 @@ it('does not start a cloud trial against an existing Factory data directory', as
 it('cannot combine loopback cloud trial startup with hosted, desktop or legacy modes', async () => {
   const managed = {
     publicOrigin: 'https://factory-trial.localhost:3444', githubClientId: 'app',
-    inspectCopilot: async () => ({ models: [], quota: [] }),
+    inspectCopilot: async () => ({ models: [], quota: [], credits: null }),
   };
   const options = { dataDir, artifactDir, port: 0, cloudTrial: { repoId: '63', ownerId: '42' }, management: managed };
   await expect(startServer({ dataDir, artifactDir, port: 0, cloudTrial: options.cloudTrial }))
