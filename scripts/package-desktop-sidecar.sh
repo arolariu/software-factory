@@ -36,7 +36,7 @@ output="$parent/$(basename -- "$output")"
 [[ ! -e $output && ! -L $output ]] ||
   fail 'The output directory must not already exist'
 
-mapfile -t selected < <(
+selected=$(
   node "$manifest_tool" target --target "$target" |
     node -e '
       let source = "";
@@ -47,20 +47,14 @@ mapfile -t selected < <(
         for (const field of [
           "archive", "sha256", "nodeExecutable", "sqlitePrebuild",
           "copilotPackage", "bundle", "platform", "arch", "guardian"
-        ]) process.stdout.write(`${row[field]}\n`);
+        ]) process.stdout.write(row[field] + (field === "guardian" ? "" : "|"));
       });
     '
 )
-[[ ${#selected[@]} == 9 ]] || fail "Unknown desktop target $target"
-archive=${selected[0]}
-archive_sha256=${selected[1]}
-node_executable=${selected[2]}
-sqlite_prebuild=${selected[3]}
-copilot_package=${selected[4]}
-bundle=${selected[5]}
-node_platform=${selected[6]}
-node_arch=${selected[7]}
-guardian=${selected[8]}
+[[ -n $selected ]] || fail "Unknown desktop target $target"
+IFS='|' read -r \
+  archive archive_sha256 node_executable sqlite_prebuild copilot_package \
+  bundle node_platform node_arch guardian <<< "$selected"
 
 case "$target:$(uname -s):$(uname -m)" in
   x86_64-unknown-linux-gnu:Linux:x86_64) ;;
@@ -77,7 +71,7 @@ built_at=$(node -e \
   'process.stdout.write(new Date(Number(process.argv[1]) * 1000).toISOString())' \
   "$commit_epoch")
 
-scratch=$(mktemp -d -- "$repo/.factory-desktop-package.XXXXXX")
+scratch=$(mktemp -d "$repo/.factory-desktop-package.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 touch "$scratch/npm-user.npmrc"
 export NPM_CONFIG_USERCONFIG="$scratch/npm-user.npmrc"
@@ -105,9 +99,11 @@ if [[ $archive == *.zip ]]; then
   [[ -x $archive_tar ]] || fail 'Windows native tar.exe is required for the Node ZIP'
 fi
 "$archive_tar" -xf "$download" -C "$extract"
-node_home=$(find "$extract" -mindepth 1 -maxdepth 1 -type d -print -quit)
-[[ -n $node_home && $(find "$extract" -mindepth 1 -maxdepth 1 -type d | wc -l) -eq 1 ]] ||
-  fail 'The Node archive did not contain one release directory'
+release=${archive%.zip}
+release=${release%.tar.xz}
+release=${release%.tar.gz}
+node_home="$extract/$release"
+[[ -d $node_home ]] || fail "The Node archive did not contain $release"
 packaged_node="$node_home/$node_executable"
 [[ -f $packaged_node ]] || fail "The Node archive is missing $node_executable"
 [[ $("$packaged_node" -p '`${process.version}:${process.platform}:${process.arch}`') \
@@ -181,8 +177,8 @@ find "$stage/node_modules" -type f -name .package-lock.json -delete
 
 prebuilds="$stage/node_modules/better-sqlite3/prebuilds"
 [[ -d $prebuilds ]] || fail 'better-sqlite3 prebuilds were not installed'
-find "$prebuilds" -maxdepth 1 -type f ! -name "$sqlite_prebuild" -delete
-[[ $(find "$prebuilds" -maxdepth 1 -type f | wc -l) -eq 1 ]] ||
+find "$prebuilds" -type f ! -name "$sqlite_prebuild" -delete
+[[ $(find "$prebuilds" -type f | wc -l) -eq 1 ]] ||
   fail "better-sqlite3 does not contain exactly $sqlite_prebuild"
 
 find "$stage/node_modules" -type f -name '*.map' -delete
@@ -215,7 +211,7 @@ node_dir=$(dirname -- "$node_executable")
 mkdir -p -- "$stage/$node_dir"
 cp -- "$packaged_node" "$stage/$node_executable"
 chmod +x "$stage/$node_executable" "$stage/$guardian" 2>/dev/null || true
-find "$stage" -depth -mindepth 1 -type d -empty -delete
+find "$stage" -depth -type d -empty -delete
 
 node "$manifest_tool" create \
   --root "$stage" \
@@ -255,15 +251,15 @@ platform_config="$build/src-tauri/app/tauri.$(
 )
 
 bundle_directory="$build/src-tauri/target/$target/release/bundle/$bundle"
-mapfile -d '' package_files < <(
-  find "$bundle_directory" -maxdepth 1 -type f -iname "*.$extension" -print0
+package_count=$(
+  find "$bundle_directory" -type f -iname "*.$extension" -print | wc -l
 )
-[[ ${#package_files[@]} == 1 ]] ||
-  fail "Tauri produced ${#package_files[@]} $extension packages instead of one"
-if find "$bundle_directory" -maxdepth 1 -type f -iname '*.exe' -print -quit | grep -q .; then
+[[ $package_count -eq 1 ]] ||
+  fail "Tauri produced $package_count $extension packages instead of one"
+package=$(find "$bundle_directory" -type f -iname "*.$extension" -print | sed -n '1p')
+if find "$bundle_directory" -type f -iname '*.exe' -print | grep -q .; then
   fail 'Tauri produced an executable installer'
 fi
-package=${package_files[0]}
 package_name=$(basename -- "$package")
 
 package_output="$scratch/output"

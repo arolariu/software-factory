@@ -9,7 +9,7 @@ fail() {
 
 repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 cd "$repo"
-scratch=$(mktemp -d -- "$PWD/.desktop-package-tests.XXXXXX")
+scratch=$(mktemp -d "$PWD/.desktop-package-tests.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 revision=$(git rev-parse HEAD)
 manifest=scripts/desktop-targets.json
@@ -214,10 +214,14 @@ grep -Fq 'find "$stage/node_modules" -depth -type d -name .bin' \
   fail 'packager does not prune nested npm binary links'
 grep -Fq -- "-name '*.test.*'" scripts/package-desktop-sidecar.sh ||
   fail 'packager does not prune package test declarations'
-grep -Fq 'mktemp -d -- "$repo/.factory-desktop-package.XXXXXX"' \
+if grep -Eq 'mapfile|readarray|-maxdepth|-mindepth' \
+  scripts/package-desktop-sidecar.sh; then
+  fail 'packager requires GNU-only Bash or find features'
+fi
+grep -Fq 'mktemp -d "$repo/.factory-desktop-package.XXXXXX"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager scratch path is not bounded for Windows WiX'
-grep -Fq 'find "$stage" -depth -mindepth 1 -type d -empty -delete' \
+grep -Fq 'find "$stage" -depth -type d -empty -delete' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not remove non-portable empty resource directories'
 if [[ $target == x86_64-pc-windows-msvc ]]; then
@@ -226,6 +230,8 @@ if [[ $target == x86_64-pc-windows-msvc ]]; then
 fi
 node "$runtime_tool" validate-icons --app src-tauri/app
 node "$runtime_tool" validate-targets
+[[ -s src-tauri/app/windows/LICENSE-tauri-bundler-MIT.md ]] ||
+  fail 'derived WiX template license notice is missing'
 
 node --input-type=module - <<'NODE'
 import { readFileSync } from 'node:fs';
