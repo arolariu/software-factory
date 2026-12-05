@@ -13,7 +13,9 @@ import { createOAuthTransport } from './oauth.js';
 import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
-import { createRepositoryService } from '../repositories/sync.js';
+import {
+  createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
+} from '../repositories/sync.js';
 import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from './copilot-catalog.js';
 import { createWorkItemDrafter, type WorkItemDrafter } from './work-item-draft.js';
@@ -53,7 +55,7 @@ export function openIdentityPortal(db: SQLite.Database, dataDir: string, files: 
 
 export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<typeof parseIdentityConfig>,
   vault: CredentialVault, cursorKey: Buffer, fetcher = fetch, inspectCopilot?: CatalogInspection, launch?: LaunchOptions,
-  runs?: RunsOptions, draftWorkItem?: WorkItemDrafter) {
+  runs?: RunsOptions, automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy, draftWorkItem?: WorkItemDrafter) {
   const workerSignal = new AsyncLocalStorage<AbortSignal>();
   const request: typeof fetch = (input, options) => {
     const worker = workerSignal.getStore();
@@ -78,7 +80,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }
 
   const repositories = createRepositoryService({
-    db, cursorKey,
+    db, cursorKey, automaticSync,
     access: {
       resolve: identity.repositoryContext, readGrant: identity.readGrant, deny: identity.markConnectionDenied,
       recordVerification: identity.markConnectionVerified, verify: verifyConnection,

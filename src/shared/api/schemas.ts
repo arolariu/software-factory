@@ -25,7 +25,7 @@ export const pagination = { cursor: Type.Optional(cursor), limit };
 export const page = <T extends TSchema>(item: T) => object({ items: Type.Array(item), nextCursor: nullable(cursor) });
 const list = <T extends TSchema>(item: T) => object({ items: Type.Array(item) });
 const snapshot = <T extends TSchema>(item: T) => Type.Union([
-  object({ freshness: names('not_synced', 'unavailable'), items: Type.Null(), nextCursor: Type.Null(), fetchedAt: Type.Null() }),
+  object({ freshness: names('not_synced', 'unavailable', 'syncing'), items: Type.Null(), nextCursor: Type.Null(), fetchedAt: Type.Null() }),
   object({ freshness: names('current', 'stale'), items: Type.Array(item), nextCursor: nullable(cursor), fetchedAt: at }),
 ]);
 

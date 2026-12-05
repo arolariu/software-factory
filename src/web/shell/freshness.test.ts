@@ -45,6 +45,7 @@ it('formats stale on the same day and another day', () => {
 
 it('formats unavailable and invalid timestamps without inventing a time', () => {
   expect(freshnessLabel({ kind: 'unavailable' }, now)).toEqual({ lead: 'Unavailable', time: null, iso: null });
+  expect(freshnessLabel({ kind: 'syncing' }, now)).toEqual({ lead: 'Syncing', time: null, iso: null });
   expect(freshnessLabel({ kind: 'read', at: 'not-a-date' }, now)).toEqual({ lead: 'Read', time: null, iso: null });
   expect(freshnessLabel({ kind: 'synced', at: 'not-a-date' }, now)).toEqual({ lead: 'Synced', time: null, iso: null });
   expect(freshnessLabel({ kind: 'stale', since: 'not-a-date' }, now)).toEqual({ lead: 'Stale', time: null, iso: null });
