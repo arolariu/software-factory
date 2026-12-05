@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import type { Plan, Verdict, WorkMode } from '../runs/types.js';
@@ -5,7 +7,7 @@ import { migrate } from './migrations.js';
 import { createRunStore, type NewRun, type NewSession } from './run-store.js';
 
 const databases: SQLite.Database[] = [];
-afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+afterEach(() => { for (const db of databases.splice(0)) if (db.open) db.close(); });
 
 const uuid = /^[0-9a-f-]{36}$/;
 const plan: Plan = {
@@ -30,8 +32,8 @@ const implementer = (runId: string, pieceId: string, sessionId: string): NewSess
   sessionId, headSha: null, pendingTurnId: 'turn-1',
 });
 
-function fixture() {
-  const db = new SQLite(':memory:');
+function fixture(filename = ':memory:') {
+  const db = new SQLite(filename);
   databases.push(db);
   db.pragma('foreign_keys=ON');
   migrate(db);
@@ -48,6 +50,94 @@ function fixture() {
   const clock = { now: 1_000 };
   return { db, clock, store: createRunStore(db, () => clock.now) };
 }
+
+it('persists idempotent cost checkpoints and rejects stale or mismatched observations', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  const pass = store.addSession(implementer(runId, 'p1', 'task-1'));
+  const checkpoint = {
+    runId, stage: 'implementation', runSessionId: pass.id, source: 'tasks_api', sourceId: 'task-1',
+    usage: { aiCredits: 1.25, premiumRequests: 2 }, sourceCoverage: { aiCredits: 4.5, premiumRequests: 3 },
+    observationMarker: 100,
+  } as const;
+
+  expect(store.upsertCostCheckpoint(checkpoint)).toBe(true);
+  expect(store.upsertCostCheckpoint(checkpoint)).toBe(false);
+  clock.now = 2_000;
+  expect(store.upsertCostCheckpoint({
+    ...checkpoint, usage: { aiCredits: 0.25, premiumRequests: 1 }, observationMarker: 99,
+  })).toBe(false);
+  expect(store.costCheckpoints(runId)).toEqual([{ ...checkpoint, createdAt: 1_000, updatedAt: 1_000 }]);
+
+  expect(store.upsertCostCheckpoint({
+    ...checkpoint, usage: { aiCredits: 1.75, premiumRequests: null }, sourceCoverage: { aiCredits: 5, premiumRequests: 3 },
+    observationMarker: 101,
+  })).toBe(true);
+  expect(store.costCheckpoints(runId)).toEqual([{
+    ...checkpoint, usage: { aiCredits: 1.75, premiumRequests: null },
+    sourceCoverage: { aiCredits: 5, premiumRequests: 3 }, observationMarker: 101, createdAt: 1_000, updatedAt: 2_000,
+  }]);
+  const otherRun = store.createRun(newRun(43));
+  expect(() => store.upsertCostCheckpoint({ ...checkpoint, runId: otherRun, observationMarker: 102 }))
+    .toThrow('COST_CHECKPOINT_SESSION_MISMATCH');
+});
+
+it('round-trips null cost measurements as unknown rather than zero', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  const pass = store.addSession({
+    ...implementer(runId, 'p1', 'session-1'), role: 'reviewer', headSha: 'abc',
+  });
+  store.upsertCostCheckpoint({
+    runId, stage: 'review', runSessionId: pass.id, source: 'sdk', sourceId: 'session-1',
+    usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null, observationMarker: 10,
+  });
+  expect(store.costCheckpoints(runId)[0]).toMatchObject({
+    usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null,
+  });
+});
+
+it('reconstructs cost checkpoints from the same SQLite database', () => {
+  const filename = `.run-cost-restart-${randomUUID()}.sqlite`;
+  const { db, store } = fixture(filename);
+  let restartedDb: SQLite.Database | undefined;
+  try {
+    const runId = store.createRun(newRun());
+    const planner = store.addSession({
+      ...implementer(runId, 'unused', 'planner-task'), pieceId: null, role: 'planner',
+    });
+    store.createPieces(runId, plan);
+    const implementation = store.addSession(implementer(runId, 'p1', 'implementation-task'));
+    const checkpoints = [
+      {
+        runId, stage: 'planning', runSessionId: planner.id, source: 'tasks_api', sourceId: 'planner-task',
+        usage: { aiCredits: 1.5, premiumRequests: null }, sourceCoverage: { aiCredits: 1.5, premiumRequests: null },
+        observationMarker: 10,
+      },
+      {
+        runId, stage: 'implementation', runSessionId: implementation.id, source: 'sdk', sourceId: 'implementation-task',
+        usage: { aiCredits: null, premiumRequests: 2 }, sourceCoverage: { aiCredits: null, premiumRequests: 2 },
+        observationMarker: 20,
+      },
+    ] as const;
+    checkpoints.forEach((checkpoint) => store.upsertCostCheckpoint(checkpoint));
+    db.close();
+
+    restartedDb = new SQLite(filename);
+    databases.push(restartedDb);
+    restartedDb.pragma('foreign_keys = ON');
+    migrate(restartedDb);
+    expect(createRunStore(restartedDb).costCheckpoints(runId)).toEqual(checkpoints.map((checkpoint) => ({
+      ...checkpoint, createdAt: 1_000, updatedAt: 1_000,
+    })));
+  } finally {
+    restartedDb?.close();
+    db.close();
+    for (const suffix of ['', '-shm', '-wal']) rmSync(`${filename}${suffix}`, { force: true });
+  }
+});
 
 it('creates a run and replays its receipt', () => {
   const { store } = fixture();

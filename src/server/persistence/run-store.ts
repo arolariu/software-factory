@@ -6,6 +6,7 @@ import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
   type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord, type RoundRecord, type RunRecord,
   type RunState, type SessionRecord, type SessionRole, type Verdict, type WorkMode,
+  type NewRunCostCheckpoint, type RunCostCheckpoint,
 } from '../runs/types.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
@@ -67,6 +68,11 @@ type RoundRow = {
   created_at: number; updated_at: number;
 };
 type ActivityRow = { id: number; run_id: string; piece_id: string | null; kind: ActivityKind; label: string; occurred_at: number };
+type CostCheckpointRow = {
+  run_id: string; stage: RunCostCheckpoint['stage']; run_session_id: string; source: RunCostCheckpoint['source']; source_id: string;
+  ai_credits: number | null; premium_requests: number | null; source_ai_credits: number | null;
+  source_premium_requests: number | null; observation_marker: number; created_at: number; updated_at: number;
+};
 type ConflictStageRow = {
   run_id: string; outcome: ConflictStageOutcome; attempts: number; max_attempts: number; expected_base_sha: string | null;
   expected_head_sha: string; test_merge_base_sha: string | null; test_merge_sha: string | null; started_at: number;
@@ -139,6 +145,14 @@ const toConflictStage = (row: ConflictStageRow): ConflictStageRecord => ({
   expectedBaseSha: row.expected_base_sha, expectedHeadSha: row.expected_head_sha, startedAt: row.started_at,
   testMergeBaseSha: row.test_merge_base_sha, testMergeSha: row.test_merge_sha, deadlineAt: row.deadline_at,
   problemCode: row.problem_code, manualRecheck: row.manual_recheck === 1, updatedAt: row.updated_at,
+});
+const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
+  runId: row.run_id, stage: row.stage, runSessionId: row.run_session_id, source: row.source, sourceId: row.source_id,
+  usage: { aiCredits: row.ai_credits, premiumRequests: row.premium_requests },
+  sourceCoverage: row.source_ai_credits === null && row.source_premium_requests === null
+    ? null
+    : { aiCredits: row.source_ai_credits, premiumRequests: row.source_premium_requests },
+  observationMarker: row.observation_marker, createdAt: row.created_at, updatedAt: row.updated_at,
 });
 
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
@@ -251,6 +265,24 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const writeConflictStage = db.prepare(`UPDATE run_conflict_stages SET outcome=?,attempts=?,max_attempts=?,
     expected_base_sha=?,expected_head_sha=?,test_merge_base_sha=?,test_merge_sha=?,started_at=?,deadline_at=?,
     problem_code=?,manual_recheck=?,updated_at=? WHERE run_id=?`);
+  const costCheckpointRows = db.prepare<[string], CostCheckpointRow>(
+    'SELECT * FROM run_cost_checkpoints WHERE run_id=? ORDER BY observation_marker,created_at,run_session_id,stage,source,source_id',
+  );
+  const matchingRunSession = db.prepare<[string, string], { id: string }>(
+    'SELECT id FROM run_sessions WHERE id=? AND run_id=?',
+  );
+  const upsertCostCheckpoint = db.prepare(`INSERT INTO run_cost_checkpoints
+    (run_id,stage,run_session_id,source,source_id,ai_credits,premium_requests,source_ai_credits,source_premium_requests,
+    observation_marker,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(run_id,stage,run_session_id,source,source_id) DO UPDATE SET
+    ai_credits=excluded.ai_credits,
+    premium_requests=excluded.premium_requests,
+    source_ai_credits=excluded.source_ai_credits,
+    source_premium_requests=excluded.source_premium_requests,
+    observation_marker=excluded.observation_marker,
+    updated_at=excluded.updated_at
+    WHERE excluded.observation_marker>run_cost_checkpoints.observation_marker`);
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -386,6 +418,31 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     updateConflictStage: updateConflictStage.immediate,
     resetConflictStage: resetConflictStage.immediate,
+    upsertCostCheckpoint(checkpoint: NewRunCostCheckpoint): boolean {
+      const marker = checkpoint.observationMarker;
+      if (!Number.isSafeInteger(marker) || marker < 0) throw new TypeError('INVALID_COST_OBSERVATION_MARKER');
+      for (const value of [
+        checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests,
+        checkpoint.sourceCoverage?.aiCredits, checkpoint.sourceCoverage?.premiumRequests,
+      ]) {
+        if (value !== null && value !== undefined && (!Number.isFinite(value) || value < 0)) {
+          throw new TypeError('INVALID_COST_USAGE');
+        }
+      }
+      if (!matchingRunSession.get(checkpoint.runSessionId, checkpoint.runId)) {
+        throw new TypeError('COST_CHECKPOINT_SESSION_MISMATCH');
+      }
+      const at = now();
+      const coverage = checkpoint.sourceCoverage;
+      return upsertCostCheckpoint.run(
+        checkpoint.runId, checkpoint.stage, checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId,
+        checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests, coverage?.aiCredits ?? null,
+        coverage?.premiumRequests ?? null, marker, at, at,
+      ).changes === 1;
+    },
+    costCheckpoints(runId: string): RunCostCheckpoint[] {
+      return costCheckpointRows.all(runId).map(toCostCheckpoint);
+    },
     activeRunForIssue(repoId: string, workItemKey: string): RunRecord | undefined {
       const row = activeForIssue.get(repoId, workItemKey);
       return row && toRun(row);

@@ -61,6 +61,7 @@ src/server/persistence/**
 !src/server/persistence/20261205183600-runs-pull-draft.sql
 !src/server/persistence/20261205210000-runs-conflict-check-evidence.sql
 !src/server/persistence/20261205220000-runs-copilot-api-review.sql
+!src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
