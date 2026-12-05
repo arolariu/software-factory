@@ -29,7 +29,8 @@ What each runtime does, who does what, which limits apply, and how the portal ch
 | Builds and tests | Yes, in GitHub's agent environment (`copilot-setup-steps`) | No: file tools only, no shell | Yes, inside the session container | S · D, ADR 0013 · S |
 | Isolation | GitHub's agent environment | File tools and the permission handler; a process sandbox once spike G-1 passes (P, ADR 0023) | A container per session on the runner host | S · P, ADR 0023 · S |
 | Workflow runs held on Copilot's pushes | The factory approves them within the run, except when the PR changes workflows or `copilot-setup-steps`: then a `workflow_approval` Needs you item | — | — | P, ADR 0012 |
-| Merge | The owner or the team, on GitHub | The owner, on the platform | The owner, on the platform; while later pieces wait on a pull request, a `merge_needed` Needs you item (P, ADR 0018) | S |
+| Pre-merge conflict resolution | A bounded automatic resolver pass on the run's PR, followed by mergeability, marker and check revalidation | Not available | Capability-dependent | P, issue #64 |
+| Merge | The owner explicitly merges in the portal or on GitHub after the PR is validated | The owner, on the platform | The owner, on the platform; while later pieces wait on a pull request, a `merge_needed` Needs you item (P, ADR 0018) | S, ADR 0026 |
 
 ## 3. Customizations
 

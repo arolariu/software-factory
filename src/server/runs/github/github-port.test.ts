@@ -256,13 +256,13 @@ it('reports whether Copilot can be assigned in the repository', async () => {
 
 it('reads a pull request and returns null when it is missing', async () => {
   const { fetcher, port } = github(
-    Response.json(pull),
+    Response.json({ ...pull, base: { ...pull.base, sha: 'base-1' }, merge_commit_sha: 'merge-test-1' }),
     Response.json({ ...pull, state: 'closed', merged: true, draft: false, user: null, head: { ...pull.head, repo: null } }),
     new Response('', { status: 404 }),
   );
   expect(await port.pull(15)).toEqual({
     number: 15, url: pull.html_url, headSha: 'abc123', headRef: 'copilot/fix-pagination', headRepoId: '81', baseRef: 'main',
-    state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    state: 'open', merged: false, draft: true, authorLogin: 'Copilot', baseSha: 'base-1', mergeCommitSha: 'merge-test-1',
   });
   expect(await port.pull(15)).toMatchObject({ state: 'closed', merged: true, draft: false, authorLogin: null, headRepoId: '' });
   expect(await port.pull(15)).toBeNull();
@@ -350,6 +350,68 @@ it('reads a file at a commit', async () => {
   ]);
 });
 
+it('reads branch heads and scan-safe file content', async () => {
+  const text = '<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n';
+  const { fetcher, port } = github(
+    Response.json({
+      commit: { sha: 'base-1' }, protected: true,
+      protection: { required_status_checks: {
+        contexts: ['legacy'], checks: [{ context: 'required', app_id: null }],
+      } },
+    }),
+    Response.json([]),
+    Response.json({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') }),
+    new Response('', { status: 404 }),
+    Response.json({ type: 'file', encoding: 'none', content: '' }),
+  );
+  await expect(port.branch('main')).resolves.toEqual({
+    sha: 'base-1', requiredChecks: [
+      { context: 'legacy', appId: null },
+      { context: 'required', appId: null },
+    ],
+  });
+  await expect(port.fileForScan('src/a.ts', 'head-1')).resolves.toEqual({ status: 'text', text });
+  await expect(port.fileForScan('src/deleted.ts', 'head-1')).resolves.toEqual({ status: 'missing' });
+  await expect(port.fileForScan('src/big.ts', 'head-1')).resolves.toEqual({ status: 'unavailable' });
+  expect(sent(fetcher).map(({ url }) => url)).toEqual([
+    `${repo}/branches/main`, `${repo}/rules/branches/main?per_page=100`, `${repo}/contents/src/a.ts?ref=head-1`,
+    `${repo}/contents/src/deleted.ts?ref=head-1`, `${repo}/contents/src/big.ts?ref=head-1`,
+  ]);
+});
+
+it('includes required checks from active rulesets applying to a branch', async () => {
+  const { fetcher, port } = github(
+    Response.json({
+      commit: { sha: 'base-1' }, protected: true,
+      protection: { required_status_checks: {
+        contexts: ['legacy'], checks: [{ context: 'classic-app-check', app_id: 12 }],
+      } },
+    }),
+    Response.json([
+      { type: 'required_linear_history' },
+      { type: 'required_status_checks', parameters: {
+        required_status_checks: [
+          { context: 'ruleset-check', integration_id: 34 },
+          { context: 'classic-app-check', integration_id: 12 },
+        ],
+      } },
+    ]),
+  );
+
+  await expect(port.branch('main')).resolves.toEqual({
+    sha: 'base-1',
+    requiredChecks: [
+      { context: 'legacy', appId: null },
+      { context: 'classic-app-check', appId: 12 },
+      { context: 'ruleset-check', appId: 34 },
+    ],
+  });
+  expect(sent(fetcher).map(({ method, url }) => ({ method, url }))).toEqual([
+    { method: 'GET', url: `${repo}/branches/main` },
+    { method: 'GET', url: `${repo}/rules/branches/main?per_page=100` },
+  ]);
+});
+
 it('lists the files changed between two commits', async () => {
   const { fetcher, port } = github(
     Response.json({ status: 'ahead', files: [
@@ -373,6 +435,17 @@ it('lists the files changed between two commits', async () => {
   ]);
 });
 
+it('reports comparison ancestry separately from changed files', async () => {
+  const { port } = github(
+    Response.json({ status: 'ahead', files: [] }),
+    Response.json({ status: 'diverged', files: [] }),
+    new Response('', { status: 404 }),
+  );
+  await expect(port.compareAncestry('base', 'head')).resolves.toBe('ahead');
+  await expect(port.compareAncestry('base', 'other')).resolves.toBe('diverged');
+  await expect(port.compareAncestry('gone', 'head')).resolves.toBeNull();
+});
+
 it('reads a comparison without a file list as incomplete', async () => {
   const { fetcher, port } = github(Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, commits: [] }));
   expect(await port.compare('abc', 'def')).toEqual({ files: [], complete: false });
@@ -381,12 +454,13 @@ it('reads a comparison without a file list as incomplete', async () => {
 
 it('lists the latest check runs for a commit', async () => {
   const { fetcher, port } = github(Response.json({ total_count: 2, check_runs: [
-    { id: 1, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/octo-org/widgets/runs/1' },
-    { id: 2, name: 'lint', status: 'queued', conclusion: null, html_url: null },
+    { id: 1, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/octo-org/widgets/runs/1',
+      app: { id: 55 } },
+    { id: 2, name: 'lint', status: 'queued', conclusion: null, html_url: null, app: { id: 56 } },
   ] }));
   expect(await port.checkRuns('abc123')).toEqual([
-    { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/octo-org/widgets/runs/1' },
-    { name: 'lint', status: 'queued', conclusion: null, url: null },
+    { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/octo-org/widgets/runs/1', appId: 55 },
+    { name: 'lint', status: 'queued', conclusion: null, url: null, appId: 56 },
   ]);
   expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/commits/abc123/check-runs?filter=latest&per_page=100` }]);
 });

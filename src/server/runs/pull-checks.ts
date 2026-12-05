@@ -5,6 +5,7 @@ import type { PhaseContext } from './phase.js';
 import type { EffectKind, PieceBlocker, PieceRecord, PullFile, WorkflowRunInfo } from './types.js';
 
 export type Checks = ReturnType<typeof classifyChecks>;
+export type HeldApproval = { pending: boolean; gate: Gate | null; refused: boolean };
 
 // Rate limits and lost grants are the engine's to handle.
 const engineFailures = new Set<string>(['RATE_LIMITED', 'AUTH_REQUIRED', 'ACCESS_DENIED']);
@@ -38,33 +39,36 @@ async function changedFiles(ctx: PhaseContext, pullNumber: number): Promise<{ fi
 // Approves the workflow runs that GitHub holds on the current head, as the requester, each at most once. A pull request that
 // changes workflows, or whose files can't all be read, leaves them to the requester instead: an approved run executes the pull
 // request's own workflows. So does a refused approval. A deployment waiting on the head is only ever the requester's to approve.
-async function approveHeldRuns(ctx: PhaseContext, piece: PieceRecord, pull: { number: number; headSha: string },
-  held: readonly WorkflowRunInfo[], gated: readonly WorkflowRunInfo[]): Promise<void> {
-  const { run, store, ports: { github } } = ctx;
-  // The piece waits for the requester on GitHub, or no longer does, and a note says why whenever the reason changes. A refused
-  // approval's wait has no note.
-  const waitFor = (gate: Gate | null, noted = true) => {
-    if (gate === piece.blocker || (gate === null && !gates.has(piece.blocker))) return;
-    store.atomic(() => {
-      store.updatePiece(run.id, piece.pieceId, { blocker: gate });
-      if (gate !== null && noted) store.addActivity(run.id, 'note', gateNotes[gate], piece.pieceId);
-    });
-  };
-  const deployment = gated.length > 0 ? 'deployment_approval' : null;
-  if (held.length === 0) return waitFor(deployment);
-  if (touchesWorkflows(await changedFiles(ctx, pull.number))) return waitFor('workflow_approval');
+export async function approveHeldRuns(ctx: PhaseContext, pieceId: string | null, pull: { number: number; headSha: string },
+  held: readonly WorkflowRunInfo[], gated: readonly WorkflowRunInfo[], canWrite: () => boolean = () => true):
+  Promise<HeldApproval> {
+  const { github } = ctx.ports;
+  const deployment: Gate | null = gated.length > 0 ? 'deployment_approval' : null;
+  if (held.length === 0) return { pending: false, gate: deployment, refused: false };
+  if (touchesWorkflows(await changedFiles(ctx, pull.number))) {
+    return { pending: false, gate: 'workflow_approval', refused: false };
+  }
   // GitHub lists the files of whatever head is current as it serves them, so the listing clears this head's runs only if
   // this is still the head. Otherwise the next tick checks the new one.
-  if ((await github.pull(pull.number))?.headSha !== pull.headSha) return;
+  if ((await github.pull(pull.number))?.headSha !== pull.headSha) return { pending: true, gate: null, refused: false };
+  if (!canWrite()) return { pending: true, gate: null, refused: false };
   let refused = false;
+  let pending = false;
   for (const { id } of held) {
-    await effect(ctx, piece, 'approve_workflow_run', `approve:${id}:${pull.headSha}`, async () => {
+    if (!canWrite()) return { pending: true, gate: null, refused };
+    const subject = `approve:${id}:${pull.headSha}`;
+    const result = await ctx.effects.perform(ctx, { pieceId, kind: 'approve_workflow_run', subject }, async () => {
       await github.approveWorkflowRun(id);
       return id;
-    }, () => { refused = true; });
+    });
+    if (result.status === 'failed') refused = true;
+    else if (proceed(ctx, result) === null) pending = true;
   }
-  if (refused) waitFor('workflow_approval', false);
-  else waitFor(deployment);
+  return {
+    pending: pending || held.length > 0,
+    gate: refused ? 'workflow_approval' : deployment,
+    refused,
+  };
 }
 
 // Reads the checks on the pull request at its head and records them on the piece. The workflow runs that GitHub holds on that
@@ -75,7 +79,15 @@ export async function readChecks(ctx: PhaseContext, piece: PieceRecord,
   const runs = await github.workflowRuns(pull.headSha);
   const held = heldRunsFor(runs, pull.headSha);
   const gated = gatedRunsFor(runs, pull.headSha);
-  await approveHeldRuns(ctx, piece, pull, held, gated);
+  const approval = await approveHeldRuns(ctx, piece.pieceId, pull, held, gated);
+  const waitFor = (gate: Gate | null, noted = true) => {
+    if (gate === piece.blocker || (gate === null && !gates.has(piece.blocker))) return;
+    store.atomic(() => {
+      store.updatePiece(run.id, piece.pieceId, { blocker: gate });
+      if (gate !== null && noted) store.addActivity(run.id, 'note', gateNotes[gate], piece.pieceId);
+    });
+  };
+  waitFor(approval.gate, !approval.refused);
   const checks = classifyChecks({
     checkRuns: await github.checkRuns(pull.headSha), statuses: await github.statuses(pull.headSha), heldRuns: held.length,
     gatedRuns: gated.length, runningRuns: runningRunsFor(runs, pull.headSha).length,

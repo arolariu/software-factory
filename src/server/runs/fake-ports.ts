@@ -26,6 +26,8 @@ export interface FakeState {
   signal: AbortSignal | undefined;
   viewer: { login: string; id: string };
   repository: { owner: string; name: string; id: string; defaultBranch: string; canPush: boolean };
+  branchHeads: Map<string, string>;
+  ancestry: Map<string, Set<string>>;
   installationPermissions: Record<string, string> | null;
   copilotAssignable: boolean;
   issues: FakeIssue[];
@@ -62,9 +64,11 @@ const pending = (): TurnRead => ({ status: 'pending', activity: [] });
 const issueRef = ({ number, id, url }: IssueRef): IssueRef => ({ number, id, url });
 const pullInfo = ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
-  title, mergeable, mergeableState, additions, deletions, changedFiles,
+  baseSha, mergeCommitSha, title, mergeable, mergeableState, additions, deletions, changedFiles,
 }: FakePull): PullInfo => ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
+  ...(baseSha !== undefined && { baseSha }),
+  ...(mergeCommitSha !== undefined && { mergeCommitSha }),
   ...(title !== undefined && { title }),
   ...(mergeable !== undefined && { mergeable }),
   ...(mergeableState !== undefined && { mergeableState }),
@@ -94,6 +98,8 @@ export function createFakePorts(): FakePorts {
     signal: undefined,
     viewer: { login: 'alice', id: '14' },
     repository: { owner: 'org', name: 'repo', id: '7', defaultBranch: 'main', canPush: true },
+    branchHeads: new Map([['main', 'base-main']]),
+    ancestry: new Map(),
     installationPermissions: {
       issues: 'write', pull_requests: 'write', actions: 'write', checks: 'read', statuses: 'read', contents: 'write',
     },
@@ -208,6 +214,15 @@ export function createFakePorts(): FakePorts {
       return { sha: `merged-${sha}` };
     }),
     fileAt: (path, ref) => call('github.fileAt', () => state.files.get(ref)?.get(path) ?? null),
+    fileForScan: (path, ref) => call('github.fileForScan', () => {
+      const tree = state.files.get(ref);
+      if (!tree || !tree.has(path)) return { status: 'missing' };
+      return { status: 'text', text: tree.get(path) as string };
+    }),
+    branch: (ref) => call('github.branch', () => {
+      const sha = state.branchHeads.get(ref);
+      return sha ? { sha } : null;
+    }),
     compare: (base, head) => call('github.compare', () => {
       const before = state.files.get(base);
       const after = state.files.get(head);
@@ -217,6 +232,13 @@ export function createFakePorts(): FakePorts {
         files: [...paths].filter((path) => before.get(path) !== after.get(path)).sort().map((path) => ({ path, previousPath: null })),
         complete: true,
       };
+    }),
+    compareAncestry: (base, head) => call('github.compareAncestry', () => {
+      if (!state.files.has(head) || (!state.files.has(base) && base !== state.branchHeads.get(state.repository.defaultBranch))) {
+        return null;
+      }
+      if (base === head) return 'identical';
+      return state.ancestry.get(head)?.has(base) === true ? 'ahead' : 'diverged';
     }),
     checkRuns: (sha) => call('github.checkRuns', () => structuredClone(state.checkRuns.get(sha) ?? [])),
     statuses: (sha) => call('github.statuses', () => structuredClone(state.statuses.get(sha) ?? [])),
@@ -285,13 +307,16 @@ export function createFakePorts(): FakePorts {
       state.pulls.push({
         number, url: `https://github.com/${owner}/${name}/pull/${number}`, headSha: snapshot(new Map(Object.entries(files))),
         headRef: `copilot/pull-${number}`, headRepoId: id, baseRef: defaultBranch, state: 'open', merged: false, draft: true,
+        mergeable: true, mergeableState: 'clean',
         authorLogin: 'Copilot', files: Object.keys(files).map((path) => ({ path, previousPath: null })), complete: true,
         closingIssueNumbers: [closes],
       });
+      state.ancestry.set(state.pulls.at(-1)!.headSha, new Set([state.branchHeads.get(defaultBranch) as string]));
       return { pullNumber: number, taskId: addTask(number, 'in_progress') };
     },
     commit(pullNumber, changes) {
       const pull = pullOf(pullNumber);
+      const previousHead = pull.headSha;
       const files = new Map(state.files.get(pull.headSha));
       for (const [path, text] of Object.entries(changes)) {
         if (text === null) files.delete(path);
@@ -299,6 +324,8 @@ export function createFakePorts(): FakePorts {
         if (!pull.files.some((file) => file.path === path)) pull.files.push({ path, previousPath: null });
       }
       pull.headSha = snapshot(files);
+      const previousAncestors = state.ancestry.get(previousHead) ?? new Set<string>();
+      state.ancestry.set(pull.headSha, new Set([previousHead, ...previousAncestors]));
       return pull.headSha;
     },
     task(taskId, taskState) {
