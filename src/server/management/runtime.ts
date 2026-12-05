@@ -3,9 +3,11 @@ import { createHmac } from 'node:crypto';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { createCapabilityStores } from '../capabilities/module.js';
+import { createSkillGenerator } from '../capabilities/skill-generation.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import { createConfiguredPortal } from '../identity/portal.js';
+import { ApiFailure } from '../http/problems.js';
 import { createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { createAuthorizationService } from './authorization.js';
 import { createManagementSettings } from './settings.js';
@@ -90,6 +92,13 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
       db, vault, setup, registry, identity: configured.identity, transport: configured.transport, device: createGitHubDeviceFlow(fetchWhileOpen),
       repositoryAllowed: settings.repositoryAllowed, copilotEnabled,
     }) : undefined;
+    const generateSkill = configured ? createSkillGenerator({
+      async token(requester) {
+        const account = configured.identity.copilotLaunchAccount(requester);
+        if (!account) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        return configured.identity.readCopilotToken(account.id, requester);
+      },
+    }) : undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let pending: Promise<void> | undefined;
     const stop = () => { clearInterval(timer); lifecycle.abort(); configured?.stop(); };
@@ -99,7 +108,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         }
       : undefined;
     return {
-      origin, setup, authorization, portal: configured?.portal, settings, stores,
+      origin, setup, authorization, portal: configured?.portal, settings, stores, generateSkill,
       disconnectRepository: configured?.identity.disconnectRepository,
       syncConnection,
       start() {

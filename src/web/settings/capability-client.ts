@@ -50,6 +50,15 @@ export async function sendStore<T>(
   return response.status === 204 ? undefined : await response.json() as T;
 }
 
+export async function generateSkill(description: string, signal: AbortSignal): Promise<string> {
+  const result = await sendStore<unknown>('/api/settings/skills/generate', 'POST', { description }, signal);
+  if (typeof result !== 'object' || result === null || Object.keys(result).length !== 1 || !('skillMd' in result) ||
+    typeof result.skillMd !== 'string' || !result.skillMd.trim() || result.skillMd.length > 262_144) {
+    throw new PortalReadError('GENERATION_RESPONSE_INVALID', 502);
+  }
+  return result.skillMd;
+}
+
 // What operating systems and version control leave in a folder. None of it belongs to a skill.
 const clutter = new Set(['.git', '.DS_Store', 'Thumbs.db', 'desktop.ini', '__MACOSX']);
 // The server's skill limits that the files' sizes can show before any is read.

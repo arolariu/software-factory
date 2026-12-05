@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,18 +30,19 @@ export const createSdk: RuntimeFactory<CopilotRuntime> = async (options) => {
 };
 
 export async function withCopilotRuntime<R extends Runtime, Result>(token: string,
-  create: RuntimeFactory<R>, read: (runtime: R) => Promise<Result>, timeoutMs = 20_000, startTimeoutMs = 20_000) {
+  create: RuntimeFactory<R>, read: (runtime: R) => Promise<Result>, timeoutMs = 20_000, startTimeoutMs = 20_000,
+  signal?: AbortSignal) {
   const directory = mkdtempDisposableSync(join(tmpdir(), 'factory-copilot-'));
   let client: R | undefined;
   try {
     const { PATH, SystemRoot, TEMP, TMP } = process.env;
-    client = await create({
+    client = await deadline(create({
       gitHubToken: token, useLoggedInUser: false, mode: 'empty',
       workingDirectory: directory.path, baseDirectory: directory.path,
       env: { PATH, SystemRoot, TEMP, TMP }, logLevel: 'none',
-    });
-    await deadline(client.start(), Math.min(startTimeoutMs, timeoutMs));
-    return await deadline(read(client), timeoutMs);
+    }), timeoutMs, signal);
+    await deadline(client.start(), Math.min(startTimeoutMs, timeoutMs), signal);
+    return await deadline(read(client), timeoutMs, signal);
   } finally {
     try { if (client) await deadline(client.forceStop(), 5_000); }
     catch { console.warn('Copilot runtime cleanup could not be confirmed.'); }
@@ -49,11 +51,15 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
   }
 }
 
-async function deadline<T>(pending: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+async function deadline<T>(pending: Promise<T>, timeoutMs: number, parent?: AbortSignal): Promise<T> {
+  if (parent?.aborted) throw parent.reason;
+  const cancelled = Promise.withResolvers<never>();
+  const timer = setTimeout(() => cancelled.reject(new DOMException('Copilot operation timed out.', 'TimeoutError')), timeoutMs);
+  const listener = parent ? addAbortListener(parent, () => cancelled.reject(parent.reason)) : undefined;
   try {
-    return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error('Copilot access check timed out.')), timeoutMs);
-    })]);
-  } finally { clearTimeout(timer); }
+    return await Promise.race([pending, cancelled.promise]);
+  } finally {
+    clearTimeout(timer);
+    listener?.[Symbol.dispose]();
+  }
 }
