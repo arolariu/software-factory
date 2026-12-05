@@ -378,13 +378,6 @@ function validateProductionPackages(root) {
       fail(`Missing production dependency ${name}`);
     }
   }
-  const devDependencies = packageJson.devDependencies ?? {};
-  for (const name of Object.keys(devDependencies)) {
-    if (dependencies[name]) continue;
-    if (topLevelPaths.has(`node_modules/${name}`)) {
-      fail(`development dependency ${name}`);
-    }
-  }
   for (const item of [{ directory: root, metadata: packageJson, path: '.' }, ...packages]) {
     for (const [name] of Object.entries(item.metadata.dependencies ?? {})) {
       if (!dependencyDirectory(root, item.directory, name)) {
@@ -402,6 +395,44 @@ function validateProductionPackages(root) {
       }
     }
   }
+  const byDirectory = new Map(
+    packages.map((item) => [path.resolve(item.directory), item]),
+  );
+  const reachable = new Set();
+  const pending = [];
+  const enqueueDependency = (fromDirectory, name, optional = false) => {
+    const directory = dependencyDirectory(root, fromDirectory, name);
+    if (!directory) {
+      if (!optional) fail(`Missing production dependency ${name}`);
+      return;
+    }
+    const item = byDirectory.get(path.resolve(directory));
+    if (!item) fail(`Production dependency ${name} is outside the inventory`);
+    pending.push(item);
+  };
+  for (const name of Object.keys(dependencies)) {
+    enqueueDependency(root, name);
+  }
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (reachable.has(item.path)) continue;
+    reachable.add(item.path);
+    for (const name of Object.keys(item.metadata.dependencies ?? {})) {
+      enqueueDependency(item.directory, name);
+    }
+    for (const name of Object.keys(item.metadata.optionalDependencies ?? {})) {
+      enqueueDependency(item.directory, name, true);
+    }
+    for (const name of Object.keys(item.metadata.peerDependencies ?? {})) {
+      enqueueDependency(
+        item.directory,
+        name,
+        item.metadata.peerDependenciesMeta?.[name]?.optional === true,
+      );
+    }
+  }
+  const unreachable = packages.find((item) => !reachable.has(item.path));
+  if (unreachable) fail(`development dependency ${unreachable.name}`);
   return packages.map(({ path: packagePath, name, version }) => ({
     path: packagePath,
     name,
@@ -751,12 +782,12 @@ function expectedExecutables(definition) {
 function validateInvariants(root, definition, revision, builtAt) {
   const tree = walk(root);
   validateForbidden(root, tree);
+  const copilotSha256 = validateCopilot(root, definition);
   const productionPackages = validateProductionPackages(root);
   validateDist(root, revision, builtAt);
   const nodeSha256 = validateNode(root, definition);
   const guardianSha256 = validateGuardian(root, definition);
   const sqlite = validateSqlite(root, definition);
-  const copilotSha256 = validateCopilot(root, definition);
   validateNativeModules(root, tree, definition);
   validateLicenses(root, productionPackages);
   const actualExecutables = executablePaths(tree);

@@ -70,6 +70,7 @@ cat > "$runtime/package.json" <<'JSON'
     "better-sqlite3": "13.2.0"
   },
   "devDependencies": {
+    "dompurify": "3.4.18",
     "vitest": "5.1.1"
   }
 }
@@ -77,15 +78,21 @@ JSON
 cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
 {"name":"better-sqlite3","version":"13.2.0","license":"MIT"}
 JSON
-cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<'JSON'
-{"name":"@github/copilot-sdk","version":"1.0.34","license":"MIT"}
+mkdir -p -- "$runtime/node_modules/dompurify"
+cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
+{"name":"@github/copilot-sdk","version":"1.0.34","license":"MIT","dependencies":{"dompurify":"3.4.18"},"optionalDependencies":{"$copilot_package":"1.0.34"}}
+JSON
+cat > "$runtime/node_modules/dompurify/package.json" <<'JSON'
+{"name":"dompurify","version":"3.4.18","license":"MPL-2.0"}
 JSON
 mkdir -p -- \
   "$runtime/licenses/packages/node_modules/better-sqlite3" \
   "$runtime/licenses/packages/node_modules/@github/copilot-sdk" \
+  "$runtime/licenses/packages/node_modules/dompurify" \
   "$runtime/licenses/packages/node_modules/@github/${copilot_package#@github/}"
 printf 'MIT\n' > "$runtime/licenses/packages/node_modules/better-sqlite3/LICENSE"
 printf 'MIT\n' > "$runtime/licenses/packages/node_modules/@github/copilot-sdk/LICENSE"
+printf 'MPL-2.0\n' > "$runtime/licenses/packages/node_modules/dompurify/LICENSE"
 printf 'MIT\n' \
   > "$runtime/licenses/packages/node_modules/@github/${copilot_package#@github/}/LICENSE"
 
