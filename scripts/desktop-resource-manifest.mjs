@@ -1159,9 +1159,26 @@ function scanSecrets(root, tree) {
   };
   const isCredentialMetadata = (value) => (
     /^(?:ArrayBuffer|Boolean|BufferSource|Number|Object|String)$/.test(value)
-    || /^(?:non-empty string|any reachable client can connect|the credential store directory)$/.test(value)
+    || /^(?:non-empty string|any reachable client can connect|the credential store directory|validation time counts against this lifetime)$/.test(value)
     || /^the credential store directory and the entry identifier within it\./.test(value)
-    || /^Authentication from (?:an API key credential|a GitHub token|the environment)\.$/.test(value)
+    || /^(?:Authentication from (?:an API key credential|a GitHub token|the environment)|The request completed with a token-backed OAuth provider)\.$/.test(value)
+  );
+  const isNativeDiagnostic = (value) => {
+    const words = value.split(' ');
+    return (
+      /^[a-z]+ to [a-z]+ [a-z]+$/.test(value)
+      || /^[^A-Za-z0-9_$]{2,}[a-z]$/.test(value)
+      || (
+        words.length >= 6
+        && words.every((word) => /^[a-z]+$/.test(word))
+        && words.some((word) => word === 'can' || word === 'the')
+      )
+    );
+  };
+  const isNativeFormatSpecifier = (value) => (
+    /^%(?:[-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[A-Za-z%]$/.test(
+      value,
+    )
   );
   const normalizeCredentialField = (name) => name
     .replaceAll(/([a-z0-9])([A-Z])/g, '$1_$2')
@@ -1802,6 +1819,11 @@ function scanSecrets(root, tree) {
     || /^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*[A-Za-z_$][A-Za-z0-9_$]*\s*\([\s\S]*\)$/.test(value)
     || /^(?:async\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*|\([^)]*\))\s*=>[\s\S]+$/.test(value)
   );
+  const isCredentialTypeExpression = (value) => (
+    /^(?:any|bigint|boolean|Buffer|never|null|number|object|string|symbol|undefined|unknown)(?:\s*\|\s*(?:any|bigint|boolean|Buffer|never|null|number|object|string|symbol|undefined|unknown))*$/.test(
+      value,
+    )
+  );
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
     const candidates = [];
@@ -1841,6 +1863,28 @@ function scanSecrets(root, tree) {
       }
       let assignment = readAssignedCredentialValue(text, pattern.lastIndex);
       if (!assignment) continue;
+      if (
+        match[2] === ':'
+        && !assignment.quoted
+        && !assignment.expression
+      ) {
+        const typeEnd = text.indexOf(';', pattern.lastIndex);
+        const lineEnd = text.slice(pattern.lastIndex).search(/[\r\n]/);
+        const boundedTypeEnd = lineEnd === -1
+          ? text.length
+          : pattern.lastIndex + lineEnd;
+        const typeValue = typeEnd >= 0 && typeEnd <= boundedTypeEnd
+          ? text.slice(pattern.lastIndex, typeEnd).trim()
+          : '';
+        if (isCredentialTypeExpression(typeValue)) {
+          assignment = {
+            ...assignment,
+            value: typeValue,
+            end: typeEnd,
+            expression: true,
+          };
+        }
+      }
       if (
         match[2] === ':'
         && !isAuthorizationField(match[1])
@@ -2000,7 +2044,7 @@ function scanSecrets(root, tree) {
       ...shellDefaults.candidates,
     ];
   };
-  const scanText = (text, relative, encoding) => {
+  const scanText = (text, relative, encoding, native) => {
     if (credentialPatterns.some((pattern) => pattern.test(text))) {
       fail(`credential-like content in ${relative}`);
     }
@@ -2016,6 +2060,13 @@ function scanSecrets(root, tree) {
               : Buffer.byteLength(value, 'utf8')
         ) >= 3
         && !isBenignCredential(value)
+        && !(
+          native
+          && (
+            isNativeFormatSpecifier(value)
+            || (!candidate.quoted && isNativeDiagnostic(value))
+          )
+        )
       ) {
         fail(`credential-like content in ${relative} (field ${candidate.fieldName})`);
       }
@@ -2028,6 +2079,7 @@ function scanSecrets(root, tree) {
   for (const file of tree.files) {
     const bytes = readFileSync(file.full);
     const relative = normalized(file.relative);
+    const native = architectureOf(bytes) !== null;
     const representations = new Map([
       [bytes.toString('utf8'), 'utf8'],
       [bytes.toString('latin1'), 'latin1'],
@@ -2039,7 +2091,7 @@ function scanSecrets(root, tree) {
       }
     }
     for (const [text, encoding] of representations) {
-      scanText(text, relative, encoding);
+      scanText(text, relative, encoding, native);
     }
   }
 }

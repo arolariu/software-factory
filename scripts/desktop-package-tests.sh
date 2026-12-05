@@ -234,17 +234,30 @@ fn main() {
     }
 }
 RUST
+cat > "$scratch/native-fixture.rs" <<'RUST'
+#[unsafe(no_mangle)]
+pub extern "C" fn factory_package_test() -> u32 {
+    42
+}
+RUST
 fake_executable="$scratch/fake-executable"
 wrong_node="$scratch/wrong-node"
 wrong_guardian="$scratch/wrong-guardian"
+native_fixture="$scratch/native-fixture"
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   fake_executable+=.exe
   wrong_node+=.exe
   wrong_guardian+=.exe
+  native_fixture+=.dll
+elif [[ $target == aarch64-apple-darwin ]]; then
+  native_fixture+=.dylib
+else
+  native_fixture+=.so
 fi
 rustc "$scratch/fixture.rs" -o "$fake_executable"
 rustc "$scratch/wrong-node.rs" -o "$wrong_node"
 rustc "$scratch/wrong-guardian.rs" -o "$wrong_guardian"
+rustc --crate-type cdylib "$scratch/native-fixture.rs" -o "$native_fixture"
 node --input-type=module - "$scratch/other-format.node" "$target" <<'NODE'
 import { writeFileSync } from 'node:fs';
 const [output, target] = process.argv.slice(2);
@@ -1140,6 +1153,32 @@ NODE
 assert_rejects binary-secret 'credential-like content' \
   bash "$checker" "$case_root" "$target" "$revision"
 
+case_root=$(reset_case native-binary-diagnostic)
+cp -- "$native_fixture" \
+  "$case_root/dist/web/native-diagnostic${native_fixture##*native-fixture}"
+printf '\0token: go to acquire tokens\0token: requires validation before the authentication expires\0' \
+  >> "$case_root/dist/web/native-diagnostic${native_fixture##*native-fixture}"
+rm -f -- \
+  "$case_root/runtime-manifest.json" \
+  "$case_root/resources.paths" \
+  "$case_root/resources.sha256"
+assert_accepts native-binary-diagnostic-create \
+  create_manifest "$case_root"
+assert_accepts native-binary-diagnostic \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case native-binary-secret)
+cp -- "$native_fixture" \
+  "$case_root/dist/web/native-secret${native_fixture##*native-fixture}"
+printf '\0CLIENT_SECRET=abcdefghijklmnopqrstuvwxyz1234567890\0client_secret: blue moon secret\0' \
+  >> "$case_root/dist/web/native-secret${native_fixture##*native-fixture}"
+rm -f -- \
+  "$case_root/runtime-manifest.json" \
+  "$case_root/resources.paths" \
+  "$case_root/resources.sha256"
+assert_rejects native-binary-secret 'credential-like content' \
+  create_manifest "$case_root"
+
 while IFS='~' read -r case_name relative content; do
   case_root=$(reset_case "$case_name")
   mkdir -p -- "$(dirname -- "$case_root/dist/web/$relative")"
@@ -1243,7 +1282,10 @@ minified-parser-token-label~dynamic.js~throw new Error("token: "+H);switch(state
 parser-token-metadata~dynamic.js~throw Object.assign(new Error(), { token: '->>-', line: 1, loc: {}, expected: [] });
 secret-type-descriptor~dynamic.js~const Types = { associatedData: 'BufferSource', secretValue: 'BufferSource' };
 credential-type-description~dynamic.txt~Expected { token: non-empty string }
+credential-type-declaration~dynamic.ts~interface Credential { token: string; }
+credential-union-declaration~dynamic.ts~interface Credential { readonly token: string | undefined; }
 credential-description-map~schema.json~{"env":"Authentication from the environment.","api_key":"Authentication from an API key credential.","token":"Authentication from a GitHub token."}
+oauth-token-description~schema.json~{"token":"The request completed with a token-backed OAuth provider."}
 buffer-dynamic-expression~dynamic.js~const private_key = Buffer.from(privateKey);
 secret-metadata-name~dynamic.js~const selectSecret = 'SELECT secret FROM records';
 token-metadata-name~dynamic.js~const selectToken = 'SELECT token FROM records';
@@ -1253,6 +1295,7 @@ import-refresh-token-diagnostic~metadata.txt~ImportRefreshToken: broker is prese
 generic-secret-label~metadata.txt~secret:Remote storage category
 pwd-metadata~metadata.txt~pwd=runtime
 prose-token-label~metadata.txt~binding off-loopback without a connection token: any reachable client can connect
+token-time-description~metadata.md~The runtime validates the token: validation time counts against this lifetime, so requests remain bounded.
 prose-password-label~metadata.txt~Reports where the sandbox proxy password: the credential store directory
 full-prose-password-label~metadata.md~Reports where the sandbox proxy password: the credential store directory and the entry identifier within it. Both are derived from configuration.
 credential-label-list~metadata.bin~password:passphrase:
