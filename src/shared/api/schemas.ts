@@ -348,7 +348,8 @@ export const ApiSchemas = {
     }),
   }),
   startRun: object({ startRequestId: id, workItemKey: id, copilotAccountId: id, workMode,
-    planner: Type.Optional(modelChoice), implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice) }),
+    planner: Type.Optional(modelChoice), implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice),
+    customInstructions: Type.Optional(Type.String({ maxLength: 4_000, pattern: '^[^\\u0000]*$' })) }),
   runAccepted: object({ runId: id, state: Type.Literal('planning') }),
   runQuery: object({ state: Type.Literal('active'), ...pagination }),
   runsOverviewQuery: object({

@@ -59,7 +59,7 @@ function fixture() {
     async admit(_requester, _connectionId, input) {
       admitted.push(input);
       await Promise.resolve();
-      return newRun(Number(input.workItemKey));
+      return newRun(Number(input.workItemKey), { customInstructions: input.customInstructions?.trim() || null });
     },
     offered: () => true,
   };
@@ -101,16 +101,19 @@ const session = (runId: string, pieceId: string, role: 'implementer' | 'reviewer
 } as const);
 
 it('replays a start and rejects a changed reuse', async () => {
-  const { db, admitted, commands } = fixture();
-  const input = startRun();
+  const { db, admitted, commands, store } = fixture();
+  const input = startRun({ customInstructions: 'Prefer focused tests.' });
   const accepted = await commands.start(alice, 'conn', input);
   expect(accepted).toEqual({ runId: expect.stringMatching(/^[0-9a-f-]{36}$/), state: 'planning' });
   expect(await commands.start(alice, 'conn', input)).toEqual(accepted);
   expect(admitted).toEqual([input]);
+  expect(store.run(accepted.runId)?.customInstructions).toBe('Prefer focused tests.');
   const fingerprint = createHmac('sha256', requestKey).update(JSON.stringify(['start', 'conn', input])).digest('hex');
   expect(db.prepare('SELECT fingerprint FROM run_requests WHERE request_id=?').pluck().get('start-1')).toBe(fingerprint);
 
   await expect(commands.start(alice, 'conn', startRun({ workItemKey: '43' }))).rejects.toThrow('REQUEST_ID_REUSED');
+  await expect(commands.start(alice, 'conn', startRun({ ...input, customInstructions: 'Choose another design.' })))
+    .rejects.toThrow('REQUEST_ID_REUSED');
   await expect(commands.start(alice, 'conn-other', input)).rejects.toThrow('REQUEST_ID_REUSED');
   expect(admitted).toHaveLength(1);
 

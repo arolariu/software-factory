@@ -78,7 +78,9 @@ async function assign(ctx: PhaseContext, row: SessionRecord): Promise<void> {
   }
   await performed(ctx, row, 'assign_copilot', subject, async () => {
     await github.assignCopilot(run.parentIssueNumber, {
-      baseBranch: run.defaultBranch, instructions: plannerAssignment({ issueNumber: run.parentIssueNumber }), model: row.model,
+      baseBranch: run.defaultBranch,
+      instructions: plannerAssignment({ issueNumber: run.parentIssueNumber, customInstructions: run.customInstructions }),
+      model: row.model,
     });
     return 'copilot';
   });
@@ -97,12 +99,18 @@ async function ask(ctx: PhaseContext, pull: PullInfo, subject: string): Promise<
   const { run } = ctx;
   const issueNumber = run.parentIssueNumber;
   if (subject.startsWith('mention:revise:')) {
-    return post(ctx, pull, subject, reviseMention({ issueNumber, feedback: run.pendingFeedback as string }));
+    return post(ctx, pull, subject, reviseMention({
+      issueNumber, feedback: run.pendingFeedback as string, customInstructions: run.customInstructions,
+    }));
   }
-  if (subject.startsWith('mention:replan:')) return post(ctx, pull, subject, replanMention({ issueNumber }));
+  if (subject.startsWith('mention:replan:')) {
+    return post(ctx, pull, subject, replanMention({ issueNumber, customInstructions: run.customInstructions }));
+  }
   const read = await readPlan(ctx, pull.headSha);
   if (read.ok && !ctx.effects.attempted(ctx, 'post_comment', subject)) return accept(ctx, pull, read.plan);
-  await post(ctx, pull, subject, planFixMention({ issueNumber, problem: read.ok ? 'PLAN_FILE_MISSING' : read.problem }));
+  await post(ctx, pull, subject, planFixMention({
+    issueNumber, problem: read.ok ? 'PLAN_FILE_MISSING' : read.problem, customInstructions: run.customInstructions,
+  }));
 }
 
 // The pull request that Copilot opened for the assignment: among the requester's tasks listed since the request's row that the
@@ -175,7 +183,9 @@ async function conclude(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): 
     retire(ctx, row);
     store.transition(run.id, planningStates, 'planning', { ...cleared, planCorrectionUsed: true });
   });
-  await post(ctx, pull, subject, planFixMention({ issueNumber: run.parentIssueNumber, problem: read.problem }));
+  await post(ctx, pull, subject, planFixMention({
+    issueNumber: run.parentIssueNumber, problem: read.problem, customInstructions: run.customInstructions,
+  }));
 }
 
 // Follows the session that took the planner's confirmed request up.

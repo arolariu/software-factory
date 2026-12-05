@@ -5,6 +5,9 @@
   import { sanitizeHtml } from '../markdown.js';
   import { problemCode, readPortal, requestVersion } from '../portal-read.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
+  import {
+    confirmedRunId, defaultRunLaunch, readRunOptions, startRun, type RunLaunch as RunLaunchInput,
+  } from '../runs/run-api.js';
   import RunLaunch from '../runs/RunLaunch.svelte';
   import { reasonText } from '../runs/labels.js';
   import Coverage from '../shell/Coverage.svelte';
@@ -13,6 +16,7 @@
   import PageHeader from '../shell/PageHeader.svelte';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import StatusChip from '../status/StatusChip.svelte';
+  import CustomRunDialog from './CustomRunDialog.svelte';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
     type Connection, type TruncatedSnapshot,
@@ -21,6 +25,7 @@
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
   interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; syncing: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
+  interface PendingRunStart { connection: Connection; issue: IssueRow; requestId: string; launch: RunLaunchInput | undefined; error: string }
 
   const shell = useShell();
   const uid = $props.id();
@@ -49,6 +54,9 @@
   let createBusy = $state(false);
   let createError = $state('');
   let createdRows = $state<ScopedIssue[]>([]);
+  let customRunOpen = $state(false);
+  let runStartBusy = $state(false);
+  let pendingRun = $state<PendingRunStart | null>(null);
 
   let expandedKey = $state<string | null>(null);
   let detail = $state<ApiDto<'issue'> | null>(null);
@@ -93,6 +101,40 @@
     if (stateFilter !== 'open' || createdRows.length === 0) return [...base];
     const seen = new Set(base.map((r) => rowId(r.connection.id, r.item.key)));
     return [...createdRows.filter((r) => !seen.has(rowId(r.connection.id, r.item.key))), ...base];
+  }
+
+  async function startPendingRun() {
+    if (runStartBusy || !pendingRun) return;
+    runStartBusy = true;
+    const pending = pendingRun;
+    pendingRun = { ...pending, error: '' };
+    let attempted = pending;
+    try {
+      const options = pending.launch ? undefined : await readRunOptions(pending.connection.id, null, loader.signal);
+      const launch = pending.launch ?? (options && defaultRunLaunch(options));
+      if (!launch) throw new Error('Run options unavailable');
+      attempted = { ...pending, launch };
+      pendingRun = attempted;
+      const receipt = await startRun(pending.connection.id, {
+        startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
+      }, loader.signal);
+      const runId = confirmedRunId(receipt);
+      createdRows = createdRows.map((row) =>
+        row.connection.id === pending.connection.id && row.item.key === pending.issue.key
+          ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } }
+          : row);
+      startedRunId = runId;
+      syncNote = `✨ Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.`;
+      pendingRun = null;
+      shell.refreshSummary?.();
+    } catch {
+      pendingRun = {
+        ...attempted,
+        error: `Work item #${pending.issue.key} was created, but its run could not be started. The work item will not be created again.`,
+      };
+    } finally {
+      runStartBusy = false;
+    }
   }
 
   const hasDraftInput = $derived(Boolean(aiPrompt.trim() || newTitle.trim() || newBody.trim()));
@@ -159,13 +201,14 @@
     aiNote = 'Restored your previous draft.';
   }
 
-  async function submitWorkItem(event: SubmitEvent) {
-    event.preventDefault();
+  async function createWorkItem(launch?: RunLaunchInput, shouldStart = launch !== undefined) {
+    if (aiBusy || createBusy || runStartBusy || pendingRun) return;
     const conn = selectedCreateConn;
     const title = newTitle.trim();
     if (!conn || !title) return;
     createBusy = true;
     createError = '';
+    const requestId = shouldStart ? crypto.randomUUID() : null;
     try {
       const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
       const labels = newLabels.split(',').map((s) => s.trim()).filter(Boolean);
@@ -193,12 +236,27 @@
       creating = false;
       stateFilter = 'open';
       expandedKey = rowId(conn.id, issue.key);
-      shell.refreshSummary?.();
+      if (requestId) {
+        pendingRun = { connection: conn, issue, requestId, launch, error: '' };
+        syncNote = `✨ Created work item #${issue.key} in ${conn.name}. Starting a run…`;
+        await startPendingRun();
+      } else shell.refreshSummary?.();
     } catch {
       createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
     } finally {
       createBusy = false;
     }
+  }
+
+  async function submitWorkItem(event: SubmitEvent) {
+    event.preventDefault();
+    const action = (event.submitter as HTMLButtonElement | null)?.value;
+    if (action === 'custom') customRunOpen = true;
+    else await createWorkItem(undefined, action === 'start');
+  }
+
+  function confirmCustomRun(launch: RunLaunchInput) {
+    void createWorkItem(launch, true);
   }
 
   function filterRows(rows: readonly ScopedIssue[]): ScopedIssue[] {
@@ -291,7 +349,9 @@
           {syncing ? 'Syncing…' : 'Sync'}
         </button>
         {#if githubTargets.length > 0}
-          <button type="button" class="primary" aria-expanded={creating} onclick={() => { creating = !creating; createError = ''; }}>
+          <button type="button" class="primary" aria-expanded={creating}
+            disabled={createBusy || runStartBusy || !!pendingRun}
+            onclick={() => { creating = !creating; createError = ''; }}>
             {creating ? 'Close' : '✨ New work item'}
           </button>
         {/if}
@@ -327,6 +387,16 @@
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
     {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
+    {#if pendingRun}
+      <div class="sheet notice sync-banner" role="alert">
+        <span>{pendingRun.error || 'The work item was created. Finishing the run start…'}</span>
+        {#if pendingRun.error}
+          <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => void startPendingRun()}>
+            {runStartBusy ? 'Starting…' : 'Retry starting run'}
+          </button>
+        {/if}
+      </div>
+    {/if}
     {#if creating && selectedCreateConn}
       <form class="sheet composer roomy" onsubmit={(e) => void submitWorkItem(e)}>
         <div class="composer-head">
@@ -402,12 +472,27 @@
           </label>
         </div>
         <div class="composer-actions">
-          <button type="submit" class="primary" disabled={createBusy || aiBusy || !newTitle.trim()}>
-            {createBusy ? 'Creating…' : 'Create work item'}
+          <button type="submit" class="primary" value="create" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
+            {createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
           </button>
-          <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }} disabled={createBusy || aiBusy}>Cancel</button>
+          <button type="submit" value="start" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
+            {runStartBusy ? 'Creating and starting…' : 'Create work item and start agentic run'}
+          </button>
+          <button type="submit" value="custom" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
+            {runStartBusy ? 'Creating and starting…' : 'Create work item and start custom agentic run'}
+          </button>
+          <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }}
+            disabled={aiBusy || createBusy || runStartBusy}>Cancel</button>
         </div>
       </form>
+    {/if}
+    {#if selectedCreateConn}
+      <CustomRunDialog
+        bind:open={customRunOpen}
+        connectionId={selectedCreateConn.id}
+        lifetime={loader.signal}
+        onConfirm={confirmCustomRun}
+      />
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
 
@@ -517,7 +602,8 @@
                             <a class="primary" href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
                           {:else if issue.run}
                             <a class="primary" href={`/runs/${encodeURIComponent(issue.run.runId)}`}>Open run</a>
-                          {:else if issue.state === 'open' && issue.run === null}
+                          {:else if issue.state === 'open' && issue.run === null &&
+                            !(pendingRun?.connection.id === entry.connection.id && pendingRun.issue.key === issue.key)}
                             <RunLaunch
                               connectionId={entry.connection.id}
                               {issue}
