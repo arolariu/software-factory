@@ -93,7 +93,7 @@ function prepareAttempt(ctx: PhaseContext, pull: PullInfo, stage: ConflictStageR
   });
 }
 
-function retryOrFail(ctx: PhaseContext, pull: PullInfo, code: string, note: string): Validation {
+function retryOrFail(ctx: PhaseContext, pull: PullInfo, code: string, note: string, preserveBase = false): Validation {
   const stage = stageOf(ctx);
   if (stage.attempts >= stage.maxAttempts) {
     fail(ctx, pull, code, note);
@@ -106,7 +106,7 @@ function retryOrFail(ctx: PhaseContext, pull: PullInfo, code: string, note: stri
     return 'settled';
   }
   ctx.store.updateConflictStage(ctx.run.id, {
-    expectedBaseSha: null, problemCode: null, manualRecheck: false,
+    ...(preserveBase ? {} : { expectedBaseSha: null }), problemCode: null, manualRecheck: false,
   });
   return 'settled';
 }
@@ -175,7 +175,7 @@ async function checksReady(ctx: PhaseContext, pull: PullInfo): Promise<'passed' 
   if (checks.state === 'failed') return 'failed';
   if (checks.state === 'awaiting_approval') return 'blocked';
   if (checks.state === 'pending') return 'pending';
-  const required = (await ctx.ports.github.branch(ctx.run.defaultBranch))?.requiredCheckContexts ?? [];
+  const required = (await ctx.ports.github.branch(pull.baseRef))?.requiredCheckContexts ?? [];
   const passed = new Set([
     ...checkRuns.filter(({ status, conclusion }) =>
       status === 'completed' && ['success', 'neutral', 'skipped'].includes(conclusion ?? '')).map(({ name }) => name),
@@ -183,6 +183,79 @@ async function checksReady(ctx: PhaseContext, pull: PullInfo): Promise<'passed' 
   ]);
   if (required.some((context) => !passed.has(context))) return 'pending';
   return 'passed';
+}
+
+async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validation> {
+  const { run, store } = ctx;
+  const stage = stageOf(ctx);
+  if (ctx.now() >= stage.deadlineAt) {
+    fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
+    return 'settled';
+  }
+  for (const expectedHead of resolverHeads(ctx, stage, undefined)) {
+    const ancestry = await ctx.ports.github.compareAncestry(expectedHead, pull.headSha);
+    if (ancestry !== 'ahead' && ancestry !== 'identical') {
+      return retryOrFail(ctx, pull, codes.base,
+        'The revalidated pull request does not preserve the reviewed pull-request heads.', true);
+    }
+  }
+  const expectedBaseSha = stage.expectedBaseSha ?? (await ctx.ports.github.branch(pull.baseRef))?.sha ?? null;
+  if (stage.expectedBaseSha === null && expectedBaseSha !== null) {
+    store.updateConflictStage(run.id, { expectedBaseSha });
+  }
+  const checks = await checksReady(ctx, pull);
+  if (ctx.now() >= stage.deadlineAt) {
+    fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
+    return 'settled';
+  }
+  if (checks === 'pending') return 'pending';
+  if (checks === 'blocked') {
+    fail(ctx, pull, codes.checksBlocked, 'Required checks are blocked on an approval. Resolve the approval on GitHub.');
+    return 'settled';
+  }
+  if (checks === 'failed') {
+    return retryOrFail(ctx, pull, codes.checks, 'Checks failed during conflict-stage revalidation.', true);
+  }
+  const markers = await scanMarkers(ctx, pull, stage.deadlineAt);
+  if (markers === 'expired') {
+    fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
+    return 'settled';
+  }
+  if (ctx.now() >= stage.deadlineAt) {
+    fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
+    return 'settled';
+  }
+  if (markers === 'incomplete') {
+    fail(ctx, pull, codes.scan, 'Conflict-marker validation was incomplete. Verify every changed file on GitHub.');
+    return 'settled';
+  }
+  if (markers === 'present') {
+    return retryOrFail(ctx, pull, codes.markers, 'Conflict resolution left unresolved conflict markers.', true);
+  }
+  if (markers === 'pending') return 'pending';
+  const fresh = await ctx.ports.github.pull(pull.number);
+  if (ctx.now() >= stage.deadlineAt) {
+    fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
+    return 'settled';
+  }
+  if (!fresh || fresh.headSha !== pull.headSha) return 'pending';
+  const mergeability = classifyMergeability(fresh);
+  if (mergeability === 'indeterminate') return 'pending';
+  if (mergeability === 'conflicted') {
+    return retryOrFail(ctx, fresh, codes.failed,
+      'The pull request is still conflicted during revalidation. Automatic resolution will retry within the limit.', true);
+  }
+  store.atomic(() => {
+    recordHead(ctx, fresh);
+    store.updateConflictStage(run.id, {
+      outcome: stage.attempts === 0 ? 'skipped' : 'resolved',
+      expectedBaseSha, expectedHeadSha: fresh.headSha, problemCode: null, manualRecheck: false,
+    });
+    store.transition(run.id, ['working', 'needs_attention', 'resolving_conflicts'], 'ready_for_review',
+      { attentionCode: null, attentionNote: null });
+    store.addActivity(run.id, 'note', 'Conflict validation refreshed');
+  });
+  return 'settled';
 }
 
 async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: SessionRecord | undefined): Promise<Validation> {
@@ -399,7 +472,10 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
     return;
   }
   if (mergeability === 'clean') {
-    if (stage.attempts === 0 && !stage.manualRecheck) return enterClean(ctx, pull);
+    if (stage.manualRecheck && (stage.attempts === 0 || stage.expectedBaseSha !== null)) {
+      return validateClean(ctx, pull);
+    }
+    if (stage.attempts === 0) return enterClean(ctx, pull);
     if (!supportedTarget(ctx, pull)) {
       return fail(ctx, pull, codes.targetUnsupported, unsupportedTargetNote(ctx, pull));
     }

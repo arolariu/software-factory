@@ -170,7 +170,7 @@ it('revalidates a ready pull request while GitHub mergeability is indeterminate'
 
   expect(store.run(run.id)?.state).toBe('resolving_conflicts');
   expect(store.conflictStage(run.id)).toMatchObject({
-    outcome: 'running', attempts: 1, expectedBaseSha: null, expectedHeadSha: pull.headSha, manualRecheck: true,
+    outcome: 'running', attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha, manualRecheck: true,
   });
 });
 

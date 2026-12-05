@@ -369,6 +369,51 @@ it('manual recheck validates a max-attempt clean head without posting a fourth r
   expect(ports.state.comments).toHaveLength(0);
 });
 
+it.each([
+  { attempts: 0, base: null, outcome: 'skipped' },
+  { attempts: 1, base: 'validated-base', outcome: 'resolved' },
+] as const)(
+  'revalidates a clean $outcome stage without repair-only base or target restrictions',
+  async ({ attempts, base, outcome }) => {
+    const { store, run, ports, pull, ctx } = fixture(true);
+    store.startConflictStage(run.id, pull.headSha);
+    store.updateConflictStage(run.id, {
+      outcome: 'running', attempts, expectedBaseSha: base, expectedHeadSha: pull.headSha, manualRecheck: true,
+    });
+    store.transition(run.id, ['working'], 'resolving_conflicts');
+    Object.assign(pull, { baseRef: 'release', headRepoId: 'fork', mergeable: true, mergeableState: 'clean' });
+    ports.state.branchHeads.set('main', 'new-default-tip');
+
+    await githubConflicts(ctx());
+
+    expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', attentionCode: null });
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome, attempts, expectedBaseSha: base, expectedHeadSha: pull.headSha, manualRecheck: false,
+    });
+    expect(ports.state.comments).toHaveLength(0);
+  },
+);
+
+it('still rejects markers during clean-stage revalidation on an unsupported target', async () => {
+  const { store, run, ports, pull, ctx } = fixture(true);
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, {
+    outcome: 'running', attempts: 0, expectedHeadSha: pull.headSha, manualRecheck: true,
+  });
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+  Object.assign(pull, { baseRef: 'release', mergeable: true, mergeableState: 'clean' });
+  ports.copilot.commit(pull.number, {
+    'src/a.ts': '<<<<<<< ours\nvalue\n=======\nother\n>>>>>>> theirs\n',
+  });
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 1, manualRecheck: false,
+  });
+});
+
 it('turns a rejected zero-attempt manual recheck into the first counted repair', async () => {
   const world = fixture(true);
   const { store, run, pull, ctx } = world;
@@ -836,7 +881,7 @@ it('clears manual recheck after failed repair validation and counts the next req
   const { store, run, ports, pull, ctx } = world;
   store.startConflictStage(run.id, pull.headSha);
   store.updateConflictStage(run.id, {
-    outcome: 'running', attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha, manualRecheck: true,
+    outcome: 'running', attempts: 1, expectedBaseSha: null, expectedHeadSha: pull.headSha, manualRecheck: true,
   });
   store.transition(run.id, ['working'], 'resolving_conflicts');
   ports.state.ancestry.set(pull.headSha, new Set());
@@ -859,7 +904,7 @@ it('uses the persisted attempt head as the ancestry anchor without a resolver ro
   const originalHead = pull.headSha;
   store.startConflictStage(run.id, originalHead);
   store.updateConflictStage(run.id, {
-    outcome: 'running', attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: originalHead, manualRecheck: true,
+    outcome: 'running', attempts: 1, expectedBaseSha: null, expectedHeadSha: originalHead, manualRecheck: true,
   });
   store.transition(run.id, ['working'], 'resolving_conflicts');
   const changedHead = ports.copilot.commit(pull.number, { 'src/a.ts': 'changed\n' });

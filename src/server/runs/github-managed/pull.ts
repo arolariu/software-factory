@@ -38,6 +38,9 @@ export const githubWatch: Phase = async (ctx) => {
   if (stage.expectedHeadSha === watched.pull.headSha && classifyMergeability(watched.pull) === 'clean') return;
   ctx.store.atomic(() => {
     ctx.store.resetConflictStage(run.id, watched.pull.headSha, true);
+    if (stage.expectedBaseSha !== null) {
+      ctx.store.updateConflictStage(run.id, { expectedBaseSha: stage.expectedBaseSha });
+    }
     ctx.store.transition(run.id, ['ready_for_review'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
     ctx.store.addActivity(run.id, 'note', 'Pull request needs conflict validation again');
     ctx.store.schedule(run.id, ctx.now());
