@@ -620,6 +620,36 @@ it('rejects a repaired head that no longer contains the original pull-request he
   expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(2);
 });
 
+it('rejects a retry result that drops the current attempt head but preserves the first head', async () => {
+  const world = fixture(true);
+  const { clock, store, run, ports, pull, ctx } = world;
+  const { taskId, originalHead } = await beginResolver(world);
+  const retryHead = finishResolver(world, taskId, {
+    'src/a.ts': '<<<<<<< ours\nvalue\n=======\nother\n>>>>>>> theirs\n',
+  });
+  await githubConflicts(ctx());
+
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedBaseSha: null,
+  });
+  await githubConflicts(ctx());
+  expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({ headSha: retryHead });
+  clock.now += 1_000;
+  const retryTask = ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  const finalHead = finishResolver(world, retryTask, { 'src/a.ts': 'merged\n' });
+  ports.state.ancestry.set(finalHead, new Set([originalHead, 'base-main']));
+
+  await githubConflicts(ctx());
+
+  expect(ports.state.ancestry.get(finalHead)?.has(originalHead)).toBe(true);
+  expect(ports.state.ancestry.get(finalHead)?.has(retryHead)).toBe(false);
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 2, expectedBaseSha: null,
+  });
+});
+
 it('retains resolver evidence when resolution times out and a Recheck begins', async () => {
   const world = fixture(true);
   const { clock, store, run, ports, pull, ctx } = world;

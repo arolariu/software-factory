@@ -65,8 +65,11 @@ function unsupportedTargetNote(ctx: PhaseContext, pull: PullInfo): string {
     : 'The pull request head is not on the run repository.';
 }
 
-function resolverHead(ctx: PhaseContext): string | null {
-  return ctx.store.sessions(ctx.run.id).find(({ role, headSha }) => role === 'resolver' && headSha !== null)?.headSha ?? null;
+function resolverHeads(ctx: PhaseContext, stage: ConflictStageRecord, resolver: SessionRecord | undefined): string[] {
+  const original = ctx.store.sessions(ctx.run.id)
+    .find(({ role, headSha }) => role === 'resolver' && headSha !== null)?.headSha ?? null;
+  const current = resolver?.headSha ?? (stage.attempts > 0 ? stage.expectedHeadSha : null);
+  return [...new Set([original, current].filter((head): head is string => head !== null))];
 }
 
 function providerEnded(row: SessionRecord): boolean {
@@ -193,13 +196,11 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
     fail(ctx, pull, codes.targetUnsupported, unsupportedTargetNote(ctx, pull));
     return 'settled';
   }
-  const originalHead = resolverHead(ctx) ??
-    (stage.attempts > 0 ? resolver?.headSha ?? stage.expectedHeadSha : null);
-  if (originalHead !== null) {
-    const originalAncestry = await ctx.ports.github.compareAncestry(originalHead, pull.headSha);
-    if (originalAncestry !== 'ahead' && originalAncestry !== 'identical') {
+  for (const expectedHead of resolverHeads(ctx, stage, resolver)) {
+    const ancestry = await ctx.ports.github.compareAncestry(expectedHead, pull.headSha);
+    if (ancestry !== 'ahead' && ancestry !== 'identical') {
       return retryOrFail(ctx, pull, codes.base,
-        'The resolved pull request does not preserve the original pull-request head.');
+        'The resolved pull request does not preserve the reviewed pull-request heads.');
     }
   }
   if (stage.expectedBaseSha === null) {
