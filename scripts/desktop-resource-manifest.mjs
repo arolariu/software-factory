@@ -5,14 +5,12 @@ import {
   chmodSync,
   constants as fsConstants,
   copyFileSync,
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
-  renameSync,
   rmSync,
   rmdirSync,
   statSync,
@@ -2458,7 +2456,7 @@ function prepareWixTemplate(options) {
 
 function registryPackagesFromLock(lockFile) {
   const packages = new Map();
-  const source = readFileSync(lockFile, 'utf8');
+  const source = readFileSync(lockFile, 'utf8').replaceAll('\r\n', '\n');
   for (const block of source.split('\n[[package]]\n').slice(1)) {
     const registry = /^source = "(registry\+[^"]+)"$/m.test(block);
     if (!registry) continue;
@@ -2479,13 +2477,13 @@ function registryPackagesFromLock(lockFile) {
   return sorted([...packages.keys()]).map((key) => packages.get(key));
 }
 
-function cachedCargoSource(cacheRoot, name, version) {
-  const sources = path.join(cacheRoot, 'registry', 'src');
-  if (!existsSync(sources) || !statSync(sources).isDirectory()) return null;
-  const directory = `${name}-${version}`;
-  for (const registry of sorted(readdirSync(sources))) {
-    const candidate = path.join(sources, registry, directory);
-    if (existsSync(candidate) && statSync(candidate).isDirectory()) return candidate;
+function cachedCargoArchive(cacheRoot, name, version) {
+  const archives = path.join(cacheRoot, 'registry', 'cache');
+  if (!existsSync(archives) || !statSync(archives).isDirectory()) return null;
+  const archive = `${name}-${version}.crate`;
+  for (const registry of sorted(readdirSync(archives))) {
+    const candidate = path.join(archives, registry, archive);
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
   }
   return null;
 }
@@ -2521,51 +2519,49 @@ function createCargoChecksum(root, checksum) {
   );
 }
 
-async function downloadCargoSource(output, item) {
+async function materializeCargoSource(output, item, cacheRoot) {
   const archiveName = `${item.name}-${item.version}.crate`;
   const archive = path.join(output, `.${archiveName}`);
-  const extraction = path.join(
-    output,
-    `.extract-${createHash('sha256').update(`${item.name}\0${item.version}`).digest('hex')}`,
-  );
+  const destination = path.join(output, `${item.name}-${item.version}`);
   const url = `https://static.crates.io/crates/${encodeURIComponent(item.name)}/${encodeURIComponent(archiveName)}`;
-  let response;
-  let bytes;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    response = await fetch(url, { signal: AbortSignal.timeout(90_000) });
-    if (response.ok) {
-      bytes = Buffer.from(await response.arrayBuffer());
-      break;
+  let bytes = null;
+  const cached = cacheRoot ? cachedCargoArchive(cacheRoot, item.name, item.version) : null;
+  if (cached) {
+    bytes = readFileSync(cached);
+  } else {
+    let response;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      response = await fetch(url, { signal: AbortSignal.timeout(90_000) });
+      if (response.ok) {
+        bytes = Buffer.from(await response.arrayBuffer());
+        break;
+      }
     }
-  }
-  if (!response?.ok || !bytes) {
-    fail(`Cannot download locked Cargo package ${item.name} ${item.version}`);
+    if (!response?.ok || !bytes) {
+      fail(`Cannot download locked Cargo package ${item.name} ${item.version}`);
+    }
   }
   if (createHash('sha256').update(bytes).digest('hex') !== item.checksum) {
     fail(`Cargo package archive checksum mismatch for ${item.name} ${item.version}`);
   }
-  mkdirSync(extraction, { recursive: true });
   writeFileSync(archive, bytes);
   const tar = process.platform === 'win32'
     ? path.join(process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'tar.exe')
     : 'tar';
-  const extracted = spawnSync(tar, ['-xf', archive, '-C', extraction], {
+  const extracted = spawnSync(tar, ['-xf', archive, '-C', output], {
     encoding: 'utf8',
     windowsHide: true,
   });
   unlinkSync(archive);
   if (extracted.error || extracted.status !== 0) {
-    rmSync(extraction, { force: true, recursive: true });
+    rmSync(destination, { force: true, recursive: true });
     fail(`Cannot extract locked Cargo package ${item.name} ${item.version}`);
   }
-  const source = path.join(extraction, `${item.name}-${item.version}`);
-  if (!existsSync(source) || !statSync(source).isDirectory()) {
-    rmSync(extraction, { force: true, recursive: true });
+  if (!existsSync(destination) || !statSync(destination).isDirectory()) {
+    rmSync(destination, { force: true, recursive: true });
     fail(`Cargo package ${item.name} ${item.version} archive layout is invalid`);
   }
-  createCargoChecksum(source, item.checksum);
-  renameSync(source, path.join(output, `${item.name}-${item.version}`));
-  rmSync(extraction, { force: true, recursive: true });
+  createCargoChecksum(destination, item.checksum);
 }
 
 async function vendorCargo(options) {
@@ -2586,15 +2582,8 @@ async function vendorCargo(options) {
       if (packageIndex >= packages.length) return;
       const item = packages[packageIndex];
       const destination = path.join(output, `${item.name}-${item.version}`);
-      const source = cache ? cachedCargoSource(cache, item.name, item.version) : null;
-      if (source) {
-        verifyCargoChecksum(source, item.checksum);
-        cpSync(source, destination, { recursive: true });
-        verifyCargoChecksum(destination, item.checksum);
-      } else {
-        await downloadCargoSource(output, item);
-        verifyCargoChecksum(destination, item.checksum);
-      }
+      await materializeCargoSource(output, item, cache);
+      verifyCargoChecksum(destination, item.checksum);
     }
   };
   await Promise.all(Array.from({ length: 8 }, () => worker()));

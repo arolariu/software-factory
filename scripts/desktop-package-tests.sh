@@ -697,27 +697,32 @@ const visit = (directory) => {
 };
 visit(root);
 NODE
-mkdir -p -- "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3"
-cat > "$scratch/cargo-vendor.lock" <<'LOCK'
-version = 4
-
-[[package]]
-name = "example-crate"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-LOCK
+mkdir -p -- \
+  "$scratch/cargo-cache/registry/cache/test-index" \
+  "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3"
 printf 'name = "example-crate"\nversion = "1.2.3"\n' \
   > "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3/Cargo.toml"
-node --input-type=module - "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3" <<'NODE'
-import { writeFileSync } from 'node:fs';
-const [root] = process.argv.slice(2);
+tar -czf "$scratch/cargo-cache/registry/cache/test-index/example-crate-1.2.3.crate" \
+  -C "$scratch/cargo-cache/registry/src/test-index" example-crate-1.2.3
+node --input-type=module - \
+  "$scratch/cargo-vendor.lock" \
+  "$scratch/cargo-cache/registry/cache/test-index/example-crate-1.2.3.crate" <<'NODE'
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+const [lock, archive] = process.argv.slice(2);
+const checksum = createHash('sha256').update(readFileSync(archive)).digest('hex');
 writeFileSync(
-  `${root}/.cargo-checksum.json`,
-  `${JSON.stringify({
-    files: { 'Cargo.toml': '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' },
-    package: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-  })}\n`,
+  lock,
+  [
+    'version = 4',
+    '',
+    '[[package]]',
+    'name = "example-crate"',
+    'version = "1.2.3"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    `checksum = "${checksum}"`,
+    '',
+  ].join('\r\n'),
 );
 NODE
 node "$runtime_tool" vendor-cargo \
