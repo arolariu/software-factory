@@ -78,7 +78,7 @@ JSON
 cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
 {"name":"better-sqlite3","version":"13.2.0","license":"MIT"}
 JSON
-printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefixes='github_pat_gho_ghp_ghu_ghs_ghr_';\\n" \
+printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefix='github_pat_gho_ghp_ghu_ghs_ghr_';\\nconst db={connectionString:'postgres://postgres@localhost/postgres'};\\n" \
   > "$runtime/node_modules/better-sqlite3/README.md"
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
@@ -760,6 +760,17 @@ writeFileSync(
 );
 NODE
 assert_rejects binary-secret 'credential-like content' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case connection-string-secret)
+node --input-type=module - "$case_root/connection.txt" <<'NODE'
+import { writeFileSync } from 'node:fs';
+writeFileSync(
+  process.argv[2],
+  'connectionString=postgres://factory:very-long-password-123@localhost/factory\n',
+);
+NODE
+assert_rejects connection-string-secret 'credential-like content' \
   bash "$checker" "$case_root" "$target" "$revision"
 
 case_root=$(reset_case empty-directory)

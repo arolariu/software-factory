@@ -1026,9 +1026,13 @@ function scanSecrets(root, tree) {
           && /\d/.test(value)
           && (/[A-Z]/.test(value) || /[^A-Za-z0-9]/.test(value))
         );
+      const connectionCredential = !key.includes('connection')
+        || /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]+@/.test(value)
+        || /(?:password|pwd|accountkey|sharedaccesskey|accesstoken|api[_-]?key|secret)[=:][^;\s&]+/i.test(value);
       if (
         !bareExpression
         && plausibleCredential
+        && connectionCredential
         && (
         (!/\s/.test(value) || key.includes('connection'))
         && !placeholder.test(value)
