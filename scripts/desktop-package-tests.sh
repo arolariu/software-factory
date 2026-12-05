@@ -192,6 +192,9 @@ assert_rejects() {
   fail 'obsolete Windows resource checker remains'
 bash -n scripts/package-desktop-sidecar.sh
 bash -n "$checker"
+grep -Fq 'export PATH="$(dirname -- "$packaged_node"):$PATH"' \
+  scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not put the pinned Node on PATH'
 node "$runtime_tool" validate-icons --app src-tauri/app
 node "$runtime_tool" validate-targets
 

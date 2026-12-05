@@ -105,6 +105,7 @@ packaged_node="$node_home/$node_executable"
 [[ $("$packaged_node" -p '`${process.version}:${process.platform}:${process.arch}`') \
   == "v$node_version:$node_platform:$node_arch" ]] ||
   fail 'The downloaded Node runtime does not match the target'
+export PATH="$(dirname -- "$packaged_node"):$PATH"
 
 bundled_npm=
 for candidate in \
