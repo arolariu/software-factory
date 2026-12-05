@@ -214,6 +214,9 @@ grep -Fq 'find "$stage/node_modules" -depth -type d -name .bin' \
   fail 'packager does not prune nested npm binary links'
 grep -Fq -- "-name '*.test.*'" scripts/package-desktop-sidecar.sh ||
   fail 'packager does not prune package test declarations'
+grep -Fq 'mktemp -d -- "$repo/.factory-desktop-package.XXXXXX"' \
+  scripts/package-desktop-sidecar.sh ||
+  fail 'packager scratch path is not bounded for Windows WiX'
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   grep -Fq 'System32/tar.exe' scripts/package-desktop-sidecar.sh ||
     fail 'packager does not use native Windows ZIP extraction'

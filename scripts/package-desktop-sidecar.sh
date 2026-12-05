@@ -77,7 +77,7 @@ built_at=$(node -e \
   'process.stdout.write(new Date(Number(process.argv[1]) * 1000).toISOString())' \
   "$commit_epoch")
 
-scratch=$(mktemp -d -- "$parent/.factory-desktop-package.XXXXXX")
+scratch=$(mktemp -d -- "$repo/.factory-desktop-package.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 touch "$scratch/npm-user.npmrc"
 export NPM_CONFIG_USERCONFIG="$scratch/npm-user.npmrc"
