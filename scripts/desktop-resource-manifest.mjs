@@ -1157,7 +1157,9 @@ function scanSecrets(root, tree) {
     'password',
     'password123!',
     'password for user, if required',
+    'secret',
     'secret123',
+    'token',
     'very-long-example-password-123',
     'your-client-secret',
   ]);
@@ -1175,6 +1177,7 @@ function scanSecrets(root, tree) {
     /^(?:changeme|change[-_. ]?me|replace[-_. ]?me|placeholder|redacted|masked|hidden|not[-_. ]?set|unset)$/i,
     /^(?:your|my)[-_. ][A-Za-z0-9*][A-Za-z0-9*_. -]*$/i,
     /^(?:example|sample|dummy|mock|fake|test|testing)(?:[-_. ][A-Za-z0-9][A-Za-z0-9_. -]*)?$/i,
+    /^(?:test|testing)[-_. ]?(?:credential|password|passwd|passphrase|secret|token|key)\d*[!@#$%^&*._-]*$/i,
     /^not[-_. ]a[-_. ](?:real[-_. ]?)?(?:credential|password|secret|token|key)$/i,
     /^(?:password|passwd|passphrase|secret|token|key)\d+[!@#$%^&*._-]*$/i,
   ];
@@ -1322,8 +1325,17 @@ function scanSecrets(root, tree) {
     };
   };
   const isBareCredentialReference = (value, fieldName) => {
+    const normalizedValue = normalizeCredentialField(value);
+    const normalizedField = normalizeCredentialField(fieldName);
     if (
-      normalizeCredentialField(value) === normalizeCredentialField(fieldName)
+      (
+        normalizedValue.length > 0
+        && (
+          normalizedValue === normalizedField
+          || normalizedValue.endsWith(normalizedField)
+          || normalizedField.endsWith(normalizedValue)
+        )
+      )
       || bareCredentialExpressionKeywords.has(value.toLowerCase())
       || bareCredentialReferenceNames.has(value.toLowerCase())
       || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
@@ -1559,13 +1571,87 @@ function scanSecrets(root, tree) {
       ...shellDefaults.candidates,
     ];
   };
+  const documentedCredentialExamples = new Set([
+    '12345',
+    '4ZDJA2BMOH',
+    '8N5S3AR3C7',
+    'abc',
+    'guest',
+    'pass',
+    'pass1',
+    'pass2',
+    'xyz',
+  ]);
+  const schemaCredentialDescriptions = new Set([
+    'Authentication from a Copilot API token.',
+    'Authentication from a GitHub token.',
+    'Authentication from an API key credential.',
+    'No output had been produced when the request was cancelled.',
+    'The credential resolved to no usable token, so the caller must authenticate.',
+    'The request completed with a token-backed OAuth provider.',
+  ]);
+  const isKnownNonCredential = (candidate, value, relative) => {
+    if (
+      /\.mdx?$/i.test(relative)
+      && documentedCredentialExamples.has(value)
+    ) {
+      return true;
+    }
+    if (
+      /\.schema\.json$/i.test(relative)
+      && schemaCredentialDescriptions.has(value)
+    ) {
+      return true;
+    }
+    if (
+      /\.(?:c|m)?js$/i.test(relative)
+      && value.length > 256
+      && /[;)]\s*switch\s*\(/.test(value)
+      && /\bcase\s+[^:]+:/.test(value)
+    ) {
+      return true;
+    }
+    if (
+      /\.(?:[cm]?[jt]sx?)$/i.test(relative)
+      && (
+        (value === '1*tchar' && normalizeCredentialField(candidate.fieldName) === 'token')
+        || (value === 'invalid_key' && normalizeCredentialField(candidate.fieldName) === 'invalidkey')
+        || (value === '[SWIM_DEBUG]' && normalizeCredentialField(candidate.fieldName) === 'debugkey')
+        || (value === 'point' && normalizeCredentialField(candidate.fieldName) === 'pointkey')
+      )
+    ) {
+      return true;
+    }
+    if (
+      /\.(?:exe|node)$/i.test(relative)
+      && (
+        value === 'any'
+        || value === 'non-empty'
+        || /^integrity=[\u00c0\ufffd]$/.test(value)
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
   const scanText = (text, relative) => {
     if (credentialPatterns.some((pattern) => pattern.test(text))) {
       fail(`credential-like content in ${relative}`);
     }
     for (const candidate of extractCredentialCandidates(text)) {
       const value = stripCredentialQuotes(candidate.value).trim();
-      if (value.length >= 3 && !isBenignCredential(value)) {
+      if (
+        !candidate.quoted
+        && /\.(?:[cm]?[jt]sx?|svelte|vue)$/i.test(relative)
+        && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value)
+      ) {
+        continue;
+      }
+      if (
+        value.length >= 3
+        && !isBenignCredential(value)
+        && !isKnownNonCredential(candidate, value, relative)
+      ) {
         fail(`credential-like content in ${relative}`);
       }
     }

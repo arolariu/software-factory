@@ -85,7 +85,7 @@ cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
 JSON
 printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefix='github_pat_gho_ghp_ghu_ghs_ghr_';\\nconst db={connectionString:'postgres://postgres@localhost/postgres'};\\nconst scannerExamples = { password: \\\"password='very-long-example-password-123'\\\", clientSecret: \\\"client_secret='abcdefghijklmnopqrstuvwxyz1234567890'\\\", authorization: \\\"Authorization: 'Bearer \${AUTH_TOKEN}'\\\", connection: \\\"connectionString='postgres://factory:example-password-123@localhost/factory'\\\" };\\n" \
   > "$runtime/node_modules/better-sqlite3/README.md"
-printf 'e.ProgressToken=e.createMessageConnection=e.NullLogger;const definition={"$type":"RegexToken","regex":"/[A-Za-z0-9_]+/" };password=requestCurrentURL;token=StringPrototypeSlice;const keyOptions={passphrase:passphrase??null};password=$GITHUB_TOKEN;const token = await tokenForAccount();const key = sha256Hex(payload);const options = {gitHubToken:token};const {access_token:token,refresh_token:refresh}=body;const schema={secret:nonempty};const accessToken=string(payload["access_token"]);const output={refreshToken:refreshed === undefined ? previous : refreshed};const error={token:`merge ${t}`};const lexerError={token:"->>-"};const warning=`token: `+value;const next=`text`;const label = enabled ? "Disable repository authorization" : "Enable repository authorization";\\n' \
+printf 'e.ProgressToken=e.createMessageConnection=e.NullLogger;const definition={"$type":"RegexToken","regex":"/[A-Za-z0-9_]+/" };password=requestCurrentURL;token=StringPrototypeSlice;const keyOptions={passphrase:passphrase??null};password=$GITHUB_TOKEN;const token = await tokenForAccount();const key = sha256Hex(payload);const options = {gitHubToken:token,token:current};const {access_token:token,refresh_token:refresh}=body;const schema={secret:nonempty};const syntax={invalid_key:"invalid_key",POINT_KEY:"point"};const accessToken=string(payload["access_token"]);const output={refreshToken:refreshed === undefined ? previous : refreshed};const error={token:`merge ${t}`};const lexerError={token:"->>-"};const warning=`token: `+value;const next=`text`;const label = enabled ? "Disable repository authorization" : "Enable repository authorization";declare function build(token: IToken): string;\\n' \
   > "$runtime/node_modules/better-sqlite3/scanner-source.js"
 node --input-type=module - "$runtime/node_modules/better-sqlite3/scanner-diagnostics.bin" <<'NODE'
 import { writeFileSync } from 'node:fs';
@@ -122,11 +122,21 @@ token = "PLACEHOLDER"
 token = "my-token"
 token = "YOUR-*"
 token = "********"
+apiKey = "abc"
+token = "xyz"
+password = "pass1"
 token = "${TOKEN:-placeholder}"
 token = "${TOKEN:-$FALLBACK}"
 client_secret = "${CLIENT_SECRET:-your-client-secret}"
 connectionString = "postgres://factory:changeme@localhost/factory?token=${TOKEN}&client_secret=your-client-secret"
 https://example.test/callback?token=********&client_secret=${CLIENT_SECRET}
+EOF
+mkdir -p -- "$runtime/node_modules/better-sqlite3/schemas"
+cat > "$runtime/node_modules/better-sqlite3/schemas/credential.schema.json" <<'EOF'
+{
+  "api-key": "Authentication from an API key credential.",
+  "token": "Authentication from a GitHub token."
+}
 EOF
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
