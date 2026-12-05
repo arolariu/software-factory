@@ -1392,9 +1392,10 @@ function writeWixResources(options) {
     const fileId = `File${hash}`;
     const shortName = wixShortName(relative);
     const shortAttribute = shortName ? ` ShortName="${xmlEscape(shortName)}"` : '';
+    const sourcePath = normalized(path.resolve(root, ...relative.split('/')));
     lines.push(
       `      <Component Id="${componentId}" Guid="${deterministicUuid('FactoryDesktopResources', relative)}" Directory="${directory}" Win64="yes">`,
-      `        <File Id="${fileId}" Source="../../target/desktop-resources/${xmlEscape(relative)}" Name="${xmlEscape(path.posix.basename(relative))}"${shortAttribute} KeyPath="yes" />`,
+      `        <File Id="${fileId}" Source="${xmlEscape(sourcePath)}" Name="${xmlEscape(path.posix.basename(relative))}"${shortAttribute} KeyPath="yes" />`,
       '      </Component>',
     );
   }

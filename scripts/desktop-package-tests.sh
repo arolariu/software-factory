@@ -311,6 +311,9 @@ cmp "$scratch/resources-a.wxs" "$scratch/resources-b.wxs" ||
 grep -Fq 'ComponentGroup Id="FactoryDesktopResources"' \
   "$scratch/resources-a.wxs" ||
   fail 'generated WiX resource fragment is incomplete'
+if grep -Fq 'Source="../../target/' "$scratch/resources-a.wxs"; then
+  fail 'generated WiX sources depend on Candle working directory'
+fi
 
 case_dir="$scratch/cases"
 mkdir -- "$case_dir"
