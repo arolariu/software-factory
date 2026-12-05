@@ -150,6 +150,11 @@ fi
 export RUSTUP_TOOLCHAIN=$rust_toolchain
 export SOURCE_DATE_EPOCH=$commit_epoch
 export TZ=UTC
+export CARGO_INCREMENTAL=0
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$scratch=/factory-build --remap-path-prefix=$build=/factory-source"
+if [[ $target == x86_64-pc-windows-msvc ]]; then
+  export RUSTFLAGS="$RUSTFLAGS -C link-arg=/Brepro"
+fi
 [[ $(rustc --version) =~ ^rustc\ 1\.95\.0\  ]] ||
   fail "The build requires Rust $rust_toolchain"
 [[ $(rustup target list --installed | grep -Fx "$target") == "$target" ]] ||

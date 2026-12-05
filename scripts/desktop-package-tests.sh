@@ -220,6 +220,10 @@ grep -Fq 'Id="__FACTORY_PRODUCT_CODE__"' \
   fail 'WiX template does not use the deterministic product-code placeholder'
 grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not derive the MSI product code'
+if [[ $target == x86_64-pc-windows-msvc ]]; then
+  grep -Fq -- '-C link-arg=/Brepro' scripts/package-desktop-sidecar.sh ||
+    fail 'Windows Rust linking is not reproducible'
+fi
 grep -Fq 'cp -- package.json package-lock.json "$stage/"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not stage the production lockfile for npm ci'
