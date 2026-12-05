@@ -1863,7 +1863,7 @@ function scanSecrets(root, tree) {
             || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(expression)
           )
         );
-        if (objectLiteral && dynamicReference) {
+        if (dynamicReference) {
           assignment = {
             ...assignment,
             value: expression,

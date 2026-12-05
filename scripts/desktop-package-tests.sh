@@ -1234,6 +1234,7 @@ object-void-expression~dynamic.js~this.result = { token: void 0 };
 object-await-expression~dynamic.js~this.result = { token: await tokenForAccount() };
 declared-dynamic-expression~dynamic.js~let token = void 0; token = last;
 client-secret-arrow-expression~dynamic.js~handlers = { saveStaticClientSecret: async (params) => params.clientSecret };
+nested-client-secret-arrow-expression~dynamic.js~handlers = { previous: { value: 1 }, saveStaticClientSecret: async (params) => params.clientSecret };
 ternary-nullish-expression~dynamic.js~const refresh_token = refreshed === undefined ? previousToken ?? null : refreshed;
 token-comparison-expression~dynamic.js~if (context.token === "function") consume();
 token-arrow-expression~dynamic.js~const predicate = token => Boolean(token);
