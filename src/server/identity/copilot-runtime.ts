@@ -35,19 +35,29 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
   const deadlineAt = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadlineAt - Date.now());
   let client: R | undefined;
+  let abandoned = false;
+  const stop = async (runtime: R) => {
+    try { await deadline(runtime.forceStop(), 5_000); }
+    catch { console.warn('Copilot runtime cleanup could not be confirmed.'); }
+  };
   try {
     const { PATH, SystemRoot, TEMP, TMP } = process.env;
     const created = create({
       gitHubToken: token, useLoggedInUser: false, mode: 'empty',
       workingDirectory: directory.path, baseDirectory: directory.path,
       env: { PATH, SystemRoot, TEMP, TMP }, logLevel: 'none',
+    }).then((runtime) => {
+      if (abandoned) void stop(runtime);
+      else client = runtime;
+      return runtime;
     });
-    client = await (absoluteTimeout ? deadline(created, remaining()) : created);
+    const createdClient = await (absoluteTimeout ? deadline(created, remaining()) : created);
+    client = createdClient;
     await deadline(client.start(), Math.min(startTimeoutMs, absoluteTimeout ? remaining() : timeoutMs));
     return await deadline(read(client), absoluteTimeout ? remaining() + 1 : timeoutMs);
   } finally {
-    try { if (client) await deadline(client.forceStop(), 5_000); }
-    catch { console.warn('Copilot runtime cleanup could not be confirmed.'); }
+    abandoned = true;
+    if (client) await stop(client);
     try { directory.remove(); }
     catch { console.warn('Copilot runtime temporary directory could not be removed.'); }
   }
