@@ -248,10 +248,12 @@ find "$prebuilds" -type f ! -name "$sqlite_prebuild" -delete
 
 find "$stage/node_modules" -type f -name '*.map' -delete
 find "$stage/node_modules" -depth \
-  \( -name .github -o -name .git -o -name .cache -o -name coverage \
+  \( -name .github -o -name .git -o -name .cache -o -name .direnv \
+     -o -name .idea -o -name .vscode -o -name coverage \
      -o -name test -o -name tests -o -name __tests__ \
      -o -name fixture -o -name fixtures -o -name benchmark \
-     -o -name benchmarks \) -type d -exec rm -rf -- {} +
+     -o -name benchmarks -o -name proof -o -name proofs \) \
+  -type d -exec rm -rf -- {} +
 find "$stage/node_modules" -type f \
   \( -name '.npmignore' -o -name '.gitignore' -o -name '.yarnrc*' \
      -o -name '*.test.*' -o -name '*.spec.*' \) \
