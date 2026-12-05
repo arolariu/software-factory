@@ -47,13 +47,10 @@
   });
 
   function runChip(run: ControlRoomRun) {
-    const conflict = conflictStageLabel(run.conflictStage);
-    if (conflict && run.conflictStage) {
-      return { family: run.conflictStage.outcome === 'failed' ? 'action' as const : 'working' as const, label: conflict };
-    }
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
-      return { family: pendingFamily(first.kind), label: first.label };
+      const conflict = first.type === 'merge_ready' ? conflictStageLabel(run.conflictStage) : null;
+      return { family: pendingFamily(first.kind), label: conflict ? `${first.label} · ${conflict}` : first.label };
     }
     const base = runStatus(run.state);
     if (run.state === 'working' && run.pieces.length > 0) {

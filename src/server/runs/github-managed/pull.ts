@@ -1,4 +1,5 @@
 import type { Phase, PhaseContext } from '../phase.js';
+import { classifyMergeability } from '../github/mergeability.js';
 import { isPullClosed, isTerminal } from '../states.js';
 import { runStates, type PullInfo, type RunRecord, type RunState } from '../types.js';
 import { retire } from './mentions.js';
@@ -26,9 +27,18 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
   return { status: 'settled' };
 }
 
-// A run awaiting approval or ready for review waits only for its pull request to be merged or closed.
 export const githubWatch: Phase = async (ctx) => {
-  await watchPull(ctx);
+  const watched = await watchPull(ctx);
+  if (watched.status === 'open' && ctx.run.state === 'ready_for_review' &&
+    classifyMergeability(watched.pull) === 'conflicted') {
+    ctx.store.atomic(() => {
+      ctx.store.resetConflictStage(ctx.run.id, watched.pull.headSha, true);
+      ctx.store.transition(ctx.run.id, ['ready_for_review'], 'resolving_conflicts',
+        { attentionCode: null, attentionNote: null });
+      ctx.store.addActivity(ctx.run.id, 'note', 'Pull request has new merge conflicts; resolving conflicts again');
+      ctx.store.schedule(ctx.run.id, ctx.now());
+    });
+  }
 };
 
 // Records the pull request's head as the one the run has acted on.

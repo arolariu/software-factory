@@ -218,10 +218,14 @@ src/server/runs/github/**
 !src/server/runs/github/rest.test.ts
 !src/server/runs/github/github-port.ts
 !src/server/runs/github/github-port.test.ts
+!src/server/runs/github/mergeability.ts
+!src/server/runs/github/mergeability.test.ts
 !src/server/runs/github/agent-tasks.ts
 !src/server/runs/github/agent-tasks.test.ts
 !src/server/runs/github-managed/
 src/server/runs/github-managed/**
+!src/server/runs/github-managed/conflicts.ts
+!src/server/runs/github-managed/conflicts.test.ts
 !src/server/runs/github-managed/documents.ts
 !src/server/runs/github-managed/documents.test.ts
 !src/server/runs/github-managed/pull.ts

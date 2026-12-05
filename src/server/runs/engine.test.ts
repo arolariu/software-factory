@@ -1010,6 +1010,50 @@ it('merges a ready_for_review pull request through the ledger, guards stale sha,
   });
 });
 
+it('does not merge a resolved pull request after its target or head repository changes', async () => {
+  for (const change of [{ baseRef: 'release' }, { headRepoId: 'other' }]) {
+    const { db, store, ports, engine, run: factory } = fixture({ githubWatch });
+    store.transition(factory.id, ['planning'], 'stopped');
+    const gh = seedRun(db, store, { workMode: 'github_managed' });
+    const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'a.ts': '1' } });
+    const pull = ports.state.pulls.find((candidate) => candidate.number === pullNumber)!;
+    store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+    store.transition(gh.id, ['planning'], 'ready_for_review');
+    store.startConflictStage(gh.id, pull.headSha);
+    store.updateConflictStage(gh.id, { outcome: 'resolved', expectedBaseSha: 'base-main' });
+    Object.assign(pull, change);
+
+    await expect(engine.mergeRun('alice', gh.id, {
+      requestId: 'm-target', method: 'squash', expectedHeadSha: pull.headSha,
+    })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+    expect(pull.draft).toBe(true);
+    expect(pull.merged).toBe(false);
+    expect(store.conflictStage(gh.id)?.outcome).toBe('resolved');
+  }
+});
+
+it('rechecks the resolved target after marking the pull request ready', async () => {
+  const { db, store, ports, engine, run: factory } = fixture({ githubWatch });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'a.ts': '1' } });
+  const pull = ports.state.pulls.find((candidate) => candidate.number === pullNumber)!;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(gh.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(gh.id, pull.headSha);
+  store.updateConflictStage(gh.id, { outcome: 'resolved', expectedBaseSha: 'base-main' });
+  vi.spyOn(ports.github, 'markReadyForReview').mockImplementation(async () => {
+    pull.draft = false;
+    pull.baseRef = 'release';
+  });
+
+  await expect(engine.mergeRun('alice', gh.id, {
+    requestId: 'm-target-after-ready', method: 'squash', expectedHeadSha: pull.headSha,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(pull.merged).toBe(false);
+  expect(store.conflictStage(gh.id)?.outcome).toBe('resolved');
+});
+
 it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck within reconcileDelayMs during merge', async () => {
   const { db, clock, store, ports, open, engine, run: factory } = fixture({ githubWatch });
   store.transition(factory.id, ['planning'], 'stopped');

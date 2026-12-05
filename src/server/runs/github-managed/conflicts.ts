@@ -20,7 +20,7 @@ const codes = {
   checksBlocked: 'CONFLICT_CHECKS_BLOCKED',
   waiting: 'CONFLICT_RESOLUTION_WAITING',
 } as const;
-const marker = /^(?:<{7}|\|{7}|={7}|>{7})(?: |$)/m;
+const marker = /^(?:<{7,}|\|{7,}|>{7,})(?: |$)/m;
 const resolverPrefix = 'mention:resolve-conflicts:';
 
 function stageOf(ctx: PhaseContext): ConflictStageRecord {
@@ -113,13 +113,6 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo): Promise<void
   if (ancestry !== 'ahead' && ancestry !== 'identical') {
     return retryOrFail(ctx, pull, codes.base, 'The resolved pull request does not contain the expected default-branch commit.');
   }
-  const markers = await scanMarkers(ctx, pull);
-  if (markers === 'incomplete') {
-    return fail(ctx, pull, codes.scan, 'Conflict-marker validation was incomplete. Verify every changed file on GitHub.');
-  }
-  if (markers === 'present') {
-    return retryOrFail(ctx, pull, codes.markers, 'Conflict resolution left unresolved conflict markers.');
-  }
   const checks = await checksReady(ctx, pull);
   if (ctx.now() >= stage.deadlineAt) {
     return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
@@ -130,6 +123,16 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo): Promise<void
   }
   if (checks === 'failed') {
     return retryOrFail(ctx, pull, codes.checks, 'Checks failed after automatic conflict resolution.');
+  }
+  const markers = await scanMarkers(ctx, pull);
+  if (markers === 'incomplete') {
+    return fail(ctx, pull, codes.scan, 'Conflict-marker validation was incomplete. Verify every changed file on GitHub.');
+  }
+  if (markers === 'present') {
+    return retryOrFail(ctx, pull, codes.markers, 'Conflict resolution left unresolved conflict markers.');
+  }
+  if (ctx.now() >= stage.deadlineAt) {
+    return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
   }
   const fresh = await ctx.ports.github.pull(pull.number);
   if (!fresh || fresh.headSha !== pull.headSha || fresh.baseRef !== run.defaultBranch ||
@@ -162,7 +165,8 @@ async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: str
   const posted = await mention(ctx, pull, {
     role: 'resolver', pieceId: null, subject: subject(pull, stage),
     body: conflictResolutionMention({
-      baseRef: run.defaultBranch, baseSha, headSha: pull.headSha, planDirectory: documentPaths(run.parentIssueNumber).directory,
+      baseRef: run.defaultBranch, baseSha: stage.expectedBaseSha as string, headSha: stage.expectedHeadSha,
+      planDirectory: documentPaths(run.parentIssueNumber).directory,
     }),
   });
   if (posted.status === 'failed') {
@@ -203,14 +207,17 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
   const { store, run } = ctx;
   const stage = store.startConflictStage(run.id, pull.headSha);
   const mergeability = classifyMergeability(pull);
+  if (ctx.now() >= stage.deadlineAt) {
+    return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
+  }
+  if (mergeability === 'clean' && stage.attempts === 0 && !resolverSession(ctx)) {
+    return enterClean(ctx, pull);
+  }
   if (pull.baseRef !== run.defaultBranch) {
     return fail(ctx, pull, codes.targetUnsupported, `The pull request targets ${pull.baseRef}, not the repository's default branch.`);
   }
   if (pull.headRepoId !== run.providerRepoId) {
     return fail(ctx, pull, codes.targetUnsupported, 'The pull request head is not on the run repository.');
-  }
-  if (ctx.now() >= stage.deadlineAt) {
-    return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
   }
   const resolver = resolverSession(ctx);
   if (resolver) {
@@ -251,7 +258,7 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
     }
     return enterClean(ctx, pull);
   }
-  if (stage.attempts >= stage.maxAttempts && mergeability === 'conflicted') {
+  if (stage.attempts >= stage.maxAttempts && stage.expectedBaseSha === null && mergeability === 'conflicted') {
     return fail(ctx, pull, codes.failed, 'Automatic conflict resolution attempts are exhausted. Resolve the pull request on GitHub.');
   }
   if (ctx.workMode.conflictResolution !== true) {

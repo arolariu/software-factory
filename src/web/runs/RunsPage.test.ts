@@ -168,7 +168,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   // First render unscoped to verify external pending link + "+1 more" + failedChecks filtering
   instance = mount(RunsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('+1 more')).toBeVisible();
-  await expect.element(page.getByText('Conflicts resolved')).toBeVisible();
+  await expect.element(page.getByText('Ready to merge · Conflicts resolved')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
   await page.getByRole('button', { name: /Approve/ }).click();
   await page.getByRole('button', { name: /Approve/ }).click();

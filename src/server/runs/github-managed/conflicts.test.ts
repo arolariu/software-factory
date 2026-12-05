@@ -56,6 +56,18 @@ it('skips a clean pull request and reaches merge without changing its head', asy
     .toContain('Conflict resolution skipped: no merge conflicts');
 });
 
+it('skips clean pull requests without repair even on a different target or manual recheck', async () => {
+  for (const change of [{ baseRef: 'release' }, { headRepoId: 'other' }, {}]) {
+    const { store, run, pull, ctx } = fixture(true);
+    Object.assign(pull, change);
+    store.startConflictStage(run.id, pull.headSha);
+    store.resetConflictStage(run.id, pull.headSha, true);
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+    expect(store.conflictStage(run.id)?.outcome).toBe('skipped');
+  }
+});
+
 it('automatically enters the resolving stage for a conflicted pull request', async () => {
   const { store, run, ports, pull, ctx } = fixture(true);
   Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
@@ -126,6 +138,27 @@ it('fails closed when a resolved head contains conflict markers', async () => {
   expect(ports.state.pulls[0]?.headSha).toContain('commit-');
 });
 
+it('allows Markdown heading underlines but rejects longer conflict markers', async () => {
+  for (const [content, expected] of [
+    ['Heading\n=======\n', 'ready_for_review'],
+    ['<<<<<<<< ours\nx\n========\ny\n>>>>>>>> theirs\n', 'resolving_conflicts'],
+  ] as const) {
+    const { clock, store, run, ports, pull, ctx } = fixture(true);
+    Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+    await githubConflicts(ctx());
+    clock.now += 1_000;
+    ports.copilot.newTask(pull.number, 'in_progress');
+    await githubConflicts(ctx());
+    clock.now += 1_000;
+    ports.copilot.commit(pull.number, { 'src/a.ts': content });
+    ports.copilot.task(ports.state.tasks.at(-1)!.id, 'completed');
+    Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
+
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe(expected);
+  }
+});
+
 it('halts when marker evidence cannot be scanned completely', async () => {
   const { clock, store, run, ports, pull, ctx } = fixture(true);
   Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
@@ -171,6 +204,29 @@ it('retries a rate-limited resolver request under the same attempt', async () =>
   expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', attempts: 1 });
 });
 
+it('keeps a prepared final attempt while another session is running and posts its reserved SHAs', async () => {
+  const { clock, store, run, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { attempts: 2 });
+  const originalHead = pull.headSha;
+  clock.now += 1_000;
+  const busy = ports.copilot.newTask(pull.number, 'in_progress');
+
+  await githubConflicts(ctx());
+  expect(store.conflictStage(run.id)?.attempts).toBe(3);
+  expect(ports.state.comments).toHaveLength(0);
+  ports.state.branchHeads.set('main', 'new-base');
+  ports.copilot.commit(pull.number, { 'src/a.ts': 'changed' });
+  clock.now += 1_000;
+  ports.copilot.task(busy, 'completed');
+  await githubConflicts(ctx());
+
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', attempts: 3 });
+  expect(ports.state.comments.at(-1)?.body).toContain(`head \`${originalHead}\``);
+  expect(ports.state.comments.at(-1)?.body).toContain('`main` at `base-main`');
+});
+
 it('requires a resolved base, passing checks, and current mergeability before completion', async () => {
   const { clock, store, run, ports, pull, ctx } = fixture(true);
   Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
@@ -203,6 +259,25 @@ it('requires a resolved base, passing checks, and current mergeability before co
 
   expect(store.conflictStage(run.id)?.attempts).toBe(2);
   expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+});
+
+it('does not rescan changed files while checks are pending', async () => {
+  const { clock, ports, pull, ctx } = fixture(true);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  const head = ports.copilot.commit(pull.number, { 'src/a.ts': 'merged' });
+  ports.copilot.task(ports.state.tasks.at(-1)!.id, 'completed');
+  Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
+  ports.state.checkRuns.set(head, [{ name: 'test', status: 'in_progress', conclusion: null, url: null }]);
+
+  await githubConflicts(ctx());
+  await githubConflicts(ctx());
+
+  expect(ports.calls.filter((call) => call === 'github.fileForScan')).toHaveLength(0);
 });
 
 it('manual recheck validates a max-attempt clean head without posting a fourth resolver request', async () => {

@@ -22,6 +22,7 @@ it('binds conflict resolution to the expected base and head without allowing for
   const text = conflictResolutionMention({
     baseRef: 'main', baseSha: 'base-sha', headSha: 'head-sha', planDirectory: 'docs/plans/issue-42',
   });
+
   expect(text).toContain('@copilot Resolve the merge conflict');
   expect(text).toContain('`main` at `base-sha`');
   expect(text).toContain('head `head-sha`');
@@ -29,6 +30,14 @@ it('binds conflict resolution to the expected base and head without allowing for
   expect(text).toContain('Remove every `<<<<<<<`');
   expect(text).toContain('Stop without pushing');
   expect(text).toContain('Keep the pull request a draft');
+});
+it('neutralizes repository values in conflict-resolution instructions', () => {
+  const text = conflictResolutionMention({
+    baseRef: 'main` @copilot', baseSha: 'base', headSha: 'head', planDirectory: 'docs/`@owner',
+  });
+  expect(text).toContain('``main` @\u200bcopilot``');
+  expect(text).toContain('``docs/`@\u200bowner/``');
+  expect(text.match(/@(?!\u200b)/g)).toEqual(['@']);
 });
 const issue = { number: 42, title: 'Fix pagination on large imports', body: 'Imports time out.' };
 const planner = (input: Partial<Parameters<typeof plannerPrompt>[0]>) =>

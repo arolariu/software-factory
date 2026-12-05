@@ -313,6 +313,20 @@ export function runPendingItems(
       actionLabel: 'Stop run',
       externalUrl: null,
     });
+  } else if (run.state === 'needs_attention' &&
+    (code?.startsWith('CONFLICT_') === true || (code === 'PULL_HEAD_INVALID' && run.pull !== null))) {
+    items.push({
+      id: 'conflict-recheck',
+      kind: 'action',
+      type: 'recheck',
+      label: 'Conflict resolution needs attention',
+      detail: run.attentionNote ?? 'Check the pull request on GitHub, then recheck.',
+      pieceId: null,
+      pieceOrdinal: null,
+      since: iso(run.updatedAt),
+      actionLabel: 'Recheck',
+      externalUrl: null,
+    });
   } else if (run.state === 'needs_recovery' && !items.some((item) => item.type === 'recheck')) {
     items.push({
       id: 'run-recovery',

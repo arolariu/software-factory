@@ -69,7 +69,7 @@ export function createRunCommands(deps: {
     if (run.state === 'needs_attention' &&
       (run.attentionCode?.startsWith('CONFLICT_') === true || (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null))) {
       if (run.attentionCode !== 'PULL_HEAD_INVALID' && run.pull !== null) {
-        store.resetConflictStage(run.id, run.pull.headSha, true);
+        store.resetConflictStage(run.id, store.conflictStage(run.id)?.expectedHeadSha ?? run.pull.headSha, true);
       }
       store.transition(run.id, ['needs_attention'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
       store.addActivity(run.id, 'state', 'Conflict resolution recheck');

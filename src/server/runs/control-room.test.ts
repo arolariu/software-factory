@@ -253,6 +253,17 @@ it('derives every pending item variant cleanly and sorts decisions before action
   store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_CLOSED' });
   expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'pull_closed']]);
 
+  store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([
+    expect.objectContaining({ type: 'recheck', pieceId: null, actionLabel: 'Recheck' }),
+  ]);
+  store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_HEAD_INVALID' });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([]);
+  store.setPull(r2, { number: 33, url: 'https://github.com/org/catalog-api/pull/33', headSha: 'abc' });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([
+    expect.objectContaining({ type: 'recheck', pieceId: null, actionLabel: 'Recheck' }),
+  ]);
+
   store.transition(r2, ['needs_attention'], 'needs_recovery', { attentionCode: 'EFFECT_UNCERTAIN', attentionNote: 'Mention unconfirmed' });
   expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'recheck']]);
 

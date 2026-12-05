@@ -391,12 +391,25 @@ it('does not offer recheck when migrated pull evidence has no pull number to re-
   store.transition(runId, ['working'], 'needs_attention', {
     attentionCode: 'PULL_HEAD_INVALID', attentionNote: 'Invalid recorded head.',
   });
+
   db.prepare("UPDATE runs SET pull_number=NULL,pull_url=NULL,pull_head_sha=NULL WHERE id=?").run(runId);
 
   expect(() => commands.act(alice, runId, { requestId: 'action-invalid-head', action: 'recheck' }))
     .toThrow('ACTION_UNAVAILABLE');
   expect(store.run(runId)).toMatchObject({ state: 'needs_attention', pull: null });
   expect(store.conflictStage(runId)).toBeUndefined();
+});
+
+it('rechecks from validated stage evidence when the stored pull head is malformed', () => {
+  const { db, store, commands } = fixture();
+  const runId = working(store);
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, { outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: 'head-2' });
+  store.transition(runId, ['working'], 'needs_attention', { attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+  db.prepare('UPDATE runs SET pull_head_sha=? WHERE id=?').run('', runId);
+  commands.act(alice, runId, { requestId: 'action-recheck-valid-head', action: 'recheck' });
+  expect(store.conflictStage(runId)).toMatchObject({ outcome: 'running', expectedHeadSha: 'head-2' });
 });
 
 it('hands a run parked on its pieces back to the engine after a retry or a recheck', () => {

@@ -116,14 +116,10 @@
   }
 
   function statusFor(run: ControlRoomRun) {
-    const conflict = conflictStageLabel(run.conflictStage);
-    if (conflict && (run.conflictStage?.outcome === 'skipped' || run.conflictStage?.outcome === 'resolved' ||
-      run.conflictStage?.outcome === 'running' || run.conflictStage?.outcome === 'failed')) {
-      return { family: run.conflictStage.outcome === 'failed' ? 'action' as const : 'working' as const, label: conflict };
-    }
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
-      return { family: pendingFamily(first.kind), label: first.label };
+      const conflict = first.type === 'merge_ready' ? conflictStageLabel(run.conflictStage) : null;
+      return { family: pendingFamily(first.kind), label: conflict ? `${first.label} · ${conflict}` : first.label };
     }
     return runStatus(run.state);
   }

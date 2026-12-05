@@ -18,7 +18,7 @@ import { reviewing } from './phases/reviewing.js';
 import { deriveWorkingState, isTerminal } from './states.js';
 import {
   RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type EffectRecord, type MergeMethod,
-  type RunAccess, type RunPorts, type RunRecord, type RunState, type WorkMode,
+  type PullInfo, type RunAccess, type RunPorts, type RunRecord, type RunState, type WorkMode,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
 
@@ -400,6 +400,9 @@ export function createRunEngine(deps: {
         throw new ApiFailure('PULL_HEAD_CHANGED');
       }
       const conflictStage = liveStage;
+      const supportedRepairTarget = (current: PullInfo) => conflictStage?.outcome !== 'resolved' ||
+        (current.baseRef === run.defaultBranch && current.headRepoId === run.providerRepoId);
+      if (!supportedRepairTarget(pull)) throw new ApiFailure('ACTION_UNAVAILABLE');
       if (conflictStage === undefined ||
         (conflictStage.outcome !== 'skipped' && conflictStage.outcome !== 'resolved') ||
         conflictStage.expectedHeadSha !== pull.headSha || classifyMergeability(pull) !== 'clean') {
@@ -431,6 +434,7 @@ export function createRunEngine(deps: {
         }
         if (marked.status === 'deferred') throw new ApiFailure('RATE_LIMITED', marked.retryAfter);
         const current = await ctx.ports.github.pull(pull.number);
+        if (current && !supportedRepairTarget(current)) throw new ApiFailure('ACTION_UNAVAILABLE');
         if (!current || current.state !== 'open' || current.headSha !== input.expectedHeadSha ||
           classifyMergeability(current) !== 'clean') {
           if (current?.state === 'open') revalidate(current.headSha);

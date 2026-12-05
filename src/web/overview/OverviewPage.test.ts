@@ -144,7 +144,7 @@ it('renders the full control room Overview, stage filtering, CreditsChart table 
   await page.getByLabelText('Date range').selectOptions('30d');
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/runs?range=30d', expect.any(Object)));
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
-  await expect.element(page.getByText('Conflicts resolved')).toBeVisible();
+  await expect.element(page.getByText('Ready to merge · Conflicts resolved')).toBeVisible();
   await page.getByRole('button', { name: /Held/ }).click();
   await page.getByRole('button', { name: /Held/ }).click();
   await page.getByRole('button', { name: /Plan/ }).click();

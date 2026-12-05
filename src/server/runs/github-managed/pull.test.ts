@@ -71,6 +71,20 @@ it('completes the run when its pull request is merged', async () => {
   }
 });
 
+it('restarts conflict resolution when a ready pull request develops conflicts', async () => {
+  const { ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped' });
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', expectedHeadSha: pull.headSha });
+});
+
 it('holds the run once when its pull request is closed', async () => {
   const { clock, ctx, run, store, open, to, request } = fixture();
   const pull = open();
