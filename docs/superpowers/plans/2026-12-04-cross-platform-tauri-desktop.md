@@ -318,6 +318,7 @@ The manifest rows are:
 **Files:**
 - Create: `scripts/package-desktop-sidecar.sh`
 - Create: `scripts/check-desktop-resources.sh`
+- Create: `scripts/desktop-resource-manifest.mjs`
 - Create: `scripts/desktop-package-tests.sh`
 - Modify: `scripts/build-artifacts.sh`
 - Delete: `scripts/package-windows-sidecar.sh`
@@ -332,7 +333,7 @@ The manifest rows are:
 **Interfaces:**
 - Consumes: the three-row target manifest from Task 1, the compiled product and Task 4's cross-platform Tauri app.
 - Produces: `node_modules`, Node, `dist`, licenses and `runtime-manifest.json` under one allowlisted `src-tauri/target/desktop-resources`, then exactly one package for the selected target.
-- Command: `bash scripts/package-desktop-sidecar.sh <target> <new-output-directory> [--e2e]`.
+- Command: `bash scripts/package-desktop-sidecar.sh <target> <new-output-directory>`.
 
 - [ ] **Step 1: Write failing resource staging tests**
 
@@ -346,11 +347,11 @@ The manifest rows are:
 
 - [ ] **Step 3: Implement target-aware runtime staging**
 
-  Replace the Windows-only packager. Validate the target row, download/extract the exact Node archive, verify its SHA-256, install the exact npm globally inside scratch, build committed `HEAD`, install production dependencies natively, remove dev-only/proof outputs and collect package/Node licenses.
+  Replace the Windows-only packager. Require clean tracked packaging inputs at `HEAD`; execute every helper, manifest and WiX generator from the archived `HEAD` copy rather than the dirty checkout. Validate the target row, download/extract the exact Node archive, verify its SHA-256, install the exact npm globally inside scratch, clear ambient build and run-metadata variables, build committed `HEAD`, install production dependencies natively, remove dev-only/proof outputs and collect package/Node licenses. Set a deterministic source epoch from the commit and normalize the inputs for every bundle format, not only MSI.
 
 - [ ] **Step 4: Implement the allowlisted resource checker**
 
-  Emit `resources.paths`, `resources.sha256` and `runtime-manifest.json`. Verify architecture through packaged Node output, exactly one `better-sqlite3` prebuild, exactly the manifest's Copilot SDK package, and the matching `factory-desktop-guardian` executable. Refuse source maps, databases, key files, signing files, environment files, credentials, other `@github/copilot-sdk-*` packages and undeclared executables.
+  Emit `resources.paths`, `resources.sha256` and `runtime-manifest.json`. Verify architecture and binary container/machine format through packaged Node output and direct PE/ELF/Mach-O inspection, exact `better-sqlite3` package version plus one target prebuild, exact Copilot SDK package/version, and the matching `factory-desktop-guardian` executable/version. Build an authoritative production package inventory from the locked dependency graph; reject every unowned `node_modules` tree and package-name/version mismatch. Refuse source maps, databases (including `.sqlite3`), environment variants, key/signing files, proofs/tests/fixtures, credentials, other `@github/copilot-sdk-*` packages and undeclared executables. Scan bytes in text and binary files for concrete credential formats, never skip a file merely because it contains NUL. Re-run the checker against the staged snapshot after both Tauri phases and bind the final hashes to that immutable snapshot.
 
 - [ ] **Step 5: Build platform packages**
 
@@ -360,7 +361,7 @@ The manifest rows are:
   - Windows: `--bundles msi --target x86_64-pc-windows-msvc`;
   - macOS: `--bundles dmg --target aarch64-apple-darwin`.
 
-  Copy one package, `runtime-manifest.json`, a SHA-256 sidecar and a machine-readable build evidence file to the new output directory.
+  Copy one package, `runtime-manifest.json`, a SHA-256 sidecar and a machine-readable build evidence file to the new output directory. Reserve the user-selected output path atomically before work begins; on failure remove only that empty owner-created reservation, and never move a completed build under a destination that appeared during the run.
 
 - [ ] **Step 6: Generate complete bundle icons**
 
@@ -381,6 +382,8 @@ The manifest rows are:
 - Create: `scripts/desktop-smoke-linux.sh`
 - Create: `scripts/desktop-smoke-windows.sh`
 - Create: `scripts/desktop-smoke-macos.sh`
+- Modify: `scripts/desktop-resource-manifest.mjs`
+- Modify: `scripts/desktop-package-tests.sh`
 - Delete: `scripts/windows-package-smoke.sh`
 - Delete: `scripts/windows-install-smoke.sh`
 - Create: `tests/desktop/wdio.conf.ts`
@@ -398,43 +401,63 @@ The manifest rows are:
 - Produces: `desktop-smoke-<target>.json` with target, package SHA-256, prior SHA-256, launch/cleanup/persistence/upgrade cases and elapsed timestamps.
 - Command: `bash scripts/desktop-package-smoke.sh <target> <package> [prior-package]`; `FACTORY_DESKTOP_APP=<installed-app> npm run desktop:e2e`.
 
-- [ ] **Step 1: Write failing E2E selectors and journey**
+- [ ] **Step 1: Write the carried package-scanner fixtures**
+
+  Extend `desktop-package-tests.sh` with fixtures for `Header Authorization: Bearer abc`, `Authorization: Basic abc`, `{ token: "abc", type: "String" }`, an angle-wrapped URL with real query credentials, a parenthesized `??`/`||` fallback, a `README.md` containing `token=abc`, a quoted password with spaces and exact benign placeholders. Every real literal must fail; only exact placeholders may pass.
+
+- [ ] **Step 2: Run the carried scanner tests to verify they fail**
+
+  Run `bash scripts/desktop-package-tests.sh`.
+
+  Expected: FAIL because the Task 5 breaker cases are still accepted or misclassified.
+
+- [ ] **Step 3: Replace the remaining line/context heuristic**
+
+  Make credential candidates independent of file suffix, enclosing object metadata/type labels and whole-line wording. Parse `Header`/`-H`/quoted Authorization values, strip URL angle delimiters, expand nested logical/default fallbacks and restore `secret_value` without treating generic `cache_key`/`label_key` as credentials. Apply only exact candidate-value placeholder recognition.
+
+- [ ] **Step 4: Run the carried scanner tests to verify they pass**
+
+  Run `bash scripts/desktop-package-tests.sh`.
+
+  Expected: every carried real credential fixture fails the checker, while exact placeholders and dynamic runtime expressions pass.
+
+- [ ] **Step 5: Write failing E2E selectors and journey**
 
   Add one installed-app spec with tests named `renders_the_packaged_Fastify_origin`, `reaches_health_through_the_native_proxy`, `keeps_the_channel_out_of_page_state`, `rejects_native_capability_access` and `exits_without_child_processes`.
 
   Add `data-factory-app-ready="true"` to the mounted portal root so the test waits on a production-safe, non-secret marker.
 
-- [ ] **Step 2: Write failing native smoke contract expectations**
+- [ ] **Step 6: Write failing native smoke contract expectations**
 
   Add tests inside each smoke script for clean install, first launch, ordinary-browser rejection, direct sidecar rejection, one child, second-instance rejection, normal close, forced exit, restart persistence, missing-key fail-closed, cleanup and optional upgrade.
 
-- [ ] **Step 3: Run the focused checks to verify the harness fails**
+- [ ] **Step 7: Run the focused checks to verify the harness fails**
 
   Run `npm run desktop:e2e` without `FACTORY_DESKTOP_APP`.
 
   Expected: configuration fails with `FACTORY_DESKTOP_APP must name an installed desktop executable`; no silent default path is accepted.
 
-- [ ] **Step 4: Implement shared lifecycle observations**
+- [ ] **Step 8: Implement shared lifecycle observations**
 
   Each smoke script records the app, Node child, listening port and package digest before testing. It starts with a clean profile and deletes only its own named temporary directories. It scans page/backend/package logs for 64-byte channel-like values and known key material.
 
-- [ ] **Step 5: Implement platform installation and cleanup**
+- [ ] **Step 9: Implement platform installation and cleanup**
 
   - Linux executes and installs/relocates the AppImage under Xvfb and an isolated DBus/Secret Service session.
   - Windows uses `msiexec` for silent per-user install, stable Product/Upgrade codes and uninstall.
   - macOS mounts the DMG, copies the `.app` into a temporary Applications-like root and launches the arm64 executable with an isolated Keychain.
 
-- [ ] **Step 6: Implement installed-app E2E**
+- [ ] **Step 10: Implement installed-app E2E**
 
-  Build a separate package with `--features desktop-e2e` and `vite.desktop-e2e.config.ts`, which is the only build that imports `@wdio/tauri-plugin`. Use the embedded WebdriverIO provider on all targets. The page waits for `data-factory-app-ready`, calls `fetch('/healthz')` through the proxy and asserts a 200 response, inspects that no channel/key value is present in `window` or storage, and drives a safe shell route without mock provider credentials. Assert that production `dist/web` contains no WDIO plugin marker.
+  Extend `package-desktop-sidecar.sh` with an explicit `--e2e` mode and build a separate package with `--features desktop-e2e` and `vite.desktop-e2e.config.ts`, which is the only build that imports `@wdio/tauri-plugin`. Use the embedded WebdriverIO provider on all targets. The page waits for `data-factory-app-ready`, calls `fetch('/healthz')` through the proxy and asserts a 200 response, inspects that no channel/key value is present in `window` or storage, and drives a safe shell route without mock provider credentials. Assert that production `dist/web` contains no WDIO plugin marker.
 
-- [ ] **Step 7: Verify native evidence**
+- [ ] **Step 11: Verify native evidence**
 
   In CI, run `desktop-package-smoke.sh` on production-signed/notarized bytes and `desktop:e2e` on the feature-gated package for each target. Locally on Windows, run the MSI variant end to end and inspect the JSON evidence.
 
   Expected: all required cases are present, production and E2E packages are labeled differently, and no child/listener survives the final case.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 12: Commit**
 
   Commit scripts and E2E with `test: verify packaged Tauri applications` and the required trailer.
 
