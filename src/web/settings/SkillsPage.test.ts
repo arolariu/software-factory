@@ -41,7 +41,7 @@ const problem = (status: number, code: string, extra: object = {}) => Response.j
 
 // Answers `METHOD path` routes, with the shell and CSRF reads every page makes. A write without the CSRF token, or a request no
 // route expects, is recorded and fails the test.
-function serve(routes: Record<string, (body: unknown) => Response>) {
+function serve(routes: Record<string, (body: unknown, init?: RequestInit) => Response | Promise<Response>>) {
   const wire = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const path = String(url);
     const method = init?.method ?? 'GET';
@@ -55,7 +55,7 @@ function serve(routes: Record<string, (body: unknown) => Response>) {
       unexpected.push(`${method} ${path}`);
       return new Response(null, { status: 500 });
     }
-    return route(typeof init?.body === 'string' ? JSON.parse(init.body) : undefined);
+    return route(typeof init?.body === 'string' ? JSON.parse(init.body) : undefined, init);
   });
   vi.stubGlobal('fetch', wire);
   return wire;
@@ -378,6 +378,174 @@ it('creates a skill from the template and previews its body without running it',
   expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text }, { path: 'run.sh', text: 'echo bye' }], note: 'First draft' }]);
   await vi.waitFor(() => expect(rowOf(root, 'team-notes')).toBeDefined());
   expect(root.querySelector('textarea')).toBeNull();
+});
+
+it('generates, edits, regenerates, undoes the exact latest draft, and only saves on explicit Save', async () => {
+  const original = '---\nname: \ndescription: \n---\n\nMy starting draft.';
+  const first = '---\nname: first-skill\ndescription: First proposal\n---\nFirst instructions.';
+  const second = '---\nname: second-skill\ndescription: Second proposal\n---\nSecond instructions.';
+  const beforeSecond = '---\nname: edited-skill\ndescription: Edited proposal\n---\nMy edits before regeneration.';
+  const creates: unknown[] = [];
+  const generations: unknown[] = [];
+  let generation = 0;
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills/generate': (body) => {
+      generations.push(body);
+      return json({ skillMd: ++generation === 1 ? first : second });
+    },
+    'POST /api/settings/skills': (body) => {
+      creates.push(body);
+      return saved(skill('edited-skill'), 1);
+    },
+  });
+  const root = mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  await page.getByLabelText('SKILL.md').fill(original);
+  await page.getByLabelText('Note').fill('Before AI');
+  await page.getByLabelText('Add files…').upload(new File(['initial file'], 'initial.txt'));
+  await expect.element(page.getByRole('button', { name: 'Generate with AI' })).toBeDisabled();
+  await expect.element(page.getByLabelText('Describe the skill you want Copilot to create')).toHaveAttribute('maxlength', '8000');
+  await page.getByLabelText('Describe the skill you want Copilot to create').fill('Create a skill for careful code review.');
+  await expect.element(page.getByRole('button', { name: 'Generate with AI' })).toBeEnabled();
+  expect(root.textContent).toContain('Nothing is saved until you choose Save.');
+
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect.element(page.getByLabelText('SKILL.md')).toHaveValue(first);
+  expect(root.querySelector('[role=status]')?.textContent).toContain('choose Save to keep it');
+  expect(root.querySelector('[role=alert]')).toBeNull();
+  expect(generations).toEqual([{ description: 'Create a skill for careful code review.' }]);
+  expect(root.textContent).toContain('initial.txt');
+  expect(creates).toEqual([]);
+
+  await page.getByLabelText('SKILL.md').fill(beforeSecond);
+  await page.getByLabelText('Note').fill('Before second generation');
+  await page.getByRole('button', { name: 'Remove initial.txt' }).click();
+  await page.getByLabelText('Add files…').upload(new File(['current file'], 'current.txt'));
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect.element(page.getByLabelText('SKILL.md')).toHaveValue(second);
+  await page.getByLabelText('SKILL.md').fill('Temporary edits after generation');
+  await page.getByLabelText('Note').fill('After second generation');
+  await page.getByRole('button', { name: 'Undo AI replacement' }).click();
+  await expect.element(page.getByLabelText('SKILL.md')).toHaveValue(beforeSecond);
+  await expect.element(page.getByLabelText('Note')).toHaveValue('Before second generation');
+  expect(root.textContent).toContain('current.txt');
+  expect(root.textContent).not.toContain('initial.txt');
+
+  expect(creates).toEqual([]);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await vi.waitFor(() => expect(creates).toEqual([{
+    files: [{ path: 'SKILL.md', text: beforeSecond }, { path: 'current.txt', text: 'current file' }],
+    note: 'Before second generation',
+  }]));
+  expect(generations).toHaveLength(2);
+});
+
+it('cancels the request, announces the result, and retains the description and current draft', async () => {
+  let requestSignal: AbortSignal | undefined;
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills/generate': (_body, init) => new Promise<Response>((_resolve, reject) => {
+      requestSignal = init?.signal ?? undefined;
+      requestSignal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }),
+  });
+  const root = mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  await page.getByLabelText('SKILL.md').fill('My exact draft');
+  await page.getByLabelText('Note').fill('Keep this note');
+  await page.getByLabelText('Describe the skill you want Copilot to create').fill('A request that will be cancelled.');
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect.element(page.getByRole('status')).toBeVisible();
+  expect(root.querySelector('[role=status]')?.textContent).toContain('Generating a validated proposal');
+  await expect.element(page.getByRole('button', { name: 'Generate with AI' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel generation' }).click();
+  await expect.element(page.getByRole('status')).toBeVisible();
+  expect(root.querySelector('[role=status]')?.textContent).toContain('Generation cancelled');
+  expect(requestSignal?.aborted).toBe(true);
+  await expect.element(page.getByLabelText('Describe the skill you want Copilot to create')).toHaveValue('A request that will be cancelled.');
+  await expect.element(page.getByLabelText('SKILL.md')).toHaveValue('My exact draft');
+  await expect.element(page.getByLabelText('Note')).toHaveValue('Keep this note');
+});
+
+it('does not apply a late response after cancellation', async () => {
+  let resolveResponse: ((response: Response) => void) | undefined;
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills/generate': () => new Promise<Response>((resolve) => { resolveResponse = resolve; }),
+  });
+  const root = mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  await page.getByLabelText('SKILL.md').fill('Keep this exact draft.');
+  await page.getByLabelText('Describe the skill you want Copilot to create').fill('Cancel before this response arrives.');
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await page.getByRole('button', { name: 'Cancel generation' }).click();
+  expect(root.querySelector('[role=status]')?.textContent).toContain('Generation cancelled');
+  resolveResponse?.(json({ skillMd: '---\nname: late-proposal\ndescription: Late\n---\nIgnored.' }));
+  await expect.element(page.getByLabelText('SKILL.md')).toHaveValue('Keep this exact draft.');
+  expect(root.querySelector('[role=status]')?.textContent).toContain('Generation cancelled');
+});
+
+it.each([
+  ['validation', () => problem(422, 'INVALID_SKILL', { fields: [{ field: 'SKILL.md', code: 'NAME_INVALID' }] }),
+    'Copilot returned a proposal that needs changes', 'The name must be 1 to 64 lowercase letters'],
+  ['provider', () => problem(502, 'PROVIDER_ERROR'), 'Copilot couldn’t generate a skill just now', undefined],
+  ['authentication', () => problem(409, 'COPILOT_REAUTH_REQUIRED'), 'Reconnect Copilot in Settings', undefined],
+  ['quota', () => problem(429, 'RATE_LIMITED'), 'rate-limited right now', undefined],
+  ['timeout', () => problem(503, 'TEMPORARILY_UNAVAILABLE'), 'timed out or is temporarily unavailable', undefined],
+  ['empty response', () => json({ skillMd: '' }), 'generation response could not be read', undefined],
+  ['malformed response', () => json({ unexpected: 'raw provider detail' }), 'generation response could not be read', undefined],
+])('shows an accessible actionable %s error without changing the draft', async (_label, reply, message, field) => {
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills/generate': () => reply(),
+  });
+  const root = mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  await page.getByLabelText('SKILL.md').fill('Keep this exact draft.');
+  await page.getByLabelText('Note').fill('Keep this note.');
+  await page.getByLabelText('Describe the skill you want Copilot to create').fill('Generate something useful.');
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  expect(root.querySelector('[role=alert]')?.textContent).not.toContain('raw provider detail');
+  expect(root.querySelector('[role=alert]')?.textContent).toContain(message);
+  if (field) expect(root.querySelector('[role=alert]')?.textContent).toContain(field);
+  await expect.element(page.getByLabelText('SKILL.md')).toHaveValue('Keep this exact draft.');
+  await expect.element(page.getByLabelText('Note')).toHaveValue('Keep this note.');
+  await expect.element(page.getByLabelText('Describe the skill you want Copilot to create')).toHaveValue('Generate something useful.');
+});
+
+it('shows a friendly message when the generation request fails without a problem response', async () => {
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills/generate': () => Promise.reject(new Error('sensitive provider response')),
+  });
+  const root = mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  await page.getByLabelText('SKILL.md').fill('Keep this exact draft.');
+  await page.getByLabelText('Describe the skill you want Copilot to create').fill('Try again if the provider fails.');
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('Generation could not be completed');
+  expect(root.querySelector('[role=alert]')?.textContent).not.toContain('sensitive provider response');
+  await expect.element(page.getByLabelText('SKILL.md')).toHaveValue('Keep this exact draft.');
+});
+
+it('aborts generation when the create editor is closed', async () => {
+  let requestSignal: AbortSignal | undefined;
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills/generate': (_body, init) => new Promise<Response>((_resolve, reject) => {
+      requestSignal = init?.signal ?? undefined;
+      requestSignal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }),
+  });
+  mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  await page.getByLabelText('Describe the skill you want Copilot to create').fill('Close this editor while generating.');
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(requestSignal?.aborted).toBe(true);
 });
 
 it('compares two versions and saves an edit against the latest version', async () => {
