@@ -66,10 +66,11 @@ function unsupportedTargetNote(ctx: PhaseContext, pull: PullInfo): string {
 }
 
 function resolverHeads(ctx: PhaseContext, stage: ConflictStageRecord, resolver: SessionRecord | undefined): string[] {
+  const reviewed = ctx.run.pull?.headSha ?? null;
   const original = ctx.store.sessions(ctx.run.id)
     .find(({ role, headSha }) => role === 'resolver' && headSha !== null)?.headSha ?? null;
   const current = resolver?.headSha ?? (stage.attempts > 0 ? stage.expectedHeadSha : null);
-  return [...new Set([original, current].filter((head): head is string => head !== null))];
+  return [...new Set([reviewed, original, current].filter((head): head is string => head !== null))];
 }
 
 function providerEnded(row: SessionRecord): boolean {
@@ -253,7 +254,7 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
     const ancestry = await ctx.ports.github.compareAncestry(expectedHead, pull.headSha);
     if (ancestry !== 'ahead' && ancestry !== 'identical') {
       return retryOrFail(ctx, pull, codes.base,
-        'The revalidated pull request does not preserve the reviewed pull-request heads.', true);
+        'The revalidated pull request does not preserve the reviewed pull-request heads.');
     }
   }
   const expectedBaseSha = stage.expectedBaseSha ?? (await ctx.ports.github.branch(pull.baseRef))?.sha ?? null;
@@ -271,7 +272,7 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
     return 'settled';
   }
   if (checks.state === 'failed') {
-    return retryOrFail(ctx, pull, codes.checks, 'Checks failed during conflict-stage revalidation.', true);
+    return retryOrFail(ctx, pull, codes.checks, 'Checks failed during conflict-stage revalidation.');
   }
   const markers = await scanMarkers(ctx, pull, stage.deadlineAt);
   if (markers === 'expired') {
@@ -287,7 +288,7 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
     return 'settled';
   }
   if (markers === 'present') {
-    return retryOrFail(ctx, pull, codes.markers, 'Conflict resolution left unresolved conflict markers.', true);
+    return retryOrFail(ctx, pull, codes.markers, 'Conflict resolution left unresolved conflict markers.');
   }
   if (markers === 'pending') return 'pending';
   const fresh = await ctx.ports.github.pull(pull.number);
@@ -301,7 +302,7 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
   if (mergeability === 'indeterminate') return 'pending';
   if (mergeability === 'conflicted') {
     return retryOrFail(ctx, fresh, codes.failed,
-      'The pull request is still conflicted during revalidation. Automatic resolution will retry within the limit.', true);
+      'The pull request is still conflicted during revalidation. Automatic resolution will retry within the limit.');
   }
   store.atomic(() => {
     recordHead(ctx, fresh);

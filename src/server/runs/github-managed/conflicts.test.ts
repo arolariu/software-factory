@@ -9,6 +9,7 @@ import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import { runLimits } from '../types.js';
 import { reconcileDelayMs } from '../effects-runner.js';
 import { githubConflicts } from './conflicts.js';
+import { githubWatch } from './pull.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -87,6 +88,33 @@ it('skips clean pull requests without repair on a different target', async () =>
     expect(store.conflictStage(run.id)?.outcome).toBe('skipped');
   }
 });
+
+it.each([
+  { outcome: 'skipped', attempts: 0, base: null },
+  { outcome: 'resolved', attempts: 1, base: 'base-main' },
+] as const)(
+  'rejects a $outcome stage replacement that does not contain the reviewed head',
+  async ({ outcome, attempts, base }) => {
+    const { store, run, ports, pull, ctx } = fixture(true);
+    const reviewedHead = pull.headSha;
+    store.startConflictStage(run.id, reviewedHead);
+    store.updateConflictStage(run.id, {
+      outcome, attempts, expectedBaseSha: base, expectedHeadSha: reviewedHead,
+    });
+    store.transition(run.id, ['working'], 'ready_for_review');
+    const replacementHead = ports.copilot.commit(pull.number, { 'src/a.ts': 'unreviewed replacement\n' });
+    ports.state.ancestry.set(replacementHead, new Set(['base-main']));
+
+    await githubWatch(ctx());
+    await githubConflicts(ctx());
+
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome: 'running', attempts: Math.max(attempts, 1), expectedBaseSha: null,
+      expectedHeadSha: replacementHead, manualRecheck: false,
+    });
+  },
+);
 
 it('automatically enters the resolving stage for a conflicted pull request', async () => {
   const { store, run, ports, pull, ctx } = fixture(true);
