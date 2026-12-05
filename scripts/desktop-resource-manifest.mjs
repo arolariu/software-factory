@@ -1196,6 +1196,19 @@ function scanSecrets(root, tree) {
   const isAuthorizationField = (name) => normalizeCredentialField(name)
     .includes('authorization')
     || normalizeCredentialField(name) === 'authheader';
+  const bareCredentialExpressionKeywords = new Set([
+    'await',
+    'delete',
+    'false',
+    'function',
+    'new',
+    'super',
+    'this',
+    'true',
+    'typeof',
+    'void',
+    'yield',
+  ]);
   const decodeUrlComponent = (value) => {
     try {
       return decodeURIComponent(value);
@@ -1261,6 +1274,7 @@ function scanSecrets(root, tree) {
   const isBareCredentialReference = (value, fieldName) => {
     if (
       normalizeCredentialField(value) === normalizeCredentialField(fieldName)
+      || bareCredentialExpressionKeywords.has(value.toLowerCase())
       || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
       || /^[A-Za-z_$][A-Za-z0-9_$]*\([^)]*\)$/.test(value)
       || /^[A-Za-z_$][A-Za-z0-9_$]*\?\?(?:null|undefined|[A-Za-z_$][A-Za-z0-9_$]*)$/.test(value)
