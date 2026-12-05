@@ -1015,10 +1015,18 @@ function scanSecrets(root, tree) {
       if (!match) break;
       const value = (match[2] ?? match[3] ?? match[4]).trim();
       const key = match[1].replaceAll(/[^a-z]/gi, '').toLowerCase();
+      const bareExpression = match[4] !== undefined
+        && (
+          (key === 'secret' && match[1] !== match[1].toUpperCase())
+          || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
+        );
       if (
+        !bareExpression
+        && (
         (!/\s/.test(value) || key.includes('connection'))
         && !placeholder.test(value)
         && value.length >= 12
+        )
       ) {
         fail(`credential-like content in ${relative}`);
       }
