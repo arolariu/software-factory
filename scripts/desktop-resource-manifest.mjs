@@ -5,12 +5,15 @@ import {
   chmodSync,
   constants as fsConstants,
   copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
+  rmSync,
   rmdirSync,
   statSync,
   unlinkSync,
@@ -2205,6 +2208,7 @@ function deterministicBuildEnvironment(options) {
     BUILD_TIMESTAMP: options['built-at'],
     CARGO_HOME: isolated.cargoHome,
     CARGO_INCREMENTAL: '0',
+    CARGO_NET_OFFLINE: 'true',
     CARGO_TERM_COLOR: 'never',
     HOME: isolated.home,
     LANG: 'C',
@@ -2452,7 +2456,151 @@ function prepareWixTemplate(options) {
   writeFileSync(options.input, source);
 }
 
-function main() {
+function registryPackagesFromLock(lockFile) {
+  const packages = new Map();
+  const source = readFileSync(lockFile, 'utf8');
+  for (const block of source.split('\n[[package]]\n').slice(1)) {
+    const registry = /^source = "(registry\+[^"]+)"$/m.test(block);
+    if (!registry) continue;
+    const name = /^name = "([^"]+)"$/m.exec(block)?.[1];
+    const version = /^version = "([^"]+)"$/m.exec(block)?.[1];
+    const checksum = /^checksum = "([^"]+)"$/m.exec(block)?.[1];
+    if (
+      !name
+      || !version
+      || !/^[A-Za-z0-9_.+-]+$/.test(name)
+      || !/^[A-Za-z0-9_.+-]+$/.test(version)
+      || !sha256Pattern.test(checksum ?? '')
+    ) {
+      fail('Cargo lock contains invalid registry package metadata');
+    }
+    packages.set(`${name}\0${version}`, { name, version, checksum });
+  }
+  return sorted([...packages.keys()]).map((key) => packages.get(key));
+}
+
+function cachedCargoSource(cacheRoot, name, version) {
+  const sources = path.join(cacheRoot, 'registry', 'src');
+  if (!existsSync(sources) || !statSync(sources).isDirectory()) return null;
+  const directory = `${name}-${version}`;
+  for (const registry of sorted(readdirSync(sources))) {
+    const candidate = path.join(sources, registry, directory);
+    if (existsSync(candidate) && statSync(candidate).isDirectory()) return candidate;
+  }
+  return null;
+}
+
+function verifyCargoChecksum(root, checksum) {
+  const checksumFile = path.join(root, '.cargo-checksum.json');
+  if (!existsSync(checksumFile)) fail(`Cargo vendor source is missing ${checksumFile}`);
+  let value;
+  try {
+    value = JSON.parse(readFileSync(checksumFile, 'utf8'));
+  } catch (error) {
+    fail(`Cargo vendor checksum is invalid in ${root}: ${error.message}`);
+  }
+  if (value?.package !== checksum) {
+    fail(`Cargo vendor package checksum mismatch for ${path.basename(root)}`);
+  }
+}
+
+function createCargoChecksum(root, checksum) {
+  const files = {};
+  for (const file of walk(root).files) {
+    if (normalized(file.relative) === '.cargo-checksum.json') continue;
+    files[normalized(file.relative)] = fileSha256(file.full);
+  }
+  writeFileSync(
+    path.join(root, '.cargo-checksum.json'),
+    `${JSON.stringify({
+      files: Object.fromEntries(sorted(Object.keys(files)).map((name) => (
+        [name, files[name]]
+      ))),
+      package: checksum,
+    })}\n`,
+  );
+}
+
+async function downloadCargoSource(output, item) {
+  const archiveName = `${item.name}-${item.version}.crate`;
+  const archive = path.join(output, `.${archiveName}`);
+  const extraction = path.join(
+    output,
+    `.extract-${createHash('sha256').update(`${item.name}\0${item.version}`).digest('hex')}`,
+  );
+  const url = `https://static.crates.io/crates/${encodeURIComponent(item.name)}/${encodeURIComponent(archiveName)}`;
+  let response;
+  let bytes;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    response = await fetch(url, { signal: AbortSignal.timeout(90_000) });
+    if (response.ok) {
+      bytes = Buffer.from(await response.arrayBuffer());
+      break;
+    }
+  }
+  if (!response?.ok || !bytes) {
+    fail(`Cannot download locked Cargo package ${item.name} ${item.version}`);
+  }
+  if (createHash('sha256').update(bytes).digest('hex') !== item.checksum) {
+    fail(`Cargo package archive checksum mismatch for ${item.name} ${item.version}`);
+  }
+  mkdirSync(extraction, { recursive: true });
+  writeFileSync(archive, bytes);
+  const tar = process.platform === 'win32'
+    ? path.join(process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'tar.exe')
+    : 'tar';
+  const extracted = spawnSync(tar, ['-xf', archive, '-C', extraction], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  unlinkSync(archive);
+  if (extracted.error || extracted.status !== 0) {
+    rmSync(extraction, { force: true, recursive: true });
+    fail(`Cannot extract locked Cargo package ${item.name} ${item.version}`);
+  }
+  const source = path.join(extraction, `${item.name}-${item.version}`);
+  if (!existsSync(source) || !statSync(source).isDirectory()) {
+    rmSync(extraction, { force: true, recursive: true });
+    fail(`Cargo package ${item.name} ${item.version} archive layout is invalid`);
+  }
+  createCargoChecksum(source, item.checksum);
+  renameSync(source, path.join(output, `${item.name}-${item.version}`));
+  rmSync(extraction, { force: true, recursive: true });
+}
+
+async function vendorCargo(options) {
+  assertOnlyOptions(options, new Set(['lock', 'cache', 'output']), ['lock', 'output']);
+  const output = path.resolve(options.output);
+  const cache = options.cache ? path.resolve(options.cache) : null;
+  if (existsSync(output) && readdirSync(output).length > 0) {
+    fail(`Cargo vendor output is not empty: ${output}`);
+  }
+  mkdirSync(output, { recursive: true });
+  const packages = registryPackagesFromLock(path.resolve(options.lock));
+  if (packages.length === 0) fail('Cargo lock has no registry packages');
+  let index = 0;
+  const worker = async () => {
+    for (;;) {
+      const packageIndex = index;
+      index += 1;
+      if (packageIndex >= packages.length) return;
+      const item = packages[packageIndex];
+      const destination = path.join(output, `${item.name}-${item.version}`);
+      const source = cache ? cachedCargoSource(cache, item.name, item.version) : null;
+      if (source) {
+        verifyCargoChecksum(source, item.checksum);
+        cpSync(source, destination, { recursive: true });
+        verifyCargoChecksum(destination, item.checksum);
+      } else {
+        await downloadCargoSource(output, item);
+        verifyCargoChecksum(destination, item.checksum);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, () => worker()));
+}
+
+async function main() {
   const [command, ...arguments_] = process.argv.slice(2);
   const separator = arguments_.indexOf('--');
   const optionArguments = separator < 0 ? arguments_ : arguments_.slice(0, separator);
@@ -2497,6 +2645,8 @@ function main() {
     publishOutput(options);
   } else if (command === 'prepare-wix-template') {
     prepareWixTemplate(options);
+  } else if (command === 'vendor-cargo') {
+    await vendorCargo(options);
   } else if (command === 'validate-targets') {
     if (Object.keys(options).length) fail('validate-targets takes no options');
     readTargets();
@@ -2504,13 +2654,13 @@ function main() {
     selectTarget(options);
   } else {
     fail(
-      'Usage: desktop-resource-manifest.mjs <check|cleanup-output|collect-licenses|create|freeze-stage|msi-package-code|msi-product-code|normalize-bundle|normalize-msi-compound|normalize-mtimes|prepare-wix-template|publish-output|reserve-output|run-clean|stage-fingerprint|target|validate-icons|validate-targets|verify-stage|wix-resources> --...',
+      'Usage: desktop-resource-manifest.mjs <check|cleanup-output|collect-licenses|create|freeze-stage|msi-package-code|msi-product-code|normalize-bundle|normalize-msi-compound|normalize-mtimes|prepare-wix-template|publish-output|reserve-output|run-clean|stage-fingerprint|target|validate-icons|validate-targets|vendor-cargo|verify-stage|wix-resources> --...',
     );
   }
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(`Invalid desktop resources: ${error.message}`);
   process.exitCode = 1;

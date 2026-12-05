@@ -633,6 +633,7 @@ ambient_output=$(
           xdgStateHome: process.env.XDG_STATE_HOME ?? null,
           rustc: process.env.RUSTC ?? null,
           cargo: process.env.CARGO ?? null,
+          cargoOffline: process.env.CARGO_NET_OFFLINE ?? null,
         }));
       '
 )
@@ -672,6 +673,9 @@ if (value.rustc !== path.resolve(scratch, 'pinned-tools', 'rustc')
   || value.cargo !== path.resolve(scratch, 'pinned-tools', 'cargo')) {
   throw new Error(`pinned Rust tools were not explicit: ${JSON.stringify(value)}`);
 }
+if (value.cargoOffline !== 'true') {
+  throw new Error(`Cargo was not forced offline: ${JSON.stringify(value)}`);
+}
 if (process.platform === 'win32'
   && (!value.rustFlags.includes('-C link-arg=/Brepro')
     || value.arFlags !== null)) {
@@ -693,6 +697,37 @@ const visit = (directory) => {
 };
 visit(root);
 NODE
+mkdir -p -- "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3"
+cat > "$scratch/cargo-vendor.lock" <<'LOCK'
+version = 4
+
+[[package]]
+name = "example-crate"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+LOCK
+printf 'name = "example-crate"\nversion = "1.2.3"\n' \
+  > "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3/Cargo.toml"
+node --input-type=module - "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3" <<'NODE'
+import { writeFileSync } from 'node:fs';
+const [root] = process.argv.slice(2);
+writeFileSync(
+  `${root}/.cargo-checksum.json`,
+  `${JSON.stringify({
+    files: { 'Cargo.toml': '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' },
+    package: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  })}\n`,
+);
+NODE
+node "$runtime_tool" vendor-cargo \
+  --lock "$scratch/cargo-vendor.lock" \
+  --cache "$scratch/cargo-cache" \
+  --output "$scratch/cargo-vendor"
+cmp \
+  "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3/Cargo.toml" \
+  "$scratch/cargo-vendor/example-crate-1.2.3/Cargo.toml" ||
+  fail 'Cargo vendor cache was not copied exactly'
 node "$runtime_tool" wix-resources \
   --root "$runtime" \
   --output "$scratch/resources-a.wxs"

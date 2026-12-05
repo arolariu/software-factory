@@ -60,6 +60,15 @@ cargo_binary=$(
 )
 [[ -f $rustc_binary && -f $cargo_binary ]] ||
   fail "The host does not contain the pinned Rust $rust_toolchain tools"
+if [[ -n ${CARGO_HOME:-} ]]; then
+  host_cargo_home=$(unix_path "$CARGO_HOME")
+elif [[ -n ${USERPROFILE:-} ]]; then
+  host_cargo_home=$(unix_path "$USERPROFILE/.cargo")
+elif [[ -n ${HOME:-} ]]; then
+  host_cargo_home="$HOME/.cargo"
+else
+  fail 'Cannot determine the host Cargo cache'
+fi
 
 output=$(unix_path "$2")
 parent=$(dirname -- "$output")
@@ -219,6 +228,34 @@ node "$manifest_tool" normalize-mtimes \
   --root "$build" \
   --epoch "$commit_epoch"
 
+cargo_vendor="$scratch/cargo-vendor"
+node "$manifest_tool" vendor-cargo \
+  --lock "$build/src-tauri/Cargo.lock" \
+  --cache "$host_cargo_home" \
+  --output "$cargo_vendor"
+node "$manifest_tool" normalize-mtimes \
+  --root "$cargo_vendor" \
+  --epoch "$commit_epoch"
+node --input-type=module - \
+  "$build/.cargo/config.toml" \
+  "$cargo_vendor" <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const [configPath, vendorPath] = process.argv.slice(2);
+const source = readFileSync(configPath, 'utf8');
+writeFileSync(
+  configPath,
+  `${source.trimEnd()}\n\n`
+    + '[source.crates-io]\n'
+    + 'replace-with = "factory-vendor"\n\n'
+    + '[source.factory-vendor]\n'
+    + `directory = ${JSON.stringify(path.resolve(vendorPath).replaceAll('\\\\', '/'))}\n`,
+);
+NODE
+node "$manifest_tool" normalize-mtimes \
+  --root "$build/.cargo/config.toml" \
+  --epoch "$commit_epoch"
+
 [[ $(run_clean "$build" "$rustc_binary" --version) =~ ^rustc\ 1\.95\.0\  ]] ||
   fail "The build requires Rust $rust_toolchain"
 [[ $(run_clean "$build" "$cargo_binary" --version) =~ ^cargo\ 1\.95\.0\  ]] ||
@@ -282,7 +319,7 @@ cp -- "$node_home/LICENSE" "$stage/licenses/node/LICENSE"
 node "$manifest_tool" collect-licenses --root "$stage"
 
 (
-  run_clean "$build" "$cargo_binary" build --locked \
+  run_clean "$build" "$cargo_binary" build --locked --offline \
     --manifest-path src-tauri/Cargo.toml \
     --release --target "$target" \
     --bin factory-desktop-guardian
