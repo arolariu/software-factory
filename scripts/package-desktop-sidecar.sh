@@ -276,18 +276,39 @@ platform_config="$build/src-tauri/app/tauri.$(
     dmg) printf macos ;;
   esac
 ).conf.json"
+tauri_config_args=(
+  --config src-tauri/app/tauri.conf.json
+  --config src-tauri/app/tauri.package.conf.json
+  --config "$platform_config"
+)
+if [[ -n $generated_windows_config ]]; then
+  tauri_config_args+=(--config "$generated_windows_config")
+fi
 
 (
   cd "$build"
   "$packaged_node" node_modules/@tauri-apps/cli/tauri.js build \
-    --config src-tauri/app/tauri.conf.json \
-    --config src-tauri/app/tauri.package.conf.json \
-    --config "$platform_config" \
-    $(if [[ -n $generated_windows_config ]]; then printf -- '--config %s' "$generated_windows_config"; fi) \
+    "${tauri_config_args[@]}" \
+    --target "$target" \
+    --ci \
+    --no-sign \
+    --no-bundle
+)
+tauri_executable="$build/src-tauri/target/$target/release/software-factory"
+if [[ $bundle == msi ]]; then tauri_executable+=.exe; fi
+node "$manifest_tool" normalize-mtimes \
+  --root "$tauri_executable" \
+  --epoch "$commit_epoch"
+
+(
+  cd "$build"
+  "$packaged_node" node_modules/@tauri-apps/cli/tauri.js build \
+    "${tauri_config_args[@]}" \
     --target "$target" \
     --bundles "$bundle" \
     --ci \
-    --no-sign
+    --no-sign \
+    --no-binary-patching
 )
 
 bundle_directory="$build/src-tauri/target/$target/release/bundle/$bundle"

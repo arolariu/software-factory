@@ -1420,9 +1420,15 @@ function writeWixResources(options) {
 function normalizeMtimes(options) {
   assertOnlyOptions(options, new Set(['root', 'epoch']), ['root', 'epoch']);
   if (!/^\d+$/.test(options.epoch)) fail('epoch must be an unsigned integer');
-  const root = assertRoot(options.root);
+  if (!existsSync(options.root)) fail(`Resource path does not exist: ${options.root}`);
+  const root = realpathSync(options.root);
   const timestamp = new Date(Number(options.epoch) * 1000);
   if (!Number.isFinite(timestamp.valueOf())) fail('epoch is outside the supported date range');
+  if (statSync(root).isFile()) {
+    utimesSync(root, timestamp, timestamp);
+    return;
+  }
+  if (!statSync(root).isDirectory()) fail(`Resource path is not a file or directory: ${root}`);
   const tree = walk(root);
   for (const file of tree.files) utimesSync(file.full, timestamp, timestamp);
   for (const directory of [...tree.directories].reverse()) {

@@ -249,6 +249,10 @@ if [[ $target == x86_64-pc-windows-msvc ]]; then
 fi
 grep -Fq 'normalize-mtimes' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not normalize resource file times'
+grep -Fq -- '--no-bundle' scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not normalize the native executable before bundling'
+grep -Fq -- '--no-binary-patching' scripts/package-desktop-sidecar.sh ||
+  fail 'Tauri can change executable metadata during bundling'
 grep -Fq 'cp -- package.json package-lock.json "$stage/"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not stage the production lockfile for npm ci'
@@ -315,6 +319,9 @@ create_manifest "$runtime"
 bash "$checker" "$runtime" "$target" "$revision"
 node "$runtime_tool" normalize-mtimes \
   --root "$runtime" \
+  --epoch 1767527045
+node "$runtime_tool" normalize-mtimes \
+  --root "$runtime/$node_executable" \
   --epoch 1767527045
 node --input-type=module - "$runtime" <<'NODE'
 import { readdirSync, statSync } from 'node:fs';
