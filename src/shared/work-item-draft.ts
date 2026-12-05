@@ -25,10 +25,15 @@ const nameOf = (error: unknown) => {
   return typeof error.name === 'string' ? error.name.toUpperCase() : '';
 };
 
-const messageOf = (error: unknown) => error instanceof Error ? error.message : '';
+const messageOf = (error: unknown) => {
+  if (typeof error !== 'object' || error === null || !('message' in error)) return '';
+  return typeof error.message === 'string' ? error.message : '';
+};
 const statusOf = (error: unknown) => {
-  if (typeof error !== 'object' || error === null || !('status' in error)) return 0;
-  return typeof error.status === 'number' ? error.status : 0;
+  if (typeof error !== 'object' || error === null) return 0;
+  if ('status' in error && typeof error.status === 'number') return error.status;
+  if ('statusCode' in error && typeof error.statusCode === 'number') return error.statusCode;
+  return 0;
 };
 const matches = (error: unknown, expression: RegExp) =>
   expression.test(`${codeOf(error)} ${nameOf(error)} ${messageOf(error)}`);
