@@ -54,7 +54,8 @@ export function classifyDraftFailure(error: unknown): DraftFailureCategory {
   }
   if (['INVALID_REQUEST', 'DRAFT_INVALID_REQUEST'].includes(code)) return 'invalid_input';
   if (['DRAFT_INVALID_RESPONSE', 'INVALID_AI_RESPONSE'].includes(code)) return 'invalid_response';
-  if (nameOf(error).includes('TIMEOUT')
+  if (['ETIMEDOUT', 'ERR_SOCKET_CONNECTION_TIMEOUT', 'PROVIDER_TIMEOUT'].includes(code)
+    || nameOf(error).includes('TIMEOUT')
     || [408, 504].includes(statusOf(error))
     || matches(error, /\b(?:408|504|deadline|timed?\s*out|timeout)\b/i)) {
     return 'timeout';

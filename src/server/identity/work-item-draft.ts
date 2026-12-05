@@ -1,10 +1,13 @@
 import Type from 'typebox';
 import Value from 'typebox/value';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import {
+  classifyDraftFailure, shouldRetryDraftFailure, type DraftFailureCategory,
+} from '../../shared/work-item-draft.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../runs/instructions.js';
-import { createSdk, withCopilotRuntime, type Runtime } from './copilot-runtime.js';
+import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from './copilot-runtime.js';
 
 export interface DraftContext {
   repoName: string;
@@ -35,8 +38,10 @@ const fence = '```';
 const maxConcurrentDrafts = 3;
 const firstTurnTimeoutMs = 40_000;
 const correctionTimeoutMs = 20_000;
-// Covers runtime startup/auth (up to 20s) + first turn (40s) + correction turn (20s) + headroom.
 const draftTimeoutMs = 85_000;
+const maxDraftAttempts = 3;
+const maxTransientRetries = 1;
+const retryBackoffMs = 250;
 const jsonFenceOpen = /^[ \t]*```json[ \t]*$/gim;
 const plainFenceOpen = /^[ \t]*```[ \t]*$/gm;
 const closingFence = /^[ \t]*`{3,}[ \t]*$/m;
@@ -127,6 +132,51 @@ export class DraftResponseError extends ApiFailure {
   }
 }
 
+export class DraftExecutionError extends ApiFailure {
+  readonly category: DraftFailureCategory;
+  constructor(category: DraftFailureCategory) {
+    super(
+      category === 'auth' ? 'COPILOT_REAUTH_REQUIRED'
+        : category === 'invalid_input' ? 'INVALID_REQUEST'
+          : category === 'rate_limit' || category === 'quota' ? 'RATE_LIMITED'
+            : 'PROVIDER_ERROR',
+    );
+    this.category = category;
+  }
+}
+
+const draftExecutionError = (error: unknown) => {
+  if (error instanceof ApiFailure) return error;
+  return new DraftExecutionError(classifyDraftFailure(error));
+};
+
+interface DraftAttemptOptions {
+  deadlineAt?: number;
+  now?: () => number;
+  sleep?: (milliseconds: number) => Promise<void>;
+}
+
+function attemptTimeout(options: DraftAttemptOptions, preferred: number): number {
+  const now = options.now ?? Date.now;
+  const remaining = (options.deadlineAt ?? now() + draftTimeoutMs) - now();
+  if (remaining <= 0) throw new DraftExecutionError('timeout');
+  return Math.min(preferred, remaining);
+}
+
+async function deadline<T>(pending: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new DOMException('Draft attempt timed out', 'TimeoutError')),
+        timeoutMs,
+      );
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function parseDraftResponse(
   reply: string,
   allowedLabels?: readonly string[],
@@ -184,36 +234,87 @@ export function parseDraftResponse(
   return { ok: true, draft: { title, body, labels } };
 }
 
-export async function draftWorkItemWithClient(client: OfflineDraftClient, context: DraftContext): Promise<ApiDto<'draftedIssue'>> {
-  const status = await client.getAuthStatus();
-  if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+export async function draftWorkItemWithClient(client: OfflineDraftClient, context: DraftContext,
+  options: DraftAttemptOptions = {}): Promise<ApiDto<'draftedIssue'>> {
+  const now = options.now ?? Date.now;
+  const deadlineAt = options.deadlineAt ?? now() + draftTimeoutMs;
   const allowedLabels = [...(context.availableLabels ?? []), ...(context.input.labels ?? [])];
-  const session = await client.createSession({
-    availableTools: [],
-    onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
-  });
+  let session: OfflineDraftSession | undefined;
   try {
-    const first = await session.sendAndWait({ prompt: buildDraftPrompt(context) }, firstTurnTimeoutMs);
-    const parsedFirst = parseDraftResponse(first?.data?.content ?? '', allowedLabels);
-    if (parsedFirst.ok) return parsedFirst.draft;
-    const second = await session.sendAndWait({ prompt: correctionPrompt }, correctionTimeoutMs);
-    const parsedSecond = parseDraftResponse(second?.data?.content ?? '', allowedLabels);
-    if (parsedSecond.ok) return parsedSecond.draft;
-    throw new DraftResponseError(parsedSecond.problem);
+    const status = await deadline(client.getAuthStatus(), attemptTimeout({ ...options, deadlineAt }, 20_000));
+    if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+    session = await deadline(client.createSession({
+      availableTools: [],
+      onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
+    }), attemptTimeout({ ...options, deadlineAt }, 20_000));
+
+    const initialPrompt = buildDraftPrompt(context);
+    let prompt = initialPrompt;
+    let correctionUsed = false;
+    let transientRetries = 0;
+    for (let attempt = 0; attempt < maxDraftAttempts; attempt += 1) {
+      const preferredTimeout = correctionUsed ? correctionTimeoutMs : firstTurnTimeoutMs;
+      const timeout = attemptTimeout({ ...options, deadlineAt }, preferredTimeout);
+      try {
+        const reply = await deadline(session.sendAndWait({ prompt }, timeout), timeout);
+        const parsed = parseDraftResponse(reply?.data?.content ?? '', allowedLabels);
+        if (parsed.ok) return parsed.draft;
+        if (correctionUsed) throw new DraftResponseError(parsed.problem);
+        correctionUsed = true;
+        prompt = correctionPrompt;
+      } catch (error) {
+        if (error instanceof DraftResponseError || error instanceof DraftExecutionError) throw error;
+        const category = classifyDraftFailure(error);
+        if (shouldRetryDraftFailure(category) && category === 'network'
+          && transientRetries < maxTransientRetries && attempt + 1 < maxDraftAttempts) {
+          transientRetries += 1;
+          const sleep = options.sleep ?? ((milliseconds: number) => new Promise<void>((resolve) => {
+            setTimeout(resolve, milliseconds);
+          }));
+          const remaining = deadlineAt - now();
+          const delay = Math.min(retryBackoffMs, Math.max(0, remaining - 1));
+          if (delay <= 0) throw new DraftExecutionError('timeout');
+          await sleep(delay);
+          continue;
+        }
+        throw new DraftExecutionError(category);
+      }
+    }
+    throw new DraftExecutionError('unknown');
+  } catch (error) {
+    throw draftExecutionError(error);
   } finally {
-    await session.disconnect().catch(() => {});
+    await session?.disconnect().catch(() => {});
   }
 }
 
 export type WorkItemDrafter = (token: string, context: DraftContext) => Promise<ApiDto<'draftedIssue'>>;
 
-export const draftWorkItemWithSdk: WorkItemDrafter = (token, context) =>
-  withCopilotRuntime(
-    token,
-    createSdk as unknown as (options: Parameters<typeof createSdk>[0]) => Promise<OfflineDraftClient>,
-    (client) => draftWorkItemWithClient(client, context),
-    draftTimeoutMs,
-  );
+const sdkFactory = createSdk as unknown as RuntimeFactory<OfflineDraftClient>;
+
+export function createSdkWorkItemDrafter(
+  create: RuntimeFactory<OfflineDraftClient> = sdkFactory,
+  limits: { timeoutMs?: number; startTimeoutMs?: number } = {},
+): WorkItemDrafter {
+  return async (token, context) => {
+    const timeoutMs = limits.timeoutMs ?? draftTimeoutMs;
+    const deadlineAt = Date.now() + timeoutMs;
+    try {
+      return await withCopilotRuntime(
+        token,
+        create,
+        (client) => draftWorkItemWithClient(client, context, { deadlineAt }),
+        timeoutMs,
+        limits.startTimeoutMs ?? 20_000,
+        true,
+      );
+    } catch (error) {
+      throw draftExecutionError(error);
+    }
+  };
+}
+
+export const draftWorkItemWithSdk = createSdkWorkItemDrafter();
 
 export function createWorkItemDrafter(deps: {
   copilotAccounts(requester: Requester): ApiDto<'copilotAccounts'>;
@@ -231,13 +332,13 @@ export function createWorkItemDrafter(deps: {
       ?? accounts.items.find((item) => item.state === 'connected' && item.host === 'github.com')?.id
       ?? null;
     if (!accountId) throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
-    const token = await deps.readCopilotToken(accountId, requester);
     if (active >= maxConcurrentDrafts) throw new ApiFailure('RATE_LIMITED', 5);
     active += 1;
     try {
+      const token = await deps.readCopilotToken(accountId, requester);
       return await runDraft(token, context);
     } catch (error) {
-      throw error instanceof ApiFailure ? error : new ApiFailure('PROVIDER_ERROR');
+      throw draftExecutionError(error);
     } finally {
       active -= 1;
     }

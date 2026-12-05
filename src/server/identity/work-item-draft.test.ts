@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
-  buildDraftPrompt, createWorkItemDrafter, draftWorkItemWithClient, parseDraftResponse,
+  buildDraftPrompt, createSdkWorkItemDrafter, createWorkItemDrafter, draftWorkItemWithClient, parseDraftResponse,
   type DraftContext, type OfflineDraftClient, type OfflineDraftSession,
 } from './work-item-draft.js';
 
@@ -143,6 +143,108 @@ it('runs an offline tool-less Copilot session with one correction retry and disc
   // Throws COPILOT_REAUTH_REQUIRED when auth status is invalid
   const unauthed: OfflineDraftClient = { ...client, getAuthStatus: async () => ({ isAuthenticated: false }) };
   await expect(draftWorkItemWithClient(unauthed, baseContext)).rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
+});
+
+it('retries one transient provider failure, but no non-retryable category', async () => {
+  const valid = {
+    data: {
+      content: '```json\n{"title":"Retry recovered","body":"## Summary\\nRecovered.","labels":[]}\n```',
+    },
+  };
+  const disconnect = vi.fn(async () => undefined);
+  const sleep = vi.fn(async () => undefined);
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
+    .mockRejectedValueOnce({ code: 'PROVIDER_ERROR' })
+    .mockResolvedValueOnce(valid);
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+
+  await expect(draftWorkItemWithClient(client, baseContext, { sleep })).resolves.toEqual({
+    title: 'Retry recovered', body: '## Summary\nRecovered.', labels: [],
+  });
+  expect(sendAndWait).toHaveBeenCalledTimes(2);
+  expect(sleep).toHaveBeenCalledOnce();
+  expect(disconnect).toHaveBeenCalledOnce();
+
+  const nonRetryable = [
+    [{ code: 'COPILOT_REAUTH_REQUIRED' }, 'auth'],
+    [{ code: 'RATE_LIMITED' }, 'rate_limit'],
+    [{ code: 'COPILOT_QUOTA_EXCEEDED' }, 'quota'],
+    [new DOMException('The operation was aborted', 'AbortError'), 'cancelled'],
+    [new DOMException('The operation timed out', 'TimeoutError'), 'timeout'],
+    [{ code: 'INVALID_REQUEST' }, 'invalid_input'],
+    [new Error('unexpected SDK failure'), 'unknown'],
+  ] as const;
+  for (const [error, category] of nonRetryable) {
+    const attempt = vi.fn<OfflineDraftSession['sendAndWait']>().mockRejectedValue(error);
+    const isolated: OfflineDraftClient = {
+      ...client,
+      createSession: async () => ({
+        sendAndWait: attempt,
+        disconnect: async () => undefined,
+      }),
+    };
+    await expect(draftWorkItemWithClient(isolated, baseContext, { sleep })).rejects.toMatchObject({ category });
+    expect(attempt).toHaveBeenCalledOnce();
+  }
+});
+
+it('bounds provider retries and disconnects after an exhausted failure', async () => {
+  const disconnect = vi.fn(async () => undefined);
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>().mockRejectedValue({ code: 'PROVIDER_ERROR' });
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+
+  await expect(draftWorkItemWithClient(client, baseContext, { sleep: async () => undefined }))
+    .rejects.toMatchObject({ category: 'network' });
+  expect(sendAndWait).toHaveBeenCalledTimes(2);
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it('keeps attempts inside one short SDK deadline and force-stops a timed-out runtime', async () => {
+  const disconnect = vi.fn(async () => undefined);
+  const forceStop = vi.fn(async () => undefined);
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(
+    async () => await new Promise<never>(() => {}),
+  );
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+  const run = createSdkWorkItemDrafter(async () => client, { timeoutMs: 30, startTimeoutMs: 10 });
+
+  await expect(run('token', baseContext)).rejects.toMatchObject({ category: 'timeout' });
+  expect(sendAndWait).toHaveBeenCalledOnce();
+  expect(disconnect).toHaveBeenCalledOnce();
+  expect(forceStop).toHaveBeenCalledOnce();
+});
+
+it('force-stops a runtime when startup fails and preserves the classified cause', async () => {
+  const forceStop = vi.fn(async () => undefined);
+  const client: OfflineDraftClient = {
+    start: async () => { throw { code: 'ECONNRESET' }; },
+    forceStop,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => { throw new Error('not reached'); },
+  };
+  const run = createSdkWorkItemDrafter(async () => client, { timeoutMs: 100, startTimeoutMs: 50 });
+
+  await expect(run('token', baseContext)).rejects.toMatchObject({ category: 'network', code: 'PROVIDER_ERROR' });
+  expect(forceStop).toHaveBeenCalledOnce();
 });
 
 it('validates input, picks a connected GitHub.com account when default is unset, maps runtime errors, and enforces 3-session cap', async () => {

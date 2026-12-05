@@ -8,6 +8,7 @@ describe('draft failure classification', () => {
     [{ code: 'DRAFT_INVALID_RESPONSE' }, 'invalid_response'],
     [{ name: 'TimeoutError', message: 'deadline exceeded' }, 'timeout'],
     [new DOMException('The operation was aborted due to timeout', 'TimeoutError'), 'timeout'],
+    [{ code: 'ETIMEDOUT', message: 'connect ETIMEDOUT 192.0.2.1:443' }, 'timeout'],
     [{ status: 504 }, 'timeout'],
     [new TypeError('fetch failed: network connection reset'), 'network'],
     [{ code: 'PROVIDER_ERROR' }, 'network'],
