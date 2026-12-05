@@ -90,7 +90,9 @@ const correctionPrompt = [
 ].join('\n');
 
 function extractJsonCandidate(reply: string): string {
-  const opening = [...reply.matchAll(jsonFenceOpen)].at(-1) ?? [...reply.matchAll(plainFenceOpen)].at(-1);
+  const jsonOpening = [...reply.matchAll(jsonFenceOpen)].at(-1);
+  const plainFences = [...reply.matchAll(plainFenceOpen)];
+  const opening = jsonOpening ?? (plainFences.length > 1 ? plainFences.at(-2) : plainFences.at(0));
   if (!opening) return reply.trim();
   const rest = reply.slice(opening.index + opening[0].length).replace(/^\r?\n/, '');
   const closing = closingFence.exec(rest);

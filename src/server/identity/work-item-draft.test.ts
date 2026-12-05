@@ -75,6 +75,9 @@ it('parses fenced JSON containing code blocks, preserves exact allowed labels, a
   expect(parseDraftResponse('{"title":"Plain JSON","body":"## Summary\\nWorks","labels":[]}', [])).toEqual({
     ok: true, draft: { title: 'Plain JSON', body: '## Summary\nWorks', labels: [] },
   });
+  expect(parseDraftResponse('```\n{"title":"Fenced JSON","body":"## Summary\\nWorks","labels":[]}\n```', [])).toEqual({
+    ok: true, draft: { title: 'Fenced JSON', body: '## Summary\nWorks', labels: [] },
+  });
 });
 
 it.each([
