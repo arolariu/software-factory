@@ -422,6 +422,10 @@ it('stops a run with an idempotent request, readable as a stop', async () => {
   });
   const second = await commands.stop(alice, runId, input);
   expect(second.operationId).toBe(first.operationId);
+  await expect(commands.stop(alice, runId, {
+    requestId: 'stop-other', confirmed: true, disposition: null,
+  })).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.run(runId)).toMatchObject({ stopDisposition: null, stopCleanupState: 'succeeded' });
   for (const { operationId } of [first, second]) {
     expect(store.operation(operationId)).toEqual({ requesterId: 'alice', kind: 'stop', runId });
   }
@@ -476,15 +480,29 @@ it('hydrates a legacy PR branch before accepting Abandon', async () => {
   });
 });
 
-it('refuses Abandon without a durable branch and leaves a legacy run running', async () => {
+it('stops a legacy Abandon when the live PR is already missing', async () => {
   const { store, commands } = fixture();
   const runId = store.createRun(newRun(43, { workMode: 'github_managed' }));
   store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
   await expect(commands.stop(alice, runId, {
     requestId: 'stop-legacy', confirmed: true, disposition: 'abandon',
-  })).rejects.toThrow('ACTION_UNAVAILABLE');
+  })).resolves.toEqual({ operationId: expect.any(String) });
   expect(store.run(runId)).toMatchObject({
-    state: 'planning', stopDisposition: null, stopPullBranch: null, stopCleanupState: null,
+    state: 'stopping', stopDisposition: 'abandon', stopPullBranch: null, stopCleanupState: 'pending',
+  });
+});
+
+it.each(['draft', 'close'] as const)('stops a legacy run with %s without reading its branch', async (disposition) => {
+  const { store, commands, pullBranch } = fixture();
+  const runId = store.createRun(newRun(43, { workMode: 'github_managed' }));
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  pullBranch.mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+  await expect(commands.stop(alice, runId, {
+    requestId: `stop-${disposition}`, confirmed: true, disposition,
+  })).resolves.toEqual({ operationId: expect.any(String) });
+  expect(pullBranch).not.toHaveBeenCalled();
+  expect(store.run(runId)).toMatchObject({
+    state: 'stopping', stopDisposition: disposition, stopPullBranch: null, stopCleanupState: 'pending',
   });
 });
 

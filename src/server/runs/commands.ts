@@ -188,10 +188,14 @@ export function createRunCommands(deps: {
       const signed = fingerprint('stop', runId, input);
       const replay = store.receipt(requester.id, input.requestId, 'stop', signed);
       if (replay) return { operationId: replay.operationId };
-      const branch = run.pull === null || input.disposition === null
-        ? null
-        : run.pull.headRef ?? await pullBranch?.(run) ?? null;
-      if (input.disposition === 'abandon' && branch === null) throw new ApiFailure('ACTION_UNAVAILABLE');
+      if (!input.confirmed || !stopDispositions.has(input.disposition) ||
+        (run.pull === null) !== (input.disposition === null)) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
+      if (run.state === 'stopping' || isTerminal(run.state)) throw new ApiFailure('ACTION_UNAVAILABLE');
+      const branch = run.pull?.headRef ?? (
+        input.disposition === 'abandon' ? await pullBranch?.(run) ?? null : null
+      );
       return store.atomic(() => {
         const run = owned(requester, runId);
         const receipt = store.receipt(requester.id, input.requestId, 'stop', signed);
@@ -200,6 +204,7 @@ export function createRunCommands(deps: {
           (run.pull === null) !== (input.disposition === null)) {
           throw new ApiFailure('INVALID_REQUEST');
         }
+        if (run.state === 'stopping' || isTerminal(run.state)) throw new ApiFailure('ACTION_UNAVAILABLE');
         store.recordStop(runId, input.disposition as StopDisposition | null, branch);
         if (!store.transition(runId, nonterminal, 'stopping')) throw new ApiFailure('ACTION_UNAVAILABLE');
         store.schedule(runId, now());
