@@ -96,6 +96,12 @@ function retryOrFail(ctx: PhaseContext, pull: PullInfo, code: string, note: stri
     fail(ctx, pull, code, note);
     return 'settled';
   }
+  if (stage.attempts === 0 && stage.manualRecheck) {
+    ctx.store.updateConflictStage(ctx.run.id, {
+      attempts: 1, expectedHeadSha: pull.headSha, problemCode: null, manualRecheck: false,
+    });
+    return 'settled';
+  }
   ctx.store.updateConflictStage(ctx.run.id, {
     expectedBaseSha: null, problemCode: null, manualRecheck: false,
   });

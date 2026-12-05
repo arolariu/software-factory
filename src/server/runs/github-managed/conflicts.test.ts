@@ -369,7 +369,7 @@ it('manual recheck validates a max-attempt clean head without posting a fourth r
   expect(ports.state.comments).toHaveLength(0);
 });
 
-it('validates a clean manual recheck with zero attempts instead of skipping marker evidence', async () => {
+it('turns a rejected zero-attempt manual recheck into the first counted repair', async () => {
   const world = fixture(true);
   const { store, run, pull, ctx } = world;
   store.startConflictStage(run.id, pull.headSha);
@@ -383,8 +383,13 @@ it('validates a clean manual recheck with zero attempts instead of skipping mark
 
   expect(store.run(run.id)?.state).toBe('resolving_conflicts');
   expect(store.conflictStage(run.id)).toMatchObject({
-    outcome: 'running', attempts: 0, expectedBaseSha: null, manualRecheck: false,
+    outcome: 'running', attempts: 1, expectedBaseSha: 'base-main', manualRecheck: false,
   });
+
+  await githubConflicts(ctx());
+
+  expect(store.conflictStage(run.id)?.attempts).toBe(1);
+  expect(world.ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
 });
 
 it('waits for every configured required check to appear on the resolved head', async () => {
