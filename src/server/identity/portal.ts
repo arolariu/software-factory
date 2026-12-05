@@ -229,7 +229,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const title = neutralizeGitHubText(input.title.trim());
     const body = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
     const { data: raw } = await rest.request<{
-      number?: number; title?: string; html_url?: string; created_at?: string; updated_at?: string;
+      number?: number; title?: string; body?: string | null; html_url?: string; created_at?: string; updated_at?: string;
       user?: { id?: number | string; login?: string } | null;
       assignees?: { id?: number | string; login?: string }[];
     }>('POST', `/repos/${owner}/${repo}/issues`, {
@@ -262,7 +262,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     });
     // Kick off a background sync so the local snapshot picks up the newly created work item immediately.
     void Promise.resolve().then(() => repositories.sync(requester, connectionId)).catch(() => {});
-    return { issue };
+    const description = raw.body === undefined ? body ?? '' : raw.body ?? '';
+    return { issue, description: { format: 'markdown', content: description } };
   }
   async function draftIssue(requester: Requester, connectionId: string, input: ApiDto<'draftIssue'>): Promise<ApiDto<'draftedIssue'>> {
     const connection = identity.repositoryContext(connectionId, requester);
