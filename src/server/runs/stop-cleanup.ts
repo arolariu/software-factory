@@ -109,12 +109,27 @@ export async function cleanupStoppedRun({ run, store, effects, access, now, sign
     };
     if (initial?.merged) return await finishMerged();
 
+    let branch = run.stopPullBranch;
+    if (run.stopDisposition === 'abandon' && branch === null && initial !== null &&
+      initial.headRepoId === run.providerRepoId && initial.headRef) {
+      const repository = await github.repository();
+      if (repository.id === run.providerRepoId && initial.headRef !== run.defaultBranch &&
+        initial.headRef !== repository.defaultBranch) {
+        store.recordStopBranch(run.id, initial.headRef);
+        branch = store.run(run.id)?.stopPullBranch ?? null;
+      }
+    }
+
     const perform = async (kind: CleanupKind, description: string, satisfied: () => Promise<boolean>,
       act: () => Promise<void>): Promise<boolean> => {
       part = description;
       const subject = `stop:${kind}`;
       const existing = effects.find(run.id, kind, subject);
-      if (existing?.state === 'confirmed') return true;
+      if (existing?.state === 'confirmed') {
+        if (await satisfied()) return true;
+        finish('failed', `Couldn't confirm ${part}: GitHub state changed.`);
+        return false;
+      }
       if (existing?.state === 'failed') {
         finish('failed', `Couldn't ${part}.`);
         return false;
@@ -206,7 +221,6 @@ export async function cleanupStoppedRun({ run, store, effects, access, now, sign
     part = 'delete branch';
     const current = await pull();
     if (current?.merged) return await finishMerged();
-    const branch = run.stopPullBranch;
     const repository = await github.repository();
     if (branch === null || branch === run.defaultBranch || branch === repository.defaultBranch ||
       repository.id !== run.providerRepoId ||

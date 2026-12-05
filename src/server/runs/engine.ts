@@ -241,10 +241,10 @@ export function createRunEngine(deps: {
     const sessions = store.sessions(run.id).filter(({ active }) => active);
     const observed: { session: (typeof sessions)[number]; busy: boolean; unverified: boolean }[] = [];
     for (const session of sessions) {
-      const task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
+      let task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
       let busy = task !== null && busyTasks.has(task.state);
       let unverified = task === null;
-      if (!unverified && session.workMode === 'github_managed' &&
+      if (session.workMode === 'github_managed' &&
         session.pendingTurnId !== null && (session.turnEndedAt === null || session.readMarker === null)) {
         const pull = run.pull === null ? null : await ports.github.pull(run.pull.number);
         if (pull === null) unverified = true;
@@ -252,10 +252,11 @@ export function createRunEngine(deps: {
           const progress = await progressOf(ctx, session, pull);
           busy ||= progress.kind === 'waiting' || progress.kind === 'working' || progress.kind === 'agent_waiting';
           const current = store.sessions(run.id).find(({ id }) => id === session.id);
-          const failedTrackedTask = progress.kind === 'failed' && session.readMarker !== null &&
-            current?.sessionId === session.sessionId && task !== null &&
+          if (current?.sessionId && current.sessionId !== session.sessionId) task = await ports.tasks.task(current.sessionId);
+          const failedTrackedTask = progress.kind === 'failed' && current?.sessionId !== null &&
+            current?.sessionId === task?.id && task !== null &&
             ['failed', 'timed_out', 'cancelled'].includes(task.state);
-          unverified = !busy && (session.readMarker === null || (progress.kind !== 'ended' && !failedTrackedTask));
+          unverified = !busy && (current?.readMarker == null || (progress.kind !== 'ended' && !failedTrackedTask));
         }
       }
       observed.push({ session, busy, unverified });

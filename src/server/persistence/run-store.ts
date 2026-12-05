@@ -160,6 +160,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     stop_cleanup_message=?,updated_at=? WHERE id=?`);
   const writeCleanup = db.prepare(`UPDATE runs SET stop_cleanup_state=?,stop_cleanup_message=?,updated_at=?
     WHERE id=? AND state='stopped' AND stop_cleanup_state='pending'`);
+  const writeStopBranch = db.prepare(`UPDATE runs SET stop_pull_branch=?,updated_at=?
+    WHERE id=? AND state='stopped' AND stop_cleanup_state='pending' AND stop_pull_branch IS NULL`);
   const revisionRows = db.prepare<[string], RevisionRow>('SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision');
   const lastRevision = db.prepare<[string], { last: number | null }>('SELECT max(revision) AS last FROM run_plan_revisions WHERE run_id=?');
   const insertRevision = db.prepare(`INSERT INTO run_plan_revisions (run_id,revision,plan_json,head_sha,outside_files,created_at)
@@ -343,6 +345,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     recordCleanup(runId: string, state: StopCleanupState, message: string | null): void {
       writeCleanup.run(state, message, now(), runId);
+    },
+    recordStopBranch(runId: string, branch: string): void {
+      writeStopBranch.run(branch, now(), runId);
     },
     revisions(runId: string): RevisionRecord[] { return revisionRows.all(runId).map(toRevision); },
     appendRevision: appendRevision.immediate,

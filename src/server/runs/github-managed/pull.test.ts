@@ -80,7 +80,7 @@ it('holds the run once when its pull request is closed', async () => {
   expect(await watchPull(ctx())).toEqual({ status: 'settled' });
   const held = store.run(run.id)!;
   expect(held).toMatchObject({ state: 'needs_attention', resumeState: 'working', attentionCode: 'PULL_CLOSED', attentionNote: null });
-  expect(store.sessions(run.id)).toEqual([{ ...row, active: false, pendingTurnId: null }]);
+  expect(store.sessions(run.id)).toEqual([row]);
   const activity = store.activity(run.id, 50);
   expect(activity[0]).toMatchObject({ kind: 'state', label: 'Needs attention' });
 
@@ -98,9 +98,10 @@ it('holds the run once when its pull request is closed', async () => {
 });
 
 it('holds the run when GitHub no longer returns its pull request, but not when the read fails', async () => {
-  const { ctx, ports, run, store, open, to } = fixture();
+  const { ctx, ports, run, store, open, to, request } = fixture();
   open();
   to('working');
+  const row = request();
   ports.fault('github.pull', 'lose');
   await expect(watchPull(ctx())).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
   expect(store.run(run.id)?.state).toBe('working');
@@ -108,6 +109,7 @@ it('holds the run when GitHub no longer returns its pull request, but not when t
   ports.state.pulls.splice(0);
   expect(await watchPull(ctx())).toEqual({ status: 'settled' });
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED', attentionNote: null });
+  expect(store.sessions(run.id)).toEqual([row]);
 });
 
 it('leaves a stopping run to Stop', async () => {

@@ -334,6 +334,58 @@ it('waits for a GitHub-managed follow-up rather than trusting its old completed 
   expect(ports.calls).toContain('github.closePull');
 });
 
+it('keeps a closed pull request session active until stop verifies its end', async () => {
+  const { db, engine, store, ports, run: factory, clock } = fixture({ githubPieces });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  ports.copilot.openPull({ closes: 42, files: {} });
+  const pull = ports.state.pulls[0]!;
+  store.setPull(run.id, { number: pull.number, url: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+  store.transition(run.id, ['planning'], 'working');
+  const session = store.addSession({
+    runId: run.id, pieceId: null, role: 'planner', workMode: 'github_managed', model: 'auto', reasoningEffort: null,
+    sessionId: ports.state.tasks[0]!.id, headSha: pull.headSha, pendingTurnId: 'mention:follow-up',
+  });
+  pull.state = 'closed';
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED' });
+  expect(store.sessions(run.id)[0]).toMatchObject({ id: session.id, active: true });
+  store.recordStop(run.id, 'abandon', pull.headRef);
+  store.transition(run.id, ['needs_attention'], 'stopping');
+  store.schedule(run.id, clock.now);
+  clock.now += pollMs.active;
+  ports.copilot.task(session.sessionId!, 'in_progress');
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('stopping');
+  expect(ports.calls).not.toContain('github.deleteBranch');
+  clock.now += pollMs.active;
+  ports.copilot.task(session.sessionId!, 'completed');
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+  expect(ports.state.branches.has(pull.headRef)).toBe(false);
+});
+
+it('discovers and waits for a GitHub-managed request without a task id', async () => {
+  const { engine, store, ports, run, pull, clock } = stopWithPull('abandon');
+  ports.state.tasks[0]!.state = 'completed';
+  store.addSession({
+    runId: run.id, pieceId: null, role: 'planner', workMode: 'github_managed', model: 'auto', reasoningEffort: null,
+    sessionId: null, headSha: pull.headSha, pendingTurnId: 'mention:follow-up',
+  });
+  clock.now += pollMs.active;
+  const id = ports.copilot.newTask(pull.number, 'in_progress');
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('stopping');
+  expect(store.sessions(run.id)[0]).toMatchObject({ sessionId: id, active: true });
+  expect(ports.calls).not.toContain('github.deleteBranch');
+  clock.now += pollMs.active;
+  ports.copilot.task(id, 'completed');
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+});
+
 it.each(['completed', 'failed', 'cancelled', 'timed_out'] as const)(
   'cleans up after an observed GitHub-managed session ends as %s', async (state) => {
     const { engine, store, ports, run, pull, clock } = stopWithPull('close');
@@ -409,6 +461,58 @@ it.each(['merge_pull', 'mark_ready'] as const)('blocks cleanup on a previously r
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'failed' });
   expect(ports.calls).not.toContain('github.closePull');
+  expect(ports.calls).not.toContain('github.deleteBranch');
+});
+
+it('blocks cleanup when an uncertain merge is followed by a refused retry', async () => {
+  const { engine, store, effects, ports, run, pull, clock } = stopWithPull('abandon');
+  const subject = `merge:${pull.number}:${pull.headSha}`;
+  uncertain(effects, run.id, null, 'merge_pull', subject);
+  const id = effects.find(run.id, 'merge_pull', subject)!.id;
+  effects.release(id);
+  effects.begin(id);
+  effects.fail(id, 'ACCESS_DENIED');
+  clock.now += reconcileDelayMs;
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)?.stopCleanupState).toBe('failed');
+  expect(ports.calls).not.toContain('github.closePull');
+  expect(ports.calls).not.toContain('github.deleteBranch');
+});
+
+it('rechecks a confirmed close rather than claiming success after the pull reopens', async () => {
+  const { engine, store, effects, ports, run } = stopWithPull('close');
+  await engine.runNext();
+  const effect = effects.reserve({ runId: run.id, pieceId: null, kind: 'close_pull', subject: 'stop:close_pull', generation: 1 });
+  effects.begin(effect.id);
+  effects.confirm(effect.id, 'satisfied');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ stopCleanupState: 'failed',
+    stopCleanupMessage: expect.stringContaining('state changed') });
+  expect(ports.calls).not.toContain('github.closePull');
+});
+
+it('persists a recovered same-repository head before closing and deleting it', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('abandon');
+  store.recordStop(run.id, 'abandon', null);
+  const close = ports.github.closePull;
+  vi.spyOn(ports.github, 'closePull').mockImplementation(async (number) => {
+    expect(store.run(run.id)?.stopPullBranch).toBe(pull.headRef);
+    await close(number);
+  });
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ stopPullBranch: pull.headRef, stopCleanupState: 'succeeded' });
+  expect(ports.state.branches.has(pull.headRef)).toBe(false);
+});
+
+it('does not recover a branch from a fork', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('abandon');
+  store.recordStop(run.id, 'abandon', null);
+  pull.headRepoId = 'other-repository';
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ stopPullBranch: null, stopCleanupState: 'failed' });
   expect(ports.calls).not.toContain('github.deleteBranch');
 });
 

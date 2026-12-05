@@ -673,5 +673,5 @@ it('stops planning once the pull request is closed', async () => {
   await tick();
   expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED' });
   expect(ports.calls).toEqual(['github.pull']);
-  expect(planner()).toBeUndefined();
+  expect(planner()).toMatchObject({ active: true });
 });

@@ -673,7 +673,7 @@ it('stops asking once the pull request is closed or merged', async () => {
     await tick();
     const closed = { state: 'needs_attention', attentionCode: 'PULL_CLOSED' };
     expect(current()).toMatchObject(merged ? { state: 'completed' } : closed);
-    expect(store.sessions(run.id).filter(({ active }) => active)).toEqual([]);
+    expect(store.sessions(run.id).filter(({ active }) => active)).toHaveLength(merged ? 0 : 1);
     expect(ports.state.comments).toHaveLength(2);
   }
 });
