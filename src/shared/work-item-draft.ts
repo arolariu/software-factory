@@ -54,6 +54,11 @@ export function classifyDraftFailure(error: unknown): DraftFailureCategory {
   }
   if (['INVALID_REQUEST', 'DRAFT_INVALID_REQUEST'].includes(code)) return 'invalid_input';
   if (['DRAFT_INVALID_RESPONSE', 'INVALID_AI_RESPONSE'].includes(code)) return 'invalid_response';
+  if (nameOf(error).includes('TIMEOUT')
+    || [408, 504].includes(statusOf(error))
+    || matches(error, /\b(?:408|504|deadline|timed?\s*out|timeout)\b/i)) {
+    return 'timeout';
+  }
   if (['AbortError', 'CanceledError', 'CancelledError'].includes(error instanceof Error ? error.name : '')
     || /^(?:CANCELLED|CANCELED|ABORTED|ABORT_ERROR)$/.test(code)
     || matches(error, /\babort(?:ed)?\b|\bcancell?ed\b/i)) return 'cancelled';
@@ -62,11 +67,6 @@ export function classifyDraftFailure(error: unknown): DraftFailureCategory {
   if (['COPILOT_REAUTH_REQUIRED', 'GRANT_REAUTH_REQUIRED', 'AUTH_REQUIRED', 'ACCESS_DENIED', 'ACCESS_UNVERIFIED'].includes(code)
     || [401, 403].includes(statusOf(error))
     || matches(error, /\b(?:401|403|unauthori[sz]ed|forbidden|reauthori[sz])/i)) return 'auth';
-  if (nameOf(error).includes('TIMEOUT')
-    || [408, 504].includes(statusOf(error))
-    || matches(error, /\b(?:408|504|deadline|timed?\s*out|timeout)\b/i)) {
-    return 'timeout';
-  }
   if (code === 'PROVIDER_ERROR'
     || ['NETWORK_ERROR', 'FETCH_FAILED', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code)
     || matches(error, /\bnetwork\b|fetch failed|connection (?:failed|reset|refused)|dns\b/i)) return 'network';
