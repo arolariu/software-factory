@@ -1232,6 +1232,7 @@ object-dynamic-index-expression~dynamic.js~consume({ token: i[0], value: i[1] })
 property-dynamic-expression~dynamic.js~this.token = value;
 object-void-expression~dynamic.js~this.result = { token: void 0 };
 object-await-expression~dynamic.js~this.result = { token: await tokenForAccount() };
+declared-dynamic-expression~dynamic.js~let token = void 0; token = last;
 ternary-nullish-expression~dynamic.js~const refresh_token = refreshed === undefined ? previousToken ?? null : refreshed;
 token-comparison-expression~dynamic.js~if (context.token === "function") consume();
 token-arrow-expression~dynamic.js~const predicate = token => Boolean(token);

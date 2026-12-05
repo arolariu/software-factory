@@ -1895,6 +1895,31 @@ function scanSecrets(root, tree) {
           };
         }
       }
+      if (!assignment.quoted && !assignment.expression) {
+        const expressionEnd = readCredentialExpressionEnd(
+          text,
+          pattern.lastIndex,
+        );
+        const expression = text.slice(pattern.lastIndex, expressionEnd);
+        const escapedField = match[1].replaceAll(
+          /[.*+?^${}()|[\]\\]/g,
+          '\\$&',
+        );
+        const declaration = new RegExp(
+          `\\b(?:const|let|var)\\s+${escapedField}\\s*=`,
+        );
+        if (
+          isDynamicReferenceExpression(expression)
+          && declaration.test(text.slice(0, match.index))
+        ) {
+          assignment = {
+            ...assignment,
+            value: expression,
+            end: expressionEnd,
+            expression: true,
+          };
+        }
+      }
       if (
         assignment.value.endsWith(':')
         && isSensitiveCredentialField(assignment.value.slice(0, -1))
