@@ -232,6 +232,30 @@ it('keeps attempts inside one short SDK deadline and force-stops a timed-out run
   expect(forceStop).toHaveBeenCalledOnce();
 });
 
+it('rejects a valid draft turn that resolves at the shared deadline', async () => {
+  vi.useFakeTimers();
+  const valid = {
+    data: { content: '{"title":"Too late","body":"## Summary\\nLate.","labels":[]}' },
+  };
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => {
+    await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+    return valid;
+  });
+  const disconnect = vi.fn(async () => undefined);
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+  const running = draftWorkItemWithClient(client, baseContext, { deadlineAt: Date.now() + 10 });
+  const failure = expect(running).rejects.toMatchObject({ category: 'timeout' });
+  await vi.advanceTimersByTimeAsync(10);
+  await failure;
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
 it('force-stops a runtime when startup fails and preserves the classified cause', async () => {
   const forceStop = vi.fn(async () => undefined);
   const client: OfflineDraftClient = {

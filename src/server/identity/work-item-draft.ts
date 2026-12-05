@@ -163,6 +163,10 @@ function attemptTimeout(options: DraftAttemptOptions, preferred: number): number
   return Math.min(preferred, remaining);
 }
 
+function checkDraftDeadline(deadlineAt: number, now: () => number) {
+  if (now() >= deadlineAt) throw new DraftExecutionError('timeout');
+}
+
 async function deadline<T>(pending: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -257,6 +261,7 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
       const timeout = attemptTimeout({ ...options, deadlineAt }, preferredTimeout);
       try {
         const reply = await deadline(session.sendAndWait({ prompt }, timeout), timeout);
+        checkDraftDeadline(deadlineAt, now);
         const parsed = parseDraftResponse(reply?.data?.content ?? '', allowedLabels);
         if (parsed.ok) return parsed.draft;
         if (correctionUsed) throw new DraftResponseError(parsed.problem);
@@ -298,7 +303,8 @@ export function createSdkWorkItemDrafter(
 ): WorkItemDrafter {
   return async (token, context) => {
     const timeoutMs = limits.timeoutMs ?? draftTimeoutMs;
-    const deadlineAt = Date.now() + timeoutMs;
+    const cleanupReserveMs = Math.min(5_000, Math.max(1, Math.floor(timeoutMs / 10)));
+    const deadlineAt = Date.now() + timeoutMs - cleanupReserveMs;
     try {
       return await withCopilotRuntime(
         token,

@@ -62,7 +62,9 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
     checkDeadline();
     await deadline(client.start(), Math.min(startTimeoutMs, absoluteTimeout ? remaining() : timeoutMs));
     checkDeadline();
-    return await deadline(read(client), absoluteTimeout ? remaining() + 1 : timeoutMs);
+    const result = await deadline(read(client), absoluteTimeout ? remaining() : timeoutMs);
+    checkDeadline();
+    return result;
   } finally {
     abandoned = true;
     if (client) await stop(client);

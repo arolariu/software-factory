@@ -190,6 +190,19 @@ it('does not start a runtime factory that wins the timer race at the absolute de
   expect(read).not.toHaveBeenCalled();
 });
 
+it('rejects a final reader that resolves at the absolute deadline', async () => {
+  vi.useFakeTimers();
+  const read = vi.fn(async () => {
+    await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+    return 'too-late';
+  });
+  const running = withCopilotRuntime('ghu_fixture', create, read, 10, 10, true);
+  const failure = expect(running).rejects.toThrow('timed out');
+  await vi.advanceTimersByTimeAsync(10);
+  await failure;
+  expect(runtime.forceStop).toHaveBeenCalledOnce();
+});
+
 it('does not charge startup time against the dispatch budget', async () => {
   vi.useFakeTimers();
   runtime.start.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 9)));
