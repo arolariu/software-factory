@@ -28,8 +28,8 @@ export interface OfflineDraftClient extends Runtime {
 const rawDraftSchema = Type.Object({
   title: Type.String({ minLength: 1, maxLength: 256 }),
   body: Type.String({ minLength: 1, maxLength: 20_000 }),
-  labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 })),
-});
+  labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 }),
+}, { additionalProperties: false });
 
 const fence = '```';
 const maxConcurrentDrafts = 3;
@@ -98,37 +98,77 @@ function extractJsonCandidate(reply: string): string {
   return rest.slice(0, closing.index).replace(/\r?\n$/, '').trim();
 }
 
+export type DraftResponseProblem =
+  | 'EMPTY_RESPONSE'
+  | 'INVALID_JSON'
+  | 'MISSING_FIELD'
+  | 'EXTRA_FIELD'
+  | 'INVALID_TYPE'
+  | 'TITLE_TOO_LONG'
+  | 'BODY_TOO_LONG'
+  | 'TOO_MANY_LABELS'
+  | 'LABEL_TOO_LONG'
+  | 'EMPTY_TITLE'
+  | 'EMPTY_BODY'
+  | 'EMPTY_LABEL'
+  | 'UNKNOWN_LABEL';
+export type DraftResponseResult =
+  | { ok: true; draft: ApiDto<'draftedIssue'> }
+  | { ok: false; problem: DraftResponseProblem };
+
 export function parseDraftResponse(
   reply: string,
   allowedLabels?: readonly string[],
-): ApiDto<'draftedIssue'> | null {
+): DraftResponseResult {
+  if (!reply.trim()) return { ok: false, problem: 'EMPTY_RESPONSE' };
   const candidate = extractJsonCandidate(reply);
   let parsed: unknown;
   try {
     parsed = JSON.parse(candidate);
   } catch {
-    return null;
+    return { ok: false, problem: 'INVALID_JSON' };
   }
-  if (!Value.Check(rawDraftSchema, parsed)) return null;
-  const title = neutralizeGitHubText(parsed.title.trim()).slice(0, 256).trim();
-  const body = neutralizeGitHubText(parsed.body.trim()).slice(0, 20_000).trim();
-  if (!title || !body) return null;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, problem: 'INVALID_TYPE' };
+  }
+  const keys = Object.keys(parsed);
+  const required = ['title', 'body', 'labels'];
+  if (required.some((key) => !keys.includes(key))) return { ok: false, problem: 'MISSING_FIELD' };
+  if (keys.some((key) => !required.includes(key))) return { ok: false, problem: 'EXTRA_FIELD' };
+  const value = parsed as { title: unknown; body: unknown; labels: unknown };
+  if (typeof value.title !== 'string' || typeof value.body !== 'string'
+    || !Array.isArray(value.labels) || value.labels.some((label) => typeof label !== 'string')) {
+    return { ok: false, problem: 'INVALID_TYPE' };
+  }
+  if (value.title.length > 256) return { ok: false, problem: 'TITLE_TOO_LONG' };
+  if (value.body.length > 20_000) return { ok: false, problem: 'BODY_TOO_LONG' };
+  if (value.labels.length > 10) return { ok: false, problem: 'TOO_MANY_LABELS' };
+  if (value.labels.some((label) => label.length > 50)) return { ok: false, problem: 'LABEL_TOO_LONG' };
+  if (!Value.Check(rawDraftSchema, value)) return { ok: false, problem: 'INVALID_TYPE' };
+  const typed = value as { title: string; body: string; labels: string[] };
+  const rawTitle = typed.title.trim();
+  const rawBody = typed.body.trim();
+  if (!rawTitle) return { ok: false, problem: 'EMPTY_TITLE' };
+  if (!rawBody) return { ok: false, problem: 'EMPTY_BODY' };
+  const title = neutralizeGitHubText(rawTitle).slice(0, 256).trim();
+  const body = neutralizeGitHubText(rawBody).slice(0, 20_000).trim();
   const canonicalByLower = allowedLabels
     ? new Map(allowedLabels.map((name) => [name.trim().toLowerCase(), name.trim()] as const).filter(([k]) => k.length > 0))
     : null;
   const seen = new Set<string>();
   const labels: string[] = [];
-  for (const raw of parsed.labels ?? []) {
-    const trimmed = raw.trim().slice(0, 50).trim();
+  for (const raw of typed.labels) {
+    const trimmed = raw.trim();
     const key = trimmed.toLowerCase();
-    if (!trimmed) continue;
+    if (!trimmed) return { ok: false, problem: 'EMPTY_LABEL' };
     const resolved = canonicalByLower ? canonicalByLower.get(key) : trimmed;
-    if (!resolved || seen.has(key)) continue;
+    if (!resolved) return { ok: false, problem: 'UNKNOWN_LABEL' };
+    if (seen.has(key)) continue;
     seen.add(key);
     labels.push(resolved);
     if (labels.length >= 10) break;
   }
-  return { title, body, labels };
+  return { ok: true, draft: { title, body, labels } };
 }
 
 export async function draftWorkItemWithClient(client: OfflineDraftClient, context: DraftContext): Promise<ApiDto<'draftedIssue'>> {
@@ -142,10 +182,10 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
   try {
     const first = await session.sendAndWait({ prompt: buildDraftPrompt(context) }, firstTurnTimeoutMs);
     const parsedFirst = parseDraftResponse(first?.data?.content ?? '', allowedLabels);
-    if (parsedFirst) return parsedFirst;
+    if (parsedFirst.ok) return parsedFirst.draft;
     const second = await session.sendAndWait({ prompt: correctionPrompt }, correctionTimeoutMs);
     const parsedSecond = parseDraftResponse(second?.data?.content ?? '', allowedLabels);
-    if (parsedSecond) return parsedSecond;
+    if (parsedSecond.ok) return parsedSecond.draft;
     throw new ApiFailure('PROVIDER_ERROR');
   } finally {
     await session.disconnect().catch(() => {});

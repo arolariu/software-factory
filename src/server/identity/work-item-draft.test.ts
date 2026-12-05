@@ -36,7 +36,7 @@ it('builds a structured prompt that fences repository context, available labels,
   expect(enh).toContain('do not invent new label names');
 });
 
-it('parses fenced JSON containing code blocks, preserves exact allowed labels, filters unknown labels, and keeps neutralization idempotent', () => {
+it('parses fenced JSON containing code blocks, preserves exact allowed labels, and keeps neutralization idempotent', () => {
   const bodyWithCodeFence = [
     '## Summary',
     '',
@@ -55,28 +55,44 @@ it('parses fenced JSON containing code blocks, preserves exact allowed labels, f
     JSON.stringify({
       title: 'Add dark mode toggle for @team',
       body: bodyWithCodeFence,
-      labels: ['Enhancement', 'enhancement', 'frontend', '@ops', 'invented-label'],
+      labels: ['Enhancement', 'enhancement', 'frontend', '@ops'],
     }),
     '```',
   ].join('\n'), ['enhancement', 'frontend', '@ops']);
-  expect(parsed).not.toBeNull();
-  expect(parsed?.title).toBe('Add dark mode toggle for @\u200bteam');
-  expect(parsed?.body).toContain('&lt;!-- note -->');
-  expect(parsed?.body).toContain('```ts\nconst theme = "dark";\n```');
-  expect(parsed?.labels).toEqual(['enhancement', 'frontend', '@ops']);
+  expect(parsed).toMatchObject({ ok: true });
+  if (!parsed.ok) throw new Error(parsed.problem);
+  expect(parsed.draft.title).toBe('Add dark mode toggle for @\u200bteam');
+  expect(parsed.draft.body).toContain('&lt;!-- note -->');
+  expect(parsed.draft.body).toContain('```ts\nconst theme = "dark";\n```');
+  expect(parsed.draft.labels).toEqual(['enhancement', 'frontend', '@ops']);
 
   // Neutralizing again (repeated Enhance or draft-to-publish) is idempotent.
-  expect(neutralizeGitHubText(parsed!.title)).toBe(parsed!.title);
-  expect(neutralizeGitHubText(parsed!.body)).toBe(parsed!.body);
+  expect(neutralizeGitHubText(parsed.draft.title)).toBe(parsed.draft.title);
+  expect(neutralizeGitHubText(parsed.draft.body)).toBe(parsed.draft.body);
   expect(neutralizeGitHubText('&#64;alice &commat;bob')).toBe('&\u200b#64;alice &\u200bcommat;bob');
   expect(neutralizeGitHubText(neutralizeGitHubText('&#64;alice &commat;bob'))).toBe('&\u200b#64;alice &\u200bcommat;bob');
 
-  expect(parseDraftResponse('{"title":"Plain JSON","body":"## Summary\\nWorks"}', [])).toEqual({
-    title: 'Plain JSON', body: '## Summary\nWorks', labels: [],
+  expect(parseDraftResponse('{"title":"Plain JSON","body":"## Summary\\nWorks","labels":[]}', [])).toEqual({
+    ok: true, draft: { title: 'Plain JSON', body: '## Summary\nWorks', labels: [] },
   });
-  expect(parseDraftResponse('not json')).toBeNull();
-  expect(parseDraftResponse('{"title":"","body":"missing title"}')).toBeNull();
-  expect(parseDraftResponse('{"title":"   ","body":"   "}')).toBeNull();
+});
+
+it.each([
+  ['', 'EMPTY_RESPONSE'],
+  ['not json', 'INVALID_JSON'],
+  ['{"title":"Missing labels","body":"Body"}', 'MISSING_FIELD'],
+  ['{"title":"Extra","body":"Body","labels":[],"extra":true}', 'EXTRA_FIELD'],
+  ['{"title":42,"body":"Body","labels":[]}', 'INVALID_TYPE'],
+  [JSON.stringify({ title: 'x'.repeat(257), body: 'Body', labels: [] }), 'TITLE_TOO_LONG'],
+  [JSON.stringify({ title: 'Title', body: 'x'.repeat(20_001), labels: [] }), 'BODY_TOO_LONG'],
+  [JSON.stringify({ title: 'Title', body: 'Body', labels: Array.from({ length: 11 }, () => 'enhancement') }), 'TOO_MANY_LABELS'],
+  [JSON.stringify({ title: 'Title', body: 'Body', labels: ['x'.repeat(51)] }), 'LABEL_TOO_LONG'],
+  ['{"title":"   ","body":"Body","labels":[]}', 'EMPTY_TITLE'],
+  ['{"title":"Title","body":"   ","labels":[]}', 'EMPTY_BODY'],
+  ['{"title":"Title","body":"Body","labels":["   "]}', 'EMPTY_LABEL'],
+  ['{"title":"Title","body":"Body","labels":["invented"]}', 'UNKNOWN_LABEL'],
+] as const)('returns a precise failure for invalid AI output %#', (reply, problem) => {
+  expect(parseDraftResponse(reply, ['enhancement'])).toEqual({ ok: false, problem });
 });
 
 it('runs an offline tool-less Copilot session with one correction retry and disconnects cleanly', async () => {
@@ -84,7 +100,7 @@ it('runs an offline tool-less Copilot session with one correction retry and disc
     .mockResolvedValueOnce({ data: { content: 'Sure! Here is a title without JSON.' } })
     .mockResolvedValueOnce({
       data: {
-        content: '```json\n{"title":"Add dark mode toggle","body":"## Summary\\nAdd theme switch.","labels":["enhancement","invented"]}\n```',
+        content: '```json\n{"title":"Add dark mode toggle","body":"## Summary\\nAdd theme switch.","labels":["enhancement"]}\n```',
       },
     });
   const disconnect = vi.fn(async () => undefined);
