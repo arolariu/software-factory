@@ -13,7 +13,9 @@ The **Issues → `✨ New work item`** flow, including `/issues?new=1`, enhances
 
 ## Context
 
-The requester identifies the target as the New work item composer reached from Issues or `/issues?new=1`. The issue reports generic, intermittent enhance failures there, but the current checkout contains no AI handler in `IssuesPage.svelte` or backend enhancement route. The page currently has only a direct `POST /api/connections/:id/issues`, and the shared `createIssue` schema contains title, body and labels. There is therefore no existing parser or error layer to repair in this branch; the plan must restore the action at that exact location.
+The requester identifies the target as the New work item composer reached from Issues or `/issues?new=1`. PR #54 now implements it on `main`: `IssuesPage.svelte` calls `POST /api/connections/:id/issues/draft`; `work-item-draft.ts` starts a tool-less Copilot session, fences owner/repository text, parses a JSON response, makes one correction request after invalid output, neutralizes the result and returns the title, body and labels. The existing page also prevents duplicate clicks, disables fields while busy, atomically applies a complete result and offers Undo.
+
+The reported generic failure is caused or amplified by the current error boundaries, not by an absent feature. The service maps all malformed-output exhaustion and non-`ApiFailure` SDK/runtime errors to `PROVIDER_ERROR`; startup, turn and outer deadline errors are indistinguishable; transient provider/network failures receive no retry; and no classified draft diagnostic is recorded. The browser recognizes only reauthorization, concurrency rate limiting and invalid input, then collapses timeout, network, cancellation, malformed output and other provider failures to one message. Those existing auth/rate/input messages also do not say the draft remained unchanged.
 
 Accepted/proposed architecture already establishes the security and output constraints this flow needs. Drafting uses factory-managed offline Copilot sessions with no tools or customizations; untrusted repository and platform text is fenced; every actionable model result passes a schema; agent text is neutralized before a platform write; and logs, events and DTOs cannot contain prompts, transcripts, tokens or secrets. The existing issue plan parser also demonstrates bounded JSON extraction with a strict TypeBox schema.
 
@@ -21,20 +23,20 @@ The reported behavior requires a narrow restoration and hardening in the inline 
 
 ## Decision
 
-1. Enhancement MUST be a stateless request over the shared API contract for the `/issues?new=1` inline New work item composer. It MUST accept that composer’s current editable fields plus the selected connection and MUST NOT create, save or publish anything on a platform.
+1. Enhancement MUST keep the existing stateless `POST /api/connections/:id/issues/draft` request for the `/issues?new=1` inline New work item composer. It MUST accept that composer’s current idea, editable fields and selected connection and MUST NOT create, save or publish anything on a platform.
 2. Enhancement MUST run as one tool-less factory-managed Copilot operation. Owner and snapshot text MUST enter the model only as fenced untrusted data.
-3. The model result MUST be one complete object with the required fields. Missing, extra, empty, invalid-JSON, out-of-bounds or vocabulary-invalid values MUST fail validation; a partial field update is forbidden.
-4. A call MUST have one absolute deadline. Invalid, empty and transient network/provider responses MAY be retried, but the policy MUST be bounded (at most two automatic retries) and use short backoff inside that deadline.
+3. The model result MUST be one complete object with the existing success shape. Missing, extra, empty, invalid-JSON, out-of-bounds or vocabulary-invalid values MUST fail validation; silently filtering an invalid label or returning a partial field update is forbidden.
+4. A call MUST have one absolute deadline. The existing correction turn for invalid/empty output MUST be retained; bounded retry MAY be added for transient network/provider failures, with short backoff inside that same deadline. No retry policy may exceed the shared drafting attempt cap.
 5. Authentication, authorization, quota/rate-limit, owner cancellation and abort failures MUST NOT be retried automatically.
-6. The server MUST normalize failures into stable categories, at minimum `invalid_response`, `timeout`, `network`, `auth`, `rate_limit` or `quota`, `cancelled`, and `unknown`. Transport details and source errors MUST remain server-side.
+6. The server MUST normalize failures into stable categories, at minimum `invalid_response`, `timeout`, `network`, `auth`/authorization, rate or quota, `cancelled`, and `unknown`. Transport details and source errors MUST remain server-side.
 7. Diagnostics MUST include the category, safe raw error summary, attempt count and a bounded redacted response excerpt. They MUST NOT contain credentials, authorization headers, prompts, transcripts, the full draft, or the full model response.
-8. User messages MUST be distinct and actionable for every category, MUST be trimmed of leading/trailing whitespace, and MUST state that the draft was left unchanged. The browser MUST map the stable API problem code, not parse server log text.
+8. User messages MUST be distinct and actionable for every category, MUST be trimmed of leading/trailing whitespace, and MUST state that the draft was left unchanged, including existing auth/rate/input failures. The browser MUST map stable API problem codes, not parse server log text.
 9. `IssuesPage.svelte` MUST expose the action in the inline New work item composer and replace its form state only after a complete successful response. It MUST guard duplicate activation, clear loading in `finally`, support cancellation and keep the enhance action available after failure.
-10. Unit and browser tests MUST mock Copilot. They MUST prove response validation, retry boundaries, deadline behavior, classification/message mapping, state preservation and loading recovery.
+10. Unit and browser tests MUST mock Copilot. They MUST prove strict response validation, correction and transient retry boundaries, deadline behavior, sanitized diagnostics, classification/message mapping, state preservation and loading recovery against the existing route and composer.
 
 ## Considered options
 
-- **Implement the full persisted draft/conversation design first.** This would align with proposed ADR 0014 but would add migrations, lifecycle events and publishing recovery unrelated to the reported quick enhancement path. Rejected for this issue; the wider design remains the owner’s future implementation.
+- **Replace PR #54’s route and service with the full persisted draft/conversation design.** That would add migrations, lifecycle events and publishing recovery unrelated to the reported enhancement failures. Rejected; harden the existing stateless path and keep the wider design separate.
 - **Trust and parse a provider string in the Svelte form.** Rejected because model output is untrusted and the browser would duplicate validation and expose diagnostic detail.
 - **Retry every failure with the SDK’s default behavior.** Rejected because it can multiply quota use and delay actionable auth, quota and cancellation feedback. Retry eligibility is explicit and bounded.
 - **Apply valid fields from an invalid proposal.** Rejected because it can silently corrupt the owner’s current draft.
@@ -43,7 +45,7 @@ The reported behavior requires a narrow restoration and hardening in the inline 
 
 ## Consequences
 
-- **Good:** the feature gains a reproducible contract, strict validation, bounded recovery and actionable errors without changing work-item publication.
+- **Good:** the existing PR #54 feature gains a reproducible contract, strict validation, bounded recovery and actionable errors without changing work-item publication.
 - **Good:** failures preserve the owner’s work and cannot leak a partial AI result into editable fields.
 - **Good:** category and retry behavior become independently testable instead of being embedded in a component handler.
 - **Cost:** the server owns an additional short-lived Copilot operation and must sanitize model failures at that boundary.
