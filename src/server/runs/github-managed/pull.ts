@@ -41,12 +41,15 @@ export const githubWatch: Phase = async (ctx) => {
   if (stage === undefined) {
     ctx.store.atomic(() => {
       ctx.store.startConflictStage(run.id, watched.pull.headSha);
-      if (mergeability === 'clean') {
+      if (mergeability === 'clean' && run.pull?.headSha === watched.pull.headSha) {
         ctx.store.updateConflictStage(run.id, {
           outcome: 'skipped', problemCode: null, manualRecheck: false,
         });
         ctx.store.addActivity(run.id, 'note', 'Conflict resolution skipped: no merge conflicts');
         return;
+      }
+      if (run.pull?.headSha !== watched.pull.headSha) {
+        ctx.store.updateConflictStage(run.id, { manualRecheck: true });
       }
       ctx.store.transition(run.id, ['ready_for_review'], 'resolving_conflicts',
         { attentionCode: null, attentionNote: null });

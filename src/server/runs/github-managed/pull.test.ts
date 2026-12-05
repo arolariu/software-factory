@@ -8,6 +8,7 @@ import { createFakePorts, seedRun } from '../fake-ports.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import type { Plan, PullInfo, RunState } from '../types.js';
 import { autoModel, reserve } from './mentions.js';
+import { githubConflicts } from './conflicts.js';
 import { githubWatch, recordHead, watchPull } from './pull.js';
 
 const databases: SQLite.Database[] = [];
@@ -176,6 +177,30 @@ it.each([
     });
   },
 );
+
+it('revalidates a missing stage when the clean live pull head changed', async () => {
+  const { ctx, run, store, ports, open, to } = fixture();
+  const pull = open();
+  const reviewedHead = pull.headSha;
+  to('ready_for_review');
+  const replacementHead = ports.copilot.commit(pull.number, { 'src/a.ts': 'replacement\n' });
+  ports.state.ancestry.set(replacementHead, new Set(['base-main']));
+
+  await githubWatch(ctx());
+  expect(store.run(run.id)).toMatchObject({
+    state: 'resolving_conflicts',
+    pull: { headSha: reviewedHead },
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 0, expectedHeadSha: replacementHead, manualRecheck: true,
+  });
+
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedHeadSha: replacementHead, manualRecheck: false,
+  });
+});
 
 it('revalidates a ready pull request while GitHub mergeability is indeterminate', async () => {
   const { ctx, run, store, open, to } = fixture();
