@@ -102,21 +102,25 @@ sequenceDiagram
     end
   end
   Factory-->>Portal: checks leave no actionable fix, or the fix-round limit is exhausted
-  Factory->>GitHub: attempt mark_ready
-  alt mark_ready refused
-    Factory-->>Portal: warning and ready_for_review with the pull request still draft
-  else marked ready
-    Factory-->>Portal: ready_for_review
+  Factory->>GitHub: read live mergeability for the run PR
+  alt No conflicts
+    Factory-->>Portal: conflict_resolution.settled, skipped
+  else Mergeable false or dirty
+    loop Up to 3 attempts within 30 minutes
+      Factory->>GitHub: @copilot resolve conflicts against the pinned default-branch head
+      Agent->>GitHub: no-force integration commit, task ends
+      Factory->>GitHub: re-read head, base ancestry, changed files, markers, mergeability and checks
+      alt Revalidated and checks pass
+        Factory-->>Portal: conflict_resolution.settled, resolved
+      else Retryable refusal, ancestry, marker, or check failure with attempts remaining
+        Factory-->>Portal: resolver.retry, next bounded attempt
+      else Timeout, incomplete evidence, terminal approval/capability failure, or attempts exhausted
+        Factory-->>Portal: needs_attention with a safe action
+      end
+    end
   end
-  Note over Owner,Review: Completing review attempts to mark the pull request ready. Refusal warns and keeps it draft, and the owner controls merge.
-  Owner->>Portal: Merge pull request, with the method and expected head
-  Portal->>Factory: explicit owner merge action
-  opt Pull request is still draft
-    Factory->>GitHub: mark_ready
-  end
-  Factory->>GitHub: merge the expected head
-  GitHub-->>Factory: merged
-  Factory-->>Portal: run completed
+  Factory-->>Portal: ready_for_review only after skipped or resolved
+  Note over Owner,Review: Conflict resolution prepares the PR; merging remains an explicit owner action in Software Factory or on GitHub (ADR 0026).
 ```
 
 ## Legend
@@ -135,7 +139,7 @@ Every step is planned, so no arrow is styled as planned: nothing in this flow is
 - A question can come in any pass. Steer works like an answer: an `@copilot` comment, offered in `planning` and `working`.
 - A held workflow run can follow any push by Copilot, plan commits included. A deployment review is never approved.
 - The native fallback is part of review, not a run phase. It is bound to one head SHA and is not requested twice for that SHA. It waits at most 30 minutes, then the optional fallback is skipped with a safe warning. Findings from either review source share the 2-fix-round limit; every completed fix starts mention review again.
-- When review is complete, the factory attempts `mark_ready`; a refusal records a warning and still permits readiness, leaving the owner to mark the draft on GitHub if needed. Merge remains explicit and owner-controlled.
+- When review is complete, the pull request passes through the optional conflict-resolution stage and the run becomes `ready_for_review` with the pull request still draft. Merge remains explicit and owner-controlled: the owner's merge action runs `mark_ready` first while the pull request is draft (ADR 0026).
 - Stop isn't drawn: the factory stops its own actions at once, then cancels the agent task if an API allows it ([M2](m2-github-agent-task-states.md) shows the states).
 - Open: whether Copilot honours plan-only instructions (Spike 1), whether a task can be cancelled (Spike 3), and how a question's text is read (Spike 4), in the spec's spikes.
 

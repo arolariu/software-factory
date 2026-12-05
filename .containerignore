@@ -56,7 +56,10 @@ src/server/persistence/**
 !src/server/persistence/012-capability-stores.sql
 !src/server/persistence/013-run-merge-effect.sql
 !src/server/persistence/014-piece-retry-guidance-and-skip.sql
-!src/server/persistence/20261204210000-runs-copilot-api-review.sql
+!src/server/persistence/20261204204000-runs-conflict-stage.sql
+!src/server/persistence/20261205183600-runs-pull-draft.sql
+!src/server/persistence/20261205210000-runs-conflict-check-evidence.sql
+!src/server/persistence/20261205220000-runs-copilot-api-review.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -147,6 +150,8 @@ src/server/identity/**
 !src/server/identity/copilot-access.test.ts
 !src/server/identity/copilot-catalog.ts
 !src/server/identity/copilot-catalog.test.ts
+!src/server/identity/work-item-draft.ts
+!src/server/identity/work-item-draft.test.ts
 !src/server/identity/copilot-runtime.ts
 !src/server/identity/credentials.test.ts
 !src/server/identity/github-hosts.ts
@@ -218,10 +223,14 @@ src/server/runs/github/**
 !src/server/runs/github/rest.test.ts
 !src/server/runs/github/github-port.ts
 !src/server/runs/github/github-port.test.ts
+!src/server/runs/github/mergeability.ts
+!src/server/runs/github/mergeability.test.ts
 !src/server/runs/github/agent-tasks.ts
 !src/server/runs/github/agent-tasks.test.ts
 !src/server/runs/github-managed/
 src/server/runs/github-managed/**
+!src/server/runs/github-managed/conflicts.ts
+!src/server/runs/github-managed/conflicts.test.ts
 !src/server/runs/github-managed/documents.ts
 !src/server/runs/github-managed/documents.test.ts
 !src/server/runs/github-managed/pull.ts

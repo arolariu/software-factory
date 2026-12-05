@@ -51,7 +51,10 @@ it('run schemas accept the documented shapes', () => {
       workMode: 'factory_managed', planner: { model: 'claude-opus-4.5' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
       reviewer: { model: 'claude-sonnet-4.5' },
     },
-    limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
+    limits: {
+      maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+      maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+    },
   };
   const startRun = {
     startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed',

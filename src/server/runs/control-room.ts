@@ -4,7 +4,7 @@ import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal } from './states.js';
 import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceRecord, type RevisionRecord, type RoundRecord,
-  type RunRecord, type SessionRecord,
+  type ConflictStageRecord, type RunRecord, type SessionRecord,
 } from './types.js';
 import { countedSessions } from './usage.js';
 
@@ -21,6 +21,7 @@ export interface RunMaterial {
   sessions: readonly SessionRecord[];
   rounds: readonly RoundRecord[];
   activity: readonly ActivityRecord[];
+  conflictStage?: ConflictStageRecord;
 }
 
 const iso = (at: number) => new Date(at).toISOString();
@@ -106,10 +107,11 @@ export function resolveTimeRange(query: ApiDto<'runsOverviewQuery'>): { range: T
   return { range, spec: rangeSpecs[range] };
 }
 
-export function runPullStatus(run: Pick<RunRecord, 'state' | 'attentionCode'>): 'draft' | 'ready' | 'merged' | 'closed' {
+export function runPullStatus(run: Pick<RunRecord, 'state' | 'attentionCode' | 'pull'>):
+  'draft' | 'ready' | 'merged' | 'closed' {
   if (run.state === 'completed') return 'merged';
   if (run.state === 'needs_attention' && run.attentionCode === 'PULL_CLOSED') return 'closed';
-  if (run.state === 'ready_for_review') return 'ready';
+  if (run.state === 'ready_for_review' && run.pull?.draft === false) return 'ready';
   return 'draft';
 }
 
@@ -117,6 +119,7 @@ export function runStage(run: Pick<RunRecord, 'state'>, pieces: readonly Pick<Pi
   if (isTerminal(run.state)) return 'done';
   if (run.state === 'planning' || run.state === 'filing') return 'plan';
   if (run.state === 'awaiting_approval') return 'approve';
+  if (run.state === 'resolving_conflicts') return 'resolve_conflicts';
   if (run.state === 'ready_for_review' || run.state === 'waiting_for_merge') return 'merge';
   if (run.state === 'working') {
     const active = pieces.find(({ state }) => state === 'implementing' || state === 'in_review' || state === 'revising');
@@ -311,6 +314,20 @@ export function runPendingItems(
       actionLabel: 'Stop run',
       externalUrl: null,
     });
+  } else if (run.state === 'needs_attention' &&
+    (code?.startsWith('CONFLICT_') === true || (code === 'PULL_HEAD_INVALID' && run.pull !== null))) {
+    items.push({
+      id: 'conflict-recheck',
+      kind: 'action',
+      type: 'recheck',
+      label: 'Conflict resolution needs attention',
+      detail: run.attentionNote ?? 'Check the pull request on GitHub, then recheck.',
+      pieceId: null,
+      pieceOrdinal: null,
+      since: iso(run.updatedAt),
+      actionLabel: 'Recheck',
+      externalUrl: null,
+    });
   } else if (run.state === 'needs_recovery' && !items.some((item) => item.type === 'recheck')) {
     items.push({
       id: 'run-recovery',
@@ -361,7 +378,7 @@ function summarizeRunUsage(sessions: readonly SessionRecord[]): ControlRoomRun['
 }
 
 export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
-  const { run, repoName, revisions, pieces, sessions, rounds } = material;
+  const { run, repoName, revisions, pieces, sessions, rounds, conflictStage } = material;
   const pendingItems = runPendingItems(run, revisions, pieces, sessions);
   const pieceViews = pieces.map((piece) => {
     const pieceRounds = rounds.filter((round) => round.pieceId === piece.pieceId);
@@ -394,6 +411,12 @@ export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
     state: run.state,
     workMode: run.workMode,
     stage: runStage(run, pieces),
+    conflictStage: conflictStage ? {
+      outcome: conflictStage.outcome, attempts: conflictStage.attempts, maxAttempts: conflictStage.maxAttempts,
+      expectedBaseSha: conflictStage.expectedBaseSha, expectedHeadSha: conflictStage.expectedHeadSha,
+      startedAt: iso(conflictStage.startedAt), deadlineAt: iso(conflictStage.deadlineAt),
+      problemCode: conflictStage.problemCode,
+    } : null,
     attention: run.attentionCode !== null && (run.state === 'needs_attention' || run.state === 'needs_auth' || run.state === 'needs_recovery')
       ? { code: run.attentionCode, note: run.attentionNote } : null,
     pendingItems,

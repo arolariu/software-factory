@@ -141,7 +141,8 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   const opened = await github.pull(43);
   expect(opened).toEqual({
     number: 43, url: 'https://github.com/org/repo/pull/43', headSha: expect.any(String), headRef: expect.any(String),
-    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, mergeable: true,
+    mergeableState: 'clean', authorLogin: 'Copilot',
   });
   await expect(github.closingIssueNumbers(43)).resolves.toEqual([42]);
   await expect(github.pullFiles(43)).resolves.toEqual({
@@ -162,6 +163,10 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   await expect(github.fileAt(adr, head)).resolves.toBeNull();
   await expect(github.fileAt('src/cursor.ts', first)).resolves.toBeNull();
   await expect(github.fileAt(plan, 'unknown')).resolves.toBeNull();
+  await expect(github.branch('main')).resolves.toEqual({ sha: 'base-main' });
+  await expect(github.fileForScan(plan, first)).resolves.toEqual({ status: 'text', text: '# Plan' });
+  await expect(github.fileForScan('missing.ts', first)).resolves.toEqual({ status: 'missing' });
+  await expect(github.compareAncestry('base-main', first)).resolves.toBe('ahead');
   await expect(github.compare(first, head)).resolves.toEqual({
     files: [{ path: adr, previousPath: null }, { path: 'src/cursor.ts', previousPath: null }], complete: true,
   });
@@ -188,6 +193,6 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   // Copilot's own actions aren't calls of the ports.
   expect(new Set(calls)).toEqual(new Set([
     'github.pull', 'github.closingIssueNumbers', 'github.pullFiles', 'tasks.task', 'github.fileAt', 'github.compare',
-    'github.markReadyForReview',
+    'github.markReadyForReview', 'github.branch', 'github.fileForScan', 'github.compareAncestry',
   ]));
 });

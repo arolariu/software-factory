@@ -22,8 +22,8 @@ flowchart TB
     f11["(11) Request @copilot mention review<br/>of the head"]
     f12["(12) After an explicit clean verdict,<br/>request API fallback for that SHA"]
     f14["(14) Post one @copilot fix pass<br/>with findings and review topics"]
-    f16["(16) Attempt mark_ready"]
-    f17["(17) Run is ready_for_review,<br/>with warning if PR stays draft"]
+    f16["(16) Optional bounded conflict<br/>resolution revalidates the PR"]
+    f17["(17) Run is ready_for_review,<br/>with the PR still draft"]
   end
 
   subgraph laneGitHub["GitHub"]
@@ -85,7 +85,7 @@ flowchart TB
 - Step 9 can follow any push by Copilot, plan commits included, and the run doesn't wait for checks. The factory never approves a held run when the pull request changes `.github/workflows/` or `copilot-setup-steps`, a deployment review, a moved head or an incomplete file list.
 - A review round starts with step 11. Copilot performs that mention review and changes only its verdict file. Step 12 runs only after an explicit clean verdict and is idempotent per head SHA. Native review waits at most 30 minutes; a terminal skip warns and continues, while findings go through step 14 and return to step 11 on the new head. Both review sources share at most 2 fix rounds.
 - Not drawn: questions and steering (both `@copilot` comments, see [S5](s5-github-managed-run.md)), Stop, and the `needs_attention` paths (see [M2](m2-github-agent-task-states.md)).
-- Step 18: merge is owner-initiated through ADR 0026. Where approving reviews are required, someone other than the owner must approve because Copilot's pull request is attributed to the owner; the factory never merges automatically.
+- Step 18: merge is owner-initiated through ADR 0026; the owner's merge action runs `mark_ready` first while the pull request is still draft. Where approving reviews are required, someone other than the owner must approve because Copilot's pull request is attributed to the owner; the factory never merges automatically.
 
 ## Sources
 
