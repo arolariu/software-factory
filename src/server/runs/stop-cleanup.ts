@@ -15,6 +15,12 @@ export async function cleanupStoppedRun({ run, store, effects, access, now, sign
   if (store.run(run.id)?.state !== 'stopped' || run.stopCleanupState !== 'pending' || run.stopDisposition === null) return;
   const finish = (state: 'succeeded' | 'failed', message: string) => {
     store.atomic(() => {
+      if (state === 'failed') {
+        for (const effect of effects.unsettled(run.id)) {
+          if ((effect.kind === 'close_pull' || effect.kind === 'draft_pull' || effect.kind === 'delete_branch') &&
+            (effect.state === 'in_flight' || effect.state === 'uncertain')) effects.abandon(effect.id, 'PROVIDER_ERROR');
+        }
+      }
       store.recordCleanup(run.id, state, message);
       store.addActivity(run.id, 'note', message);
     });
@@ -38,6 +44,9 @@ export async function cleanupStoppedRun({ run, store, effects, access, now, sign
   };
   let part = run.stopDisposition === 'draft' ? 'mark pull request as draft' : 'close pull request';
   try {
+    if (store.sessions(run.id).some(({ active }) => active)) {
+      return finish('failed', `Couldn't ${part}: session termination could not be verified.`);
+    }
     if (run.pull === null) return finish('failed', `Couldn't ${part}: pull request is unavailable.`);
     let github: GitHubPort;
     try {
@@ -51,8 +60,7 @@ export async function cleanupStoppedRun({ run, store, effects, access, now, sign
     const number = run.pull.number;
     const pull = () => github.pull(number);
     const initial = await pull();
-    const previousWrite = effects.unsettled(run.id).find(({ kind, state }) =>
-      (kind === 'merge_pull' || kind === 'mark_ready') && state !== 'failed');
+    const previousWrite = effects.stopConflicts(run.id)[0];
     if (previousWrite) {
       const previousPart = previousWrite.kind === 'merge_pull' ? 'merge pull request' : 'mark pull request ready';
       if (now() < previousWrite.updatedAt + reconcileDelayMs) {
@@ -64,13 +72,28 @@ export async function cleanupStoppedRun({ run, store, effects, access, now, sign
       } else {
         return finish('failed', `Couldn't confirm ${previousPart}; cleanup was not performed.`);
       }
-      if (effects.unsettled(run.id).some(({ kind, state }) =>
-        (kind === 'merge_pull' || kind === 'mark_ready') && state !== 'failed')) {
+      if (effects.stopConflicts(run.id).length > 0) {
         wait(previousPart, now() + reconcileDelayMs);
         return;
       }
     }
-    if (initial?.merged) {
+    if (initial === null || initial.merged || (run.stopDisposition === 'draft' && initial.state === 'closed')) {
+      for (const [kind, description] of [
+        ['close_pull', 'close pull request'], ['draft_pull', 'mark pull request as draft'],
+      ] as const) {
+        const effect = effects.find(run.id, kind, `stop:${kind}`);
+        if (!effect || (effect.state !== 'in_flight' && effect.state !== 'uncertain')) continue;
+        part = description;
+        if (now() < effect.updatedAt + reconcileDelayMs) return wait(part, effect.updatedAt + reconcileDelayMs);
+        if (kind === 'close_pull' || initial === null || initial.merged || initial.draft) {
+          effects.confirm(effect.id, 'satisfied');
+        } else {
+          effects.abandon(effect.id, 'PROVIDER_ERROR');
+          return finish('failed', `Couldn't confirm ${part}: pull request is closed.`);
+        }
+      }
+    }
+    const finishMerged = async () => {
       const deletion = effects.find(run.id, 'delete_branch', 'stop:delete_branch');
       if (deletion && (deletion.state === 'in_flight' || deletion.state === 'uncertain')) {
         part = 'delete branch';
@@ -83,7 +106,8 @@ export async function cleanupStoppedRun({ run, store, effects, access, now, sign
         }
       }
       return finish('succeeded', 'Pull request was merged; no further cleanup was performed.');
-    }
+    };
+    if (initial?.merged) return await finishMerged();
 
     const perform = async (kind: CleanupKind, description: string, satisfied: () => Promise<boolean>,
       act: () => Promise<void>): Promise<boolean> => {
@@ -181,7 +205,7 @@ export async function cleanupStoppedRun({ run, store, effects, access, now, sign
     if (run.stopDisposition === 'close') return finish('succeeded', 'Pull request is closed; branch was preserved.');
     part = 'delete branch';
     const current = await pull();
-    if (current?.merged) return finish('succeeded', 'Pull request was merged; branch was preserved.');
+    if (current?.merged) return await finishMerged();
     const branch = run.stopPullBranch;
     const repository = await github.repository();
     if (branch === null || branch === run.defaultBranch || branch === repository.defaultBranch ||

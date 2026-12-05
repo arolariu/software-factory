@@ -8,6 +8,7 @@ import {
 import { githubPieces } from './github-managed/pieces.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
+import { progressOf } from './github-managed/copilot-sessions.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -30,7 +31,7 @@ const workingStates: readonly RunState[] = ['working', 'waiting_for_merge', 'rea
 const liveStates = runStates.filter((state) => !isTerminal(state));
 // A stop always wins: a stopping run is never blocked on the requester again.
 const blockableStates: readonly RunState[] = liveStates.filter((state) => state !== 'stopping');
-const busyTasks = new Set<AgentTaskState>(['queued', 'in_progress']);
+const busyTasks = new Set<AgentTaskState>(['queued', 'in_progress', 'waiting_for_user']);
 // Planner sessions are the only session effects without a piece. Like a filing write, each is an effect on the whole run,
 // but a planner's wait is bounded: one still unknown this long after its reservation is abandoned, and planning then takes
 // its refused path.
@@ -97,12 +98,23 @@ export function createRunEngine(deps: {
     store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
   }
 
+  function failUnverifiedCleanup(runId: string) {
+    const run = store.run(runId);
+    if (run?.stopCleanupState !== 'pending') return;
+    const part = run.stopDisposition === 'draft' ? 'mark pull request as draft' : 'close pull request';
+    const message = `Couldn't ${part}: session termination could not be verified.`;
+    store.recordCleanup(runId, 'failed', message);
+    store.addActivity(runId, 'note', message);
+  }
+
   // A stopping run whose sessions can't be observed any more stops at once; the sessions finish on their own. Returns
   // false when the run isn't stopping.
   function endStopping(runId: string): boolean {
     return store.atomic(() => {
       if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
-      for (const { id } of store.sessions(runId).filter(({ active }) => active)) store.updateSession(id, { active: false });
+      const active = store.sessions(runId).filter(({ active }) => active);
+      if (active.length > 0) failUnverifiedCleanup(runId);
+      for (const { id } of active) store.updateSession(id, { active: false });
       return true;
     });
   }
@@ -226,13 +238,36 @@ export function createRunEngine(deps: {
   // from a blocked state keeps no attention code.
   async function stop(ctx: PhaseContext) {
     const { run, ports } = ctx;
-    for (const session of store.sessions(run.id).filter(({ active }) => active)) {
+    const sessions = store.sessions(run.id).filter(({ active }) => active);
+    const observed: { session: (typeof sessions)[number]; busy: boolean; unverified: boolean }[] = [];
+    for (const session of sessions) {
       const task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
-      if (!task || !busyTasks.has(task.state)) store.updateSession(session.id, { active: false });
+      let busy = task !== null && busyTasks.has(task.state);
+      let unverified = task === null;
+      if (!unverified && session.workMode === 'github_managed' &&
+        session.pendingTurnId !== null && (session.turnEndedAt === null || session.readMarker === null)) {
+        const pull = run.pull === null ? null : await ports.github.pull(run.pull.number);
+        if (pull === null) unverified = true;
+        else {
+          const progress = await progressOf(ctx, session, pull);
+          busy ||= progress.kind === 'waiting' || progress.kind === 'working' || progress.kind === 'agent_waiting';
+          const current = store.sessions(run.id).find(({ id }) => id === session.id);
+          const failedTrackedTask = progress.kind === 'failed' && session.readMarker !== null &&
+            current?.sessionId === session.sessionId && task !== null &&
+            ['failed', 'timed_out', 'cancelled'].includes(task.state);
+          unverified = !busy && (session.readMarker === null || (progress.kind !== 'ended' && !failedTrackedTask));
+        }
+      }
+      observed.push({ session, busy, unverified });
     }
-    if (store.sessions(run.id).every(({ active }) => !active)) {
-      store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
-    }
+    store.atomic(() => {
+      const busy = observed.some((entry) => entry.busy);
+      for (const entry of observed) {
+        if (!entry.busy && (!entry.unverified || !busy)) store.updateSession(entry.session.id, { active: false });
+      }
+      if (!busy && store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null }) &&
+        observed.some((entry) => entry.unverified)) failUnverifiedCleanup(run.id);
+    });
   }
 
   async function dispatch(ctx: PhaseContext) {

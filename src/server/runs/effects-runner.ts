@@ -203,13 +203,16 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') throw error;
       return 'unknown';
     }
-    store.atomic(() => {
+    const heldForStop = store.atomic(() => {
       if (ref !== null) confirmed(ctx, effect, ref);
+      else if ((effect.kind === 'merge_pull' || effect.kind === 'mark_ready') &&
+        (store.run(ctx.run.id) as RunRecord).state === 'stopping') return true;
       else if (effect.attempts >= maxUncertainAttempts) effects.abandon(effect.id, 'PROVIDER_ERROR');
       else effects.release(effect.id);
       if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
+      return false;
     });
-    return ref === null ? 'absent' : 'confirmed';
+    return ref === null ? (heldForStop ? 'unknown' : 'absent') : 'confirmed';
   }
 
   return {

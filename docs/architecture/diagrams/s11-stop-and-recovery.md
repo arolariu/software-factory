@@ -93,6 +93,7 @@ Every step is planned: PR #13 built reserve, claim and confirm for `main`'s task
 ## Notes
 
 - **Stop** never closes issues. With a pull request, the owner selects Abandon, Mark as draft or Close only; only after the run is stopped does the factory perform the selected cleanup through separate effects. A cleanup failure leaves the run stopped. The same stop request replays its receipt. From `stopping` on, the run makes no platform call except reads and the stop's own effects.
+- **Unverified stop.** If access is lost before active sessions can be observed ending, the run stops but its pending pull-request cleanup fails without a platform write. Unresolved or previously attempted merge and ready writes also prevent cleanup unless their outcome is confirmed.
 - **Legacy cleanup intent.** Pending dispositions recorded before explicit selection was available are marked failed on upgrade, rather than treated as authorization for platform writes.
 - **Needs you closes at once.** Run-scoped items close in the stop's transaction, before the sessions end, so the owner is never offered an action that would be refused.
 - **Bounds.** A GitHub-managed run stays `stopping` while GitHub reports a live task; without a cancel API (ADR 0012's spike) the run page links the task, and GitHub's own task limit ends it. A BYOC lease that lapses (3 minutes without a heartbeat) counts as ended, because it gets no token and can't push. After 5 minutes the run page says what it still waits for.

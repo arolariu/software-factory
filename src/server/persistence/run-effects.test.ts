@@ -180,3 +180,30 @@ it('lists unsettled effects', () => {
   expect(effects.unsettled(runId).map(({ id }) => id)).toEqual([inFlight, failed]);
   expect(effects.find(runId, 'post_comment', 'b')).toMatchObject({ state: 'confirmed', providerRef: 'IC_b', problemCode: null });
 });
+
+it('lists prior merge and ready attempts that may conflict with stop cleanup', () => {
+  const { effects, runId, otherRunId, reserve } = fixture();
+  const inFlight = reserve('merge:1', 'merge_pull');
+  effects.begin(inFlight);
+  const released = reserve('ready:2', 'mark_ready');
+  effects.begin(released);
+  effects.uncertain(released, 'PROVIDER_ERROR');
+  effects.release(released);
+  const abandoned = reserve('merge:3', 'merge_pull');
+  effects.begin(abandoned);
+  effects.abandon(abandoned, 'PROVIDER_ERROR');
+  const refused = reserve('merge:4', 'merge_pull');
+  effects.begin(refused);
+  effects.fail(refused, 'ACCESS_DENIED');
+  const deferred = reserve('ready:5', 'mark_ready');
+  effects.begin(deferred);
+  effects.defer(deferred);
+  const confirmed = reserve('merge:6', 'merge_pull');
+  effects.begin(confirmed);
+  effects.confirm(confirmed, 'merged');
+  const unrelated = reserve('comment:1', 'post_comment');
+  effects.begin(unrelated);
+  const foreign = reserve('merge:7', 'merge_pull', otherRunId);
+  effects.begin(foreign);
+  expect(effects.stopConflicts(runId).map(({ id }) => id)).toEqual([inFlight, released, abandoned]);
+});
