@@ -193,7 +193,13 @@ digest() {
 
 expected_digest() {
   local directory=$1 name=$2
-  awk -v name="$name" '$2 == name { print $1; exit }' \
+  awk -v name="$name" '
+    NR == 1 {
+      digest = $1
+      sub(/^[0-9a-f]+  /, "")
+      if ($0 == name) print digest
+    }
+  ' \
     "$directory/package.sha256"
 }
 
