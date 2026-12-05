@@ -1162,7 +1162,8 @@ function scanSecrets(root, tree) {
       /\d/,
       /[^A-Za-z0-9]/,
     ].filter((pattern) => pattern.test(value)).length;
-    return value.length >= 8 || characterClasses >= 2;
+    return characterClasses >= 2
+      || (value.length >= 8 && /[^a-z]/.test(value));
   };
   const scanText = (text, relative) => {
     if (credentialPatterns.some((pattern) => pattern.test(text))) {
@@ -1178,6 +1179,7 @@ function scanSecrets(root, tree) {
         && (
           (key === 'secret' && match[1] !== match[1].toUpperCase())
           || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
+          || /^[A-Za-z_$][A-Za-z0-9_$]*\?\?(?:null|undefined|[A-Za-z_$][A-Za-z0-9_$]*)$/.test(value)
           || (
             value.includes('=')
             && !/^[A-Za-z0-9+/_-]+={1,2}$/.test(value)
