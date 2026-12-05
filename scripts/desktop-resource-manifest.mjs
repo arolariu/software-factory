@@ -1407,6 +1407,39 @@ function writeWixResources(options) {
   writeFileSync(path.resolve(options.output), lines.join('\n'));
 }
 
+function prepareWixTemplate(options) {
+  assertOnlyOptions(
+    options,
+    new Set(['input', 'product-code']),
+    ['input', 'product-code'],
+  );
+  if (!/^\{[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$/.test(
+    options['product-code'],
+  )) {
+    fail('MSI product code is not a deterministic UUID');
+  }
+  let source = readFileSync(options.input, 'utf8');
+  const token = '__FACTORY_PRODUCT_CODE__';
+  if (source.split(token).length !== 2) {
+    fail('WiX product-code placeholder count is invalid');
+  }
+  source = source.replace(token, options['product-code']);
+  for (const [start, end] of [
+    ['FACTORY_PACKAGER_RESOURCES_START', 'FACTORY_PACKAGER_RESOURCES_END'],
+    ['FACTORY_PACKAGER_RESOURCE_REFS_START', 'FACTORY_PACKAGER_RESOURCE_REFS_END'],
+  ]) {
+    const startMarker = `<!-- ${start} -->`;
+    const endMarker = `<!-- ${end} -->`;
+    const startIndex = source.indexOf(startMarker);
+    const endIndex = source.indexOf(endMarker, startIndex + startMarker.length);
+    if (startIndex < 0 || endIndex < 0) fail(`Missing ${start} block`);
+    let endAt = endIndex + endMarker.length;
+    if (source[endAt] === '\n') endAt += 1;
+    source = `${source.slice(0, startIndex)}${source.slice(endAt)}`;
+  }
+  writeFileSync(options.input, source);
+}
+
 function main() {
   const [command, ...arguments_] = process.argv.slice(2);
   const options = parseOptions(arguments_);
@@ -1422,6 +1455,8 @@ function main() {
     msiProductCode(options);
   } else if (command === 'wix-resources') {
     writeWixResources(options);
+  } else if (command === 'prepare-wix-template') {
+    prepareWixTemplate(options);
   } else if (command === 'validate-targets') {
     if (Object.keys(options).length) fail('validate-targets takes no options');
     readTargets();
@@ -1429,7 +1464,7 @@ function main() {
     selectTarget(options);
   } else {
     fail(
-      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-product-code|validate-icons|validate-targets|target|wix-resources> --...',
+      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-product-code|prepare-wix-template|validate-icons|validate-targets|target|wix-resources> --...',
     );
   }
 }

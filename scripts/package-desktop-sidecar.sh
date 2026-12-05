@@ -137,26 +137,9 @@ stage="$scratch/runtime"
 mkdir -- "$build" "$stage"
 git -C "$repo" archive --format=tar "$revision" | tar -xf - -C "$build"
 if [[ $bundle == msi ]]; then
-  node -e '
-    const fs = require("node:fs");
-    const [file, productCode] = process.argv.slice(1);
-    let source = fs.readFileSync(file, "utf8");
-    const matches = source.match(/__FACTORY_PRODUCT_CODE__/g) ?? [];
-    if (matches.length !== 1) throw new Error("WiX product-code placeholder count is invalid");
-    source = source.replace("__FACTORY_PRODUCT_CODE__", productCode);
-    for (const [start, end] of [
-      ["FACTORY_PACKAGER_RESOURCES_START", "FACTORY_PACKAGER_RESOURCES_END"],
-      ["FACTORY_PACKAGER_RESOURCE_REFS_START", "FACTORY_PACKAGER_RESOURCE_REFS_END"],
-    ]) {
-      const expression = new RegExp(
-        `<!--[\\\\s]*${start}[\\\\s]*-->[\\\\s\\\\S]*?<!--[\\\\s]*${end}[\\\\s]*-->\\n?`,
-        "g",
-      );
-      if (!expression.test(source)) throw new Error(`Missing ${start} block`);
-      source = source.replace(expression, "");
-    }
-    fs.writeFileSync(file, source);
-  ' "$build/src-tauri/app/windows/msi-per-user.wxs" "$msi_product_code"
+  node "$build/scripts/desktop-resource-manifest.mjs" prepare-wix-template \
+    --input "$build/src-tauri/app/windows/msi-per-user.wxs" \
+    --product-code "$msi_product_code"
 fi
 
 export RUSTUP_TOOLCHAIN=$rust_toolchain

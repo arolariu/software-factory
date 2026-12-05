@@ -222,6 +222,16 @@ grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not derive the MSI product code'
 grep -Fq 'wix-resources' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not replace random Tauri resource IDs'
+cp src-tauri/app/windows/msi-per-user.wxs "$scratch/prepared.wxs"
+node "$runtime_tool" prepare-wix-template \
+  --input "$scratch/prepared.wxs" \
+  --product-code "$first_product_code"
+grep -Fq "Id=\"$first_product_code\"" "$scratch/prepared.wxs" ||
+  fail 'WiX product code was not applied'
+if grep -Fq '{{resources}}' "$scratch/prepared.wxs" ||
+  grep -Fq 'resource_file_ids' "$scratch/prepared.wxs"; then
+  fail 'WiX default random resource generation was not removed'
+fi
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   grep -Fq -- '-C link-arg=/Brepro' scripts/package-desktop-sidecar.sh ||
     fail 'Windows Rust linking is not reproducible'
