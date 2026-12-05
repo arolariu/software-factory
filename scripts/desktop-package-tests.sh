@@ -78,6 +78,8 @@ JSON
 cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
 {"name":"better-sqlite3","version":"13.2.0","license":"MIT"}
 JSON
+printf "const redacted = { password: 'secret123' };\n" \
+  > "$runtime/node_modules/better-sqlite3/README.md"
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
 {"name":"@github/copilot-sdk","version":"1.0.34","license":"MIT","dependencies":{"dompurify":"3.4.18"},"optionalDependencies":{"$copilot_package":"1.0.34"}}
