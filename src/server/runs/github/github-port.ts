@@ -33,6 +33,16 @@ const requiredStatusChecks = Type.Object({
   contexts: Type.Optional(Type.Array(Type.String())),
   checks: Type.Optional(Type.Array(Type.Object({ context: Type.String() }))),
 });
+const repositoryRule = Type.Object({
+  type: Type.String(),
+  parameters: Type.Optional(Type.Unknown()),
+});
+const requiredRulesetChecks = Type.Object({
+  required_status_checks: Type.Array(Type.Object({
+    context: Type.String(),
+    integration_id: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  })),
+});
 const branchDetail = Type.Object({
   commit: Type.Object({ sha: text }),
   protection: Type.Optional(Type.Union([
@@ -243,10 +253,19 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     async branch(ref) {
       const data = await lookup(read(branchDetail, `${base}/branches/${encodeURIComponent(ref)}`));
       if (!data) return null;
+      const { items: rules, complete } = await list(
+        repositoryRule, `${base}/rules/branches/${encodeURIComponent(ref)}`, 5,
+      );
+      if (!complete) throw new ApiFailure('PROVIDER_ERROR');
       const checks = data.protection?.required_status_checks;
+      const rulesetContexts = rules.flatMap((rule) => {
+        if (rule.type !== 'required_status_checks') return [];
+        return payload(requiredRulesetChecks, rule.parameters).required_status_checks.map(({ context }) => context);
+      });
       const requiredCheckContexts = [...new Set([
         ...(checks?.contexts ?? []),
         ...(checks?.checks?.map(({ context }) => context) ?? []),
+        ...rulesetContexts,
       ])];
       return { sha: data.commit.sha, requiredCheckContexts };
     },

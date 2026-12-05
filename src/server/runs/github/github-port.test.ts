@@ -359,6 +359,7 @@ it('reads branch heads and scan-safe file content', async () => {
         contexts: ['legacy'], checks: [{ context: 'required', app_id: null }],
       } },
     }),
+    Response.json([]),
     Response.json({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') }),
     new Response('', { status: 404 }),
     Response.json({ type: 'file', encoding: 'none', content: '' }),
@@ -370,8 +371,37 @@ it('reads branch heads and scan-safe file content', async () => {
   await expect(port.fileForScan('src/deleted.ts', 'head-1')).resolves.toEqual({ status: 'missing' });
   await expect(port.fileForScan('src/big.ts', 'head-1')).resolves.toEqual({ status: 'unavailable' });
   expect(sent(fetcher).map(({ url }) => url)).toEqual([
-    `${repo}/branches/main`, `${repo}/contents/src/a.ts?ref=head-1`,
+    `${repo}/branches/main`, `${repo}/rules/branches/main?per_page=100`, `${repo}/contents/src/a.ts?ref=head-1`,
     `${repo}/contents/src/deleted.ts?ref=head-1`, `${repo}/contents/src/big.ts?ref=head-1`,
+  ]);
+});
+
+it('includes required checks from active rulesets applying to a branch', async () => {
+  const { fetcher, port } = github(
+    Response.json({
+      commit: { sha: 'base-1' }, protected: true,
+      protection: { required_status_checks: {
+        contexts: ['legacy'], checks: [{ context: 'classic-app-check', app_id: 12 }],
+      } },
+    }),
+    Response.json([
+      { type: 'required_linear_history' },
+      { type: 'required_status_checks', parameters: {
+        required_status_checks: [
+          { context: 'ruleset-check', integration_id: 34 },
+          { context: 'classic-app-check', integration_id: 12 },
+        ],
+      } },
+    ]),
+  );
+
+  await expect(port.branch('main')).resolves.toEqual({
+    sha: 'base-1',
+    requiredCheckContexts: ['legacy', 'classic-app-check', 'ruleset-check'],
+  });
+  expect(sent(fetcher).map(({ method, url }) => ({ method, url }))).toEqual([
+    { method: 'GET', url: `${repo}/branches/main` },
+    { method: 'GET', url: `${repo}/rules/branches/main?per_page=100` },
   ]);
 });
 
