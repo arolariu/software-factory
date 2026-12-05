@@ -26,9 +26,9 @@ export interface OfflineDraftClient extends Runtime {
 }
 
 const rawDraftSchema = Type.Object({
-  title: Type.String({ minLength: 1, maxLength: 256 }),
-  body: Type.String({ minLength: 1, maxLength: 20_000 }),
-  labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 }),
+  title: Type.String({ maxLength: 256 }),
+  body: Type.String({ maxLength: 20_000 }),
+  labels: Type.Array(Type.String({ maxLength: 50 }), { maxItems: 10 }),
 }, { additionalProperties: false });
 
 const fence = '```';
@@ -155,7 +155,6 @@ export function parseDraftResponse(
   if (value.body.length > 20_000) return { ok: false, problem: 'BODY_TOO_LONG' };
   if (value.labels.length > 10) return { ok: false, problem: 'TOO_MANY_LABELS' };
   if (value.labels.some((label) => label.length > 50)) return { ok: false, problem: 'LABEL_TOO_LONG' };
-  if (!Value.Check(rawDraftSchema, value)) return { ok: false, problem: 'INVALID_TYPE' };
   const typed = value as { title: string; body: string; labels: string[] };
   const rawTitle = typed.title.trim();
   const rawBody = typed.body.trim();
@@ -181,6 +180,7 @@ export function parseDraftResponse(
     labels.push(resolved);
     if (labels.length >= 10) break;
   }
+  if (!Value.Check(rawDraftSchema, { title, body, labels })) return { ok: false, problem: 'INVALID_TYPE' };
   return { ok: true, draft: { title, body, labels } };
 }
 

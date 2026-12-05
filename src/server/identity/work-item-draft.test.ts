@@ -91,8 +91,11 @@ it.each([
   [JSON.stringify({ title: 'Title', body: 'x'.repeat(20_001), labels: [] }), 'BODY_TOO_LONG'],
   [JSON.stringify({ title: 'Title', body: 'Body', labels: Array.from({ length: 11 }, () => 'enhancement') }), 'TOO_MANY_LABELS'],
   [JSON.stringify({ title: 'Title', body: 'Body', labels: ['x'.repeat(51)] }), 'LABEL_TOO_LONG'],
+  ['{"title":"","body":"Body","labels":[]}', 'EMPTY_TITLE'],
   ['{"title":"   ","body":"Body","labels":[]}', 'EMPTY_TITLE'],
+  ['{"title":"Title","body":"","labels":[]}', 'EMPTY_BODY'],
   ['{"title":"Title","body":"   ","labels":[]}', 'EMPTY_BODY'],
+  ['{"title":"Title","body":"Body","labels":[""]}', 'EMPTY_LABEL'],
   ['{"title":"Title","body":"Body","labels":["   "]}', 'EMPTY_LABEL'],
   ['{"title":"Title","body":"Body","labels":["invented"]}', 'UNKNOWN_LABEL'],
 ] as const)('returns a precise failure for invalid AI output %#', (reply, problem) => {
