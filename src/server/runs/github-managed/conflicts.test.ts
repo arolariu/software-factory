@@ -410,13 +410,15 @@ it.each([
     });
     store.transition(run.id, ['working'], 'resolving_conflicts');
     Object.assign(pull, { baseRef: 'release', headRepoId: 'fork', mergeable: true, mergeableState: 'clean' });
+    ports.state.branchHeads.set('release', 'base-release');
     ports.state.branchHeads.set('main', 'new-default-tip');
 
     await githubConflicts(ctx());
 
     expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', attentionCode: null });
     expect(store.conflictStage(run.id)).toMatchObject({
-      outcome, attempts, expectedBaseSha: base, expectedHeadSha: pull.headSha, manualRecheck: false,
+      outcome, attempts, expectedBaseSha: base ?? 'base-release',
+      expectedHeadSha: pull.headSha, manualRecheck: false,
     });
     expect(ports.state.comments).toHaveLength(0);
   },
@@ -430,6 +432,7 @@ it('still rejects markers during clean-stage revalidation on an unsupported targ
   });
   store.transition(run.id, ['working'], 'resolving_conflicts');
   Object.assign(pull, { baseRef: 'release', mergeable: true, mergeableState: 'clean' });
+  ports.state.branchHeads.set('release', 'base-release');
   ports.copilot.commit(pull.number, {
     'src/a.ts': '<<<<<<< ours\nvalue\n=======\nother\n>>>>>>> theirs\n',
   });
@@ -798,6 +801,23 @@ it('fails closed when the target base branch cannot be read for repair', async (
   const { store, run, pull, ctx, ports } = fixture(true);
   Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
   ports.state.branchHeads.delete('main');
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_BASE_NOT_CONTAINED',
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'failed', problemCode: 'CONFLICT_BASE_NOT_CONTAINED',
+  });
+});
+
+it('fails closed when clean revalidation cannot read the base branch check policy', async () => {
+  const { store, run, pull, ctx, ports } = fixture(true);
+  store.startConflictStage(run.id, pull.headSha);
+  store.resetConflictStage(run.id, pull.headSha, true);
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+  ports.state.branchHeads.delete(pull.baseRef);
 
   await githubConflicts(ctx());
 

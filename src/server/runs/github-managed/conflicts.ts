@@ -161,7 +161,7 @@ async function scanMarkers(ctx: PhaseContext, pull: PullInfo, deadlineAt: number
 }
 
 type CheckValidation = {
-  state: 'passed' | 'pending' | 'failed' | 'blocked';
+  state: 'passed' | 'pending' | 'failed' | 'blocked' | 'base_missing';
   testMerge: { sha: string; headSha: string; baseSha: string } | null;
 };
 
@@ -215,7 +215,9 @@ async function checksReady(ctx: PhaseContext, pull: PullInfo): Promise<CheckVali
   });
   if (checks.state === 'failed') return { state: 'failed', testMerge: null };
   if (checks.state === 'awaiting_approval') return { state: 'blocked', testMerge: null };
-  const required = (await ctx.ports.github.branch(pull.baseRef))?.requiredChecks ?? [];
+  const branch = await ctx.ports.github.branch(pull.baseRef);
+  if (branch === null) return { state: 'base_missing', testMerge: null };
+  const required = branch.requiredChecks ?? [];
   if (!requiredChecksPassed(required, checkRuns, statuses) &&
     pull.mergeCommitSha !== undefined && pull.mergeCommitSha !== null && pull.baseSha !== undefined) {
     const mergeHead = pull.mergeCommitSha;
@@ -270,6 +272,10 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
     return 'settled';
   }
   if (checks.state === 'pending') return 'pending';
+  if (checks.state === 'base_missing') {
+    fail(ctx, pull, codes.base, 'The pull request base branch could not be read while validating required checks.');
+    return 'settled';
+  }
   if (checks.state === 'blocked') {
     fail(ctx, pull, codes.checksBlocked, 'Required checks are blocked on an approval. Resolve the approval on GitHub.');
     return 'settled';
@@ -353,6 +359,10 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
     return 'settled';
   }
   if (checks.state === 'pending') return 'pending';
+  if (checks.state === 'base_missing') {
+    fail(ctx, pull, codes.base, 'The pull request base branch could not be read while validating required checks.');
+    return 'settled';
+  }
   if (checks.state === 'blocked') {
     fail(ctx, pull, codes.checksBlocked, 'Required checks are blocked on an approval. Resolve the approval on GitHub.');
     return 'settled';
