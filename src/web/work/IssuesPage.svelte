@@ -1,9 +1,13 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import {
+    issueActionOptions, planIssueAction, type IssueActionId, type IssueWorkflowState,
+  } from '../../shared/api/issue-actions.js';
   import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
   import { sanitizeHtml } from '../markdown.js';
-  import { readPortal, requestVersion } from '../portal-read.js';
+  import { problemCode, problemFields, readPortal, requestVersion } from '../portal-read.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import RunLaunch from '../runs/RunLaunch.svelte';
   import { reasonText } from '../runs/labels.js';
@@ -17,9 +21,11 @@
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
     type Connection, type TruncatedSnapshot,
   } from './scope-sync.js';
+  import { issueAction } from './issue-action-api.js';
 
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
+  interface ActionOverlay { issue: IssueRow; sourceRevision: string }
   interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
 
   const shell = useShell();
@@ -50,6 +56,19 @@
   let detailLoading = $state(false);
   let detailError = $state('');
   let startedRunId = $state<string | null>(null);
+  let actionMenuKey = $state<string | null>(null);
+  let pendingActions = $state<Record<string, true>>({});
+  let optimisticStatuses = $state<Record<string, IssueWorkflowState>>({});
+  let actionRows = $state<Record<string, ActionOverlay>>({});
+  let actionFeedback = $state<Record<string, { kind: 'success' | 'error'; text: string }>>({});
+  let actionAnnouncement = $state('');
+  let actionDialog = $state<HTMLDialogElement>(null!);
+  let duplicateInput = $state<HTMLInputElement>(null!);
+  let dialogEntry = $state<ScopedIssue | null>(null);
+  let dialogAction = $state<IssueActionId | null>(null);
+  let dialogError = $state('');
+  let duplicateReference = $state('');
+  let dialogReturnFocus: HTMLElement | null = null;
 
   const loader = createPageLoader<IssuesData>(
     async (signal) => {
@@ -84,10 +103,42 @@
   );
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
+
+  $effect(() => {
+    const data = loader.data;
+    if (!data) return;
+    const currentRows = new Map(data.rows.map((entry) => [rowId(entry.connection.id, entry.item.key), entry.item]));
+    const incompleteConnections = new Set([
+      ...data.unsynced,
+      ...data.failed,
+      ...data.truncated.map(({ connection }) => connection),
+    ].map(({ id }) => id));
+    let changed = false;
+    const reconciled = { ...actionRows };
+    for (const [key, overlay] of Object.entries(reconciled)) {
+      const current = currentRows.get(key);
+      const connectionId = key.slice(0, key.indexOf('::'));
+      if ((current && current.revision !== overlay.sourceRevision) ||
+          (!current && stateFilter === 'open' && overlay.issue.state === 'closed' &&
+           !incompleteConnections.has(connectionId))) {
+        delete reconciled[key];
+        changed = true;
+      }
+    }
+    if (changed) actionRows = reconciled;
+  });
+
   function mergeCreated(base: readonly ScopedIssue[]): ScopedIssue[] {
-    if (stateFilter !== 'open' || createdRows.length === 0) return [...base];
-    const seen = new Set(base.map((r) => rowId(r.connection.id, r.item.key)));
-    return [...createdRows.filter((r) => !seen.has(rowId(r.connection.id, r.item.key))), ...base];
+    const merged = stateFilter === 'open' && createdRows.length > 0
+      ? [...createdRows.filter((created) => !base.some((row) =>
+        rowId(row.connection.id, row.item.key) === rowId(created.connection.id, created.item.key))), ...base]
+      : [...base];
+    return merged.flatMap((entry) => {
+      const overlay = actionRows[rowId(entry.connection.id, entry.item.key)];
+      if (!overlay || overlay.sourceRevision !== entry.item.revision) return [entry];
+      if (overlay.issue.state === 'closed' && stateFilter === 'open') return [];
+      return [{ ...entry, item: overlay.issue }];
+    });
   }
 
   async function submitWorkItem(event: SubmitEvent) {
@@ -168,6 +219,235 @@
     }
   }
 
+  const actionStatusLabel = (status: IssueWorkflowState | undefined) => {
+    if (status === 'backlog') return 'Backlog';
+    if (status === 'todo') return 'Todo';
+    if (status === 'in-review') return 'In review';
+    if (status === 'conflicting') return 'Conflicting';
+    return 'No status';
+  };
+
+  const visibleStatus = (entry: ScopedIssue): IssueWorkflowState | undefined => {
+    const key = rowId(entry.connection.id, entry.item.key);
+    return key in optimisticStatuses
+      ? optimisticStatuses[key]
+      : (entry.item.workflowStatus as IssueWorkflowState | null) ?? undefined;
+  };
+
+  function triageUnavailable(entry: ScopedIssue): string | null {
+    if (entry.item.state !== 'open') return 'Closed issues cannot be triaged.';
+    if (entry.connection.provider !== 'github') return 'Issue triage is supported for GitHub repositories only.';
+    if (!entry.item.triage?.available) {
+      const code = entry.item.triage?.reasonCode;
+      if (code === 'WRITE_ACCESS_REQUIRED') return 'You need write access to this repository.';
+      if (code === 'PLATFORM_UNSUPPORTED') return 'This provider does not support issue triage.';
+      if (code === 'ACCESS_UNVERIFIED') return 'Repository access must be verified before triage is available.';
+      return reasonText(code ?? 'CAPABILITY_UNAVAILABLE');
+    }
+    if (!entry.item.revision) return 'Refresh this list to confirm the latest issue revision before triaging.';
+    return null;
+  }
+
+  function menuButtons(key: string): HTMLButtonElement[] {
+    return [...document.querySelectorAll<HTMLButtonElement>(`[data-action-menu="${CSS.escape(key)}"] [role="menuitem"]`)];
+  }
+
+  async function toggleActionMenu(entry: ScopedIssue) {
+    const key = rowId(entry.connection.id, entry.item.key);
+    if (actionMenuKey === key) {
+      actionMenuKey = null;
+      return;
+    }
+    actionMenuKey = key;
+    await tick();
+    menuButtons(key)[0]?.focus();
+  }
+
+  function closeActionMenu(restoreFocus = false) {
+    const key = actionMenuKey;
+    actionMenuKey = null;
+    if (restoreFocus && key) {
+      document.getElementById(`${uid}-${key}-triage`)?.focus();
+    }
+  }
+
+  function onActionMenuKey(event: KeyboardEvent, key: string) {
+    const buttons = menuButtons(key);
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeActionMenu(true);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      buttons[(index + 1 + buttons.length) % buttons.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      buttons[(index - 1 + buttons.length) % buttons.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      buttons[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      buttons.at(-1)?.focus();
+    }
+  }
+
+  async function chooseAction(entry: ScopedIssue, action: IssueActionId) {
+    closeActionMenu();
+    dialogReturnFocus = document.getElementById(`${uid}-${rowId(entry.connection.id, entry.item.key)}-triage`);
+    const group = issueActionOptions.find((option) => option.id === action)?.group;
+    if (group === 'status') {
+      await performIssueAction(entry, action);
+      return;
+    }
+    dialogEntry = entry;
+    dialogAction = action;
+    dialogError = '';
+    duplicateReference = '';
+    await tick();
+    actionDialog.showModal();
+    if (action === 'duplicate-of') duplicateInput.focus();
+    else document.getElementById(`${uid}-confirm-close-cancel`)?.focus();
+  }
+
+  function duplicateErrorText(code: string): string {
+    if (code === 'DUPLICATE_REFERENCE_REQUIRED') return 'Enter the issue number of the original issue.';
+    if (code === 'DUPLICATE_REFERENCE_INVALID') return 'Use a positive whole issue number, with or without #.';
+    if (code === 'DUPLICATE_REFERENCE_TOO_LARGE') return 'That issue number is too large.';
+    if (code === 'DUPLICATE_REFERENCE_SELF') return 'The duplicate must point to a different issue.';
+    return 'That duplicate reference is not valid.';
+  }
+
+  function actionErrorText(error: unknown): string {
+    const duplicateField = problemFields(error).find((field) => field.field === 'duplicateOf');
+    if (duplicateField) return duplicateErrorText(duplicateField.code);
+    const code = problemCode(error);
+    if (code === 'ACCESS_DENIED' || code === 'CAPABILITY_UNAVAILABLE') return 'You no longer have permission to triage this issue. Check repository access and try again.';
+    if (code === 'NOT_FOUND') return 'The issue or duplicate target was not found. Refresh the list and try again.';
+    if (code === 'ISSUE_CHANGED') return 'This issue changed on GitHub. Refresh the list before trying again.';
+    if (code === 'RATE_LIMITED') return 'GitHub is rate limited. Wait a moment, then try again.';
+    if (code === 'INVALID_REQUEST') return 'GitHub could not apply that action. Check the issue and duplicate target.';
+    return 'The action was not confirmed. The issue was restored; refresh and try again.';
+  }
+
+  function closeActionDialog() {
+    if (dialogEntry && pendingActions[rowId(dialogEntry.connection.id, dialogEntry.item.key)]) return;
+    actionDialog.close();
+    dialogEntry = null;
+    dialogAction = null;
+    dialogError = '';
+    duplicateReference = '';
+    if (dialogReturnFocus?.isConnected) dialogReturnFocus.focus();
+    dialogReturnFocus = null;
+  }
+
+  async function submitActionDialog(event: SubmitEvent) {
+    event.preventDefault();
+    if (!dialogEntry || !dialogAction) return;
+    if (dialogAction === 'duplicate-of') {
+      const validation = planIssueAction(dialogAction, dialogEntry.item.key, duplicateReference);
+      if (!validation.valid) {
+        dialogError = duplicateErrorText(validation.error);
+        duplicateInput.focus();
+        return;
+      }
+    }
+    const entry = dialogEntry;
+    const action = dialogAction;
+    const duplicateOf = action === 'duplicate-of' ? duplicateReference.trim() : undefined;
+    await performIssueAction(entry, action, duplicateOf);
+  }
+
+  async function performIssueAction(entry: ScopedIssue, action: IssueActionId, duplicateOf?: string) {
+    const key = rowId(entry.connection.id, entry.item.key);
+    if (pendingActions[key] || !entry.item.revision || triageUnavailable(entry)) return;
+    let focusAfterClose: string[] = [];
+    let closedSuccessfully = false;
+    let focusDuplicateError = false;
+    pendingActions = { ...pendingActions, [key]: true };
+    actionAnnouncement = '';
+    actionFeedback = { ...actionFeedback, [key]: { kind: 'success', text: 'Applying issue action…' } };
+    if (issueActionOptions.find((option) => option.id === action)?.group === 'status') {
+      optimisticStatuses = { ...optimisticStatuses, [key]: action as IssueWorkflowState };
+    }
+    try {
+      const input: ApiDto<'issueAction'> = action === 'duplicate-of'
+        ? { requestId: crypto.randomUUID(), expectedRevision: entry.item.revision, action, duplicateOf: duplicateOf! }
+        : { requestId: crypto.randomUUID(), expectedRevision: entry.item.revision, action };
+      const { issue } = await issueAction(entry.connection.id, entry.item.key, input, loader.signal);
+      actionRows = {
+        ...actionRows,
+        [key]: { issue, sourceRevision: actionRows[key]?.sourceRevision ?? entry.item.revision },
+      };
+      const label = issueActionOptions.find((option) => option.id === action)!.label;
+      const feedback = {
+        kind: 'success' as const,
+        text: issue.state === 'closed' ? `Closed #${issue.key} as ${label}.` : `Set #${issue.key} to ${label}.`,
+      };
+      actionFeedback = { ...actionFeedback, [key]: feedback };
+      if (issue.state === 'closed') {
+        closedSuccessfully = true;
+        const triggers = [...document.querySelectorAll<HTMLButtonElement>('.triage-button')];
+        const index = triggers.findIndex((trigger) => trigger.id === `${uid}-${key}-triage`);
+        if (index >= 0) {
+          focusAfterClose = [
+            ...triggers.slice(index + 1),
+            ...triggers.slice(0, index).toReversed(),
+          ].map((trigger) => trigger.id);
+        }
+        actionAnnouncement = feedback.text;
+        if (expandedKey === key) {
+          expandedKey = null;
+          detail = null;
+        }
+        createdRows = createdRows.filter((created) => rowId(created.connection.id, created.item.key) !== key);
+      }
+      if (dialogEntry && rowId(dialogEntry.connection.id, dialogEntry.item.key) === key) {
+        actionDialog.close();
+        dialogEntry = null;
+        dialogAction = null;
+        dialogError = '';
+        duplicateReference = '';
+      }
+    } catch (error) {
+      const text = actionErrorText(error);
+      actionFeedback = { ...actionFeedback, [key]: { kind: 'error', text } };
+      if (dialogAction === 'duplicate-of' && dialogEntry &&
+          rowId(dialogEntry.connection.id, dialogEntry.item.key) === key) {
+        dialogError = text;
+        focusDuplicateError = true;
+      } else if (dialogEntry && rowId(dialogEntry.connection.id, dialogEntry.item.key) === key) {
+        actionDialog.close();
+        dialogEntry = null;
+        dialogAction = null;
+      }
+    } finally {
+      const { [key]: removedStatus, ...remainingStatuses } = optimisticStatuses;
+      void removedStatus;
+      optimisticStatuses = remainingStatuses;
+      const { [key]: removedPending, ...remainingPending } = pendingActions;
+      void removedPending;
+      pendingActions = remainingPending;
+      await tick();
+      if (!actionDialog.open && closedSuccessfully) {
+        const target = focusAfterClose
+          .map((id) => document.getElementById(id))
+          .find((element): element is HTMLButtonElement =>
+            element instanceof HTMLButtonElement && !element.disabled) ??
+          document.getElementById(`${uid}-issues-table`) ??
+          document.getElementById(`${uid}-issues-state-${stateFilter}`);
+        target?.focus();
+      } else if (actionDialog.open && focusDuplicateError &&
+          duplicateInput?.isConnected && !duplicateInput.disabled) {
+        duplicateInput.focus();
+      } else if (!actionDialog.open && dialogReturnFocus?.isConnected &&
+          (!(dialogReturnFocus instanceof HTMLButtonElement) || !dialogReturnFocus.disabled)) {
+        dialogReturnFocus.focus();
+      }
+      if (!actionDialog.open) dialogReturnFocus = null;
+    }
+  }
+
   async function syncScope() {
     if (syncing || scopeParts.checked.length === 0) return;
     syncing = true;
@@ -208,8 +488,8 @@
   <PageHeader title="Issues" {context}>
     {#snippet controls()}
       <div class="seg-toggle" role="group" aria-label="Issue state">
-        <button type="button" aria-pressed={stateFilter === 'open'} onclick={() => switchState('open')}>Open</button>
-        <button type="button" aria-pressed={stateFilter === 'closed'} onclick={() => switchState('closed')}>Closed</button>
+        <button id={`${uid}-issues-state-open`} type="button" aria-pressed={stateFilter === 'open'} onclick={() => switchState('open')}>Open</button>
+        <button id={`${uid}-issues-state-closed`} type="button" aria-pressed={stateFilter === 'closed'} onclick={() => switchState('closed')}>Closed</button>
       </div>
     {/snippet}
     {#snippet actions()}
@@ -253,6 +533,7 @@
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
     {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
+    {#if actionAnnouncement}<p class="sheet notice" role="status">{actionAnnouncement}</p>{/if}
     {#if creating && selectedCreateConn}
       <form class="sheet composer roomy" onsubmit={(e) => void submitWorkItem(e)}>
         <div class="composer-head">
@@ -338,7 +619,7 @@
     {:else}
       <section class="sheet" aria-label="Issues list">
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Issues table">
+        <div id={`${uid}-issues-table`} class="table-wrap compact-list" tabindex="0" role="region" aria-label="Issues table">
           <table class="work-table" data-numeric>
             <thead>
               <tr>
@@ -347,6 +628,7 @@
                 {#if shell.scope === null}<th scope="col">Repository</th>{/if}
                 <th scope="col">Run / PR</th>
                 <th scope="col">Assignees</th>
+                <th scope="col">Triage</th>
                 <th scope="col">Opened</th>
               </tr>
             </thead>
@@ -355,6 +637,9 @@
                 {@const issue = entry.item}
                 {@const key = rowId(entry.connection.id, issue.key)}
                 {@const isOpen = expandedKey === key}
+                {@const unavailable = triageUnavailable(entry)}
+                {@const pending = Boolean(pendingActions[key])}
+                {@const status = visibleStatus(entry)}
                 <tr class:open-row={isOpen}>
                   <td class="mono">{`#${issue.key}`}</td>
                   <td class="title-cell">
@@ -379,11 +664,69 @@
                   <td class="muted">
                     {issue.assignees.length > 0 ? issue.assignees.map((a) => a.displayName).join(', ') : 'Unassigned'}
                   </td>
+                  <td class="triage-cell">
+                    <span class="current-status" class:status-conflict={status === 'conflicting'}>
+                      {actionStatusLabel(status)}
+                    </span>
+                    <div class="action-wrap">
+                      <button
+                        id={`${uid}-${key}-triage`}
+                        type="button"
+                        class="triage-button"
+                        aria-label={`Triage issue #${issue.key}: ${issue.title}`}
+                        aria-haspopup="menu"
+                        aria-expanded={actionMenuKey === key}
+                        aria-describedby={unavailable ? `${uid}-${key}-unavailable` : undefined}
+                        disabled={Boolean(unavailable) || pending}
+                        onclick={() => void toggleActionMenu(entry)}
+                      >{pending ? 'Working…' : 'Triage'}</button>
+                      {#if !unavailable}
+                        <div
+                          class="action-menu"
+                          data-action-menu={key}
+                          role="menu"
+                          aria-label={`Actions for issue #${issue.key}`}
+                          hidden={actionMenuKey !== key}
+                          tabindex="-1"
+                          onkeydown={(event) => onActionMenuKey(event, key)}
+                        >
+                          {#each ['status', 'close'] as group}
+                            <div role="group" aria-labelledby={`${uid}-${key}-${group}`}>
+                              <p class="action-group" id={`${uid}-${key}-${group}`}>{group === 'status' ? 'Status' : 'Close'}</p>
+                              {#each issueActionOptions.filter((option) => option.group === group) as option (option.id)}
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  class="action-item"
+                                  class:current-action={group === 'status' && status === option.id}
+                                  disabled={pending}
+                                  onclick={() => void chooseAction(entry, option.id)}
+                                >
+                                  {option.label}
+                                  {#if group === 'status' && status === option.id}<span aria-hidden="true">✓</span>{/if}
+                                </button>
+                              {/each}
+                            </div>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
+                    {#if unavailable}
+                      <span class="action-note" id={`${uid}-${key}-unavailable`}>{unavailable}</span>
+                    {/if}
+                    {#if actionFeedback[key]}
+                      <span
+                        class:error-note={actionFeedback[key].kind === 'error'}
+                        class="action-note"
+                        role={actionFeedback[key].kind === 'error' ? 'alert' : 'status'}
+                      >{actionFeedback[key].text}</span>
+                    {/if}
+                  </td>
                   <td class="muted"><When at={issue.createdAt} ago /></td>
                 </tr>
                 {#if isOpen}
                   <tr class="detail-row">
-                    <td colspan={shell.scope === null ? 6 : 5}>
+                    <td colspan={shell.scope === null ? 7 : 6}>
                       <div class="detail-panel roomy">
                         <div class="detail-bar">
                           <a class="control-link" href={issue.url} target="_blank" rel="noreferrer">
@@ -440,6 +783,7 @@
                             </div>
                           {/if}
                         {/if}
+
                       </div>
                     </td>
                   </tr>
@@ -451,6 +795,61 @@
       </section>
     {/if}
   {/if}
+  <dialog
+    class="action-dialog"
+    bind:this={actionDialog}
+    aria-labelledby={`${uid}-action-dialog-heading`}
+    oncancel={(event) => { event.preventDefault(); closeActionDialog(); }}
+    onclick={(event) => { if (event.target === actionDialog) closeActionDialog(); }}
+  >
+    {#if dialogEntry && dialogAction}
+      {@const issue = dialogEntry.item}
+      {@const pending = Boolean(pendingActions[rowId(dialogEntry.connection.id, issue.key)])}
+      <form onsubmit={(event) => void submitActionDialog(event)}>
+        <div class="dialog-head">
+          <h2 id={`${uid}-action-dialog-heading`}>
+            {dialogAction === 'duplicate-of' ? 'Mark as duplicate' : `Close issue #${issue.key}`}
+          </h2>
+          <p class="muted">{issue.title}</p>
+        </div>
+        {#if dialogAction === 'duplicate-of'}
+          <label class="dialog-field" for={`${uid}-duplicate-reference`}>
+            Original issue number
+            <input
+              bind:this={duplicateInput}
+              id={`${uid}-duplicate-reference`}
+              type="text"
+              inputmode="numeric"
+              maxlength="64"
+              autocomplete="off"
+              placeholder="#51"
+              bind:value={duplicateReference}
+              aria-invalid={Boolean(dialogError)}
+              aria-describedby={dialogError ? `${uid}-duplicate-error` : `${uid}-duplicate-hint`}
+              disabled={pending}
+              oninput={() => { dialogError = ''; }}
+            />
+          </label>
+          <p id={`${uid}-duplicate-hint`} class="dialog-copy muted">
+            Enter a positive issue number from {dialogEntry.connection.name}. Pull requests and this issue are not valid targets.
+          </p>
+          {#if dialogError}<p id={`${uid}-duplicate-error`} class="error-note" role="alert">{dialogError}</p>{/if}
+        {:else}
+          <p class="dialog-copy">
+            Close <strong>#{issue.key}</strong> as
+            <strong>{issueActionOptions.find((option) => option.id === dialogAction)?.label}</strong>?
+            This removes it from the open issue list.
+          </p>
+        {/if}
+        <div class="dialog-actions">
+          <button id={`${uid}-confirm-close-cancel`} type="button" onclick={closeActionDialog} disabled={pending}>Cancel</button>
+          <button type="submit" class="danger-solid" disabled={pending}>
+            {pending ? 'Applying…' : dialogAction === 'duplicate-of' ? 'Mark duplicate and close' : 'Close issue'}
+          </button>
+        </div>
+      </form>
+    {/if}
+  </dialog>
 </div>
 
 <style>
@@ -494,6 +893,27 @@
   .comments-list li { display: grid; gap: 2px; padding: var(--space-2) var(--space-3); background: var(--quiet); border-radius: var(--radius); }
   .comment-meta { display: flex; gap: var(--space-2); font-size: var(--text-label); }
   .comment-text { margin: 0; white-space: pre-wrap; }
+  .triage-cell { min-inline-size: 150px; white-space: normal; }
+  .current-status { display: inline-block; margin-block-end: var(--space-1); padding: 1px var(--space-2); border-radius: 999px; background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
+  .status-conflict { background: var(--danger-surface); color: var(--danger); }
+  .action-wrap { position: relative; }
+  .triage-button { min-block-size: 28px; padding: 2px var(--space-2); font-size: var(--text-label); }
+  .action-menu { position: absolute; z-index: 5; inset-block-start: calc(100% + var(--space-1)); inset-inline-end: 0; inline-size: 200px; padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 18%, transparent); }
+  .action-menu [role='group'] + [role='group'] { margin-block-start: var(--space-2); padding-block-start: var(--space-2); border-block-start: 1px solid var(--line); }
+  .action-group { margin: 0; padding: var(--space-1) var(--space-2); color: var(--muted); font-size: var(--text-label); font-weight: 700; }
+  .action-item { display: flex; inline-size: 100%; align-items: center; justify-content: space-between; padding: var(--space-1) var(--space-2); border: 0; background: transparent; text-align: start; }
+  .action-item:hover, .action-item:focus-visible, .current-action { background: var(--selection); color: var(--action-hover); }
+  .action-note { display: block; max-inline-size: 34ch; margin-block-start: var(--space-1); color: var(--muted); font-size: var(--text-label); line-height: 1.35; }
+  .error-note { color: var(--danger); }
+  .action-dialog { inline-size: min(440px, calc(100vw - 24px)); padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 22%, transparent); }
+  .action-dialog::backdrop { background: color-mix(in srgb, var(--ink) 22%, transparent); }
+  .action-dialog form { display: grid; gap: var(--space-3); padding: var(--space-5); }
+  .dialog-head { display: grid; gap: var(--space-1); }
+  .dialog-head h2, .dialog-head p, .dialog-copy { margin: 0; }
+  .dialog-head h2 { font-size: var(--text-section); }
+  .dialog-field { display: grid; gap: var(--space-1); color: var(--muted); font-size: var(--text-label); font-weight: 600; }
+  .dialog-copy { line-height: 1.5; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); padding-block-start: var(--space-2); }
   .composer { display: grid; gap: var(--space-4); padding: var(--space-5); border-color: var(--action); animation: sf-reveal 180ms ease-out both; }
   .composer-head { display: grid; gap: var(--space-1); }
   .composer-head h2 { margin: 0; font-size: var(--text-section); font-weight: 700; }

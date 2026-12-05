@@ -192,7 +192,7 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
     async issues() {
       const rows = await paged(`${git}/issues?state=all`).catch(listFailure);
       const issues = rows.filter((entry) => !entry['pull_request']).map(issueRow);
-      const capability = await readIssueActionCapability();
+      const capability = await readIssueActionCapability().catch(() => issueActionUnavailable);
       return issues.map((issue) => ({ ...issue, triage: capability }));
     },
     async pullRequests() {

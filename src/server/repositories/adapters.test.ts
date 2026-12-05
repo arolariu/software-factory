@@ -57,6 +57,20 @@ it('uses exact GitHub tenant paths, ignores link destinations and excludes PRs f
 });
 
 it.each([
+  new Response('', { status: 403 }),
+  new Response('', { status: 429, headers: { 'retry-after': '5' } }),
+])('keeps issue rows when the optional triage capability probe fails (%#)', async (probe) => {
+  const { client } = adapter([Response.json([ghIssue]), probe]);
+  await expect(client.issues()).resolves.toEqual([
+    expect.objectContaining({
+      key: '99',
+      workflowStatus: 'todo',
+      triage: { available: false, reasonCode: 'ISSUES_NOT_PERMITTED' },
+    }),
+  ]);
+});
+
+it.each([
   [new Response('', { status: 401 }), 'ACCESS_DENIED'],
   [new Response('', { status: 403 }), 'ACCESS_DENIED'],
   [new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0' } }), 'RATE_LIMITED'],
