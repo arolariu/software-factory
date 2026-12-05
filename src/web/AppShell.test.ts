@@ -115,6 +115,17 @@ it('moves between pages without reloading', async () => {
   expect(reads(wire, '/api/build')).toBe(1);
 });
 
+it('keeps the toast host outside the route tree while navigating', async () => {
+  show('/active-sessions');
+  await expect.element(page.getByRole('region', { name: 'Notifications' })).toBeInTheDocument();
+  const host = target.querySelector('[aria-label="Notifications"]');
+  expect(host?.parentElement).toBe(target.querySelector('.shell'));
+  expect(main()?.contains(host ?? null)).toBe(false);
+  await railLink('Insights').click();
+  await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
+  expect(target.querySelector('[aria-label="Notifications"]')).toBe(host);
+});
+
 it('opens Information as a read-only page with active navigation', async () => {
   show('/settings');
   await expect.element(railLink('Information')).toBeVisible();

@@ -308,6 +308,8 @@ src/web/shell/**
 !src/web/shell/Toast.svelte
 !src/web/shell/toast.test.ts
 !src/web/shell/toast.ts
+!src/web/shell/ToastHost.svelte
+!src/web/shell/ToastHost.test.ts
 !src/web/shell/access.test.ts
 !src/web/shell/access.ts
 !src/web/shell/commands.test.ts
@@ -328,6 +330,7 @@ src/web/shell/**
 !src/web/shell/rail-credits.test.ts
 !src/web/shell/scope.test.ts
 !src/web/shell/scope.ts
+!src/web/shell/toasts.svelte.ts
 !src/web/settings/
 src/web/settings/**
 !src/web/settings/Management.svelte
