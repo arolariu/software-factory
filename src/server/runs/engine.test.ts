@@ -113,6 +113,223 @@ async function heldOnPlannerStart({ engine, ports, clock }: ReturnType<typeof fi
 const stateRows = (store: RunStore, runId: string) =>
   store.activity(runId, 20).filter(({ kind }) => kind === 'state').map(({ label }) => label);
 
+function stopWithPull(disposition: 'abandon' | 'draft' | 'close') {
+  const f = fixture();
+  const { pullNumber } = f.ports.copilot.openPull({ closes: 42, files: {} });
+  const pull = f.ports.state.pulls.find(({ number }) => number === pullNumber)!;
+  f.store.setPull(f.run.id, { number: pull.number, url: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+  f.store.recordStop(f.run.id, disposition, pull.headRef);
+  f.store.transition(f.run.id, ['planning'], 'stopping');
+  return { ...f, pull };
+}
+
+it.each(['abandon', 'draft', 'close'] as const)('performs %s cleanup only after the run is stopped', async (disposition) => {
+  const { engine, store, ports, run, pull } = stopWithPull(disposition);
+  pull.draft = false;
+  await engine.runNext();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(ports.calls).not.toContain('github.closePull');
+  expect(ports.calls).not.toContain('github.draftPull');
+  expect(ports.calls).not.toContain('github.deleteBranch');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+  expect(pull.state).toBe(disposition === 'draft' ? 'open' : 'closed');
+  expect(pull.draft).toBe(disposition === 'draft');
+  expect(ports.state.branches.has(pull.headRef)).toBe(disposition !== 'abandon');
+});
+
+it('reconciles an interrupted close without sending it again before deleting the branch', async () => {
+  const { engine, store, effects, ports, run, pull, clock } = stopWithPull('abandon');
+  await engine.runNext();
+  ports.fault('github.closePull', 'lose');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'pending' });
+  expect(ports.state.branches.has(pull.headRef)).toBe(true);
+  expect(effects.find(run.id, 'close_pull', 'stop:close_pull')?.state).toBe('uncertain');
+  engine.recoverInterrupted();
+  clock.now += reconcileDelayMs;
+  await engine.runNext();
+  expect(ports.calls.filter((call) => call === 'github.closePull')).toHaveLength(1);
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+  expect(ports.state.branches.has(pull.headRef)).toBe(false);
+});
+
+it('preserves stopped state and the branch when closing is refused', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('abandon');
+  await engine.runNext();
+  ports.fault('github.closePull', 'refuse');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'failed',
+    stopCleanupMessage: expect.stringContaining('close pull request') });
+  expect(ports.state.branches.has(pull.headRef)).toBe(true);
+  expect(ports.calls).not.toContain('github.deleteBranch');
+});
+
+it('does not modify merged pull requests or delete their branches', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('abandon');
+  Object.assign(pull, { state: 'closed', merged: true });
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+  expect(ports.calls).not.toContain('github.closePull');
+  expect(ports.calls).not.toContain('github.deleteBranch');
+});
+
+it('treats a closed pull request and missing branch as already abandoned', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('abandon');
+  pull.state = 'closed';
+  ports.state.branches.delete(pull.headRef);
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+  expect(ports.calls).not.toContain('github.closePull');
+  expect(ports.calls).not.toContain('github.deleteBranch');
+});
+
+it('deletes the recorded branch when the pull request is already missing', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('abandon');
+  ports.state.pulls.splice(ports.state.pulls.indexOf(pull), 1);
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+  expect(ports.state.branches.has(pull.headRef)).toBe(false);
+  expect(ports.calls).not.toContain('github.closePull');
+});
+
+it('stops without cleanup when there is no pull request', async () => {
+  const { engine, store, ports, run } = fixture();
+  store.recordStop(run.id, null, null);
+  store.transition(run.id, ['planning'], 'stopping');
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+  expect(ports.calls).not.toContain('github.closePull');
+  expect(ports.calls).not.toContain('github.draftPull');
+  expect(ports.calls).not.toContain('github.deleteBranch');
+});
+
+it('reports branch deletion failure separately after closing the pull request', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('abandon');
+  await engine.runNext();
+  ports.fault('github.deleteBranch', 'refuse');
+  await engine.runNext();
+  expect(pull.state).toBe('closed');
+  expect(ports.state.branches.has(pull.headRef)).toBe(true);
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'failed',
+    stopCleanupMessage: expect.stringContaining('delete branch') });
+});
+
+it('does not retry an uncertain close if reconciliation finds it absent', async () => {
+  const { engine, store, effects, ports, run, clock } = stopWithPull('close');
+  await engine.runNext();
+  ports.fault('github.closePull', 'refuse', 'PROVIDER_ERROR');
+  await engine.runNext();
+  clock.now += reconcileDelayMs;
+  await engine.runNext();
+  expect(ports.calls.filter((call) => call === 'github.closePull')).toHaveLength(1);
+  expect(effects.find(run.id, 'close_pull', 'stop:close_pull')?.state).toBe('failed');
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'failed',
+    stopCleanupMessage: expect.stringContaining('confirm close pull request') });
+});
+
+it('does not delete a branch whose pull request now names a different head', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('abandon');
+  pull.headRef = 'other-branch';
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'failed',
+    stopCleanupMessage: expect.stringContaining('delete branch') });
+  expect(ports.calls).not.toContain('github.deleteBranch');
+});
+
+it('does not apply draft while a ready-for-review effect remains uncertain', async () => {
+  const { engine, store, effects, ports, run, pull, clock } = stopWithPull('draft');
+  pull.draft = false;
+  uncertain(effects, run.id, null, 'mark_ready', `pull:${pull.number}`);
+  await engine.runNext();
+  await engine.runNext();
+  expect(ports.calls).not.toContain('github.draftPull');
+  clock.now += reconcileDelayMs;
+  await engine.runNext();
+  expect(pull.draft).toBe(false);
+  expect(ports.calls).not.toContain('github.draftPull');
+  expect(store.run(run.id)?.stopCleanupState).toBe('failed');
+});
+
+it('does not perform cleanup when an earlier ready write remains unconfirmed', async () => {
+  const { engine, store, effects, ports, run, pull, clock } = stopWithPull('draft');
+  uncertain(effects, run.id, null, 'mark_ready', `pull:${pull.number}`);
+  await engine.runNext();
+  await engine.runNext();
+  clock.now += reconcileDelayMs;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'failed',
+    stopCleanupMessage: expect.stringContaining('mark pull request ready') });
+  expect(ports.calls).not.toContain('github.draftPull');
+});
+
+it('reports lost access while reconciling an uncertain cleanup write', async () => {
+  const { engine, store, ports, open, run, clock } = stopWithPull('close');
+  await engine.runNext();
+  ports.fault('github.closePull', 'lose');
+  await engine.runNext();
+  open.mockRejectedValue(new RunAccessLost('CONNECTION_REMOVED'));
+  clock.now += reconcileDelayMs;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'failed',
+    stopCleanupMessage: expect.stringContaining('confirm close pull request') });
+});
+
+it('honors provider delay when an uncertain effect cannot be read due to rate limiting', async () => {
+  const { engine, store, ports, run, clock } = stopWithPull('close');
+  await engine.runNext();
+  ports.fault('github.closePull', 'lose');
+  await engine.runNext();
+  clock.now += reconcileDelayMs;
+  ports.fault('github.pull', 'rate_limit');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'pending', nextPollAt: clock.now + 5_000 });
+});
+
+it('honors provider delay when confirming a completed write is rate limited', async () => {
+  const { engine, store, ports, run, clock } = stopWithPull('close');
+  const closePull = ports.github.closePull;
+  ports.github.closePull = async (number) => {
+    await closePull(number);
+    ports.fault('github.pull', 'rate_limit');
+  };
+  await engine.runNext();
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'pending', nextPollAt: clock.now + 5_000 });
+});
+
+it('preserves the branch if its pull request is reopened before deletion', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('abandon');
+  const branchExists = ports.github.branchExists;
+  ports.github.branchExists = async (branch) => {
+    const exists = await branchExists(branch);
+    pull.state = 'open';
+    return exists;
+  };
+  await engine.runNext();
+  await engine.runNext();
+  expect(ports.calls).not.toContain('github.deleteBranch');
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'failed',
+    stopCleanupMessage: expect.stringContaining('delete branch') });
+});
+
+it('defers a rate-limited write until its advertised retry delay', async () => {
+  const { engine, store, ports, run, clock } = stopWithPull('close');
+  await engine.runNext();
+  ports.fault('github.closePull', 'rate_limit');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'pending', nextPollAt: clock.now + 5_000 });
+  clock.now += 5_000;
+  await engine.runNext();
+  expect(store.run(run.id)?.stopCleanupState).toBe('succeeded');
+  expect(ports.calls.filter((call) => call === 'github.closePull')).toHaveLength(2);
+});
+
 it('advances one due run per call and never overlaps', async () => {
   const gate = Promise.withResolvers<void>();
   const seen: string[] = [];

@@ -506,16 +506,16 @@ it.each(['draft', 'close'] as const)('stops a legacy run with %s without reading
   });
 });
 
-it('leaves a legacy run running when its live branch cannot be read', async () => {
+it('stops a legacy run safely when its live branch cannot be read', async () => {
   const { store, commands, pullBranch } = fixture();
   const runId = store.createRun(newRun(43, { workMode: 'github_managed' }));
   store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
   pullBranch.mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
   await expect(commands.stop(alice, runId, {
     requestId: 'stop-legacy', confirmed: true, disposition: 'abandon',
-  })).rejects.toThrow('ACCESS_DENIED');
+  })).resolves.toEqual({ operationId: expect.any(String) });
   expect(store.run(runId)).toMatchObject({
-    state: 'planning', stopDisposition: null, stopPullBranch: null, stopCleanupState: null,
+    state: 'stopping', stopDisposition: 'abandon', stopPullBranch: null, stopCleanupState: 'pending',
   });
 });
 

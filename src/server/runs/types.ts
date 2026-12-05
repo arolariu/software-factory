@@ -13,7 +13,8 @@ export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_f
 export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
-  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready', 'merge_pull'] as const;
+  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready', 'merge_pull',
+  'close_pull', 'draft_pull', 'delete_branch'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
 export type StopDisposition = 'abandon' | 'draft' | 'close';
@@ -125,6 +126,10 @@ export interface GitHubPort {
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
   // Leaves a pull request that isn't a draft as it is.
   markReadyForReview(pullNumber: number): Promise<void>;
+  closePull(pullNumber: number): Promise<void>;
+  draftPull(pullNumber: number): Promise<void>;
+  branchExists(branch: string): Promise<boolean>;
+  deleteBranch(branch: string): Promise<void>;
   mergePull(pullNumber: number, input: { method: MergeMethod; sha: string }): Promise<{ sha: string }>;
   // A file's text at a commit; null when the commit has no file at the path, and '' when GitHub doesn't inline its content.
   fileAt(path: string, ref: string): Promise<string | null>;

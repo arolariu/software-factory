@@ -145,10 +145,10 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   // A run in needs_recovery while planning waits on a planner session, the only effect on the whole run that planning makes.
   // The engine bounds that wait, so the run keeps polling; one held on a filing write waits for Recheck. GitHub-managed runs
   // also poll while awaiting approval so githubWatch sees a merge or close of the pull request.
-  const due = db.prepare<[number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
+  const due = db.prepare<[number], RunRow>(`SELECT * FROM runs WHERE (${nonterminal}
       AND (state<>'awaiting_approval' OR work_mode='github_managed')
       AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
-      AND (state<>'needs_recovery' OR resume_state='planning')
+      AND (state<>'needs_recovery' OR resume_state='planning') OR (state='stopped' AND stop_cleanup_state='pending'))
       AND next_poll_at<=?
     ORDER BY next_poll_at,created_at,id LIMIT 1`);
   const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
@@ -158,6 +158,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const writePull = db.prepare('UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,pull_head_ref=?,updated_at=? WHERE id=?');
   const writeStop = db.prepare(`UPDATE runs SET stop_disposition=?,stop_pull_branch=?,stop_cleanup_state=?,
     stop_cleanup_message=?,updated_at=? WHERE id=?`);
+  const writeCleanup = db.prepare(`UPDATE runs SET stop_cleanup_state=?,stop_cleanup_message=?,updated_at=?
+    WHERE id=? AND state='stopped' AND stop_cleanup_state='pending'`);
   const revisionRows = db.prepare<[string], RevisionRow>('SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision');
   const lastRevision = db.prepare<[string], { last: number | null }>('SELECT max(revision) AS last FROM run_plan_revisions WHERE run_id=?');
   const insertRevision = db.prepare(`INSERT INTO run_plan_revisions (run_id,revision,plan_json,head_sha,outside_files,created_at)
@@ -226,6 +228,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const resumeState = !blocked.includes(to) ? null : blocked.includes(current.state) ? current.resumeState : current.state;
     writeRun.run(to, resumeState, next.attentionCode, next.attentionNote, next.pendingFeedback, Number(next.planCorrectionUsed),
       now(), current.id);
+    if (to === 'stopped' && current.stopCleanupState === 'pending') scheduleRun.run(now(), current.id);
     if (to !== current.state) addActivity(current.id, 'state', stateLabel(to));
   }
 
@@ -337,6 +340,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     recordStop(runId: string, disposition: StopDisposition | null, pullBranch: string | null): void {
       writeStop.run(disposition, pullBranch, disposition === null ? 'succeeded' : 'pending', null, now(), runId);
+    },
+    recordCleanup(runId: string, state: StopCleanupState, message: string | null): void {
+      writeCleanup.run(state, message, now(), runId);
     },
     revisions(runId: string): RevisionRecord[] { return revisionRows.all(runId).map(toRevision); },
     appendRevision: appendRevision.immediate,

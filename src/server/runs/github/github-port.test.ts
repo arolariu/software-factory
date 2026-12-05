@@ -327,6 +327,66 @@ it('marks a draft pull request ready for review', async () => {
   ]);
 });
 
+it('closes a pull request using REST and propagates failures', async () => {
+  const { fetcher, port } = github(Response.json(pull), new Response('', { status: 403 }));
+  await port.closePull(15);
+  await expect(port.closePull(15)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(sent(fetcher)).toEqual([
+    { method: 'PATCH', url: `${repo}/pulls/15`, body: { state: 'closed' } },
+    { method: 'PATCH', url: `${repo}/pulls/15`, body: { state: 'closed' } },
+  ]);
+});
+
+it('converts only a non-draft pull request to draft', async () => {
+  const { fetcher, port } = github(
+    Response.json({ node_id: 'PR_x', draft: false }),
+    Response.json({ data: { convertPullRequestToDraft: { pullRequest: { isDraft: true } } } }),
+    Response.json({ node_id: 'PR_x', draft: true }),
+    new Response('', { status: 404 }),
+  );
+  await port.draftPull(15);
+  await port.draftPull(15);
+  await expect(port.draftPull(15)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/pulls/15` },
+    {
+      method: 'POST', url: `${api}/graphql`,
+      body: {
+        query: expect.stringContaining('convertPullRequestToDraft(input: { pullRequestId: $pullRequestId })'),
+        variables: { pullRequestId: 'PR_x' },
+      },
+    },
+    { method: 'GET', url: `${repo}/pulls/15` },
+    { method: 'GET', url: `${repo}/pulls/15` },
+  ]);
+});
+
+it('checks a live branch ref and deletes it with encoded paths', async () => {
+  const { fetcher, port } = github(
+    Response.json({ ref: 'refs/heads/copilot/fix#1' }), new Response('', { status: 404 }),
+    new Response('', { status: 410 }), new Response('', { status: 403 }),
+    new Response(null, { status: 204 }), new Response('', { status: 404 }),
+  );
+  await expect(port.branchExists('copilot/fix#1')).resolves.toBe(true);
+  await expect(port.branchExists('copilot/fix#1')).resolves.toBe(false);
+  await expect(port.branchExists('gone')).resolves.toBe(false);
+  await expect(port.branchExists('private')).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await port.deleteBranch('copilot/fix#1');
+  await expect(port.deleteBranch('gone')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  for (const invalid of ['', '.', '..']) {
+    await expect(port.branchExists(invalid)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(port.deleteBranch(invalid)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/git/ref/heads/copilot%2Ffix%231` },
+    { method: 'GET', url: `${repo}/git/ref/heads/copilot%2Ffix%231` },
+    { method: 'GET', url: `${repo}/git/ref/heads/gone` },
+    { method: 'GET', url: `${repo}/git/ref/heads/private` },
+    { method: 'DELETE', url: `${repo}/git/refs/heads/copilot%2Ffix%231` },
+    { method: 'DELETE', url: `${repo}/git/refs/heads/gone` },
+  ]);
+});
+
 it('reads a file at a commit', async () => {
   const text = '# Plan — pagination\n\n```json\n{ "summary": "Encode the cursor, then document large imports." }\n```\n';
   // GitHub wraps the base64 content at 60 characters.

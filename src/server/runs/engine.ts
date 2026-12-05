@@ -19,6 +19,7 @@ import {
   type RunAccess, type RunPorts, type RunRecord, type RunState, type WorkMode,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
+import { cleanupStoppedRun } from './stop-cleanup.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -279,6 +280,10 @@ export function createRunEngine(deps: {
   }
 
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
+    if (due.state === 'stopped' && due.stopCleanupState === 'pending') {
+      await cleanupStoppedRun({ run: due, store, effects, access, now, signal });
+      return;
+    }
     store.schedule(due.id, now() + cadence(due));
     try {
       const opened = await open(due, signal);

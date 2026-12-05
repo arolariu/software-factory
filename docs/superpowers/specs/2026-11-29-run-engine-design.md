@@ -103,6 +103,8 @@ Elsewhere a retry answers `409 STATE_CONFLICT`; where "Not offered", `409 ACTION
 
 ### Stop
 
+The proposed [stop-disposition decision](../../plans/issue-57/adr.md) amends the pull-request behavior below: a manual stop names an owner-selected disposition, and separate reconciled cleanup effects run only after the durable state reaches `stopped`. Cleanup failures do not change the run state. Pending dispositions from before explicit selection are not executed on upgrade.
+
 Stop always works and never closes issues or pull requests. In one transaction the request is stored, the run becomes `stopping` with `resume_state` cleared, reserved effects that haven't started fail (`RUN_STOPPED`), and open run-scoped Needs you items close (questions by `question.closed`, `run_stopped`), so nothing asks the owner for an action that would now be refused. Then:
 
 1. No platform call starts except reads and the stop's own effects (R68); in-flight effects settle by their answer or a recheck.

@@ -286,6 +286,22 @@ it('reads and records the live branch for a legacy Abandon stop', async () => {
   });
 });
 
+it('does not snapshot a legacy pull request branch from another repository', async () => {
+  const world = fixture();
+  const { runs, ports, db, clock } = world;
+  const runId = factoryRun(world);
+  const opened = ports.copilot.openPull({ closes: 42, files: {} });
+  const pull = ports.state.pulls[0]!;
+  pull.headRepoId = 'different-repository';
+  createRunStore(db, () => clock.now).setPull(runId, {
+    number: opened.pullNumber, url: pull.url, headSha: pull.headSha,
+  });
+  await runs.port.stop(alice, runId, { requestId: 'stop-foreign', confirmed: true, disposition: 'abandon' });
+  expect(await runs.port.detail(alice, runId)).toMatchObject({
+    run: { state: 'stopping' }, stop: { disposition: 'abandon', pullBranch: null },
+  });
+});
+
 // Acceptance: an account with models from only one family.
 it('offers a reviewer of the same family when the account enables no other, but starts no factory-managed run', async () => {
   const world = fixture();

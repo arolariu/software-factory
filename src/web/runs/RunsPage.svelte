@@ -16,6 +16,8 @@
   import { plural, scopeContextLabel } from '../work/scope-sync.js';
   import PiecesBar from './PiecesBar.svelte';
   import { stopRun } from './run-api.js';
+  import StopDialog from './StopDialog.svelte';
+  import type { ApiDto } from '../../shared/api/schemas.js';
 
   type SortKey = 'progress' | 'updated' | 'credits' | 'newest';
   const shell = useShell();
@@ -40,6 +42,7 @@
     'Runs could not be loaded. Try again.',
     { pollMs: 30_000 },
   );
+  const selectedHasPull = $derived(loader.data?.runs.some((run) => selectedIds.has(run.runId) && run.pull !== null) ?? false);
 
   const context = $derived.by(() => {
     const uncheckedCount = loader.data ? loader.data.unchecked.length : 0;
@@ -123,24 +126,27 @@
     return runStatus(run.state);
   }
 
-  async function stopSelected() {
-    const targets = [...selectedIds];
+  async function stopSelected(disposition: ApiDto<'stopRun'>['disposition']) {
+    const targets = [...selectedIds].flatMap((runId) => {
+      const run = loader.data?.runs.find((item) => item.runId === runId);
+      return run ? [{ runId, hasPull: run.pull !== null }] : [];
+    });
     if (targets.length === 0 || stopping) return;
     stopping = true;
     bulkNote = '';
     let stoppedCount = 0;
     let failedCount = 0;
-    for (const runId of targets) {
+    for (const { runId, hasPull } of targets) {
       try {
-        const hasPull = loader.data?.runs.find((run) => run.runId === runId)?.pull != null;
         await stopRun(runId, {
-          requestId: crypto.randomUUID(), confirmed: true, disposition: hasPull ? 'draft' : null,
+          requestId: crypto.randomUUID(), confirmed: true, disposition: hasPull ? disposition : null,
         }, loader.signal);
         stoppedCount += 1;
         selectedIds.delete(runId);
       } catch {
         failedCount += 1;
       }
+
     }
     stopping = false;
     confirmingStop = false;
@@ -149,6 +155,10 @@
       : `Stopping ${stoppedCount} runs; ${failedCount} could not be stopped.`;
     await loader.load();
     shell.refreshSummary?.();
+  }
+
+  function openStopSelected() {
+    confirmingStop = true;
   }
 </script>
 
@@ -247,25 +257,15 @@
 
     {#if selectedIds.size > 0}
       <div class="sheet bulk-bar" role="region" aria-label="Bulk run actions">
-        {#if confirmingStop}
-          <p class="confirm-copy">
-            {`Stop ${plural(selectedIds.size, 'run', 'runs')}? Software Factory will post no further requests to Copilot and leave existing pull requests open.`}
-          </p>
-          <div class="bulk-actions">
-            <button type="button" onclick={() => { confirmingStop = false; }} disabled={stopping}>Cancel</button>
-            <button type="button" class="danger-solid" onclick={() => void stopSelected()} disabled={stopping}>
-              {stopping ? 'Stopping…' : `Confirm stop (${selectedIds.size})`}
-            </button>
-          </div>
-        {:else}
           <span data-numeric><strong>{selectedIds.size}</strong> selected</span>
           <div class="bulk-actions">
-            <button type="button" class="quiet-action" onclick={() => selectedIds.clear()}>Clear</button>
-            <button type="button" class="danger-action" onclick={() => { confirmingStop = true; }}>Stop runs</button>
+            <button type="button" class="quiet-action" onclick={() => selectedIds.clear()} disabled={stopping}>Clear</button>
+            <button type="button" class="danger-action" onclick={openStopSelected} disabled={stopping}>Stop runs</button>
           </div>
-        {/if}
       </div>
     {/if}
+    <StopDialog bind:open={confirmingStop} count={selectedIds.size} hasPull={selectedHasPull}
+      onconfirm={(disposition) => void stopSelected(disposition)} />
 
     {#if activeGroups.length === 0 && groups.finished.length === 0}
       <div class="sheet state-panel">

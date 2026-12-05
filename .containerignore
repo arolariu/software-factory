@@ -57,6 +57,7 @@ src/server/persistence/**
 !src/server/persistence/013-run-merge-effect.sql
 !src/server/persistence/014-piece-retry-guidance-and-skip.sql
 !src/server/persistence/20261204192000-runs-stop-disposition.sql
+!src/server/persistence/20261205221500-runs-stop-cleanup-effects.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -191,6 +192,7 @@ src/server/runs/**
 !src/server/runs/effects-runner.ts
 !src/server/runs/effects-runner.test.ts
 !src/server/runs/engine.ts
+!src/server/runs/stop-cleanup.ts
 !src/server/runs/engine.test.ts
 !src/server/runs/fake-ports.ts
 !src/server/runs/fake-ports.test.ts
@@ -361,6 +363,8 @@ src/web/runs/**
 !src/web/runs/RunLaunch.test.ts
 !src/web/runs/RunView.svelte
 !src/web/runs/RunView.test.ts
+!src/web/runs/StopDialog.svelte
+!src/web/runs/StopDialog.test.ts
 !src/web/runs/ActiveRuns.svelte
 !src/web/runs/ActiveRuns.test.ts
 !src/web/runs/control-room-client.ts

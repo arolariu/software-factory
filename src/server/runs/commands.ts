@@ -193,9 +193,14 @@ export function createRunCommands(deps: {
         throw new ApiFailure('INVALID_REQUEST');
       }
       if (run.state === 'stopping' || isTerminal(run.state)) throw new ApiFailure('ACTION_UNAVAILABLE');
-      const branch = run.pull?.headRef ?? (
-        input.disposition === 'abandon' ? await pullBranch?.(run) ?? null : null
-      );
+      let branch = run.pull?.headRef ?? null;
+      if (branch === null && input.disposition === 'abandon') {
+        try {
+          branch = await pullBranch?.(run) ?? null;
+        } catch {
+          branch = null;
+        }
+      }
       return store.atomic(() => {
         const run = owned(requester, runId);
         const receipt = store.receipt(requester.id, input.requestId, 'stop', signed);

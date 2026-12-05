@@ -13,8 +13,8 @@ sequenceDiagram
   participant Upstream as Platform or runner
 
   Note over Owner,Upstream: (1) The owner stops a run
-  Owner->>Portal: Stop run, confirmed
-  Portal->>Engine: stop with a request id
+  Owner->>Portal: Choose a pull-request disposition and confirm stop
+  Portal->>Engine: stop with a request id and disposition
   critical One transaction
     Engine->>Engine: store the request, state stopping, append run.state_changed
     Engine->>Ledger: reserved effects that have not started fail with RUN_STOPPED
@@ -38,6 +38,12 @@ sequenceDiagram
   Engine->>Ledger: one last recheck of uncertain effects, the rest become abandoned
   Engine->>Engine: state stopped, append run.state_changed, commit
   Engine-->>Portal: run.state_changed, after the commit
+  opt Owner selected pull-request cleanup
+    Engine->>Ledger: reserve a separate effect for each cleanup write
+    Ledger->>Upstream: read live state, close or draft PR, optionally delete branch
+    Ledger->>Upstream: confirm each write by a live read
+    Ledger->>Engine: cleanup result or uncertain outcome; run remains stopped
+  end
 
   Note over Owner,Upstream: (2) The factory crashes during a write and restarts
   Adapter->>Ledger: effect post_comment, subject fix:1
@@ -86,7 +92,8 @@ Every step is planned: PR #13 built reserve, claim and confirm for `main`'s task
 
 ## Notes
 
-- **Stop** never closes issues or pull requests, and works from every non-terminal state. A second Stop returns the first one's receipt. From `stopping` on, the run makes no platform call except reads and the stop's own effects (PR #22's R68).
+- **Stop** never closes issues. With a pull request, the owner selects Abandon, Mark as draft or Close only; only after the run is stopped does the factory perform the selected cleanup through separate effects. A cleanup failure leaves the run stopped. The same stop request replays its receipt. From `stopping` on, the run makes no platform call except reads and the stop's own effects.
+- **Legacy cleanup intent.** Pending dispositions recorded before explicit selection was available are marked failed on upgrade, rather than treated as authorization for platform writes.
 - **Needs you closes at once.** Run-scoped items close in the stop's transaction, before the sessions end, so the owner is never offered an action that would be refused.
 - **Bounds.** A GitHub-managed run stays `stopping` while GitHub reports a live task; without a cancel API (ADR 0012's spike) the run page links the task, and GitHub's own task limit ends it. A BYOC lease that lapses (3 minutes without a heartbeat) counts as ended, because it gets no token and can't push. After 5 minutes the run page says what it still waits for.
 - **Abandoned.** An effect still unknown after the last recheck keeps an unknown outcome as `abandoned`; the stopped run lists it as "may have been posted" ([M6](m6-effect-ledger-entry.md)).

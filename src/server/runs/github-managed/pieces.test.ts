@@ -175,7 +175,8 @@ it('asks for a review once the implement session changed files', async () => {
   const { run, tick, current, piece, rounds, row, head, posted, implemented } = fixture();
   await implemented();
   expect(piece()).toMatchObject({ state: 'in_review', blocker: null });
-  expect(current().pull).toEqual({ number: 43, url: 'https://github.com/org/repo/pull/43', headSha: head() });
+  expect(current().pull).toEqual({ number: 43, url: 'https://github.com/org/repo/pull/43', headSha: head(),
+    headRef: 'copilot/pull-43' });
   expect(row('implementer')).toBeUndefined();
   await tick();
   const subject = 'mention:review:a:1';

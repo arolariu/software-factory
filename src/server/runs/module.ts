@@ -56,7 +56,8 @@ export function createRuns(deps: {
       if (run.pull.headRef) return run.pull.headRef;
       try {
         const github = access.openRepository ? await access.openRepository(run) : (await access.open(run)).github;
-        return (await github.pull(run.pull.number))?.headRef ?? null;
+        const pull = await github.pull(run.pull.number);
+        return pull?.headRepoId === run.providerRepoId ? pull.headRef : null;
       } catch (error) {
         if (error instanceof RunAccessLost) throw new ApiFailure('ACTION_UNAVAILABLE');
         throw error;

@@ -86,6 +86,27 @@ it('keeps a single Copilot assignee with the assignment it was given last', asyn
   expect(state.issues[0]).toMatchObject({ assigneeLogins: ['bob'], assignment: null });
 });
 
+it('simulates stop cleanup and its lost-response faults', async () => {
+  const { github, state, copilot, fault, calls } = createFakePorts();
+  const { pullNumber } = copilot.openPull({ closes: 42, files: {} });
+  const branch = `copilot/pull-${pullNumber}`;
+  await expect(github.branchExists(branch)).resolves.toBe(true);
+  await github.markReadyForReview(pullNumber);
+  fault('github.draftPull', 'lose');
+  await expect(github.draftPull(pullNumber)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(github.pull(pullNumber)).resolves.toMatchObject({ draft: true });
+  await github.closePull(pullNumber);
+  await expect(github.pull(pullNumber)).resolves.toMatchObject({ state: 'closed' });
+  fault('github.deleteBranch', 'lose');
+  await expect(github.deleteBranch(branch)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(github.branchExists(branch)).resolves.toBe(false);
+  await expect(github.deleteBranch(branch)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(github.closePull(999)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(github.draftPull(999)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(state.branches.has('main')).toBe(true);
+  expect(calls).toContain('github.deleteBranch');
+});
+
 it("holds a hung call until the call's signal, or else the state's signal, aborts", async () => {
   const { github, sessions, state, fault } = createFakePorts();
   fault('sessions.readTurn', 'hang');

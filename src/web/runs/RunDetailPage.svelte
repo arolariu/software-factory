@@ -13,6 +13,8 @@
   import { mergeReasonText, pullStatus, reasonText, workModeText } from './labels.js';
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
+  import StopDialog from './StopDialog.svelte';
+  import type { ApiDto } from '../../shared/api/schemas.js';
   import {
     activePieceProgress, availableDocs, buildStations, checkBadgeFamily, groupPullChecks, livePullDocText,
     mergeabilityText, mergeHeadSha, mergeSummaryText, pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats,
@@ -47,7 +49,8 @@
   let feedback = $state('');
   let retryGuidanceByPiece = $state<Record<string, string>>({});
   let confirmingSkipPieceId = $state<string | null>(null);
-  let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
+  let confirming = $state<'reject' | 'merge' | null>(null);
+  let confirmingStop = $state(false);
   let confirmMergeSha = $state('');
   const pullReads = requestVersion();
 
@@ -160,10 +163,14 @@
       `Retrying review of piece ${piece.ordinal}.`);
   }
 
-  function confirmStop() {
+  function confirmStop(disposition: ApiDto<'stopRun'>['disposition']) {
     void send(() => stopRun(runId, {
-      requestId: crypto.randomUUID(), confirmed: true, disposition: loader.data?.pull ? 'draft' : null,
+      requestId: crypto.randomUUID(), confirmed: true, disposition,
     }, loader.signal), 'Stopping the run.');
+  }
+
+  function openStop() {
+    confirmingStop = true;
   }
 
   function checkGitHubNow() {
@@ -199,7 +206,8 @@
 
   onMount(() => {
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && loader.data && !terminal.has(loader.data.run.state)) {
+      if (document.visibilityState === 'visible' && loader.data
+        && (!terminal.has(loader.data.run.state) || loader.data.stop?.cleanup.state === 'pending')) {
         void loader.load();
       }
     }, pollMs);
@@ -287,23 +295,22 @@
         </a>
         <button type="button" onclick={checkGitHubNow} disabled={busy}>Check GitHub status</button>
         {#if detail.actions.stop.available}
-          <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
+          <button type="button" class="danger-action" onclick={openStop} disabled={busy}>Stop run</button>
         {/if}
       </div>
     </header>
 
-    {#if confirming === 'stop'}
-      <div class="sheet confirm-banner" role="alertdialog" aria-label="Confirm stopping run">
-        <p><strong>Stop this run?</strong> Software Factory posts no further requests to Copilot, waits for any active session to finish, and leaves the pull request open.</p>
-        <div class="inline-actions">
-          <button type="button" onclick={() => { confirming = null; }} disabled={busy}>Cancel</button>
-          <button type="button" class="danger-solid" onclick={confirmStop} disabled={busy}>Stop run</button>
-        </div>
-      </div>
-    {/if}
+    <StopDialog bind:open={confirmingStop} hasPull={detail.pull !== null} draft={livePull?.draft ?? false} merged={livePull?.merged ?? false}
+      closed={livePull?.state === 'closed'} onconfirm={confirmStop} />
 
     {#if notice}<p class="sheet notice" role="status">{notice}</p>{/if}
     {#if problem}<p class="sheet notice" role="alert">{problem}</p>{/if}
+    {#if detail.stop}
+      <p class="sheet notice" role="status">
+        {detail.stop.cleanup.state === 'pending' ? 'Pull request cleanup is pending.' : detail.stop.cleanup.state === 'succeeded' ? 'Pull request cleanup completed.' : 'Pull request cleanup failed.'}
+        {detail.stop.cleanup.message ?? ''}
+      </p>
+    {/if}
 
     <ol class="sheet station-strip" aria-label="Run stages">
       {#each stations as station (station.id)}
@@ -493,7 +500,7 @@
                 {:else if item.type === 'reconnect'}
                   <a class="control-link" href="/settings/repository">Reconnect</a>
                 {:else if item.type === 'pull_closed' && detail.actions.stop.available}
-                  <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
+                  <button type="button" class="danger-action" onclick={openStop} disabled={busy}>Stop run</button>
                 {/if}
               </div>
             </article>
@@ -975,17 +982,6 @@
   .cap { text-transform: capitalize; }
   .inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 
-  .confirm-banner {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
-    background: var(--red-fill);
-    border-color: var(--red-ink);
-  }
-  .confirm-banner p { margin: 0; max-inline-size: 68ch; }
   .danger-solid { border-color: var(--red-ink); background: var(--red-ink); color: var(--surface); }
 
   .station-strip {
