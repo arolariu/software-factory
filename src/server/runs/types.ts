@@ -17,7 +17,8 @@ export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_f
 export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
-  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready', 'merge_pull'] as const;
+  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'request_copilot_review',
+  'mark_ready', 'merge_pull'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
 export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
@@ -70,6 +71,9 @@ export interface RoundRecord {
   runId: string; pieceId: string; attempt: number; headSha: string; reviewerSession: string;
   state: 'reviewing' | 'posted' | 'followed_up' | 'concluded' | 'discarded' | 'failed'; counted: boolean;
   verdict: Verdict | null; commentId: string | null; followUpRef: string | null; createdAt: number; updatedAt: number;
+  apiReviewStatus: 'pending' | 'completed' | 'skipped' | null; apiReviewHeadSha: string | null;
+  apiReviewProviderRef: string | null; apiReviewRequestedAt: number | null; apiReviewCompletedAt: number | null;
+  apiReviewReason: string | null; apiReviewFindingCount: number | null;
 }
 export interface EffectRecord {
   id: string; runId: string; pieceId: string | null; kind: EffectKind; subject: string; state: EffectState;
@@ -118,6 +122,18 @@ export type TurnRead =
   | { status: 'pending'; activity: ActivityEvent[] }
   | { status: 'ended'; text: string; activity: ActivityEvent[]; usage: SessionUsage | null };
 
+export type CopilotReviewProblem = 'ACTOR_FLAGGED' | 'ACCESS_DENIED' | 'RATE_LIMITED' | 'NOT_ELIGIBLE'
+  | 'NO_QUOTA' | 'UNAVAILABLE' | 'PROVIDER_ERROR' | 'MALFORMED';
+export type CopilotReviewRequestResult =
+  | { status: 'pending'; providerRef: string }
+  | { status: 'already_pending'; providerRef: 'pending' }
+  | { status: 'retry'; reason: 'RATE_LIMITED' | 'PROVIDER_ERROR'; retryAfter?: number }
+  | { status: 'skipped'; reason: Exclude<CopilotReviewProblem, 'RATE_LIMITED' | 'PROVIDER_ERROR'> | 'PROVIDER_ERROR' };
+export type CopilotReviewObservation =
+  | { status: 'absent' | 'pending'; headSha: string; providerRef: string | null }
+  | { status: 'completed'; headSha: string; providerRef: string; findings: Finding[] }
+  | { status: 'skipped'; reason: CopilotReviewProblem };
+
 // Adapters throw ApiFailure (src/server/http/problems.ts); lookups return null on 404/410.
 export interface GitHubPort {
   viewer(): Promise<{ login: string; id: string }>;
@@ -135,6 +151,9 @@ export interface GitHubPort {
   assignCopilot(issueNumber: number, assignment: { baseBranch: string; instructions: string; model: string }): Promise<void>;
   unassignCopilot(issueNumber: number): Promise<void>;
   copilotAssignable(): Promise<boolean>;
+  requestCopilotReview(input: { pullNumber: number }): Promise<CopilotReviewRequestResult>;
+  observeCopilotReview(input: { pullNumber: number; headSha: string; providerRef: string | null }):
+    Promise<CopilotReviewObservation>;
   pull(pullNumber: number): Promise<PullInfo | null>;
   pullFiles(pullNumber: number): Promise<{ files: PullFile[]; complete: boolean }>;
   closingIssueNumbers(pullNumber: number): Promise<number[]>;

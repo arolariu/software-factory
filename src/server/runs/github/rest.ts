@@ -9,7 +9,8 @@ export type ApiVersion = '2022-11-28' | '2026-03-10';
 export type Query = Record<string, string | number | readonly (string | number)[]>;
 export interface GitHubRest {
   request<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string,
-    options?: { body?: unknown; query?: Query; apiVersion?: ApiVersion }): Promise<{ status: number; data: T; link: string | null }>;
+    options?: { body?: unknown; query?: Query; apiVersion?: ApiVersion; acceptedStatuses?: readonly number[] }):
+    Promise<{ status: number; data: T; link: string | null; retryAfter?: number }>;
   paginate<T>(path: string, options: { query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string }):
     Promise<{ items: T[]; complete: boolean }>;   // key = array property of an object page (e.g. 'check_runs')
   graphql<T>(query: string, variables: Record<string, unknown>): Promise<T>;
@@ -119,7 +120,8 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
     if (slot > current) await sleep(slot - current);
   }
 
-  async function send(method: Method, url: URL, body: unknown, apiVersion: ApiVersion = '2022-11-28') {
+  async function send(method: Method, url: URL, body: unknown, apiVersion: ApiVersion = '2022-11-28',
+    acceptedStatuses: readonly number[] = []) {
     let response: Response;
     try {
       response = await fetcher(url.href, {
@@ -133,22 +135,32 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
     } catch {
       throw invalid();
     }
-    if (!response.ok) throw await failure(response, now());
+    if (!response.ok) {
+      if (!acceptedStatuses.includes(response.status)) throw await failure(response, now());
+      if (response.status === 403) {
+        const classified = await failure(response.clone(), now());
+        if (classified.code === 'RATE_LIMITED') throw classified;
+      }
+    }
     try {
       const text = await response.text();
-      return { status: response.status, headers: response.headers, data: text === '' ? null : JSON.parse(text) as unknown };
+      return {
+        status: response.status, headers: response.headers, data: text === '' ? null : JSON.parse(text) as unknown,
+        ...(response.ok ? {} : { retryAfter: retryAfter(response.headers, now()) }),
+      };
     } catch {
       throw invalid();
     }
   }
 
   return {
-    async request<T>(method: Method, path: string, { body, query, apiVersion }: {
+    async request<T>(method: Method, path: string, { body, query, apiVersion, acceptedStatuses }: {
       body?: unknown; query?: Query; apiVersion?: ApiVersion;
+      acceptedStatuses?: readonly number[];
     } = {}) {
       if (method !== 'GET') await spaceWrite();
-      const { status, headers, data } = await send(method, address(path, query), body, apiVersion);
-      return { status, data: data as T, link: headers.get('link') };
+      const { status, headers, data, retryAfter } = await send(method, address(path, query), body, apiVersion, acceptedStatuses);
+      return { status, data: data as T, link: headers.get('link'), ...(retryAfter === undefined ? {} : { retryAfter }) };
     },
     async paginate<T>(path: string, { query, apiVersion, maxPages, key }: {
       query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string;
