@@ -50,6 +50,7 @@ const targetDefinitions = new Map([
       copilotPackage: '@github/copilot-sdk-linux-x64',
       koffiPackage: '@koromix/koffi-linux-x64',
       bundle: 'appimage',
+      libc: 'glibc',
       copilotExecutables: [
         'prebuilds/linux-x64/copilot-runtime',
         'ripgrep/bin/linux-x64/rg',
@@ -343,6 +344,7 @@ function validateForbidden(root, tree) {
     const name = parts.at(-1).toLowerCase();
     if (
       /^\.env(?:rc)?(?:\.|$)/i.test(name)
+      || /^npm-debug\.log(?:\..+)?$/i.test(name)
       || forbiddenFileNames.has(name)
       || forbiddenSuffix.test(relative)
       || developmentFile.test(relative)
@@ -477,6 +479,38 @@ function parentLockPackage(packagePath) {
   return segments.slice(0, moduleIndex).join('/');
 }
 
+function packagePlatformConstraints(metadata, context) {
+  const constraints = {};
+  for (const field of ['os', 'cpu', 'libc']) {
+    const values = metadata[field];
+    if (values === undefined) continue;
+    if (
+      !Array.isArray(values)
+      || values.length === 0
+      || values.some((value) => typeof value !== 'string' || value.length === 0)
+    ) {
+      fail(`${context} ${field} values are invalid`);
+    }
+    constraints[field] = sorted(values);
+  }
+  return constraints;
+}
+
+function packageOptionalDependencies(metadata, context) {
+  const values = metadata.optionalDependencies ?? {};
+  if (
+    typeof values !== 'object'
+    || values === null
+    || Array.isArray(values)
+    || Object.values(values).some((value) => typeof value !== 'string')
+  ) {
+    fail(`${context} optionalDependencies are invalid`);
+  }
+  return Object.fromEntries(sorted(Object.keys(values)).map((name) => (
+    [name, values[name]]
+  )));
+}
+
 function resolveLockPackage(packages, fromPackage, name) {
   let current = fromPackage;
   for (;;) {
@@ -488,17 +522,25 @@ function resolveLockPackage(packages, fromPackage, name) {
 }
 
 function supportsTarget(metadata, definition) {
-  for (const [field, actual] of [['os', definition.platform], ['cpu', definition.arch]]) {
+  for (const [field, actual] of [
+    ['os', definition.platform],
+    ['cpu', definition.arch],
+    ['libc', definition.libc],
+  ]) {
     const values = metadata[field];
     if (values === undefined) continue;
-    if (!Array.isArray(values) || values.some((value) => typeof value !== 'string')) {
+    if (
+      !Array.isArray(values)
+      || values.length === 0
+      || values.some((value) => typeof value !== 'string' || value.length === 0)
+    ) {
       fail(`package-lock ${field} values are invalid`);
     }
     const positives = values.filter((value) => !value.startsWith('!'));
     const negatives = values.filter((value) => value.startsWith('!'))
       .map((value) => value.slice(1));
     if (
-      (positives.length > 0 && !positives.includes(actual))
+      (positives.length > 0 && (actual === undefined || !positives.includes(actual)))
       || negatives.includes(actual)
     ) {
       return false;
@@ -529,6 +571,11 @@ function productionInventoryFromLock(lockFile, rootPackage, definition) {
     rootPackage.dependencies,
     'package-lock production dependencies',
   );
+  compareJsonObjects(
+    rootLock.optionalDependencies,
+    rootPackage.optionalDependencies,
+    'package-lock optional production dependencies',
+  );
   if (rootLock.name !== rootPackage.name || rootLock.version !== rootPackage.version) {
     fail('package-lock root package metadata does not match package.json');
   }
@@ -537,8 +584,7 @@ function productionInventoryFromLock(lockFile, rootPackage, definition) {
   const enqueue = (fromPackage, dependency, optional = false) => {
     const packagePath = resolveLockPackage(lock.packages, fromPackage, dependency);
     if (!packagePath) {
-      if (!optional) fail(`package-lock is missing production dependency ${dependency}`);
-      return;
+      fail(`package-lock is missing production dependency ${dependency}`);
     }
     const metadata = lock.packages[packagePath];
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
@@ -559,6 +605,9 @@ function productionInventoryFromLock(lockFile, rootPackage, definition) {
   for (const dependency of Object.keys(rootLock.dependencies ?? {})) {
     enqueue('', dependency);
   }
+  for (const dependency of Object.keys(rootLock.optionalDependencies ?? {})) {
+    enqueue('', dependency, true);
+  }
   while (pending.length > 0) {
     const packagePath = pending.pop();
     if (inventory.has(packagePath)) continue;
@@ -567,6 +616,15 @@ function productionInventoryFromLock(lockFile, rootPackage, definition) {
       path: packagePath,
       name: lockPackageName(packagePath, metadata),
       version: metadata.version,
+      ...packagePlatformConstraints(metadata, `package-lock ${packagePath}`),
+      ...(Object.keys(metadata.optionalDependencies ?? {}).length > 0
+        ? {
+          optionalDependencies: packageOptionalDependencies(
+            metadata,
+            `package-lock ${packagePath}`,
+          ),
+        }
+        : {}),
     });
     for (const dependency of Object.keys(metadata.dependencies ?? {})) {
       enqueue(packagePath, dependency);
@@ -599,11 +657,35 @@ function parseManifestInventory(value) {
       || typeof item.version !== 'string'
       || !item.path.startsWith('node_modules/')
       || seen.has(item.path)
+      || sorted(Object.keys(item)).some((key) => (
+        ![
+          'path',
+          'name',
+          'version',
+          'os',
+          'cpu',
+          'libc',
+          'optionalDependencies',
+        ].includes(key)
+      ))
     ) {
       fail('Runtime production package inventory is invalid');
     }
     seen.add(item.path);
-    return { path: item.path, name: item.name, version: item.version };
+    return {
+      path: item.path,
+      name: item.name,
+      version: item.version,
+      ...packagePlatformConstraints(item, `runtime inventory ${item.path}`),
+      ...(item.optionalDependencies !== undefined
+        ? {
+          optionalDependencies: packageOptionalDependencies(
+            item,
+            `runtime inventory ${item.path}`,
+          ),
+        }
+        : {}),
+    };
   });
   if (JSON.stringify(inventory) !== JSON.stringify(sorted(inventory.map((item) => item.path)).map(
     (packagePath) => inventory.find((item) => item.path === packagePath),
@@ -619,12 +701,20 @@ function validateProductionPackages(root, authoritativeInventory) {
     'package.json',
   );
   const dependencies = packageJson.dependencies ?? {};
+  const optionalDependencies = packageJson.optionalDependencies ?? {};
   if (
     typeof dependencies !== 'object'
     || dependencies === null
     || Array.isArray(dependencies)
   ) {
     fail('Root production dependencies are invalid');
+  }
+  if (
+    typeof optionalDependencies !== 'object'
+    || optionalDependencies === null
+    || Array.isArray(optionalDependencies)
+  ) {
+    fail('Root optional production dependencies are invalid');
   }
   const packages = enumeratePackages(root);
   const expected = new Map(
@@ -648,6 +738,31 @@ function validateProductionPackages(root, authoritativeInventory) {
       fail(
         `installed package version mismatch for ${item.name}: expected ${lockItem.version}, found ${item.version}`,
       );
+    }
+    const installedConstraints = packagePlatformConstraints(
+      item.metadata,
+      `installed package ${item.path}`,
+    );
+    const lockConstraints = packagePlatformConstraints(
+      lockItem,
+      `runtime inventory ${item.path}`,
+    );
+    if (JSON.stringify(installedConstraints) !== JSON.stringify(lockConstraints)) {
+      fail(`installed package platform constraints mismatch at ${item.path}`);
+    }
+    const installedOptionalDependencies = packageOptionalDependencies(
+      item.metadata,
+      `installed package ${item.path}`,
+    );
+    const lockOptionalDependencies = packageOptionalDependencies(
+      lockItem,
+      `runtime inventory ${item.path}`,
+    );
+    if (
+      JSON.stringify(installedOptionalDependencies)
+        !== JSON.stringify(lockOptionalDependencies)
+    ) {
+      fail(`installed package optional dependencies mismatch at ${item.path}`);
     }
   }
   for (const lockItem of authoritativeInventory) {
@@ -1002,9 +1117,18 @@ function scanSecrets(root, tree) {
     /\bAIza[0-9A-Za-z_-]{30,}\b/,
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   ];
-  const genericAssignment = /\b(client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["']?\s*(?::|=)\s*(?:"([^"\r\n]{12,})"|'([^'\r\n]{12,})'|([A-Za-z0-9+/=_.:@%?&$#!\\-]{12,}))/gi;
+  const genericAssignment = /\b((?:[A-Za-z_$][A-Za-z0-9_$]*)?(?:password|passwd|pwd|passphrase|token|authorization)|auth(?:orization)?[_ -]?header|client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["'`]?[^\r\n:=]{0,8}(?::|=)\s*(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|`([^`\r\n]{8,})`|([A-Za-z0-9+/=_.:@%?&$#!\\-]{8,}))/gi;
   const connectionSecret = /(?:DefaultEndpointsProtocol|AccountName|EndpointSuffix|Server|Data Source|Endpoint)\s*=[^;\r\n]*;[\s\S]{0,512}?(?:AccountKey|SharedAccessKey|Password)\s*=\s*([A-Za-z0-9+/=_.:@%?&$#!-]{8,})/gi;
-  const placeholder = /^(?:changeme|placeholder|redacted|replace[-_ ]?me|not[-_ ]?a[-_ ]?(?:real[-_ ]?)?secret|your[-_ ]|example|sample|dummy|test[-_ ]|process\.env(?:\.|\[)|import\.meta\.env|undefined|null|\$\{|<[^>]+>)|\s(?:for|if|when|the|a|an)\s/i;
+  const placeholder = /(?:^|[-_.])(changeme|placeholder|redacted|replace[-_ ]?me|not[-_ ]?a[-_ ]?(?:real[-_ ]?)?secret|your[-_ ]|example|sample|dummy|mock|fake|test[-_ ](?:key|token|secret)?)(?:$|[-_.])|\b(?:process\.env(?:\.|\[)|import\.meta\.env|configured|undefined|null|input|value|source|provider)\b|\$\{|\{\{|<[^>]+>|\x24\x7b/i;
+  const scannerExample = (text, match) => {
+    const lineStart = text.lastIndexOf('\n', match.index) + 1;
+    const lineEnd = text.indexOf('\n', match.index);
+    const line = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
+    return (
+      /scanner|credential[-_ ]?scan|secret[-_ ]?scan/i.test(line)
+      && /example|fixture|pattern|sample|demonstrat/i.test(line)
+    );
+  };
   const scanText = (text, relative) => {
     if (credentialPatterns.some((pattern) => pattern.test(text))) {
       fail(`credential-like content in ${relative}`);
@@ -1013,9 +1137,9 @@ function scanSecrets(root, tree) {
     for (;;) {
       const match = genericAssignment.exec(text);
       if (!match) break;
-      const value = (match[2] ?? match[3] ?? match[4]).trim();
+      const value = (match[2] ?? match[3] ?? match[4] ?? match[5]).trim();
       const key = match[1].replaceAll(/[^a-z]/gi, '').toLowerCase();
-      const bareExpression = match[4] !== undefined
+      const bareExpression = match[5] !== undefined
         && (
           (key === 'secret' && match[1] !== match[1].toUpperCase())
           || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
@@ -1026,16 +1150,19 @@ function scanSecrets(root, tree) {
           && /\d/.test(value)
           && (/[A-Z]/.test(value) || /[^A-Za-z0-9]/.test(value))
         );
+      const authorizationCredential = key.includes('authorization')
+        && /^(?:Basic|Bearer)\s+\S{8,}$/i.test(value);
       const connectionCredential = !key.includes('connection')
         || /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]+@/.test(value)
         || /(?:password|pwd|accountkey|sharedaccesskey|accesstoken|api[_-]?key|secret)[=:][^;\s&]+/i.test(value);
       if (
         !bareExpression
         && plausibleCredential
-        && connectionCredential
+        && (authorizationCredential || connectionCredential)
         && (
-        (!/\s/.test(value) || key.includes('connection'))
+        (!/\s/.test(value) || key.includes('connection') || authorizationCredential)
         && !placeholder.test(value)
+        && !scannerExample(text, match)
         && value.length >= 12
         )
       ) {
@@ -1057,8 +1184,12 @@ function scanSecrets(root, tree) {
     const representations = new Set([
       bytes.toString('utf8'),
       bytes.toString('latin1'),
-      ...utf16.map((decoder) => decoder.decode(bytes)),
     ]);
+    for (const offset of [0, 1]) {
+      for (const decoder of utf16) {
+        representations.add(decoder.decode(bytes.subarray(offset)));
+      }
+    }
     for (const text of representations) {
       scanText(text, relative);
     }
@@ -1861,6 +1992,94 @@ function normalizeMsiCompound(options) {
   writeFileSync(options.input, file);
 }
 
+const squashfsMagic = Buffer.from('hsqs', 'ascii');
+
+function parseSquashfsSuperblock(file, offset) {
+  if (offset < 0 || offset + 96 > file.length) return null;
+  if (!file.subarray(offset, offset + 4).equals(squashfsMagic)) return null;
+  const inodes = file.readUInt32LE(offset + 4);
+  const mkfsTime = file.readUInt32LE(offset + 8);
+  const blockSize = file.readUInt32LE(offset + 12);
+  const fragments = file.readUInt32LE(offset + 16);
+  const compression = file.readUInt16LE(offset + 20);
+  const blockLog = file.readUInt16LE(offset + 22);
+  const idCount = file.readUInt16LE(offset + 26);
+  const major = file.readUInt16LE(offset + 28);
+  const minor = file.readUInt16LE(offset + 30);
+  const bytesUsed = file.readBigUInt64LE(offset + 40);
+  const remaining = BigInt(file.length - offset);
+  if (
+    inodes === 0
+    || blockSize < 4096
+    || blockSize > 1024 * 1024
+    || (blockSize & (blockSize - 1)) !== 0
+    || 2 ** blockLog !== blockSize
+    || compression < 1
+    || compression > 6
+    || idCount === 0
+    || (fragments > 0xfffffffe && fragments !== 0xffffffff)
+    || major !== 4
+    || minor !== 0
+    || bytesUsed < 96n
+    || bytesUsed > remaining
+  ) {
+    return null;
+  }
+  const tableOffsets = [48, 56, 64, 72, 80, 88].map((relative) => (
+    file.readBigUInt64LE(offset + relative)
+  ));
+  if (tableOffsets.some((tableOffset) => (
+    tableOffset !== 0xffffffffffffffffn
+    && (tableOffset < 96n || tableOffset > bytesUsed)
+  ))) {
+    return null;
+  }
+  return { offset, mkfsTime, bytesUsed, tableOffsets };
+}
+
+function findSquashfsSuperblock(file) {
+  let searchAt = 0;
+  for (;;) {
+    const offset = file.indexOf(squashfsMagic, searchAt);
+    if (offset < 0) return null;
+    const superblock = parseSquashfsSuperblock(file, offset);
+    if (superblock) return superblock;
+    searchAt = offset + 1;
+  }
+}
+
+function parseDmgTrailer(file) {
+  if (
+    file.length < 512
+    || file.toString('ascii', file.length - 512, file.length - 508) !== 'koly'
+  ) {
+    fail('DMG is missing its UDIF trailer');
+  }
+  const trailer = file.length - 512;
+  const version = file.readUInt32BE(trailer + 4);
+  const headerSize = file.readUInt32BE(trailer + 8);
+  const segmentNumber = file.readUInt32BE(trailer + 56);
+  const segmentCount = file.readUInt32BE(trailer + 60);
+  const xmlOffset = file.readBigUInt64BE(trailer + 216);
+  const xmlLength = file.readBigUInt64BE(trailer + 224);
+  if (version !== 4 || headerSize !== 512) {
+    fail('DMG UDIF trailer metadata is invalid');
+  }
+  if (segmentNumber !== 0 || segmentCount !== 1) {
+    fail('DMG must contain exactly one first UDIF segment');
+  }
+  if (
+    xmlLength !== 0n
+    && (
+      xmlOffset + xmlLength > BigInt(trailer)
+      || xmlLength > BigInt(Number.MAX_SAFE_INTEGER)
+    )
+  ) {
+    fail('DMG UDIF XML metadata is outside the image');
+  }
+  return { trailer, xmlOffset, xmlLength };
+}
+
 function normalizeBundle(options) {
   assertOnlyOptions(
     options,
@@ -1876,26 +2095,27 @@ function normalizeBundle(options) {
   } else {
     const file = readFileSync(options.input);
     if (options.format === 'appimage') {
-      const magic = Buffer.from('hsqs', 'ascii');
-      const offset = file.indexOf(magic);
-      if (offset < 0 || file.indexOf(magic, offset + 1) >= 0 || offset + 12 > file.length) {
-        fail('AppImage is missing an unambiguous SquashFS superblock');
-      }
+      const superblock = findSquashfsSuperblock(file);
+      if (!superblock) fail('AppImage is missing a valid SquashFS superblock');
       const epoch = Number(options.epoch);
       if (!Number.isInteger(epoch) || epoch < 0 || epoch > 0xffffffff) {
         fail('AppImage epoch is outside the SquashFS timestamp range');
       }
-      file.writeUInt32LE(epoch, offset + 8);
+      file.writeUInt32LE(epoch, superblock.offset + 8);
+      if (parseSquashfsSuperblock(file, superblock.offset)?.mkfsTime !== epoch) {
+        fail('AppImage SquashFS metadata normalization did not verify');
+      }
     } else {
-      if (file.length < 512 || file.toString('ascii', file.length - 512, file.length - 508) !== 'koly') {
-        fail('DMG is missing its UDIF trailer');
-      }
-      const trailer = file.length - 512;
-      if (file.readUInt32BE(trailer + 8) !== 512) {
-        fail('DMG UDIF header size is invalid');
-      }
+      const { trailer } = parseDmgTrailer(file);
+      file.fill(0, trailer + 64, trailer + 80);
       file.fill(0, trailer + 232, trailer + 352);
-      file.fill(0, trailer + 504, trailer + 512);
+      file.fill(0, trailer + 500, trailer + 512);
+      if (file.subarray(trailer + 64, trailer + 80).some(Boolean)
+        || file.subarray(trailer + 232, trailer + 352).some(Boolean)
+        || file.subarray(trailer + 500, trailer + 512).some(Boolean)) {
+        fail('DMG metadata normalization did not verify');
+      }
+      parseDmgTrailer(file);
     }
     writeFileSync(options.input, file);
   }
@@ -1917,6 +2137,8 @@ function deterministicBuildEnvironment(options) {
       'cwd',
       'npm-user-config',
       'npm-cache',
+      'rustc',
+      'cargo',
     ]),
     ['epoch', 'revision', 'built-at', 'scratch', 'build', 'target', 'cwd'],
   );
@@ -1932,27 +2154,36 @@ function deterministicBuildEnvironment(options) {
   if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
     fail(`Build working directory does not exist: ${cwd}`);
   }
-  mkdirSync(path.join(scratch, 'tmp'), { recursive: true });
+  const isolated = {
+    home: path.join(scratch, 'home'),
+    cargoHome: path.join(scratch, 'cargo-home'),
+    rustupHome: path.join(scratch, 'rustup-home'),
+    appData: path.join(scratch, 'home', 'AppData', 'Roaming'),
+    localAppData: path.join(scratch, 'home', 'AppData', 'Local'),
+    xdgConfigHome: path.join(scratch, 'xdg', 'config-home'),
+    xdgConfigDirs: path.join(scratch, 'xdg', 'config-dirs'),
+    xdgCacheHome: path.join(scratch, 'xdg', 'cache'),
+    xdgDataHome: path.join(scratch, 'xdg', 'data-home'),
+    xdgDataDirs: path.join(scratch, 'xdg', 'data-dirs'),
+    xdgStateHome: path.join(scratch, 'xdg', 'state'),
+    xdgRuntimeDir: path.join(scratch, 'xdg', 'runtime'),
+    tmp: path.join(scratch, 'tmp'),
+  };
+  for (const directory of Object.values(isolated)) {
+    mkdirSync(directory, { recursive: true });
+  }
   const allowed = new Set([
     'ALL_PROXY',
-    'APPDATA',
-    'CARGO_HOME',
     'COMSPEC',
-    'HOMEDRIVE',
-    'HOMEPATH',
-    'HOME',
     'HTTPS_PROXY',
     'HTTP_PROXY',
-    'LOCALAPPDATA',
     'NO_PROXY',
     'PATH',
     'PATHEXT',
     'PROGRAMDATA',
-    'RUSTUP_HOME',
     'SHELL',
     'SYSTEMDRIVE',
     'SYSTEMROOT',
-    'USERPROFILE',
     'WINDIR',
   ]);
   const environment = {};
@@ -1972,19 +2203,56 @@ function deterministicBuildEnvironment(options) {
     BUILD_REVISION: options.revision,
     BUILD_RUN_URL: '',
     BUILD_TIMESTAMP: options['built-at'],
+    CARGO_HOME: isolated.cargoHome,
     CARGO_INCREMENTAL: '0',
     CARGO_TERM_COLOR: 'never',
+    HOME: isolated.home,
     LANG: 'C',
     LC_ALL: 'C',
     PYTHONHASHSEED: '0',
     RUSTFLAGS: deterministicFlags.join(' '),
+    RUSTUP_HOME: isolated.rustupHome,
     RUSTUP_TOOLCHAIN: '1.95.0',
     SOURCE_DATE_EPOCH: options.epoch,
-    TMP: path.join(scratch, 'tmp'),
-    TMPDIR: path.join(scratch, 'tmp'),
+    TMP: isolated.tmp,
+    TMPDIR: isolated.tmp,
     TZ: 'UTC',
+    USERPROFILE: isolated.home,
+    APPDATA: isolated.appData,
+    LOCALAPPDATA: isolated.localAppData,
+    XDG_CACHE_HOME: isolated.xdgCacheHome,
+    XDG_CONFIG_DIRS: isolated.xdgConfigDirs,
+    XDG_CONFIG_HOME: isolated.xdgConfigHome,
+    XDG_DATA_DIRS: isolated.xdgDataDirs,
+    XDG_DATA_HOME: isolated.xdgDataHome,
+    XDG_RUNTIME_DIR: isolated.xdgRuntimeDir,
+    XDG_STATE_HOME: isolated.xdgStateHome,
     ZERO_AR_DATE: '1',
   });
+  if (process.platform === 'win32') {
+    const parsedHome = path.parse(isolated.home);
+    environment.HOMEDRIVE = parsedHome.root.slice(0, 2);
+    environment.HOMEPATH = isolated.home.slice(parsedHome.root.length - 1);
+  }
+  const pinnedTools = new Map();
+  for (const tool of ['rustc', 'cargo']) {
+    if (!options[tool]) continue;
+    const full = path.resolve(options[tool]);
+    if (!existsSync(full) || !statSync(full).isFile()) {
+      fail(`Pinned ${tool} is not a file: ${full}`);
+    }
+    pinnedTools.set(tool, full);
+  }
+  if (pinnedTools.has('rustc')) environment.RUSTC = pinnedTools.get('rustc');
+  if (pinnedTools.has('cargo')) environment.CARGO = pinnedTools.get('cargo');
+  if (pinnedTools.size > 0) {
+    const toolDirectories = sorted(new Set(
+      [...pinnedTools.values()].map((full) => path.dirname(full)),
+    ));
+    environment.PATH = [...toolDirectories, environment.PATH ?? '']
+      .filter(Boolean)
+      .join(path.delimiter);
+  }
   if (options.target !== 'x86_64-pc-windows-msvc') {
     environment.ARFLAGS = 'crD';
   }

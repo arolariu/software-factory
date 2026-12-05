@@ -46,7 +46,9 @@ mkdir -p -- \
   "$runtime/licenses/packages" \
   "$runtime/node_modules/better-sqlite3/prebuilds" \
   "$runtime/node_modules/@github/copilot-sdk" \
-  "$runtime/node_modules/@github/${copilot_package#@github/}"
+  "$runtime/node_modules/@github/${copilot_package#@github/}" \
+  "$runtime/node_modules/root-optional" \
+  "$runtime/node_modules/recursive-optional"
 
 cp -- src/server/persistence/*.sql "$runtime/dist/server/persistence/"
 printf '<!doctype html><main>factory</main>\n' > "$runtime/dist/web/index.html"
@@ -69,6 +71,9 @@ cat > "$runtime/package.json" <<'JSON'
     "@github/copilot-sdk": "1.0.34",
     "better-sqlite3": "13.2.0"
   },
+  "optionalDependencies": {
+    "root-optional": "1.0.0"
+  },
   "devDependencies": {
     "dompurify": "3.4.18",
     "vitest": "5.1.1"
@@ -76,9 +81,9 @@ cat > "$runtime/package.json" <<'JSON'
 }
 JSON
 cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
-{"name":"better-sqlite3","version":"13.2.0","license":"MIT"}
+{"name":"better-sqlite3","version":"13.2.0","license":"MIT","optionalDependencies":{"recursive-optional":"2.0.0"}}
 JSON
-printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefix='github_pat_gho_ghp_ghu_ghs_ghr_';\\nconst db={connectionString:'postgres://postgres@localhost/postgres'};\\n" \
+printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefix='github_pat_gho_ghp_ghu_ghs_ghr_';\\nconst db={connectionString:'postgres://postgres@localhost/postgres'};\\nconst scannerExamples = { password: \\\"password='very-long-example-password-123'\\\", clientSecret: \\\"client_secret='abcdefghijklmnopqrstuvwxyz1234567890'\\\", authorization: \\\"Authorization: 'Bearer \${AUTH_TOKEN}'\\\", connection: \\\"connectionString='postgres://factory:example-password-123@localhost/factory'\\\" };\\n" \
   > "$runtime/node_modules/better-sqlite3/README.md"
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
@@ -87,16 +92,22 @@ JSON
 cat > "$runtime/node_modules/dompurify/package.json" <<'JSON'
 {"name":"dompurify","version":"3.4.18","license":"MPL-2.0"}
 JSON
+printf '{"name":"recursive-optional","version":"2.0.0","license":"MIT"}\n' \
+  > "$runtime/node_modules/recursive-optional/package.json"
 mkdir -p -- \
   "$runtime/licenses/packages/node_modules/better-sqlite3" \
   "$runtime/licenses/packages/node_modules/@github/copilot-sdk" \
   "$runtime/licenses/packages/node_modules/dompurify" \
-  "$runtime/licenses/packages/node_modules/@github/${copilot_package#@github/}"
+  "$runtime/licenses/packages/node_modules/@github/${copilot_package#@github/}" \
+  "$runtime/licenses/packages/node_modules/root-optional" \
+  "$runtime/licenses/packages/node_modules/recursive-optional"
 printf 'MIT\n' > "$runtime/licenses/packages/node_modules/better-sqlite3/LICENSE"
 printf 'MIT\n' > "$runtime/licenses/packages/node_modules/@github/copilot-sdk/LICENSE"
 printf 'MPL-2.0\n' > "$runtime/licenses/packages/node_modules/dompurify/LICENSE"
 printf 'MIT\n' \
   > "$runtime/licenses/packages/node_modules/@github/${copilot_package#@github/}/LICENSE"
+printf 'MIT\n' > "$runtime/licenses/packages/node_modules/root-optional/LICENSE"
+printf 'MIT\n' > "$runtime/licenses/packages/node_modules/recursive-optional/LICENSE"
 
 case "$target" in
   x86_64-pc-windows-msvc)
@@ -137,6 +148,11 @@ case "$target" in
     copilot_os=darwin
     ;;
 esac
+root_libc=
+[[ $copilot_os != linux ]] || root_libc=',"libc":["glibc"]'
+printf '{"name":"root-optional","version":"1.0.0","license":"MIT","os":["%s"],"cpu":["%s"]%s}\n' \
+  "$copilot_os" "$arch" "$root_libc" \
+  > "$runtime/node_modules/root-optional/package.json"
 cat > "$runtime/node_modules/@github/${copilot_package#@github/}/package.json" <<JSON
 {"name":"$copilot_package","version":"1.0.34","license":"MIT","os":["$copilot_os"],"cpu":["$arch"]}
 JSON
@@ -373,6 +389,9 @@ cat > "$scratch/production-lock.json" <<JSON
       "dependencies": {
         "@github/copilot-sdk": "1.0.34",
         "better-sqlite3": "13.2.0"
+      },
+      "optionalDependencies": {
+        "root-optional": "1.0.0"
       }
     },
     "node_modules/@github/copilot-sdk": {
@@ -394,17 +413,53 @@ cat > "$scratch/production-lock.json" <<JSON
     },
     "node_modules/better-sqlite3": {
       "version": "13.2.0",
-      "license": "MIT"
+      "license": "MIT",
+      "optionalDependencies": {
+        "recursive-optional": "2.0.0"
+      }
     },
     "node_modules/dompurify": {
       "version": "3.4.18",
       "license": "MPL-2.0"
+    },
+    "node_modules/recursive-optional": {
+      "version": "2.0.0",
+      "license": "MIT"
+    },
+    "node_modules/root-optional": {
+      "version": "1.0.0",
+      "license": "MIT",
+      "optional": true,
+      "os": ["$copilot_os"],
+      "cpu": ["$arch"]$root_libc
     }
   }
 }
 JSON
 cp -a -- "$runtime" "$scratch/unmanifested-runtime"
 create_manifest "$runtime"
+node --input-type=module - "$runtime/runtime-manifest.json" "$copilot_os" "$arch" <<'NODE'
+import { readFileSync } from 'node:fs';
+const [file, platform, arch] = process.argv.slice(2);
+const manifest = JSON.parse(readFileSync(file, 'utf8'));
+const expected = new Map([
+  ['recursive-optional', { os: undefined, cpu: undefined, libc: undefined }],
+  ['root-optional', {
+    os: [platform],
+    cpu: [arch],
+    libc: platform === 'linux' ? ['glibc'] : undefined,
+  }],
+]);
+for (const [name, constraints] of expected) {
+  const item = manifest.productionPackages.find((candidate) => candidate.name === name);
+  if (!item) throw new Error(`optional production dependency missing: ${name}`);
+  for (const field of ['os', 'cpu', 'libc']) {
+    if (JSON.stringify(item[field]) !== JSON.stringify(constraints[field])) {
+      throw new Error(`${name} ${field} constraints were not retained`);
+    }
+  }
+}
+NODE
 bash "$checker" "$runtime" "$target" "$revision"
 node "$runtime_tool" normalize-mtimes \
   --root "$runtime" \
@@ -454,13 +509,39 @@ if (bytes.readBigUInt64LE(1024 + 100) !== expected
 NODE
 node --input-type=module - "$scratch/synthetic.AppImage" "$scratch/synthetic.dmg" <<'NODE'
 import { writeFileSync } from 'node:fs';
-const appImage = Buffer.alloc(2048);
-appImage.write('hsqs', 64, 'ascii');
-appImage.writeUInt32LE(1, 64 + 8);
+const appImage = Buffer.alloc(4096);
+appImage.write('hsqs', 16, 'ascii');
+appImage.writeUInt32LE(0xdeadbeef, 16 + 8);
+const squash = 64;
+appImage.write('hsqs', squash, 'ascii');
+appImage.writeUInt32LE(1, squash + 4);
+appImage.writeUInt32LE(1, squash + 8);
+appImage.writeUInt32LE(131072, squash + 12);
+appImage.writeUInt32LE(0xffffffff, squash + 16);
+appImage.writeUInt16LE(1, squash + 20);
+appImage.writeUInt16LE(17, squash + 22);
+appImage.writeUInt16LE(0, squash + 24);
+appImage.writeUInt16LE(1, squash + 26);
+appImage.writeUInt16LE(4, squash + 28);
+appImage.writeUInt16LE(0, squash + 30);
+appImage.writeBigUInt64LE(1n << 16n, squash + 32);
+appImage.writeBigUInt64LE(BigInt(appImage.length - squash), squash + 40);
+appImage.writeBigUInt64LE(0xffffffffffffffffn, squash + 48);
+appImage.writeBigUInt64LE(0xffffffffffffffffn, squash + 56);
+appImage.writeBigUInt64LE(96n, squash + 64);
+appImage.writeBigUInt64LE(96n, squash + 72);
+appImage.writeBigUInt64LE(0xffffffffffffffffn, squash + 80);
+appImage.writeBigUInt64LE(0xffffffffffffffffn, squash + 88);
+appImage.write('hsqs', 1024, 'ascii');
+appImage.writeUInt32LE(0xfeedface, 1024 + 8);
 const dmg = Buffer.alloc(1024, 0);
 const trailer = dmg.length - 512;
 dmg.write('koly', trailer, 'ascii');
+dmg.writeUInt32BE(4, trailer + 4);
 dmg.writeUInt32BE(512, trailer + 8);
+dmg.writeUInt32BE(0, trailer + 56);
+dmg.writeUInt32BE(1, trailer + 60);
+dmg.fill(0xa5, trailer + 64, trailer + 80);
 dmg.fill(0xa5, trailer + 232, trailer + 352);
 dmg.fill(0x5a, trailer + 504, trailer + 512);
 writeFileSync(process.argv[2], appImage);
@@ -479,11 +560,14 @@ import { readFileSync, statSync } from 'node:fs';
 const appImage = readFileSync(process.argv[2]);
 const dmg = readFileSync(process.argv[3]);
 const appImageOffset = appImage.indexOf(Buffer.from('hsqs', 'ascii'));
-if (appImageOffset !== 64 || appImage.readUInt32LE(appImageOffset + 8) !== 1767527045) {
+if (appImageOffset !== 16
+  || appImage.readUInt32LE(64 + 8) !== 1767527045
+  || appImage.readUInt32LE(1024 + 8) !== 0xfeedface) {
   throw new Error('AppImage creation time was not normalized');
 }
 const trailer = dmg.length - 512;
-if (dmg.subarray(trailer + 232, trailer + 352).some((value) => value !== 0)
+if (dmg.subarray(trailer + 64, trailer + 80).some((value) => value !== 0)
+  || dmg.subarray(trailer + 232, trailer + 352).some((value) => value !== 0)
   || dmg.subarray(trailer + 504, trailer + 512).some((value) => value !== 0)) {
   throw new Error('DMG reserved metadata was not normalized');
 }
@@ -493,9 +577,22 @@ for (const file of process.argv.slice(2)) {
   }
 }
 NODE
+mkdir -p -- "$scratch/pinned-tools"
+printf 'pinned rustc\n' > "$scratch/pinned-tools/rustc"
+printf 'pinned cargo\n' > "$scratch/pinned-tools/cargo"
 ambient_output=$(
   RUSTFLAGS='-C target-feature=+avx512f' \
   CARGO_ENCODED_RUSTFLAGS='-Ctarget-feature=+avx512f' \
+  CARGO_HOME="$scratch/ambient-cargo-home" \
+  RUSTUP_HOME="$scratch/ambient-rustup-home" \
+  HOME="$scratch/ambient-home" \
+  USERPROFILE="$scratch/ambient-profile" \
+  APPDATA="$scratch/ambient-appdata" \
+  LOCALAPPDATA="$scratch/ambient-local-appdata" \
+  XDG_CONFIG_HOME="$scratch/ambient-xdg-config" \
+  XDG_CACHE_HOME="$scratch/ambient-xdg-cache" \
+  XDG_DATA_HOME="$scratch/ambient-xdg-data" \
+  XDG_STATE_HOME="$scratch/ambient-xdg-state" \
   BUILD_RUN_URL='https://ambient.invalid/run/1' \
   NODE_OPTIONS='--trace-warnings' \
   NPM_CONFIG_USERCONFIG="$scratch/ambient.npmrc" \
@@ -510,6 +607,8 @@ ambient_output=$(
       --cwd "$scratch" \
       --npm-user-config "$scratch/clean.npmrc" \
       --npm-cache "$scratch/clean-cache" \
+      --rustc "$scratch/pinned-tools/rustc" \
+      --cargo "$scratch/pinned-tools/cargo" \
       -- node -e '
         process.stdout.write(JSON.stringify({
           rustFlags: process.env.RUSTFLAGS,
@@ -522,10 +621,23 @@ ambient_output=$(
           npmUserConfig: process.env.NPM_CONFIG_USERCONFIG,
           npmCache: process.env.NPM_CONFIG_CACHE,
           arFlags: process.env.ARFLAGS ?? null,
+          home: process.env.HOME ?? null,
+          userProfile: process.env.USERPROFILE ?? null,
+          appData: process.env.APPDATA ?? null,
+          localAppData: process.env.LOCALAPPDATA ?? null,
+          cargoHome: process.env.CARGO_HOME ?? null,
+          rustupHome: process.env.RUSTUP_HOME ?? null,
+          xdgConfigHome: process.env.XDG_CONFIG_HOME ?? null,
+          xdgCacheHome: process.env.XDG_CACHE_HOME ?? null,
+          xdgDataHome: process.env.XDG_DATA_HOME ?? null,
+          xdgStateHome: process.env.XDG_STATE_HOME ?? null,
+          rustc: process.env.RUSTC ?? null,
+          cargo: process.env.CARGO ?? null,
         }));
       '
 )
 node --input-type=module - "$ambient_output" "$scratch" <<'NODE'
+import path from 'node:path';
 const value = JSON.parse(process.argv[2]);
 const scratch = process.argv[3];
 if (value.rustFlags.includes('avx512')
@@ -538,6 +650,27 @@ if (value.rustFlags.includes('avx512')
   || !value.npmUserConfig.endsWith('clean.npmrc')
   || !value.npmCache.endsWith('clean-cache')) {
   throw new Error(`ambient build state leaked: ${JSON.stringify(value)}`);
+}
+const isolatedHomes = [
+  value.home,
+  value.userProfile,
+  value.appData,
+  value.localAppData,
+  value.cargoHome,
+  value.rustupHome,
+  value.xdgConfigHome,
+  value.xdgCacheHome,
+  value.xdgDataHome,
+  value.xdgStateHome,
+];
+if (isolatedHomes.some((item) => !item
+  || !item.startsWith(path.resolve(scratch, 'build-scratch'))
+  || item.includes('ambient-'))) {
+  throw new Error(`ambient home/config leaked: ${JSON.stringify(value)}`);
+}
+if (value.rustc !== path.resolve(scratch, 'pinned-tools', 'rustc')
+  || value.cargo !== path.resolve(scratch, 'pinned-tools', 'cargo')) {
+  throw new Error(`pinned Rust tools were not explicit: ${JSON.stringify(value)}`);
 }
 if (process.platform === 'win32'
   && (!value.rustFlags.includes('-C link-arg=/Brepro')
@@ -631,6 +764,7 @@ assert_rejects wrong-sqlite-package-version 'better-sqlite3 package version' \
 for forbidden in \
   '.env' \
   '.envrc' \
+  'npm-debug.log.123' \
   'data.sqlite' \
   'data.sqlite3' \
   'credentials.sqlite-wal' \
@@ -701,6 +835,94 @@ assert_rejects inventory-create-mismatch 'unowned node_modules entry' \
     --built-at '2026-01-02T03:04:05.000Z' \
     --lock "$scratch/production-lock.json"
 
+case_root="$scratch/installed-constraint-mismatch"
+cp -a -- "$scratch/unmanifested-runtime" "$case_root"
+node --input-type=module - \
+  "$case_root/node_modules/root-optional/package.json" "$copilot_os" <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const [file, platform] = process.argv.slice(2);
+const value = JSON.parse(readFileSync(file, 'utf8'));
+value.libc = [platform === 'linux' ? 'musl' : 'glibc'];
+writeFileSync(file, `${JSON.stringify(value)}\n`);
+NODE
+assert_rejects installed-constraint-mismatch \
+  'installed package platform constraints mismatch' \
+  node "$runtime_tool" create \
+    --root "$case_root" \
+    --target "$target" \
+    --revision "$revision" \
+    --built-at '2026-01-02T03:04:05.000Z' \
+    --lock "$scratch/production-lock.json"
+
+case_root="$scratch/lock-libc-mismatch"
+cp -a -- "$scratch/unmanifested-runtime" "$case_root"
+cp -- "$scratch/production-lock.json" "$scratch/libc-mismatch-lock.json"
+mkdir -p -- \
+  "$case_root/node_modules/libc-mismatch" \
+  "$case_root/licenses/packages/node_modules/libc-mismatch"
+printf 'module\n' > "$case_root/node_modules/libc-mismatch/index.js"
+printf 'MIT\n' > "$case_root/licenses/packages/node_modules/libc-mismatch/LICENSE"
+node --input-type=module - \
+  "$case_root/node_modules/better-sqlite3/package.json" \
+  "$case_root/node_modules/libc-mismatch/package.json" \
+  "$scratch/libc-mismatch-lock.json" \
+  "$copilot_os" "$arch" <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const [parentFile, packageFile, lockFile, platform, arch] = process.argv.slice(2);
+const parent = JSON.parse(readFileSync(parentFile, 'utf8'));
+parent.optionalDependencies ??= {};
+parent.optionalDependencies['libc-mismatch'] = '1.0.0';
+writeFileSync(parentFile, `${JSON.stringify(parent)}\n`);
+const libc = platform === 'linux' ? 'musl' : 'glibc';
+const metadata = {
+  name: 'libc-mismatch',
+  version: '1.0.0',
+  license: 'MIT',
+  os: [platform],
+  cpu: [arch],
+  libc: [libc],
+};
+writeFileSync(packageFile, `${JSON.stringify(metadata)}\n`);
+const lock = JSON.parse(readFileSync(lockFile, 'utf8'));
+lock.packages['node_modules/better-sqlite3'].optionalDependencies ??= {};
+lock.packages['node_modules/better-sqlite3'].optionalDependencies['libc-mismatch'] = '1.0.0';
+lock.packages['node_modules/libc-mismatch'] = {
+  version: '1.0.0',
+  license: 'MIT',
+  optional: true,
+  os: [platform],
+  cpu: [arch],
+  libc: [libc],
+};
+writeFileSync(lockFile, `${JSON.stringify(lock)}\n`);
+NODE
+assert_rejects lock-libc-mismatch 'unowned node_modules entry' \
+  node "$runtime_tool" create \
+    --root "$case_root" \
+    --target "$target" \
+    --revision "$revision" \
+    --built-at '2026-01-02T03:04:05.000Z' \
+    --lock "$scratch/libc-mismatch-lock.json"
+
+case_root="$scratch/missing-optional-lock-entry"
+cp -a -- "$scratch/unmanifested-runtime" "$case_root"
+node --input-type=module - \
+  "$case_root/node_modules/better-sqlite3/package.json" <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const file = process.argv[2];
+const value = JSON.parse(readFileSync(file, 'utf8'));
+value.optionalDependencies['missing-optional'] = '1.0.0';
+writeFileSync(file, `${JSON.stringify(value)}\n`);
+NODE
+assert_rejects missing-optional-lock-entry \
+  'installed package optional dependencies mismatch' \
+  node "$runtime_tool" create \
+    --root "$case_root" \
+    --target "$target" \
+    --revision "$revision" \
+    --built-at '2026-01-02T03:04:05.000Z' \
+    --lock "$scratch/production-lock.json"
+
 case_root=$(reset_case other-copilot)
 mkdir -p -- "$case_root/node_modules/@github/copilot-sdk-other-platform"
 printf '{"name":"@github/copilot-sdk-other-platform","version":"1.0.34","license":"MIT"}\n' \
@@ -763,6 +985,44 @@ writeFileSync(
 NODE
 assert_rejects binary-secret 'credential-like content' \
   bash "$checker" "$case_root" "$target" "$revision"
+
+for assignment in password token authorization; do
+  case_name="generic-$assignment-secret"
+  case_root=$(reset_case "$case_name")
+  node --input-type=module - "$case_root/generic.txt" "$assignment" <<'NODE'
+import { writeFileSync } from 'node:fs';
+const [file, name] = process.argv.slice(2);
+const value = name === 'authorization'
+  ? 'Authorization = "Bearer prod_ABCDefgh1234567890ZYXW"'
+  : `${name} = "prod-${name}-ABCDefgh1234567890ZYXW"`;
+writeFileSync(file, `${value}\n`);
+NODE
+  assert_rejects "$case_name" 'credential-like content' \
+    bash "$checker" "$case_root" "$target" "$revision"
+done
+
+for encoding in utf-16le utf-16be; do
+  for alignment in 0 1; do
+    for credential_key in client_secret password; do
+      case_name="$encoding-$alignment-$credential_key-secret"
+      case_root=$(reset_case "$case_name")
+      node --input-type=module - \
+        "$case_root/encoded.bin" "$encoding" "$alignment" "$credential_key" <<'NODE'
+import { writeFileSync } from 'node:fs';
+const [file, encoding, alignmentValue, credentialKey] = process.argv.slice(2);
+const alignment = Number(alignmentValue);
+const encoded = Buffer.from(
+  `${credentialKey} = "prod-client-ABCDefgh1234567890ZYXW"\n`,
+  'utf16le',
+);
+if (encoding === 'utf-16be') encoded.swap16();
+writeFileSync(file, Buffer.concat([Buffer.alloc(alignment, 0x7f), encoded]));
+NODE
+      assert_rejects "$case_name" 'credential-like content' \
+        bash "$checker" "$case_root" "$target" "$revision"
+    done
+  done
+done
 
 case_root=$(reset_case connection-string-secret)
 node --input-type=module - "$case_root/connection.txt" <<'NODE'

@@ -52,6 +52,15 @@ unix_path() {
   fi
 }
 
+rustc_binary=$(
+  unix_path "$(rustup which --toolchain "$rust_toolchain" rustc)"
+)
+cargo_binary=$(
+  unix_path "$(rustup which --toolchain "$rust_toolchain" cargo)"
+)
+[[ -f $rustc_binary && -f $cargo_binary ]] ||
+  fail "The host does not contain the pinned Rust $rust_toolchain tools"
+
 output=$(unix_path "$2")
 parent=$(dirname -- "$output")
 [[ -d $parent ]] || fail 'The output parent must be an existing directory'
@@ -186,6 +195,8 @@ run_clean() {
     --cwd "$cwd" \
     --npm-user-config "$scratch/npm-user.npmrc" \
     --npm-cache "$scratch/npm-cache" \
+    --rustc "$rustc_binary" \
+    --cargo "$cargo_binary" \
     -- "$@"
 }
 
@@ -208,9 +219,16 @@ node "$manifest_tool" normalize-mtimes \
   --root "$build" \
   --epoch "$commit_epoch"
 
-[[ $(run_clean "$build" rustc --version) =~ ^rustc\ 1\.95\.0\  ]] ||
+[[ $(run_clean "$build" "$rustc_binary" --version) =~ ^rustc\ 1\.95\.0\  ]] ||
   fail "The build requires Rust $rust_toolchain"
-[[ $(run_clean "$build" rustup target list --installed | grep -Fx "$target") == "$target" ]] ||
+[[ $(run_clean "$build" "$cargo_binary" --version) =~ ^cargo\ 1\.95\.0\  ]] ||
+  fail "The build requires Cargo $rust_toolchain"
+target_libdir=$(
+  run_clean "$build" "$rustc_binary" \
+    --print target-libdir --target "$target"
+)
+target_libdir=$(unix_path "$target_libdir")
+[[ -d $target_libdir ]] ||
   fail "Rust target $target is not installed"
 
 (
@@ -264,7 +282,7 @@ cp -- "$node_home/LICENSE" "$stage/licenses/node/LICENSE"
 node "$manifest_tool" collect-licenses --root "$stage"
 
 (
-  run_clean "$build" cargo build --locked \
+  run_clean "$build" "$cargo_binary" build --locked \
     --manifest-path src-tauri/Cargo.toml \
     --release --target "$target" \
     --bin factory-desktop-guardian
