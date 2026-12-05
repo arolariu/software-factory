@@ -34,6 +34,12 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
   const directory = mkdtempDisposableSync(join(tmpdir(), 'factory-copilot-'));
   const deadlineAt = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadlineAt - Date.now());
+  const checkDeadline = () => {
+    if (!absoluteTimeout || Date.now() < deadlineAt) return;
+    const error = new Error('Copilot operation timed out.');
+    error.name = 'TimeoutError';
+    throw error;
+  };
   let client: R | undefined;
   let abandoned = false;
   const stop = async (runtime: R) => {
@@ -53,7 +59,9 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
     });
     const createdClient = await (absoluteTimeout ? deadline(created, remaining()) : created);
     client = createdClient;
+    checkDeadline();
     await deadline(client.start(), Math.min(startTimeoutMs, absoluteTimeout ? remaining() : timeoutMs));
+    checkDeadline();
     return await deadline(read(client), absoluteTimeout ? remaining() + 1 : timeoutMs);
   } finally {
     abandoned = true;
