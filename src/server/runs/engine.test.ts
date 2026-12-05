@@ -1151,7 +1151,7 @@ it('wakes a resolving run no later than its copied conflict deadline after rate 
   expect(store.run(run.id)?.nextPollAt).toBe(deadline);
 });
 
-it('expires conflict resolution after reauthorization before dispatching the GitHub phase', async () => {
+it('expires conflict resolution before reauthorization without clearing the auth blocker', async () => {
   const { db, clock, store, phases, engine, run: factory } = fixture();
   store.transition(factory.id, ['planning'], 'stopped');
   const run = seedRun(db, store, { workMode: 'github_managed' });
@@ -1169,9 +1169,87 @@ it('expires conflict resolution after reauthorization before dispatching the Git
 
   expect(phases.githubConflicts).not.toHaveBeenCalled();
   expect(store.run(run.id)).toMatchObject({
-    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    state: 'needs_auth', attentionCode: 'REAUTH_REQUIRED',
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
   });
 });
+
+it.each([
+  ['working', null, 'needs_attention', 'CONFLICT_RESOLUTION_TIMEOUT'],
+  ['needs_auth', 'REAUTH_REQUIRED', 'needs_auth', 'REAUTH_REQUIRED'],
+  ['needs_attention', 'RUNS_DISABLED', 'needs_attention', 'RUNS_DISABLED'],
+  ['needs_recovery', 'EFFECT_UNCERTAIN', 'needs_recovery', 'EFFECT_UNCERTAIN'],
+  ['stopping', null, 'stopping', null],
+] as const)(
+  'expires a conflict stage without clearing the %s run state',
+  async (initialState, initialCode, expectedState, expectedCode) => {
+    const { clock, effects, store, open, ports, engine, run } = fixture();
+    store.transition(run.id, ['planning'], 'resolving_conflicts');
+    store.startConflictStage(run.id, 'head-1');
+    if (initialState === 'working') {
+      store.transition(run.id, ['resolving_conflicts'], 'working');
+    } else if (initialState === 'stopping') {
+      store.transition(run.id, ['resolving_conflicts'], 'stopping');
+    } else {
+      store.block(run.id, initialState, initialCode as string);
+    }
+    const resolver = store.addSession({
+      runId: run.id, pieceId: null, role: 'resolver', workMode: 'github_managed',
+      model: 'auto', reasoningEffort: null, sessionId: 'resolver-task',
+      headSha: 'head-1', pendingTurnId: 'mention:resolve-conflicts:42:1:base-main:head-1',
+    });
+    uncertain(effects, run.id, null, 'post_comment', resolver.pendingTurnId as string);
+    ports.state.tasks.push(task('resolver-task', 'in_progress'));
+    const deadline = clock.now + 1_000;
+    store.updateConflictStage(run.id, { deadlineAt: deadline });
+    store.schedule(run.id, deadline + 60_000);
+    clock.now = deadline;
+
+    await engine.runNext();
+
+    expect(open).not.toHaveBeenCalled();
+    expect(store.run(run.id)).toMatchObject({
+      state: expectedState, attentionCode: expectedCode,
+    });
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    });
+    expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({ id: resolver.id, active: true });
+    expect(effects.find(run.id, 'post_comment', resolver.pendingTurnId as string)?.state).toBe('uncertain');
+  },
+);
+
+it.each(['needs_auth', 'RUNS_DISABLED', 'stopping'] as const)(
+  'caps backoff at the conflict deadline while %s',
+  async (held) => {
+    const { clock, store, offered, open, ports, engine, run } = fixture();
+    store.transition(run.id, ['planning'], 'resolving_conflicts');
+    store.startConflictStage(run.id, 'head-1');
+    const deadline = clock.now + 1_000;
+    store.updateConflictStage(run.id, { deadlineAt: deadline });
+    if (held === 'needs_auth') {
+      store.block(run.id, 'needs_auth', 'REAUTH_REQUIRED');
+      open.mockRejectedValueOnce(new ApiFailure('RATE_LIMITED', 5));
+    } else if (held === 'RUNS_DISABLED') {
+      store.block(run.id, 'needs_attention', 'RUNS_DISABLED');
+      offered.mockReturnValue(false);
+    } else {
+      store.transition(run.id, ['resolving_conflicts'], 'stopping');
+      store.addSession({
+        runId: run.id, pieceId: null, role: 'resolver', workMode: 'github_managed',
+        model: 'auto', reasoningEffort: null, sessionId: 'resolver-task',
+        headSha: 'head-1', pendingTurnId: 'mention:resolve-conflicts:42:1:base-main:head-1',
+      });
+      ports.state.tasks.push(task('resolver-task', 'in_progress'));
+    }
+
+    await engine.runNext();
+
+    expect(store.run(run.id)?.nextPollAt).toBe(deadline);
+  },
+);
 
 it.each(['baseRef', 'headRepoId'] as const)(
   'revalidates a resolved conflict stage when the live %s changes',

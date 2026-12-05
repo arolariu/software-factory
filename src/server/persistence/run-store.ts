@@ -150,11 +150,13 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   // The engine bounds that wait, so the run keeps polling; one held on a filing write waits for Recheck. GitHub-managed runs
   // also poll while awaiting approval so githubWatch sees a merge or close of the pull request.
   const due = db.prepare<[number, number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
-      AND (state<>'awaiting_approval' OR work_mode='github_managed')
-      AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
-      AND (state<>'needs_recovery' OR resume_state='planning')
-      AND (next_poll_at<=? OR id IN
-        (SELECT run_id FROM run_conflict_stages WHERE outcome='running' AND deadline_at<=?))
+      AND (
+        ((state<>'awaiting_approval' OR work_mode='github_managed')
+          AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
+          AND (state<>'needs_recovery' OR resume_state='planning')
+          AND next_poll_at<=?)
+        OR id IN (SELECT run_id FROM run_conflict_stages WHERE outcome='running' AND deadline_at<=?)
+      )
     ORDER BY next_poll_at,created_at,id LIMIT 1`);
   const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
   const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,

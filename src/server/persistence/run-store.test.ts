@@ -282,6 +282,29 @@ it('nextDue polls a run held on an uncertain effect while planning, but not one 
   expect(store.nextDue(500)).toMatchObject({ id: planner, state: 'needs_recovery', resumeState: 'planning' });
 });
 
+it.each([
+  ['working', null],
+  ['needs_auth', 'REAUTH_REQUIRED'],
+  ['needs_attention', 'RUNS_DISABLED'],
+  ['needs_recovery', 'EFFECT_UNCERTAIN'],
+  ['stopping', null],
+] as const)('selects an expired running conflict stage while the run is %s', (state, attentionCode) => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  store.transition(runId, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(runId, 'head-1');
+  if (state === 'working') store.transition(runId, ['resolving_conflicts'], 'working');
+  else if (state === 'needs_attention') {
+    store.block(runId, state, attentionCode as string);
+  } else if (state === 'needs_auth' || state === 'needs_recovery') {
+    store.block(runId, state, attentionCode as string);
+  } else store.transition(runId, ['resolving_conflicts'], state);
+  store.updateConflictStage(runId, { deadlineAt: 1_500 });
+  store.schedule(runId, 5_000);
+
+  expect(store.nextDue(1_500)).toMatchObject({ id: runId, state, attentionCode });
+});
+
 it('appends at most three revisions and clears feedback', () => {
   const { store, clock } = fixture();
   const runId = store.createRun(newRun());

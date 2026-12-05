@@ -131,7 +131,7 @@ export function createRunEngine(deps: {
     // The requester has already stopped the run, so it never waits for a reconnect.
     if (code !== 'GENERATION_ADVANCED' && endStopping(runId)) return;
     if (code === 'TARGET_GONE') return end(runId, 'failed', 'REPOSITORY_GONE');
-    if (hold(runId, 'needs_auth', code)) store.schedule(runId, now() + pollMs.auth);
+    if (hold(runId, 'needs_auth', code)) schedule(runId, now() + pollMs.auth);
   }
 
   // Settles the run's uncertain effects. One that stays unknown blocks its piece, or, for an effect on the whole run (a filing
@@ -205,7 +205,7 @@ export function createRunEngine(deps: {
       await ports.tasks.tasksSince(run.requesterGithubId, now());
     } catch (error) {
       if (!lostAccess(error)) throw error;
-      if (!endStopping(run.id)) store.schedule(run.id, now() + pollMs.auth);
+      if (!endStopping(run.id)) schedule(run.id, now() + pollMs.auth);
       return false;
     }
     store.resume(run.id);
@@ -258,11 +258,11 @@ export function createRunEngine(deps: {
     if (offered(run)) {
       if (!disabled(run)) return true;
       store.resume(runId);
-      store.schedule(runId, now() + cadence(store.run(runId) as RunRecord));
+      schedule(runId, now() + cadence(store.run(runId) as RunRecord));
       return true;
     }
     if (!disabled(run)) store.transition(runId, blockableStates, 'needs_attention', { attentionCode: 'RUNS_DISABLED', attentionNote: null });
-    store.schedule(runId, now() + pollMs.parked);
+    schedule(runId, now() + pollMs.parked);
     return false;
   }
 
@@ -285,19 +285,19 @@ export function createRunEngine(deps: {
 
   function schedule(runId: string, at: number): void {
     const run = store.run(runId);
-    const stage = run?.state === 'resolving_conflicts' ? store.conflictStage(runId) : undefined;
+    const stage = run === undefined ? undefined : store.conflictStage(runId);
     store.schedule(runId, stage?.outcome === 'running' ? Math.min(at, stage.deadlineAt) : at);
   }
 
   function expireConflict(runId: string): boolean {
     const run = store.run(runId);
     const stage = store.conflictStage(runId);
-    if (run?.state !== 'resolving_conflicts' || stage?.outcome !== 'running' || now() < stage.deadlineAt) return false;
+    if (!run || stage?.outcome !== 'running' || now() < stage.deadlineAt) return false;
     store.atomic(() => {
       store.updateConflictStage(runId, {
         outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
       });
-      store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
+      store.transition(runId, ['working', 'resolving_conflicts'], 'needs_attention', {
         attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
         attentionNote: 'Automatic conflict resolution timed out before the stage completed.',
       });
