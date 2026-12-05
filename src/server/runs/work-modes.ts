@@ -7,7 +7,7 @@ import { linkWaitMs } from './review-policy.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { readSessionTurn, turnStopped } from './turns.js';
 import type {
-  ActivityEvent, AgentTask, AgentTaskState, EffectKind, PieceRecord, PullInfo, RevisionRecord, SessionRecord,
+  ActivityEvent, AgentTask, AgentTaskState, EffectKind, PieceRecord, PullInfo, RevisionRecord, SessionRecord, WorkMode,
 } from './types.js';
 import { pickUsage } from './usage.js';
 
@@ -246,8 +246,9 @@ async function awaitLink(ctx: PhaseContext, piece: PieceRecord, row: SessionReco
 
 // Factory-managed piece work. Every effect of an attempt is numbered `attempts + 1`, and the update that concludes the attempt
 // stores that number. A pending attempt therefore repeats under the same subjects, and a concluded one is never repeated.
-export function createWorkMode(): WorkModeStrategy {
+export function createWorkMode(mode: WorkMode = 'factory_managed'): WorkModeStrategy {
   return {
+    conflictResolution: mode === 'github_managed',
     start,
     observe,
     followUp: (ctx, piece, input) => followUp(ctx, piece, input),

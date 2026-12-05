@@ -1,5 +1,5 @@
 export type IconName =
-  | 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'skills' | 'mcp-servers' | 'settings'
+  | 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'skills' | 'mcp-servers' | 'settings'
   | 'search' | 'menu' | 'chevron' | 'check' | 'plus' | 'external' | 'refresh' | 'stop';
 
 // Path data for a 24 × 24 view box, drawn at 16px with 1.5px round strokes.
@@ -9,6 +9,7 @@ export const icons: Record<IconName, string> = {
   issues: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
   'pull-requests': 'M6 8v8M8 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM8 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM20 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM18 16V9a3 3 0 0 0-3-3h-4m2-2-2 2 2 2',
   insights: 'M4 20V4m0 16h16M8 16v-4m5 4V8m5 8v-6',
+  information: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5m0-9h.01',
   skills: 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11',
   'mcp-servers': 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
   settings: 'M4 7h16M4 17h16M9 4v6m6 4v6',

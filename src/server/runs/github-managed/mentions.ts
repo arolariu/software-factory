@@ -64,7 +64,9 @@ export async function postComment(ctx: PhaseContext, pullNumber: number,
 // reads as an answer; the run's activity says so. Its row, if reserved, is retired, so the request is reserved afresh, and its
 // session followed from then, once that session ends.
 export async function mention(ctx: PhaseContext, pull: PullInfo,
-  request: { role: SessionRole; pieceId: string | null; subject: string; body: string }): Promise<Posted> {
+  request: {
+    role: SessionRole; pieceId: string | null; subject: string; body: string; canWrite?: () => boolean;
+  }): Promise<Posted> {
   const { role, pieceId, subject, body } = request;
   const session = ctx.effects.attempted(ctx, 'post_comment', subject) ? null : await runningSession(ctx, pull);
   if (session !== null) {
@@ -75,6 +77,7 @@ export async function mention(ctx: PhaseContext, pull: PullInfo,
     });
     return { status: 'pending' };
   }
+  if (request.canWrite?.() === false) return { status: 'pending' };
   const row = reserve(ctx, { role, pieceId, subject, model: autoModel, headSha: pull.headSha });
   const result = await postComment(ctx, pull.number, { pieceId, subject, body });
   if (result.status === 'failed') {

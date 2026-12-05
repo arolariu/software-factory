@@ -98,6 +98,8 @@ export async function inspectCatalog(client: CatalogReader): Promise<ApiDto<'cop
   return {
     models: models.status === 'fulfilled' ? models.value : null,
     quota: quota.status === 'fulfilled' ? quotaView(quota.value) : null,
+    // The pinned SDK's account quota response reports request quantities only.
+    credits: null,
   };
 }
 
