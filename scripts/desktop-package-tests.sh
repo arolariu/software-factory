@@ -1228,6 +1228,9 @@ dynamic-nullish-expression~dynamic.js~const token = currentToken ?? fallbackToke
 parenthesized-dynamic-or-expression~dynamic.js~const token = (currentToken || fallbackToken);
 parenthesized-dynamic-nullish-expression~dynamic.js~const token = ((currentToken) ?? fallbackToken);
 nested-dynamic-fallback~dynamic.js~const token = ((await tokenForAccount()) ?? fallbackToken);
+object-dynamic-index-expression~dynamic.js~consume({ token: i[0], value: i[1] });
+property-dynamic-expression~dynamic.js~this.token = value;
+object-void-expression~dynamic.js~this.result = { token: void 0 };
 ternary-nullish-expression~dynamic.js~const refresh_token = refreshed === undefined ? previousToken ?? null : refreshed;
 token-comparison-expression~dynamic.js~if (context.token === "function") consume();
 token-arrow-expression~dynamic.js~const predicate = token => Boolean(token);

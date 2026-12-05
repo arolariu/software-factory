@@ -1795,6 +1795,11 @@ function scanSecrets(root, tree) {
       end: fallbackEnd,
     };
   };
+  const isDynamicReferenceExpression = (value) => (
+    /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]\r\n,;]+\])*$/.test(value)
+    || /^(?:delete|new|typeof|void)\s+[\s\S]+$/.test(value)
+    || /^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*[A-Za-z_$][A-Za-z0-9_$]*\s*\([\s\S]*\)$/.test(value)
+  );
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
     const candidates = [];
@@ -1840,16 +1845,55 @@ function scanSecrets(root, tree) {
         && !assignment.quoted
         && !assignment.expression
       ) {
-        const phrase = readColonPhrase(
+        const expressionEnd = readCredentialExpressionEnd(
           text,
           pattern.lastIndex,
-          assignment.end,
         );
-        assignment = {
-          ...assignment,
-          value: phrase.value,
-          end: phrase.end,
-        };
+        const expression = text.slice(pattern.lastIndex, expressionEnd);
+        const objectLiteral = (
+          text.lastIndexOf('{', match.index)
+          > text.lastIndexOf('}', match.index)
+        );
+        const dynamicReference = isDynamicReferenceExpression(expression);
+        if (objectLiteral && dynamicReference) {
+          assignment = {
+            ...assignment,
+            value: expression,
+            end: expressionEnd,
+            expression: true,
+          };
+        } else {
+          const phrase = readColonPhrase(
+            text,
+            pattern.lastIndex,
+            assignment.end,
+          );
+          assignment = {
+            ...assignment,
+            value: phrase.value,
+            end: phrase.end,
+          };
+        }
+      }
+      if (
+        !assignment.quoted
+        && !assignment.expression
+        && match.index > 0
+        && text[match.index - 1] === '.'
+      ) {
+        const expressionEnd = readCredentialExpressionEnd(
+          text,
+          pattern.lastIndex,
+        );
+        const expression = text.slice(pattern.lastIndex, expressionEnd);
+        if (isDynamicReferenceExpression(expression)) {
+          assignment = {
+            ...assignment,
+            value: expression,
+            end: expressionEnd,
+            expression: true,
+          };
+        }
       }
       if (
         assignment.value.endsWith(':')
