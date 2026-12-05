@@ -62,6 +62,7 @@ flowchart LR
 ## Amendments
 
 - 2026-12-04: Initial plan decision for issue 46.
+- 2026-12-05: Verified against `@github/copilot-sdk@1.0.34` that token-based-billing accounts explicitly set `tokenBasedBilling: true` on `account.getQuota({}).quotaSnapshots.premium_interactions` and expose `copilotUser.token_based_billing` and `quota_reset_date_utc` via `account.getCurrentAuth()`. `inspectCatalog` now maps token-based-billing `premium_interactions` to `credits` (omitting it from request-only `quota`) while keeping request-only accounts in `quota` with `credits: null`.
 
 ## References
 

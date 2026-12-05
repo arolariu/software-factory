@@ -133,3 +133,152 @@ it('coalesces requests for one credential, caps concurrency, and rejects data af
   expect(await read(user, 'a')).toEqual({ models: null, quota: null, credits: null });
   expect(inspect.mock.calls).toHaveLength(5);
 });
+
+it('extracts AI credits for token-based-billing accounts using the authoritative reset date without duplicating request quota', async () => {
+  const result = await inspectCatalog({
+    getAuthStatus: authenticated,
+    listModels: async () => [],
+    rpc: {
+      account: {
+        getQuota: async () => ({
+          quotaSnapshots: {
+            chat: { isUnlimitedEntitlement: true, usedRequests: 0, entitlementRequests: 0, resetDate: '2026-12-05T19:56:49.866Z', tokenBasedBilling: true },
+            premium_interactions: {
+              isUnlimitedEntitlement: false,
+              usedRequests: 62000,
+              entitlementRequests: 1000000,
+              resetDate: '2026-12-05T19:56:49.866Z',
+              tokenBasedBilling: true,
+            },
+          },
+        }),
+        getCurrentAuth: async () => ({
+          authInfo: {
+            type: 'token',
+            token: 'secret-never-exposed',
+            copilotUser: {
+              token_based_billing: true,
+              quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+              quota_snapshots: {
+                premium_interactions: {
+                  timestamp_utc: '2026-12-05T19:56:49.866Z',
+                  quota_reset_at: 0,
+                  token_based_billing: true,
+                },
+              },
+            },
+          },
+        }),
+      },
+    },
+  });
+  expect(result).toEqual({
+    models: [],
+    quota: [
+      { kind: 'chat', unit: 'requests', used: 0, limit: null, unlimited: true, resetsAt: '2027-01-01T00:00:00.000Z' },
+    ],
+    credits: {
+      unit: 'ai_credits',
+      used: 62000,
+      limit: 1000000,
+      unlimited: false,
+      resetsAt: '2027-01-01T00:00:00.000Z',
+    },
+  });
+  expect(JSON.stringify(result)).not.toContain('secret-never-exposed');
+});
+
+it('handles token-based-billing credit variants, reset date sources, and auth lookup failures', async () => {
+  const unlimited = await inspectCatalog({
+    getAuthStatus: authenticated,
+    listModels: async () => [],
+    rpc: {
+      account: {
+        getQuota: async () => ({
+          quotaSnapshots: {
+            premium_interactions: { isUnlimitedEntitlement: true, usedRequests: 42, entitlementRequests: 100, tokenBasedBilling: true },
+          },
+        }),
+        getCurrentAuth: async () => ({
+          authInfo: {
+            copilotUser: {
+              quota_snapshots: { premium_interactions: { quota_reset_at: 1_798_761_600 } },
+            },
+          },
+        }),
+      },
+    },
+  });
+  expect(unlimited.credits).toEqual({
+    unit: 'ai_credits', used: 42, limit: null, unlimited: true, resetsAt: '2027-01-01T00:00:00.000Z',
+  });
+  expect(unlimited.quota).toEqual([]);
+
+  const fromAuthFlag = await inspectCatalog({
+    getAuthStatus: authenticated,
+    listModels: async () => [],
+    rpc: {
+      account: {
+        getQuota: async () => ({
+          quotaSnapshots: {
+            premium_interactions: { isUnlimitedEntitlement: false, usedRequests: 15, entitlementRequests: -1, resetDate: '2026-12-05T19:56:49.866Z' },
+          },
+        }),
+        getCurrentAuth: async () => ({
+          authInfo: {
+            copilotUser: {
+              token_based_billing: true,
+              quota_snapshots: { premium_interactions: { timestamp_utc: '2026-12-05T19:56:49.866Z' } },
+            },
+          },
+        }),
+      },
+    },
+  });
+  expect(fromAuthFlag.credits).toEqual({
+    unit: 'ai_credits', used: 15, limit: null, unlimited: false, resetsAt: null,
+  });
+
+  const authFailed = await inspectCatalog({
+    getAuthStatus: authenticated,
+    listModels: async () => [],
+    rpc: {
+      account: {
+        getQuota: async () => ({
+          quotaSnapshots: {
+            premium_interactions: {
+              isUnlimitedEntitlement: false, usedRequests: 125, entitlementRequests: 100,
+              resetDate: '2027-02-01T00:00:00Z', tokenBasedBilling: true,
+            },
+          },
+        }),
+        getCurrentAuth: async () => { throw new Error('auth details unavailable'); },
+      },
+    },
+  });
+  expect(authFailed.credits).toEqual({
+    unit: 'ai_credits', used: 125, limit: 100, unlimited: false, resetsAt: '2027-02-01T00:00:00.000Z',
+  });
+
+  const explicitRequestQuota = await inspectCatalog({
+    getAuthStatus: authenticated,
+    listModels: async () => [],
+    rpc: {
+      account: {
+        getQuota: async () => ({
+          quotaSnapshots: {
+            premium_interactions: {
+              isUnlimitedEntitlement: false, usedRequests: 10, entitlementRequests: 300,
+              resetDate: '2027-01-01T00:00:00Z', tokenBasedBilling: false,
+            },
+          },
+        }),
+        getCurrentAuth: async () => ({ authInfo: { copilotUser: { token_based_billing: true } } }),
+      },
+    },
+  });
+  expect(explicitRequestQuota.credits).toBeNull();
+  expect(explicitRequestQuota.quota).toEqual([
+    { kind: 'premium_interactions', unit: 'requests', used: 10, limit: 300, unlimited: false, resetsAt: '2027-01-01T00:00:00.000Z' },
+  ]);
+});
