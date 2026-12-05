@@ -58,8 +58,9 @@ const nullableCount = Type.Optional(Type.Union([nonNegative, Type.Null()]));
 const pullDetail = Type.Object({
   number: databaseId, html_url: text, state: openOrClosed, merged: Type.Optional(Type.Boolean()), draft: Type.Optional(Type.Boolean()),
   title: Type.Optional(Type.String()), mergeable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+  merge_commit_sha: nullableText,
   mergeable_state: nullableText, additions: nullableCount, deletions: nullableCount, changed_files: nullableCount,
-  user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text }),
+  user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text, sha: Type.Optional(text) }),
   head: Type.Object({ sha: text, ref: text, repo: Type.Optional(Type.Union([identified, Type.Null()])) }),
 });
 const mergeResponse = Type.Object({ sha: text, merged: Type.Optional(Type.Boolean()) });
@@ -213,6 +214,8 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         number: data.number, url: data.html_url, headSha: data.head.sha, headRef: data.head.ref,
         headRepoId: String(data.head.repo?.id ?? ''), baseRef: data.base.ref, state: data.state, merged: data.merged === true,
         draft: data.draft === true, authorLogin: data.user?.login ?? null,
+        ...(data.base.sha !== undefined && { baseSha: data.base.sha }),
+        ...(data.merge_commit_sha !== undefined && { mergeCommitSha: data.merge_commit_sha }),
         ...(data.title !== undefined && { title: data.title }),
         ...(data.mergeable !== undefined && { mergeable: data.mergeable }),
         ...(data.mergeable_state !== undefined && { mergeableState: data.mergeable_state }),

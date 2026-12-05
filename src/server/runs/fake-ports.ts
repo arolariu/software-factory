@@ -64,9 +64,11 @@ const pending = (): TurnRead => ({ status: 'pending', activity: [] });
 const issueRef = ({ number, id, url }: IssueRef): IssueRef => ({ number, id, url });
 const pullInfo = ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
-  title, mergeable, mergeableState, additions, deletions, changedFiles,
+  baseSha, mergeCommitSha, title, mergeable, mergeableState, additions, deletions, changedFiles,
 }: FakePull): PullInfo => ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
+  ...(baseSha !== undefined && { baseSha }),
+  ...(mergeCommitSha !== undefined && { mergeCommitSha }),
   ...(title !== undefined && { title }),
   ...(mergeable !== undefined && { mergeable }),
   ...(mergeableState !== undefined && { mergeableState }),

@@ -256,13 +256,13 @@ it('reports whether Copilot can be assigned in the repository', async () => {
 
 it('reads a pull request and returns null when it is missing', async () => {
   const { fetcher, port } = github(
-    Response.json(pull),
+    Response.json({ ...pull, base: { ...pull.base, sha: 'base-1' }, merge_commit_sha: 'merge-test-1' }),
     Response.json({ ...pull, state: 'closed', merged: true, draft: false, user: null, head: { ...pull.head, repo: null } }),
     new Response('', { status: 404 }),
   );
   expect(await port.pull(15)).toEqual({
     number: 15, url: pull.html_url, headSha: 'abc123', headRef: 'copilot/fix-pagination', headRepoId: '81', baseRef: 'main',
-    state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    state: 'open', merged: false, draft: true, authorLogin: 'Copilot', baseSha: 'base-1', mergeCommitSha: 'merge-test-1',
   });
   expect(await port.pull(15)).toMatchObject({ state: 'closed', merged: true, draft: false, authorLogin: null, headRepoId: '' });
   expect(await port.pull(15)).toBeNull();

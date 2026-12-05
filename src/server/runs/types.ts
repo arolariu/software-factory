@@ -90,6 +90,7 @@ export type MergeMethod = 'squash' | 'merge' | 'rebase';
 export interface PullInfo {
   number: number; url: string; headSha: string; headRef: string; headRepoId: string; baseRef: string;
   state: 'open' | 'closed'; merged: boolean; draft: boolean; authorLogin: string | null;
+  baseSha?: string; mergeCommitSha?: string | null;
   title?: string; mergeable?: boolean | null; mergeableState?: string | null;
   additions?: number | null; deletions?: number | null; changedFiles?: number | null;
 }

@@ -156,33 +156,90 @@ async function scanMarkers(ctx: PhaseContext, pull: PullInfo, deadlineAt: number
   return 'clean';
 }
 
-async function checksReady(ctx: PhaseContext, pull: PullInfo): Promise<'passed' | 'pending' | 'failed' | 'blocked'> {
+type CheckValidation = {
+  state: 'passed' | 'pending' | 'failed' | 'blocked';
+  testMerge: { sha: string; headSha: string; baseSha: string } | null;
+};
+
+function checkEvidenceCurrent(pull: PullInfo, checks: CheckValidation): boolean {
+  return checks.testMerge === null ||
+    (pull.headSha === checks.testMerge.headSha && pull.baseSha === checks.testMerge.baseSha &&
+      pull.mergeCommitSha === checks.testMerge.sha);
+}
+
+function requiredChecksPassed(required: readonly { context: string; appId: number | null }[],
+  checkRuns: readonly { name: string; status: string; conclusion: string | null; appId?: number | null }[],
+  statuses: readonly { context: string; state: string }[]): boolean {
+  const passedChecks = checkRuns.filter(({ status, conclusion }) =>
+    status === 'completed' && ['success', 'neutral', 'skipped'].includes(conclusion ?? ''));
+  const passedStatuses = new Set(statuses.filter(({ state }) => state === 'success').map(({ context }) => context));
+  return required.every(({ context, appId }) => appId === null
+    ? passedChecks.some(({ name }) => name === context) || passedStatuses.has(context)
+    : passedChecks.some((check) => check.name === context && check.appId === appId));
+}
+
+function hasUncoveredPending(required: readonly { context: string; appId: number | null }[],
+  checkRuns: readonly { name: string; status: string; appId?: number | null }[],
+  statuses: readonly { context: string; state: string }[],
+  allCheckRuns: readonly { name: string; status: string; conclusion: string | null; appId?: number | null }[],
+  allStatuses: readonly { context: string; state: string }[]): boolean {
+  const pendingRequired = (context: string, appId: number | null | undefined, status = false) =>
+    required.some((check) => check.context === context &&
+      (status ? check.appId === null : check.appId === null || check.appId === appId) &&
+      requiredChecksPassed([check], allCheckRuns, allStatuses));
+  return checkRuns.some((check) => check.status !== 'completed' &&
+      !pendingRequired(check.name, check.appId)) ||
+    statuses.some((status) => status.state === 'pending' && !pendingRequired(status.context, undefined, true));
+}
+
+async function checksReady(ctx: PhaseContext, pull: PullInfo): Promise<CheckValidation> {
   const stage = stageOf(ctx);
   const runs = await ctx.ports.github.workflowRuns(pull.headSha);
   const held = heldRunsFor(runs, pull.headSha);
   const gated = gatedRunsFor(runs, pull.headSha);
   const approval = await approveHeldRuns(ctx, null, pull, held, gated, () => ctx.now() < stage.deadlineAt);
-  if (approval.gate !== null) return 'blocked';
-  if (approval.pending) return 'pending';
+  if (approval.gate !== null) return { state: 'blocked', testMerge: null };
+  if (approval.pending) return { state: 'pending', testMerge: null };
   const checkRuns = await ctx.ports.github.checkRuns(pull.headSha);
   const statuses = await ctx.ports.github.statuses(pull.headSha);
+  const runningRuns = runningRunsFor(runs, pull.headSha).length;
   const checks = classifyChecks({
     checkRuns, statuses,
     heldRuns: 0,
     gatedRuns: 0,
-    runningRuns: runningRunsFor(runs, pull.headSha).length,
+    runningRuns,
   });
-  if (checks.state === 'failed') return 'failed';
-  if (checks.state === 'awaiting_approval') return 'blocked';
-  if (checks.state === 'pending') return 'pending';
+  if (checks.state === 'failed') return { state: 'failed', testMerge: null };
+  if (checks.state === 'awaiting_approval') return { state: 'blocked', testMerge: null };
   const required = (await ctx.ports.github.branch(pull.baseRef))?.requiredChecks ?? [];
-  const passedChecks = checkRuns.filter(({ status, conclusion }) =>
-    status === 'completed' && ['success', 'neutral', 'skipped'].includes(conclusion ?? ''));
-  const passedStatuses = new Set(statuses.filter(({ state }) => state === 'success').map(({ context }) => context));
-  if (required.some(({ context, appId }) => appId === null
-    ? !passedChecks.some(({ name }) => name === context) && !passedStatuses.has(context)
-    : !passedChecks.some((check) => check.name === context && check.appId === appId))) return 'pending';
-  return 'passed';
+  if (!requiredChecksPassed(required, checkRuns, statuses) &&
+    pull.mergeCommitSha !== undefined && pull.mergeCommitSha !== null && pull.baseSha !== undefined) {
+    const mergeHead = pull.mergeCommitSha;
+    const headAncestry = await ctx.ports.github.compareAncestry(pull.headSha, mergeHead);
+    const baseAncestry = await ctx.ports.github.compareAncestry(pull.baseSha, mergeHead);
+    if ((headAncestry === 'ahead' || headAncestry === 'identical') &&
+      (baseAncestry === 'ahead' || baseAncestry === 'identical')) {
+      const mergeCheckRuns = await ctx.ports.github.checkRuns(mergeHead);
+      const mergeStatuses = await ctx.ports.github.statuses(mergeHead);
+      const mergeChecks = classifyChecks({ checkRuns: mergeCheckRuns, statuses: mergeStatuses, heldRuns: 0 });
+      if (mergeChecks.state === 'failed') return { state: 'failed', testMerge: null };
+      const allCheckRuns = [...checkRuns, ...mergeCheckRuns];
+      const allStatuses = [...statuses, ...mergeStatuses];
+      if (mergeChecks.state !== 'pending' &&
+        requiredChecksPassed(required, allCheckRuns, allStatuses) &&
+        runningRuns === 0 &&
+        !hasUncoveredPending(required, checkRuns, statuses, allCheckRuns, allStatuses) &&
+        !hasUncoveredPending(required, mergeCheckRuns, mergeStatuses, allCheckRuns, allStatuses)) {
+        return {
+          state: 'passed',
+          testMerge: { sha: mergeHead, headSha: pull.headSha, baseSha: pull.baseSha },
+        };
+      }
+    }
+  }
+  if (checks.state === 'pending') return { state: 'pending', testMerge: null };
+  if (!requiredChecksPassed(required, checkRuns, statuses)) return { state: 'pending', testMerge: null };
+  return { state: 'passed', testMerge: null };
 }
 
 async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validation> {
@@ -208,12 +265,12 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
     fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
     return 'settled';
   }
-  if (checks === 'pending') return 'pending';
-  if (checks === 'blocked') {
+  if (checks.state === 'pending') return 'pending';
+  if (checks.state === 'blocked') {
     fail(ctx, pull, codes.checksBlocked, 'Required checks are blocked on an approval. Resolve the approval on GitHub.');
     return 'settled';
   }
-  if (checks === 'failed') {
+  if (checks.state === 'failed') {
     return retryOrFail(ctx, pull, codes.checks, 'Checks failed during conflict-stage revalidation.', true);
   }
   const markers = await scanMarkers(ctx, pull, stage.deadlineAt);
@@ -239,6 +296,7 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
     return 'settled';
   }
   if (!fresh || fresh.headSha !== pull.headSha) return 'pending';
+  if (!checkEvidenceCurrent(fresh, checks)) return 'pending';
   const mergeability = classifyMergeability(fresh);
   if (mergeability === 'indeterminate') return 'pending';
   if (mergeability === 'conflicted') {
@@ -288,12 +346,12 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
     fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
     return 'settled';
   }
-  if (checks === 'pending') return 'pending';
-  if (checks === 'blocked') {
+  if (checks.state === 'pending') return 'pending';
+  if (checks.state === 'blocked') {
     fail(ctx, pull, codes.checksBlocked, 'Required checks are blocked on an approval. Resolve the approval on GitHub.');
     return 'settled';
   }
-  if (checks === 'failed') {
+  if (checks.state === 'failed') {
     return retryOrFail(ctx, pull, codes.checks, 'Checks failed after automatic conflict resolution.');
   }
   const markers = await scanMarkers(ctx, pull, stage.deadlineAt);
@@ -319,6 +377,7 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
     return 'settled';
   }
   if (!fresh || fresh.headSha !== pull.headSha) return 'pending';
+  if (!checkEvidenceCurrent(fresh, checks)) return 'pending';
   if (!supportedTarget(ctx, fresh)) {
     fail(ctx, fresh, codes.targetUnsupported, unsupportedTargetNote(ctx, fresh));
     return 'settled';
@@ -473,7 +532,8 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
   }
   if (mergeability === 'clean') {
     if (stage.manualRecheck && (stage.attempts === 0 || stage.expectedBaseSha !== null)) {
-      return validateClean(ctx, pull);
+      const validation = await validateClean(ctx, pull);
+      return void validation;
     }
     if (stage.attempts === 0) return enterClean(ctx, pull);
     if (!supportedTarget(ctx, pull)) {
