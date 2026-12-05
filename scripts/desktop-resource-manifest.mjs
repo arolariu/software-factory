@@ -1118,8 +1118,31 @@ function scanSecrets(root, tree) {
     /\bAIza[0-9A-Za-z_-]{30,}\b/,
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   ];
-  const genericAssignment = /\b(password|passwd|pwd|passphrase|token|authorization|(?:auth|access|refresh|id|oauth|bearer|api|github|gitlab|azure|db|database|client|account|provider|service)(?:[_ -]?(?:password|passwd|pwd|token))|auth(?:orization)?[_ -]?header|client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["'`]?\s*(?::|=)\s*(?:"([^\x00-\x1f\x7f"\r\n]{1,})"|'([^\x00-\x1f\x7f'\r\n]{1,})'|`([^\x00-\x1f\x7f`\r\n]{1,})`|((?:Basic|Bearer)[ \t]+[A-Za-z0-9+/=_.:@%?&$#!\\-]{1,})|([A-Za-z0-9+/=_.:@%?&$#!\\-]{1,}))/gi;
-  const connectionSecret = /(?:DefaultEndpointsProtocol|AccountName|EndpointSuffix|Server|Data Source|Endpoint)\s*=[^;\r\n]*;[\s\S]{0,512}?(AccountKey|SharedAccessKey|Password)\s*=\s*([^;\s\r\n]{1,})/gi;
+  const credentialFieldSource = [
+    'password',
+    'passwd',
+    'pwd',
+    'passphrase',
+    'token',
+    'authorization',
+    '(?:http|proxy)[_ -]?authorization',
+    '(?:auth|access|refresh|id|oauth|bearer|api|github|gitlab|azure|db|database|client|account|provider|service)[_ -]?(?:password|passwd|pwd|token)',
+    'auth(?:orization)?[_ -]?header',
+    'client[_ -]?secret',
+    'connection[_ -]?string',
+    'secret(?:[_ -]?(?:access[_ -]?key|key|token))?',
+    '(?:aws|amazon)[_ -]?access[_ -]?key(?:[_ -]?id)?',
+    'access[_ -]?key(?:[_ -]?id)?',
+    'account[_ -]?key',
+    'shared[_ -]?access[_ -]?key',
+    'api[_ -]?key',
+    'private[_ -]?key',
+    '(?:[A-Za-z][A-Za-z0-9]*[_ -])+(?:password|passwd|pwd|token|secret|key)(?:[_ -]?id)?',
+  ].join('|');
+  const credentialAssignmentStart = (
+    `\\b(${credentialFieldSource})\\b["'\u0060]?[ \\t]*(?::|=)[ \\t]*`
+  );
+  const credentialFieldPattern = new RegExp(`^(?:${credentialFieldSource})$`, 'i');
   const benignCredentialValues = new Set([
     "client_secret='abcdefghijklmnopqrstuvwxyz1234567890'",
     'client_secret="abcdefghijklmnopqrstuvwxyz1234567890"',
@@ -1137,104 +1160,304 @@ function scanSecrets(root, tree) {
     'very-long-example-password-123',
     'your-client-secret',
   ]);
-  const benignCredentialPattern = /^(?:(?:changeme|placeholder|redacted)|(?:replace|change)[-_. ]?me|not[-_. ]a[-_. ](?:real[-_. ]?)?(?:credential|password|secret|token|key)|your[-_. ](?:credential|password|secret|token|key)|(?:example|sample|dummy|mock|fake|test|testing)[-_. ](?:credential|password|passwd|passphrase|secret|token|key)(?:[-_. ]\d+)?|(?:password|passwd|passphrase|secret|token|key)\d+[!@#$%^&*._-]*)$/i;
-  const benignCredentialReference = /^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_.:-]*\}|\{\{[^{}]+\}\}|<[^<>\r\n]+>|process\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[["'][^"']+["']\])|import\.meta\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?|undefined|null|input|value|source|provider)$/i;
-  const isBenignCredential = (candidate) => {
+  const benignCredentialPatterns = [
+    /^<[^<>\r\n]+>$/i,
+    /^\[(?:redacted|masked|hidden|placeholder|credential|secret|token|password)\]$/i,
+    /^\{(?:redacted|masked|hidden|placeholder|credential|secret|token|password)\}$/i,
+    /^\{\{[^{}]+\}\}$/i,
+    /^\$(?:[A-Za-z_][A-Za-z0-9_]*)$/i,
+    /^\$\{[A-Za-z_][A-Za-z0-9_.]*\}$/i,
+    /^process\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[["'][^"']+["']\])$/i,
+    /^import\.meta\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?$/i,
+    /^(?:undefined|null|input|value|source|provider)$/i,
+    /^(?:\*{3,}|x{3,})$/i,
+    /^(?:changeme|change[-_. ]?me|replace[-_. ]?me|placeholder|redacted|masked|hidden|not[-_. ]?set|unset)$/i,
+    /^(?:your|my)[-_. ][A-Za-z0-9*][A-Za-z0-9*_. -]*$/i,
+    /^(?:example|sample|dummy|mock|fake|test|testing)(?:[-_. ][A-Za-z0-9][A-Za-z0-9_. -]*)?$/i,
+    /^not[-_. ]a[-_. ](?:real[-_. ]?)?(?:credential|password|secret|token|key)$/i,
+    /^(?:password|passwd|passphrase|secret|token|key)\d+[!@#$%^&*._-]*$/i,
+  ];
+  const stripCredentialQuotes = (candidate) => {
     const value = candidate.trim();
+    if (value.length < 2) return value;
+    const quote = value[0];
+    return (quote === '"' || quote === "'" || quote === '\u0060')
+      && value.at(-1) === quote
+      ? value.slice(1, -1)
+      : value;
+  };
+  const isBenignCredential = (candidate) => {
+    const value = stripCredentialQuotes(candidate);
+    return benignCredentialValues.has(value.toLowerCase())
+      || benignCredentialPatterns.some((pattern) => pattern.test(value));
+  };
+  const isSensitiveCredentialField = (name) => credentialFieldPattern.test(name);
+  const normalizeCredentialField = (name) => name.replaceAll(/[^a-z]/gi, '').toLowerCase();
+  const isAuthorizationField = (name) => normalizeCredentialField(name)
+    .includes('authorization')
+    || normalizeCredentialField(name) === 'authheader';
+  const decodeUrlComponent = (value) => {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  };
+  const readAssignedCredentialValue = (text, start) => {
+    if (start >= text.length) return null;
+    const quote = text[start];
+    if (quote === '"' || quote === "'" || quote === '\u0060') {
+      let escaped = false;
+      for (let index = start + 1; index < text.length; index += 1) {
+        const character = text[index];
+        const code = character.charCodeAt(0);
+        if (!escaped && character === quote) {
+          return {
+            value: text.slice(start + 1, index),
+            quoted: true,
+            end: index + 1,
+          };
+        }
+        if (code < 0x20 || code === 0x7f) return null;
+        if (!escaped && character === '\\') escaped = true;
+        else escaped = false;
+      }
+      return null;
+    }
+    if (text.startsWith('${', start)) {
+      const shellEnd = text.indexOf('}', start + 2);
+      if (shellEnd !== -1) {
+        return {
+          value: text.slice(start, shellEnd + 1),
+          quoted: false,
+          end: shellEnd + 1,
+        };
+      }
+    }
+    const remainder = text.slice(start);
+    const authorization = /^(?:Basic|Bearer|Token)[ \t]+/i.exec(remainder);
+    const valueStart = start + (authorization?.[0].length ?? 0);
+    let end = valueStart;
+    while (end < text.length) {
+      const character = text[end];
+      const code = character.charCodeAt(0);
+      if (
+        code < 0x21
+        || code === 0x7f
+        || /[,\;&"'`()[\]{}]/.test(character)
+        || (!authorization && /[<>]/.test(character))
+      ) {
+        break;
+      }
+      end += 1;
+    }
+    if (end === start || (authorization && end === valueStart)) return null;
+    return {
+      value: text.slice(start, end),
+      quoted: false,
+      end,
+    };
+  };
+  const isBareCredentialReference = (value, fieldName) => {
     if (
-      benignCredentialValues.has(value.toLowerCase())
-      || benignCredentialPattern.test(value)
-      || benignCredentialReference.test(value)
+      normalizeCredentialField(value) === normalizeCredentialField(fieldName)
+      || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
+      || /^[A-Za-z_$][A-Za-z0-9_$]*\([^)]*\)$/.test(value)
+      || /^[A-Za-z_$][A-Za-z0-9_$]*\?\?(?:null|undefined|[A-Za-z_$][A-Za-z0-9_$]*)$/.test(value)
+      || /[a-z][A-Z]/.test(value)
+      || /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(value)
     ) {
       return true;
     }
-    const authorization = /^(?:Basic|Bearer)[ \t]+(\S+)$/.exec(value);
-    if (authorization && isBenignCredential(authorization[1])) return true;
-    const connectionUrl = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/@\s]*:([^/@\s]+)@/.exec(value);
-    if (connectionUrl && isBenignCredential(connectionUrl[1])) return true;
-    const embeddedCredentials = [...value.matchAll(
-      /\b(?:password|passwd|pwd|passphrase|accountkey|sharedaccesskey|accesstoken|api[_-]?key|client[_ -]?secret|secret|authorization|auth(?:orization)?[_ -]?header|connection[_ -]?string)\s*[=:]\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|([^;\s&]+))/gi,
-    )].map((match) => match[1] ?? match[2] ?? match[3] ?? match[4]);
-    return embeddedCredentials.length > 0
-      && embeddedCredentials.every((credential) => isBenignCredential(credential));
+    return false;
   };
-  const plausiblePassword = (value) => {
-    if (value.length < 6) return false;
-    const characterClasses = [
-      /[a-z]/,
-      /[A-Z]/,
-      /\d/,
-      /[^A-Za-z0-9]/,
-    ].filter((pattern) => pattern.test(value)).length;
-    return characterClasses >= 2
-      || (value.length >= 8 && /[^a-z]/.test(value));
+  const extractShellDefaultCandidates = (
+    value,
+    fieldName,
+    forceSensitive,
+    expandValue,
+  ) => {
+    const candidates = [];
+    let found = false;
+    const pattern = /\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}/g;
+    for (;;) {
+      const match = pattern.exec(value);
+      if (!match) break;
+      if (!forceSensitive && !isSensitiveCredentialField(match[1])) continue;
+      found = true;
+      const fallback = stripCredentialQuotes(match[2]);
+      if (fallback) {
+        candidates.push(...expandValue(fallback, fieldName || match[1], true).candidates);
+      }
+    }
+    return { found, candidates };
+  };
+  const extractUrlCandidates = (text, expandValue) => {
+    const candidates = [];
+    let found = false;
+    const pattern = /\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'`<>\x00-\x1f\x7f]+/gi;
+    for (;;) {
+      const match = pattern.exec(text);
+      if (!match) break;
+      found = true;
+      let rawUrl = match[0];
+      while (/[),.;]$/.test(rawUrl)) rawUrl = rawUrl.slice(0, -1);
+      let url;
+      try {
+        url = new URL(rawUrl);
+      } catch {
+        continue;
+      }
+      if (url.password) {
+        candidates.push(...expandValue(
+          decodeUrlComponent(url.password),
+          'password',
+          true,
+        ).candidates);
+      }
+      for (const [name, value] of url.searchParams) {
+        if (!isSensitiveCredentialField(name)) continue;
+        candidates.push(...expandValue(value, name, true).candidates);
+      }
+    }
+    return { found, candidates };
+  };
+  const extractCredentialValue = (
+    rawValue,
+    fieldName,
+    quoted,
+    depth = 0,
+  ) => {
+    const value = stripCredentialQuotes(rawValue);
+    if (isBenignCredential(value)) {
+      return { found: true, candidates: [] };
+    }
+    if (depth >= 4) {
+      return {
+        found: true,
+        candidates: [{ value, fieldName, quoted }],
+      };
+    }
+    const candidates = [];
+    let found = false;
+    if (isAuthorizationField(fieldName)) {
+      const authorization = /^(?:Basic|Bearer|Token)[ \t]+(.+)$/i.exec(value);
+      if (authorization) {
+        found = true;
+        candidates.push(...extractCredentialValue(
+          authorization[1].trim(),
+          fieldName,
+          true,
+          depth + 1,
+        ).candidates);
+      }
+    }
+    const shellDefaults = extractShellDefaultCandidates(
+      value,
+      fieldName,
+      true,
+      (candidate, candidateField, candidateQuoted) => extractCredentialValue(
+        candidate,
+        candidateField,
+        candidateQuoted,
+        depth + 1,
+      ),
+    );
+    if (shellDefaults.found) {
+      found = true;
+      candidates.push(...shellDefaults.candidates);
+    }
+    const urls = extractUrlCandidates(
+      value,
+      (candidate, candidateField, candidateQuoted) => extractCredentialValue(
+        candidate,
+        candidateField,
+        candidateQuoted,
+        depth + 1,
+      ),
+    );
+    if (urls.found) {
+      found = true;
+      candidates.push(...urls.candidates);
+    }
+    const assignments = extractCredentialAssignments(value, depth + 1);
+    if (assignments.found) {
+      found = true;
+      candidates.push(...assignments.candidates);
+    }
+    if (found) return { found: true, candidates };
+    if (!quoted && isBareCredentialReference(value, fieldName)) {
+      return { found: true, candidates: [] };
+    }
+    return {
+      found: true,
+      candidates: [{ value, fieldName, quoted }],
+    };
+  };
+  const extractCredentialAssignments = (text, depth = 0) => {
+    if (depth >= 4) return { found: false, candidates: [] };
+    const candidates = [];
+    let found = false;
+    const pattern = new RegExp(credentialAssignmentStart, 'gi');
+    for (;;) {
+      const match = pattern.exec(text);
+      if (!match) break;
+      if (
+        match.index >= 2
+        && text[match.index - 2] === '$'
+        && text[match.index - 1] === '{'
+        && text[pattern.lastIndex] === '-'
+      ) {
+        continue;
+      }
+      const assignment = readAssignedCredentialValue(text, pattern.lastIndex);
+      if (!assignment) continue;
+      found = true;
+      pattern.lastIndex = Math.max(pattern.lastIndex, assignment.end);
+      candidates.push(...extractCredentialValue(
+        assignment.value,
+        match[1],
+        assignment.quoted,
+        depth,
+      ).candidates);
+    }
+    return { found, candidates };
+  };
+  const extractCredentialCandidates = (text) => {
+    const assignments = extractCredentialAssignments(text);
+    const urls = extractUrlCandidates(
+      text,
+      (candidate, candidateField, candidateQuoted) => extractCredentialValue(
+        candidate,
+        candidateField,
+        candidateQuoted,
+        1,
+      ),
+    );
+    const shellDefaults = extractShellDefaultCandidates(
+      text,
+      '',
+      false,
+      (candidate, candidateField, candidateQuoted) => extractCredentialValue(
+        candidate,
+        candidateField,
+        candidateQuoted,
+        1,
+      ),
+    );
+    return [
+      ...assignments.candidates,
+      ...urls.candidates,
+      ...shellDefaults.candidates,
+    ];
   };
   const scanText = (text, relative) => {
     if (credentialPatterns.some((pattern) => pattern.test(text))) {
       fail(`credential-like content in ${relative}`);
     }
-    genericAssignment.lastIndex = 0;
-    for (;;) {
-      const match = genericAssignment.exec(text);
-      if (!match) break;
-      const value = (match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6]).trim();
-      const key = match[1].replaceAll(/[^a-z]/gi, '').toLowerCase();
-      const bareExpression = match[6] !== undefined
-        && (
-          (key === 'secret' && match[1] !== match[1].toUpperCase())
-          || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
-          || /^[A-Za-z_$][A-Za-z0-9_$]*\?\?(?:null|undefined|[A-Za-z_$][A-Za-z0-9_$]*)$/.test(value)
-          || (
-            value.includes('=')
-            && !/^[A-Za-z0-9+/_-]+={1,2}$/.test(value)
-          )
-          || (!/\d/.test(value) && /[a-z][A-Z]/.test(value))
-        );
-      const passwordKey = /(?:password|passwd|pwd|passphrase)/.test(key);
-      const authorization = /^(?:Basic|Bearer)[ \t]+(\S+)$/i.exec(value);
-      const authorizationCredential = key.includes('authorization')
-        && authorization !== null
-        && authorization[1].length >= 8;
-      const plausibleCredential = authorizationCredential
-        || (passwordKey && plausiblePassword(value))
-        || value.length >= 16
-        || (
-          value.length >= 12
-          && /\d/.test(value)
-          && (/[A-Z]/.test(value) || /[^A-Za-z0-9]/.test(value))
-        );
-      const connectionCredential = !key.includes('connection')
-        || /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]+@/.test(value)
-        || /(?:password|pwd|accountkey|sharedaccesskey|accesstoken|api[_-]?key|secret)[=:][^;\s&]+/i.test(value);
-      if (
-        !bareExpression
-        && plausibleCredential
-        && (authorizationCredential || connectionCredential)
-        && (
-          (!/\s/.test(value)
-            || passwordKey
-            || key.includes('connection')
-            || authorizationCredential)
-          && !isBenignCredential(value)
-        )
-      ) {
-        fail(`credential-like content in ${relative}`);
-      }
-    }
-    connectionSecret.lastIndex = 0;
-    for (;;) {
-      const match = connectionSecret.exec(text);
-      if (!match) break;
-      const key = match[1].toLowerCase();
-      const value = match[2].trim();
-      if (
-        (
-          key === 'password'
-            ? plausiblePassword(value)
-            : value.length >= 8
-        )
-        && !isBenignCredential(value)
-      ) {
+    for (const candidate of extractCredentialCandidates(text)) {
+      const value = stripCredentialQuotes(candidate.value).trim();
+      if (value.length >= 3 && !isBenignCredential(value)) {
         fail(`credential-like content in ${relative}`);
       }
     }

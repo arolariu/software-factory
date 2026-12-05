@@ -106,10 +106,27 @@ password = "changeme"
 password = "example-password-123"
 password = "[REDACTED]"
 password = "password for user, if required"
+password = "EXAMPLE"
+password = "process.env.PASSWORD"
 client_secret = "your-client-secret"
+client_secret = "YOUR-CLIENT-SECRET"
+client_secret = "<client-secret>"
 Authorization: Bearer my-token
+Authorization: bearer my-token
+Authorization: Token <token>
+Authorization: Basic ********
 Authorization: Bearer <token>
 token = "${TOKEN}"
+token = "$TOKEN"
+token = "PLACEHOLDER"
+token = "my-token"
+token = "YOUR-*"
+token = "********"
+token = "${TOKEN:-placeholder}"
+token = "${TOKEN:-$FALLBACK}"
+client_secret = "${CLIENT_SECRET:-your-client-secret}"
+connectionString = "postgres://factory:changeme@localhost/factory?token=${TOKEN}&client_secret=your-client-secret"
+https://example.test/callback?token=********&client_secret=${CLIENT_SECRET}
 EOF
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
@@ -1069,11 +1086,69 @@ done
 
 for authorization in \
   'Bearer live-credentials-AbC123456' \
-  'Basic bGl2ZTpsaXZlLXBhc3N3b3JkLTAwNw=='
+  'Basic bGl2ZTpsaXZlLXBhc3N3b3JkLTAwNw==' \
+  'Bearer abc' \
+  'bearer abc' \
+  'Basic YQ==' \
+  'Token abc'
 do
   case_name="ordinary-authorization-${authorization%% *}"
   case_root=$(reset_case "$case_name")
   printf 'Authorization: %s\n' "$authorization" > "$case_root/authorization.txt"
+  assert_rejects "$case_name" 'credential-like content' \
+    bash "$checker" "$case_root" "$target" "$revision"
+done
+
+for assignment_case in \
+  'short-token|token|abc' \
+  'short-client-secret|client_secret|abc' \
+  'short-access-key|access_key|a1b' \
+  'short-access-key-id|access_key_id|a12' \
+  'short-prefixed-access-key|AWS_SECRET_ACCESS_KEY|k42' \
+  'short-api-key|api_key|k42' \
+  'short-prefixed-token|deployment_token|abc' \
+  'minimum-password|password|abc' \
+  'spaced-token|token|blue moon 42!' \
+  'spaced-client-secret|client_secret|blue moon 42!'
+do
+  IFS='|' read -r case_name credential_key credential_value <<EOF
+$assignment_case
+EOF
+  case_root=$(reset_case "$case_name")
+  printf '%s = "%s"\n' "$credential_key" "$credential_value" \
+    > "$case_root/assignment.txt"
+  assert_rejects "$case_name" 'credential-like content' \
+    bash "$checker" "$case_root" "$target" "$revision"
+done
+
+for default_case in \
+  'shell-token-default|token|${TOKEN:-abc}' \
+  'shell-client-secret-default|client_secret|${CLIENT_SECRET:-blue moon 42!}' \
+  'shell-access-key-default|access_key|${ACCESS_KEY:-k42}'
+do
+  IFS='|' read -r case_name credential_key credential_value <<EOF
+$default_case
+EOF
+  case_root=$(reset_case "$case_name")
+  printf '%s = "%s"\n' "$credential_key" "$credential_value" \
+    > "$case_root/shell-default.txt"
+  assert_rejects "$case_name" 'credential-like content' \
+    bash "$checker" "$case_root" "$target" "$revision"
+done
+
+for url_case in \
+  'url-short-userinfo|https://user:abc@example.test/resource' \
+  'url-short-query-token|https://example.test/resource?token=abc' \
+  'url-short-query-client-secret|https://example.test/resource?client_secret=abc' \
+  'url-query-shell-default|https://example.test/resource?token=${TOKEN:-abc}' \
+  'url-placeholder-userinfo-real-query|https://user:changeme@example.test/resource?token=abc' \
+  'url-real-userinfo-placeholder-query|https://user:abc@example.test/resource?token=${TOKEN}'
+do
+  IFS='|' read -r case_name credential_url <<EOF
+$url_case
+EOF
+  case_root=$(reset_case "$case_name")
+  printf '%s\n' "$credential_url" > "$case_root/credential-url.txt"
   assert_rejects "$case_name" 'credential-like content' \
     bash "$checker" "$case_root" "$target" "$revision"
 done
