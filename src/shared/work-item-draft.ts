@@ -15,6 +15,13 @@ const draftFailureCategories = new Set<DraftFailureCategory>([
   'invalid_response', 'timeout', 'network', 'auth', 'rate_limit', 'quota', 'cancelled', 'invalid_input', 'unknown',
 ]);
 
+const categoryOf = (error: unknown) => {
+  if (typeof error !== 'object' || error === null || !('category' in error)) return undefined;
+  return typeof error.category === 'string' && draftFailureCategories.has(error.category as DraftFailureCategory)
+    ? error.category as DraftFailureCategory
+    : undefined;
+};
+
 const codeOf = (error: unknown) => {
   if (typeof error !== 'object' || error === null || !('code' in error)) return '';
   return typeof error.code === 'string' ? error.code.toUpperCase() : '';
@@ -39,6 +46,8 @@ const matches = (error: unknown, expression: RegExp) =>
   expression.test(`${codeOf(error)} ${nameOf(error)} ${messageOf(error)}`);
 
 export function classifyDraftFailure(error: unknown): DraftFailureCategory {
+  const explicitCategory = categoryOf(error);
+  if (explicitCategory) return explicitCategory;
   const code = codeOf(error);
   if (draftFailureCategories.has(code.toLowerCase() as DraftFailureCategory)) {
     return code.toLowerCase() as DraftFailureCategory;
@@ -48,11 +57,11 @@ export function classifyDraftFailure(error: unknown): DraftFailureCategory {
   if (['AbortError', 'CanceledError', 'CancelledError'].includes(error instanceof Error ? error.name : '')
     || /^(?:CANCELLED|CANCELED|ABORTED|ABORT_ERROR)$/.test(code)
     || matches(error, /\babort(?:ed)?\b|\bcancell?ed\b/i)) return 'cancelled';
+  if (code === 'RATE_LIMITED' || statusOf(error) === 429 || matches(error, /\b429\b|rate.?limit/i)) return 'rate_limit';
+  if (code.includes('QUOTA') || matches(error, /\bquota\b|insufficient credits/i)) return 'quota';
   if (['COPILOT_REAUTH_REQUIRED', 'GRANT_REAUTH_REQUIRED', 'AUTH_REQUIRED', 'ACCESS_DENIED', 'ACCESS_UNVERIFIED'].includes(code)
     || [401, 403].includes(statusOf(error))
     || matches(error, /\b(?:401|403|unauthori[sz]ed|forbidden|reauthori[sz])/i)) return 'auth';
-  if (code === 'RATE_LIMITED' || statusOf(error) === 429 || matches(error, /\b429\b|rate.?limit/i)) return 'rate_limit';
-  if (code.includes('QUOTA') || matches(error, /\bquota\b|insufficient credits/i)) return 'quota';
   if (nameOf(error).includes('TIMEOUT')
     || [408, 504].includes(statusOf(error))
     || matches(error, /\b(?:408|504|deadline|timed?\s*out|timeout)\b/i)) {

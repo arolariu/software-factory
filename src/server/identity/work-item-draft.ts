@@ -116,6 +116,15 @@ export type DraftResponseResult =
   | { ok: true; draft: ApiDto<'draftedIssue'> }
   | { ok: false; problem: DraftResponseProblem };
 
+export class DraftResponseError extends ApiFailure {
+  readonly category = 'invalid_response' as const;
+  readonly problem: DraftResponseProblem;
+  constructor(problem: DraftResponseProblem) {
+    super('PROVIDER_ERROR');
+    this.problem = problem;
+  }
+}
+
 export function parseDraftResponse(
   reply: string,
   allowedLabels?: readonly string[],
@@ -150,8 +159,10 @@ export function parseDraftResponse(
   const rawBody = typed.body.trim();
   if (!rawTitle) return { ok: false, problem: 'EMPTY_TITLE' };
   if (!rawBody) return { ok: false, problem: 'EMPTY_BODY' };
-  const title = neutralizeGitHubText(rawTitle).slice(0, 256).trim();
-  const body = neutralizeGitHubText(rawBody).slice(0, 20_000).trim();
+  const title = neutralizeGitHubText(rawTitle).trim();
+  const body = neutralizeGitHubText(rawBody).trim();
+  if (title.length > 256) return { ok: false, problem: 'TITLE_TOO_LONG' };
+  if (body.length > 20_000) return { ok: false, problem: 'BODY_TOO_LONG' };
   const canonicalByLower = allowedLabels
     ? new Map(allowedLabels.map((name) => [name.trim().toLowerCase(), name.trim()] as const).filter(([k]) => k.length > 0))
     : null;
@@ -186,7 +197,7 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
     const second = await session.sendAndWait({ prompt: correctionPrompt }, correctionTimeoutMs);
     const parsedSecond = parseDraftResponse(second?.data?.content ?? '', allowedLabels);
     if (parsedSecond.ok) return parsedSecond.draft;
-    throw new ApiFailure('PROVIDER_ERROR');
+    throw new DraftResponseError(parsedSecond.problem);
   } finally {
     await session.disconnect().catch(() => {});
   }

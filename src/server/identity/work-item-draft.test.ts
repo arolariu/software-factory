@@ -84,6 +84,7 @@ it.each([
   ['{"title":"Extra","body":"Body","labels":[],"extra":true}', 'EXTRA_FIELD'],
   ['{"title":42,"body":"Body","labels":[]}', 'INVALID_TYPE'],
   [JSON.stringify({ title: 'x'.repeat(257), body: 'Body', labels: [] }), 'TITLE_TOO_LONG'],
+  [JSON.stringify({ title: '@'.repeat(200), body: 'Body', labels: [] }), 'TITLE_TOO_LONG'],
   [JSON.stringify({ title: 'Title', body: 'x'.repeat(20_001), labels: [] }), 'BODY_TOO_LONG'],
   [JSON.stringify({ title: 'Title', body: 'Body', labels: Array.from({ length: 11 }, () => 'enhancement') }), 'TOO_MANY_LABELS'],
   [JSON.stringify({ title: 'Title', body: 'Body', labels: ['x'.repeat(51)] }), 'LABEL_TOO_LONG'],
@@ -127,9 +128,11 @@ it('runs an offline tool-less Copilot session with one correction retry and disc
   expect(sendAndWait).toHaveBeenCalledTimes(2);
   expect(disconnect).toHaveBeenCalledTimes(1);
 
-  // Throws PROVIDER_ERROR when correction also fails
+  // Keeps the final invalid-response reason while retaining the existing problem code.
   sendAndWait.mockResolvedValue({ data: { content: 'still invalid' } });
-  await expect(draftWorkItemWithClient(client, baseContext)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(draftWorkItemWithClient(client, baseContext)).rejects.toMatchObject({
+    code: 'PROVIDER_ERROR', category: 'invalid_response', problem: 'INVALID_JSON',
+  });
 
   // Throws COPILOT_REAUTH_REQUIRED when auth status is invalid
   const unauthed: OfflineDraftClient = { ...client, getAuthStatus: async () => ({ isAuthenticated: false }) };

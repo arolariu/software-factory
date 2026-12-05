@@ -14,8 +14,10 @@ describe('draft failure classification', () => {
     [{ status: 403 }, 'auth'],
     [new DOMException('Forbidden', 'AbortError'), 'cancelled'],
     [{ code: 'RATE_LIMITED' }, 'rate_limit'],
+    [{ code: 'RATE_LIMITED', status: 403 }, 'rate_limit'],
     [{ status: 429 }, 'rate_limit'],
     [{ code: 'COPILOT_QUOTA_EXCEEDED' }, 'quota'],
+    [{ category: 'invalid_response', code: 'PROVIDER_ERROR' }, 'invalid_response'],
     [{ code: 'INVALID_REQUEST' }, 'invalid_input'],
     [new Error('mystery failure'), 'unknown'],
   ] as const)('classifies %# as %s', (error, category) => {
