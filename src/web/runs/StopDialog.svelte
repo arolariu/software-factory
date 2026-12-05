@@ -11,7 +11,7 @@
   let previousFocus: HTMLElement | null = null;
   let selection = $state<Disposition | null>(null);
   const canConfirm = $derived(!hasPull || (selection !== null
-    && (merged ? selection === 'draft' : !(selection === 'draft' && closed))));
+    && (merged ? selection === 'draft' : !(selection === 'draft' && (closed || draft)))));
 
   $effect(() => {
     if (open) {
@@ -76,7 +76,7 @@
         <label><input type="radio" name={`${uid}-disposition`} value="draft" bind:group={selection} /> Leave the merged pull request unchanged</label>
       {:else}
         <label class="destructive"><input type="radio" name={`${uid}-disposition`} value="abandon" bind:group={selection} /> Abandon: close the pull request and delete its remote branch</label>
-        <label><input type="radio" name={`${uid}-disposition`} value="draft" bind:group={selection} disabled={closed} /> Mark as draft: leave the branch {closed ? '(pull request is closed)' : draft ? '(already draft; no change needed)' : ''}</label>
+        <label><input type="radio" name={`${uid}-disposition`} value="draft" bind:group={selection} disabled={closed || draft} /> Mark as draft: leave the branch {closed ? '(pull request is closed)' : draft ? '(already draft; no change needed)' : ''}</label>
         <label><input type="radio" name={`${uid}-disposition`} value="close" bind:group={selection} /> Close only: leave the branch</label>
       {/if}
     </fieldset>

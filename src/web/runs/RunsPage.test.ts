@@ -140,7 +140,7 @@ it('applies one chosen disposition to runs with a pull and null to runs without 
   ]));
 });
 
-it('confirms a selection without pull requests without a disposition', async () => {
+it('stops a selection without pull requests without a disposition dialog', async () => {
   const posts: unknown[] = [];
   const noPull = { ...overview, runs: [{ ...overview.runs[0]!, pull: null }] };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -154,11 +154,6 @@ it('confirms a selection without pull requests without a disposition', async () 
   instance = mount(RunsPage, { target, context: shellContext({}) });
   await page.getByRole('checkbox', { name: 'Select run #42' }).click();
   await page.getByRole('button', { name: 'Stop runs' }).click();
-  await expect.element(page.getByRole('radio')).not.toBeInTheDocument();
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
-  expect(posts).toEqual([]);
-  await page.getByRole('button', { name: 'Stop runs' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), confirmed: true, disposition: null }]));
   await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
 });

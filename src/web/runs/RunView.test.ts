@@ -335,14 +335,9 @@ it('confirms the selected disposition before stopping', async () => {
   }]);
 });
 
-it('confirms without a disposition when there is no pull request', async () => {
+it('stops without a disposition dialog when there is no pull request', async () => {
   const { posts } = show([runDetail()]);
   await button('Stop run').click();
-  await expect.element(page.getByRole('radio')).not.toBeInTheDocument();
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
-  expect(posts).toEqual([]);
-  await button('Stop run').click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{
     url: '/api/runs/run-1/stop',
     body: { requestId: expect.any(String), confirmed: true, disposition: null },
@@ -548,7 +543,6 @@ it('keeps the newest state when an older read finishes late', async () => {
   vi.advanceTimersByTime(5_000);
   expect(reads()).toBe(2);
   await button('Stop run').click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
   await expectState('Factory-managed', 'Stopping', 'waiting');
   vi.advanceTimersByTime(5_000);
   expect(reads()).toBe(4);

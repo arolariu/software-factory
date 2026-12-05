@@ -118,14 +118,16 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
-it('confirms a stop without a pull request using a null disposition and shows cleanup results', async () => {
+it('stops without a pull request dialog using a null disposition and shows cleanup results', async () => {
   const posts: unknown[] = [];
+  let reads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (init?.method === 'POST') {
       posts.push(JSON.parse(String(init.body)));
       return Response.json({ operationId: 'op-1' }, { status: 202 });
     }
+    reads += 1;
     return Response.json({
       ...sampleDetail, pull: null,
       stop: { disposition: null, pullBranch: null, cleanup: { state: 'failed', message: 'Close pull request failed.' } },
@@ -134,12 +136,8 @@ it('confirms a stop without a pull request using a null disposition and shows cl
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText(/Pull request cleanup failed/)).toHaveTextContent('Pull request cleanup failed. Close pull request failed.');
   await page.getByRole('button', { name: 'Stop run' }).first().click();
-  await expect.element(page.getByRole('radio')).not.toBeInTheDocument();
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
-  expect(posts).toEqual([]);
-  await page.getByRole('button', { name: 'Stop run' }).first().click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), confirmed: true, disposition: null }]));
+  await vi.waitFor(() => expect(reads).toBe(2));
   await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
 });
 
@@ -188,7 +186,7 @@ it.each([
     await expect.element(page.getByRole('radio', { name: /Leave the merged/ })).toBeVisible();
     await expect.element(page.getByRole('radio', { name: /Abandon/ })).not.toBeInTheDocument();
   } else {
-    await expect.element(page.getByRole('radio', { name: /already draft; no change needed/ })).toBeEnabled();
+    await expect.element(page.getByRole('radio', { name: /already draft; no change needed/ })).toBeDisabled();
   }
 });
 
@@ -376,11 +374,9 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   await expect.element(page.getByText('Copilot SDK')).toBeVisible();
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await page.getByRole('button', { name: 'Stop run' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
   await expect.element(page.getByText(/The request wasn't confirmed/)).toBeVisible();
   postMode = 'auth';
   await page.getByRole('button', { name: 'Stop run' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
   await expect.element(page.getByText('Sign in to open this run')).toBeVisible();
   await unmount(instance);
 

@@ -26,6 +26,9 @@ it('requires a choice, traps focus, cancels with Escape and restores focus', asy
   const onconfirm = vi.fn();
   instance = mount(StopDialog, { target, props: { open: true, onconfirm } });
   const dialog = page.getByRole('dialog', { name: 'Stop this run?' });
+  await expect.element(dialog).toBeVisible();
+  const descriptionId = dialog.element().getAttribute('aria-describedby');
+  expect(descriptionId && document.getElementById(descriptionId)?.textContent).toContain('Sessions already running');
   await expect.element(dialog.getByRole('button', { name: 'Cancel' })).toHaveFocus();
   await expect.element(dialog.getByRole('button', { name: 'Stop run' })).toBeDisabled();
   expect(dialog.getByRole('radio').elements().every((radio) => !(radio as HTMLInputElement).checked)).toBe(true);
@@ -49,14 +52,10 @@ it.each(['abandon', 'draft', 'close'] as const)('submits %s explicitly with Ente
   expect(onconfirm).toHaveBeenCalledExactlyOnceWith(choice);
 });
 
-it('allows draft as a no-op for a draft pull request, disables it when closed, and avoids destructive options for merged ones', async () => {
+it('disables draft for draft and closed pull requests and avoids destructive options for merged ones', async () => {
   const onconfirm = vi.fn();
   instance = mount(StopDialog, { target, props: { open: true, draft: true, onconfirm } });
-  await expect.element(page.getByRole('radio', { name: /already draft; no change needed/ })).toBeEnabled();
-  await page.getByRole('radio', { name: /already draft; no change needed/ }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
-  expect(onconfirm).toHaveBeenCalledExactlyOnceWith('draft');
-  onconfirm.mockClear();
+  await expect.element(page.getByRole('radio', { name: /already draft; no change needed/ })).toBeDisabled();
   await unmount(instance);
   instance = mount(StopDialog, { target, props: { open: true, closed: true, onconfirm } });
   await expect.element(page.getByRole('radio', { name: /Mark as draft/ })).toBeDisabled();

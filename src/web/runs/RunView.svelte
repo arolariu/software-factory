@@ -127,7 +127,8 @@
   }
 
   function openStop() {
-    confirmingStop = true;
+    if (detail?.pull === null) stop(null);
+    else confirmingStop = true;
   }
 
   async function focus(name: string) {

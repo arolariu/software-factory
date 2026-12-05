@@ -158,7 +158,8 @@
   }
 
   function openStopSelected() {
-    confirmingStop = true;
+    if (selectedHasPull) confirmingStop = true;
+    else void stopSelected(null);
   }
 </script>
 

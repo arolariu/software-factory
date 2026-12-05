@@ -170,7 +170,8 @@
   }
 
   function openStop() {
-    confirmingStop = true;
+    if (loader.data?.pull === null) confirmStop(null);
+    else confirmingStop = true;
   }
 
   function checkGitHubNow() {
