@@ -251,8 +251,9 @@ grep -Fq 'normalize-mtimes' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not normalize resource file times'
 grep -Fq -- '--no-bundle' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not normalize the native executable before bundling'
-[[ $(grep -Fc -- '--bundles "$bundle"' scripts/package-desktop-sidecar.sh) -eq 2 ]] ||
-  fail 'Tauri prebuild and final bundle do not share the same target fingerprint'
+grep -Fq 'node_modules/@tauri-apps/cli/tauri.js bundle' \
+  scripts/package-desktop-sidecar.sh ||
+  fail 'Tauri bundle runs without a bundle-only build step'
 grep -Fq -- '--no-binary-patching' scripts/package-desktop-sidecar.sh ||
   fail 'Tauri can change executable metadata during bundling'
 grep -Fq 'cp -- package.json package-lock.json "$stage/"' \
