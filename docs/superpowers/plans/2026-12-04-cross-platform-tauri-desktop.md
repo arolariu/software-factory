@@ -264,9 +264,9 @@ The manifest rows are:
 - Modify: `src-tauri/app/Cargo.toml`
 - Modify: `src-tauri/app/build.rs`
 - Modify: `src-tauri/app/tauri.conf.json`
-- Create: `src-tauri/app/tauri.linux.conf.json`
-- Create: `src-tauri/app/tauri.windows.conf.json`
-- Create: `src-tauri/app/tauri.macos.conf.json`
+- Modify: `src-tauri/app/tauri.linux.conf.json`
+- Modify: `src-tauri/app/tauri.windows.conf.json`
+- Modify: `src-tauri/app/tauri.macos.conf.json`
 - Create: `src-tauri/app/tauri.e2e.conf.json`
 - Create: `src-tauri/app/capabilities/desktop-e2e.json`
 - Test: `src-tauri/app/src/tests.rs`, `src-tauri/app/src/proxy.rs`
@@ -277,9 +277,9 @@ The manifest rows are:
 
 - [ ] **Step 1: Write failing cross-platform shell tests**
 
-  Add tests named `external_https_urls_open_outside_webview`, `loopback_credentials_and_non_https_stay_blocked`, `requests_without_exact_proxy_origin_are_rejected`, and `production_capability_has_no_native_permissions`.
+  Add tests named `external_https_urls_open_outside_webview`, `loopback_credentials_and_non_https_stay_blocked`, `requests_with_untrusted_proxy_origin_are_rejected`, and `production_capability_has_no_native_permissions`.
 
-  Assert exact rejection for loopback, `file:`, `javascript:`, URLs with credentials, non-443 ports and malformed origin headers.
+  Assert exact rejection for loopback, `file:`, `javascript:`, URLs with credentials, non-443 ports and present but malformed/mismatched origin headers. Browser top-level navigation may omit `Origin`, so every request still requires the exact proof cookie while the proxy synthesizes `https://factory.localhost` upstream.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
