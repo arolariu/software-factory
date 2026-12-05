@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import RailCredits from './RailCredits.svelte';
 import type { CopilotCredits } from './rail-credits.js';
 import '../portal.css';
@@ -61,4 +61,36 @@ it('renders loading, unavailable, zero-limit, missing-limit, and unlimited state
   show({ unit: 'ai_credits', used: 5, limit: null, unlimited: true, resetsAt: null });
   await expect.element(page.getByText('5 AI credits used · Unlimited', { exact: true })).toBeVisible();
   expect(target.querySelector('[role="progressbar"]')).toBeNull();
+});
+
+it('shows the reset date tooltip on progressbar hover and focus and dismisses it with Escape', async () => {
+  show({ unit: 'ai_credits', used: 62000, limit: 1000000, unlimited: false, resetsAt: '2027-01-01T00:00:00.000Z' });
+  const progress = page.getByRole('progressbar', { name: 'AI credits used' });
+  const tooltipEl = () => page.elementLocator(target.querySelector('[role="tooltip"]')!);
+  const tooltipText = 'Resets Jan 1, 2027, 00:00 UTC';
+
+  await expect.element(progress).toHaveAccessibleDescription(tooltipText);
+  await expect.element(tooltipEl()).not.toBeVisible();
+
+  await progress.hover();
+  await expect.element(page.getByRole('tooltip')).toBeVisible();
+  await expect.element(page.getByRole('tooltip')).toHaveTextContent(tooltipText);
+  await page.getByRole('tooltip').hover();
+  await expect.element(page.getByRole('tooltip')).toBeVisible();
+  expect(target.scrollWidth).toBeLessThanOrEqual(target.clientWidth);
+
+  await userEvent.keyboard('{Escape}');
+  await expect.element(tooltipEl()).not.toBeVisible();
+
+  (progress.element() as HTMLElement).focus();
+  await expect.element(page.getByRole('tooltip')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(tooltipEl()).not.toBeVisible();
+});
+
+it('omits the reset tooltip when resetsAt is absent', async () => {
+  show({ unit: 'ai_credits', used: 25, limit: 100, unlimited: false, resetsAt: null });
+  const progress = page.getByRole('progressbar', { name: 'AI credits used' });
+  await expect.element(progress).not.toHaveAttribute('aria-describedby');
+  expect(target.querySelector('[role="tooltip"]')).toBeNull();
 });
