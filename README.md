@@ -220,12 +220,14 @@ Colocate `<module>.test.ts` with its production module. Run `npm exec -- playwri
 On Windows x64, use Git Bash and download `node-v24.22.3-win-x64.zip` from the [official Node release directory](https://nodejs.org/dist/v24.22.3/). Point `NPM_CONFIG_USERCONFIG` at the approved npm registry configuration outside the checkout, then run:
 
 ```bash
-bash scripts/package-windows-sidecar.sh /path/to/node-v24.22.3-win-x64.zip /path/to/new-stage
+bash scripts/package-windows-sidecar.sh /path/to/node-v24.22.3-win-x64.zip /path/to/new-output
 ```
 
-The script checks the ZIP against the pinned SHA-256, builds committed `HEAD` with pinned npm, and stages only the executable, its license, compiled Factory files and production dependencies. It runs the packaged Node and SQLite against a fresh database before exposing the output. This is a staging directory, not an installer or a supervised desktop application.
+The script checks the ZIP against the pinned SHA-256, builds committed `HEAD` with pinned npm and Tauri CLI, stages an allowlisted runtime, and builds one per-user Windows x64 NSIS installer. It verifies the packaged Node, production dependency licenses, native SQLite module, real database migrations and installed runtime before exposing the installer and checksums.
 
-The native vault-key component uses Windows user-scope DPAPI and refuses to replace a missing or invalid key for an existing vault. The native supervisor owns one child per data directory. It passes the key and per-launch channel token through anonymous pipes and stops the child when the supervisor exits. The child binds an ephemeral IPv4 loopback port and rejects direct browser requests. The Tauri window and its native proxy are not wired up yet.
+The native vault-key component uses Windows user-scope DPAPI and refuses to replace a missing or invalid key for an existing vault. The native supervisor owns one child per data directory. It passes the key and per-launch channel token through anonymous pipes and stops the child when the supervisor exits. The child binds an ephemeral IPv4 loopback port, and the Tauri window reaches it through a private native proxy.
+
+For a clean native runner, verify the exact installer lifecycle with `bash scripts/windows-install-smoke.sh <current-installer> [prior-installer]`. Provide the prior installer to include in-place upgrade and persistent-data verification. The harness emits the installer SHA-256 and covers WebView2 launch, browser rejection, normal and forced shutdown, missing-key failure, and relaunch.
 
 On Windows, run `cargo test --locked --manifest-path src-tauri/vault-key/Cargo.toml` to test key protection. Set `FACTORY_TEST_WINDOWS_STAGE` to the staging directory created above, then run `cargo test --locked --manifest-path src-tauri/supervisor/Cargo.toml -- --include-ignored` to test start, stop, restart, and supervisor crash with the packaged Node executable.
 

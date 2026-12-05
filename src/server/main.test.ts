@@ -87,6 +87,7 @@ it('serves desktop setup only on ephemeral IPv4 loopback and through the native 
     for (const [path, headers] of [
       ['/api/auth/csrf', {}],
       ['/api/setup/status', { 'x-factory-desktop-channel': '00'.repeat(32) }],
+      ['/api/setup/status', channel],
       ['/api/setup/status', { ...channel, origin: 'https://other.example' }],
     ] as const) {
       const denied = await fetch(new URL(path, address), { headers });

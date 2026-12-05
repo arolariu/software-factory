@@ -134,7 +134,8 @@ impl Sidecar {
             .creation_flags(CREATE_NO_WINDOW)
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
-            .env_remove("NODE_TLS_REJECT_UNAUTHORIZED");
+            .env_remove("NODE_TLS_REJECT_UNAUTHORIZED")
+            .env_remove("FACTORY_DESKTOP_SMOKE_READY_FILE");
         if let Some(client_id) = github_client_id {
             command.arg(client_id);
         }

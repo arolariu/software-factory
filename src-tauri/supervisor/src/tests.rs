@@ -35,7 +35,11 @@ fn status(port: u16, native_token: Option<&str>) -> u16 {
     )
     .unwrap();
     if let Some(token) = native_token {
-        write!(pipe, "X-Factory-Desktop-Channel: {token}\r\n").unwrap();
+        write!(
+            pipe,
+            "X-Factory-Desktop-Channel: {token}\r\nOrigin: https://factory.localhost\r\n"
+        )
+        .unwrap();
     }
     write!(pipe, "\r\n").unwrap();
     let mut line = String::new();
@@ -52,6 +56,14 @@ fn excludes_another_launcher_for_the_same_data_directory() {
         io::ErrorKind::WouldBlock
     );
     drop(owner);
+    assert!(lock_instance(data.path()).is_ok());
+}
+
+#[test]
+fn releases_startup_failure_without_claiming_the_data_directory() {
+    let data = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    assert!(Sidecar::start(stage.path(), data.path(), None).is_err());
     assert!(lock_instance(data.path()).is_ok());
 }
 
