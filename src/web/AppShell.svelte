@@ -3,6 +3,7 @@
   import type { ApiDto } from '../shared/api/schemas.js';
   import ActiveSessions from './ActiveSessions.svelte';
   import OverviewPage from './overview/OverviewPage.svelte';
+  import { formatAiCreditsUsdEstimate } from './format/units.js';
   import { formatCreditsCompact, type RunsOverview } from './runs/control-room-client.js';
   import Workbench from './Workbench.svelte';
   import PlaceholderPage from './shell/PlaceholderPage.svelte';
@@ -53,6 +54,7 @@
   let runsUnchecked = $state(0);
   let skillsCount = $state<number | null>(null);
   let mcpCount = $state<number | null>(null);
+  let creditsTooltipDismissed = $state(false);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
@@ -100,6 +102,15 @@
     if (measured === null && unmeasuredSessions === 0) return null;
     return `${formatCreditsCompact(runsSummary.credits)} credits this week`;
   });
+  const weeklyCreditsEstimate = $derived.by(() => {
+    const estimate = formatAiCreditsUsdEstimate(runsSummary?.credits.measured);
+    if (estimate === null) return null;
+    return `Estimated ≈ ${estimate} USD (1 credit = ${formatAiCreditsUsdEstimate(1)})`;
+  });
+  function dismissCreditsTooltip(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    creditsTooltipDismissed = true;
+  }
   const readKey = createKeyReader(() => shortcuts.mode);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
@@ -441,7 +452,15 @@
         </button>
       {/if}
       {#if weeklyCreditsLabel}
-        <a class="credits-pill" href={hrefs.insights} data-numeric>{weeklyCreditsLabel}</a>
+        <span class="credits-wrap" data-dismissed={creditsTooltipDismissed}>
+          <a class="credits-pill" href={hrefs.insights} data-numeric
+            onmouseenter={() => { creditsTooltipDismissed = false; }}
+            onfocus={() => { creditsTooltipDismissed = false; }} onkeydown={dismissCreditsTooltip}
+            aria-describedby={weeklyCreditsEstimate ? 'weekly-credits-estimate' : undefined}>{weeklyCreditsLabel}</a>
+          {#if weeklyCreditsEstimate}
+            <span class="credits-tooltip" id="weekly-credits-estimate" role="tooltip">{weeklyCreditsEstimate}</span>
+          {/if}
+        </span>
       {/if}
       <AccountMenu {me} {copilot} onSignOut={signOut} />
     {/snippet}
@@ -544,6 +563,27 @@
     white-space: nowrap;
   }
   .credits-pill:hover { color: var(--link); text-decoration: underline; }
+  .credits-wrap { position: relative; display: inline-flex; }
+  .credits-tooltip {
+    position: absolute;
+    z-index: 4;
+    inset-block-start: 100%;
+    inset-inline-end: 0;
+    visibility: hidden;
+    inline-size: max-content;
+    max-inline-size: min(260px, 80vw);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--stroke);
+    border-radius: var(--radius);
+    background: var(--ink);
+    color: var(--surface);
+    font-size: var(--text-label);
+    font-weight: 400;
+    opacity: 0;
+    white-space: nowrap;
+  }
+  .credits-wrap[data-dismissed='false']:hover .credits-tooltip,
+  .credits-wrap[data-dismissed='false']:focus-within .credits-tooltip { visibility: visible; opacity: 1; }
   @media (max-width: 767.98px) {
     .shell { grid-template-columns: minmax(0, 1fr); }
     main { grid-column: 1; }
