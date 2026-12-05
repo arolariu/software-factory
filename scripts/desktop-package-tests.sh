@@ -217,6 +217,9 @@ grep -Fq -- "-name '*.test.*'" scripts/package-desktop-sidecar.sh ||
 grep -Fq 'mktemp -d -- "$repo/.factory-desktop-package.XXXXXX"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager scratch path is not bounded for Windows WiX'
+grep -Fq 'find "$stage" -depth -mindepth 1 -type d -empty -delete' \
+  scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not remove non-portable empty resource directories'
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   grep -Fq 'System32/tar.exe' scripts/package-desktop-sidecar.sh ||
     fail 'packager does not use native Windows ZIP extraction'
@@ -339,6 +342,11 @@ assert_rejects undeclared-executable 'undeclared executable' \
 case_root=$(reset_case secret)
 printf 'ghp_abcdefghijklmnopqrstuvwxyz1234567890\n' > "$case_root/token.txt"
 assert_rejects secret 'credential-like content' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case empty-directory)
+mkdir -- "$case_root/empty-directory"
+assert_rejects empty-directory 'empty resource directory' \
   bash "$checker" "$case_root" "$target" "$revision"
 
 case_root=$(reset_case wrong-revision)

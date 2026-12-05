@@ -215,6 +215,7 @@ node_dir=$(dirname -- "$node_executable")
 mkdir -p -- "$stage/$node_dir"
 cp -- "$packaged_node" "$stage/$node_executable"
 chmod +x "$stage/$node_executable" "$stage/$guardian" 2>/dev/null || true
+find "$stage" -depth -mindepth 1 -type d -empty -delete
 
 node "$manifest_tool" create \
   --root "$stage" \

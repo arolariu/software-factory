@@ -253,6 +253,20 @@ const developmentFile = /(?:^|\/)(?:\.cache|\.github|\.git|coverage|__tests__|te
 const executableExtension = /\.(?:exe|com|cmd|bat|ps1)$/i;
 
 function validateForbidden(root, tree) {
+  const nonEmptyDirectories = new Set();
+  for (const file of tree.files) {
+    const parts = normalized(file.relative).split('/');
+    parts.pop();
+    while (parts.length > 0) {
+      nonEmptyDirectories.add(parts.join('/'));
+      parts.pop();
+    }
+  }
+  for (const directory of tree.directories) {
+    if (!nonEmptyDirectories.has(directory)) {
+      fail(`empty resource directory ${directory}`);
+    }
+  }
   for (const file of tree.files) {
     const relative = normalized(file.relative);
     if (
