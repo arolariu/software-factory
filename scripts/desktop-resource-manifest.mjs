@@ -1800,6 +1800,7 @@ function scanSecrets(root, tree) {
     /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]\r\n,;]+\])*$/.test(value)
     || /^(?:await|delete|new|typeof|void)\s+[\s\S]+$/.test(value)
     || /^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*[A-Za-z_$][A-Za-z0-9_$]*\s*\([\s\S]*\)$/.test(value)
+    || /^(?:async\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*|\([^)]*\))\s*=>[\s\S]+$/.test(value)
   );
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
