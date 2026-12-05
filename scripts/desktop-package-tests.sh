@@ -104,7 +104,10 @@ printf '```sh\ncurl localhost:8080/auth?username=admin&password=Password123!\n``
 cat > "$runtime/node_modules/better-sqlite3/docs/credential-placeholders.md" <<'EOF'
 password = "changeme"
 password = "example-password-123"
+password = "[REDACTED]"
+password = "password for user, if required"
 client_secret = "your-client-secret"
+Authorization: Bearer my-token
 Authorization: Bearer <token>
 token = "${TOKEN}"
 EOF
