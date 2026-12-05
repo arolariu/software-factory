@@ -29,13 +29,38 @@ const user = Type.Object({ login: text, id: databaseId });
 const repositoryDetail = Type.Object({
   id: databaseId, default_branch: text, permissions: Type.Optional(Type.Object({ push: Type.Optional(Type.Boolean()) })),
 });
+const requiredStatusChecks = Type.Object({
+  contexts: Type.Optional(Type.Array(Type.String())),
+  checks: Type.Optional(Type.Array(Type.Object({
+    context: Type.String(),
+    app_id: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  }))),
+});
+const repositoryRule = Type.Object({
+  type: Type.String(),
+  parameters: Type.Optional(Type.Unknown()),
+});
+const requiredRulesetChecks = Type.Object({
+  required_status_checks: Type.Array(Type.Object({
+    context: Type.String(),
+    integration_id: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  })),
+});
+const branchDetail = Type.Object({
+  commit: Type.Object({ sha: text }),
+  protection: Type.Optional(Type.Union([
+    Type.Object({ required_status_checks: Type.Optional(Type.Union([requiredStatusChecks, Type.Null()])) }),
+    Type.Null(),
+  ])),
+});
 const nonNegative = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const nullableCount = Type.Optional(Type.Union([nonNegative, Type.Null()]));
 const pullDetail = Type.Object({
   number: databaseId, html_url: text, state: openOrClosed, merged: Type.Optional(Type.Boolean()), draft: Type.Optional(Type.Boolean()),
   title: Type.Optional(Type.String()), mergeable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+  merge_commit_sha: nullableText,
   mergeable_state: nullableText, additions: nullableCount, deletions: nullableCount, changed_files: nullableCount,
-  user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text }),
+  user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text, sha: Type.Optional(text) }),
   head: Type.Object({ sha: text, ref: text, repo: Type.Optional(Type.Union([identified, Type.Null()])) }),
 });
 const mergeResponse = Type.Object({ sha: text, merged: Type.Optional(Type.Boolean()) });
@@ -46,8 +71,14 @@ const contents = Type.Union([
   Type.Object({ type: Type.Literal('file'), encoding: Type.String(), content: Type.String() }),
   Type.Object({ type: Type.Enum(['symlink', 'submodule']) }), Type.Array(Type.Unknown()),
 ]);
-const comparison = Type.Object({ files: Type.Optional(Type.Array(pullFile)) });
-const checkRun = Type.Object({ name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText });
+const comparison = Type.Object({
+  status: Type.Optional(Type.Enum(['ahead', 'behind', 'diverged', 'identical'])),
+  files: Type.Optional(Type.Array(pullFile)),
+});
+const checkRun = Type.Object({
+  name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText,
+  app: Type.Optional(Type.Union([Type.Object({ id: databaseId }), Type.Null()])),
+});
 const combinedStatus = Type.Object({
   statuses: Type.Array(Type.Object({
     context: Type.String(), state: Type.Enum(['error', 'failure', 'pending', 'success']), target_url: nullableText,
@@ -183,6 +214,8 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         number: data.number, url: data.html_url, headSha: data.head.sha, headRef: data.head.ref,
         headRepoId: String(data.head.repo?.id ?? ''), baseRef: data.base.ref, state: data.state, merged: data.merged === true,
         draft: data.draft === true, authorLogin: data.user?.login ?? null,
+        ...(data.base.sha !== undefined && { baseSha: data.base.sha }),
+        ...(data.merge_commit_sha !== undefined && { mergeCommitSha: data.merge_commit_sha }),
         ...(data.title !== undefined && { title: data.title }),
         ...(data.mergeable !== undefined && { mergeable: data.mergeable }),
         ...(data.mergeable_state !== undefined && { mergeableState: data.mergeable_state }),
@@ -220,6 +253,33 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       // GitHub inlines a file only up to 1 MB: a larger one comes with encoding "none" and no content.
       return data.encoding === 'base64' ? Buffer.from(data.content, 'base64').toString('utf8') : '';
     },
+    async fileForScan(path, ref) {
+      const data = await lookup(read(contents, `${base}/contents/${path.split('/').map(encodeURIComponent).join('/')}`, { ref }));
+      if (!data) return { status: 'missing' };
+      if (Array.isArray(data) || data.type !== 'file' || data.encoding !== 'base64') return { status: 'unavailable' };
+      return { status: 'text', text: Buffer.from(data.content, 'base64').toString('utf8') };
+    },
+    async branch(ref) {
+      const data = await lookup(read(branchDetail, `${base}/branches/${encodeURIComponent(ref)}`));
+      if (!data) return null;
+      const { items: rules, complete } = await list(
+        repositoryRule, `${base}/rules/branches/${encodeURIComponent(ref)}`, 5,
+      );
+      if (!complete) throw new ApiFailure('PROVIDER_ERROR');
+      const checks = data.protection?.required_status_checks;
+      const rulesetChecks = rules.flatMap((rule) => {
+        if (rule.type !== 'required_status_checks') return [];
+        return payload(requiredRulesetChecks, rule.parameters).required_status_checks
+          .map(({ context, integration_id }) => ({ context, appId: integration_id ?? null }));
+      });
+      const requiredChecks = [
+        ...(checks?.contexts?.map((context) => ({ context, appId: null })) ?? []),
+        ...(checks?.checks?.map(({ context, app_id }) => ({ context, appId: app_id ?? null })) ?? []),
+        ...rulesetChecks,
+      ].filter((check, index, all) => index === all.findIndex((candidate) =>
+        candidate.context === check.context && candidate.appId === check.appId));
+      return { sha: data.commit.sha, requiredChecks };
+    },
     async compare(baseSha, headSha) {
       const data = await lookup(read(comparison, `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
       // A comparison GitHub can't make, or sends without its file list, says nothing about what changed.
@@ -227,11 +287,17 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       // GitHub lists at most 300 of the files a comparison changes.
       return { files: data.files.map(changedFile), complete: data.files.length < maxComparedFiles };
     },
+    async compareAncestry(baseSha, headSha) {
+      const data = await lookup(read(comparison,
+        `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
+      return data?.status ?? null;
+    },
     async checkRuns(sha) {
       const { items } = await list(checkRun, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 3,
         { query: { filter: 'latest' }, key: 'check_runs' });
       return items.map((run) => ({
         name: run.name, status: run.status, conclusion: run.conclusion ?? null, url: publicHttpsUrl(run.html_url),
+        appId: run.app?.id ?? null,
       }));
     },
     async statuses(sha) {

@@ -12,6 +12,7 @@ import { progressOf, type Progress } from './copilot-sessions.js';
 import { classifyChanges, readVerdict, reviewPath } from './documents.js';
 import { mention, postComment, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
+import { enterConflictStage } from './conflicts.js';
 
 // The notes a piece gets, besides those of the requests that fail.
 export const pieceNotes = {
@@ -30,7 +31,6 @@ const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attenti
 const planPiece = ({ pieceId: id, title, scope, acceptanceChecks, dependsOn }: PieceRecord): PlanPiece =>
   ({ id, title, scope, acceptanceChecks, dependsOn });
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
-const readyRefused = (code: string) => `Couldn't mark the pull request ready for review (${code}). Mark it ready on GitHub.`;
 
 // A stable dependency order: the next piece is the one of lowest ordinal among those whose dependencies all come earlier. An
 // approved plan has no cycle, so there always is one; were there none, the lowest ordinal would come next.
@@ -281,20 +281,10 @@ async function noted(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
   return result.status === 'failed' || proceed(ctx, result) !== null;
 }
 
-// Once every piece is ready, Copilot's draft pull request is marked ready for review, and so is the run. A refusal leaves the
-// pull request to the requester, with a note: the pieces are done either way.
+// Once every piece is ready, the pull request passes through the optional conflict-resolution stage. A clean pull request
+// skips it and is marked ready in the same pass.
 async function complete(ctx: PhaseContext, pull: PullInfo): Promise<void> {
-  const { run, store, effects, ports: { github } } = ctx;
-  if (pull.draft) {
-    const effect = { pieceId: null, kind: 'mark_ready', subject: `ready:${pull.number}` } as const;
-    const marked = await effects.perform(ctx, effect, async () => {
-      await github.markReadyForReview(pull.number);
-      return 'ready';
-    });
-    if (marked.status === 'failed') store.addActivity(run.id, 'note', readyRefused(marked.code));
-    else if (proceed(ctx, marked) === null) return;
-  }
-  store.transition(run.id, ['working', 'needs_attention'], 'ready_for_review', cleared);
+  await enterConflictStage(ctx, pull);
 }
 
 // Holds the run while its current piece is blocked, since no piece runs past it, and lets a parked run work again once that

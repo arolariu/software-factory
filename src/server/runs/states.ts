@@ -49,12 +49,15 @@ export function runActions(input: { run: RunRecord; revisions: readonly Revision
   const awaiting = check(run.state === 'awaiting_approval', 'NOT_AWAITING_APPROVAL');
   const latestRevision = Math.max(0, ...revisions.map(({ revision }) => revision));
   const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
+  const conflictRecheck = run.attentionCode?.startsWith('CONFLICT_') === true ||
+    (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null);
   return {
     approve: availability(ended, awaiting),
     requestChanges: availability(ended, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),
     reject: availability(ended, awaiting),
     retryPlanning: availability(halted, check(run.state === 'needs_attention' && planningAttention.has(run.attentionCode), 'NOT_NEEDED')),
-    recheck: availability(halted, pullClosedReason(run), check(run.state === 'needs_recovery' || uncertain, 'NOTHING_TO_RECHECK')),
+    recheck: availability(halted, pullClosedReason(run), check(
+      run.state === 'needs_recovery' || uncertain || (run.state === 'needs_attention' && conflictRecheck), 'NOTHING_TO_RECHECK')),
     merge: availability(halted, check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'), check(run.pull !== null, 'NO_PULL_REQUEST')),
     stop: availability(halted),
   };

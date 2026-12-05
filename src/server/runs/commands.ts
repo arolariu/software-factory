@@ -66,6 +66,25 @@ export function createRunCommands(deps: {
   function recheck(run: RunRecord, pieces: readonly PieceRecord[]): void {
     for (const effect of effects.unsettled(run.id)) if (effect.state === 'failed') effects.release(effect.id);
     for (const piece of pieces) if (piece.blocker === 'effect_uncertain') store.updatePiece(run.id, piece.pieceId, { blocker: null });
+    if (run.state === 'needs_attention' &&
+      (run.attentionCode?.startsWith('CONFLICT_') === true || (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null))) {
+      const stageHead = store.conflictStage(run.id)?.expectedHeadSha;
+      const runHead = run.pull?.headSha;
+      const validHead = [stageHead, runHead].find(
+        (head): head is string => typeof head === 'string' && head.length >= 1 && head.length <= 200,
+      );
+      const stage = store.conflictStage(run.id);
+      const outstandingResolver = store.activeSession(run.id, 'resolver', null);
+      if (validHead !== undefined) {
+        store.resetConflictStage(run.id, validHead, true);
+        if (outstandingResolver && stage?.expectedBaseSha !== null && stage?.expectedBaseSha !== undefined) {
+          store.updateConflictStage(run.id, { expectedBaseSha: stage.expectedBaseSha });
+        }
+      }
+      store.transition(run.id, ['needs_attention'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
+      store.addActivity(run.id, 'state', 'Conflict resolution recheck');
+      return;
+    }
     if (run.state === 'needs_recovery' || parked(run)) store.resume(run.id);
   }
 

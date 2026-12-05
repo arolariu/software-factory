@@ -15,6 +15,7 @@ const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   issueUrl: 'https://github.com/octo/app/issues/7', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null },
   implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, state: 'working', resumeState: null,
+  conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
   updatedAt: 0, ...patch,
 });
@@ -220,6 +221,12 @@ it('offers merge only when ready_for_review with a recorded pull request', () =>
     .toEqual({ available: false, reasonCode: 'ALREADY_STOPPING' });
   expect(runActions({ run: run({ state: 'completed', pull: readyPull }), revisions: [revision(1)], pieces: [] }).merge)
     .toEqual({ available: false, reasonCode: 'TERMINAL' });
+});
+
+it('offers recheck for a failed conflict stage', () => {
+  expect(runActions({
+    run: run({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' }), revisions: [], pieces: [],
+  }).recheck).toEqual({ available: true });
 });
 
 it.each([['none', 'No checks'], ['pending', 'Checks pending'], ['passed', null], ['failed', null]] as const)(
