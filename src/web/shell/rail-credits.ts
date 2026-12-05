@@ -8,6 +8,15 @@ export type RailCreditsDisplay =
   | { kind: 'progress'; text: string; percentage: number; used: number; limit: number };
 
 const value = (amount: number) => String(amount);
+const resetFormat = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC',
+});
+
+export function railCreditsResetTooltip(resetsAt: string | null): string | null {
+  if (!resetsAt) return null;
+  const at = Date.parse(resetsAt);
+  return Number.isFinite(at) ? `Resets ${resetFormat.format(at)} UTC` : null;
+}
 
 export function railCreditsDisplay(balance: CopilotCredits | null, loading = false): RailCreditsDisplay {
   if (loading) return { kind: 'loading', text: 'Loading credits…' };

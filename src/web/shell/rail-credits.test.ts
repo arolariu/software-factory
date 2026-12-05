@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { railCreditsDisplay, type CopilotCredits } from './rail-credits.js';
+import { railCreditsDisplay, railCreditsResetTooltip, type CopilotCredits } from './rail-credits.js';
 
 const finite = (used: number, limit: number | null): CopilotCredits => ({
   unit: 'ai_credits', used, limit, unlimited: false, resetsAt: null,
@@ -25,4 +25,10 @@ it('represents loading, unavailable, unlimited, missing-limit, and zero-limit st
 it('treats non-finite values as unavailable instead of producing invalid progress', () => {
   expect(railCreditsDisplay(finite(Number.NaN, 100))).toEqual({ kind: 'unavailable', text: 'Credits unavailable' });
   expect(railCreditsDisplay(finite(12, Number.POSITIVE_INFINITY))).toEqual({ kind: 'unavailable', text: 'Credits unavailable' });
+});
+
+it('formats a valid reset timestamp as UTC tooltip text and omits missing or invalid dates', () => {
+  expect(railCreditsResetTooltip('2027-01-01T00:00:00.000Z')).toBe('Resets Jan 1, 2027, 00:00 UTC');
+  expect(railCreditsResetTooltip(null)).toBeNull();
+  expect(railCreditsResetTooltip('not-a-date')).toBeNull();
 });
