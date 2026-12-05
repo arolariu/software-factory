@@ -163,7 +163,8 @@ exit $process.ExitCode
 POWERSHELL
 
 probe_ps() {
-  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+  MSYS2_ARG_CONV_EXCL='*' \
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(cygpath -w "$process_probe")" "$@" | tr -d '\r'
 }
 
@@ -267,7 +268,8 @@ fi
 install_msi() {
   local source=$1
   local log="$smoke/install-$(date +%s%N).log"
-  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+  MSYS2_ARG_CONV_EXCL='*' \
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(cygpath -w "$msi_operation")" \
     /i \
     "$(cygpath -w "$source")" \
@@ -285,7 +287,8 @@ install_msi() {
 uninstall_msi() {
   local source=$installed_package
   [[ $installed == true && -n $source ]] || return 0
-  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+  MSYS2_ARG_CONV_EXCL='*' \
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(cygpath -w "$msi_operation")" \
     /x \
     "$(cygpath -w "$source")" >/dev/null 2>&1 ||
