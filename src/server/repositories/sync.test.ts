@@ -86,7 +86,7 @@ it('reserves issue actions through the live connection and replays by request id
   expect(first).toEqual({ issue: { ...row('99'), triage: { available: true } } });
   expect(replay).toEqual(first);
   expect(applyIssueAction).toHaveBeenCalledTimes(1);
-  expect(issueActionCapability).toHaveBeenCalledTimes(1);
+  expect(issueActionCapability).toHaveBeenCalledTimes(2);
 });
 
 it('validates the requester and current connection access before an issue action', async () => {
@@ -256,11 +256,29 @@ it('authoritatively reloads a persisted confirmed replay instead of using a stal
     requestId: 'confirmed-replay', expectedRevision: 'revision-1', action: 'todo',
   })).resolves.toEqual({ issue: { ...authoritative, triage: { available: true } } });
   expect(issue).toHaveBeenCalledWith('1', 1, null);
-  expect(issueActionCapability).not.toHaveBeenCalled();
+  expect(issueActionCapability).toHaveBeenCalledTimes(1);
   expect(applyIssueAction).not.toHaveBeenCalled();
   expect(api.issues(requester, 'conn', { state: 'open' }).items).toContainEqual({
     ...authoritative, triage: { available: true },
   });
+});
+
+it('rejects a confirmed replay when its current issue-action capability is unavailable', async () => {
+  const api = service();
+  db.prepare(`INSERT INTO repository_issue_effects
+    (id,connection_id,request_id,connection_generation,issue_key,expected_revision,plan_json,state,
+      provider_ref,attempts,reserved_at,updated_at)
+    VALUES ('effect-unavailable','conn','unavailable-replay',1,'1','revision-1',
+      '{"kind":"set_status","status":"todo","label":"status: todo"}','confirmed','1#1',1,1,1)`).run();
+  issueActionCapability.mockResolvedValueOnce({ available: false, reasonCode: 'PLATFORM_UNSUPPORTED' });
+
+  await expect(api.issueAction(requester, 'conn', '1', {
+    requestId: 'unavailable-replay', expectedRevision: 'revision-1', action: 'todo',
+  })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  expect(issueActionCapability).toHaveBeenCalledTimes(1);
+  expect(issue).not.toHaveBeenCalled();
+  expect(applyIssueAction).not.toHaveBeenCalled();
+  expect(reconcileIssueAction).not.toHaveBeenCalled();
 });
 
 it('returns safe stale and rate-limit failures without patching the snapshot', async () => {

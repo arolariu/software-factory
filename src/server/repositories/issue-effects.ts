@@ -94,7 +94,11 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
   }
 
   const inFlight = new Map<string, { input: EffectInput; promise: Promise<RepositoryIssueEffect> }>();
-  const performNow = async (provider: RepositoryProvider, input: EffectInput) => {
+  const performNow = async (
+    provider: RepositoryProvider,
+    input: EffectInput,
+    options: { capabilityChecked?: boolean } = {},
+  ) => {
     const prior = find(input.connectionId, input.requestId);
     if (prior) assertReplay(prior, input);
     if (prior?.state === 'confirmed') return prior;
@@ -105,8 +109,10 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
     if (prior?.state === 'failed') throw new ApiFailure(prior.problemCode === 'RATE_LIMITED' ? 'RATE_LIMITED' :
       refused.has(prior.problemCode ?? '') ? prior.problemCode as ApiFailure['code'] : 'PROVIDER_ERROR');
     if (prior?.state === 'in_flight') throw new ApiFailure('PROVIDER_ERROR');
-    const capability = await provider.issueActionCapability();
-    if (!capability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    if (!options.capabilityChecked) {
+      const capability = await provider.issueActionCapability();
+      if (!capability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    }
     const effect = reserve(input);
     const begun = begin.get(now(), effect.id);
     if (!begun) throw new ApiFailure('PROVIDER_ERROR');
@@ -135,7 +141,11 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
   return {
     reserve,
     find,
-    async perform(provider: RepositoryProvider, input: EffectInput) {
+    async perform(
+      provider: RepositoryProvider,
+      input: EffectInput,
+      options: { capabilityChecked?: boolean } = {},
+    ) {
       const key = JSON.stringify([input.connectionId, input.requestId]);
       const existing = inFlight.get(key);
       if (existing) {
@@ -145,7 +155,7 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
         }, input);
         return existing.promise;
       }
-      const promise = performNow(provider, input);
+      const promise = performNow(provider, input, options);
       inFlight.set(key, { input, promise });
       try {
         return await promise;

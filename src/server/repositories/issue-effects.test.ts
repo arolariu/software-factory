@@ -144,6 +144,16 @@ it('keeps unsupported providers unavailable without starting an effect', async (
   } finally { db.close(); }
 });
 
+it('accepts a route-level capability check without checking it again', async () => {
+  const { db, effects, provider } = fixture();
+  try {
+    await expect(effects.perform(provider, input(), { capabilityChecked: true }))
+      .resolves.toMatchObject({ state: 'confirmed' });
+    expect(provider.issueActionCapability).not.toHaveBeenCalled();
+    expect(provider.applyIssueAction).toHaveBeenCalledTimes(1);
+  } finally { db.close(); }
+});
+
 it('marks a rate-limited write uncertain and reconciles before it can be repeated', async () => {
   const { db, effects, provider } = fixture();
   try {

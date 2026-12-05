@@ -267,10 +267,12 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
         if (!planned.valid) {
           throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'duplicateOf', code: planned.error }]);
         }
+        const capability = await client.issueActionCapability();
+        if (!capability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
         const effect = await issueEffects.perform(client, {
           connectionId: found.id, connectionGeneration: found.generation, requestId: input.requestId,
           issueKey, expectedRevision: input.expectedRevision, plan: planned.plan,
-        });
+        }, { capabilityChecked: true });
         if (effect.state !== 'confirmed') {
           if (effect.problemCode === 'RATE_LIMITED') {
             throw new ApiFailure('RATE_LIMITED', (effect as typeof effect & { retryAfter?: number }).retryAfter);
@@ -285,7 +287,7 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
         const remembered = (effect as typeof effect & { issue?: IssueRow }).issue;
         const issue: IssueRow = {
           ...(remembered ?? (await client.issue(issueKey, 1, null)).issue),
-          triage: { available: true },
+          triage: capability,
         };
         patchIssueSnapshot(found, issue);
         return { issue };
