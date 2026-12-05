@@ -156,6 +156,27 @@ it('reopens conflict resolution when a ready pull request becomes conflicted', a
   });
 });
 
+it.each([
+  { mergeable: true, mergeableState: 'clean', state: 'ready_for_review', outcome: 'skipped' },
+  { mergeable: false, mergeableState: 'dirty', state: 'resolving_conflicts', outcome: 'running' },
+  { mergeable: null, mergeableState: 'unknown', state: 'resolving_conflicts', outcome: 'running' },
+] as const)(
+  'initializes a missing ready-stage record from $mergeableState mergeability',
+  async ({ mergeable, mergeableState, state, outcome }) => {
+    const { ctx, run, store, open, to } = fixture();
+    const pull = open();
+    to('ready_for_review');
+    Object.assign(pull, { mergeable, mergeableState });
+
+    await githubWatch(ctx());
+
+    expect(store.run(run.id)?.state).toBe(state);
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome, attempts: 0, expectedHeadSha: pull.headSha, manualRecheck: false,
+    });
+  },
+);
+
 it('revalidates a ready pull request while GitHub mergeability is indeterminate', async () => {
   const { ctx, run, store, open, to } = fixture();
   const pull = open();
