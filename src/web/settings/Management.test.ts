@@ -132,8 +132,8 @@ it('links Copilot separately and shows models and account quota in their reporte
     }
     if (path === '/api/copilot/accounts/grant/catalog') {
       samples++;
-      if (samples === 2) return json({ models: null, quota: [] });
-      if (samples === 3) return json({ models: [], quota: null });
+      if (samples === 5) return json({ models: null, quota: [] });
+      if (samples === 6) return json({ models: [], quota: null });
       return json({
         models: [{
           id: 'a', name: 'Model Alpha', policy: 'disabled', reasoning: ['low', 'high'], defaultReasoning: 'high',

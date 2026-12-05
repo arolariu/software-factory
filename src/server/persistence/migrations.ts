@@ -23,6 +23,10 @@ const migrations: readonly Migration[] = [
   { version: 12, sql: readMigration('./012-capability-stores.sql') },
   { version: 13, sql: readMigration('./013-run-merge-effect.sql') },
   { version: 14, sql: readMigration('./014-piece-retry-guidance-and-skip.sql') },
+  { version: 15, sql: readMigration('./20261204204000-runs-conflict-stage.sql') },
+  { version: 16, sql: readMigration('./20261205183600-runs-pull-draft.sql') },
+  { version: 17, sql: readMigration('./20261205210000-runs-conflict-check-evidence.sql') },
+  { version: 18, sql: readMigration('./20261205220000-runs-copilot-api-review.sql') },
 ];
 
 const requiredTables = [
@@ -33,7 +37,7 @@ const requiredTables = [
   'management_flows', 'management_flow_admission', 'management_settings', 'management_audit',
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
-  'run_review_rounds', 'run_effects', 'run_requests', 'run_activity',
+  'run_review_rounds', 'run_effects', 'run_requests', 'run_activity', 'run_conflict_stages',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
 ];
@@ -42,6 +46,7 @@ const requiredIndexes = [
   'one_pending_control_per_task',
   'one_active_run_per_issue', 'runs_due', 'runs_by_connection', 'one_approved_revision', 'run_session_ids',
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
+  'one_active_resolver',
 ];
 
 export const schemaVersion = migrations.length;

@@ -22,7 +22,7 @@ The owner may explicitly merge a GitHub-managed run's pull request from inside S
 1. **Explicit owner click only.** The factory MUST NOT merge a pull request automatically. Merging occurs only in response to an explicit owner click on **Merge pull request** (with confirmation and chosen merge method: `squash`, `merge`, or `rebase`) while the run is in `ready_for_review`.
 2. **Effect ledger & head-SHA safety.** Every merge MUST execute through the run engine's single-flight mutex and effect ledger (`merge_pull`, subject `merge:<pullNumber>:<expectedHeadSha>`), verifying that the live GitHub head SHA matches `expectedHeadSha` before calling GitHub (`PUT /repos/{owner}/{repo}/pulls/{number}/merge`). If the pull request is still a draft, `mark_ready` runs first through the ledger.
 3. **Uncertain outcome reconciliation.** An uncertain `merge_pull` holds the run in `needs_recovery` (`EFFECT_UNCERTAIN`) and reconciles against `pull.merged` on explicit **Recheck** (ADR 0018 rule 13) — never blindly retrying a merge. A clearly refused merge (missing permissions, failing required checks, conflicts, or head SHA moved) leaves the run in `ready_for_review` with an actionable error and a link to GitHub, allowing the owner to retry once resolved.
-4. **Control Room visibility.** A run in `ready_for_review` with an open pull request emits a `merge_ready` (`Ready to merge`) decision item in the Control Room's **Needs you** queue.
+4. **Control Room visibility.** A run emits `merge_ready` (`Ready to merge`) only after it reaches `ready_for_review` with an open pull request. The optional conflict-resolution stage must finish as `skipped` or `resolved` before this state; failed or running resolution never emits the merge decision.
 
 ## Consequences
 

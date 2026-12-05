@@ -36,7 +36,7 @@ it('migrates before listening and releases the database on shutdown', async () =
   await expect(fetch(`${server.address}/healthz`)).rejects.toThrow();
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(14);
+    expect(db.pragma('user_version', { simple: true })).toBe(18);
   } finally {
     db.close();
   }
@@ -53,7 +53,7 @@ it('rejects an invalid port, a file data location, and an ephemeral container lo
 
 it('refuses a version marker with a missing schema before binding a port', async () => {
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  db.pragma('user_version = 14');
+  db.pragma('user_version = 18');
   db.close();
   await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('required schema objects');
 });
@@ -125,7 +125,7 @@ it('does not start a cloud trial against an existing Factory data directory', as
     dataDir, artifactDir, port: 0, cloudTrial: { repoId: '63', ownerId: '42' },
     management: {
       publicOrigin: 'https://factory-trial.localhost:3444', githubClientId: 'app',
-      inspectCopilot: async () => ({ models: [], quota: [] }),
+      inspectCopilot: async () => ({ models: [], quota: [], credits: null }),
     },
   })).rejects.toThrow('empty data directory');
 });
@@ -133,7 +133,7 @@ it('does not start a cloud trial against an existing Factory data directory', as
 it('cannot combine loopback cloud trial startup with hosted, desktop or legacy modes', async () => {
   const managed = {
     publicOrigin: 'https://factory-trial.localhost:3444', githubClientId: 'app',
-    inspectCopilot: async () => ({ models: [], quota: [] }),
+    inspectCopilot: async () => ({ models: [], quota: [], credits: null }),
   };
   const options = { dataDir, artifactDir, port: 0, cloudTrial: { repoId: '63', ownerId: '42' }, management: managed };
   await expect(startServer({ dataDir, artifactDir, port: 0, cloudTrial: options.cloudTrial }))
@@ -347,7 +347,7 @@ it('backs up both factory.sqlite and credentials.sqlite before applying pending 
 
   const backups = readdirSync(join(dataDir, 'backups'));
   expect(backups).toHaveLength(1);
-  expect(backups[0]).toMatch(/^pre-migration-v12-to-v14-/);
+  expect(backups[0]).toMatch(/^pre-migration-v12-to-v18-/);
   const backupDir = join(dataDir, 'backups', backups[0]!);
   expect(existsSync(join(backupDir, 'factory.sqlite'))).toBe(true);
   expect(existsSync(join(backupDir, 'credentials.sqlite'))).toBe(true);

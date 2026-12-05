@@ -1,7 +1,7 @@
 <script lang="ts">
   import When from '../format/When.svelte';
   import {
-    formatCreditsCompact, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
+    conflictStageLabel, formatCreditsCompact, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
     stageLabel, timeRangeLabel, timeRanges, type ControlRoomRun, type RunStage, type RunsOverview, type TimeRange,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
@@ -46,12 +46,23 @@
     return `${timeRangeLabel(range)} · ${scopeText} · your runs only`;
   });
 
+  function settledConflict(run: ControlRoomRun): string | null {
+    const outcome = run.conflictStage?.outcome;
+    return outcome === 'skipped' || outcome === 'resolved' ? conflictStageLabel(run.conflictStage) : null;
+  }
+
   function runChip(run: ControlRoomRun) {
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
-      return { family: pendingFamily(first.kind), label: first.label };
+      const conflict = first.type === 'merge_ready' ? settledConflict(run) : null;
+      return {
+        family: pendingFamily(first.kind),
+        label: conflict === null ? first.label : `${first.label} · ${conflict}`,
+      };
     }
     const base = runStatus(run.state);
+    const conflict = run.state === 'ready_for_review' || run.state === 'waiting_for_merge' ? settledConflict(run) : null;
+    if (conflict !== null) return { family: base.family, label: `${base.label} · ${conflict}` };
     if (run.state === 'working' && run.pieces.length > 0) {
       const active = run.pieces.find((p) => p.state === 'implementing' || p.state === 'in_review' || p.state === 'revising');
       if (active) {
