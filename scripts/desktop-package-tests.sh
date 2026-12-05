@@ -195,6 +195,8 @@ bash -n "$checker"
 grep -Fq 'export PATH="$(dirname -- "$packaged_node"):$PATH"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not put the pinned Node on PATH'
+grep -Fq 'NPM_CONFIG_USERCONFIG=' scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not isolate npm user configuration'
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   grep -Fq 'System32/tar.exe' scripts/package-desktop-sidecar.sh ||
     fail 'packager does not use native Windows ZIP extraction'

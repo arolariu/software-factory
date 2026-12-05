@@ -79,6 +79,9 @@ built_at=$(node -e \
 
 scratch=$(mktemp -d -- "$parent/.factory-desktop-package.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
+touch "$scratch/npm-user.npmrc"
+export NPM_CONFIG_USERCONFIG="$scratch/npm-user.npmrc"
+export npm_config_userconfig="$scratch/npm-user.npmrc"
 download="$scratch/$archive"
 node_url="https://nodejs.org/dist/v$node_version/$archive"
 curl --fail --location --retry 3 --show-error --silent "$node_url" --output "$download"
