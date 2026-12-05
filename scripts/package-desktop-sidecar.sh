@@ -290,6 +290,7 @@ fi
   "$packaged_node" node_modules/@tauri-apps/cli/tauri.js build \
     "${tauri_config_args[@]}" \
     --target "$target" \
+    --bundles "$bundle" \
     --ci \
     --no-sign \
     --no-bundle
