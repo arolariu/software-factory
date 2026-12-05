@@ -1264,6 +1264,7 @@ provider-reference~dynamic.js~const client_secret = configured.providerSecret;
 property-reference~dynamic.js~const access_token = options.accessToken;
 dynamic-or-expression~dynamic.js~const token = currentToken || fallbackToken;
 dynamic-nullish-expression~dynamic.js~const token = currentToken ?? fallbackToken;
+logical-eof-expression~dynamic.js~const token = lexer.lex() || EOF;
 parenthesized-dynamic-or-expression~dynamic.js~const token = (currentToken || fallbackToken);
 parenthesized-dynamic-nullish-expression~dynamic.js~const token = ((currentToken) ?? fallbackToken);
 nested-dynamic-fallback~dynamic.js~const token = ((await tokenForAccount()) ?? fallbackToken);
@@ -1272,6 +1273,8 @@ property-dynamic-expression~dynamic.js~this.token = value;
 object-void-expression~dynamic.js~this.result = { token: void 0 };
 object-await-expression~dynamic.js~this.result = { token: await tokenForAccount() };
 declared-dynamic-expression~dynamic.js~let token = void 0; token = last;
+declared-index-expression~dynamic.js~var token = array[i];
+declared-class-expression~dynamic.js~var Token = class Token { method() {} };
 client-secret-arrow-expression~dynamic.js~handlers = { saveStaticClientSecret: async (params) => params.clientSecret };
 nested-client-secret-arrow-expression~dynamic.js~handlers = { previous: { value: 1 }, saveStaticClientSecret: async (params) => params.clientSecret };
 ternary-nullish-expression~dynamic.js~const refresh_token = refreshed === undefined ? previousToken ?? null : refreshed;
@@ -1284,6 +1287,9 @@ secret-type-descriptor~dynamic.js~const Types = { associatedData: 'BufferSource'
 credential-type-description~dynamic.txt~Expected { token: non-empty string }
 credential-type-declaration~dynamic.ts~interface Credential { token: string; }
 credential-union-declaration~dynamic.ts~interface Credential { readonly token: string | undefined; }
+credential-type-alias~dynamic.ts~export type Token = Item | Other;
+credential-reference-type-declaration~dynamic.ts~interface Credential { token: Token | null | undefined; }
+credential-parameter-type~dynamic.ts~declare function render(token: Tokens.Text | Tokens.Escape): string;
 credential-description-map~schema.json~{"env":"Authentication from the environment.","api_key":"Authentication from an API key credential.","token":"Authentication from a GitHub token."}
 oauth-token-description~schema.json~{"token":"The request completed with a token-backed OAuth provider."}
 buffer-dynamic-expression~dynamic.js~const private_key = Buffer.from(privateKey);
@@ -1296,6 +1302,8 @@ generic-secret-label~metadata.txt~secret:Remote storage category
 pwd-metadata~metadata.txt~pwd=runtime
 prose-token-label~metadata.txt~binding off-loopback without a connection token: any reachable client can connect
 token-time-description~metadata.md~The runtime validates the token: validation time counts against this lifetime, so requests remain bounded.
+sqlite-token-description~metadata.c~Token: A token from the input.
+parser-token-description~metadata.ts~test the lexed token: return FALSE when not a match
 prose-password-label~metadata.txt~Reports where the sandbox proxy password: the credential store directory
 full-prose-password-label~metadata.md~Reports where the sandbox proxy password: the credential store directory and the entry identifier within it. Both are derived from configuration.
 credential-label-list~metadata.bin~password:passphrase:

@@ -1160,6 +1160,8 @@ function scanSecrets(root, tree) {
   const isCredentialMetadata = (value) => (
     /^(?:ArrayBuffer|Boolean|BufferSource|Number|Object|String)$/.test(value)
     || /^(?:non-empty string|any reachable client can connect|the credential store directory|validation time counts against this lifetime)$/.test(value)
+    || /^A token from the input\.$/.test(value)
+    || /^return FALSE when not a match$/.test(value)
     || /^the credential store directory and the entry identifier within it\./.test(value)
     || /^(?:Authentication from (?:an API key credential|a GitHub token|the environment)|The request completed with a token-backed OAuth provider)\.$/.test(value)
   );
@@ -1235,6 +1237,7 @@ function scanSecrets(root, tree) {
   };
   const bareCredentialExpressionKeywords = new Set([
     'await',
+    'class',
     'delete',
     'false',
     'function',
@@ -1252,6 +1255,7 @@ function scanSecrets(root, tree) {
     'configured',
     'credential',
     'current',
+    'eof',
     'fallback',
     'key',
     'left',
@@ -1814,13 +1818,15 @@ function scanSecrets(root, tree) {
     };
   };
   const isDynamicReferenceExpression = (value) => (
-    /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]\r\n,;]+\])*$/.test(value)
+    value === 'class'
+    || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]\r\n,;]+\])*$/.test(value)
     || /^(?:await|delete|new|typeof|void)\s+[\s\S]+$/.test(value)
+    || /^class(?:\s|$)/.test(value)
     || /^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*[A-Za-z_$][A-Za-z0-9_$]*\s*\([\s\S]*\)$/.test(value)
     || /^(?:async\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*|\([^)]*\))\s*=>[\s\S]+$/.test(value)
   );
   const isCredentialTypeExpression = (value) => (
-    /^(?:any|bigint|boolean|Buffer|never|null|number|object|string|symbol|undefined|unknown)(?:\s*\|\s*(?:any|bigint|boolean|Buffer|never|null|number|object|string|symbol|undefined|unknown))*$/.test(
+    /^(?:any|bigint|boolean|Buffer|never|null|number|object|string|symbol|undefined|unknown|(?:[A-Z][A-Za-z0-9_$]*\.)*[A-Z][A-Za-z0-9_$]*)(?:\[\])?(?:\s*\|\s*(?:any|bigint|boolean|Buffer|never|null|number|object|string|symbol|undefined|unknown|(?:[A-Z][A-Za-z0-9_$]*\.)*[A-Z][A-Za-z0-9_$]*)(?:\[\])?)*$/.test(
       value,
     )
   );
@@ -1863,20 +1869,32 @@ function scanSecrets(root, tree) {
       }
       let assignment = readAssignedCredentialValue(text, pattern.lastIndex);
       if (!assignment) continue;
+      const lineStart = Math.max(
+        text.lastIndexOf('\n', match.index - 1),
+        text.lastIndexOf('\r', match.index - 1),
+      ) + 1;
+      if (
+        match[2] === '='
+        && /(?:^|\s)(?:export\s+|declare\s+)?type\s+$/.test(
+          text.slice(lineStart, match.index),
+        )
+      ) {
+        assignment = { ...assignment, expression: true };
+      }
       if (
         match[2] === ':'
         && !assignment.quoted
         && !assignment.expression
       ) {
-        const typeEnd = text.indexOf(';', pattern.lastIndex);
-        const lineEnd = text.slice(pattern.lastIndex).search(/[\r\n]/);
-        const boundedTypeEnd = lineEnd === -1
-          ? text.length
-          : pattern.lastIndex + lineEnd;
-        const typeValue = typeEnd >= 0 && typeEnd <= boundedTypeEnd
-          ? text.slice(pattern.lastIndex, typeEnd).trim()
-          : '';
-        if (isCredentialTypeExpression(typeValue)) {
+        const typeEnd = readCredentialExpressionEnd(
+          text,
+          pattern.lastIndex,
+        );
+        const typeValue = text.slice(pattern.lastIndex, typeEnd).trim();
+        if (
+          isCredentialTypeExpression(typeValue)
+          && /[),;=]/.test(text[typeEnd] ?? '')
+        ) {
           assignment = {
             ...assignment,
             value: typeValue,
@@ -1960,9 +1978,15 @@ function scanSecrets(root, tree) {
         const declaration = new RegExp(
           `\\b(?:const|let|var)\\s+${escapedField}\\s*=`,
         );
+        const currentDeclaration = /(?:^|[;{}])\s*(?:const|let|var)\s+$/.test(
+          text.slice(lineStart, match.index),
+        );
         if (
           isDynamicReferenceExpression(expression)
-          && declaration.test(text.slice(0, match.index))
+          && (
+            currentDeclaration
+            || declaration.test(text.slice(0, match.index))
+          )
         ) {
           assignment = {
             ...assignment,
