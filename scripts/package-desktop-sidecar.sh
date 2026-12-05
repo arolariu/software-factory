@@ -193,8 +193,7 @@ find "$stage/node_modules" -depth \
      -o -name benchmarks \) -type d -exec rm -rf -- {} +
 find "$stage/node_modules" -type f \
   \( -name '.npmignore' -o -name '.gitignore' -o -name '.yarnrc*' \
-     -o -name '*.test.js' -o -name '*.test.mjs' -o -name '*.test.cjs' \
-     -o -name '*.spec.js' -o -name '*.spec.mjs' -o -name '*.spec.cjs' \) \
+     -o -name '*.test.*' -o -name '*.spec.*' \) \
   -delete
 
 mkdir -p -- "$stage/licenses/node" "$stage/licenses/packages"
