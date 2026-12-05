@@ -3,6 +3,7 @@
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
   import { problemCode, requestVersion } from '../portal-read.js';
+  import { useShell } from '../shell/context.js';
   import { reasonText, workModeLabel } from './labels.js';
   import { readRunOptions, startRun } from './run-api.js';
 
@@ -17,6 +18,7 @@
   } = $props();
 
   const panel = new AbortController();
+  const shell = useShell();
   const starts = requestVersion();
   const fieldId = $props.id();
   const cleanId = new RegExp(`^${opaqueIdSegment}$`);
@@ -117,8 +119,12 @@
     problem = '';
     try {
       const receipt = await startRun(connectionId, input, lifetime);
-      if (receipt.state !== 'planning' || typeof receipt.runId !== 'string' || !cleanId.test(receipt.runId)) throw new Error('Unconfirmed receipt');
-      if (starts.current(ticket)) onStarted(receipt.runId);
+      if (receipt.state !== 'planning') throw new Error('Unconfirmed receipt');
+      if (!starts.current(ticket)) return;
+      const runId = typeof receipt.runId === 'string' && cleanId.test(receipt.runId) ? receipt.runId : null;
+      const message = `Run started · #${issue.key} ${issue.title}`;
+      shell.showToast(message, runId ? () => shell.navigate(`/runs/${encodeURIComponent(runId)}`) : undefined);
+      if (runId) onStarted(runId);
     } catch (error) {
       if (lifetime.aborted || onAccessLost(error) || !starts.current(ticket)) return;
       const code = problemCode(error);

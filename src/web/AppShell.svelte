@@ -12,6 +12,7 @@
   import TopBar from './shell/TopBar.svelte';
   import AccountMenu from './shell/AccountMenu.svelte';
   import Freshness from './shell/Freshness.svelte';
+  import ToastHost from './shell/ToastHost.svelte';
   import { accessProblem, readCopilotCatalog, readPortal, requestVersion } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { buildCommands, type Command } from './shell/commands.js';
@@ -20,6 +21,7 @@
   import { icons } from './shell/icons.js';
   import { createKeyReader, shortcutLabel } from './shell/keys.js';
   import { shortcuts } from './shell/preferences.svelte.js';
+  import { createToastQueue } from './shell/toasts.svelte.js';
   import type { CopilotCredits } from './shell/rail-credits.js';
   import { createNavigation } from './shell/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
@@ -27,6 +29,7 @@
   import './portal.css';
 
   const navigation = createNavigation();
+  const toasts = createToastQueue();
   const route = $derived(routeOf(navigation.url));
   const address = $derived(navigation.url.href);
   const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${navigation.visit}`);
@@ -244,6 +247,8 @@
     get accessVersion() { return accessVersion; },
     checkAccess,
     reportFreshness(next) { freshness = next; },
+    showToast: toasts.show,
+    navigate: navigation.go,
     refreshSummary: loadShellSummary,
     refreshSession: loadSession,
   });
@@ -461,6 +466,7 @@
       stopAccessChecks = null;
       controller.abort();
       navigation.dispose();
+      toasts.dispose();
     };
   });
 </script>
@@ -544,6 +550,7 @@
       {/if}
     {/key}
   </main>
+  <ToastHost {toasts} />
 </div>
 
 <style>
