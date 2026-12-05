@@ -91,6 +91,7 @@ fn keeps_e2e_capability_out_of_production() {
         e2e_config,
         serde_json::json!({
             "app": {
+                "withGlobalTauri": true,
                 "security": {
                     "capabilities": ["desktop-e2e"]
                 }

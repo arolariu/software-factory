@@ -1133,7 +1133,7 @@ function scanSecrets(root, tree) {
     'your-token',
   ]);
   const benignCredentialPatterns = [
-    /^<[^<>\r\n]+>$/i,
+    /^<(?:access[-_ ]?key|api[-_ ]?key|client[-_ ]?secret|credential|passphrase|password|redacted|secret|token)>$/i,
     /^\[(?:redacted|masked|hidden|placeholder|credential|secret|token|password)\]$/i,
     /^\{(?:redacted|masked|hidden|placeholder|credential|secret|token|password)\}$/i,
     /^\{\{[^{}]+\}\}$/i,
@@ -1157,6 +1157,11 @@ function scanSecrets(root, tree) {
     return benignCredentialValues.has(value.toLowerCase())
       || benignCredentialPatterns.some((pattern) => pattern.test(value));
   };
+  const isCredentialMetadata = (value) => (
+    /^(?:ArrayBuffer|Boolean|BufferSource|Number|Object|String)$/.test(value)
+    || /^(?:non-empty string|any reachable client can connect|the credential store directory)$/.test(value)
+    || /^Authentication from (?:an API key credential|a GitHub token|the environment)\.$/.test(value)
+  );
   const normalizeCredentialField = (name) => name
     .replaceAll(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replaceAll(/[^a-z0-9]+/gi, '_')
@@ -1307,6 +1312,17 @@ function scanSecrets(root, tree) {
   };
   const readAssignedCredentialValue = (text, start) => {
     if (start >= text.length) return null;
+    if (text[start] === '(') {
+      const end = readCredentialExpressionEnd(text, start);
+      if (end > start + 1) {
+        return {
+          value: text.slice(start, end),
+          quoted: false,
+          end,
+          expression: true,
+        };
+      }
+    }
     const quote = text[start];
     if (quote === '"' || quote === "'" || quote === '\u0060') {
       let escaped = false;
@@ -1473,6 +1489,7 @@ function scanSecrets(root, tree) {
       || bareCredentialReferenceNames.has(value.toLowerCase())
       || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
       || /^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*[A-Za-z_$][A-Za-z0-9_$]*[ \t]*\([\s\S]*\)$/.test(value)
+      || /^await\s+(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*[A-Za-z_$][A-Za-z0-9_$]*[ \t]*\([\s\S]*\)$/.test(value)
       || /^[A-Za-z_$][A-Za-z0-9_$]*\?\?(?:null|undefined|[A-Za-z_$][A-Za-z0-9_$]*)$/.test(value)
       || /^\?[0-9]+/.test(value)
       || /^[0-9]+\*[A-Za-z_$][A-Za-z0-9_$]*$/.test(value)
@@ -1514,7 +1531,7 @@ function scanSecrets(root, tree) {
       if (!match) break;
       found = true;
       let rawUrl = match[0];
-      while (/[),.;]$/.test(rawUrl)) rawUrl = rawUrl.slice(0, -1);
+      while (/[),.;>]$/.test(rawUrl)) rawUrl = rawUrl.slice(0, -1);
       let url;
       try {
         url = new URL(rawUrl);
@@ -1598,8 +1615,38 @@ function scanSecrets(root, tree) {
     depth = 0,
     dynamic = false,
   ) => {
-    const value = stripCredentialQuotes(rawValue);
+    let value = stripCredentialQuotes(rawValue);
+    for (;;) {
+      const trimmed = value.trim();
+      if (!trimmed.startsWith('(') || !trimmed.endsWith(')')) break;
+      let quote = '';
+      let escaped = false;
+      let depth = 0;
+      let closing = -1;
+      for (let index = 0; index < trimmed.length; index += 1) {
+        const character = trimmed[index];
+        if (quote) {
+          if (!escaped && character === quote) quote = '';
+          if (!escaped && character === '\\') escaped = true;
+          else escaped = false;
+          continue;
+        }
+        if (character === '"' || character === "'" || character === '\u0060') {
+          quote = character;
+        } else if (character === '(') {
+          depth += 1;
+        } else if (character === ')' && --depth === 0) {
+          closing = index;
+          break;
+        }
+      }
+      if (closing !== trimmed.length - 1) break;
+      value = trimmed.slice(1, -1).trim();
+    }
     if (isBenignCredential(value)) {
+      return { found: true, candidates: [] };
+    }
+    if (isCredentialMetadata(value)) {
       return { found: true, candidates: [] };
     }
     if (depth >= 4) {
@@ -1723,37 +1770,30 @@ function scanSecrets(root, tree) {
     /(?:\|\||\?\?)/.test(value)
     && !/(?:===|!==|==|!=|&&|(?<![?.])\?(?![?.]))/.test(value)
   );
-  const isTypeDescriptorAssignment = (text, matchIndex, assignment, fieldName) => {
-    if (!assignment.quoted || !/^[A-Z][A-Za-z0-9]*$/.test(assignment.value)) {
-      return false;
+  const readColonPhrase = (text, start, fallbackEnd) => {
+    let end = start;
+    while (end < text.length) {
+      const character = text[end];
+      const code = character.charCodeAt(0);
+      if (
+        code === 0
+        || character === '\r'
+        || character === '\n'
+        || character === ','
+        || character === ';'
+        || character === '}'
+        || character === ')'
+        || character === ']'
+      ) {
+        break;
+      }
+      end += 1;
     }
-    const blockStart = text.lastIndexOf('{', matchIndex);
-    const blockEnd = text.indexOf('}', assignment.end);
-    if (blockStart === -1 || blockEnd === -1 || blockEnd - blockStart > 2048) {
-      return false;
-    }
-    const block = text.slice(blockStart, blockEnd);
-    const descriptors = [...block.matchAll(
-      /\b[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*(["'`])[A-Z][A-Za-z0-9]*\1/g,
-    )];
-    return descriptors.length >= 2
-      && descriptors.some((descriptor) => descriptor[0].startsWith(fieldName));
-  };
-  const isDescriptionMapAssignment = (text, matchIndex, assignment, fieldName) => {
-    if (!assignment.quoted || !/[A-Z].*\.$/.test(assignment.value)) {
-      return false;
-    }
-    const blockStart = text.lastIndexOf('{', matchIndex);
-    const blockEnd = text.indexOf('}', assignment.end);
-    if (blockStart === -1 || blockEnd === -1 || blockEnd - blockStart > 4096) {
-      return false;
-    }
-    const block = text.slice(blockStart, blockEnd);
-    const descriptions = [...block.matchAll(
-      /(["'`])([A-Za-z][A-Za-z0-9_-]*)\1\s*:\s*(["'`])([A-Z][^"'`\r\n]*\.)\3/g,
-    )];
-    return descriptions.length >= 2
-      && descriptions.some((description) => description[2] === fieldName);
+    const phrase = text.slice(start, end).trim();
+    return phrase.includes(' ') ? { value: phrase, end } : {
+      value: text.slice(start, fallbackEnd),
+      end: fallbackEnd,
+    };
   };
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
@@ -1775,7 +1815,8 @@ function scanSecrets(root, tree) {
         stringContext
       ) {
         const keyEnd = match.index + match[1].length;
-        const quotedKey = text[keyEnd] === stringContext.quote
+        const quotedKey = text[match.index - 1] === stringContext.quote
+          && text[keyEnd] === stringContext.quote
           && /^[ \t]*(?::|=)/.test(text.slice(stringContext.end + 1));
         const embeddedValueStart = text[pattern.lastIndex];
         const embeddedAssignment = pattern.lastIndex < stringContext.end
@@ -1791,21 +1832,24 @@ function scanSecrets(root, tree) {
       ) {
         continue;
       }
-      const assignment = readAssignedCredentialValue(text, pattern.lastIndex);
+      let assignment = readAssignedCredentialValue(text, pattern.lastIndex);
       if (!assignment) continue;
       if (
         match[2] === ':'
-        && /\b[A-Za-z_$][A-Za-z0-9_$]*[ \t]+$/.test(
-          text.slice(0, match.index),
-        )
+        && !isAuthorizationField(match[1])
+        && !assignment.quoted
+        && !assignment.expression
       ) {
-        continue;
-      }
-      if (isTypeDescriptorAssignment(text, match.index, assignment, match[1])) {
-        continue;
-      }
-      if (isDescriptionMapAssignment(text, match.index, assignment, match[1])) {
-        continue;
+        const phrase = readColonPhrase(
+          text,
+          pattern.lastIndex,
+          assignment.end,
+        );
+        assignment = {
+          ...assignment,
+          value: phrase.value,
+          end: phrase.end,
+        };
       }
       if (
         assignment.value.endsWith(':')
@@ -1816,14 +1860,6 @@ function scanSecrets(root, tree) {
       if (
         !assignment.quoted
         && /^(?:password|passwd|pwd|passphrase)[=:]/i.test(assignment.value)
-      ) {
-        continue;
-      }
-      if (
-        /{[ \t]*$/.test(text.slice(0, match.index))
-        && /^\s+(?:string|number|boolean|bytes?)\s*[,}]/i.test(
-          text.slice(assignment.end),
-        )
       ) {
         continue;
       }
@@ -1893,13 +1929,6 @@ function scanSecrets(root, tree) {
     }
     for (const candidate of extractCredentialCandidates(text)) {
       const value = stripCredentialQuotes(candidate.value).trim();
-      if (
-        !candidate.quoted
-        && /\.(?:[cm]?[jt]sx?|svelte|vue)$/i.test(relative)
-        && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value)
-      ) {
-        continue;
-      }
       if (
         !value.includes('\ufffd')
         && (

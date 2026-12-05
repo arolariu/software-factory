@@ -324,11 +324,59 @@ assert_accepts() {
   fail 'obsolete Windows packager remains'
 [[ ! -e scripts/check-windows-resources.sh ]] ||
   fail 'obsolete Windows resource checker remains'
+[[ ! -e scripts/windows-package-smoke.sh ]] ||
+  fail 'obsolete Windows package smoke remains'
+[[ ! -e scripts/windows-install-smoke.sh ]] ||
+  fail 'obsolete Windows install smoke remains'
+for smoke_script in \
+  scripts/desktop-package-smoke.sh \
+  scripts/desktop-smoke-linux.sh \
+  scripts/desktop-smoke-windows.sh \
+  scripts/desktop-smoke-macos.sh
+do
+  [[ -e $smoke_script ]] || fail "missing native smoke script $smoke_script"
+  bash -n "$smoke_script"
+done
+assert_accepts native-smoke-static \
+  bash scripts/desktop-package-smoke.sh --static-check
 bash -n scripts/package-desktop-sidecar.sh
 bash -n "$checker"
 grep -Fq 'export PATH="$(dirname -- "$packaged_node"):$PATH"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not put the pinned Node on PATH'
+grep -Fq -- '--e2e' scripts/package-desktop-sidecar.sh ||
+  fail 'packager has no explicit E2E mode'
+grep -Fq 'vite.desktop-e2e.config.ts' scripts/package-desktop-sidecar.sh ||
+  fail 'E2E packager does not select the dedicated Vite build'
+grep -Fq -- '--features desktop-e2e' scripts/package-desktop-sidecar.sh ||
+  fail 'E2E packager does not compile the desktop-e2e feature'
+grep -Fq 'The production portal contains WebdriverIO E2E markers' \
+  scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not reject WDIO markers in production dist'
+grep -Fq 'The E2E portal is missing the WebdriverIO frontend plugin' \
+  scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not require the E2E frontend plugin'
+grep -Fq '/desktop-e2e.ts' vite.desktop-e2e.config.ts ||
+  fail 'E2E Vite entry is not isolated from the production entry'
+grep -Fq "import '@wdio/tauri-plugin'" src/web/desktop-e2e.ts ||
+  fail 'E2E frontend does not import the WDIO plugin'
+if grep -Fq '@wdio/tauri-plugin' src/web/main.ts; then
+  fail 'production frontend imports the WDIO plugin'
+fi
+grep -Fq \
+  'FACTORY_DESKTOP_APP must name an installed desktop executable' \
+  tests/desktop/wdio.conf.ts ||
+  fail 'WDIO config accepts a default application path'
+for journey in \
+  renders_the_packaged_Fastify_origin \
+  reaches_health_through_the_native_proxy \
+  keeps_the_channel_out_of_page_state \
+  rejects_native_capability_access \
+  exits_without_child_processes
+do
+  grep -Fq "$journey" tests/desktop/specs/installed-app.e2e.ts ||
+    fail "installed-app E2E omits $journey"
+done
 first_product_code=$(
   node "$runtime_tool" msi-product-code --revision "$revision"
 )
@@ -1108,6 +1156,9 @@ readme-inline-token~README.md~Documentation says "token=abc".
 readme-code-token~README.md~Documentation: `token=abc`
 readme-literal-word~README.md~token=literal
 scanner-line-short-token~scanner-example.txt~const scannerExample = true; token=abc
+header-authorization-bearer~authorization.txt~Header Authorization: Bearer abc
+header-authorization-basic~authorization.txt~Authorization: Basic abc
+header-password~authorization.txt~Header password: abc
 authorization-bearer-unquoted~authorization.txt~Authorization: Bearer abc
 authorization-bearer-quoted~authorization.txt~Authorization = "Bearer abc"
 authorization-bearer-payload-quoted~authorization.txt~Authorization: Bearer "abc"
@@ -1121,6 +1172,7 @@ short-token-any~secret.txt~token:any
 short-passphrase-field~secret.txt~passphrase=abc
 short-client-secret-field~secret.txt~client_secret=abc
 short-secret-value-field~secret.txt~secret_value=abc
+angle-shaped-real-token~secret.txt~token="<actual-credential>"
 short-access-token-field~secret.txt~access_token=abc
 short-auth-token-field~secret.txt~auth_token=abc
 short-refresh-token-field~secret.txt~refresh_token=abc
@@ -1130,12 +1182,17 @@ short-access-key-field~secret.txt~access_key=abc
 short-secret-key-field~secret.txt~secret_key=abc
 short-private-key-field~secret.txt~private_key=abc
 short-encryption-key-field~secret.txt~encryption_key=abc
+metadata-wrapped-token~metadata.js~{ token: "abc", type: "String" }
 prefixed-secret-access-key~secret.txt~AWS_SECRET_ACCESS_KEY=k42
 shell-default-literal~fallback.txt~token="${TOKEN:-abc}"
+parenthesized-nullish-literal~fallback.txt~token = (primary ?? "abc")
+parenthesized-or-literal~fallback.txt~token = (primary || "blue moon 42!")
+nested-parenthesized-fallback~fallback.txt~token = ((primary ?? "${FALLBACK:-abc}") || fallback)
 logical-or-literal~fallback.txt~token = process.env.TOKEN || abc
 logical-nullish-literal~fallback.txt~token = currentToken ?? "abc"
 logical-or-word-literal~fallback.txt~token = left || literal
 logical-nullish-word-literal~fallback.txt~token = left ?? literal
+angle-wrapped-url-real-query~url.txt~<https://example.test/callback?token=abc>
 url-real-userinfo-placeholder-query~url.txt~https://user:abc@example.test/resource?token=${TOKEN}
 url-placeholder-userinfo-real-query~url.txt~https://user:${PASSWORD}@example.test/resource?token=abc
 url-placeholder-query-real-client-secret~url.txt~https://example.test/resource?token=<TOKEN>&client_secret=abc
@@ -1168,6 +1225,9 @@ provider-reference~dynamic.js~const client_secret = configured.providerSecret;
 property-reference~dynamic.js~const access_token = options.accessToken;
 dynamic-or-expression~dynamic.js~const token = currentToken || fallbackToken;
 dynamic-nullish-expression~dynamic.js~const token = currentToken ?? fallbackToken;
+parenthesized-dynamic-or-expression~dynamic.js~const token = (currentToken || fallbackToken);
+parenthesized-dynamic-nullish-expression~dynamic.js~const token = ((currentToken) ?? fallbackToken);
+nested-dynamic-fallback~dynamic.js~const token = ((await tokenForAccount()) ?? fallbackToken);
 ternary-nullish-expression~dynamic.js~const refresh_token = refreshed === undefined ? previousToken ?? null : refreshed;
 token-comparison-expression~dynamic.js~if (context.token === "function") consume();
 token-arrow-expression~dynamic.js~const predicate = token => Boolean(token);

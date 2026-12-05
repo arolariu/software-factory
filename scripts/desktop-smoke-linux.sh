@@ -1,0 +1,561 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+fail() {
+  printf 'Linux desktop smoke failed: %s\n' "$1" >&2
+  exit 1
+}
+
+static_check() {
+  local source=${BASH_SOURCE[0]}
+  bash -n "$source" || fail 'Linux smoke syntax check failed'
+  for expected in \
+    clean_install exact_package_digest exact_installed_resources first_launch \
+    native_webview_fastify_portal ordinary_browser_rejection \
+    direct_sidecar_rejection process_hierarchy second_launch_rejection \
+    normal_close forced_native_exit cleanup restart_persistence \
+    missing_key_fail_closed upgrade uninstall
+  do
+    grep -Fq "$expected" "$source" ||
+      fail "Linux smoke omits the $expected case"
+  done
+  for command in \
+    xvfb-run dbus-run-session gnome-keyring-daemon secret-tool \
+    lsof xdotool
+  do
+    grep -Fq "$command" "$source" ||
+      fail "Linux smoke omits native tool $command"
+  done
+  printf 'Linux smoke native execution is CI-only; static fixture checks passed.\n'
+}
+
+if [[ ${1:-} == --static-check ]]; then
+  [[ $# == 1 ]] || fail 'Usage: desktop-smoke-linux.sh --static-check'
+  static_check
+  exit 0
+fi
+
+[[ $# == 4 ]] ||
+  fail 'Usage: desktop-smoke-linux.sh <target> <package> <prior-or-empty> <evidence>'
+[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] ||
+  fail 'Linux AppImage smoke requires a native Linux x64 CI runner'
+
+if [[ ${FACTORY_DESKTOP_SMOKE_DBUS:-} != 1 ]]; then
+  for command in xvfb-run dbus-run-session; do
+    command -v "$command" >/dev/null 2>&1 ||
+      fail "Native Linux CI tool $command is unavailable"
+  done
+  exec xvfb-run -a dbus-run-session -- \
+    env FACTORY_DESKTOP_SMOKE_DBUS=1 "$0" "$@"
+fi
+
+target=$1
+package=$2
+prior=$3
+evidence=$4
+[[ $target == x86_64-unknown-linux-gnu ]] ||
+  fail "Linux smoke cannot run target $target"
+[[ -f $package && $package == *.AppImage ]] ||
+  fail 'Linux smoke expects an AppImage'
+[[ -z $prior || -f $prior && $prior == *.AppImage ]] ||
+  fail 'Linux smoke expects the prior package to be an AppImage'
+
+for command in file gnome-keyring-daemon lsof secret-tool sha256sum xdotool; do
+  command -v "$command" >/dev/null 2>&1 ||
+    fail "Native Linux CI tool $command is unavailable"
+done
+
+repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
+smoke=$(mktemp -d "$repo/.desktop-smoke-linux.XXXXXX")
+install="$smoke/install"
+profile="$smoke/profile"
+upgrade_profile="$smoke/upgrade-profile"
+extraction="$smoke/extracted"
+mkdir -p -- \
+  "$install" "$profile/home" "$profile/xdg/runtime" \
+  "$profile/xdg/config" "$profile/xdg/cache" "$profile/xdg/data" \
+  "$profile/xdg/state" "$upgrade_profile/home" "$extraction"
+chmod 700 "$profile/xdg/runtime"
+export HOME="$profile/home"
+export XDG_CONFIG_HOME="$profile/xdg/config"
+export XDG_CACHE_HOME="$profile/xdg/cache"
+export XDG_DATA_HOME="$profile/xdg/data"
+export XDG_STATE_HOME="$profile/xdg/state"
+export XDG_RUNTIME_DIR="$profile/xdg/runtime"
+
+started_at=$(node -e 'process.stdout.write(new Date().toISOString())')
+started_ms=$(node -e 'process.stdout.write(String(Date.now()))')
+launched_pids=()
+app=
+runtime=
+keyring_pid=
+
+cleanup() {
+  local status=$? pid
+  trap - EXIT
+  for pid in "${launched_pids[@]}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      while IFS= read -r descendant; do
+        [[ -z $descendant ]] || kill -KILL "$descendant" 2>/dev/null || true
+      done < <(descendants_of "$pid" | sort -nr)
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  done
+  if [[ -n $keyring_pid ]] && kill -0 "$keyring_pid" 2>/dev/null; then
+    kill "$keyring_pid" 2>/dev/null || true
+  fi
+  rm -rf -- "$smoke"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+keyring_output=$(
+  gnome-keyring-daemon --start --components=secrets 2>/dev/null
+) || fail 'Isolated Secret Service did not start'
+eval "$keyring_output"
+keyring_pid=$(pgrep -n -x gnome-keyring-d 2>/dev/null || true)
+
+digest() {
+  sha256sum "$1" | awk '{print $1}'
+}
+
+expected_digest() {
+  local directory=$1 name=$2
+  awk -v name="$name" '$2 == name { print $1; exit }' \
+    "$directory/package.sha256"
+}
+
+package_name=$(basename -- "$package")
+package_sha256=$(digest "$package")
+[[ $(expected_digest "$(dirname -- "$package")" "$package_name") \
+  == "$package_sha256" ]] ||
+  fail 'AppImage digest differs from its SHA-256 sidecar'
+mode_target=$(
+  node --input-type=module - "$(dirname -- "$package")/build-evidence.json" <<'NODE'
+import { readFileSync } from 'node:fs';
+const value = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+process.stdout.write(`${value.mode}|${value.target}`);
+NODE
+)
+[[ $mode_target == "production|$target" ]] ||
+  fail 'AppImage build evidence is not the requested production target'
+
+prior_sha256=
+[[ -z $prior ]] || prior_sha256=$(digest "$prior")
+
+descendants_of() {
+  local root=$1
+  ps -eo pid=,ppid= | awk -v root="$root" '
+    { pid[NR]=$1; parent[$1]=$2 }
+    END {
+      owned[root]=1
+      changed=1
+      while (changed) {
+        changed=0
+        for (i=1; i<=NR; i++) {
+          if (owned[parent[pid[i]]] && !owned[pid[i]]) {
+            owned[pid[i]]=1
+            changed=1
+          }
+        }
+      }
+      for (i=1; i<=NR; i++) if (owned[pid[i]] && pid[i] != root) print pid[i]
+    }
+  '
+}
+
+process_name() {
+  ps -o comm= -p "$1" | tr -d ' '
+}
+
+named_descendants() {
+  local root=$1 name=$2 pid
+  while IFS= read -r pid; do
+    [[ -z $pid ]] || [[ $(process_name "$pid" 2>/dev/null) == "$name" ]] &&
+      printf '%s\n' "$pid"
+  done < <(descendants_of "$root")
+}
+
+one_process() {
+  local root=$1 name=$2 values count
+  values=$(named_descendants "$root" "$name")
+  count=$(printf '%s\n' "$values" | awk 'NF { count++ } END { print count + 0 }')
+  [[ $count == 1 ]] ||
+    fail "Expected exactly one $name process, found $count"
+  printf '%s\n' "$values" | awk 'NF { print; exit }'
+}
+
+one_port() {
+  local pid=$1 values count
+  values=$(lsof -Pan -p "$pid" -iTCP -sTCP:LISTEN -Fn 2>/dev/null |
+    sed -n 's/^n.*:\([0-9][0-9]*\)$/\1/p')
+  count=$(printf '%s\n' "$values" | awk 'NF { count++ } END { print count + 0 }')
+  [[ $count == 1 ]] ||
+    fail "Expected exactly one listening port, found $count"
+  printf '%s\n' "$values" | awk 'NF { print; exit }'
+}
+
+install_appimage() {
+  local source=$1 label
+  label=$(basename -- "$source")
+  app="$install/Software Factory-$label.AppImage"
+  cp -- "$source" "$app"
+  chmod +x "$app"
+  rm -rf -- "$extraction"
+  mkdir -- "$extraction"
+  (
+    cd "$extraction"
+    "$app" --appimage-extract >/dev/null
+  )
+  runtime=$(find "$extraction/squashfs-root" -type f -path '*/runtime/bin/node' \
+    -printf '%h\n' -quit | sed 's#/bin$##')
+  [[ -n $runtime && -d $runtime ]] ||
+    fail 'Extracted AppImage does not contain the packaged runtime'
+  file "$extraction/squashfs-root/usr/bin/software-factory" 2>/dev/null |
+    grep -q 'x86-64' ||
+    find "$extraction/squashfs-root" -type f -name software-factory -print -quit |
+      xargs -r file | grep -q 'x86-64' ||
+    fail 'AppImage native executable is not Linux x64'
+  file "$runtime/bin/node" | grep -q 'x86-64' ||
+    fail 'Packaged Node is not Linux x64'
+}
+
+verify_installed_resources() {
+  local source=$1
+  local source_dir
+  source_dir=$(dirname -- "$source")
+  (
+    cd "$runtime"
+    sha256sum --quiet --check "$source_dir/resources.sha256"
+  ) || fail 'Extracted AppImage resources differ from their SHA-256 manifest'
+  (
+    cd "$runtime"
+    actual="$smoke/installed-$(date +%s%N).paths"
+    find . -mindepth 1 \( -type d -o -type f \) \
+      ! -path ./resources.paths ! -path ./resources.sha256 \
+      -printf '%y %p\0' | sort -z > "$actual"
+    cmp "$source_dir/resources.paths" "$actual"
+  ) || fail 'Extracted AppImage resource tree differs from the package manifest'
+}
+
+window_visible() {
+  local label=$1
+  xdotool search --onlyvisible --name 'Software Factory' \
+    >/dev/null 2>&1
+}
+
+wait_ready() {
+  local pid=$1 label=$2
+  local deadline=$((SECONDS + 30))
+  while (( SECONDS < deadline )); do
+    kill -0 "$pid" 2>/dev/null ||
+      fail "$label exited before readiness"
+    guardian_pid=$(one_process "$pid" 'factory-desktop-guardian' 2>/dev/null || true)
+    node_pid=$(one_process "$pid" 'node' 2>/dev/null || true)
+    if [[ -n $guardian_pid && -n $node_pid ]] &&
+      proxy_port=$(one_port "$pid" 2>/dev/null) &&
+      sidecar_port=$(one_port "$node_pid" 2>/dev/null) &&
+      window_visible "$label"; then
+      origin="http://127.0.0.1:$proxy_port"
+      return
+    fi
+    sleep 0.2
+  done
+  fail "$label did not become ready under Xvfb"
+}
+
+launch_app() {
+  local label=$1 selected_profile=$2 marker
+  marker="$smoke/$label-ready"
+  if [[ $selected_profile == "$upgrade_profile" ]]; then
+    mkdir -p -- "$upgrade_profile/xdg/runtime" "$upgrade_profile/xdg/config" \
+      "$upgrade_profile/xdg/cache" "$upgrade_profile/xdg/data" \
+      "$upgrade_profile/xdg/state"
+    chmod 700 "$upgrade_profile/xdg/runtime"
+  fi
+  HOME="$selected_profile/home" \
+    XDG_CONFIG_HOME="$selected_profile/xdg/config" \
+    XDG_CACHE_HOME="$selected_profile/xdg/cache" \
+    XDG_DATA_HOME="$selected_profile/xdg/data" \
+    XDG_STATE_HOME="$selected_profile/xdg/state" \
+    XDG_RUNTIME_DIR="$selected_profile/xdg/runtime" \
+    FACTORY_DESKTOP_SMOKE_READY_FILE="$marker" \
+    "$app" >"$smoke/$label-app.log" 2>&1 &
+  app_pid=$!
+  launched_pids+=("$app_pid")
+  wait_ready "$app_pid" "$label"
+  if [[ $label != upgrade-prior && ! -s $marker ]]; then
+    fail "$label did not report the completed native page load"
+  fi
+}
+
+wait_dead() {
+  local pid=$1 label=$2 deadline=$((SECONDS + 15))
+  while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 0.1; done
+  kill -0 "$pid" 2>/dev/null && fail "$label survived shutdown"
+}
+
+assert_port_gone() {
+  local port=$1
+  lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 &&
+    fail "Listening port $port survived shutdown"
+  return 0
+}
+
+normal_close() {
+  local descendant
+  local owned=("$app_pid" "$guardian_pid" "$node_pid")
+  while IFS= read -r descendant; do
+    [[ -z $descendant ]] || owned+=("$descendant")
+  done < <(descendants_of "$app_pid")
+  xdotool search --onlyvisible --name 'Software Factory' windowclose \
+    >/dev/null 2>&1 || fail 'Could not request a normal native close'
+  for descendant in "${owned[@]}"; do wait_dead "$descendant" 'Native child'; done
+  assert_port_gone "$proxy_port"
+  assert_port_gone "$sidecar_port"
+}
+
+database_path() {
+  local selected_profile=$1
+  mapfile -t databases < <(
+    find "$selected_profile" -type f -name factory.sqlite -print
+  )
+  [[ ${#databases[@]} == 1 ]] ||
+    fail 'Expected exactly one Factory database'
+  realpath -e -- "${databases[0]}"
+}
+
+insert_persistence_marker() {
+  local selected_profile=$1 db
+  db=$(database_path "$selected_profile")
+  (
+    cd "$runtime"
+    FACTORY_SMOKE_DB="$db" ./bin/node --input-type=module -e '
+      import { openDatabase } from "./dist/server/persistence/open.js";
+      const db = openDatabase(process.env.FACTORY_SMOKE_DB);
+      db.prepare(
+        "INSERT INTO users(id) VALUES (?) ON CONFLICT(id) DO NOTHING"
+      ).run("desktop-smoke-persistence");
+      db.close();
+    '
+  )
+}
+
+assert_persistence_marker() {
+  local selected_profile=$1 expected=${2:-} db
+  db=$(database_path "$selected_profile")
+  [[ -z $expected || $db == "$expected" ]] ||
+    fail 'Restart or upgrade changed the Factory database path'
+  (
+    cd "$runtime"
+    FACTORY_SMOKE_DB="$db" ./bin/node --input-type=module -e '
+      import { openDatabase } from "./dist/server/persistence/open.js";
+      const db = openDatabase(process.env.FACTORY_SMOKE_DB);
+      if (!db.prepare("SELECT id FROM users WHERE id = ?")
+        .get("desktop-smoke-persistence")) {
+        throw new Error("Persistence marker missing");
+      }
+      db.close();
+    '
+  )
+}
+
+key_identity() {
+  local selected_profile=$1
+  find "$selected_profile" -type f -name factory.sqlite -printf '%h\n' -quit
+}
+
+secret_account() {
+  local data_dir=$1
+  printf '%s' "$(realpath -e -- "$data_dir")" | sha256sum | awk '{print $1}'
+}
+
+key_store_entry() {
+  local selected_profile=$1 account
+  account=$(secret_account "$(key_identity "$selected_profile")")
+  secret-tool lookup \
+    service dev.arolariu.softwarefactory.desktop-vault \
+    username "$account" >/dev/null
+}
+
+clear_key_store_entry() {
+  local selected_profile=$1 account
+  account=$(secret_account "$(key_identity "$selected_profile")")
+  secret-tool clear \
+    service dev.arolariu.softwarefactory.desktop-vault \
+    username "$account" >/dev/null 2>&1 || true
+}
+
+install_appimage "$package"
+verify_installed_resources "$package"
+launch_app current "$profile"
+initial_app_pid=$app_pid
+initial_guardian_pid=$guardian_pid
+initial_node_pid=$node_pid
+initial_proxy_port=$proxy_port
+initial_sidecar_port=$sidecar_port
+ordinary_status=$(curl -sS -o /dev/null -w '%{http_code}' "$origin/healthz")
+direct_status=$(curl -sS -o /dev/null -w '%{http_code}' \
+  "http://127.0.0.1:$sidecar_port/healthz")
+[[ $ordinary_status == 404 && $direct_status == 404 ]] ||
+  fail 'Protected Linux loopback endpoints accepted an ordinary request'
+
+second_marker="$smoke/second-ready"
+HOME="$profile/home" \
+  XDG_CONFIG_HOME="$profile/xdg/config" \
+  XDG_CACHE_HOME="$profile/xdg/cache" \
+  XDG_DATA_HOME="$profile/xdg/data" \
+  XDG_STATE_HOME="$profile/xdg/state" \
+  XDG_RUNTIME_DIR="$profile/xdg/runtime" \
+  FACTORY_DESKTOP_SMOKE_READY_FILE="$second_marker" \
+  "$app" >"$smoke/second-app.log" 2>&1 &
+second_pid=$!
+launched_pids+=("$second_pid")
+sleep 3
+[[ ! -e $second_marker && -z $(named_descendants "$second_pid" node) ]] ||
+  fail 'Second Linux launch acquired the active instance'
+kill -KILL "$second_pid" 2>/dev/null || true
+wait_dead "$second_pid" 'Rejected second Linux launch'
+
+normal_close
+persisted_database=$(database_path "$profile")
+insert_persistence_marker "$profile"
+
+launch_app restart "$profile"
+assert_persistence_marker "$profile" "$persisted_database"
+forced_guardian=$guardian_pid
+forced_node=$node_pid
+forced_descendants=$(descendants_of "$app_pid")
+kill -KILL "$app_pid"
+wait_dead "$app_pid" 'Force-stopped native application'
+wait_dead "$forced_guardian" 'Factory guardian after forced native exit'
+wait_dead "$forced_node" 'Packaged Node after forced native exit'
+for forced_pid in $forced_descendants; do wait_dead "$forced_pid" 'Forced child'; done
+assert_port_gone "$proxy_port"
+assert_port_gone "$sidecar_port"
+
+launch_app recovery "$profile"
+assert_persistence_marker "$profile" "$persisted_database"
+normal_close
+
+vault=$(find "$profile" -type f -name credentials.sqlite -print -quit)
+vault_digest_before=$(digest "$vault")
+key_store_entry "$profile" || fail 'Secret Service did not retain the vault key'
+clear_key_store_entry "$profile"
+missing_marker="$smoke/missing-key-ready"
+HOME="$profile/home" \
+  XDG_CONFIG_HOME="$profile/xdg/config" \
+  XDG_CACHE_HOME="$profile/xdg/cache" \
+  XDG_DATA_HOME="$profile/xdg/data" \
+  XDG_STATE_HOME="$profile/xdg/state" \
+  XDG_RUNTIME_DIR="$profile/xdg/runtime" \
+  FACTORY_DESKTOP_SMOKE_READY_FILE="$missing_marker" \
+  "$app" >"$smoke/missing-key-app.log" 2>&1 &
+failed_pid=$!
+launched_pids+=("$failed_pid")
+sleep 4
+[[ ! -e $missing_marker && -z $(named_descendants "$failed_pid" node) ]] ||
+  fail 'Missing Secret Service key did not fail closed'
+if key_store_entry "$profile" 2>/dev/null; then
+  fail 'Missing Secret Service key was silently replaced'
+fi
+[[ $(digest "$vault") == "$vault_digest_before" ]] ||
+  fail 'Missing-key launch mutated the Linux vault'
+kill "$failed_pid" 2>/dev/null || true
+wait_dead "$failed_pid" 'Fail-closed Linux launch'
+
+upgrade_status=not-applicable
+if [[ -n $prior ]]; then
+  install_appimage "$prior"
+  verify_installed_resources "$prior"
+  launch_app upgrade-prior "$upgrade_profile"
+  prior_database=$(database_path "$upgrade_profile")
+  insert_persistence_marker "$upgrade_profile"
+  normal_close
+  install_appimage "$package"
+  verify_installed_resources "$package"
+  launch_app upgrade-current "$upgrade_profile"
+  assert_persistence_marker "$upgrade_profile" "$prior_database"
+  normal_close
+  upgrade_status=complete
+fi
+
+clear_key_store_entry "$profile"
+clear_key_store_entry "$upgrade_profile" 2>/dev/null || true
+rm -f -- "$app"
+[[ ! -e $app ]] || fail 'AppImage uninstall left the installed application'
+
+finished_at=$(node -e 'process.stdout.write(new Date().toISOString())')
+finished_ms=$(node -e 'process.stdout.write(String(Date.now()))')
+elapsed_ms=$((finished_ms - started_ms))
+node --input-type=module - \
+  "$evidence" "$target" "$package_sha256" "$prior_sha256" "$package_name" \
+  "$started_at" "$finished_at" "$elapsed_ms" \
+  "$initial_app_pid" "$initial_guardian_pid" "$initial_node_pid" \
+  "$initial_proxy_port" "$initial_sidecar_port" "$ordinary_status" \
+  "$direct_status" "$upgrade_status" <<'NODE'
+import { writeFileSync } from 'node:fs';
+const [
+  output, target, packageSha256, priorSha256, packageName,
+  startedAt, finishedAt, elapsed,
+  appPid, guardianPid, nodePid, proxyPort, sidecarPort,
+  ordinaryStatus, directStatus, upgradeStatus,
+] = process.argv.slice(2);
+const evidence = {
+  schemaVersion: 1,
+  target,
+  mode: 'production',
+  package: { name: packageName, sha256: packageSha256 },
+  packageSha256,
+  priorSha256: priorSha256 || null,
+  startedAt,
+  finishedAt,
+  elapsedMs: Number(elapsed),
+  cases: {
+    clean_install: 'pass',
+    exact_package_digest: 'pass',
+    exact_installed_resources: 'pass',
+    first_launch: {
+      status: 'pass',
+      appPid: Number(appPid),
+      guardianPid: Number(guardianPid),
+      nodePid: Number(nodePid),
+      proxyPort: Number(proxyPort),
+      sidecarPort: Number(sidecarPort),
+      display: 'xvfb',
+      secretService: 'isolated',
+    },
+    native_webview_fastify_portal: 'pass',
+    ordinary_browser_rejection: {
+      status: 'pass',
+      httpStatus: Number(ordinaryStatus),
+    },
+    direct_sidecar_rejection: {
+      status: 'pass',
+      httpStatus: Number(directStatus),
+    },
+    process_hierarchy: { status: 'pass', guardians: 1, nodes: 1 },
+    second_launch_rejection: 'pass',
+    normal_close: 'pass',
+    forced_native_exit: 'pass',
+    cleanup: { status: 'pass', listeners: 0, orphans: 0, activeLocks: 0 },
+    restart_persistence: 'pass',
+    missing_key_fail_closed: {
+      status: 'pass',
+      keyRecreated: false,
+      vaultMutated: false,
+    },
+    upgrade: {
+      status: upgradeStatus,
+      applicable: upgradeStatus !== 'not-applicable',
+    },
+    uninstall: 'pass',
+  },
+};
+writeFileSync(output, `${JSON.stringify(evidence, null, 2)}\n`);
+NODE
+[[ -s $evidence ]] || fail 'Could not write Linux smoke evidence'

@@ -11,6 +11,7 @@ it('mounts the initial portal only where the static entry provides a root', asyn
   try {
     await tick();
     expect(target.querySelector('nav[aria-label="Factory"]')).not.toBeNull();
+    expect(target.getAttribute('data-factory-app-ready')).toBe('true');
   } finally {
     if (app) await unmount(app);
     vi.unstubAllGlobals();

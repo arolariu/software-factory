@@ -7,8 +7,13 @@ fail() {
   exit 1
 }
 
+mode=production
+if [[ ${1:-} == --e2e ]]; then
+  mode=e2e
+  shift
+fi
 [[ $# == 2 ]] ||
-  fail 'Usage: package-desktop-sidecar.sh <target> <new-output-directory>'
+  fail 'Usage: package-desktop-sidecar.sh [--e2e] <target> <new-output-directory>'
 
 target=$1
 repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
@@ -34,6 +39,7 @@ packaging_inputs=(
   tsconfig.test.json
   tsconfig.web.json
   vite.config.ts
+  vite.desktop-e2e.config.ts
 )
 dirty_inputs=$(
   git -C "$repo" status --short --untracked-files=no -- "${packaging_inputs[@]}"
@@ -273,7 +279,25 @@ target_libdir=$(unix_path "$target_libdir")
   run_clean "$build" "$packaged_node" "$npm_cli" ci \
     --include=dev --include=optional --ignore-scripts --strict-peer-deps \
     --no-audit --no-fund
-  run_clean "$build" "$packaged_node" "$npm_cli" run build
+  if [[ $mode == e2e ]]; then
+    run_clean "$build" "$packaged_node" \
+      node_modules/vite/bin/vite.js build \
+      --config vite.desktop-e2e.config.ts
+    run_clean "$build" "$packaged_node" \
+      node_modules/typescript/bin/tsc -p tsconfig.build.json
+    run_clean "$build" bash scripts/build-artifacts.sh
+  else
+    run_clean "$build" "$packaged_node" "$npm_cli" run build
+  fi
+
+  if [[ $mode == production ]] &&
+    grep -RqiE 'wdioTauri|@wdio/tauri-plugin|__wdio_' dist/web; then
+    fail 'The production portal contains WebdriverIO E2E markers'
+  fi
+  if [[ $mode == e2e ]] &&
+    ! grep -RqiE 'wdioTauri|__wdio_' dist/web; then
+    fail 'The E2E portal is missing the WebdriverIO frontend plugin'
+  fi
 
   rm -f -- \
     dist/server/identity/copilot-access.js \
@@ -401,10 +425,16 @@ tauri_config_args=(
 if [[ -n $generated_windows_config ]]; then
   tauri_config_args+=(--config "$generated_windows_config")
 fi
+tauri_feature_args=()
+if [[ $mode == e2e ]]; then
+  tauri_config_args+=(--config src-tauri/app/tauri.e2e.conf.json)
+  tauri_feature_args+=(--features desktop-e2e)
+fi
 
 (
   run_clean "$build" "$packaged_node" node_modules/@tauri-apps/cli/tauri.js build \
     "${tauri_config_args[@]}" \
+    "${tauri_feature_args[@]}" \
     --target "$target" \
     --ci \
     --no-sign \
@@ -423,6 +453,7 @@ node "$manifest_tool" verify-stage \
 (
   run_clean "$build" "$packaged_node" node_modules/@tauri-apps/cli/tauri.js bundle \
     "${tauri_config_args[@]}" \
+    "${tauri_feature_args[@]}" \
     --target "$target" \
     --bundles "$bundle" \
     --ci \
@@ -445,6 +476,10 @@ if find "$bundle_directory" -type f -iname '*.exe' -print | grep -q .; then
   fail 'Tauri produced an executable installer'
 fi
 package_name=$(basename -- "$package")
+output_package_name=$package_name
+if [[ $mode == e2e ]]; then
+  output_package_name="${package_name%."$extension"}-desktop-e2e.$extension"
+fi
 if [[ $bundle == msi ]]; then
   normalize_summary="$scratch/normalize-msi-summary.vbs"
   cat > "$normalize_summary" <<'VBScript'
@@ -473,17 +508,19 @@ node "$manifest_tool" normalize-bundle \
 
 package_output="$scratch/output"
 mkdir -- "$package_output"
-cp -- "$package" "$package_output/$package_name"
+cp -- "$package" "$package_output/$output_package_name"
 cp -- "$resources/runtime-manifest.json" "$package_output/"
 cp -- "$resources/resources.paths" "$package_output/"
 cp -- "$resources/resources.sha256" "$package_output/"
-package_sha256=$(sha256_file "$package_output/$package_name")
-printf '%s  %s\n' "$package_sha256" "$package_name" > "$package_output/package.sha256"
+package_sha256=$(sha256_file "$package_output/$output_package_name")
+printf '%s  %s\n' "$package_sha256" "$output_package_name" \
+  > "$package_output/package.sha256"
 
 node --input-type=module - \
   "$package_output/build-evidence.json" \
-  "$package_output/$package_name" \
+  "$package_output/$output_package_name" \
   "$package_sha256" \
+  "$mode" \
   "$target" \
   "$bundle" \
   "$revision" \
@@ -503,6 +540,7 @@ const [
   evidencePath,
   packagePath,
   packageSha256,
+  mode,
   target,
   bundle,
   revision,
@@ -521,7 +559,7 @@ const digest = (file) => createHash('sha256').update(readFileSync(file)).digest(
 const runtimeManifest = JSON.parse(readFileSync(runtimeManifestPath, 'utf8'));
 const evidence = {
   schemaVersion: 1,
-  mode: 'production',
+  mode,
   target,
   bundle,
   revision,
@@ -550,9 +588,13 @@ const evidence = {
     sha256: packageSha256,
   },
   commands: {
-    package: `bash scripts/package-desktop-sidecar.sh ${target} <new-output-directory>`,
+    package: mode === 'e2e'
+      ? `bash scripts/package-desktop-sidecar.sh --e2e ${target} <new-output-directory>`
+      : `bash scripts/package-desktop-sidecar.sh ${target} <new-output-directory>`,
     guardian: `cargo build --locked --release --target ${target} --bin factory-desktop-guardian`,
-    tauri: `tauri build --bundles ${bundle} --target ${target} --no-sign`,
+    tauri: mode === 'e2e'
+      ? `tauri build --bundles ${bundle} --target ${target} --features desktop-e2e --no-sign`
+      : `tauri build --bundles ${bundle} --target ${target} --no-sign`,
   },
 };
 writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
@@ -563,5 +605,5 @@ node "$manifest_tool" publish-output \
   --output "$output" \
   --token "$reservation_token"
 reservation_token=
-printf 'Built %s production package for %s in %s (%s)\n' \
-  "$bundle" "$revision" "$output" "$package_sha256"
+printf 'Built %s %s package for %s in %s (%s)\n' \
+  "$bundle" "$mode" "$revision" "$output" "$package_sha256"
