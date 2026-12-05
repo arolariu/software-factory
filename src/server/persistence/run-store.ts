@@ -33,6 +33,7 @@ type RunRow = {
   issue_url: string; work_mode: WorkMode; custom_instructions: string | null;
   planner_model: string; planner_effort: string | null; implementer_model: string;
   implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
+  merger_model: string | null;
   conflict_max_attempts: number; conflict_stage_ms: number;
   state: RunState; resume_state: RunState | null; attention_code: string | null; attention_note: string | null;
   pending_feedback: string | null; plan_correction_used: number; pull_number: number | null; pull_url: string | null;
@@ -90,6 +91,7 @@ const toRun = (row: RunRow): RunRecord => ({
   planner: { model: row.planner_model, reasoningEffort: row.planner_effort },
   implementer: { model: row.implementer_model, reasoningEffort: row.implementer_effort },
   reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },
+  merger: { model: row.merger_model ?? row.implementer_model, reasoningEffort: null },
   conflictLimits: { maxAttempts: row.conflict_max_attempts, timeoutMs: row.conflict_stage_ms },
   state: row.state, resumeState: row.resume_state, attentionCode: row.attention_code, attentionNote: row.attention_note,
   pendingFeedback: row.pending_feedback, planCorrectionUsed: row.plan_correction_used === 1,
@@ -151,10 +153,10 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const insertRun = db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,
       copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
       parent_issue_number,title,issue_url,work_mode,custom_instructions,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
-      reviewer_effort,reviewer_same_family,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at)
+      reviewer_effort,reviewer_same_family,merger_model,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at)
     VALUES (@id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,@repoOwner,@repoName,
       @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,
-      @customInstructions,@plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,
+      @customInstructions,@plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,@mergerModel,
       @conflictMaxAttempts,@conflictStageMs,'planning',@at,@at,@at)
     ON CONFLICT DO NOTHING`);
   const runById = db.prepare<[string], RunRow>('SELECT * FROM runs WHERE id=?');
@@ -228,10 +230,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     (SELECT max(id) FROM run_activity WHERE run_id=? AND kind='note' AND piece_id IS NOT NULL GROUP BY piece_id)`);
   const defaultsRow = db.prepare<[string], {
     work_mode: WorkMode | null; planner_model: string | null; implementer_model: string | null; reviewer_model: string | null;
-  }>('SELECT work_mode,planner_model,implementer_model,reviewer_model FROM run_defaults WHERE user_id=?');
-  const upsertDefaults = db.prepare(`INSERT INTO run_defaults (user_id,work_mode,planner_model,implementer_model,reviewer_model,updated_at)
-    VALUES (?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET work_mode=excluded.work_mode,planner_model=excluded.planner_model,
-      implementer_model=excluded.implementer_model,reviewer_model=excluded.reviewer_model,updated_at=excluded.updated_at`);
+    merger_model: string | null;
+  }>('SELECT work_mode,planner_model,implementer_model,reviewer_model,merger_model FROM run_defaults WHERE user_id=?');
+  const upsertDefaults = db.prepare(`INSERT INTO run_defaults (user_id,work_mode,planner_model,implementer_model,reviewer_model,merger_model,updated_at)
+    VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET work_mode=excluded.work_mode,planner_model=excluded.planner_model,
+      implementer_model=excluded.implementer_model,reviewer_model=excluded.reviewer_model,merger_model=excluded.merger_model,
+      updated_at=excluded.updated_at`);
   const repositoryRuns = db.prepare<[string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND ${nonterminal} ORDER BY created_at,id`);
   const repositoryPieces = db.prepare<[string], PieceRow>(`SELECT p.* FROM run_pieces p JOIN runs r ON r.id=p.run_id
     WHERE r.repo_id=? AND r.${nonterminal} ORDER BY r.created_at,r.id,p.ordinal`);
@@ -361,12 +365,13 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     createRun(run: NewRun): string {
       const id = randomUUID();
-      const { planner, implementer, reviewer } = run;
+      const { planner, implementer, reviewer, merger } = run;
       const inserted = insertRun.run({
         ...run, id, customInstructions: run.customInstructions ?? null,
         plannerModel: planner.model, plannerEffort: planner.reasoningEffort, implementerModel: implementer.model,
         implementerEffort: implementer.reasoningEffort, reviewerModel: reviewer.model, reviewerEffort: reviewer.reasoningEffort,
-        reviewerSameFamily: Number(reviewer.sameFamily), conflictMaxAttempts: runLimits.maxConflictAttempts,
+        reviewerSameFamily: Number(reviewer.sameFamily), mergerModel: merger.model,
+        conflictMaxAttempts: runLimits.maxConflictAttempts,
         conflictStageMs: runLimits.conflictStageMs, at: now(),
       });
       if (inserted.changes === 0) throw new ApiFailure('RUN_ALREADY_ACTIVE');
@@ -450,10 +455,14 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const row = defaultsRow.get(userId);
       return row && {
         workMode: row.work_mode, plannerModel: row.planner_model, implementerModel: row.implementer_model, reviewerModel: row.reviewer_model,
+        mergerModel: row.merger_model,
       };
     },
     saveRunDefaults(userId: string, defaults: RunDefaults): void {
-      upsertDefaults.run(userId, defaults.workMode, defaults.plannerModel, defaults.implementerModel, defaults.reviewerModel, now());
+      const mergerModel = defaults.mergerModel === undefined
+        ? defaultsRow.get(userId)?.merger_model ?? null : defaults.mergerModel;
+      upsertDefaults.run(userId, defaults.workMode, defaults.plannerModel, defaults.implementerModel, defaults.reviewerModel,
+        mergerModel, now());
     },
     // The nonterminal runs in a repository and their pieces, whoever started them, oldest run first.
     activeRunsIn(repoId: string): RunRecord[] { return repositoryRuns.all(repoId).map(toRun); },

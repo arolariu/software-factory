@@ -421,12 +421,15 @@ it('never leaks invalid output, invalid receipts, or upstream error strings', as
   expect(prototype.json().code).toBe('INVALID_REQUEST');
 });
 
-const noRunDefaults = { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null };
+const noRunDefaults = { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null };
 const runRow = {
   runId: 'run:1', workItemKey: '42', title: 'Sample', issueUrl: issue.url, state: 'planning' as const, workMode: 'factory_managed' as const,
   pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 }, updatedAt: '2026-11-26T21:32:00Z',
 };
-const startRunBody = { startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed' };
+const startRunBody = {
+  startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed',
+  merger: { model: 'gpt-5-mini' },
+};
 const approval = { requestId: 'decision-1', revision: 1, decision: 'approve' };
 const retry = { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' };
 const runCommands = [
@@ -453,7 +456,8 @@ function runFixtures() {
     list: vi.fn(() => ({ items: [runRow], nextCursor: null })),
     detail: vi.fn(() => ({
       run: runRow, pull: null, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
-      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, conflictStage: null,
+      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null }, conflictStage: null,
       attention: null, plan: null,
       previousPlan: null, revisionsLeft: 3, pieces: [], sessions: [], activity: [], observedAt: null,
       actions: { approve: closed, requestChanges: closed, reject: closed, retryPlanning: closed, recheck: closed, stop: ready },
@@ -502,6 +506,8 @@ it('returns 202 with Location for starts, decisions, actions and stop', async ()
   const app = await server({ ...fixtures(), runs });
   const send = (command: InjectOptions) => app.inject({ ...command, headers });
   const [start, decision, action, stop] = runCommands;
+  expect((await send({ ...start, payload: { ...startRunBody, merger: { model: '' } } })).statusCode).toBe(400);
+  expect((await send({ ...start, payload: { ...startRunBody, merger: { model: 'x'.repeat(129) } } })).statusCode).toBe(400);
   const started = await send(start);
   expect(started.statusCode).toBe(202);
   expect(started.headers.location).toBe('/api/runs/run%3A1');
@@ -589,20 +595,31 @@ it('reads and saves run defaults', async () => {
   expect(read.statusCode).toBe(200);
   expect(read.json()).toEqual(noRunDefaults);
   expect(runs.defaults).toHaveBeenCalledExactlyOnceWith(requester);
-  const saved = { workMode: 'github_managed', plannerModel: 'claude-opus-4', implementerModel: 'gpt-5', reviewerModel: 'claude-sonnet-4' };
+  const saved = {
+    workMode: 'github_managed', plannerModel: 'claude-opus-4', implementerModel: 'gpt-5',
+    reviewerModel: 'claude-sonnet-4', mergerModel: 'gpt-5-mini',
+  };
   const save = (payload: object) => app.inject({ method: 'PUT', url: '/api/copilot/run-defaults', headers, payload });
   const updated = await save(saved);
   expect(updated.statusCode).toBe(200);
   expect(updated.headers['cache-control']).toBe('no-store');
   expect(updated.json()).toEqual(saved);
   expect(runs.saveDefaults).toHaveBeenCalledExactlyOnceWith(requester, saved);
+  const legacy = {
+    workMode: saved.workMode, plannerModel: saved.plannerModel, implementerModel: saved.implementerModel,
+    reviewerModel: saved.reviewerModel,
+  };
+  const legacyUpdate = await save(legacy);
+  expect(legacyUpdate.statusCode).toBe(200);
+  expect(legacyUpdate.json()).toEqual(legacy);
   for (const invalid of [
     { ...saved, implementerModel: '' }, { ...saved, reviewerModel: 'x'.repeat(129) }, { ...saved, plannerModel: '' },
+    { ...saved, mergerModel: '' }, { ...saved, mergerModel: 'x'.repeat(129) },
     { ...saved, workMode: 'pairing' }, { workMode: null }, { ...saved, requesterId: 'user-two' },
   ]) {
     expect((await save(invalid)).statusCode).toBe(400);
   }
-  expect(runs.saveDefaults).toHaveBeenCalledOnce();
+  expect(runs.saveDefaults).toHaveBeenCalledTimes(2);
   expect((await app.inject('/api/copilot/run-defaults')).statusCode).toBe(401);
 });
 

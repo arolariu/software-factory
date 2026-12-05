@@ -32,6 +32,7 @@ const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   title: `Issue ${issue}`, issueUrl: `https://github.com/org/catalog-api/issues/${issue}`, workMode: 'github_managed',
   planner: { model: 'claude-sonnet-5', reasoningEffort: 'medium' }, implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
+  merger: { model: 'gpt-5', reasoningEffort: null },
   ...patch,
 });
 

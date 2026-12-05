@@ -39,7 +39,7 @@ export interface RunRecord {
   copilotAccountId: string; repoOwner: string; repoName: string; providerRepoId: string; defaultBranch: string;
   requesterLogin: string; requesterGithubId: string; workItemKey: string; parentIssueNumber: number; title: string;
   issueUrl: string; workMode: WorkMode; customInstructions: string | null;
-  planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean };
+  planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean }; merger: ModelChoice;
   conflictLimits: { maxAttempts: number; timeoutMs: number };
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;
   pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null; nextPollAt: number; createdAt: number;

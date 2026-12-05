@@ -66,7 +66,7 @@ it('run schemas accept the documented shapes', () => {
     },
     defaults: {
       workMode: 'factory_managed', planner: { model: 'claude-opus-4.5' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
-      reviewer: { model: 'claude-sonnet-4.5' },
+      reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'gpt-5-mini' },
     },
     limits: {
       maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
@@ -76,6 +76,7 @@ it('run schemas accept the documented shapes', () => {
   const startRun = {
     startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed',
     planner: { model: 'claude-opus-4.5' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    merger: { model: 'gpt-5-mini' },
   };
   const plan = {
     revision: 2, summary: 'Split search into an API and a UI piece.',
@@ -100,6 +101,7 @@ it('run schemas accept the documented shapes', () => {
     planner: { model: 'claude-opus-4.5', reasoningEffort: null },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5-mini', reasoningEffort: null },
     attention: null,
     plan: { ...plan, decision: 'approve' },
     previousPlan: { ...plan, revision: 1, decision: 'request_changes', feedback: 'Split the UI out.', documents: null, outsideFiles: null },
@@ -143,7 +145,15 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.runDetail, reviewed([{ ...finding, suggestion: 'Rename it.' }]))).toBe(false);
   expect(Value.Check(s.planDecision, changes)).toBe(true);
   expect(Value.Check(s.runAction, retryPiece)).toBe(true);
-  expect(Value.Check(s.runDefaults, { workMode: null, plannerModel: null, implementerModel: 'gpt-5', reviewerModel: null })).toBe(true);
+  const defaults = {
+    workMode: null, plannerModel: null, implementerModel: 'gpt-5', reviewerModel: null, mergerModel: null,
+  };
+  expect(Value.Check(s.runDefaults, defaults)).toBe(true);
+  expect(Value.Check(s.runDefaults, { ...defaults, mergerModel: 'claude-sonnet-4.5' })).toBe(true);
+  expect(Value.Check(s.runDefaults, { ...defaults, mergerModel: '' })).toBe(false);
+  expect(Value.Check(s.runDefaults, { ...defaults, mergerModel: 'x'.repeat(129) })).toBe(false);
+  expect(Value.Check(s.startRun, { ...startRun, merger: { model: '' } })).toBe(false);
+  expect(Value.Check(s.startRun, { ...startRun, merger: { model: 'x'.repeat(129) } })).toBe(false);
   expect(Value.Check(s.planDecision, { requestId: 'decision-1', revision: 2, decision: 'request_changes' })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, workMode: 'hybrid' })).toBe(false);
   expect(Value.Check(s.runAction, { requestId: 'action-1', action: 'retry_piece' })).toBe(false);
