@@ -19,6 +19,7 @@ const run: RunRecord = {
   planner: { model: 'gpt-5', reasoningEffort: 'high' },
   implementer: { model: 'gpt-5', reasoningEffort: 'high' },
   reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, state: 'planning', resumeState: null,
+  conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
   updatedAt: 0,
 };

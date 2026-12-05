@@ -50,7 +50,7 @@ const pieceBlockers = new Map<string, Family>([
 ]);
 
 const runStates = byFamily({
-  working: { planning: 'Planning', filing: 'Filing pieces', working: 'Working' },
+  working: { planning: 'Planning', filing: 'Filing pieces', working: 'Working', resolving_conflicts: 'Resolving conflicts' },
   decision: { awaiting_approval: 'Awaiting your approval', waiting_for_merge: 'Merge needed' },
   ready: { ready_for_review: 'Ready for review' },
   done: { completed: 'Completed' },
@@ -72,6 +72,17 @@ const reasons = byFamily({
     PULL_CLOSED: 'The pull request was closed without merging', PLAN_UNCHANGED: "Copilot didn't change the plan",
     REAUTH_REQUIRED: 'Reconnect to continue this run', ACCESS_LOST: 'Reconnect to continue this run',
     ACCOUNT_CHANGED: 'Reconnect the account that started this run',
+    CONFLICT_RESOLUTION_UNAVAILABLE: 'Conflict resolution unavailable',
+    CONFLICT_TARGET_UNSUPPORTED: 'Conflict target unsupported',
+    CONFLICT_RESOLUTION_TIMEOUT: 'Conflict resolution timed out',
+    CONFLICT_RESOLUTION_FAILED: 'Conflict resolution failed',
+    CONFLICT_BASE_NOT_CONTAINED: 'Default branch was not integrated',
+    CONFLICT_MARKERS_PRESENT: 'Conflict markers remain',
+    CONFLICT_MARKER_SCAN_INCOMPLETE: 'Conflict scan incomplete',
+    CONFLICT_CHECKS_FAILED: 'Checks failed after resolution',
+    CONFLICT_CHECKS_BLOCKED: 'Checks need approval',
+    CONFLICT_RESOLUTION_WAITING: 'Copilot is waiting during resolution',
+    PULL_HEAD_INVALID: 'Pull request head needs verification',
   },
   waiting: { GENERATION_ADVANCED: 'Catching up after the reconnect' },
   stopped: { CONNECTION_REMOVED: 'The repository was disconnected, so the run stopped' },

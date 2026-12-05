@@ -3,7 +3,7 @@
   import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
   import When from '../format/When.svelte';
-  import { requestVersion } from '../portal-read.js';
+  import { readCopilotCatalog, requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import ShortcutSetting from '../shell/ShortcutSetting.svelte';
@@ -199,6 +199,7 @@
     void perform(async () => {
       await mutate('/api/copilot/accounts/default', 'PUT', { accountId });
       defaultCopilotAccount = accountId;
+      shell.refreshSession?.();
     });
   }
 
@@ -237,7 +238,7 @@
     runModels = [];
     runModelsState = !account ? 'unlinked' : account.state === 'needs_auth' ? 'reauth' : 'loading';
     if (!account || account.state === 'needs_auth') return;
-    const models = await mutate<ApiDto<'copilotCatalog'>>(`/api/copilot/accounts/${encodeURIComponent(account.id)}/catalog`, 'POST')
+    const models = await readCopilotCatalog(account.id, lifetime.signal)
       .then((data) => data.models, () => null);
     if (!runModelLoads.current(ticket)) return;
     runModels = models?.filter((model) => model.policy === 'enabled') ?? [];

@@ -21,7 +21,10 @@ const listed = [
   { id: 'gpt-5-mini', name: 'GPT-5 mini', family: 'openai', supportedEfforts: [], workModes: both },
   { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', family: 'anthropic', supportedEfforts: ['high'], workModes: both },
 ];
-const limits = { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 };
+const limits = {
+  maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+  maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+};
 const connection: RunConnection = {
   id: 'conn', repoId: 'repo', generation: 2, grantId: 'grant', provider: 'github', repositoryId: '7', scope: '5',
   target: { host: 'github.com', scope: 'org', project: null, name: 'repo' }, subject: '14', identityId: 'identity',

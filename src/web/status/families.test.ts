@@ -46,6 +46,7 @@ it('keeps amber for the decisions a person owes', () => {
 
 it('reads a merge as a decision, and a held run in a list as the neutral Needs you', () => {
   expect(runStatus('waiting_for_merge')).toEqual({ family: 'decision', label: 'Merge needed' });
+  expect(runStatus('resolving_conflicts')).toEqual({ family: 'working', label: 'Resolving conflicts' });
   expect(runStatus('waiting_for_merge', { attention: null, pieces: [] })).toEqual({ family: 'decision', label: 'Merge needed' });
   expect(runStatus('needs_attention')).toEqual({ family: 'action', label: 'Needs you' });
 });
@@ -84,6 +85,7 @@ it('reads a run that ended as failed or stopped', () => {
 it('reads the GitHub-native reasons as actions', () => {
   expect(reasonStatus('PULL_CLOSED', [])).toEqual({ family: 'action', label: 'The pull request was closed without merging' });
   expect(reasonStatus('PLAN_UNCHANGED', [])).toEqual({ family: 'action', label: "Copilot didn't change the plan" });
+  expect(reasonStatus('CONFLICT_MARKERS_PRESENT', [])).toEqual({ family: 'action', label: 'Conflict markers remain' });
 });
 
 it.each([

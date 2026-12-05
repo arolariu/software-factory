@@ -21,7 +21,10 @@ const jsonBlock = (value: unknown) => `${fence}json\n${JSON.stringify(value, nul
 // so an & that starts one (numeric with or without a ;, or named with a ;) is broken up first. Every @ is broken up,
 // because GitHub also folds look-alike letters such as U+212A KELVIN SIGN into usernames.
 export const neutralizeGitHubText = (text: string) =>
-  text.replace(/&(?=#|[A-Za-z][A-Za-z0-9]*;)/g, '&\u200b').replace(/<!--/g, '&lt;!--').replace(/@/g, '@\u200b');
+  text
+    .replace(/&(?!lt;!--)(?=#|[A-Za-z][A-Za-z0-9]*;)/g, '&\u200b')
+    .replace(/<!--/g, '&lt;!--')
+    .replace(/@(?!\u200b)/g, '@\u200b');
 const inert = neutralizeGitHubText;
 // A fence longer than any backtick run inside keeps the text from closing the span early, so it can't open other Markdown.
 const code = (text: string) => {
@@ -382,6 +385,24 @@ export function reviseMention(input: { issueNumber: number; feedback: string; cu
 export function decisionComment(input: { revision: number }): string {
   return `Revision ${input.revision} of the plan was approved in Software Factory. ` +
     'Its pieces are implemented and reviewed next, one at a time, in this pull request.';
+}
+
+export function conflictResolutionMention(input: {
+  baseRef: string; baseSha: string; headSha: string; planDirectory: string;
+}): string {
+  const { baseRef, baseSha, headSha, planDirectory } = input;
+  return mention(
+    'Resolve the merge conflict on this pull request, then commit and push the result to the existing branch.',
+    'Rules:',
+    `- Start from pull-request head ${code(inert(headSha))} and merge ${code(inert(baseRef))} at ${code(inert(baseSha))} into it.`,
+    '- Resolve only the resulting conflicts and preserve the intended behavior from both sides.',
+    '- Do not force-push.',
+    `- Do not change ${code(inert(`${planDirectory}/`))} unless a file there is itself conflicted.`,
+    '- Check the merge index, run the repository checks that are available, and inspect every tracked changed file.',
+    '- Remove every `<<<<<<<`, `|||||||`, `=======`, and `>>>>>>>` conflict marker.',
+    '- Stop without pushing if the index is incomplete, an integration check fails, or any marker remains.',
+    `- ${keepDraft}`,
+  );
 }
 
 export function implementMention(input: { issueNumber: number; piece: PlanPiece; guidance?: string | null }): string {

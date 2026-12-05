@@ -57,6 +57,10 @@ src/server/persistence/**
 !src/server/persistence/013-run-merge-effect.sql
 !src/server/persistence/014-piece-retry-guidance-and-skip.sql
 !src/server/persistence/20261204184200-runs-custom-instructions.sql
+!src/server/persistence/20261204204000-runs-conflict-stage.sql
+!src/server/persistence/20261205183600-runs-pull-draft.sql
+!src/server/persistence/20261205210000-runs-conflict-check-evidence.sql
+!src/server/persistence/20261205220000-runs-copilot-api-review.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -147,6 +151,8 @@ src/server/identity/**
 !src/server/identity/copilot-access.test.ts
 !src/server/identity/copilot-catalog.ts
 !src/server/identity/copilot-catalog.test.ts
+!src/server/identity/work-item-draft.ts
+!src/server/identity/work-item-draft.test.ts
 !src/server/identity/copilot-runtime.ts
 !src/server/identity/credentials.test.ts
 !src/server/identity/github-hosts.ts
@@ -218,10 +224,14 @@ src/server/runs/github/**
 !src/server/runs/github/rest.test.ts
 !src/server/runs/github/github-port.ts
 !src/server/runs/github/github-port.test.ts
+!src/server/runs/github/mergeability.ts
+!src/server/runs/github/mergeability.test.ts
 !src/server/runs/github/agent-tasks.ts
 !src/server/runs/github/agent-tasks.test.ts
 !src/server/runs/github-managed/
 src/server/runs/github-managed/**
+!src/server/runs/github-managed/conflicts.ts
+!src/server/runs/github-managed/conflicts.test.ts
 !src/server/runs/github-managed/documents.ts
 !src/server/runs/github-managed/documents.test.ts
 !src/server/runs/github-managed/pull.ts
@@ -286,6 +296,8 @@ src/web/shell/**
 !src/web/shell/PageHeader.test.ts
 !src/web/shell/PlaceholderPage.svelte
 !src/web/shell/Rail.svelte
+!src/web/shell/RailCredits.svelte
+!src/web/shell/RailCredits.test.ts
 !src/web/shell/ScopePicker.svelte
 !src/web/shell/ScopePicker.test.ts
 !src/web/shell/SignedOutPanel.svelte
@@ -294,6 +306,8 @@ src/web/shell/**
 !src/web/shell/ShortcutsDialog.svelte
 !src/web/shell/ShortcutsDialog.test.ts
 !src/web/shell/TopBar.svelte
+!src/web/shell/ToastHost.svelte
+!src/web/shell/ToastHost.test.ts
 !src/web/shell/access.test.ts
 !src/web/shell/access.ts
 !src/web/shell/commands.test.ts
@@ -310,8 +324,11 @@ src/web/shell/**
 !src/web/shell/preferences.test.ts
 !src/web/shell/routes.test.ts
 !src/web/shell/routes.ts
+!src/web/shell/rail-credits.ts
+!src/web/shell/rail-credits.test.ts
 !src/web/shell/scope.test.ts
 !src/web/shell/scope.ts
+!src/web/shell/toasts.svelte.ts
 !src/web/settings/
 src/web/settings/**
 !src/web/settings/Management.svelte
@@ -390,6 +407,11 @@ src/web/work/**
 src/web/insights/**
 !src/web/insights/InsightsPage.svelte
 !src/web/insights/InsightsPage.test.ts
+!src/web/information/
+src/web/information/**
+!src/web/information/runtime-information.ts
+!src/web/information/InformationPage.svelte
+!src/web/information/InformationPage.test.ts
 !scripts/
 scripts/**
 !scripts/build-artifacts.sh

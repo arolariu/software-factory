@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { problemCode, requestVersion } from '../portal-read.js';
+  import { useShell } from '../shell/context.js';
   import { reasonText, workModeLabel } from './labels.js';
   import { confirmedRunId, defaultRunLaunch, readRunOptions, startRun } from './run-api.js';
 
@@ -16,6 +17,7 @@
   } = $props();
 
   const panel = new AbortController();
+  const shell = useShell();
   const starts = requestVersion();
   const fieldId = $props.id();
   const modes = [
@@ -112,7 +114,10 @@
     try {
       const receipt = await startRun(connectionId, input, lifetime);
       const runId = confirmedRunId(receipt);
-      if (starts.current(ticket)) onStarted(runId);
+      if (!starts.current(ticket)) return;
+      const message = `Run started · #${issue.key} ${issue.title}`;
+      shell.showToast(message, () => shell.navigate(`/runs/${encodeURIComponent(runId)}`));
+      onStarted(runId);
     } catch (error) {
       if (lifetime.aborted || onAccessLost(error) || !starts.current(ticket)) return;
       const code = problemCode(error);

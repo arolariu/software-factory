@@ -54,8 +54,8 @@ it('creates a run and replays its receipt', () => {
   const receipt = store.atomic(() => store.recordRequest('alice', 'start-1', 'start', 'fingerprint', store.createRun(newRun())));
   expect(receipt.operationId).toMatch(uuid);
   expect(store.run(receipt.runId)).toEqual({
-    ...newRun(), customInstructions: null, id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null,
-    attentionNote: null,
+    ...newRun(), customInstructions: null, id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
+    conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
     pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
   });
   expect(store.receipt('alice', 'start-1', 'start', 'fingerprint')).toEqual(receipt);
@@ -171,8 +171,14 @@ it("records the run's pull request", () => {
   const runId = store.createRun(newRun());
   expect(store.run(runId)?.pull).toBeNull();
   clock.now = 2_000;
-  store.setPull(runId, { number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc' });
-  expect(store.run(runId)?.pull).toEqual({ number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc' });
+  store.setPull(runId, { number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', draft: true });
+  expect(store.run(runId)?.pull).toEqual({
+    number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', draft: true,
+  });
+  store.setPullDraft(runId, false);
+  expect(store.run(runId)?.pull).toEqual({
+    number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', draft: false,
+  });
   expect(store.run(runId)?.updatedAt).toBe(2_000);
   expect(() => db.prepare('UPDATE runs SET pull_url=NULL WHERE id=?').run(runId)).toThrow(/CHECK/);
 });
@@ -288,6 +294,29 @@ it('nextDue polls a run held on an uncertain effect while planning, but not one 
 
   expect(store.nextDue(499)).toBeUndefined();
   expect(store.nextDue(500)).toMatchObject({ id: planner, state: 'needs_recovery', resumeState: 'planning' });
+});
+
+it.each([
+  ['working', null],
+  ['needs_auth', 'REAUTH_REQUIRED'],
+  ['needs_attention', 'RUNS_DISABLED'],
+  ['needs_recovery', 'EFFECT_UNCERTAIN'],
+  ['stopping', null],
+] as const)('selects an expired running conflict stage while the run is %s', (state, attentionCode) => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  store.transition(runId, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(runId, 'head-1');
+  if (state === 'working') store.transition(runId, ['resolving_conflicts'], 'working');
+  else if (state === 'needs_attention') {
+    store.block(runId, state, attentionCode as string);
+  } else if (state === 'needs_auth' || state === 'needs_recovery') {
+    store.block(runId, state, attentionCode as string);
+  } else store.transition(runId, ['resolving_conflicts'], state);
+  store.updateConflictStage(runId, { deadlineAt: 1_500 });
+  store.schedule(runId, 5_000);
+
+  expect(store.nextDue(1_500)).toMatchObject({ id: runId, state, attentionCode });
 });
 
 it('appends at most three revisions and clears feedback', () => {
@@ -483,7 +512,9 @@ it('numbers review attempts per piece', () => {
   const first = store.addRound({ runId, pieceId: 'p1', headSha: 'abc', reviewerSession: reviewer.id });
   expect(first).toEqual({
     runId, pieceId: 'p1', attempt: 1, headSha: 'abc', reviewerSession: reviewer.id, state: 'reviewing', counted: false,
-    verdict: null, commentId: null, followUpRef: null, createdAt: 1_000, updatedAt: 1_000,
+    verdict: null, commentId: null, followUpRef: null, apiReviewStatus: null, apiReviewHeadSha: null,
+    apiReviewProviderRef: null, apiReviewRequestedAt: null, apiReviewCompletedAt: null, apiReviewReason: null,
+    apiReviewFindingCount: null, createdAt: 1_000, updatedAt: 1_000,
   });
 
   clock.now = 2_000;
@@ -493,10 +524,17 @@ it('numbers review attempts per piece', () => {
   };
   const posted = { state: 'followed_up', counted: true, verdict, commentId: 'IC_1', followUpRef: 'IC_2' } as const;
   store.updateRound(runId, 'p1', 1, posted);
+  const apiReview = {
+    apiReviewStatus: 'completed', apiReviewHeadSha: 'abc', apiReviewProviderRef: 'RR_1', apiReviewRequestedAt: 1_100,
+    apiReviewCompletedAt: 1_900, apiReviewReason: null, apiReviewFindingCount: 1,
+  } as const;
+  store.updateRound(runId, 'p1', 1, apiReview);
   const second = store.addRound({ runId, pieceId: 'p1', headSha: 'def', reviewerSession: reviewer.id });
   store.updateRound(runId, 'p1', 2, { state: 'discarded' });
   expect(store.addRound({ runId, pieceId: 'p2', headSha: 'abc', reviewerSession: reviewer.id }).attempt).toBe(1);
-  expect(store.rounds(runId, 'p1')).toEqual([{ ...first, ...posted, updatedAt: 2_000 }, { ...second, attempt: 2, state: 'discarded' }]);
+  expect(store.rounds(runId, 'p1')).toEqual([
+    { ...first, ...posted, ...apiReview, updatedAt: 2_000 }, { ...second, attempt: 2, state: 'discarded' },
+  ]);
 });
 
 it('clips activity labels to 200 characters', () => {

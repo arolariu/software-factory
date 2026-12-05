@@ -73,7 +73,7 @@ it('creates the capability store tables and keeps versions immutable', () => {
   const db = migrated();
   try {
     expect(() => migrate(db)).not.toThrow();
-    expect(db.pragma('user_version', { simple: true })).toBe(15);
+    expect(db.pragma('user_version', { simple: true })).toBe(19);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("INSERT INTO skills VALUES ('s','alpha','owner',NULL,1)");
     db.exec(`INSERT INTO skill_versions VALUES ('s',1,'${'a'.repeat(64)}','d',0,'owner',NULL,NULL,1)`);
@@ -125,7 +125,7 @@ it('migration 11 adds team runs', () => {
   try {
     db.pragma('foreign_keys = ON');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(15);
+    expect(db.pragma('user_version', { simple: true })).toBe(19);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='team_run_repositories'").all()).toEqual([]);
     db.exec(`
@@ -184,7 +184,7 @@ it('migration 11 turns team runs on for an instance that already saved its setti
     migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
     db.exec('INSERT INTO management_settings VALUES (1,4,0)');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(15);
+    expect(db.pragma('user_version', { simple: true })).toBe(19);
     expect(db.prepare('SELECT version,repository_enabled,team_runs FROM management_settings').get())
       .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all' });
   } finally {
@@ -216,7 +216,7 @@ it('migration 13 allows merge_pull effects while preserving existing run_effects
         VALUES ('eff-1','run-1',NULL,'mark_ready','ready:33','confirmed','ready',1,1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(15);
+    expect(db.pragma('user_version', { simple: true })).toBe(19);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec(`INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
       VALUES ('eff-2','run-1',NULL,'merge_pull','merge:33:abc','confirmed','merged',1,1,2,2)`);
@@ -257,13 +257,162 @@ it('migration 14 adds skipped piece state and retry_guidance while preserving re
         VALUES ('run-1','p1',1,'abc','s1','failed',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(15);
+    expect(db.pragma('user_version', { simple: true })).toBe(19);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("UPDATE run_pieces SET state='skipped', blocker=NULL, retry_guidance='Skip signing' WHERE run_id='run-1' AND piece_id='p1'");
     expect(db.prepare("SELECT state, retry_guidance FROM run_pieces WHERE run_id='run-1' AND piece_id='p1'").get())
       .toEqual({ state: 'skipped', retry_guidance: 'Skip signing' });
     expect(db.prepare("SELECT id FROM run_sessions WHERE run_id='run-1'").all()).toEqual([{ id: 's1' }]);
+  } finally {
+    db.close();
+  }
+});
+
+it('migration 15 adds the conflict stage without changing existing run data or effects', () => {
+  const db = new SQLite(':memory:');
+  try {
+    db.pragma('foreign_keys = ON');
+    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
+      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip'];
+    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
+    db.exec(`
+      INSERT INTO users VALUES ('u1');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('r1','github','github.com','1','2','https://github.com/org/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+      INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+        repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+        parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+        pull_number,pull_url,pull_head_sha,state,next_poll_at,created_at,updated_at)
+        VALUES ('run-1','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','7',7,'Test',
+        'https://github.com/org/repo/issues/7','github_managed','gpt-5','auto','auto',0,33,
+        'https://github.com/org/repo/pull/33','abc','ready_for_review',1,1,1);
+      INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
+        VALUES ('eff-1','run-1',NULL,'merge_pull','merge:33:abc','confirmed','merged',1,1,1,1);
+      INSERT INTO run_activity (run_id,piece_id,kind,label,occurred_at)
+        VALUES ('run-1',NULL,'state','Ready for review',1);
+      INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+        repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+        parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+        pull_number,pull_url,pull_head_sha,state,next_poll_at,created_at,updated_at)
+        VALUES ('run-2','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','8',8,'Other',
+        'https://github.com/org/repo/issues/8','factory_managed','gpt-5','auto','auto',0,34,
+        'https://github.com/org/repo/pull/34','def','ready_for_review',1,1,1);
+    `);
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(18);
+    expect(db.prepare("SELECT state FROM runs WHERE id='run-1'").get()).toEqual({ state: 'resolving_conflicts' });
+    expect(db.prepare("SELECT id,kind FROM run_effects WHERE run_id='run-1'").all())
+      .toEqual([{ id: 'eff-1', kind: 'merge_pull' }]);
+    expect(db.prepare("SELECT label FROM run_activity WHERE run_id='run-1' ORDER BY id").all()).toEqual([
+      { label: 'Ready for review' }, { label: 'Resolving conflicts' },
+    ]);
+    expect(db.prepare(`SELECT outcome,max_attempts,expected_head_sha,test_merge_base_sha,test_merge_sha,started_at,deadline_at
+      FROM run_conflict_stages WHERE run_id='run-1'`).get()).toMatchObject({
+      outcome: 'running', max_attempts: 3, expected_head_sha: 'abc', test_merge_base_sha: null, test_merge_sha: null,
+    });
+    const stage = db.prepare<[string], { started_at: number; deadline_at: number }>(
+      "SELECT started_at,deadline_at FROM run_conflict_stages WHERE run_id=?",
+    ).get('run-1') as { started_at: number; deadline_at: number };
+    expect(stage.deadline_at - stage.started_at).toBe(1_800_000);
+    expect(db.prepare("SELECT state,next_poll_at FROM runs WHERE id='run-1'").get()).toEqual({
+      state: 'resolving_conflicts', next_poll_at: stage.started_at,
+    });
+    expect(db.prepare("SELECT state FROM runs WHERE id='run-2'").get()).toEqual({ state: 'ready_for_review' });
+    expect(db.prepare("SELECT pull_draft FROM runs WHERE id='run-1'").get()).toEqual({ pull_draft: null });
+    expect(db.prepare("SELECT run_id FROM run_conflict_stages WHERE run_id='run-2'").get()).toBeUndefined();
+    db.exec(`INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,active,created_at,updated_at)
+      VALUES ('resolver-1','run-1',NULL,'resolver','github_managed','auto',1,1,1)`);
+    expect(db.prepare("SELECT role FROM run_sessions WHERE id='resolver-1'").get()).toEqual({ role: 'resolver' });
+  } finally {
+    db.close();
+  }
+});
+
+it.each([
+  ['null', null],
+  ['empty', ''],
+  ['overlong', 'x'.repeat(201)],
+] as const)('holds an existing merge-ready GitHub run with a %s pull head in attention', (label, head) => {
+  const db = new SQLite(':memory:');
+  try {
+    db.pragma('foreign_keys = ON');
+    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
+      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip'];
+    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
+    db.exec(`
+      INSERT INTO users VALUES ('u1');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('r1','github','github.com','1','2','https://github.com/org/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+    `);
+    const pull = head === null ? { number: null, url: null, head: null } : { number: 33, url: 'https://github.com/o/r/pull/33', head };
+    db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+      repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+      parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+      pull_number,pull_url,pull_head_sha,state,next_poll_at,created_at,updated_at)
+      VALUES ('run-${label}','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','7',7,'Test',
+      'https://github.com/org/repo/issues/7','github_managed','gpt-5','auto','auto',0,?,?,?,'ready_for_review',1,1,1)`)
+      .run(pull.number, pull.url, pull.head);
+
+    migrate(db);
+
+    const runId = `run-${label}`;
+    expect(db.prepare("SELECT state,resume_state,attention_code FROM runs WHERE id=?").get(runId)).toEqual({
+      state: 'needs_attention', resume_state: 'ready_for_review', attention_code: 'PULL_HEAD_INVALID',
+    });
+    expect(db.prepare("SELECT run_id FROM run_conflict_stages WHERE run_id=?").get(runId)).toBeUndefined();
+    expect(db.prepare("SELECT label FROM run_activity WHERE run_id=? ORDER BY id").all(runId))
+      .toEqual([{ label: 'Needs attention: invalid pull head SHA' }]);
+  } finally {
+    db.close();
+  }
+});
+
+it('migration 18 persists Copilot API review state and permits review request effects', () => {
+  const db = new SQLite(':memory:');
+  try {
+    db.pragma('foreign_keys = ON');
+    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
+      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip'];
+    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
+    db.exec(`
+      INSERT INTO users VALUES ('u1');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('r1','github','github.com','1','2','https://github.com/org/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+      INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+        repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+        parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+        state,next_poll_at,created_at,updated_at)
+        VALUES ('run-1','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','7',7,'Test',
+        'https://github.com/org/repo/issues/7','github_managed','gpt-5','auto','auto',0,'working',1,1,1);
+      INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at)
+        VALUES ('run-1','p1',1,'Piece','Scope','[]','[]','in_review',1);
+      INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,active,created_at,updated_at)
+        VALUES ('s1','run-1','p1','reviewer','github_managed','gpt-5',0,1,1);
+      INSERT INTO run_review_rounds (run_id,piece_id,attempt,head_sha,reviewer_session,state,counted,created_at,updated_at)
+        VALUES ('run-1','p1',1,'abc','s1','posted',0,1,1);
+    `);
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(18);
+    db.exec(`UPDATE run_review_rounds SET api_review_status='completed',api_review_head_sha='abc',
+      api_review_provider_ref='RR_1',api_review_requested_at=2,api_review_completed_at=3,api_review_finding_count=2
+      WHERE run_id='run-1' AND piece_id='p1' AND attempt=1;
+      INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
+      VALUES ('effect-1','run-1','p1','request_copilot_review','copilot-review:43:abc','confirmed','RR_1',1,1,2,2)`);
+    expect(db.prepare(`SELECT api_review_status,api_review_head_sha,api_review_provider_ref,api_review_requested_at,
+      api_review_completed_at,api_review_reason,api_review_finding_count FROM run_review_rounds`).get()).toEqual({
+      api_review_status: 'completed', api_review_head_sha: 'abc', api_review_provider_ref: 'RR_1',
+      api_review_requested_at: 2, api_review_completed_at: 3, api_review_reason: null, api_review_finding_count: 2,
+    });
   } finally {
     db.close();
   }

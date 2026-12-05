@@ -280,7 +280,7 @@ it.each<[string, string[], string]>([
   ['only the reviewer is given', [...args.slice(0, -4), '--reviewer-model', 'gpt-5-mini'], 'gpt-5 implements, gpt-5-mini reviews'],
 ])('picks enabled catalog models, with a reviewer from another family, when %s', async (_case, argv, models) => {
   github();
-  vi.mocked(inspectCatalogWithSdk).mockResolvedValueOnce({ quota: null, models: [
+  vi.mocked(inspectCatalogWithSdk).mockResolvedValueOnce({ quota: null, credits: null, models: [
     catalogModel('claude-opus-4', 'disabled'), catalogModel('gpt-5', 'enabled'), catalogModel('gpt-5-mini', 'enabled'),
     catalogModel('claude-sonnet-4', 'enabled'),
   ] });
@@ -292,9 +292,11 @@ it.each<[string, string[], string]>([
 
 it.each<[string, () => void]>([
   ['the catalog enables no model', () => {
-    vi.mocked(inspectCatalogWithSdk).mockResolvedValueOnce({ quota: null, models: [catalogModel('gpt-5', 'disabled')] });
+    vi.mocked(inspectCatalogWithSdk).mockResolvedValueOnce({ quota: null, credits: null, models: [catalogModel('gpt-5', 'disabled')] });
   }],
-  ['the catalog lists no models', () => { vi.mocked(inspectCatalogWithSdk).mockResolvedValueOnce({ quota: null, models: null }); }],
+  ['the catalog lists no models', () => {
+    vi.mocked(inspectCatalogWithSdk).mockResolvedValueOnce({ quota: null, credits: null, models: null });
+  }],
   ['the catalog cannot be read', () => { vi.mocked(inspectCatalogWithSdk).mockRejectedValueOnce(new Error('private detail')); }],
 ])('stops without a proof when %s and no model is given', async (_case, catalog) => {
   github();
