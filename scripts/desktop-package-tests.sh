@@ -97,6 +97,9 @@ writeFileSync(
   ]),
 );
 NODE
+mkdir -p -- "$runtime/node_modules/better-sqlite3/docs"
+printf '```sh\ncurl localhost:8080/auth?username=admin&password=Password123!\n```\n' \
+  > "$runtime/node_modules/better-sqlite3/docs/TypeScript.md"
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
 {"name":"@github/copilot-sdk","version":"1.0.34","license":"MIT","dependencies":{"dompurify":"3.4.18"},"optionalDependencies":{"$copilot_package":"1.0.34"}}

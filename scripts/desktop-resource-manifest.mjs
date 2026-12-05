@@ -1120,7 +1120,7 @@ function scanSecrets(root, tree) {
   ];
   const genericAssignment = /\b(password|passwd|pwd|passphrase|token|authorization|(?:auth|access|refresh|id|oauth|bearer|api|github|gitlab|azure|db|database|client|account|provider|service)(?:[_ -]?(?:password|passwd|pwd|token))|auth(?:orization)?[_ -]?header|client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["'`]?\s*(?::|=)\s*(?:"([^\x00-\x1f\x7f"\r\n]{8,})"|'([^\x00-\x1f\x7f'\r\n]{8,})'|`([^\x00-\x1f\x7f`\r\n]{8,})`|([A-Za-z0-9+/=_.:@%?&$#!\\-]{8,}))/gi;
   const connectionSecret = /(?:DefaultEndpointsProtocol|AccountName|EndpointSuffix|Server|Data Source|Endpoint)\s*=[^;\r\n]*;[\s\S]{0,512}?(?:AccountKey|SharedAccessKey|Password)\s*=\s*([A-Za-z0-9+/=_.:@%?&$#!-]{8,})/gi;
-  const placeholder = /(?:^|[-_.])(changeme|placeholder|redacted|replace[-_ ]?me|not[-_ ]?a[-_ ]?(?:real[-_ ]?)?secret|your[-_ ]|example|sample|dummy|mock|fake|test[-_ ](?:key|token|secret)?)(?:$|[-_.])|\b(?:process\.env(?:\.|\[)|import\.meta\.env|configured|undefined|null|input|value|source|provider)\b|\$\{|\{\{|<[^>]+>|\x24\x7b/i;
+  const placeholder = /(?:^|[-_.])(changeme|placeholder|redacted|replace[-_ ]?me|not[-_ ]?a[-_ ]?(?:real[-_ ]?)?secret|your[-_ ]|example|sample|dummy|mock|fake|test[-_ ](?:key|token|secret)?)(?:$|[-_.])|^password\d+[!@#$%^&*._-]*$|\b(?:process\.env(?:\.|\[)|import\.meta\.env|configured|undefined|null|input|value|source|provider)\b|\$\{|\{\{|<[^>]+>|\x24\x7b/i;
   const scannerExample = (text, match) => {
     const lineStart = text.lastIndexOf('\n', match.index) + 1;
     const lineEnd = text.indexOf('\n', match.index);
