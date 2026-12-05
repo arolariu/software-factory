@@ -1,7 +1,7 @@
 import SQLite from 'better-sqlite3';
 import { expect, it, vi } from 'vitest';
 import { planIssueAction } from '../../shared/api/issue-actions.js';
-import { ApiFailure } from '../http/problems.js';
+import { ApiFailure, PartialWriteFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRepositoryIssueEffects } from './issue-effects.js';
 import type { IssueRow, RepositoryProvider } from './provider.js';
@@ -104,6 +104,19 @@ it('keeps uncertain writes unsettled and only reconciles on a repeat', async () 
     expect(provider.reconcileIssueAction).toHaveBeenCalledTimes(1);
   } finally { db.close(); }
 });
+
+it.each(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'PROVIDER_ERROR'] as const)(
+  'keeps a partial %s failure uncertain so the original code can be reconciled',
+  async (code) => {
+    const { db, effects, provider } = fixture();
+    try {
+      provider.applyIssueAction.mockRejectedValueOnce(new PartialWriteFailure(code));
+      expect(await effects.perform(provider, input())).toMatchObject({
+        state: 'uncertain', problemCode: code,
+      });
+    } finally { db.close(); }
+  },
+);
 
 it('turns interrupted writes uncertain and records safe refusals without retrying them', async () => {
   const { db, effects, provider } = fixture();

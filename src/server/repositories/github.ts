@@ -1,6 +1,6 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { issueStatusLabels, workflowStatusFromLabels } from '../../shared/api/issue-actions.js';
-import { ApiFailure } from '../http/problems.js';
+import { ApiFailure, PartialWriteFailure } from '../http/problems.js';
 import { publicHttpsUrl, record } from '../provider-http.js';
 import { createGitHubRest, lookup, payload } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
@@ -128,6 +128,9 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
   }
 
   const markerFor = (id: string) => `<!-- software-factory issue-action-effect=${id} -->`;
+  const partialWriteFailure = (error: unknown) => error instanceof ApiFailure
+    ? new PartialWriteFailure(error.code, error.retryAfter, error.fields, error.existingId)
+    : new PartialWriteFailure('PROVIDER_ERROR');
 
   async function readIssueActionCapability() {
     const { items, complete } = await rest.paginate('/user/installations', { maxPages: 10, key: 'installations' });
@@ -291,7 +294,7 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
           }
         } catch (error) {
           if (writesStarted && (!(error instanceof ApiFailure) || error.code !== 'RATE_LIMITED')) {
-            throw new ApiFailure('PROVIDER_ERROR');
+            throw partialWriteFailure(error);
           }
           throw error;
         }
@@ -314,7 +317,7 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
           })).data);
         } catch (error) {
           // A close refusal after a confirmed comment is a partial external write, not a cleanly failed operation.
-          if (commentCreated) throw new ApiFailure('PROVIDER_ERROR');
+          if (commentCreated) throw partialWriteFailure(error);
           throw error;
         }
       }

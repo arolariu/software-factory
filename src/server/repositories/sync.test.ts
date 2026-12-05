@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ApiFailure } from '../http/problems.js';
+import { ApiFailure, PartialWriteFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { createRepositoryService } from './sync.js';
@@ -277,6 +277,20 @@ it('returns safe stale and rate-limit failures without patching the snapshot', a
   })).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 19 });
   expect(api.issues(requester, 'conn', { state: 'open' }).items).toEqual([row('1'), row('2')]);
 });
+
+it.each(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'PROVIDER_ERROR'] as const)(
+  'returns the original %s code while retaining a partial write for reconciliation',
+  async (code) => {
+    const api = service();
+    applyIssueAction.mockRejectedValueOnce(new PartialWriteFailure(code));
+    await expect(api.issueAction(requester, 'conn', '99', {
+      requestId: `partial-${code}`, expectedRevision: 'revision', action: 'todo',
+    })).rejects.toMatchObject({ code });
+    expect(db.prepare(`SELECT state,problem_code FROM repository_issue_effects
+      WHERE request_id=?`).get(`partial-${code}`)).toEqual({ state: 'uncertain', problem_code: code });
+    expect(reconcileIssueAction).not.toHaveBeenCalled();
+  },
+);
 
 it('recovers interrupted repository issue effects without touching their provider', () => {
   const api = service();

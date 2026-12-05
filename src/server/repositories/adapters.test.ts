@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { PartialWriteFailure } from '../http/problems.js';
 import { createRepositoryProvider } from './adapters.js';
 import type { RepositoryAccess, RepositoryIssueEffect } from './provider.js';
 
@@ -224,9 +225,13 @@ const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffec
   });
 
   it.each([
-    ['deletion', 403, [new Response('', { status: 403 })]],
-    ['addition', 422, [Response.json({}), new Response('', { status: 422 })]],
-  ] as const)('marks a partial status-label %s failure as uncertain', async (_write, _status, responses) => {
+    ['deletion', 403, 'ACCESS_DENIED', [new Response('', { status: 403 })]],
+    ['addition', 404, 'NOT_FOUND', [Response.json({}), new Response('', { status: 404 })]],
+    ['addition', 422, 'INVALID_REQUEST', [Response.json({}), new Response('', { status: 422 })]],
+    ['addition', 500, 'PROVIDER_ERROR', [Response.json({}), new Response('', { status: 500 })]],
+  ] as const)('preserves the %s status-label failure code for reconciliation', async (
+    _write, _status, code, responses,
+  ) => {
     const scoped = {
       ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: backlog' }],
     };
@@ -236,9 +241,11 @@ const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffec
       Response.json(scoped),
       ...responses,
     ]);
-    await expect(client.applyIssueAction(
+    const error = await client.applyIssueAction(
       actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }),
-    )).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    ).then(() => null, (reason: unknown) => reason);
+    expect(error).toBeInstanceOf(PartialWriteFailure);
+    expect(error).toMatchObject({ code });
   });
 
   it('re-reads the source after label creation and preserves labels added concurrently', async () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { IssueActionPlan } from '../../shared/api/issue-actions.js';
-import { ApiFailure } from '../http/problems.js';
+import { ApiFailure, PartialWriteFailure } from '../http/problems.js';
 import type { RepositoryIssueEffect, RepositoryProvider } from './provider.js';
 
 type EffectRow = {
@@ -121,7 +121,8 @@ export function createRepositoryIssueEffects(db: SQLite.Database, now: () => num
         uncertain.run(code, now(), active.id);
         return { ...(read(active.id) as RepositoryIssueEffect), retryAfter: error instanceof ApiFailure ? error.retryAfter : undefined };
       }
-      if (refused.has(code) && active.stage !== 'duplicate_comment_confirmed') {
+      if (refused.has(code) && !(error instanceof PartialWriteFailure) &&
+        active.stage !== 'duplicate_comment_confirmed') {
         fail.run(code, now(), active.id);
         if (error instanceof ApiFailure) throw error;
         throw new ApiFailure('PROVIDER_ERROR');
