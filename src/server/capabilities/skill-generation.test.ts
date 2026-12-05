@@ -14,7 +14,7 @@ function fixture(timeoutMs = 1_000) {
       listeners.add(handler);
       return () => { listeners.delete(handler); };
     },
-    send: vi.fn(async (_input: { prompt: string; clientTurnId: string }) => 'delivered'),
+    send: vi.fn(async (_input: { prompt: string; clientTurnId: string }) => 'message-id'),
   };
   const client = {
     start: vi.fn(async () => {}),
@@ -30,10 +30,10 @@ function fixture(timeoutMs = 1_000) {
 }
 
 function finish(emit: (event: CloudEvent) => void, turnId: string, response: string) {
-  emit({ type: 'user.message', data: { clientTurnId: turnId, interactionId: 'interaction' } });
-  emit({ type: 'assistant.turn_start', data: { interactionId: 'interaction', turnId: '0' } });
-  emit({ type: 'assistant.message', data: { interactionId: 'interaction', turnId: '0', content: response, toolRequests: [] } });
-  emit({ type: 'assistant.turn_end', data: { interactionId: 'interaction', turnId: '0' } });
+  emit({ type: 'user.message', data: { clientTurnId: turnId, messageId: 'message-id' } });
+  emit({ type: 'assistant.message', data: { originatingMessageId: 'message-id', turnId: '0',
+    content: response, toolRequests: [] } });
+  emit({ type: 'session.idle', data: {} });
 }
 
 it('builds a fenced prompt and strips only an optional outer Markdown fence', () => {
@@ -82,6 +82,16 @@ it.each([
   expect(client.forceStop).toHaveBeenCalledOnce();
 });
 
+it('maps a terminal legacy error with no originating message ID', async () => {
+  const { client, emit, generate, session } = fixture();
+  const pending = generate({ id: 'owner' }, 'Make a helper');
+  const rejected = expect(pending).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+  emit({ type: 'session.error', data: { errorType: 'model' } });
+  await rejected;
+  expect(client.forceStop).toHaveBeenCalledOnce();
+});
+
 it('redacts provider and authentication failures and still stops the runtime', async () => {
   const provider = fixture();
   provider.session.send.mockRejectedValueOnce(new Error('private provider detail'));
@@ -107,10 +117,84 @@ it.each([
   const rejected = expect(pending).rejects.toMatchObject({ code });
   await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
   emit({ type: 'session.error', data: {
-    errorType, errorCode: 'private-code',
+    errorType, errorCode: 'private-code', originatingMessageId: 'message-id',
   } });
   await rejected;
   expect(client.forceStop).toHaveBeenCalledOnce();
+});
+
+it('ends promptly when the model blocks the admitted request by policy', async () => {
+  const { client, emit, generate, session } = fixture();
+  const pending = generate({ id: 'owner' }, 'Make a helper');
+  const rejected = expect(pending).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+  emit({ type: 'session.warning', data: {
+    warningType: 'policy_blocked', originatingMessageId: 'message-id',
+  } });
+  emit({ type: 'session.idle', data: {} });
+  await rejected;
+  expect(client.forceStop).toHaveBeenCalledOnce();
+});
+
+it('buffers correlated events that arrive before send resolves and ignores reused interaction IDs', async () => {
+  const { emit, generate, session } = fixture();
+  const sent = Promise.withResolvers<string>();
+  session.send.mockImplementationOnce(async () => sent.promise);
+  const pending = generate({ id: 'owner' }, 'Make a helper');
+  await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+  const clientTurnId = session.send.mock.lastCall![0].clientTurnId;
+  emit({ type: 'user.message', data: {
+    clientTurnId, messageId: 'message-id', interactionId: 'reused',
+  } });
+  emit({ type: 'assistant.message', data: {
+    originatingMessageId: 'message-id', interactionId: 'reused', turnId: '0', content: skillMd, toolRequests: [],
+  } });
+  emit({ type: 'session.idle', data: {} });
+  sent.resolve('message-id');
+  await expect(pending).resolves.toBe(skillMd);
+});
+
+it('waits through an autopilot boundary and returns the latest matching correction', async () => {
+  const { emit, generate, session } = fixture();
+  const pending = generate({ id: 'owner' }, 'Make a helper');
+  await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+  emit({ type: 'assistant.message', data: {
+    originatingMessageId: 'message-id', turnId: '0', content: 'superseded', toolRequests: [],
+  } });
+  emit({ type: 'session.idle', data: { mode: 'autopilot' } });
+  emit({ type: 'assistant.message', data: {
+    originatingMessageId: 'message-id', turnId: '1', content: skillMd, toolRequests: [],
+  } });
+  emit({ type: 'session.autopilot_stopped', data: { requestId: 'message-id', reason: 'task_complete' } });
+  await expect(pending).resolves.toBe(skillMd);
+});
+
+it('waits for idle after a final response without optional turn or interaction IDs', async () => {
+  const { emit, generate, session } = fixture();
+  const pending = generate({ id: 'owner' }, 'Make a helper');
+  await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+  emit({ type: 'user.message', data: {
+    clientTurnId: session.send.mock.lastCall![0].clientTurnId, messageId: 'message-id',
+  } });
+  emit({ type: 'assistant.message', data: {
+    originatingMessageId: 'message-id', content: skillMd, toolRequests: [],
+  } });
+  emit({ type: 'session.idle', data: {} });
+  await expect(pending).resolves.toBe(skillMd);
+});
+
+it('ignores unrelated session errors and completions without the initiating message ID', async () => {
+  const { emit, generate, session } = fixture();
+  const pending = generate({ id: 'owner' }, 'Make a helper');
+  await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+  emit({ type: 'session.error', data: {
+    errorType: 'authentication', originatingMessageId: 'other-message',
+  } });
+  emit({ type: 'assistant.message', data: {
+    originatingMessageId: 'other-message', turnId: '0', content: 'Wrong response', toolRequests: [],
+  } });
+  finish(emit, session.send.mock.lastCall![0].clientTurnId, skillMd);
+  await expect(pending).resolves.toBe(skillMd);
 });
 
 it('propagates caller cancellation and cleans up the runtime', async () => {

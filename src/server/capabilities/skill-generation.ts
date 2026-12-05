@@ -42,30 +42,43 @@ export function stripSkillMarkdownFence(response: string): string {
 
 function finalReply(session: GenerationSession, prompt: string, turnId: string, signal: AbortSignal): Promise<string> {
   const result = Promise.withResolvers<string>();
-  let interaction: string | undefined;
-  let turn: string | undefined;
+  let messageId: string | undefined;
+  let requestStarted = false;
   let reply: { content: string; final: boolean } | undefined;
+  const early: CloudEvent[] = [];
   const isRoot = ({ agentId, data }: CloudEvent) => !agentId && !data?.parentToolCallId;
-  const ours = (event: CloudEvent) => interaction !== undefined && event.data?.interactionId === interaction;
+  const ours = (event: CloudEvent) => messageId !== undefined && event.data?.originatingMessageId === messageId;
   const finish = (error?: unknown) => error === undefined ? result.resolve(reply!.content) : result.reject(error);
-  const unsubscribe = session.on((event) => {
+  const observe = (event: CloudEvent) => {
     if (!isRoot(event)) return;
     if (event.type === 'session.error') {
+      if (event.data?.originatingMessageId !== undefined && !ours(event)) return;
       const type = event.data?.errorType;
       finish(new CopilotGenerationError(type === 'authentication' || type === 'authorization'
         ? 'COPILOT_REAUTH_REQUIRED' : type === 'rate_limit' || type === 'quota' ? 'RATE_LIMITED' : 'PROVIDER_ERROR'));
-    } else if (event.type === 'user.message' && event.data?.clientTurnId === turnId) interaction = event.data.interactionId;
-    else if (event.type === 'assistant.turn_start' && ours(event)) {
-      turn = event.data?.turnId;
-      reply = undefined;
+    } else if (event.type === 'user.message' && event.data?.clientTurnId === turnId &&
+        event.data.messageId === messageId) {
+      requestStarted = true;
+    } else if (event.type === 'session.warning' && event.data?.warningType === 'policy_blocked' && ours(event)) {
+      requestStarted = true;
     } else if (event.type === 'assistant.message' && ours(event) && event.data?.content !== undefined) {
+      requestStarted = true;
       reply = { content: event.data.content, final: !event.data.toolRequests?.length };
-    } else if (event.type === 'assistant.turn_end' && turn !== undefined && event.data?.turnId === turn && reply?.final) {
-      finish();
+    } else if (event.type === 'session.idle' && requestStarted && event.data?.mode !== 'autopilot') {
+      if (event.data?.aborted || !reply?.final) finish(new CopilotGenerationError('PROVIDER_ERROR'));
+      else finish();
+    } else if (event.type === 'session.autopilot_stopped' && event.data?.requestId === messageId) {
+      if (event.data?.reason === 'error' || event.data?.reason === 'aborted' || !reply?.final) {
+        finish(new CopilotGenerationError('PROVIDER_ERROR'));
+      } else finish();
     }
-  });
+  };
+  const unsubscribe = session.on((event) => messageId === undefined ? early.push(event) : observe(event));
   const cancel = addAbortListener(signal, () => finish(signal.reason));
-  void Promise.resolve().then(() => session.send({ prompt, clientTurnId: turnId })).catch(finish);
+  void Promise.resolve().then(() => session.send({ prompt, clientTurnId: turnId })).then((sentId) => {
+    messageId = sentId;
+    for (const event of early.splice(0)) observe(event);
+  }).catch(finish);
   return result.promise.finally(() => {
     unsubscribe();
     cancel[Symbol.dispose]();
