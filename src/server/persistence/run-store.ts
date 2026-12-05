@@ -4,21 +4,23 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
 import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
-  type PullRef, type RevisionRecord, type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole,
-  type Verdict, type WorkMode,
+  type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord, type RoundRecord, type RunRecord,
+  type RunState, type SessionRecord, type SessionRole, type Verdict, type WorkMode,
 } from '../runs/types.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
 export interface Receipt { runId: string; operationId: string }
 export interface ClosedPr { number: number; url: string }
 export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attentionCode' | 'attentionNote' | 'pendingFeedback'
-  | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt'>;
+  | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt' | 'conflictLimits'>;
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
 export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
   | 'readMarker' | 'turnEndedAt' | 'active' | 'usageSource' | 'usage'>>;
 export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId'>;
-export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'>>;
+export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'
+  | 'apiReviewStatus' | 'apiReviewHeadSha' | 'apiReviewProviderRef' | 'apiReviewRequestedAt' | 'apiReviewCompletedAt'
+  | 'apiReviewReason' | 'apiReviewFindingCount'>>;
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
 export type RunDefaults = ApiDto<'runDefaults'>;
 
@@ -28,9 +30,10 @@ type RunRow = {
   requester_login: string; requester_github_id: string; work_item_key: string; parent_issue_number: number; title: string;
   issue_url: string; work_mode: WorkMode; planner_model: string; planner_effort: string | null; implementer_model: string;
   implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
+  conflict_max_attempts: number; conflict_stage_ms: number;
   state: RunState; resume_state: RunState | null; attention_code: string | null; attention_note: string | null;
   pending_feedback: string | null; plan_correction_used: number; pull_number: number | null; pull_url: string | null;
-  pull_head_sha: string | null; next_poll_at: number; created_at: number; updated_at: number;
+  pull_head_sha: string | null; pull_draft: number | null; next_poll_at: number; created_at: number; updated_at: number;
 };
 type RevisionRow = {
   run_id: string; revision: number; plan_json: string; head_sha: string | null; outside_files: number | null;
@@ -55,9 +58,17 @@ type SessionRow = {
 type RoundRow = {
   run_id: string; piece_id: string; attempt: number; head_sha: string; reviewer_session: string; state: RoundRecord['state'];
   counted: number; verdict_json: string | null; comment_id: string | null; follow_up_ref: string | null;
+  api_review_status: RoundRecord['apiReviewStatus']; api_review_head_sha: string | null;
+  api_review_provider_ref: string | null; api_review_requested_at: number | null; api_review_completed_at: number | null;
+  api_review_reason: string | null; api_review_finding_count: number | null;
   created_at: number; updated_at: number;
 };
 type ActivityRow = { id: number; run_id: string; piece_id: string | null; kind: ActivityKind; label: string; occurred_at: number };
+type ConflictStageRow = {
+  run_id: string; outcome: ConflictStageOutcome; attempts: number; max_attempts: number; expected_base_sha: string | null;
+  expected_head_sha: string; test_merge_base_sha: string | null; test_merge_sha: string | null; started_at: number;
+  deadline_at: number; problem_code: string | null; updated_at: number; manual_recheck: number;
+};
 type ListQuery = { requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number };
 
 const nonterminal = "state NOT IN ('completed','rejected','stopped','failed')";
@@ -75,9 +86,13 @@ const toRun = (row: RunRow): RunRecord => ({
   planner: { model: row.planner_model, reasoningEffort: row.planner_effort },
   implementer: { model: row.implementer_model, reasoningEffort: row.implementer_effort },
   reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },
+  conflictLimits: { maxAttempts: row.conflict_max_attempts, timeoutMs: row.conflict_stage_ms },
   state: row.state, resumeState: row.resume_state, attentionCode: row.attention_code, attentionNote: row.attention_note,
   pendingFeedback: row.pending_feedback, planCorrectionUsed: row.plan_correction_used === 1,
-  pull: row.pull_number === null ? null : { number: row.pull_number, url: row.pull_url as string, headSha: row.pull_head_sha as string },
+  pull: row.pull_number === null ? null : {
+    number: row.pull_number, url: row.pull_url as string, headSha: row.pull_head_sha as string,
+    ...(row.pull_draft !== null && { draft: row.pull_draft === 1 }),
+  },
   nextPollAt: row.next_poll_at, createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const toRevision = (row: RevisionRow): RevisionRecord => ({
@@ -106,10 +121,20 @@ const toRound = (row: RoundRow): RoundRecord => ({
   runId: row.run_id, pieceId: row.piece_id, attempt: row.attempt, headSha: row.head_sha, reviewerSession: row.reviewer_session,
   state: row.state, counted: row.counted === 1,
   verdict: row.verdict_json === null ? null : JSON.parse(row.verdict_json) as Verdict,
-  commentId: row.comment_id, followUpRef: row.follow_up_ref, createdAt: row.created_at, updatedAt: row.updated_at,
+  commentId: row.comment_id, followUpRef: row.follow_up_ref, apiReviewStatus: row.api_review_status,
+  apiReviewHeadSha: row.api_review_head_sha, apiReviewProviderRef: row.api_review_provider_ref,
+  apiReviewRequestedAt: row.api_review_requested_at, apiReviewCompletedAt: row.api_review_completed_at,
+  apiReviewReason: row.api_review_reason, apiReviewFindingCount: row.api_review_finding_count,
+  createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const toActivity = (row: ActivityRow): ActivityRecord => ({
   id: row.id, runId: row.run_id, pieceId: row.piece_id, kind: row.kind, label: row.label, occurredAt: row.occurred_at,
+});
+const toConflictStage = (row: ConflictStageRow): ConflictStageRecord => ({
+  runId: row.run_id, outcome: row.outcome, attempts: row.attempts, maxAttempts: row.max_attempts,
+  expectedBaseSha: row.expected_base_sha, expectedHeadSha: row.expected_head_sha, startedAt: row.started_at,
+  testMergeBaseSha: row.test_merge_base_sha, testMergeSha: row.test_merge_sha, deadlineAt: row.deadline_at,
+  problemCode: row.problem_code, manualRecheck: row.manual_recheck === 1, updatedAt: row.updated_at,
 });
 
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
@@ -122,10 +147,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const insertRun = db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,
       copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
       parent_issue_number,title,issue_url,work_mode,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
-      reviewer_effort,reviewer_same_family,state,next_poll_at,created_at,updated_at)
+      reviewer_effort,reviewer_same_family,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at)
     VALUES (@id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,@repoOwner,@repoName,
       @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,
-      @plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,'planning',@at,@at,@at)
+      @plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,
+      @conflictMaxAttempts,@conflictStageMs,'planning',@at,@at,@at)
     ON CONFLICT DO NOTHING`);
   const runById = db.prepare<[string], RunRow>('SELECT * FROM runs WHERE id=?');
   const activeForIssue = db.prepare<[string, string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND work_item_key=? AND ${nonterminal}`);
@@ -136,17 +162,26 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   // A run in needs_recovery while planning waits on a planner session, the only effect on the whole run that planning makes.
   // The engine bounds that wait, so the run keeps polling; one held on a filing write waits for Recheck. GitHub-managed runs
   // also poll while awaiting approval so githubWatch sees a merge or close of the pull request.
-  const due = db.prepare<[number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
-      AND (state<>'awaiting_approval' OR work_mode='github_managed')
-      AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
-      AND (state<>'needs_recovery' OR resume_state='planning')
-      AND next_poll_at<=?
+  const due = db.prepare<[number, number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
+      AND (
+        ((state<>'awaiting_approval' OR work_mode='github_managed')
+          AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
+          AND (state<>'needs_recovery' OR resume_state='planning')
+          AND next_poll_at<=?)
+        OR id IN (SELECT run_id FROM run_conflict_stages WHERE outcome='running' AND deadline_at<=?)
+      )
     ORDER BY next_poll_at,created_at,id LIMIT 1`);
   const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
   const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,
     plan_correction_used=?,updated_at=? WHERE id=?`);
   const advance = db.prepare('UPDATE runs SET connection_generation=?,updated_at=? WHERE id=? AND connection_generation<?');
-  const writePull = db.prepare('UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,updated_at=? WHERE id=?');
+  const writePull = db.prepare(
+    'UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,pull_draft=?,updated_at=? WHERE id=?',
+  );
+  const writePullDraft = db.prepare(
+    `UPDATE runs SET pull_draft=?,updated_at=? WHERE id=? AND pull_number IS NOT NULL
+      AND (pull_draft IS NULL OR pull_draft<>?)`,
+  );
   const revisionRows = db.prepare<[string], RevisionRow>('SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision');
   const lastRevision = db.prepare<[string], { last: number | null }>('SELECT max(revision) AS last FROM run_plan_revisions WHERE run_id=?');
   const insertRevision = db.prepare(`INSERT INTO run_plan_revisions (run_id,revision,plan_json,head_sha,outside_files,created_at)
@@ -179,7 +214,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     SELECT @runId,@pieceId,coalesce(max(attempt),0)+1,@headSha,@reviewerSession,'reviewing',0,@at,@at
       FROM run_review_rounds WHERE run_id=@runId AND piece_id=@pieceId
     RETURNING *`);
-  const writeRound = db.prepare(`UPDATE run_review_rounds SET state=?,counted=?,verdict_json=?,comment_id=?,follow_up_ref=?,updated_at=?
+  const writeRound = db.prepare(`UPDATE run_review_rounds SET state=?,counted=?,verdict_json=?,comment_id=?,follow_up_ref=?,
+    api_review_status=?,api_review_head_sha=?,api_review_provider_ref=?,api_review_requested_at=?,api_review_completed_at=?,
+    api_review_reason=?,api_review_finding_count=?,updated_at=?
     WHERE run_id=? AND piece_id=? AND attempt=?`);
   const insertActivity = db.prepare('INSERT INTO run_activity (run_id,piece_id,kind,label,occurred_at) VALUES (?,?,?,?,?)');
   const activityRows = db.prepare<[string, number], ActivityRow>('SELECT * FROM run_activity WHERE run_id=? ORDER BY id DESC LIMIT ?');
@@ -202,6 +239,14 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     WHERE run_id=? AND piece_id=? AND NOT EXISTS (SELECT 1 FROM json_each(closed_prs) WHERE json_extract(value,'$.number')=?)`);
   const closedPrRows = db.prepare<[string], { piece_id: string; closed_prs: string }>(
     "SELECT piece_id,closed_prs FROM run_pieces WHERE run_id=? AND closed_prs<>'[]' ORDER BY ordinal");
+  const conflictStageRow = db.prepare<[string], ConflictStageRow>('SELECT * FROM run_conflict_stages WHERE run_id=?');
+  const insertConflictStage = db.prepare(`INSERT INTO run_conflict_stages
+    (run_id,outcome,attempts,max_attempts,expected_base_sha,expected_head_sha,test_merge_base_sha,test_merge_sha,
+      started_at,deadline_at,problem_code,manual_recheck,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO NOTHING`);
+  const writeConflictStage = db.prepare(`UPDATE run_conflict_stages SET outcome=?,attempts=?,max_attempts=?,
+    expected_base_sha=?,expected_head_sha=?,test_merge_base_sha=?,test_merge_sha=?,started_at=?,deadline_at=?,
+    problem_code=?,manual_recheck=?,updated_at=? WHERE run_id=?`);
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -271,7 +316,28 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (!row) return;
     const next = { ...toRound(row), ...patch };
     writeRound.run(next.state, Number(next.counted), next.verdict === null ? null : JSON.stringify(next.verdict), next.commentId,
-      next.followUpRef, now(), runId, pieceId, attempt);
+      next.followUpRef, next.apiReviewStatus, next.apiReviewHeadSha, next.apiReviewProviderRef, next.apiReviewRequestedAt,
+      next.apiReviewCompletedAt, next.apiReviewReason, next.apiReviewFindingCount, now(), runId, pieceId, attempt);
+  });
+  const updateConflictStage = db.transaction((runId: string, patch: Partial<Omit<ConflictStageRecord, 'runId' | 'updatedAt'>>) => {
+    const row = conflictStageRow.get(runId);
+    if (!row) return;
+    const next = { ...toConflictStage(row), ...patch };
+    writeConflictStage.run(next.outcome, next.attempts, next.maxAttempts, next.expectedBaseSha, next.expectedHeadSha,
+      next.testMergeBaseSha, next.testMergeSha, next.startedAt, next.deadlineAt, next.problemCode,
+      Number(next.manualRecheck), now(), runId);
+  });
+  const resetConflictStage = db.transaction((runId: string, expectedHeadSha: string, manualRecheck = true) => {
+    const row = conflictStageRow.get(runId);
+    if (!row) {
+      const run = load(runId) as RunRecord;
+      insertConflictStage.run(runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
+        now(), now() + run.conflictLimits.timeoutMs, null, Number(manualRecheck), now());
+      return;
+    }
+    const at = now();
+    writeConflictStage.run('running', row.attempts, row.max_attempts, null, expectedHeadSha, null, null, at,
+      at + (row.deadline_at - row.started_at), null, Number(manualRecheck), at, runId);
   });
 
   return {
@@ -295,12 +361,26 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const inserted = insertRun.run({
         ...run, id, plannerModel: planner.model, plannerEffort: planner.reasoningEffort, implementerModel: implementer.model,
         implementerEffort: implementer.reasoningEffort, reviewerModel: reviewer.model, reviewerEffort: reviewer.reasoningEffort,
-        reviewerSameFamily: Number(reviewer.sameFamily), at: now(),
+        reviewerSameFamily: Number(reviewer.sameFamily), conflictMaxAttempts: runLimits.maxConflictAttempts,
+        conflictStageMs: runLimits.conflictStageMs, at: now(),
       });
       if (inserted.changes === 0) throw new ApiFailure('RUN_ALREADY_ACTIVE');
       return id;
     },
     run: load,
+    conflictStage(runId: string): ConflictStageRecord | undefined {
+      const row = conflictStageRow.get(runId);
+      return row && toConflictStage(row);
+    },
+    startConflictStage(runId: string, expectedHeadSha: string): ConflictStageRecord {
+      const at = now();
+      const run = load(runId) as RunRecord;
+      insertConflictStage.run(runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
+        at, at + run.conflictLimits.timeoutMs, null, 0, at);
+      return toConflictStage(conflictStageRow.get(runId) as ConflictStageRow);
+    },
+    updateConflictStage: updateConflictStage.immediate,
+    resetConflictStage: resetConflictStage.immediate,
     activeRunForIssue(repoId: string, workItemKey: string): RunRecord | undefined {
       const row = activeForIssue.get(repoId, workItemKey);
       return row && toRun(row);
@@ -313,7 +393,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       }).map(toRun);
     },
     nextDue(at: number): RunRecord | undefined {
-      const row = due.get(at);
+      const row = due.get(at, at);
       return row && toRun(row);
     },
     schedule(runId: string, at: number): void { scheduleRun.run(at, runId); },
@@ -321,7 +401,13 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     block: block.immediate,
     resume: resume.immediate,
     advanceGeneration(runId: string, generation: number): void { advance.run(generation, now(), runId, generation); },
-    setPull(runId: string, pull: PullRef): void { writePull.run(pull.number, pull.url, pull.headSha, now(), runId); },
+    setPull(runId: string, pull: PullRef): void {
+      writePull.run(pull.number, pull.url, pull.headSha, pull.draft === undefined ? null : Number(pull.draft), now(), runId);
+    },
+    setPullDraft(runId: string, draft: boolean): void {
+      const value = Number(draft);
+      writePullDraft.run(value, now(), runId, value);
+    },
     revisions(runId: string): RevisionRecord[] { return revisionRows.all(runId).map(toRevision); },
     appendRevision: appendRevision.immediate,
     decideRevision(runId: string, revision: number, decision: 'approve' | 'request_changes' | 'reject', feedback: string | null): void {

@@ -25,6 +25,7 @@ const baseDetail = (patch: Partial<RunDetail> = {}): RunDetail => ({
   planner: { model: 'claude-sonnet-5', reasoningEffort: null },
   implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
+  conflictStage: null,
   attention: null,
   plan: null,
   previousPlan: null,
@@ -40,7 +41,7 @@ const baseDetail = (patch: Partial<RunDetail> = {}): RunDetail => ({
 it('builds stations across planning, planner waiting, awaiting approval, building, reviewing, ready, and completed', () => {
   // Planning with planner waiting
   const d1 = baseDetail({ attention: { code: 'PLANNER_WAITING', note: null } });
-  expect(buildStations(d1, [], []).map((s) => s.state)).toEqual(['decision', 'future', 'future', 'future', 'future']);
+  expect(buildStations(d1, [], []).map((s) => s.state)).toEqual(['decision', 'future', 'future', 'future', 'future', 'future']);
 
   // Plan v1 without documents, awaiting approval
   const rev1: Revision = {
@@ -51,7 +52,8 @@ it('builds stations across planning, planner waiting, awaiting approval, buildin
   expect(revisionsOf(d2)).toHaveLength(1);
   expect(revisionsOf(baseDetail())).toEqual([]);
   expect(buildStations(d2, [rev1], []).map((s) => [s.state, s.fact])).toEqual([
-    ['done', 'v1'], ['decision', 'waiting on you'], ['future', 'after approval'], ['future', 'after build'], ['future', 'no PR yet'],
+    ['done', 'v1'], ['decision', 'waiting on you'], ['future', 'after approval'], ['future', 'after build'],
+    ['future', 'after review'], ['future', 'no PR yet'],
   ]);
 
   // Approved plan, piece implementing with agent_waiting decision
@@ -67,20 +69,28 @@ it('builds stations across planning, planner waiting, awaiting approval, buildin
     id: 'q', kind: 'decision' as const, type: 'question' as const, label: 'Question', detail: 'Copilot',
     pieceId: 'p1', pieceOrdinal: 1, since: '2026-12-03T10:00:00.000Z', actionLabel: 'Open', externalUrl: null,
   }];
-  expect(buildStations(d3, [approved], pendingDecision).map((s) => s.state)).toEqual(['done', 'done', 'decision', 'future', 'future']);
-  expect(buildStations(d3, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'active', 'future', 'future']);
+  expect(buildStations(d3, [approved], pendingDecision).map((s) => s.state))
+    .toEqual(['done', 'done', 'decision', 'future', 'future', 'future']);
+  expect(buildStations(d3, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'active', 'future', 'future', 'future']);
 
   // Piece in review with and without decision
   const d4 = baseDetail({ ...d3, pieces: [basePiece({ state: 'in_review', round: 2 })] });
-  expect(buildStations(d4, [approved], pendingDecision).map((s) => s.state)).toEqual(['done', 'done', 'future', 'decision', 'future']);
-  expect(buildStations(d4, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'future', 'active', 'future']);
+  expect(buildStations(d4, [approved], pendingDecision).map((s) => s.state))
+    .toEqual(['done', 'done', 'future', 'decision', 'future', 'future']);
+  expect(buildStations(d4, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'future', 'active', 'future', 'future']);
 
   // Ready for review and completed
   const readyPiece = basePiece({ state: 'ready' });
-  const d5 = baseDetail({ ...d3, run: { ...d3.run, state: 'ready_for_review' }, pieces: [readyPiece] });
-  expect(buildStations(d5, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'active']);
+  const d5 = baseDetail({ ...d3, run: { ...d3.run, state: 'ready_for_review' }, pieces: [readyPiece], conflictStage: {
+    outcome: 'skipped', attempts: 0, maxAttempts: 3, expectedBaseSha: null, expectedHeadSha: 'abc',
+    startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+  }, pull: { ...d3.pull!, draft: true } });
+  expect(buildStations(d5, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done', 'active']);
+  expect(buildStations(d5, [approved], []).find(({ id }) => id === 'merge')?.fact).toBe('PR #9 · draft');
   const d6 = baseDetail({ ...d3, run: { ...d3.run, state: 'completed' }, pieces: [basePiece({ state: 'merged' })] });
-  expect(buildStations(d6, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
+  const completedStations = buildStations(d6, [approved], []);
+  expect(completedStations.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'future', 'done']);
+  expect(completedStations.find(({ id }) => id === 'resolve_conflicts')?.fact).toBe('Not recorded for this historical run');
 });
 
 it('formats checks, piece credits, role cost breakdown, pending copies, diffs, progress, and session sort order', () => {
@@ -111,6 +121,7 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
       { role: 'planner', sessions: 1, credits: null },
       { role: 'implementer', sessions: 1, credits: 5 },
       { role: 'reviewer', sessions: 0, credits: null },
+      { role: 'resolver', sessions: 0, credits: null },
     ],
   });
   expect(pieceCreditsText(sharedTaskSessions, 'p1')).toBe('5');
@@ -160,6 +171,33 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
 
   expect(activePieceProgress([])).toEqual({ label: '—', round: '—' });
   expect(activePieceProgress([basePiece({ state: 'ready', ordinal: 1, round: 1 })])).toEqual({ label: '1 of 1', round: '1 of 2 used' });
+});
+
+it('shows skipped, running, resolved, and failed conflict-stage outcomes', () => {
+  const times = { startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z' };
+  const stage = (outcome: 'skipped' | 'running' | 'resolved' | 'failed', problemCode: string | null = null) => ({
+    outcome, attempts: outcome === 'running' ? 2 : 1, maxAttempts: 3, expectedBaseSha: 'base',
+    expectedHeadSha: 'head', problemCode, ...times,
+  });
+  const station = (outcome: 'skipped' | 'running' | 'resolved' | 'failed', problemCode: string | null = null) =>
+    buildStations(baseDetail({ conflictStage: stage(outcome, problemCode) }), [], []).find(({ id }) => id === 'resolve_conflicts')!;
+
+  expect(station('skipped')).toMatchObject({ state: 'done', fact: 'Skipped · no conflicts' });
+  expect(station('running')).toMatchObject({ state: 'active', fact: 'Running · attempt 2 of 3' });
+  expect(station('resolved')).toMatchObject({ state: 'done', fact: 'Resolved' });
+  expect(station('failed', 'CONFLICT_CHECKS_FAILED'))
+    .toMatchObject({ state: 'decision', fact: 'Failed · CONFLICT_CHECKS_FAILED' });
+});
+
+it('includes resolver usage in the role breakdown', () => {
+  const sessions: RunDetail['sessions'] = [{
+    id: 'resolver-1', sessionId: 'task-1', role: 'resolver', pieceId: null, model: 'auto',
+    state: 'completed', observedAt: '2026-12-03T10:00:00.000Z', url: null,
+    usage: { source: 'tasks_api', aiCredits: 2.5, premiumRequests: 1 },
+  }];
+  expect(roleCostBreakdown(sessions).rows.at(-1)).toMatchObject({
+    role: 'resolver', label: 'Resolver', sessions: 1, credits: 2.5,
+  });
 });
 
 it('describes live PR mergeability and reflects live checks on the Merge station', async () => {
