@@ -1856,7 +1856,13 @@ function scanSecrets(root, tree) {
           text.lastIndexOf('{', match.index)
           > text.lastIndexOf('}', match.index)
         );
-        const dynamicReference = isDynamicReferenceExpression(expression);
+        const dynamicReference = (
+          isDynamicReferenceExpression(expression)
+          && (
+            objectLiteral
+            || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(expression)
+          )
+        );
         if (objectLiteral && dynamicReference) {
           assignment = {
             ...assignment,
