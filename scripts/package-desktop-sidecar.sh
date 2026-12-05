@@ -140,10 +140,22 @@ if [[ $bundle == msi ]]; then
   node -e '
     const fs = require("node:fs");
     const [file, productCode] = process.argv.slice(1);
-    const source = fs.readFileSync(file, "utf8");
+    let source = fs.readFileSync(file, "utf8");
     const matches = source.match(/__FACTORY_PRODUCT_CODE__/g) ?? [];
     if (matches.length !== 1) throw new Error("WiX product-code placeholder count is invalid");
-    fs.writeFileSync(file, source.replace("__FACTORY_PRODUCT_CODE__", productCode));
+    source = source.replace("__FACTORY_PRODUCT_CODE__", productCode);
+    for (const [start, end] of [
+      ["FACTORY_PACKAGER_RESOURCES_START", "FACTORY_PACKAGER_RESOURCES_END"],
+      ["FACTORY_PACKAGER_RESOURCE_REFS_START", "FACTORY_PACKAGER_RESOURCE_REFS_END"],
+    ]) {
+      const expression = new RegExp(
+        `<!--[\\\\s]*${start}[\\\\s]*-->[\\\\s\\\\S]*?<!--[\\\\s]*${end}[\\\\s]*-->\\n?`,
+        "g",
+      );
+      if (!expression.test(source)) throw new Error(`Missing ${start} block`);
+      source = source.replace(expression, "");
+    }
+    fs.writeFileSync(file, source);
   ' "$build/src-tauri/app/windows/msi-per-user.wxs" "$msi_product_code"
 fi
 
@@ -242,6 +254,25 @@ bash "$build/scripts/check-desktop-resources.sh" "$stage" "$target" "$revision"
 rm -rf -- "$build/src-tauri/target/desktop-resources"
 mkdir -p -- "$build/src-tauri/target"
 mv -- "$stage" "$build/src-tauri/target/desktop-resources"
+generated_windows_config=
+if [[ $bundle == msi ]]; then
+  node "$manifest_tool" wix-resources \
+    --root "$build/src-tauri/target/desktop-resources" \
+    --output "$build/src-tauri/app/windows/msi-resources.wxs"
+  generated_windows_config="$build/src-tauri/app/tauri.windows.resources.conf.json"
+  cat > "$generated_windows_config" <<'JSON'
+{
+  "bundle": {
+    "windows": {
+      "wix": {
+        "fragmentPaths": ["./windows/msi-resources.wxs"],
+        "componentGroupRefs": ["FactoryDesktopResources"]
+      }
+    }
+  }
+}
+JSON
+fi
 
 case "$bundle" in
   appimage) extension=AppImage ;;
@@ -263,6 +294,7 @@ platform_config="$build/src-tauri/app/tauri.$(
     --config src-tauri/app/tauri.conf.json \
     --config src-tauri/app/tauri.package.conf.json \
     --config "$platform_config" \
+    $(if [[ -n $generated_windows_config ]]; then printf -- '--config %s' "$generated_windows_config"; fi) \
     --target "$target" \
     --bundles "$bundle" \
     --ci \

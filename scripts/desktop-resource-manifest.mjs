@@ -1293,6 +1293,120 @@ function msiProductCode(options) {
   );
 }
 
+function xmlEscape(value) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function deterministicUuid(namespace, value) {
+  const bytes = Buffer.from(createHash('sha1')
+    .update(`${namespace}\0${value}`)
+    .digest()
+    .subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex').toUpperCase();
+  return `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}}`;
+}
+
+function wixShortName(relative) {
+  const base = path.posix.basename(relative);
+  const dot = base.lastIndexOf('.');
+  const extension = dot > 0 ? base.slice(dot + 1) : '';
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const safeShort = /^[A-Za-z0-9_$'!@()+-]+$/.test(stem)
+    && stem.length <= 8
+    && /^[A-Za-z0-9]+$/.test(extension)
+    && extension.length <= 3;
+  if (safeShort) return null;
+  const compact = BigInt(`0x${createHash('sha1').update(relative).digest('hex').slice(0, 10)}`)
+    .toString(36)
+    .padStart(8, '0')
+    .slice(-8);
+  const safeExtension = extension.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toLowerCase();
+  return safeExtension ? `${compact}.${safeExtension}` : compact;
+}
+
+function writeWixResources(options) {
+  assertOnlyOptions(options, new Set(['root', 'output']), ['root', 'output']);
+  const root = assertRoot(options.root);
+  const tree = walk(root);
+  const rootId = 'FactoryDesktopRuntime';
+  const directoryIds = new Map();
+  for (const directory of tree.directories) {
+    directoryIds.set(
+      directory,
+      `Dir${createHash('sha1').update(directory).digest('hex').slice(0, 30).toUpperCase()}`,
+    );
+  }
+  const directoryChildren = new Map([['', []]]);
+  for (const directory of tree.directories) {
+    const parent = path.posix.dirname(directory);
+    const parentKey = parent === '.' ? '' : parent;
+    if (!directoryChildren.has(parentKey)) directoryChildren.set(parentKey, []);
+    directoryChildren.get(parentKey).push(directory);
+    if (!directoryChildren.has(directory)) directoryChildren.set(directory, []);
+  }
+  for (const children of directoryChildren.values()) children.sort();
+
+  const renderDirectory = (directory, indent) => {
+    const name = path.posix.basename(directory);
+    const id = directoryIds.get(directory);
+    const shortName = wixShortName(directory);
+    const shortAttribute = shortName ? ` ShortName="${xmlEscape(shortName)}"` : '';
+    const lines = [
+      `${indent}<Directory Id="${id}" Name="${xmlEscape(name)}"${shortAttribute}>`,
+    ];
+    for (const child of directoryChildren.get(directory) ?? []) {
+      lines.push(...renderDirectory(child, `${indent}  `));
+    }
+    lines.push(`${indent}</Directory>`);
+    return lines;
+  };
+
+  const lines = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">',
+    '  <Fragment>',
+    '    <DirectoryRef Id="INSTALLDIR">',
+    `      <Directory Id="${rootId}" Name="runtime">`,
+  ];
+  for (const directory of directoryChildren.get('') ?? []) {
+    lines.push(...renderDirectory(directory, '        '));
+  }
+  lines.push(
+    '      </Directory>',
+    '    </DirectoryRef>',
+    '    <ComponentGroup Id="FactoryDesktopResources">',
+  );
+  for (const file of tree.files) {
+    const relative = normalized(file.relative);
+    const parent = path.posix.dirname(relative);
+    const directory = parent === '.' ? rootId : directoryIds.get(parent);
+    if (!directory) fail(`Cannot assign a WiX directory for ${relative}`);
+    const hash = createHash('sha1').update(relative).digest('hex').toUpperCase();
+    const componentId = `Component${hash}`;
+    const fileId = `File${hash}`;
+    const shortName = wixShortName(relative);
+    const shortAttribute = shortName ? ` ShortName="${xmlEscape(shortName)}"` : '';
+    lines.push(
+      `      <Component Id="${componentId}" Guid="${deterministicUuid('FactoryDesktopResources', relative)}" Directory="${directory}" Win64="yes">`,
+      `        <File Id="${fileId}" Source="../../target/desktop-resources/${xmlEscape(relative)}" Name="${xmlEscape(path.posix.basename(relative))}"${shortAttribute} KeyPath="yes" />`,
+      '      </Component>',
+    );
+  }
+  lines.push(
+    '    </ComponentGroup>',
+    '  </Fragment>',
+    '</Wix>',
+    '',
+  );
+  writeFileSync(path.resolve(options.output), lines.join('\n'));
+}
+
 function main() {
   const [command, ...arguments_] = process.argv.slice(2);
   const options = parseOptions(arguments_);
@@ -1306,6 +1420,8 @@ function main() {
     collectLicenses(options);
   } else if (command === 'msi-product-code') {
     msiProductCode(options);
+  } else if (command === 'wix-resources') {
+    writeWixResources(options);
   } else if (command === 'validate-targets') {
     if (Object.keys(options).length) fail('validate-targets takes no options');
     readTargets();
@@ -1313,7 +1429,7 @@ function main() {
     selectTarget(options);
   } else {
     fail(
-      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-product-code|validate-icons|validate-targets|target> --...',
+      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-product-code|validate-icons|validate-targets|target|wix-resources> --...',
     );
   }
 }

@@ -220,6 +220,8 @@ grep -Fq 'Id="__FACTORY_PRODUCT_CODE__"' \
   fail 'WiX template does not use the deterministic product-code placeholder'
 grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not derive the MSI product code'
+grep -Fq 'wix-resources' scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not replace random Tauri resource IDs'
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   grep -Fq -- '-C link-arg=/Brepro' scripts/package-desktop-sidecar.sh ||
     fail 'Windows Rust linking is not reproducible'
@@ -288,6 +290,17 @@ NODE
 
 create_manifest "$runtime"
 bash "$checker" "$runtime" "$target" "$revision"
+node "$runtime_tool" wix-resources \
+  --root "$runtime" \
+  --output "$scratch/resources-a.wxs"
+node "$runtime_tool" wix-resources \
+  --root "$runtime" \
+  --output "$scratch/resources-b.wxs"
+cmp "$scratch/resources-a.wxs" "$scratch/resources-b.wxs" ||
+  fail 'generated WiX resource fragments are not deterministic'
+grep -Fq 'ComponentGroup Id="FactoryDesktopResources"' \
+  "$scratch/resources-a.wxs" ||
+  fail 'generated WiX resource fragment is incomplete'
 
 case_dir="$scratch/cases"
 mkdir -- "$case_dir"

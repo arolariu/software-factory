@@ -189,7 +189,9 @@
                 <File Id="UpdateTaskUninstaller" Source="uninstall-task.ps1" KeyPath="yes" Checksum="yes"/>
             </Component>
             {{/if}}
+            <!-- FACTORY_PACKAGER_RESOURCES_START -->
             {{resources}}
+            <!-- FACTORY_PACKAGER_RESOURCES_END -->
             <Component Id="CMP_UninstallShortcut" Guid="*">
 
                 <Shortcut Id="UninstallShortcut"
@@ -247,9 +249,11 @@
 
             <ComponentRef Id="RegistryEntries"/>
 
+            <!-- FACTORY_PACKAGER_RESOURCE_REFS_START -->
             {{#each resource_file_ids as |resource_file_id| ~}}
                 <ComponentRef Id="{{ resource_file_id }}"/>
             {{/each~}}
+            <!-- FACTORY_PACKAGER_RESOURCE_REFS_END -->
 
             {{#if enable_elevated_update_task}}
                 <ComponentRef Id="UpdateTask" />
