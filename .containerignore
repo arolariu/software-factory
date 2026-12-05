@@ -59,6 +59,7 @@ src/server/persistence/**
 !src/server/persistence/20261204204000-runs-conflict-stage.sql
 !src/server/persistence/20261205183600-runs-pull-draft.sql
 !src/server/persistence/20261205210000-runs-conflict-check-evidence.sql
+!src/server/persistence/20261205220000-runs-copilot-api-review.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -294,6 +295,8 @@ src/web/shell/**
 !src/web/shell/PageHeader.test.ts
 !src/web/shell/PlaceholderPage.svelte
 !src/web/shell/Rail.svelte
+!src/web/shell/RailCredits.svelte
+!src/web/shell/RailCredits.test.ts
 !src/web/shell/ScopePicker.svelte
 !src/web/shell/ScopePicker.test.ts
 !src/web/shell/SignedOutPanel.svelte
@@ -320,6 +323,8 @@ src/web/shell/**
 !src/web/shell/preferences.test.ts
 !src/web/shell/routes.test.ts
 !src/web/shell/routes.ts
+!src/web/shell/rail-credits.ts
+!src/web/shell/rail-credits.test.ts
 !src/web/shell/scope.test.ts
 !src/web/shell/scope.ts
 !src/web/shell/toasts.svelte.ts

@@ -4,8 +4,8 @@ import { ApiFailure } from '../http/problems.js';
 import type { NewRun, RunStore } from '../persistence/run-store.js';
 import { isCopilotLogin } from './evidence.js';
 import type {
-  AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, GitHubPort, IssueInfo, IssueRef, PullFile, PullInfo, RunPorts,
-  RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
+  AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, Finding, GitHubPort, IssueInfo, IssueRef, PullFile, PullInfo,
+  RunPorts, RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
 } from './types.js';
 
 export type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
@@ -15,6 +15,9 @@ export interface FakeIssue extends IssueInfo {
 }
 export interface FakeComment { id: string; issueNumber: number; authorLogin: string; body: string }
 export interface FakePull extends PullInfo { files: PullFile[]; complete: boolean; closingIssueNumbers: number[] }
+export interface FakeCopilotReview {
+  pullNumber: number; headSha: string; providerRef: string; state: 'pending' | 'completed'; findings: Finding[];
+}
 export interface FakeSession {
   id: string; branch: string; model: string; reasoningEffort: string | null;
   prompts: { turnId: string; prompt: string }[]; turns: Map<string, TurnRead>;
@@ -41,6 +44,7 @@ export interface FakeState {
   checkRuns: Map<string, CheckRun[]>;
   statuses: Map<string, CommitStatus[]>;
   workflowRuns: WorkflowRunInfo[];
+  copilotReviews: FakeCopilotReview[];
   tasks: AgentTask[];
   sessions: FakeSession[];
 }
@@ -55,6 +59,8 @@ export interface FakeCopilot {
   task(taskId: string, state: AgentTaskState): void;
   // A follow-up session that GitHub reports as a new task for the pull request; returns its ID.
   newTask(pullNumber: number, state: AgentTaskState): string;
+  // Completes the latest native Copilot review for a pull request head.
+  completeReview(pullNumber: number, headSha: string, findings: Finding[]): void;
 }
 export type FakePorts = RunPorts & {
   state: FakeState; copilot: FakeCopilot; fault(target: string, mode: FaultMode, code?: string): void; calls: string[];
@@ -116,6 +122,7 @@ export function createFakePorts(): FakePorts {
     checkRuns: new Map(),
     statuses: new Map(),
     workflowRuns: [],
+    copilotReviews: [],
     tasks: [],
     sessions: [],
   };
@@ -196,6 +203,27 @@ export function createFakePorts(): FakePorts {
       issue.assignment = null;
     }),
     copilotAssignable: () => call('github.copilotAssignable', () => state.copilotAssignable),
+    requestCopilotReview: ({ pullNumber }) => call('github.requestCopilotReview', () => {
+      const pull = pullOf(pullNumber);
+      if (state.copilotReviews.some((review) => review.pullNumber === pullNumber &&
+        review.headSha === pull.headSha && review.state === 'pending')) {
+        return { status: 'already_pending', providerRef: 'pending' } as const;
+      }
+      const providerRef = `RR_fake_${state.copilotReviews.length + 1}`;
+      state.copilotReviews.push({ pullNumber, headSha: pull.headSha, providerRef, state: 'pending', findings: [] });
+      return { status: 'pending', providerRef } as const;
+    }),
+    observeCopilotReview: ({ pullNumber, headSha, providerRef }) => call('github.observeCopilotReview', () => {
+      const review = state.copilotReviews.findLast((candidate) =>
+        candidate.pullNumber === pullNumber && candidate.headSha === headSha &&
+        (candidate.providerRef === providerRef || providerRef === 'pending' || providerRef === null));
+      if (!review) return providerRef === 'pending'
+        ? { status: 'pending', headSha, providerRef } as const
+        : { status: 'absent', headSha, providerRef } as const;
+      return review.state === 'pending'
+        ? { status: 'pending', headSha, providerRef: review.providerRef } as const
+        : { status: 'completed', headSha, providerRef: review.providerRef, findings: structuredClone(review.findings) } as const;
+    }),
     pull: (pullNumber) => call('github.pull', () => {
       const found = state.pulls.find(({ number }) => number === pullNumber);
       return found ? pullInfo(found) : null;
@@ -334,6 +362,13 @@ export function createFakePorts(): FakePorts {
       task.updatedAt = state.now();
     },
     newTask: addTask,
+    completeReview(pullNumber, headSha, findings) {
+      const review = state.copilotReviews.findLast((candidate) =>
+        candidate.pullNumber === pullNumber && candidate.headSha === headSha);
+      if (!review) throw new ApiFailure('NOT_FOUND');
+      review.state = 'completed';
+      review.findings = structuredClone(findings);
+    },
   };
 
   return {

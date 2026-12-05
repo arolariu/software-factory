@@ -70,7 +70,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
     settings,
     entitlement: 'verified' as ApiDto<'copilotAccounts'>['items'][number]['entitlement'],
     catalog: { models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('claude-sonnet-4', 'enabled'),
-      catalogModel('gemini-2.5-pro', 'disabled')] } as ApiDto<'copilotCatalog'>,
+      catalogModel('gemini-2.5-pro', 'disabled')], quota: null, credits: null } as ApiDto<'copilotCatalog'>,
   };
   const identity = {
     repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
@@ -270,6 +270,8 @@ it('offers a reviewer of the same family when the account enables no other, but 
   state.catalog = {
     models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('gpt-5-mini', 'enabled'),
       catalogModel('claude-sonnet-4', 'disabled')],
+    quota: null,
+    credits: null,
   } as ApiDto<'copilotCatalog'>;
   const options = await runs.port.options(alice, 'conn', {});
   expect(options.models.items.map(({ id, family }) => [id, family])).toEqual([['gpt-5', 'openai'], ['gpt-5-mini', 'openai']]);
@@ -354,7 +356,7 @@ it('offers only the enabled catalog models, and saves run defaults', async () =>
   expect((await runs.port.options(alice, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'claude-sonnet-4' }, reviewer: { model: 'gpt-5' },
   });
-  state.catalog = { models: null, quota: null };
+  state.catalog = { models: null, quota: null, credits: null };
   expect((await runs.port.options(alice, 'conn', {})).models).toEqual({
     availability: { available: false, reasonCode: 'MODELS_UNAVAILABLE' }, items: [],
   });

@@ -34,6 +34,23 @@ it('preserves nullable titles and distinguishes inaccessible data from known emp
   expect(Value.Check(s.checks, { ...unavailable, passed: null, total: null, items: null })).toBe(true);
 });
 
+it('validates the Copilot AI-credit balance without confusing request quota or deriving usage', () => {
+  const catalog = (credits: unknown) => ({ models: [], quota: [], credits });
+  const finite = { unit: 'ai_credits', used: 12.5, limit: 100, unlimited: false, resetsAt: '2026-12-01T00:00:00Z' };
+  expect(Value.Check(s.copilotCatalog, catalog(finite))).toBe(true);
+  expect(Value.Check(s.copilotCatalog, catalog({ ...finite, used: 0, limit: 0 }))).toBe(true);
+  expect(Value.Check(s.copilotCatalog, catalog({ ...finite, used: 120, limit: 100 }))).toBe(true);
+  expect(Value.Check(s.copilotCatalog, catalog({ ...finite, limit: null, unlimited: true }))).toBe(true);
+  expect(Value.Check(s.copilotCatalog, catalog(null))).toBe(true);
+  for (const invalid of [
+    undefined, { ...finite, unit: 'requests' }, { ...finite, used: -1 }, { ...finite, limit: -1 },
+    { ...finite, limit: 100, unlimited: true }, { ...finite, unlimited: undefined },
+    { ...finite, resetsAt: 'not-a-date' }, { ...finite, raw: 'not-for-ui' },
+  ]) {
+    expect(Value.Check(s.copilotCatalog, catalog(invalid))).toBe(false);
+  }
+});
+
 it('run schemas accept the documented shapes', () => {
   const available = { available: true };
   const unavailable = { available: false, reasonCode: 'ACTION_UNAVAILABLE' };
