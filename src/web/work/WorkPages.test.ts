@@ -69,6 +69,24 @@ it('shows automatic Sync progress and re-reads until the repository becomes curr
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
 });
 
+it('keeps aggregate freshness at syncing while another repository has cached rows', async () => {
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' };
+  const reportFreshness = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url.includes('/c1/issues?')) return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+    });
+    if (url.includes('/c2/issues?')) return Response.json({
+      freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({ reportFreshness }) });
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'syncing' }));
+});
+
 it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
   const synced: string[] = [];
   const createdPayloads: unknown[] = [];

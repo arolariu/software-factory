@@ -814,6 +814,30 @@ it('reports synced, stale, unavailable, and null freshness to the shell', async 
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'unavailable' }));
 });
 
+it('re-reads a syncing snapshot until automatic recovery completes', async () => {
+  const reportFreshness = vi.fn();
+  let reads = 0;
+  history.replaceState(null, '', '/connections/r.1/issues?state=open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (/\/runs\?/.test(url)) return new Response(null, { status: 503 });
+    if (url.endsWith('?state=open')) {
+      reads += 1;
+      return reads === 1
+        ? Response.json({ freshness: 'syncing', items: null, nextCursor: null, fetchedAt: null })
+        : Response.json({ ...snapshot([issue]), freshness: 'current' });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  app = mount(Workbench, { target, context: shellContext({ reportFreshness }) });
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'syncing' }));
+  await vi.waitFor(() => expect(reads).toBeGreaterThan(1), { timeout: 2_000 });
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({
+    kind: 'synced', at: '2026-11-26T22:00:00.000Z',
+  }));
+  expect(target.textContent).toContain(issue.title);
+});
+
 it('moves through issues with J and K, and Esc closes the open one', async () => {
   const second = { ...issue, key: '43', title: 'Index search' };
   browse('/connections/r.1/issues?state=open', (url) => {

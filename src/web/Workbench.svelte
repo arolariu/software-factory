@@ -48,9 +48,11 @@
   let syncing = $state(false);
   const detailVersion = requestVersion();
   const listVersion = requestVersion();
+  const syncPollMs = 1_000;
   const viewVersion = requestVersion();
   const origins: Record<string, string> = { mine: 'Mine', other: 'Others', factory: 'Factory', unknown: 'Unknown origin' };
   const lifetime = new AbortController();
+  let syncPoll: ReturnType<typeof setTimeout> | undefined;
   const shell = useShell();
   // The scoped repository's name; null under All, or while the shell can't name the scope.
   const scopeName = $derived(shell.scope === null ? null : shell.scopeName);
@@ -118,6 +120,14 @@
     if (cursor && result.items && snapshot?.items) {
       snapshot = { ...result, items: [...snapshot.items, ...result.items] } as Snapshot;
     } else snapshot = result;
+    if (!cursor && result.freshness === 'syncing' && listVersion.current(ticket)) {
+      clearTimeout(syncPoll);
+      syncPoll = setTimeout(() => {
+        if (selected?.id === repo.id && snapshot?.freshness === 'syncing' && listVersion.current(ticket)) {
+          void list(repo);
+        }
+      }, syncPollMs);
+    }
   }
 
   function clearAccess(error: unknown, repo?: Connection) {
@@ -215,7 +225,7 @@
       repos = (await read<ApiDto<'connections'>>('/api/connections')).items;
       selectView();
     });
-    return () => lifetime.abort();
+    return () => { clearTimeout(syncPoll); lifetime.abort(); };
   });
 
   async function readIssue(repo: Connection, key: string, cursor?: string) {

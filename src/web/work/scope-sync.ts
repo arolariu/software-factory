@@ -102,7 +102,8 @@ export async function loadScopedSnapshots<Item>(
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }
   const freshness: Freshness | null = latestFetched
-    ? (anyStale || failed.length > 0 ? { kind: 'stale', since: latestFetched } : { kind: 'synced', at: latestFetched })
+    ? syncing.length > 0 ? { kind: 'syncing' }
+      : (anyStale || failed.length > 0 ? { kind: 'stale', since: latestFetched } : { kind: 'synced', at: latestFetched })
     : failed.length > 0 ? { kind: 'unavailable' }
       : syncing.length > 0 ? { kind: 'syncing' } : null;
   return { entries, unsynced, syncing, failed, truncated, freshness };
