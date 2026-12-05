@@ -12,13 +12,37 @@ fail() {
 
 target=$1
 repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
-script_dir="$repo/scripts"
-manifest_tool="$script_dir/desktop-resource-manifest.mjs"
 node_version=24.22.3
 npm_version=12.2.3
 rust_toolchain=1.95.0
 revision=$(git -C "$repo" rev-parse --verify HEAD)
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'HEAD is not a full Git revision'
+
+packaging_inputs=(
+  .cargo
+  .containerignore
+  .gitattributes
+  .npmrc
+  package.json
+  package-lock.json
+  scripts
+  src
+  src-tauri
+  tsconfig.base.json
+  tsconfig.build.json
+  tsconfig.json
+  tsconfig.test.json
+  tsconfig.web.json
+  vite.config.ts
+)
+dirty_inputs=$(
+  git -C "$repo" status --short --untracked-files=no -- "${packaging_inputs[@]}"
+)
+[[ -z $dirty_inputs ]] || {
+  printf 'Desktop packaging failed: tracked packaging inputs are not clean at HEAD:\n%s\n' \
+    "$dirty_inputs" >&2
+  exit 1
+}
 
 unix_path() {
   if command -v cygpath >/dev/null 2>&1; then
@@ -33,8 +57,41 @@ parent=$(dirname -- "$output")
 [[ -d $parent ]] || fail 'The output parent must be an existing directory'
 parent=$(cd -- "$parent" && pwd -P)
 output="$parent/$(basename -- "$output")"
-[[ ! -e $output && ! -L $output ]] ||
-  fail 'The output directory must not already exist'
+
+commit_epoch=$(git -C "$repo" show -s --format=%ct "$revision")
+[[ $commit_epoch =~ ^[0-9]+$ ]] || fail 'Cannot determine the source commit timestamp'
+built_at=$(node -e \
+  'process.stdout.write(new Date(Number(process.argv[1]) * 1000).toISOString())' \
+  "$commit_epoch")
+
+scratch=$(mktemp -d "$repo/.factory-desktop-package.XXXXXX")
+build="$scratch/build"
+mkdir -- "$build"
+git -C "$repo" archive --format=tar "$revision" | tar -xf - -C "$build"
+manifest_tool="$build/scripts/desktop-resource-manifest.mjs"
+checker="$build/scripts/check-desktop-resources.sh"
+
+reservation_token=
+cleanup() {
+  local status=$?
+  trap - EXIT
+  if [[ -n ${reservation_token:-} ]]; then
+    node "$manifest_tool" cleanup-output \
+      --output "$output" \
+      --token "$reservation_token" || true
+  fi
+  chmod -R u+w "$scratch" 2>/dev/null || true
+  rm -rf -- "$scratch"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+reservation_token=$(
+  node "$manifest_tool" reserve-output --output "$output"
+)
 
 selected=$(
   node "$manifest_tool" target --target "$target" |
@@ -71,17 +128,7 @@ case "$target:$(uname -s):$(uname -m)" in
     ;;
 esac
 
-commit_epoch=$(git -C "$repo" show -s --format=%ct "$revision")
-[[ $commit_epoch =~ ^[0-9]+$ ]] || fail 'Cannot determine the source commit timestamp'
-built_at=$(node -e \
-  'process.stdout.write(new Date(Number(process.argv[1]) * 1000).toISOString())' \
-  "$commit_epoch")
-
-scratch=$(mktemp -d "$repo/.factory-desktop-package.XXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
 touch "$scratch/npm-user.npmrc"
-export NPM_CONFIG_USERCONFIG="$scratch/npm-user.npmrc"
-export npm_config_userconfig="$scratch/npm-user.npmrc"
 download="$scratch/$archive"
 node_url="https://nodejs.org/dist/v$node_version/$archive"
 curl --fail --location --retry 3 --show-error --silent "$node_url" --output "$download"
@@ -126,50 +173,52 @@ do
 done
 [[ -n $bundled_npm ]] || fail 'The downloaded Node archive does not contain npm'
 
-export NPM_CONFIG_CACHE="$scratch/npm-cache"
-export npm_config_cache="$scratch/npm-cache"
-"$packaged_node" "$bundled_npm" install --prefix "$scratch/tools" \
+run_clean() {
+  local cwd=$1
+  shift
+  node "$manifest_tool" run-clean \
+    --epoch "$commit_epoch" \
+    --revision "$revision" \
+    --built-at "$built_at" \
+    --scratch "$scratch" \
+    --build "$build" \
+    --target "$target" \
+    --cwd "$cwd" \
+    --npm-user-config "$scratch/npm-user.npmrc" \
+    --npm-cache "$scratch/npm-cache" \
+    -- "$@"
+}
+
+run_clean "$scratch" "$packaged_node" "$bundled_npm" install \
+  --prefix "$scratch/tools" \
   --no-package-lock --ignore-scripts --no-audit --no-fund "npm@$npm_version"
 npm_cli="$scratch/tools/node_modules/npm/bin/npm-cli.js"
 [[ $("$packaged_node" "$npm_cli" --version) == "$npm_version" ]] ||
   fail "The build did not resolve npm $npm_version"
 
-build="$scratch/build"
 stage="$scratch/runtime"
-mkdir -- "$build" "$stage"
-git -C "$repo" archive --format=tar "$revision" | tar -xf - -C "$build"
+mkdir -- "$stage"
 if [[ $bundle == msi ]]; then
-  node "$build/scripts/desktop-resource-manifest.mjs" prepare-wix-template \
+  node "$manifest_tool" prepare-wix-template \
     --input "$build/src-tauri/app/windows/msi-per-user.wxs" \
     --product-code "$msi_product_code" \
     --package-code "$msi_package_code"
 fi
+node "$manifest_tool" normalize-mtimes \
+  --root "$build" \
+  --epoch "$commit_epoch"
 
-export RUSTUP_TOOLCHAIN=$rust_toolchain
-export SOURCE_DATE_EPOCH=$commit_epoch
-export TZ=UTC
-export CARGO_INCREMENTAL=0
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$scratch=/factory-build --remap-path-prefix=$build=/factory-source"
-if [[ $target == x86_64-pc-windows-msvc ]]; then
-  export RUSTFLAGS="$RUSTFLAGS -C link-arg=/Brepro"
-fi
-[[ $(rustc --version) =~ ^rustc\ 1\.95\.0\  ]] ||
+[[ $(run_clean "$build" rustc --version) =~ ^rustc\ 1\.95\.0\  ]] ||
   fail "The build requires Rust $rust_toolchain"
-[[ $(rustup target list --installed | grep -Fx "$target") == "$target" ]] ||
+[[ $(run_clean "$build" rustup target list --installed | grep -Fx "$target") == "$target" ]] ||
   fail "Rust target $target is not installed"
 
 (
   cd "$build"
-  BUILD_REVISION="$revision" \
-  BUILD_TIMESTAMP="$built_at" \
-  BUILD_RUN_URL="${BUILD_RUN_URL:-}" \
-    "$packaged_node" "$npm_cli" ci \
-      --include=dev --include=optional --ignore-scripts --strict-peer-deps \
-      --no-audit --no-fund
-  BUILD_REVISION="$revision" \
-  BUILD_TIMESTAMP="$built_at" \
-  BUILD_RUN_URL="${BUILD_RUN_URL:-}" \
-    "$packaged_node" "$npm_cli" run build
+  run_clean "$build" "$packaged_node" "$npm_cli" ci \
+    --include=dev --include=optional --ignore-scripts --strict-peer-deps \
+    --no-audit --no-fund
+  run_clean "$build" "$packaged_node" "$npm_cli" run build
 
   rm -f -- \
     dist/server/identity/copilot-access.js \
@@ -182,11 +231,10 @@ fi
 
   cp -R -- dist "$stage/"
   cp -- package.json package-lock.json "$stage/"
-  cd "$stage"
-  "$packaged_node" "$npm_cli" ci \
+  run_clean "$stage" "$packaged_node" "$npm_cli" ci \
     --omit=dev --include=optional --ignore-scripts --strict-peer-deps \
     --no-audit --no-fund
-  rm -f -- package-lock.json node_modules/.package-lock.json
+  rm -f -- "$stage/package-lock.json" "$stage/node_modules/.package-lock.json"
 )
 
 find "$stage/node_modules" -depth -type d -name .bin -exec rm -rf -- {} +
@@ -214,8 +262,7 @@ cp -- "$node_home/LICENSE" "$stage/licenses/node/LICENSE"
 node "$manifest_tool" collect-licenses --root "$stage"
 
 (
-  cd "$build"
-  cargo build --locked \
+  run_clean "$build" cargo build --locked \
     --manifest-path src-tauri/Cargo.toml \
     --release --target "$target" \
     --bin factory-desktop-guardian
@@ -234,19 +281,26 @@ node "$manifest_tool" create \
   --root "$stage" \
   --target "$target" \
   --revision "$revision" \
-  --built-at "$built_at"
+  --built-at "$built_at" \
+  --lock "$build/package-lock.json"
 node "$manifest_tool" normalize-mtimes \
   --root "$stage" \
   --epoch "$commit_epoch"
-bash "$build/scripts/check-desktop-resources.sh" "$stage" "$target" "$revision"
+bash "$checker" "$stage" "$target" "$revision"
 
 rm -rf -- "$build/src-tauri/target/desktop-resources"
 mkdir -p -- "$build/src-tauri/target"
 mv -- "$stage" "$build/src-tauri/target/desktop-resources"
+resources="$build/src-tauri/target/desktop-resources"
+node "$manifest_tool" freeze-stage --root "$resources"
+bash "$checker" "$resources" "$target" "$revision"
+resources_fingerprint=$(
+  node "$manifest_tool" stage-fingerprint --root "$resources"
+)
 generated_windows_config=
 if [[ $bundle == msi ]]; then
   node "$manifest_tool" wix-resources \
-    --root "$build/src-tauri/target/desktop-resources" \
+    --root "$resources" \
     --output "$build/src-tauri/app/windows/msi-resources.wxs"
   generated_windows_config="$build/src-tauri/app/tauri.windows.resources.conf.json"
   cat > "$generated_windows_config" <<'JSON'
@@ -286,8 +340,7 @@ if [[ -n $generated_windows_config ]]; then
 fi
 
 (
-  cd "$build"
-  "$packaged_node" node_modules/@tauri-apps/cli/tauri.js build \
+  run_clean "$build" "$packaged_node" node_modules/@tauri-apps/cli/tauri.js build \
     "${tauri_config_args[@]}" \
     --target "$target" \
     --ci \
@@ -299,10 +352,13 @@ if [[ $bundle == msi ]]; then tauri_executable+=.exe; fi
 node "$manifest_tool" normalize-mtimes \
   --root "$tauri_executable" \
   --epoch "$commit_epoch"
+bash "$checker" "$resources" "$target" "$revision"
+node "$manifest_tool" verify-stage \
+  --root "$resources" \
+  --fingerprint "$resources_fingerprint"
 
 (
-  cd "$build"
-  "$packaged_node" node_modules/@tauri-apps/cli/tauri.js bundle \
+  run_clean "$build" "$packaged_node" node_modules/@tauri-apps/cli/tauri.js bundle \
     "${tauri_config_args[@]}" \
     --target "$target" \
     --bundles "$bundle" \
@@ -310,6 +366,10 @@ node "$manifest_tool" normalize-mtimes \
     --no-sign \
     --no-binary-patching
 )
+bash "$checker" "$resources" "$target" "$revision"
+node "$manifest_tool" verify-stage \
+  --root "$resources" \
+  --fingerprint "$resources_fingerprint"
 
 bundle_directory="$build/src-tauri/target/$target/release/bundle/$bundle"
 package_count=$(
@@ -342,17 +402,18 @@ VBScript
     "$(cygpath -w "$normalize_summary")" \
     "$(cygpath -w "$package")" \
     "$commit_epoch"
-  node "$build/scripts/desktop-resource-manifest.mjs" normalize-msi-compound \
-    --input "$package" \
-    --epoch "$commit_epoch"
 fi
+node "$manifest_tool" normalize-bundle \
+  --input "$package" \
+  --format "$bundle" \
+  --epoch "$commit_epoch"
 
 package_output="$scratch/output"
 mkdir -- "$package_output"
 cp -- "$package" "$package_output/$package_name"
-cp -- "$build/src-tauri/target/desktop-resources/runtime-manifest.json" "$package_output/"
-cp -- "$build/src-tauri/target/desktop-resources/resources.paths" "$package_output/"
-cp -- "$build/src-tauri/target/desktop-resources/resources.sha256" "$package_output/"
+cp -- "$resources/runtime-manifest.json" "$package_output/"
+cp -- "$resources/resources.paths" "$package_output/"
+cp -- "$resources/resources.sha256" "$package_output/"
 package_sha256=$(sha256_file "$package_output/$package_name")
 printf '%s  %s\n' "$package_sha256" "$package_name" > "$package_output/package.sha256"
 
@@ -370,8 +431,9 @@ node --input-type=module - \
   "$copilot_package" \
   "$msi_product_code" \
   "$msi_package_code" \
-  "$build/src-tauri/target/desktop-resources/runtime-manifest.json" \
-  "$build/src-tauri/target/desktop-resources/resources.sha256" <<'NODE'
+  "$resources/runtime-manifest.json" \
+  "$resources/resources.sha256" \
+  "$resources_fingerprint" <<'NODE'
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 const [
@@ -390,6 +452,7 @@ const [
   msiPackageCode,
   runtimeManifestPath,
   resourcesSha256Path,
+  resourcesFingerprint,
 ] = process.argv.slice(2);
 const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const runtimeManifest = JSON.parse(readFileSync(runtimeManifestPath, 'utf8'));
@@ -411,6 +474,7 @@ const evidence = {
   runtime: {
     manifestSha256: digest(runtimeManifestPath),
     resourcesSha256: digest(resourcesSha256Path),
+    stageFingerprint: resourcesFingerprint,
     sqlitePrebuild,
     copilotPackage,
     msiProductCode: msiProductCode === 'null' ? null : msiProductCode,
@@ -431,7 +495,10 @@ const evidence = {
 writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
 NODE
 
-mv -- "$package_output" "$output"
-[[ ! -e $package_output ]] || fail 'Packaging did not publish the output directory'
+node "$manifest_tool" publish-output \
+  --source "$package_output" \
+  --output "$output" \
+  --token "$reservation_token"
+reservation_token=
 printf 'Built %s production package for %s in %s (%s)\n' \
   "$bundle" "$revision" "$output" "$package_sha256"

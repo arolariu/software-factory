@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
+  constants as fsConstants,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -9,7 +11,9 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmdirSync,
   statSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -22,10 +26,13 @@ const defaultTargetsPath = path.join(scriptDirectory, 'desktop-targets.json');
 const nodeVersion = '24.22.3';
 const nodeVersionOutput = `v${nodeVersion}`;
 const sdkVersion = '1.0.34';
+const sqliteVersion = '13.2.0';
+const guardianVersion = '0.1.0';
 const maximumResourceBytes = 256 * 1024 * 1024;
 const sha256Pattern = /^[0-9a-f]{64}$/;
 const revisionPattern = /^[0-9a-f]{40}$/;
 const timestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const outputReservationFile = '.factory-desktop-package-reservation';
 
 const targetDefinitions = new Map([
   [
@@ -33,6 +40,8 @@ const targetDefinitions = new Map([
     {
       platform: 'linux',
       arch: 'x64',
+      binaryFormat: 'elf',
+      binaryMachine: 62,
       guardian: 'factory-desktop-guardian',
       archive: 'node-v24.22.3-linux-x64.tar.xz',
       sha256: '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb',
@@ -53,6 +62,8 @@ const targetDefinitions = new Map([
     {
       platform: 'win32',
       arch: 'x64',
+      binaryFormat: 'pe',
+      binaryMachine: 0x8664,
       guardian: 'factory-desktop-guardian.exe',
       archive: 'node-v24.22.3-win-x64.zip',
       sha256: 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f',
@@ -75,6 +86,8 @@ const targetDefinitions = new Map([
     {
       platform: 'darwin',
       arch: 'arm64',
+      binaryFormat: 'mach-o',
+      binaryMachine: 0x0100000c,
       guardian: 'factory-desktop-guardian',
       archive: 'node-v24.22.3-darwin-arm64.tar.gz',
       sha256: 'ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd',
@@ -248,9 +261,60 @@ function stableTreeDigest(root, prefix) {
   return hash.digest('hex');
 }
 
-const forbiddenFile = /(?:^|\/)(?:\.env(?:\..*)?|\.npmrc|\.package-lock\.json|npm-debug\.log(?:\..*)?|Thumbs\.db|\.DS_Store)$/i;
-const forbiddenSuffix = /\.(?:map|sqlite(?:-(?:wal|shm))?|db(?:-(?:wal|shm))?|key|pem|pfx|p12|p8|der|cer|crt|jks|keystore|snk|sig|asc|orig|rej)$/i;
-const developmentFile = /(?:^|\/)(?:\.cache|\.github|\.git|coverage|__tests__|tests?|fixtures?|benchmarks?)(?:\/|$)|(?:^|\/)[^/]+\.(?:test|spec)\.[^/]+$/i;
+const forbiddenDirectoryNames = new Set([
+  '.cache',
+  '.direnv',
+  '.git',
+  '.github',
+  '.gnupg',
+  '.idea',
+  '.ssh',
+  '.vscode',
+  '__tests__',
+  'benchmark',
+  'benchmarks',
+  'certificate',
+  'certificates',
+  'credential',
+  'credentials',
+  'coverage',
+  'fixture',
+  'fixtures',
+  'key',
+  'keys',
+  'proof',
+  'proofs',
+  'secret',
+  'secrets',
+  'signing',
+  'test',
+  'tests',
+]);
+const forbiddenFileNames = new Set([
+  '.authinfo',
+  '.dockercfg',
+  '.env',
+  '.envrc',
+  '.git-credentials',
+  '.netrc',
+  '.npmrc',
+  '.pypirc',
+  '.yarnrc',
+  '.yarnrc.yml',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+  'id_rsa',
+  'npm-debug.log',
+  'credentials.json',
+  'secrets.json',
+  'secrets.yaml',
+  'secrets.yml',
+  'thumbs.db',
+  '.ds_store',
+]);
+const forbiddenSuffix = /(?:\.(?:map|sqlite3?(?:-(?:wal|shm|journal))?|db(?:-(?:wal|shm|journal))?|key|pem|pfx|p12|p8|pvk|spk|spc|der|cer|crt|csr|jks|keystore|snk|sig|sign|asc|gpg|pgp|age|mobileprovision|provisionprofile|entitlements|p7b|p7c|p7m|p7s|orig|rej|bak|backup|swp)|\.package-lock\.json)$/i;
+const developmentFile = /(?:^|\/)[^/]+\.(?:test|spec)\.[^/]+$/i;
 const executableExtension = /\.(?:exe|com|cmd|bat|ps1)$/i;
 
 function validateForbidden(root, tree) {
@@ -267,13 +331,24 @@ function validateForbidden(root, tree) {
     if (!nonEmptyDirectories.has(directory)) {
       fail(`empty resource directory ${directory}`);
     }
+    if (normalized(directory).split('/').some(
+      (part) => forbiddenDirectoryNames.has(part.toLowerCase()),
+    )) {
+      fail(`forbidden resource ${normalized(directory)}`);
+    }
   }
   for (const file of tree.files) {
     const relative = normalized(file.relative);
+    const parts = relative.split('/');
+    const name = parts.at(-1).toLowerCase();
     if (
-      forbiddenFile.test(relative)
+      /^\.env(?:rc)?(?:\.|$)/i.test(name)
+      || forbiddenFileNames.has(name)
       || forbiddenSuffix.test(relative)
       || developmentFile.test(relative)
+      || parts.slice(0, -1).some((part) => (
+        forbiddenDirectoryNames.has(part.toLowerCase())
+      ))
       || /(?:^|\/)(?:proof-steps|prove-team-runs|copilot-cloud-trial|copilot-portal-trial)\.[^/]+$/i.test(relative)
     ) {
       fail(`forbidden resource ${relative}`);
@@ -284,7 +359,6 @@ function validateForbidden(root, tree) {
     if (
       relative.includes('/node_modules/.bin/')
       || relative.includes('/node_modules/.cache/')
-      || relative.includes('/signing/')
     ) {
       fail(`forbidden resource ${relative}`);
     }
@@ -318,27 +392,40 @@ function enumeratePackages(root) {
   const visitModules = (modules, prefix) => {
     if (!existsSync(modules)) return;
     for (const entry of sorted(readdirSync(modules))) {
+      const full = path.join(modules, entry);
+      const relative = normalized(path.join(prefix, entry));
+      const metadata = lstatSync(full);
       if (entry.startsWith('.')) {
         if (entry === '.bin' || entry === '.cache') {
-          fail(`development dependency metadata ${normalized(path.join(prefix, entry))}`);
+          fail(`development dependency metadata ${relative}`);
         }
-        continue;
+        fail(`unowned node_modules entry ${relative}`);
+      }
+      if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+        fail(`unowned node_modules entry ${relative}`);
       }
       if (entry.startsWith('@')) {
-        const scope = path.join(modules, entry);
-        if (!statSync(scope).isDirectory()) continue;
+        const scope = full;
         for (const name of sorted(readdirSync(scope))) {
           visitPackage(path.join(scope, name), `${prefix}/${entry}/${name}`);
         }
+        if (readdirSync(scope).length === 0) fail(`unowned node_modules scope ${relative}`);
         continue;
       }
-      visitPackage(path.join(modules, entry), `${prefix}/${entry}`);
+      visitPackage(full, `${prefix}/${entry}`);
     }
   };
   const visitPackage = (directory, prefix) => {
-    if (!existsSync(directory) || !statSync(directory).isDirectory()) return;
+    if (!existsSync(directory) || !lstatSync(directory).isDirectory()) {
+      fail(`unowned node_modules entry ${normalized(prefix)}`);
+    }
     const packageFile = path.join(directory, 'package.json');
-    if (!existsSync(packageFile)) return;
+    if (!existsSync(packageFile)) {
+      fail(`unowned node_modules entry ${normalized(prefix)}`);
+    }
+    if (!lstatSync(packageFile).isFile()) {
+      fail(`unowned node_modules entry ${normalized(prefix)}`);
+    }
     const metadata = parsePackageJson(packageFile, prefix);
     packages.push({
       path: prefix.replace(/^\/+/, ''),
@@ -355,20 +442,178 @@ function enumeratePackages(root) {
   );
 }
 
-function dependencyDirectory(root, fromDirectory, dependency) {
-  let directory = fromDirectory;
-  while (directory.startsWith(root)) {
-    const candidate = path.join(directory, 'node_modules', packageNamePath(dependency));
-    if (existsSync(path.join(candidate, 'package.json'))) return candidate;
-    const parent = path.dirname(directory);
-    if (parent === directory) break;
-    directory = parent;
+function lockPackageName(packagePath, metadata) {
+  const segments = packagePath.split('/');
+  const moduleIndex = segments.lastIndexOf('node_modules');
+  if (moduleIndex < 0 || moduleIndex + 1 >= segments.length) {
+    fail(`Invalid package-lock package path ${packagePath}`);
   }
-  const top = path.join(root, 'node_modules', packageNamePath(dependency));
-  return existsSync(path.join(top, 'package.json')) ? top : null;
+  const first = segments[moduleIndex + 1];
+  const name = first.startsWith('@')
+    ? `${first}/${segments[moduleIndex + 2] ?? ''}`
+    : first;
+  if (!name || name.endsWith('/')) fail(`Invalid package-lock package path ${packagePath}`);
+  if (metadata.name !== undefined && metadata.name !== name) {
+    fail(`package-lock name mismatch for ${packagePath}`);
+  }
+  return name;
 }
 
-function validateProductionPackages(root) {
+function compareJsonObjects(actual, expected, context) {
+  const actualKeys = sorted(Object.keys(actual ?? {}));
+  const expectedKeys = sorted(Object.keys(expected ?? {}));
+  if (
+    JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys)
+    || actualKeys.some((key) => actual[key] !== expected[key])
+  ) {
+    fail(`${context} does not match the root package.json`);
+  }
+}
+
+function parentLockPackage(packagePath) {
+  const segments = packagePath.split('/');
+  const moduleIndex = segments.lastIndexOf('node_modules');
+  if (moduleIndex <= 0) return '';
+  return segments.slice(0, moduleIndex).join('/');
+}
+
+function resolveLockPackage(packages, fromPackage, name) {
+  let current = fromPackage;
+  for (;;) {
+    const candidate = `${current ? `${current}/` : ''}node_modules/${name}`;
+    if (Object.hasOwn(packages, candidate)) return candidate;
+    if (!current) return null;
+    current = parentLockPackage(current);
+  }
+}
+
+function supportsTarget(metadata, definition) {
+  for (const [field, actual] of [['os', definition.platform], ['cpu', definition.arch]]) {
+    const values = metadata[field];
+    if (values === undefined) continue;
+    if (!Array.isArray(values) || values.some((value) => typeof value !== 'string')) {
+      fail(`package-lock ${field} values are invalid`);
+    }
+    const positives = values.filter((value) => !value.startsWith('!'));
+    const negatives = values.filter((value) => value.startsWith('!'))
+      .map((value) => value.slice(1));
+    if (
+      (positives.length > 0 && !positives.includes(actual))
+      || negatives.includes(actual)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function productionInventoryFromLock(lockFile, rootPackage, definition) {
+  let lock;
+  try {
+    lock = JSON.parse(readFileSync(lockFile, 'utf8'));
+  } catch (error) {
+    fail(`Cannot read production package lock: ${error.message}`);
+  }
+  if (
+    lock?.lockfileVersion !== 3
+    || !lock.packages
+    || typeof lock.packages !== 'object'
+    || Array.isArray(lock.packages)
+    || !lock.packages['']
+  ) {
+    fail('Production package lock is not npm lockfile v3');
+  }
+  const rootLock = lock.packages[''];
+  compareJsonObjects(
+    rootLock.dependencies,
+    rootPackage.dependencies,
+    'package-lock production dependencies',
+  );
+  if (rootLock.name !== rootPackage.name || rootLock.version !== rootPackage.version) {
+    fail('package-lock root package metadata does not match package.json');
+  }
+  const inventory = new Map();
+  const pending = [];
+  const enqueue = (fromPackage, dependency, optional = false) => {
+    const packagePath = resolveLockPackage(lock.packages, fromPackage, dependency);
+    if (!packagePath) {
+      if (!optional) fail(`package-lock is missing production dependency ${dependency}`);
+      return;
+    }
+    const metadata = lock.packages[packagePath];
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+      fail(`package-lock package is invalid at ${packagePath}`);
+    }
+    if (!supportsTarget(metadata, definition)) {
+      if (!optional) {
+        fail(`required production dependency ${dependency} does not support the target`);
+      }
+      return;
+    }
+    if (metadata.link) fail(`package-lock links are forbidden at ${packagePath}`);
+    if (typeof metadata.version !== 'string' || metadata.version.length === 0) {
+      fail(`package-lock version is missing for ${packagePath}`);
+    }
+    pending.push(packagePath);
+  };
+  for (const dependency of Object.keys(rootLock.dependencies ?? {})) {
+    enqueue('', dependency);
+  }
+  while (pending.length > 0) {
+    const packagePath = pending.pop();
+    if (inventory.has(packagePath)) continue;
+    const metadata = lock.packages[packagePath];
+    inventory.set(packagePath, {
+      path: packagePath,
+      name: lockPackageName(packagePath, metadata),
+      version: metadata.version,
+    });
+    for (const dependency of Object.keys(metadata.dependencies ?? {})) {
+      enqueue(packagePath, dependency);
+    }
+    for (const dependency of Object.keys(metadata.optionalDependencies ?? {})) {
+      enqueue(packagePath, dependency, true);
+    }
+    for (const [dependency] of Object.entries(metadata.peerDependencies ?? {})) {
+      enqueue(
+        packagePath,
+        dependency,
+        metadata.peerDependenciesMeta?.[dependency]?.optional === true,
+      );
+    }
+  }
+  return sorted(inventory.values().map((item) => item.path)).map(
+    (packagePath) => inventory.get(packagePath),
+  );
+}
+
+function parseManifestInventory(value) {
+  if (!Array.isArray(value)) fail('Runtime production package inventory is invalid');
+  const seen = new Set();
+  const inventory = value.map((item) => {
+    if (
+      !item
+      || typeof item !== 'object'
+      || typeof item.path !== 'string'
+      || typeof item.name !== 'string'
+      || typeof item.version !== 'string'
+      || !item.path.startsWith('node_modules/')
+      || seen.has(item.path)
+    ) {
+      fail('Runtime production package inventory is invalid');
+    }
+    seen.add(item.path);
+    return { path: item.path, name: item.name, version: item.version };
+  });
+  if (JSON.stringify(inventory) !== JSON.stringify(sorted(inventory.map((item) => item.path)).map(
+    (packagePath) => inventory.find((item) => item.path === packagePath),
+  ))) {
+    fail('Runtime production package inventory is not canonical');
+  }
+  return inventory;
+}
+
+function validateProductionPackages(root, authoritativeInventory) {
   const packageJson = parsePackageJson(
     path.join(root, 'package.json'),
     'package.json',
@@ -382,77 +627,35 @@ function validateProductionPackages(root) {
     fail('Root production dependencies are invalid');
   }
   const packages = enumeratePackages(root);
-  const topLevelPaths = new Set(
-    packages.filter((item) => item.path.split('/node_modules/').length === 1)
-      .map((item) => item.path),
+  const expected = new Map(
+    authoritativeInventory.map((item) => [item.path, item]),
   );
-
-  for (const [name] of Object.entries(dependencies)) {
-    const expectedPath = `node_modules/${name}`;
-    if (!topLevelPaths.has(expectedPath)) {
-      fail(`Missing production dependency ${name}`);
-    }
-  }
-  for (const item of [{ directory: root, metadata: packageJson, path: '.' }, ...packages]) {
-    for (const [name] of Object.entries(item.metadata.dependencies ?? {})) {
-      if (!dependencyDirectory(root, item.directory, name)) {
-        fail(`Missing production dependency ${name} required by ${item.name ?? 'root'}`);
+  const installed = new Map(packages.map((item) => [item.path, item]));
+  for (const item of packages) {
+    const lockItem = expected.get(item.path);
+    if (!lockItem) {
+      if (Object.hasOwn(packageJson.devDependencies ?? {}, item.name)) {
+        fail(`development dependency ${item.name}`);
       }
+      fail(`unowned node_modules entry ${item.path}`);
     }
-    for (const [name] of Object.entries(item.metadata.optionalDependencies ?? {})) {
-      const installed = dependencyDirectory(root, item.directory, name);
-      if (!installed) continue;
+    if (item.name !== lockItem.name) {
+      fail(
+        `installed package name mismatch at ${item.path}: expected ${lockItem.name}, found ${item.name}`,
+      );
     }
-    for (const [name] of Object.entries(item.metadata.peerDependencies ?? {})) {
-      if (item.metadata.peerDependenciesMeta?.[name]?.optional) continue;
-      if (!dependencyDirectory(root, item.directory, name)) {
-        fail(`Missing production peer dependency ${name} required by ${item.name ?? 'root'}`);
-      }
-    }
-  }
-  const byDirectory = new Map(
-    packages.map((item) => [path.resolve(item.directory), item]),
-  );
-  const reachable = new Set();
-  const pending = [];
-  const enqueueDependency = (fromDirectory, name, optional = false) => {
-    const directory = dependencyDirectory(root, fromDirectory, name);
-    if (!directory) {
-      if (!optional) fail(`Missing production dependency ${name}`);
-      return;
-    }
-    const item = byDirectory.get(path.resolve(directory));
-    if (!item) fail(`Production dependency ${name} is outside the inventory`);
-    pending.push(item);
-  };
-  for (const name of Object.keys(dependencies)) {
-    enqueueDependency(root, name);
-  }
-  while (pending.length > 0) {
-    const item = pending.pop();
-    if (reachable.has(item.path)) continue;
-    reachable.add(item.path);
-    for (const name of Object.keys(item.metadata.dependencies ?? {})) {
-      enqueueDependency(item.directory, name);
-    }
-    for (const name of Object.keys(item.metadata.optionalDependencies ?? {})) {
-      enqueueDependency(item.directory, name, true);
-    }
-    for (const name of Object.keys(item.metadata.peerDependencies ?? {})) {
-      enqueueDependency(
-        item.directory,
-        name,
-        item.metadata.peerDependenciesMeta?.[name]?.optional === true,
+    if (item.version !== lockItem.version) {
+      fail(
+        `installed package version mismatch for ${item.name}: expected ${lockItem.version}, found ${item.version}`,
       );
     }
   }
-  const unreachable = packages.find((item) => !reachable.has(item.path));
-  if (unreachable) fail(`development dependency ${unreachable.name}`);
-  return packages.map(({ path: packagePath, name, version }) => ({
-    path: packagePath,
-    name,
-    version,
-  }));
+  for (const lockItem of authoritativeInventory) {
+    if (!installed.has(lockItem.path)) {
+      fail(`Missing production dependency ${lockItem.name} at ${lockItem.path}`);
+    }
+  }
+  return authoritativeInventory;
 }
 
 function collectLicenses(options) {
@@ -493,7 +696,7 @@ function architectureOf(buffer) {
     ) {
       const machine = buffer.readUInt16LE(peOffset + 4);
       const architecture = machine === 0x8664 ? 'x64' : machine === 0xaa64 ? 'arm64' : `pe-${machine.toString(16)}`;
-      return { format: 'pe', architecture, executable: true };
+      return { format: 'pe', machine, architecture, executable: true };
     }
   }
   if (buffer.length >= 20 && buffer.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) {
@@ -517,6 +720,7 @@ function architectureOf(buffer) {
     }
     return {
       format: 'elf',
+      machine,
       architecture: machine === 62 ? 'x64' : machine === 183 ? 'arm64' : `elf-${machine}`,
       executable,
     };
@@ -529,6 +733,7 @@ function architectureOf(buffer) {
       const type = little ? buffer.readUInt32LE(12) : buffer.readUInt32BE(12);
       return {
         format: 'mach-o',
+        machine: cpu,
         architecture: (cpu === 0x0100000c || cpu === 0x0c000001)
           ? 'arm64'
           : (cpu === 0x01000007 || cpu === 0x07000001)
@@ -578,6 +783,16 @@ function requireNativeArchitecture(full, relative, definition, executable = fals
   if (!inspected || inspected.format === 'script') {
     fail(`Invalid ${executable ? 'executable' : 'native module'} ${relative}`);
   }
+  if (inspected.format !== definition.binaryFormat) {
+    fail(
+      `binary format mismatch in ${relative}: expected ${definition.binaryFormat}, got ${inspected.format}`,
+    );
+  }
+  if (inspected.machine !== definition.binaryMachine) {
+    fail(
+      `binary machine mismatch in ${relative}: expected ${definition.binaryMachine}, got ${inspected.machine}`,
+    );
+  }
   if (inspected.architecture !== definition.arch) {
     fail(`Architecture mismatch in ${relative}: ${inspected.architecture}`);
   }
@@ -617,10 +832,30 @@ function validateGuardian(root, definition) {
     fail(`Missing factory-desktop-guardian executable ${relative}`);
   }
   requireNativeArchitecture(guardian, relative, definition, true);
+  const probe = spawnSync(guardian, ['--version'], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  const actual = `${probe.stdout ?? ''}`.trim();
+  const expected = `factory-desktop-guardian ${guardianVersion}`;
+  if (probe.error || probe.status !== 0 || actual !== expected) {
+    fail(
+      `factory-desktop-guardian version is ${actual || probe.error?.message || `exit ${probe.status}`}; expected ${expected}`,
+    );
+  }
   return fileSha256(guardian);
 }
 
 function validateSqlite(root, definition) {
+  const metadata = parsePackageJson(
+    path.join(root, 'node_modules', 'better-sqlite3', 'package.json'),
+    'better-sqlite3',
+  );
+  if (metadata.name !== 'better-sqlite3' || metadata.version !== sqliteVersion) {
+    fail(
+      `better-sqlite3 package version must be ${sqliteVersion} (found ${metadata.name}@${metadata.version})`,
+    );
+  }
   const prebuilds = path.join(root, 'node_modules', 'better-sqlite3', 'prebuilds');
   if (!existsSync(prebuilds) || !statSync(prebuilds).isDirectory()) {
     fail('Missing better-sqlite3 prebuild directory');
@@ -686,13 +921,7 @@ function validateCopilot(root, definition) {
 function validateNativeModules(root, tree, definition) {
   for (const file of tree.files) {
     if (!/\.(?:node|dll|dylib|so(?:\.\d+)*)$/i.test(file.relative)) continue;
-    const inspected = inspectExecutable(file.full, normalized(file.relative));
-    if (!inspected || inspected.format === 'script') {
-      fail(`Invalid native module ${normalized(file.relative)}`);
-    }
-    if (inspected.architecture !== definition.arch) {
-      fail(`Architecture mismatch in ${normalized(file.relative)}: ${inspected.architecture}`);
-    }
+    requireNativeArchitecture(file.full, normalized(file.relative), definition);
   }
   const packageScope = path.join(root, 'node_modules', '@koromix');
   if (existsSync(packageScope)) {
@@ -773,17 +1002,46 @@ function scanSecrets(root, tree) {
     /\bAIza[0-9A-Za-z_-]{30,}\b/,
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   ];
+  const genericAssignment = /\b(client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["']?\s*(?::|=)\s*(?:"([^"\r\n]{12,})"|'([^'\r\n]{12,})'|([A-Za-z0-9+/=_.:@%?&$#!;,\\-]{12,}))/gi;
+  const connectionSecret = /(?:DefaultEndpointsProtocol|AccountName|EndpointSuffix|Server|Data Source|Endpoint)\s*=[^;\r\n]*;[\s\S]{0,512}?(?:AccountKey|SharedAccessKey|Password)\s*=\s*([A-Za-z0-9+/=_.:@%?&$#!-]{8,})/gi;
+  const placeholder = /^(?:changeme|placeholder|redacted|replace[-_ ]?me|not[-_ ]?a[-_ ]?(?:real[-_ ]?)?secret|your[-_ ]|example|sample|dummy|test[-_ ]|process\.env(?:\.|\[)|import\.meta\.env|undefined|null|\$\{|<[^>]+>)|\s(?:for|if|when|the|a|an)\s/i;
+  const scanText = (text, relative) => {
+    if (credentialPatterns.some((pattern) => pattern.test(text))) {
+      fail(`credential-like content in ${relative}`);
+    }
+    genericAssignment.lastIndex = 0;
+    for (;;) {
+      const match = genericAssignment.exec(text);
+      if (!match) break;
+      const value = (match[2] ?? match[3] ?? match[4]).trim();
+      const key = match[1].replaceAll(/[^a-z]/gi, '').toLowerCase();
+      if (
+        (!/\s/.test(value) || key.includes('connection'))
+        && !placeholder.test(value)
+        && value.length >= 12
+      ) {
+        fail(`credential-like content in ${relative}`);
+      }
+    }
+    connectionSecret.lastIndex = 0;
+    if (connectionSecret.test(text)) {
+      fail(`credential-like content in ${relative}`);
+    }
+  };
+  const utf16 = [
+    new TextDecoder('utf-16le', { fatal: false }),
+    new TextDecoder('utf-16be', { fatal: false }),
+  ];
   for (const file of tree.files) {
     const bytes = readFileSync(file.full);
-    if (bytes.includes(0)) continue;
-    let text;
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    } catch {
-      continue;
-    }
-    if (credentialPatterns.some((pattern) => pattern.test(text))) {
-      fail(`credential-like content in ${normalized(file.relative)}`);
+    const relative = normalized(file.relative);
+    const representations = new Set([
+      bytes.toString('utf8'),
+      bytes.toString('latin1'),
+      ...utf16.map((decoder) => decoder.decode(bytes)),
+    ]);
+    for (const text of representations) {
+      scanText(text, relative);
     }
   }
 }
@@ -798,15 +1056,22 @@ function expectedExecutables(definition) {
   ]);
 }
 
-function validateInvariants(root, definition, revision, builtAt) {
+function validateInvariants(
+  root,
+  definition,
+  revision,
+  builtAt,
+  productionInventory,
+  productionLockSha256,
+) {
   const tree = walk(root);
   validateForbidden(root, tree);
   const copilotSha256 = validateCopilot(root, definition);
-  const productionPackages = validateProductionPackages(root);
+  const sqlite = validateSqlite(root, definition);
+  const productionPackages = validateProductionPackages(root, productionInventory);
   validateDist(root, revision, builtAt);
   const nodeSha256 = validateNode(root, definition);
   const guardianSha256 = validateGuardian(root, definition);
-  const sqlite = validateSqlite(root, definition);
   validateNativeModules(root, tree, definition);
   validateLicenses(root, productionPackages);
   const actualExecutables = executablePaths(tree);
@@ -821,6 +1086,7 @@ function validateInvariants(root, definition, revision, builtAt) {
   return {
     tree,
     productionPackages,
+    productionLockSha256,
     components: {
       nodeSha256,
       guardianSha256,
@@ -862,13 +1128,15 @@ function writeManifest(root, target, definition, revision, builtAt, invariants) 
     npm: {
       version: '12.2.3',
     },
+    productionLockSha256: invariants.productionLockSha256,
     guardian: {
       executable: definition.guardian,
+      version: guardianVersion,
       sha256: invariants.components.guardianSha256,
     },
     sqlite: {
       package: 'better-sqlite3',
-      version: '13.2.0',
+      version: sqliteVersion,
       prebuild: invariants.components.sqlite.relative,
       sha256: invariants.components.sqlite.sha256,
     },
@@ -958,13 +1226,15 @@ function validateRuntimeManifest(root, target, definition, revision, builtAt, in
       sha256: invariants.components.nodeSha256,
     },
     npm: { version: '12.2.3' },
+    productionLockSha256: invariants.productionLockSha256,
     guardian: {
       executable: definition.guardian,
+      version: guardianVersion,
       sha256: invariants.components.guardianSha256,
     },
     sqlite: {
       package: 'better-sqlite3',
-      version: '13.2.0',
+      version: sqliteVersion,
       prebuild: invariants.components.sqlite.relative,
       sha256: invariants.components.sqlite.sha256,
     },
@@ -1008,8 +1278,8 @@ function validateResourceMetadata(root, tree) {
 function create(options) {
   assertOnlyOptions(
     options,
-    new Set(['root', 'target', 'revision', 'built-at', 'targets']),
-    ['root', 'target', 'revision', 'built-at'],
+    new Set(['root', 'target', 'revision', 'built-at', 'lock', 'targets']),
+    ['root', 'target', 'revision', 'built-at', 'lock'],
   );
   const root = assertRoot(options.root);
   if (!revisionPattern.test(options.revision)) fail('revision must be a full Git SHA-1');
@@ -1022,11 +1292,20 @@ function create(options) {
   ) {
     fail('Resource metadata already exists; stage from a clean tree');
   }
+  const rootPackage = parsePackageJson(path.join(root, 'package.json'), 'package.json');
+  const productionInventory = productionInventoryFromLock(
+    options.lock,
+    rootPackage,
+    definition,
+  );
+  const productionLockSha256 = fileSha256(options.lock);
   const invariants = validateInvariants(
     root,
     definition,
     options.revision,
     options['built-at'],
+    productionInventory,
+    productionLockSha256,
   );
   writeManifest(
     root,
@@ -1037,7 +1316,13 @@ function create(options) {
     invariants,
   );
   writeResourceMetadata(root);
-  check(options);
+  check({
+    root: options.root,
+    target: options.target,
+    revision: options.revision,
+    'built-at': options['built-at'],
+    ...(options.targets ? { targets: options.targets } : {}),
+  });
 }
 
 function check(options) {
@@ -1054,9 +1339,21 @@ function check(options) {
   const rawManifest = readJsonFile(root, 'runtime-manifest.json');
   const builtAt = options['built-at'] ?? rawManifest.builtAt;
   if (!timestampPattern.test(builtAt)) fail('Runtime builtAt timestamp is invalid');
+  const productionLockSha256 = rawManifest.productionLockSha256;
+  if (!sha256Pattern.test(productionLockSha256 ?? '')) {
+    fail('Runtime production lock SHA-256 is invalid');
+  }
+  const productionInventory = parseManifestInventory(rawManifest.productionPackages);
   const tree = walk(root);
   validateForbidden(root, tree);
-  const invariants = validateInvariants(root, definition, options.revision, builtAt);
+  const invariants = validateInvariants(
+    root,
+    definition,
+    options.revision,
+    builtAt,
+    productionInventory,
+    productionLockSha256,
+  );
   validateTopLevel(root, definition);
   validateResourceMetadata(root, tree);
   validateRuntimeManifest(
@@ -1437,6 +1734,58 @@ function normalizeMtimes(options) {
   utimesSync(root, timestamp, timestamp);
 }
 
+function stageFingerprint(root) {
+  const tree = walk(root);
+  const digest = createHash('sha256');
+  const rootMetadata = lstatSync(root);
+  digest.update(
+    `root\0${rootMetadata.mode & 0o777}\0${Math.trunc(rootMetadata.mtimeMs)}\0`,
+  );
+  for (const relative of tree.directories) {
+    const metadata = lstatSync(path.join(root, ...relative.split('/')));
+    digest.update(
+      `d\0${relative}\0${metadata.mode & 0o777}\0${Math.trunc(metadata.mtimeMs)}\0`,
+    );
+  }
+  for (const file of tree.files) {
+    const metadata = lstatSync(file.full);
+    digest.update(
+      `f\0${file.relative}\0${metadata.mode & 0o777}\0${metadata.size}\0${Math.trunc(metadata.mtimeMs)}\0${fileSha256(file.full)}\0`,
+    );
+  }
+  return digest.digest('hex');
+}
+
+function freezeStage(options) {
+  assertOnlyOptions(options, new Set(['root']), ['root']);
+  const root = assertRoot(options.root);
+  const tree = walk(root);
+  for (const file of tree.files) {
+    const executable = (lstatSync(file.full).mode & 0o111) !== 0;
+    chmodSync(file.full, executable ? 0o555 : 0o444);
+  }
+  for (const directory of [...tree.directories].reverse()) {
+    chmodSync(path.join(root, ...directory.split('/')), 0o555);
+  }
+  chmodSync(root, 0o555);
+}
+
+function printStageFingerprint(options) {
+  assertOnlyOptions(options, new Set(['root']), ['root']);
+  process.stdout.write(`${stageFingerprint(assertRoot(options.root))}\n`);
+}
+
+function verifyStage(options) {
+  assertOnlyOptions(options, new Set(['root', 'fingerprint']), ['root', 'fingerprint']);
+  if (!sha256Pattern.test(options.fingerprint)) {
+    fail('Stage fingerprint must be a SHA-256 digest');
+  }
+  const actual = stageFingerprint(assertRoot(options.root));
+  if (actual !== options.fingerprint) {
+    fail('staged resources changed after the previous Tauri phase');
+  }
+}
+
 function normalizeMsiCompound(options) {
   assertOnlyOptions(options, new Set(['input', 'epoch']), ['input', 'epoch']);
   if (!/^\d+$/.test(options.epoch)) fail('epoch must be an unsigned integer');
@@ -1493,6 +1842,285 @@ function normalizeMsiCompound(options) {
   writeFileSync(options.input, file);
 }
 
+function normalizeBundle(options) {
+  assertOnlyOptions(
+    options,
+    new Set(['input', 'format', 'epoch']),
+    ['input', 'format', 'epoch'],
+  );
+  if (!/^\d+$/.test(options.epoch)) fail('epoch must be an unsigned integer');
+  if (!['appimage', 'dmg', 'msi'].includes(options.format)) {
+    fail(`Unsupported bundle format ${options.format}`);
+  }
+  if (options.format === 'msi') {
+    normalizeMsiCompound({ input: options.input, epoch: options.epoch });
+  } else {
+    const file = readFileSync(options.input);
+    if (options.format === 'appimage') {
+      const magic = Buffer.from('hsqs', 'ascii');
+      const offset = file.indexOf(magic);
+      if (offset < 0 || file.indexOf(magic, offset + 1) >= 0 || offset + 12 > file.length) {
+        fail('AppImage is missing an unambiguous SquashFS superblock');
+      }
+      const epoch = Number(options.epoch);
+      if (!Number.isInteger(epoch) || epoch < 0 || epoch > 0xffffffff) {
+        fail('AppImage epoch is outside the SquashFS timestamp range');
+      }
+      file.writeUInt32LE(epoch, offset + 8);
+    } else {
+      if (file.length < 512 || file.toString('ascii', file.length - 512, file.length - 508) !== 'koly') {
+        fail('DMG is missing its UDIF trailer');
+      }
+      const trailer = file.length - 512;
+      if (file.readUInt32BE(trailer + 8) !== 512) {
+        fail('DMG UDIF header size is invalid');
+      }
+      file.fill(0, trailer + 232, trailer + 352);
+      file.fill(0, trailer + 504, trailer + 512);
+    }
+    writeFileSync(options.input, file);
+  }
+  const timestamp = new Date(Number(options.epoch) * 1000);
+  if (!Number.isFinite(timestamp.valueOf())) fail('epoch is outside the supported date range');
+  utimesSync(options.input, timestamp, timestamp);
+}
+
+function deterministicBuildEnvironment(options) {
+  assertOnlyOptions(
+    options,
+    new Set([
+      'epoch',
+      'revision',
+      'built-at',
+      'scratch',
+      'build',
+      'target',
+      'cwd',
+      'npm-user-config',
+      'npm-cache',
+    ]),
+    ['epoch', 'revision', 'built-at', 'scratch', 'build', 'target', 'cwd'],
+  );
+  if (!/^\d+$/.test(options.epoch)) fail('epoch must be an unsigned integer');
+  if (!revisionPattern.test(options.revision)) fail('revision must be a full Git SHA-1');
+  if (!timestampPattern.test(options['built-at'])) {
+    fail('built-at must be an ISO UTC millisecond timestamp');
+  }
+  const { definition } = getDefinition({ target: options.target });
+  const scratch = path.resolve(options.scratch);
+  const build = path.resolve(options.build);
+  const cwd = path.resolve(options.cwd);
+  if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
+    fail(`Build working directory does not exist: ${cwd}`);
+  }
+  mkdirSync(path.join(scratch, 'tmp'), { recursive: true });
+  const allowed = new Set([
+    'ALL_PROXY',
+    'APPDATA',
+    'CARGO_HOME',
+    'COMSPEC',
+    'HOMEDRIVE',
+    'HOMEPATH',
+    'HOME',
+    'HTTPS_PROXY',
+    'HTTP_PROXY',
+    'LOCALAPPDATA',
+    'NO_PROXY',
+    'PATH',
+    'PATHEXT',
+    'PROGRAMDATA',
+    'RUSTUP_HOME',
+    'SHELL',
+    'SYSTEMDRIVE',
+    'SYSTEMROOT',
+    'USERPROFILE',
+    'WINDIR',
+  ]);
+  const environment = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && allowed.has(name.toUpperCase())) {
+      environment[name] = value;
+    }
+  }
+  const deterministicFlags = [
+    `--remap-path-prefix=${scratch}=/factory-build`,
+    `--remap-path-prefix=${build}=/factory-source`,
+  ];
+  if (options.target === 'x86_64-pc-windows-msvc') {
+    deterministicFlags.push('-C', 'link-arg=/Brepro');
+  }
+  Object.assign(environment, {
+    ARFLAGS: 'crD',
+    BUILD_REVISION: options.revision,
+    BUILD_RUN_URL: '',
+    BUILD_TIMESTAMP: options['built-at'],
+    CARGO_INCREMENTAL: '0',
+    CARGO_TERM_COLOR: 'never',
+    LANG: 'C',
+    LC_ALL: 'C',
+    PYTHONHASHSEED: '0',
+    RUSTFLAGS: deterministicFlags.join(' '),
+    RUSTUP_TOOLCHAIN: '1.95.0',
+    SOURCE_DATE_EPOCH: options.epoch,
+    TMP: path.join(scratch, 'tmp'),
+    TMPDIR: path.join(scratch, 'tmp'),
+    TZ: 'UTC',
+    ZERO_AR_DATE: '1',
+  });
+  if (definition.platform === 'darwin') {
+    environment.MACOSX_DEPLOYMENT_TARGET = '11';
+  }
+  if (options['npm-user-config']) {
+    environment.NPM_CONFIG_USERCONFIG = path.resolve(options['npm-user-config']);
+    environment.npm_config_userconfig = environment.NPM_CONFIG_USERCONFIG;
+  }
+  if (options['npm-cache']) {
+    environment.NPM_CONFIG_CACHE = path.resolve(options['npm-cache']);
+    environment.npm_config_cache = environment.NPM_CONFIG_CACHE;
+  }
+  return { environment, cwd };
+}
+
+function runClean(options, command) {
+  if (command.length === 0) fail('run-clean requires a command after --');
+  const { environment, cwd } = deterministicBuildEnvironment(options);
+  const child = spawnSync(command[0], command.slice(1), {
+    cwd,
+    env: environment,
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  if (child.error) fail(`Clean build command failed: ${child.error.message}`);
+  if (child.status === null) fail(`Clean build command terminated by ${child.signal}`);
+  process.exitCode = child.status;
+}
+
+function outputPath(options) {
+  const output = path.resolve(options.output);
+  const parent = path.dirname(output);
+  if (!existsSync(parent) || !statSync(parent).isDirectory()) {
+    fail('The output parent must be an existing directory');
+  }
+  return output;
+}
+
+function reservationToken(options) {
+  if (!/^[0-9a-f]{64}$/.test(options.token ?? '')) {
+    fail('Output reservation token is invalid');
+  }
+  return options.token;
+}
+
+function assertOutputReservation(options) {
+  const output = outputPath(options);
+  const token = reservationToken(options);
+  if (!existsSync(output) || !lstatSync(output).isDirectory()) {
+    fail('output reservation is missing');
+  }
+  const marker = path.join(output, outputReservationFile);
+  const entries = sorted(readdirSync(output));
+  if (
+    entries.length !== 1
+    || entries[0] !== outputReservationFile
+    || !existsSync(marker)
+    || !lstatSync(marker).isFile()
+    || readFileSync(marker, 'utf8') !== `${token}\n`
+  ) {
+    fail('output reservation changed during packaging');
+  }
+  return { output, marker, token };
+}
+
+function reserveOutput(options) {
+  assertOnlyOptions(options, new Set(['output']), ['output']);
+  const output = outputPath(options);
+  try {
+    mkdirSync(output);
+  } catch (error) {
+    if (error.code === 'EEXIST') fail('output path already exists');
+    fail(`Cannot reserve output path: ${error.message}`);
+  }
+  const token = randomBytes(32).toString('hex');
+  const marker = path.join(output, outputReservationFile);
+  try {
+    writeFileSync(marker, `${token}\n`, { flag: 'wx' });
+  } catch (error) {
+    try {
+      rmdirSync(output);
+    } catch {
+      // Do not remove a reservation if another actor changed it.
+    }
+    fail(`Cannot mark output reservation: ${error.message}`);
+  }
+  process.stdout.write(`${token}\n`);
+}
+
+function cleanupOutput(options) {
+  assertOnlyOptions(options, new Set(['output', 'token']), ['output', 'token']);
+  const output = outputPath(options);
+  const token = reservationToken(options);
+  if (!existsSync(output) || !lstatSync(output).isDirectory()) return;
+  const marker = path.join(output, outputReservationFile);
+  const entries = sorted(readdirSync(output));
+  if (
+    entries.length !== 1
+    || entries[0] !== outputReservationFile
+    || !existsSync(marker)
+    || !lstatSync(marker).isFile()
+    || readFileSync(marker, 'utf8') !== `${token}\n`
+  ) {
+    return;
+  }
+  try {
+    unlinkSync(marker);
+    rmdirSync(output);
+  } catch {
+    // Never delete a path that has ceased to be the empty owner reservation.
+  }
+}
+
+function publishOutput(options) {
+  assertOnlyOptions(
+    options,
+    new Set(['source', 'output', 'token']),
+    ['source', 'output', 'token'],
+  );
+  const { output, marker } = assertOutputReservation(options);
+  const source = assertRoot(options.source);
+  const files = sorted(readdirSync(source));
+  if (files.length === 0) fail('Completed output is empty');
+  for (const name of files) {
+    const full = path.join(source, name);
+    if (!lstatSync(full).isFile() || name === outputReservationFile) {
+      fail(`Completed output contains unsupported entry ${name}`);
+    }
+  }
+  for (const name of files) {
+    try {
+      copyFileSync(
+        path.join(source, name),
+        path.join(output, name),
+        fsConstants.COPYFILE_EXCL,
+      );
+    } catch (error) {
+      fail(`Cannot publish completed output ${name}: ${error.message}`);
+    }
+  }
+  const expectedEntries = sorted([...files, outputReservationFile]);
+  const actualEntries = sorted(readdirSync(output));
+  if (
+    JSON.stringify(actualEntries) !== JSON.stringify(expectedEntries)
+    || !existsSync(marker)
+    || readFileSync(marker, 'utf8') !== `${options.token}\n`
+    || files.some((name) => (
+      fileSha256(path.join(source, name)) !== fileSha256(path.join(output, name))
+    ))
+  ) {
+    fail('output reservation changed while publishing');
+  }
+  unlinkSync(marker);
+}
+
 function prepareWixTemplate(options) {
   assertOnlyOptions(
     options,
@@ -1537,7 +2165,13 @@ function prepareWixTemplate(options) {
 
 function main() {
   const [command, ...arguments_] = process.argv.slice(2);
-  const options = parseOptions(arguments_);
+  const separator = arguments_.indexOf('--');
+  const optionArguments = separator < 0 ? arguments_ : arguments_.slice(0, separator);
+  const commandArguments = separator < 0 ? [] : arguments_.slice(separator + 1);
+  const options = parseOptions(optionArguments);
+  if (command !== 'run-clean' && commandArguments.length > 0) {
+    fail(`${command} does not accept a command`);
+  }
   if (command === 'create') {
     create(options);
   } else if (command === 'check') {
@@ -1554,8 +2188,24 @@ function main() {
     writeWixResources(options);
   } else if (command === 'normalize-mtimes') {
     normalizeMtimes(options);
+  } else if (command === 'freeze-stage') {
+    freezeStage(options);
+  } else if (command === 'stage-fingerprint') {
+    printStageFingerprint(options);
+  } else if (command === 'verify-stage') {
+    verifyStage(options);
   } else if (command === 'normalize-msi-compound') {
     normalizeMsiCompound(options);
+  } else if (command === 'normalize-bundle') {
+    normalizeBundle(options);
+  } else if (command === 'run-clean') {
+    runClean(options, commandArguments);
+  } else if (command === 'reserve-output') {
+    reserveOutput(options);
+  } else if (command === 'cleanup-output') {
+    cleanupOutput(options);
+  } else if (command === 'publish-output') {
+    publishOutput(options);
   } else if (command === 'prepare-wix-template') {
     prepareWixTemplate(options);
   } else if (command === 'validate-targets') {
@@ -1565,7 +2215,7 @@ function main() {
     selectTarget(options);
   } else {
     fail(
-      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-package-code|msi-product-code|normalize-msi-compound|normalize-mtimes|prepare-wix-template|validate-icons|validate-targets|target|wix-resources> --...',
+      'Usage: desktop-resource-manifest.mjs <check|cleanup-output|collect-licenses|create|freeze-stage|msi-package-code|msi-product-code|normalize-bundle|normalize-msi-compound|normalize-mtimes|prepare-wix-template|publish-output|reserve-output|run-clean|stage-fingerprint|target|validate-icons|validate-targets|verify-stage|wix-resources> --...',
     );
   }
 }

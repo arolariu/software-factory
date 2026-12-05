@@ -78,7 +78,7 @@ JSON
 cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
 {"name":"better-sqlite3","version":"13.2.0","license":"MIT"}
 JSON
-printf "const redacted = { password: 'secret123' };\\nconst help = { password: 'password for user, if required' };\\n" \
+printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\n" \
   > "$runtime/node_modules/better-sqlite3/README.md"
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
@@ -143,7 +143,11 @@ JSON
 
 cat > "$scratch/fixture.rs" <<RUST
 fn main() {
-    print!("v24.22.3:$platform:$arch");
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        print!("factory-desktop-guardian 0.1.0");
+    } else {
+        print!("v24.22.3:$platform:$arch");
+    }
 }
 RUST
 cat > "$scratch/wrong-node.rs" <<RUST
@@ -151,14 +155,55 @@ fn main() {
     print!("v24.22.3:wrong-platform:$arch");
 }
 RUST
+cat > "$scratch/wrong-guardian.rs" <<RUST
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        print!("factory-desktop-guardian 9.9.9");
+    } else {
+        print!("v24.22.3:$platform:$arch");
+    }
+}
+RUST
 fake_executable="$scratch/fake-executable"
 wrong_node="$scratch/wrong-node"
+wrong_guardian="$scratch/wrong-guardian"
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   fake_executable+=.exe
   wrong_node+=.exe
+  wrong_guardian+=.exe
 fi
 rustc "$scratch/fixture.rs" -o "$fake_executable"
 rustc "$scratch/wrong-node.rs" -o "$wrong_node"
+rustc "$scratch/wrong-guardian.rs" -o "$wrong_guardian"
+node --input-type=module - "$scratch/other-format.node" "$target" <<'NODE'
+import { writeFileSync } from 'node:fs';
+const [output, target] = process.argv.slice(2);
+const arch = target === 'aarch64-apple-darwin'
+  ? 0xaa64
+  : target === 'x86_64-pc-windows-msvc'
+    ? 0x3e
+    : 0x8664;
+let bytes;
+if (target === 'x86_64-pc-windows-msvc' || target === 'aarch64-apple-darwin') {
+  bytes = Buffer.alloc(80);
+  bytes.set([0x7f, 0x45, 0x4c, 0x46], 0);
+  bytes[4] = 2;
+  bytes[5] = 1;
+  bytes[6] = 1;
+  bytes.writeUInt16LE(3, 16);
+  bytes.writeUInt16LE(target === 'aarch64-apple-darwin' ? 183 : 62, 18);
+  bytes.writeUInt16LE(64, 52);
+} else {
+  bytes = Buffer.alloc(128);
+  bytes[0] = 0x4d;
+  bytes[1] = 0x5a;
+  bytes.writeUInt32LE(64, 0x3c);
+  bytes.write('PE\0\0', 64, 'ascii');
+  bytes.writeUInt16LE(arch, 68);
+}
+writeFileSync(output, bytes);
+NODE
+other_format="$scratch/other-format.node"
 
 mkdir -p -- "$(dirname -- "$runtime/$node_executable")"
 cp -- "$fake_executable" "$runtime/$node_executable"
@@ -180,7 +225,8 @@ create_manifest() {
     --root "$1" \
     --target "$target" \
     --revision "$revision" \
-    --built-at '2026-01-02T03:04:05.000Z'
+    --built-at '2026-01-02T03:04:05.000Z' \
+    --lock "$scratch/production-lock.json"
 }
 
 assert_rejects() {
@@ -204,8 +250,6 @@ bash -n "$checker"
 grep -Fq 'export PATH="$(dirname -- "$packaged_node"):$PATH"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not put the pinned Node on PATH'
-grep -Fq 'NPM_CONFIG_USERCONFIG=' scripts/package-desktop-sidecar.sh ||
-  fail 'packager does not isolate npm user configuration'
 first_product_code=$(
   node "$runtime_tool" msi-product-code --revision "$revision"
 )
@@ -242,12 +286,8 @@ fi
 grep -Fq "Package Id=\"$first_package_code\"" "$scratch/prepared.wxs" ||
   fail 'WiX package code was not applied'
 if [[ $target == x86_64-pc-windows-msvc ]]; then
-  grep -Fq -- '-C link-arg=/Brepro' scripts/package-desktop-sidecar.sh ||
-    fail 'Windows Rust linking is not reproducible'
   grep -Fq 'summary.Property(12)' scripts/package-desktop-sidecar.sh ||
     fail 'MSI summary timestamps are not normalized'
-  grep -Fq 'normalize-msi-compound' scripts/package-desktop-sidecar.sh ||
-    fail 'MSI compound-file timestamps are not normalized'
 fi
 grep -Fq 'normalize-mtimes' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not normalize resource file times'
@@ -320,6 +360,50 @@ if (macos.bundle.macOS?.hardenedRuntime !== true
 }
 NODE
 
+cat > "$scratch/production-lock.json" <<JSON
+{
+  "name": "software-factory",
+  "version": "0.1.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "software-factory",
+      "version": "0.1.0",
+      "dependencies": {
+        "@github/copilot-sdk": "1.0.34",
+        "better-sqlite3": "13.2.0"
+      }
+    },
+    "node_modules/@github/copilot-sdk": {
+      "version": "1.0.34",
+      "license": "MIT",
+      "dependencies": {
+        "dompurify": "3.4.18"
+      },
+      "optionalDependencies": {
+        "$copilot_package": "1.0.34"
+      }
+    },
+    "node_modules/@github/${copilot_package#@github/}": {
+      "version": "1.0.34",
+      "license": "MIT",
+      "optional": true,
+      "os": ["$copilot_os"],
+      "cpu": ["$arch"]
+    },
+    "node_modules/better-sqlite3": {
+      "version": "13.2.0",
+      "license": "MIT"
+    },
+    "node_modules/dompurify": {
+      "version": "3.4.18",
+      "license": "MPL-2.0"
+    }
+  }
+}
+JSON
+cp -a -- "$runtime" "$scratch/unmanifested-runtime"
 create_manifest "$runtime"
 bash "$checker" "$runtime" "$target" "$revision"
 node "$runtime_tool" normalize-mtimes \
@@ -366,6 +450,97 @@ const expected = 1767527045n * 10_000_000n + 116444736000000000n;
 if (bytes.readBigUInt64LE(1024 + 100) !== expected
   || bytes.readBigUInt64LE(1024 + 108) !== expected) {
   throw new Error('compound timestamps were not normalized');
+}
+NODE
+node --input-type=module - "$scratch/synthetic.AppImage" "$scratch/synthetic.dmg" <<'NODE'
+import { writeFileSync } from 'node:fs';
+const appImage = Buffer.alloc(2048);
+appImage.write('hsqs', 64, 'ascii');
+appImage.writeUInt32LE(1, 64 + 8);
+const dmg = Buffer.alloc(1024, 0);
+const trailer = dmg.length - 512;
+dmg.write('koly', trailer, 'ascii');
+dmg.writeUInt32BE(512, trailer + 8);
+dmg.fill(0xa5, trailer + 232, trailer + 352);
+dmg.fill(0x5a, trailer + 504, trailer + 512);
+writeFileSync(process.argv[2], appImage);
+writeFileSync(process.argv[3], dmg);
+NODE
+node "$runtime_tool" normalize-bundle \
+  --input "$scratch/synthetic.AppImage" \
+  --format appimage \
+  --epoch 1767527045
+node "$runtime_tool" normalize-bundle \
+  --input "$scratch/synthetic.dmg" \
+  --format dmg \
+  --epoch 1767527045
+node --input-type=module - "$scratch/synthetic.AppImage" "$scratch/synthetic.dmg" <<'NODE'
+import { readFileSync, statSync } from 'node:fs';
+const appImage = readFileSync(process.argv[2]);
+const dmg = readFileSync(process.argv[3]);
+const appImageOffset = appImage.indexOf(Buffer.from('hsqs', 'ascii'));
+if (appImageOffset !== 64 || appImage.readUInt32LE(appImageOffset + 8) !== 1767527045) {
+  throw new Error('AppImage creation time was not normalized');
+}
+const trailer = dmg.length - 512;
+if (dmg.subarray(trailer + 232, trailer + 352).some((value) => value !== 0)
+  || dmg.subarray(trailer + 504, trailer + 512).some((value) => value !== 0)) {
+  throw new Error('DMG reserved metadata was not normalized');
+}
+for (const file of process.argv.slice(2)) {
+  if (Math.floor(statSync(file).mtimeMs / 1000) !== 1767527045) {
+    throw new Error(`bundle mtime was not normalized for ${file}`);
+  }
+}
+NODE
+ambient_output=$(
+  RUSTFLAGS='-C target-feature=+avx512f' \
+  CARGO_ENCODED_RUSTFLAGS='-Ctarget-feature=+avx512f' \
+  BUILD_RUN_URL='https://ambient.invalid/run/1' \
+  NODE_OPTIONS='--trace-warnings' \
+  NPM_CONFIG_USERCONFIG="$scratch/ambient.npmrc" \
+  NPM_CONFIG_CACHE="$scratch/ambient-cache" \
+    node "$runtime_tool" run-clean \
+      --epoch 1767527045 \
+      --revision "$revision" \
+      --built-at '2026-01-02T03:04:05.000Z' \
+      --scratch "$scratch/build-scratch" \
+      --build "$scratch/build-source" \
+      --target "$target" \
+      --cwd "$scratch" \
+      --npm-user-config "$scratch/clean.npmrc" \
+      --npm-cache "$scratch/clean-cache" \
+      -- node -e '
+        process.stdout.write(JSON.stringify({
+          rustFlags: process.env.RUSTFLAGS,
+          encoded: process.env.CARGO_ENCODED_RUSTFLAGS ?? null,
+          runUrl: process.env.BUILD_RUN_URL,
+          nodeOptions: process.env.NODE_OPTIONS ?? null,
+          sourceDateEpoch: process.env.SOURCE_DATE_EPOCH,
+          revision: process.env.BUILD_REVISION,
+          builtAt: process.env.BUILD_TIMESTAMP,
+          npmUserConfig: process.env.NPM_CONFIG_USERCONFIG,
+          npmCache: process.env.NPM_CONFIG_CACHE,
+        }));
+      '
+)
+node --input-type=module - "$ambient_output" "$scratch" <<'NODE'
+const value = JSON.parse(process.argv[2]);
+const scratch = process.argv[3];
+if (value.rustFlags.includes('avx512')
+  || value.encoded !== null
+  || value.runUrl !== ''
+  || value.nodeOptions !== null
+  || value.sourceDateEpoch !== '1767527045'
+  || value.revision.length !== 40
+  || value.builtAt !== '2026-01-02T03:04:05.000Z'
+  || !value.npmUserConfig.endsWith('clean.npmrc')
+  || !value.npmCache.endsWith('clean-cache')) {
+  throw new Error(`ambient build state leaked: ${JSON.stringify(value)}`);
+}
+if (process.platform === 'win32'
+  && !value.rustFlags.includes('-C link-arg=/Brepro')) {
+  throw new Error('Windows Rust linking flags are not deterministic');
 }
 NODE
 node --input-type=module - "$runtime" <<'NODE'
@@ -417,19 +592,54 @@ cp -- "$wrong_node" "$case_root/$node_executable"
 assert_rejects wrong-node 'packaged Node runtime' \
   bash "$checker" "$case_root" "$target" "$revision"
 
+case_root=$(reset_case wrong-node-format)
+cp -- "$other_format" "$case_root/$node_executable"
+assert_rejects wrong-node-format 'binary format mismatch' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
 case_root=$(reset_case wrong-sqlite)
 rm -- "$case_root/node_modules/better-sqlite3/prebuilds/$sqlite_prebuild"
 printf 'wrong' > "$case_root/node_modules/better-sqlite3/prebuilds/wrong.node"
 assert_rejects wrong-sqlite 'better-sqlite3 prebuild' \
   bash "$checker" "$case_root" "$target" "$revision"
 
+case_root=$(reset_case wrong-sqlite-format)
+cp -- "$other_format" \
+  "$case_root/node_modules/better-sqlite3/prebuilds/$sqlite_prebuild"
+assert_rejects wrong-sqlite-format 'binary format mismatch' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case wrong-native-module-format)
+cp -- "$other_format" "$case_root/node_modules/dompurify/rogue.node"
+assert_rejects wrong-native-module-format 'binary format mismatch' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case wrong-sqlite-package-version)
+node --input-type=module - \
+  "$case_root/node_modules/better-sqlite3/package.json" <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const file = process.argv[2];
+const value = JSON.parse(readFileSync(file, 'utf8'));
+value.version = '13.2.1';
+writeFileSync(file, `${JSON.stringify(value)}\n`);
+NODE
+assert_rejects wrong-sqlite-package-version 'better-sqlite3 package version' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
 for forbidden in \
   '.env' \
+  '.envrc' \
   'data.sqlite' \
+  'data.sqlite3' \
   'credentials.sqlite-wal' \
   'private.key' \
+  'private.pem' \
   'certificate.pfx' \
   'signing.p12' \
+  'signing/client.pvk' \
+  'certificates/device.mobileprovision' \
+  'proofs/output.json' \
+  'proof/output.txt' \
   'web/app.js.map'
 do
   case_name="forbidden-$(printf '%s' "$forbidden" | tr '/.' '--')"
@@ -447,6 +657,48 @@ printf '{"name":"vitest","version":"5.1.1","license":"MIT"}\n' \
 assert_rejects development-dependency 'development dependency' \
   bash "$checker" "$case_root" "$target" "$revision"
 
+case_root=$(reset_case unowned-module-tree)
+mkdir -p -- "$case_root/node_modules/unowned"
+printf 'module side effect\n' > "$case_root/node_modules/unowned/index.js"
+assert_rejects unowned-module-tree 'unowned node_modules entry' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case installed-name-mismatch)
+node --input-type=module - \
+  "$case_root/node_modules/dompurify/package.json" <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const file = process.argv[2];
+const value = JSON.parse(readFileSync(file, 'utf8'));
+value.name = 'not-dompurify';
+writeFileSync(file, `${JSON.stringify(value)}\n`);
+NODE
+assert_rejects installed-name-mismatch 'installed package name mismatch' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case installed-version-mismatch)
+node --input-type=module - \
+  "$case_root/node_modules/dompurify/package.json" <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const file = process.argv[2];
+const value = JSON.parse(readFileSync(file, 'utf8'));
+value.version = '3.4.19';
+writeFileSync(file, `${JSON.stringify(value)}\n`);
+NODE
+assert_rejects installed-version-mismatch 'installed package version mismatch' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root="$scratch/inventory-create-mismatch"
+cp -a -- "$scratch/unmanifested-runtime" "$case_root"
+mkdir -p -- "$case_root/node_modules/unowned"
+printf 'module side effect\n' > "$case_root/node_modules/unowned/index.js"
+assert_rejects inventory-create-mismatch 'unowned node_modules entry' \
+  node "$runtime_tool" create \
+    --root "$case_root" \
+    --target "$target" \
+    --revision "$revision" \
+    --built-at '2026-01-02T03:04:05.000Z' \
+    --lock "$scratch/production-lock.json"
+
 case_root=$(reset_case other-copilot)
 mkdir -p -- "$case_root/node_modules/@github/copilot-sdk-other-platform"
 printf '{"name":"@github/copilot-sdk-other-platform","version":"1.0.34","license":"MIT"}\n' \
@@ -459,10 +711,28 @@ rm -- "$case_root/$guardian"
 assert_rejects missing-guardian 'factory-desktop-guardian' \
   bash "$checker" "$case_root" "$target" "$revision"
 
+case_root=$(reset_case wrong-guardian-version)
+cp -- "$wrong_guardian" "$case_root/$guardian"
+assert_rejects wrong-guardian-version 'factory-desktop-guardian version' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
 case_root=$(reset_case changed-resource)
 printf '\nchanged\n' >> "$case_root/dist/web/index.html"
 assert_rejects changed-resource 'resource hash mismatch' \
   bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case changed-stage-after-tauri)
+node "$runtime_tool" freeze-stage --root "$case_root"
+stage_fingerprint=$(node "$runtime_tool" stage-fingerprint --root "$case_root")
+node "$runtime_tool" verify-stage \
+  --root "$case_root" \
+  --fingerprint "$stage_fingerprint"
+chmod u+w "$case_root/dist/web/index.html"
+printf '\nchanged by a Tauri phase\n' >> "$case_root/dist/web/index.html"
+assert_rejects changed-stage-after-tauri 'staged resources changed' \
+  node "$runtime_tool" verify-stage \
+    --root "$case_root" \
+    --fingerprint "$stage_fingerprint"
 
 case_root=$(reset_case undeclared-executable)
 rogue="$case_root/rogue"
@@ -475,6 +745,21 @@ assert_rejects undeclared-executable 'undeclared executable' \
 case_root=$(reset_case secret)
 printf 'ghp_abcdefghijklmnopqrstuvwxyz1234567890\n' > "$case_root/token.txt"
 assert_rejects secret 'credential-like content' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case binary-secret)
+node --input-type=module - "$case_root/embedded.bin" <<'NODE'
+import { writeFileSync } from 'node:fs';
+writeFileSync(
+  process.argv[2],
+  Buffer.concat([
+    Buffer.from([0x00, 0xff, 0x7f, 0x00]),
+    Buffer.from('CLIENT_SECRET=abcdefghijklmnopqrstuvwxyz1234567890'),
+    Buffer.from([0x00, 0x01]),
+  ]),
+);
+NODE
+assert_rejects binary-secret 'credential-like content' \
   bash "$checker" "$case_root" "$target" "$revision"
 
 case_root=$(reset_case empty-directory)
@@ -494,5 +779,73 @@ grep -Fq '!scripts/check-desktop-resources.sh' .containerignore ||
   fail '.containerignore omits the resource checker'
 grep -Fq '!scripts/desktop-resource-manifest.mjs' .containerignore ||
   fail '.containerignore omits the resource manifest tool'
+
+clean_reservation="$scratch/reserved-clean"
+reservation_token=$(
+  node "$runtime_tool" reserve-output --output "$clean_reservation"
+)
+[[ -d $clean_reservation ]] ||
+  fail 'output reservation did not create the destination'
+assert_rejects output-reservation-collision 'output path already exists' \
+  node "$runtime_tool" reserve-output --output "$clean_reservation"
+node "$runtime_tool" cleanup-output \
+  --output "$clean_reservation" \
+  --token "$reservation_token"
+[[ ! -e $clean_reservation ]] ||
+  fail 'empty owner-created output reservation was not removed'
+
+changed_reservation="$scratch/reserved-changed"
+changed_token=$(
+  node "$runtime_tool" reserve-output --output "$changed_reservation"
+)
+printf 'appeared during packaging\n' > "$changed_reservation/competitor.txt"
+mkdir -- "$scratch/staged-output"
+printf 'package\n' > "$scratch/staged-output/package.msi"
+assert_rejects output-reservation-changed 'output reservation changed' \
+  node "$runtime_tool" publish-output \
+    --source "$scratch/staged-output" \
+    --output "$changed_reservation" \
+    --token "$changed_token"
+[[ -f $changed_reservation/competitor.txt ]] ||
+  fail 'cleanup removed output owned by a late competitor'
+node "$runtime_tool" cleanup-output \
+  --output "$changed_reservation" \
+  --token "$changed_token"
+[[ -f $changed_reservation/competitor.txt ]] ||
+  fail 'cleanup removed a changed output reservation'
+
+published_reservation="$scratch/reserved-published"
+published_token=$(
+  node "$runtime_tool" reserve-output --output "$published_reservation"
+)
+node "$runtime_tool" publish-output \
+  --source "$scratch/staged-output" \
+  --output "$published_reservation" \
+  --token "$published_token"
+[[ -f $published_reservation/package.msi &&
+   ! -d $published_reservation/staged-output ]] ||
+  fail 'completed package was not published directly into the reservation'
+
+archive_probe="$scratch/archive-input-probe"
+mkdir -p -- "$archive_probe/scripts" "$archive_probe/src"
+cp -- scripts/package-desktop-sidecar.sh "$archive_probe/scripts/"
+printf 'tracked input\n' > "$archive_probe/src/input.txt"
+git -C "$archive_probe" init --quiet
+git -C "$archive_probe" config user.name 'Desktop package test'
+git -C "$archive_probe" config user.email 'desktop-package@example.invalid'
+git -C "$archive_probe" add scripts src
+git -C "$archive_probe" commit --quiet -m 'test packaging inputs'
+printf 'dirty input\n' > "$archive_probe/src/input.txt"
+if bash "$archive_probe/scripts/package-desktop-sidecar.sh" \
+  "$target" "$archive_probe/output" > "$scratch/dirty-input.log" 2>&1; then
+  fail 'packager accepted a dirty tracked packaging input'
+fi
+if ! grep -Fq 'tracked packaging inputs are not clean at HEAD' \
+  "$scratch/dirty-input.log"; then
+  cat "$scratch/dirty-input.log" >&2
+  fail 'packager did not reject a dirty tracked packaging input'
+fi
+[[ ! -e $archive_probe/output ]] ||
+  fail 'dirty packaging inputs created an output reservation'
 
 printf 'Desktop package contract tests passed for %s (%s).\n' "$target" "$bundle"
