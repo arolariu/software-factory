@@ -1118,7 +1118,7 @@ function scanSecrets(root, tree) {
     /\bAIza[0-9A-Za-z_-]{30,}\b/,
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   ];
-  const genericAssignment = /\b((?:[A-Za-z_$][A-Za-z0-9_$]*)?(?:password|passwd|pwd|passphrase|token|authorization)|auth(?:orization)?[_ -]?header|client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["'`]?[^\r\n:=]{0,8}(?::|=)\s*(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|`([^`\r\n]{8,})`|([A-Za-z0-9+/=_.:@%?&$#!\\-]{8,}))/gi;
+  const genericAssignment = /\b(password|passwd|pwd|passphrase|token|authorization|(?:auth|access|refresh|id|oauth|bearer|api|github|gitlab|azure|db|database|client|account|provider|service)(?:[_ -]?(?:password|passwd|pwd|token))|auth(?:orization)?[_ -]?header|client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["'`]?[^\r\n:=]{0,8}(?::|=)\s*(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|`([^`\r\n]{8,})`|([A-Za-z0-9+/=_.:@%?&$#!\\-]{8,}))/gi;
   const connectionSecret = /(?:DefaultEndpointsProtocol|AccountName|EndpointSuffix|Server|Data Source|Endpoint)\s*=[^;\r\n]*;[\s\S]{0,512}?(?:AccountKey|SharedAccessKey|Password)\s*=\s*([A-Za-z0-9+/=_.:@%?&$#!-]{8,})/gi;
   const placeholder = /(?:^|[-_.])(changeme|placeholder|redacted|replace[-_ ]?me|not[-_ ]?a[-_ ]?(?:real[-_ ]?)?secret|your[-_ ]|example|sample|dummy|mock|fake|test[-_ ](?:key|token|secret)?)(?:$|[-_.])|\b(?:process\.env(?:\.|\[)|import\.meta\.env|configured|undefined|null|input|value|source|provider)\b|\$\{|\{\{|<[^>]+>|\x24\x7b/i;
   const scannerExample = (text, match) => {
@@ -1144,6 +1144,10 @@ function scanSecrets(root, tree) {
         && (
           (key === 'secret' && match[1] !== match[1].toUpperCase())
           || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
+          || (
+            value.includes('=')
+            && !/^[A-Za-z0-9+/_-]+={1,2}$/.test(value)
+          )
         );
       const plausibleCredential = value.length >= 16
         || (

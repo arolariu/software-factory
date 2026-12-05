@@ -85,6 +85,8 @@ cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
 JSON
 printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefix='github_pat_gho_ghp_ghu_ghs_ghr_';\\nconst db={connectionString:'postgres://postgres@localhost/postgres'};\\nconst scannerExamples = { password: \\\"password='very-long-example-password-123'\\\", clientSecret: \\\"client_secret='abcdefghijklmnopqrstuvwxyz1234567890'\\\", authorization: \\\"Authorization: 'Bearer \${AUTH_TOKEN}'\\\", connection: \\\"connectionString='postgres://factory:example-password-123@localhost/factory'\\\" };\\n" \
   > "$runtime/node_modules/better-sqlite3/README.md"
+printf 'e.ProgressToken=e.createMessageConnection=e.NullLogger;const definition={"$type":"RegexToken","regex":"/[A-Za-z0-9_]+/" };\\n' \
+  > "$runtime/node_modules/better-sqlite3/scanner-source.js"
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
 {"name":"@github/copilot-sdk","version":"1.0.34","license":"MIT","dependencies":{"dompurify":"3.4.18"},"optionalDependencies":{"$copilot_package":"1.0.34"}}
