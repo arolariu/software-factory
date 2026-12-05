@@ -168,7 +168,7 @@ export TZ=UTC
     fail 'The product build omitted the desktop runtime'
 
   cp -R -- dist "$stage/"
-  cp -- package.json "$stage/package.json"
+  cp -- package.json package-lock.json "$stage/"
   cd "$stage"
   "$packaged_node" "$npm_cli" ci \
     --omit=dev --include=optional --ignore-scripts --strict-peer-deps \
