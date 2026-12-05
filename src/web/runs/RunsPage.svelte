@@ -79,7 +79,8 @@
       if (isRunTerminal(run.state)) finished.push(run);
       else if (run.pendingItems.length > 0) needs.push(run);
       else if (run.state === 'ready_for_review' || run.state === 'waiting_for_merge') ready.push(run);
-      else if (run.state === 'planning' || run.state === 'filing' || run.state === 'working') working.push(run);
+      else if (run.state === 'planning' || run.state === 'filing' || run.state === 'working' ||
+        run.state === 'resolving_conflicts') working.push(run);
       else waiting.push(run);
     }
     const active = [

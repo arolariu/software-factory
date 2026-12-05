@@ -113,6 +113,29 @@ it('groups runs, filters by search/facets/stages, toggles recently finished, and
   await vi.waitFor(() => expect(refreshSummary).toHaveBeenCalled());
 });
 
+it('groups automatic conflict resolution with working runs', async () => {
+  const resolving = {
+    ...overview.runs[0]!,
+    runId: 'run-resolving',
+    workItemKey: '99',
+    title: 'Resolve merge conflicts',
+    state: 'resolving_conflicts' as const,
+    stage: 'resolve_conflicts' as const,
+    pendingItems: [],
+    conflictStage: {
+      outcome: 'running' as const, attempts: 1, maxAttempts: 3,
+      expectedBaseSha: 'base', expectedHeadSha: 'head',
+      startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+    },
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...overview, runs: [resolving] })));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+
+  await expect.element(page.getByText('Resolve merge conflicts')).toBeVisible();
+  const section = target.querySelector<HTMLAnchorElement>('a[href="/runs/run-resolving"]')?.closest('section');
+  expect(section?.querySelector('h2')?.textContent).toBe('Working');
+});
+
 it('renders empty state, external pending actions, action buttons, +N more, ready/working/waiting groups, and cross-scope notices', async () => {
   const multi: RunsOverview = {
     ...overview,
