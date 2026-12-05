@@ -1020,8 +1020,15 @@ function scanSecrets(root, tree) {
           (key === 'secret' && match[1] !== match[1].toUpperCase())
           || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
         );
+      const plausibleCredential = value.length >= 16
+        || (
+          value.length >= 12
+          && /\d/.test(value)
+          && (/[A-Z]/.test(value) || /[^A-Za-z0-9]/.test(value))
+        );
       if (
         !bareExpression
+        && plausibleCredential
         && (
         (!/\s/.test(value) || key.includes('connection'))
         && !placeholder.test(value)
