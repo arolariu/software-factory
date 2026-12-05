@@ -24,6 +24,7 @@ const migrations: readonly Migration[] = [
   { version: 13, sql: readMigration('./013-run-merge-effect.sql') },
   { version: 14, sql: readMigration('./014-piece-retry-guidance-and-skip.sql') },
   { version: 15, sql: readMigration('./20261204204000-runs-conflict-stage.sql') },
+  { version: 16, sql: readMigration('./20261205183600-runs-pull-draft.sql') },
 ];
 
 const requiredTables = [

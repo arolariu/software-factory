@@ -91,10 +91,17 @@ it('computes run stages and pull statuses across lifecycle states', () => {
   expect(runStage({ state: 'needs_attention' }, [])).toBe('held');
   expect(runStage({ state: 'completed' }, [])).toBe('done');
 
-  expect(runPullStatus({ state: 'completed', attentionCode: null })).toBe('merged');
-  expect(runPullStatus({ state: 'needs_attention', attentionCode: 'PULL_CLOSED' })).toBe('closed');
-  expect(runPullStatus({ state: 'ready_for_review', attentionCode: null })).toBe('ready');
-  expect(runPullStatus({ state: 'working', attentionCode: null })).toBe('draft');
+  expect(runPullStatus({ state: 'completed', attentionCode: null, pull: null })).toBe('merged');
+  expect(runPullStatus({ state: 'needs_attention', attentionCode: 'PULL_CLOSED', pull: null })).toBe('closed');
+  expect(runPullStatus({
+    state: 'ready_for_review', attentionCode: null,
+    pull: { number: 9, url: 'https://github.com/org/repo/pull/9', headSha: 'head', draft: true },
+  })).toBe('draft');
+  expect(runPullStatus({
+    state: 'ready_for_review', attentionCode: null,
+    pull: { number: 9, url: 'https://github.com/org/repo/pull/9', headSha: 'head', draft: false },
+  })).toBe('ready');
+  expect(runPullStatus({ state: 'working', attentionCode: null, pull: null })).toBe('draft');
 });
 
 it('builds a full cross-repository overview with pending items, daily credits, models, and friction', () => {

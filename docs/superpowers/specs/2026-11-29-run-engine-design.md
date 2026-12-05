@@ -63,6 +63,8 @@ Phases change only by `run.phase_changed`: `plan` to `implement` on approval, `i
 
 `resolving_conflicts` is an optional pre-merge stage, not a new run phase. Its durable row copies the three-attempt and 30-minute limits, binds the expected pull-request head, and records `skipped`, `running`, `resolved` or `failed`. Indeterminate mergeability waits only until the copied deadline. A missing resolver capability or a terminal stage failure moves to `needs_attention`; neither path exposes merge readiness.
 
+`ready_for_review` describes the run's lifecycle readiness, not GitHub's PR state. A run still stores the last observed pull-request `draft` value separately; until an explicit owner **Mark ready** effect is observed, Control Room and Run detail continue to show **Draft** even when the conflict stage is settled.
+
 Run detail and Control Room projections include the durable conflict-stage outcome, attempt count, limits, expected head/base evidence, deadline and safe problem code. Portal stage reporting uses `resolve_conflicts` between `review` and `merge`; a merge-ready decision exists only after the stage is `skipped` or `resolved`.
 
 ### Blockers and the resume state

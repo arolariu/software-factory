@@ -368,7 +368,7 @@ export const ApiSchemas = {
   }),
   runDetail: object({
     run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
-    pull: nullable(object({ number: count, url })),
+    pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
     meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
     planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     implementer: object({ model: modelName, reasoningEffort: nullable(nonempty) }),

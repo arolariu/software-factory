@@ -1099,6 +1099,7 @@ it('handles rate limits (429), RunAccessLost/RunStopping, and early Recheck with
   await expect(engine.mergeRun('alice', gh.id, { requestId: 'm-draft-1', method: 'squash', expectedHeadSha: pull.headSha }))
     .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   expect(pull.draft).toBe(false);
+  expect(store.run(gh.id)?.pull?.draft).toBe(false);
   // Owner converts PR back to draft; next merge request marks it ready again!
   pull.draft = true;
   const origMerge = ports.github.mergePull;

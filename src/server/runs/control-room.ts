@@ -107,10 +107,11 @@ export function resolveTimeRange(query: ApiDto<'runsOverviewQuery'>): { range: T
   return { range, spec: rangeSpecs[range] };
 }
 
-export function runPullStatus(run: Pick<RunRecord, 'state' | 'attentionCode'>): 'draft' | 'ready' | 'merged' | 'closed' {
+export function runPullStatus(run: Pick<RunRecord, 'state' | 'attentionCode' | 'pull'>):
+  'draft' | 'ready' | 'merged' | 'closed' {
   if (run.state === 'completed') return 'merged';
   if (run.state === 'needs_attention' && run.attentionCode === 'PULL_CLOSED') return 'closed';
-  if (run.state === 'ready_for_review') return 'ready';
+  if (run.state === 'ready_for_review' && run.pull?.draft === false) return 'ready';
   return 'draft';
 }
 

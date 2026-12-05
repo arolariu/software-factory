@@ -16,7 +16,10 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
   const { run, store, ports: { github } } = ctx;
   if (run.pull === null) return { status: 'none' };
   const pull = await github.pull(run.pull.number);
-  if (pull?.state === 'open') return { status: 'open', pull };
+  if (pull?.state === 'open') {
+    store.setPullDraft(run.id, pull.draft);
+    return { status: 'open', pull };
+  }
   store.atomic(() => {
     const moved = pull?.merged === true
       ? store.transition(run.id, watchedStates, 'completed', { attentionCode: null, attentionNote: null })
@@ -49,5 +52,7 @@ export const githubWatch: Phase = async (ctx) => {
 
 // Records the pull request's head as the one the run has acted on.
 export function recordHead(ctx: PhaseContext, pull: PullInfo): void {
-  ctx.store.setPull(ctx.run.id, { number: pull.number, url: pull.url, headSha: pull.headSha });
+  ctx.store.setPull(ctx.run.id, {
+    number: pull.number, url: pull.url, headSha: pull.headSha, draft: pull.draft,
+  });
 }

@@ -412,6 +412,7 @@ export function createRunEngine(deps: {
       const pull = await ctx.ports.github.pull(run.pull.number);
       if (pull?.merged === true) return finishMerged(runId, requesterId, input.requestId, signed);
       if (!pull || pull.state !== 'open') throw new ApiFailure('ACTION_UNAVAILABLE');
+      store.setPullDraft(runId, pull.draft);
       const revalidate = (headSha: string) => store.atomic(() => {
         store.resetConflictStage(runId, headSha, true);
         store.transition(runId, ['ready_for_review'], 'resolving_conflicts',
@@ -461,6 +462,7 @@ export function createRunEngine(deps: {
         }
         if (marked.status === 'deferred') throw new ApiFailure('RATE_LIMITED', marked.retryAfter);
         const current = await ctx.ports.github.pull(pull.number);
+        if (current?.state === 'open') store.setPullDraft(runId, current.draft);
         if (!current || current.state !== 'open' || current.headSha !== input.expectedHeadSha ||
           classifyMergeability(current) !== 'clean' ||
           !supportedRepairTarget(current) ||

@@ -30,7 +30,7 @@ export interface Finding { severity: 'high' | 'medium' | 'low'; path: string; li
 export interface Verdict { verdict: 'approve' | 'changes_requested'; findings: Finding[] }
 export interface ModelChoice { model: string; reasoningEffort: string | null }
 export interface SessionUsage { aiCredits: number | null; premiumRequests: number | null }
-export interface PullRef { number: number; url: string; headSha: string }
+export interface PullRef { number: number; url: string; headSha: string; draft?: boolean }
 
 // pull is a GitHub-managed run's one pull request, at the head last recorded for it; null until the planner's is found.
 export interface RunRecord {

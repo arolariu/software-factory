@@ -186,11 +186,17 @@ it('reports no pull request before the planner opens one, and the open one after
     authorLogin: 'Copilot',
   };
   expect(await watchPull(ctx())).toEqual({ status: 'open', pull });
+  pull.draft = false;
+  ports.state.pulls[0]!.draft = false;
+  expect(await watchPull(ctx())).toEqual({ status: 'open', pull });
+  expect(store.run(run.id)?.pull).toMatchObject({ headSha: first, draft: false });
 
   // The watch reports Copilot's later commits, and the run records a head only when a phase acts on it.
   const head = ports.copilot.commit(43, { 'src/rows.ts': 'export const rows = [];' });
   expect(await watchPull(ctx())).toEqual({ status: 'open', pull: { ...pull, headSha: head } });
-  expect(store.run(run.id)?.pull).toEqual({ number: 43, url: pull.url, headSha: first });
+  expect(store.run(run.id)?.pull).toEqual({ number: 43, url: pull.url, headSha: first, draft: false });
   recordHead(ctx(), { ...pull, headSha: head });
-  expect(store.run(run.id)).toMatchObject({ state: 'planning', pull: { number: 43, url: pull.url, headSha: head } });
+  expect(store.run(run.id)).toMatchObject({
+    state: 'planning', pull: { number: 43, url: pull.url, headSha: head, draft: false },
+  });
 });

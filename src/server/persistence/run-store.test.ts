@@ -163,8 +163,14 @@ it("records the run's pull request", () => {
   const runId = store.createRun(newRun());
   expect(store.run(runId)?.pull).toBeNull();
   clock.now = 2_000;
-  store.setPull(runId, { number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc' });
-  expect(store.run(runId)?.pull).toEqual({ number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc' });
+  store.setPull(runId, { number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', draft: true });
+  expect(store.run(runId)?.pull).toEqual({
+    number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', draft: true,
+  });
+  store.setPullDraft(runId, false);
+  expect(store.run(runId)?.pull).toEqual({
+    number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', draft: false,
+  });
   expect(store.run(runId)?.updatedAt).toBe(2_000);
   expect(() => db.prepare('UPDATE runs SET pull_url=NULL WHERE id=?').run(runId)).toThrow(/CHECK/);
 });

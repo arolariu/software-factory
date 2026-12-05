@@ -60,11 +60,12 @@ export function workModeText(mode: string): string {
   return mode === 'github_managed' || mode === 'factory_managed' ? workModeLabel[mode] : 'Unknown work mode';
 }
 
-export function pullStatus(state: ApiDto<'runDetail'>['run']['state'], attentionCode: string | null):
+export function pullStatus(state: ApiDto<'runDetail'>['run']['state'], attentionCode: string | null,
+  draft?: boolean):
   'Draft' | 'Ready for review' | 'Merged' | 'Closed' {
   if (state === 'completed') return 'Merged';
   if (state === 'needs_attention' && attentionCode === 'PULL_CLOSED') return 'Closed';
-  if (state === 'ready_for_review') return 'Ready for review';
+  if (state === 'ready_for_review' && draft === false) return 'Ready for review';
   return 'Draft';
 }
 

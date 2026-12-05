@@ -222,7 +222,10 @@ export function createRunReads(deps: {
             startedAt: iso(stage.startedAt), deadlineAt: iso(stage.deadlineAt), problemCode: stage.problemCode,
           };
         })(),
-        pull: run.pull === null ? null : { number: run.pull.number, url: run.pull.url },
+        pull: run.pull === null ? null : {
+          number: run.pull.number, url: run.pull.url,
+          ...(run.pull.draft !== undefined && { draft: run.pull.draft }),
+        },
         meta: {
           connectionId: run.connectionId,
           repoId: run.repoId,

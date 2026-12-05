@@ -126,7 +126,7 @@ export function buildStations(
     ?? pieces.find((p) => !settled(p.state));
   const approved = revisions.find((rev) => rev.decision === 'approve');
   const anyDecision = pending.some((item) => item.kind === 'decision');
-  const prLabel = pullStatus(run.state, detail.attention?.code ?? null).toLowerCase();
+  const prLabel = pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? pull?.draft).toLowerCase();
 
   const planDone = revisions.length > 0 && run.state !== 'planning';
   const approveDone = Boolean(approved);

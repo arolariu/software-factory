@@ -84,8 +84,9 @@ it('builds stations across planning, planner waiting, awaiting approval, buildin
   const d5 = baseDetail({ ...d3, run: { ...d3.run, state: 'ready_for_review' }, pieces: [readyPiece], conflictStage: {
     outcome: 'skipped', attempts: 0, maxAttempts: 3, expectedBaseSha: null, expectedHeadSha: 'abc',
     startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
-  } });
+  }, pull: { ...d3.pull!, draft: true } });
   expect(buildStations(d5, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done', 'active']);
+  expect(buildStations(d5, [approved], []).find(({ id }) => id === 'merge')?.fact).toBe('PR #9 · draft');
   const d6 = baseDetail({ ...d3, run: { ...d3.run, state: 'completed' }, pieces: [basePiece({ state: 'merged' })] });
   const completedStations = buildStations(d6, [approved], []);
   expect(completedStations.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'future', 'done']);

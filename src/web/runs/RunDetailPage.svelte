@@ -225,7 +225,7 @@
     {@const revisions = revisionsOf(detail)}
     {@const pendingItems = detail.pendingItems ?? []}
     {@const headerChip = runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })}
-    {@const prState = pullStatus(run.state, detail.attention?.code ?? null)}
+    {@const prState = pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? detail.pull?.draft)}
     {@const stations = buildStations(detail, revisions, pendingItems, livePull)}
     {@const roleCosts = roleCostBreakdown(detail.sessions)}
     {@const sortedSessions = sortSessionsForRun(detail.sessions)}
