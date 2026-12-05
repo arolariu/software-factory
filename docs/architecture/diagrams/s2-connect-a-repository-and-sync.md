@@ -12,6 +12,7 @@ sequenceDiagram
   participant G as GitHub
   participant E as Microsoft Entra
   participant A as Azure DevOps
+  participant R as Repository platform
 
   O->>P: Connect a repository, from the scope picker or Settings › Connections
   alt GitHub repository
@@ -60,14 +61,16 @@ sequenceDiagram
     F->>F: Check auto-recovery enabled and per-connection cooldown
     alt Eligible and no queued/running Sync
       F->>F: Queue the existing durable Sync operation
-      F--)P: Later reads report syncing while queued or running
-      F->>G: Existing single-flight Sync worker reads the platform
+      P->>F: Read the snapshot again
+      F-->>P: syncing while the operation is queued or running
+      F->>R: Existing single-flight Sync worker reads GitHub or Azure DevOps
       alt Sync succeeds
-        G-->>F: Validated source data
+        R-->>F: Validated source data
         F->>F: Store snapshot and clear source failure
-        F--)P: Next read reports current
+        P->>F: Read the snapshot again
+        F-->>P: current
       else Sync fails
-        G-->>F: Stable failure code
+        R-->>F: Stable failure code
         F->>F: Log identifiers and reason; keep the original report unchanged
       end
     else Disabled, cooling down, or already in flight
