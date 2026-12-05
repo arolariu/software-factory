@@ -1148,6 +1148,7 @@ function scanSecrets(root, tree) {
             value.includes('=')
             && !/^[A-Za-z0-9+/_-]+={1,2}$/.test(value)
           )
+          || (!/\d/.test(value) && /[a-z][A-Z]/.test(value))
         );
       const plausibleCredential = value.length >= 16
         || (
