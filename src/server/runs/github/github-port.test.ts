@@ -303,8 +303,13 @@ it('observes only a completed Copilot review and its findings on the captured he
       {
         id: 72, node_id: 'RR_current', state: 'CHANGES_REQUESTED', is_copilot_code_review: true, commit_id: 'abc123',
         body: 'Review summary: decode before reading.', submitted_at: '2026-12-05T10:00:00Z',
+        user: { login: 'copilot-pull-request-reviewer[bot]' },
       },
       { id: 73, node_id: 'RR_human', state: 'COMMENTED', is_copilot_code_review: false, commit_id: 'abc123' },
+      {
+        id: 74, node_id: 'RR_later', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc123',
+        submitted_at: '2026-12-05T10:10:00Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+      },
     ]),
     Response.json([
       {
@@ -344,7 +349,7 @@ it('observes only a completed Copilot review and its findings on the captured he
     } } } } }),
     Response.json([
       {
-        id: 91, body: 'Fix the pull-level concern.', user: { login: 'Copilot' },
+        id: 91, body: 'Fix the pull-level concern.', user: { login: 'copilot-pull-request-reviewer[bot]' },
         created_at: '2026-12-05T10:01:00Z',
       },
       {
@@ -354,6 +359,18 @@ it('observes only a completed Copilot review and its findings on the captured he
       {
         id: 93, body: 'Human comment.', user: { login: 'octocat' },
         created_at: '2026-12-05T10:02:00Z',
+      },
+      {
+        id: 94, body: 'Later review comment.', user: { login: 'copilot-pull-request-reviewer[bot]' },
+        created_at: '2026-12-05T10:11:00Z',
+      },
+      {
+        id: 95, body: 'Cloud-agent comment.', user: { login: 'copilot-swe-agent[bot]' },
+        created_at: '2026-12-05T10:03:00Z',
+      },
+      {
+        id: 96, body: '  \n', user: { login: 'copilot-pull-request-reviewer[bot]' },
+        created_at: '2026-12-05T10:04:00Z',
       },
     ]),
   );
@@ -385,10 +402,17 @@ it.each(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'] as const)(
     const review = {
       id: 71, node_id: 'RR_done', state, is_copilot_code_review: true, commit_id: 'abc',
       submitted_at: '2026-12-05T10:00:00Z',
+      user: { login: 'copilot-pull-request-reviewer[bot]' },
+      ...(state === 'APPROVED' ? { body: 'Approved with a follow-up note.' } : {}),
     };
     const { port } = github(Response.json([review]), Response.json([]), Response.json([]));
     await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
-      .resolves.toEqual({ status: 'completed', headSha: 'abc', providerRef: 'RR_done', findings: [], feedback: [] });
+      .resolves.toEqual({
+        status: 'completed', headSha: 'abc', providerRef: 'RR_done', findings: [],
+        feedback: state === 'APPROVED'
+          ? [{ source: 'review_body', body: 'Approved with a follow-up note.' }]
+          : [],
+      });
   },
 );
 
@@ -422,6 +446,7 @@ it('normalizes review-data rate limits and incomplete or malformed comment pages
   const completed = {
     id: 71, node_id: 'RR_done', state: 'CHANGES_REQUESTED', is_copilot_code_review: true, commit_id: 'abc',
     submitted_at: '2026-12-05T10:00:00Z',
+    user: { login: 'copilot-pull-request-reviewer[bot]' },
   };
   const listed = (header = false) =>
     Response.json([{ id: 1, body: 'More', user: null, created_at: '2026-12-05T10:01:00Z' }], header
@@ -450,6 +475,17 @@ it('normalizes review-data rate limits and incomplete or malformed comment pages
   const failed = github(Response.json([completed]), Response.json([]), new Response(null, { status: 500 }));
   await expect(failed.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
     .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+
+  const laterWithoutTime = github(Response.json([
+    completed,
+    {
+      id: 72, node_id: 'RR_later', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc',
+      user: { login: 'copilot-pull-request-reviewer[bot]' },
+    },
+  ]));
+  await expect(laterWithoutTime.port.observeCopilotReview({
+    pullNumber: 15, headSha: 'abc', providerRef: 'RR_done',
+  })).resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
 });
 
 it('reads a pull request and returns null when it is missing', async () => {

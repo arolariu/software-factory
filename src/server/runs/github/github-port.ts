@@ -3,7 +3,6 @@ import Value from 'typebox/value';
 import { ApiFailure } from '../../http/problems.js';
 import { publicHttpsUrl } from '../../provider-http.js';
 import { numeric } from '../../repositories/client.js';
-import { isCopilotLogin } from '../evidence.js';
 import type { CopilotReviewFeedback, CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile } from '../types.js';
 import { lookup, payload, type GitHubRest, type Query } from './rest.js';
 
@@ -105,6 +104,7 @@ const pullReview = Type.Object({
   commit_id: Type.Union([text, Type.Null()]),
   body: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   submitted_at: Type.Optional(Type.Union([text, Type.Null()])),
+  user: Type.Optional(Type.Union([account, Type.Null()])),
 });
 const reviewComment = Type.Object({
   id: databaseId,
@@ -347,6 +347,18 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         }
         if (matching.state === 'DISMISSED') return { status: 'skipped', reason: 'UNAVAILABLE' };
         if (matching.commit_id !== headSha) return { status: 'absent', headSha, providerRef: null };
+        if (!matching.submitted_at || !matching.user) return { status: 'skipped', reason: 'MALFORMED' };
+        const submittedAt = Date.parse(matching.submitted_at);
+        if (!Number.isFinite(submittedAt)) return { status: 'skipped', reason: 'MALFORMED' };
+        let nextReviewAt = Number.POSITIVE_INFINITY;
+        const matchingIndex = reviews.indexOf(matching);
+        for (const review of reviews.slice(matchingIndex + 1)) {
+          if (review.is_copilot_code_review !== true || review.state === 'PENDING') continue;
+          if (!review.submitted_at) return { status: 'skipped', reason: 'MALFORMED' };
+          const reviewAt = Date.parse(review.submitted_at);
+          if (!Number.isFinite(reviewAt)) return { status: 'skipped', reason: 'MALFORMED' };
+          if (reviewAt > submittedAt && reviewAt < nextReviewAt) nextReviewAt = reviewAt;
+        }
 
         const commentPage = await rest.paginate(`${base}/pulls/${pullNumber}/comments`, {
           apiVersion: '2026-03-10', maxPages: 3,
@@ -383,7 +395,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           suggestion: 'Address the Copilot code review finding.',
         }));
         const feedback: CopilotReviewFeedback[] = [
-          ...(matching.state !== 'APPROVED' && matching.body && boundedText(matching.body)
+          ...(matching.body && boundedText(matching.body)
             ? [{ source: 'review_body' as const, body: boundedText(matching.body) }] : []),
           ...activeInline.map((comment) => ({
             source: 'inline_comment' as const, body: boundedText(comment.body), path: comment.path,
@@ -400,18 +412,16 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         if (!pullComments.complete || pullComments.items.length > maxReviewComments) {
           return { status: 'skipped', reason: 'PROVIDER_ERROR' };
         }
-        if (!matching.submitted_at) return { status: 'skipped', reason: 'MALFORMED' };
-        const submittedAt = Date.parse(matching.submitted_at);
-        if (!Number.isFinite(submittedAt)) {
-          return { status: 'skipped', reason: 'MALFORMED' };
-        }
         for (const comment of pullComments.items) {
-          if (!comment.body || !comment.user || !isCopilotLogin(comment.user.login)) continue;
+          if (!comment.body || !comment.user ||
+            comment.user.login.toLowerCase() !== matching.user.login.toLowerCase()) continue;
           const createdAt = Date.parse(comment.created_at);
           if (!Number.isFinite(createdAt)) return { status: 'skipped', reason: 'MALFORMED' };
-          if (createdAt < submittedAt) continue;
+          if (createdAt < submittedAt || createdAt >= nextReviewAt) continue;
+          const body = boundedText(comment.body);
+          if (!body) continue;
           if (feedback.length >= maxReviewFindings + 1) break;
-          feedback.push({ source: 'pull_comment', body: boundedText(comment.body) });
+          feedback.push({ source: 'pull_comment', body });
         }
         return { status: 'completed', headSha, providerRef: matching.node_id, findings, feedback };
       } catch (error) {
