@@ -96,7 +96,12 @@ sha256_file() {
 
 extract="$scratch/node"
 mkdir -- "$extract"
-tar -xf "$download" -C "$extract"
+archive_tar=tar
+if [[ $archive == *.zip ]]; then
+  archive_tar="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
+  [[ -x $archive_tar ]] || fail 'Windows native tar.exe is required for the Node ZIP'
+fi
+"$archive_tar" -xf "$download" -C "$extract"
 node_home=$(find "$extract" -mindepth 1 -maxdepth 1 -type d -print -quit)
 [[ -n $node_home && $(find "$extract" -mindepth 1 -maxdepth 1 -type d | wc -l) -eq 1 ]] ||
   fail 'The Node archive did not contain one release directory'

@@ -195,6 +195,10 @@ bash -n "$checker"
 grep -Fq 'export PATH="$(dirname -- "$packaged_node"):$PATH"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not put the pinned Node on PATH'
+if [[ $target == x86_64-pc-windows-msvc ]]; then
+  grep -Fq 'System32/tar.exe' scripts/package-desktop-sidecar.sh ||
+    fail 'packager does not use native Windows ZIP extraction'
+fi
 node "$runtime_tool" validate-icons --app src-tauri/app
 node "$runtime_tool" validate-targets
 
