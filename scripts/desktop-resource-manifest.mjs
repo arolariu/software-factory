@@ -1002,7 +1002,7 @@ function scanSecrets(root, tree) {
     /\bAIza[0-9A-Za-z_-]{30,}\b/,
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   ];
-  const genericAssignment = /\b(client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["']?\s*(?::|=)\s*(?:"([^"\r\n]{12,})"|'([^'\r\n]{12,})'|([A-Za-z0-9+/=_.:@%?&$#!;,\\-]{12,}))/gi;
+  const genericAssignment = /\b(client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["']?\s*(?::|=)\s*(?:"([^"\r\n]{12,})"|'([^'\r\n]{12,})'|([A-Za-z0-9+/=_.:@%?&$#!\\-]{12,}))/gi;
   const connectionSecret = /(?:DefaultEndpointsProtocol|AccountName|EndpointSuffix|Server|Data Source|Endpoint)\s*=[^;\r\n]*;[\s\S]{0,512}?(?:AccountKey|SharedAccessKey|Password)\s*=\s*([A-Za-z0-9+/=_.:@%?&$#!-]{8,})/gi;
   const placeholder = /^(?:changeme|placeholder|redacted|replace[-_ ]?me|not[-_ ]?a[-_ ]?(?:real[-_ ]?)?secret|your[-_ ]|example|sample|dummy|test[-_ ]|process\.env(?:\.|\[)|import\.meta\.env|undefined|null|\$\{|<[^>]+>)|\s(?:for|if|when|the|a|an)\s/i;
   const scanText = (text, relative) => {
