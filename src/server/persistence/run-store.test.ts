@@ -54,7 +54,7 @@ it('creates a run and replays its receipt', () => {
   const receipt = store.atomic(() => store.recordRequest('alice', 'start-1', 'start', 'fingerprint', store.createRun(newRun())));
   expect(receipt.operationId).toMatch(uuid);
   expect(store.run(receipt.runId)).toEqual({
-    ...newRun(), id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
+    ...newRun(), customInstructions: null, id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
     conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
     pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
   });
@@ -68,13 +68,21 @@ it('creates a run and replays its receipt', () => {
     implementer: { model: 'claude-opus-4', reasoningEffort: null },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: 'low', sameFamily: true },
   });
-  expect(store.run(store.createRun(managed))).toMatchObject(managed);
+  expect(store.run(store.createRun(managed))).toMatchObject({ ...managed, customInstructions: null });
   expect(() => store.atomic(() => {
     store.createRun(newRun(44));
     throw new Error('rolled back');
   })).toThrow('rolled back');
   expect(store.activeRunForIssue('repo', '44')).toBeUndefined();
   expect(store.run('missing')).toBeUndefined();
+});
+
+it('round-trips durable custom instructions without adding them to activity', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(43, { customInstructions: 'Prefer an incremental parser.' }));
+  expect(store.run(runId)?.customInstructions).toBe('Prefer an incremental parser.');
+  expect(store.activeRunForIssue('repo', '43')?.customInstructions).toBe('Prefer an incremental parser.');
+  expect(store.activity(runId, 50).map(({ label }) => label)).not.toContain('Prefer an incremental parser.');
 });
 
 it('rejects a reused request ID with another fingerprint', () => {

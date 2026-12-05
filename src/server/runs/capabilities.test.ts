@@ -344,6 +344,7 @@ it('admits a run bound to the connection, the requester and the issue', async ()
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
     requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
     title: 'Fix pagination on large imports', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+    customInstructions: null,
     planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
     reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
   });
@@ -361,12 +362,22 @@ it('admits a GitHub-managed run with only a planner model', async () => {
     workMode: 'github_managed', planner: { model: 'gpt-5-mini', reasoningEffort: null },
     implementer: { model: 'auto', reasoningEffort: null }, reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
   });
+
   for (const model of ['gemini-2.5-pro', 'retired-model']) {
     await expect(admit({ planner: { model } }), model).rejects.toThrow('INVALID_REQUEST');
   }
   state.catalog = [];
   await expect(admit({})).rejects.toThrow('INVALID_REQUEST');
   expect(state.calls.filter((call) => call.startsWith('issue'))).toEqual(['issue:42']);
+});
+
+it('trims and persists optional custom instructions with the admitted run', async () => {
+  const { capabilities } = world();
+  const withInstructions = await capabilities.admit(
+    requester, 'conn', start({ customInstructions: '  Prefer cursor-keyset pagination.\nKeep the API stable.  ' }),
+  );
+  expect(withInstructions.customInstructions).toBe('Prefer cursor-keyset pagination.\nKeep the API stable.');
+  expect((await capabilities.admit(requester, 'conn', start({ customInstructions: ' \n\t ' }))).customInstructions).toBeNull();
 });
 
 it('admits the requested planner, or else the default one', async () => {
