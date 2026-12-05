@@ -61,8 +61,8 @@ type RoundRow = {
 type ActivityRow = { id: number; run_id: string; piece_id: string | null; kind: ActivityKind; label: string; occurred_at: number };
 type ConflictStageRow = {
   run_id: string; outcome: ConflictStageOutcome; attempts: number; max_attempts: number; expected_base_sha: string | null;
-  expected_head_sha: string; started_at: number; deadline_at: number; problem_code: string | null; updated_at: number;
-  manual_recheck: number;
+  expected_head_sha: string; test_merge_base_sha: string | null; test_merge_sha: string | null; started_at: number;
+  deadline_at: number; problem_code: string | null; updated_at: number; manual_recheck: number;
 };
 type ListQuery = { requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number };
 
@@ -124,7 +124,8 @@ const toActivity = (row: ActivityRow): ActivityRecord => ({
 const toConflictStage = (row: ConflictStageRow): ConflictStageRecord => ({
   runId: row.run_id, outcome: row.outcome, attempts: row.attempts, maxAttempts: row.max_attempts,
   expectedBaseSha: row.expected_base_sha, expectedHeadSha: row.expected_head_sha, startedAt: row.started_at,
-  deadlineAt: row.deadline_at, problemCode: row.problem_code, manualRecheck: row.manual_recheck === 1, updatedAt: row.updated_at,
+  testMergeBaseSha: row.test_merge_base_sha, testMergeSha: row.test_merge_sha, deadlineAt: row.deadline_at,
+  problemCode: row.problem_code, manualRecheck: row.manual_recheck === 1, updatedAt: row.updated_at,
 });
 
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
@@ -229,11 +230,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     "SELECT piece_id,closed_prs FROM run_pieces WHERE run_id=? AND closed_prs<>'[]' ORDER BY ordinal");
   const conflictStageRow = db.prepare<[string], ConflictStageRow>('SELECT * FROM run_conflict_stages WHERE run_id=?');
   const insertConflictStage = db.prepare(`INSERT INTO run_conflict_stages
-    (run_id,outcome,attempts,max_attempts,expected_base_sha,expected_head_sha,started_at,deadline_at,problem_code,
-      manual_recheck,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO NOTHING`);
+    (run_id,outcome,attempts,max_attempts,expected_base_sha,expected_head_sha,test_merge_base_sha,test_merge_sha,
+      started_at,deadline_at,problem_code,manual_recheck,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO NOTHING`);
   const writeConflictStage = db.prepare(`UPDATE run_conflict_stages SET outcome=?,attempts=?,max_attempts=?,
-    expected_base_sha=?,expected_head_sha=?,started_at=?,deadline_at=?,problem_code=?,manual_recheck=?,updated_at=? WHERE run_id=?`);
+    expected_base_sha=?,expected_head_sha=?,test_merge_base_sha=?,test_merge_sha=?,started_at=?,deadline_at=?,
+    problem_code=?,manual_recheck=?,updated_at=? WHERE run_id=?`);
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -310,18 +312,19 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (!row) return;
     const next = { ...toConflictStage(row), ...patch };
     writeConflictStage.run(next.outcome, next.attempts, next.maxAttempts, next.expectedBaseSha, next.expectedHeadSha,
-      next.startedAt, next.deadlineAt, next.problemCode, Number(next.manualRecheck), now(), runId);
+      next.testMergeBaseSha, next.testMergeSha, next.startedAt, next.deadlineAt, next.problemCode,
+      Number(next.manualRecheck), now(), runId);
   });
   const resetConflictStage = db.transaction((runId: string, expectedHeadSha: string, manualRecheck = true) => {
     const row = conflictStageRow.get(runId);
     if (!row) {
       const run = load(runId) as RunRecord;
-      insertConflictStage.run(runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, now(),
-        now() + run.conflictLimits.timeoutMs, null, Number(manualRecheck), now());
+      insertConflictStage.run(runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
+        now(), now() + run.conflictLimits.timeoutMs, null, Number(manualRecheck), now());
       return;
     }
     const at = now();
-    writeConflictStage.run('running', row.attempts, row.max_attempts, null, expectedHeadSha, at,
+    writeConflictStage.run('running', row.attempts, row.max_attempts, null, expectedHeadSha, null, null, at,
       at + (row.deadline_at - row.started_at), null, Number(manualRecheck), at, runId);
   });
 
@@ -360,8 +363,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     startConflictStage(runId: string, expectedHeadSha: string): ConflictStageRecord {
       const at = now();
       const run = load(runId) as RunRecord;
-      insertConflictStage.run(runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, at,
-        at + run.conflictLimits.timeoutMs, null, 0, at);
+      insertConflictStage.run(runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
+        at, at + run.conflictLimits.timeoutMs, null, 0, at);
       return toConflictStage(conflictStageRow.get(runId) as ConflictStageRow);
     },
     updateConflictStage: updateConflictStage.immediate,

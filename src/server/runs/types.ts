@@ -80,8 +80,8 @@ export interface ActivityRecord { id: number; runId: string; pieceId: string | n
 export type ConflictStageOutcome = 'skipped' | 'running' | 'resolved' | 'failed';
 export interface ConflictStageRecord {
   runId: string; outcome: ConflictStageOutcome; attempts: number; maxAttempts: number; expectedBaseSha: string | null;
-  expectedHeadSha: string; startedAt: number; deadlineAt: number; problemCode: string | null; updatedAt: number;
-  manualRecheck: boolean;
+  expectedHeadSha: string; testMergeBaseSha: string | null; testMergeSha: string | null; startedAt: number;
+  deadlineAt: number; problemCode: string | null; updatedAt: number; manualRecheck: boolean;
 }
 
 export interface IssueRef { number: number; id: string; url: string }

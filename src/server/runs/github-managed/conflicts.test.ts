@@ -544,6 +544,39 @@ it('accepts a required check that passed on the PR test-merge commit', async () 
   });
 });
 
+it.each(['base', 'merge'] as const)(
+  'reopens validation when the accepted test-merge %s changes',
+  async (changed) => {
+    const world = fixture(true);
+    const { store, run, ports, pull, ctx } = world;
+    const { taskId } = await beginResolver(world);
+    const repairedHead = finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+    const mergeHead = `test-merge-${changed}`;
+    Object.assign(pull, { baseSha: 'base-main', mergeCommitSha: mergeHead });
+    ports.state.files.set(mergeHead, new Map());
+    ports.state.ancestry.set(mergeHead, new Set([repairedHead, 'base-main']));
+    const readBranch = ports.github.branch;
+    ports.github.branch = async (ref) => ({
+      ...(await readBranch(ref))!,
+      requiredChecks: [{ context: 'required-test', appId: null }],
+    });
+    ports.state.checkRuns.set(mergeHead, [{
+      name: 'required-test', status: 'completed', conclusion: 'success', url: null,
+    }]);
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+
+    if (changed === 'base') pull.baseSha = 'base-next';
+    else pull.mergeCommitSha = 'test-merge-next';
+    await githubWatch(ctx());
+
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome: 'running', expectedHeadSha: repairedHead, manualRecheck: true,
+    });
+  },
+);
+
 it.each(['head', 'base'] as const)(
   'rejects test-merge evidence that does not contain the current %s',
   async (missing) => {

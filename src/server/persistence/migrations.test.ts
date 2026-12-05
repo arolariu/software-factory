@@ -73,7 +73,7 @@ it('creates the capability store tables and keeps versions immutable', () => {
   const db = migrated();
   try {
     expect(() => migrate(db)).not.toThrow();
-    expect(db.pragma('user_version', { simple: true })).toBe(16);
+    expect(db.pragma('user_version', { simple: true })).toBe(17);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("INSERT INTO skills VALUES ('s','alpha','owner',NULL,1)");
     db.exec(`INSERT INTO skill_versions VALUES ('s',1,'${'a'.repeat(64)}','d',0,'owner',NULL,NULL,1)`);
@@ -125,7 +125,7 @@ it('migration 11 adds team runs', () => {
   try {
     db.pragma('foreign_keys = ON');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(16);
+    expect(db.pragma('user_version', { simple: true })).toBe(17);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='team_run_repositories'").all()).toEqual([]);
     db.exec(`
@@ -175,7 +175,7 @@ it('migration 11 turns team runs on for an instance that already saved its setti
     migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
     db.exec('INSERT INTO management_settings VALUES (1,4,0)');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(16);
+    expect(db.pragma('user_version', { simple: true })).toBe(17);
     expect(db.prepare('SELECT version,repository_enabled,team_runs FROM management_settings').get())
       .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all' });
   } finally {
@@ -207,7 +207,7 @@ it('migration 13 allows merge_pull effects while preserving existing run_effects
         VALUES ('eff-1','run-1',NULL,'mark_ready','ready:33','confirmed','ready',1,1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(16);
+    expect(db.pragma('user_version', { simple: true })).toBe(17);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec(`INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
       VALUES ('eff-2','run-1',NULL,'merge_pull','merge:33:abc','confirmed','merged',1,1,2,2)`);
@@ -248,7 +248,7 @@ it('migration 14 adds skipped piece state and retry_guidance while preserving re
         VALUES ('run-1','p1',1,'abc','s1','failed',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(16);
+    expect(db.pragma('user_version', { simple: true })).toBe(17);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("UPDATE run_pieces SET state='skipped', blocker=NULL, retry_guidance='Skip signing' WHERE run_id='run-1' AND piece_id='p1'");
@@ -294,16 +294,16 @@ it('migration 15 adds the conflict stage without changing existing run data or e
         'https://github.com/org/repo/pull/34','def','ready_for_review',1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(16);
+    expect(db.pragma('user_version', { simple: true })).toBe(17);
     expect(db.prepare("SELECT state FROM runs WHERE id='run-1'").get()).toEqual({ state: 'resolving_conflicts' });
     expect(db.prepare("SELECT id,kind FROM run_effects WHERE run_id='run-1'").all())
       .toEqual([{ id: 'eff-1', kind: 'merge_pull' }]);
     expect(db.prepare("SELECT label FROM run_activity WHERE run_id='run-1' ORDER BY id").all()).toEqual([
       { label: 'Ready for review' }, { label: 'Resolving conflicts' },
     ]);
-    expect(db.prepare(`SELECT outcome,max_attempts,expected_head_sha,started_at,deadline_at
+    expect(db.prepare(`SELECT outcome,max_attempts,expected_head_sha,test_merge_base_sha,test_merge_sha,started_at,deadline_at
       FROM run_conflict_stages WHERE run_id='run-1'`).get()).toMatchObject({
-      outcome: 'running', max_attempts: 3, expected_head_sha: 'abc',
+      outcome: 'running', max_attempts: 3, expected_head_sha: 'abc', test_merge_base_sha: null, test_merge_sha: null,
     });
     const stage = db.prepare<[string], { started_at: number; deadline_at: number }>(
       "SELECT started_at,deadline_at FROM run_conflict_stages WHERE run_id=?",

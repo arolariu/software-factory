@@ -10,6 +10,7 @@ import { reconcileDelayMs } from './effects-runner.js';
 import { createRunEngine, pollMs } from './engine.js';
 import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
 import { reviewPath } from './github-managed/documents.js';
+import { githubConflicts } from './github-managed/conflicts.js';
 import { githubPieces } from './github-managed/pieces.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
@@ -1009,6 +1010,58 @@ it('merges a ready_for_review pull request through the ledger, guards stale sha,
     outcome: 'running', attempts: 0, expectedBaseSha: null, expectedHeadSha: changedHead, manualRecheck: true,
   });
 });
+
+it.each(['before ready', 'after ready'] as const)(
+  'revalidates when test-merge evidence changes %s is observed',
+  async (when) => {
+    const { db, store, ports, engine, run: factory } = fixture({ githubConflicts });
+    store.transition(factory.id, ['planning'], 'stopped');
+    const run = seedRun(db, store, { workMode: 'github_managed' });
+    const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'merged\n' } });
+    const pull = ports.state.pulls[0]!;
+    Object.assign(pull, {
+      baseSha: 'base-main', mergeCommitSha: 'test-merge-head', draft: when === 'after ready',
+    });
+    ports.state.files.set('test-merge-head', new Map());
+    ports.state.ancestry.set('test-merge-head', new Set([pull.headSha, 'base-main']));
+    ports.state.checkRuns.set('test-merge-head', [{
+      name: 'required-test', status: 'completed', conclusion: 'success', url: null,
+    }]);
+    const readBranch = ports.github.branch;
+    ports.github.branch = async (ref) => ({
+      ...(await readBranch(ref))!,
+      requiredChecks: [{ context: 'required-test', appId: null }],
+    });
+    store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha, draft: pull.draft });
+    store.transition(run.id, ['planning'], 'resolving_conflicts');
+    store.startConflictStage(run.id, pull.headSha);
+    store.updateConflictStage(run.id, { manualRecheck: true });
+
+    await engine.runNext();
+
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+    expect(pull.merged).toBe(false);
+    if (when === 'before ready') {
+      pull.mergeCommitSha = 'test-merge-next';
+    } else {
+      ports.github.markReadyForReview = async () => {
+        pull.draft = false;
+        pull.mergeCommitSha = 'test-merge-next';
+      };
+    }
+
+    await expect(engine.mergeRun('alice', run.id, {
+      requestId: `m-evidence-${when}`, method: 'squash', expectedHeadSha: pull.headSha,
+    })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+
+    expect(pull.merged).toBe(false);
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome: 'running', expectedHeadSha: pull.headSha, manualRecheck: true,
+      testMergeBaseSha: null, testMergeSha: null,
+    });
+  },
+);
 
 it('does not merge a resolved pull request after its target or head repository changes', async () => {
   for (const change of [{ baseRef: 'release' }, { headRepoId: 'other' }]) {

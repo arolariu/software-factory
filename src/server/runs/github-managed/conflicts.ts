@@ -82,7 +82,8 @@ function prepareAttempt(ctx: PhaseContext, pull: PullInfo, stage: ConflictStageR
   ctx.store.atomic(() => {
     ctx.store.updateConflictStage(ctx.run.id, {
       attempts: stage.attempts + 1, expectedBaseSha: baseSha,
-      expectedHeadSha: stage.attempts === 0 ? pull.headSha : stage.expectedHeadSha, problemCode: null,
+      expectedHeadSha: stage.attempts === 0 ? pull.headSha : stage.expectedHeadSha,
+      testMergeBaseSha: null, testMergeSha: null, problemCode: null,
     });
     if (stage.attempts === 0) {
       ctx.store.addActivity(ctx.run.id, 'state', 'Conflict resolution running');
@@ -102,12 +103,14 @@ function retryOrFail(ctx: PhaseContext, pull: PullInfo, code: string, note: stri
   }
   if (stage.attempts === 0 && stage.manualRecheck) {
     ctx.store.updateConflictStage(ctx.run.id, {
-      attempts: 1, expectedHeadSha: pull.headSha, problemCode: null, manualRecheck: false,
+      attempts: 1, expectedHeadSha: pull.headSha, testMergeBaseSha: null, testMergeSha: null,
+      problemCode: null, manualRecheck: false,
     });
     return 'settled';
   }
   ctx.store.updateConflictStage(ctx.run.id, {
-    ...(preserveBase ? {} : { expectedBaseSha: null }), problemCode: null, manualRecheck: false,
+    ...(preserveBase ? {} : { expectedBaseSha: null }), testMergeBaseSha: null, testMergeSha: null,
+    problemCode: null, manualRecheck: false,
   });
   return 'settled';
 }
@@ -308,7 +311,9 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
     recordHead(ctx, fresh);
     store.updateConflictStage(run.id, {
       outcome: stage.attempts === 0 ? 'skipped' : 'resolved',
-      expectedBaseSha, expectedHeadSha: fresh.headSha, problemCode: null, manualRecheck: false,
+      expectedBaseSha, expectedHeadSha: fresh.headSha,
+      testMergeBaseSha: checks.testMerge?.baseSha ?? null, testMergeSha: checks.testMerge?.sha ?? null,
+      problemCode: null, manualRecheck: false,
     });
     store.transition(run.id, ['working', 'needs_attention', 'resolving_conflicts'], 'ready_for_review',
       { attentionCode: null, attentionNote: null });
@@ -392,7 +397,9 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
   store.atomic(() => {
     recordHead(ctx, fresh);
     store.updateConflictStage(run.id, {
-      outcome: 'resolved', expectedHeadSha: fresh.headSha, problemCode: null, manualRecheck: false,
+      outcome: 'resolved', expectedHeadSha: fresh.headSha,
+      testMergeBaseSha: checks.testMerge?.baseSha ?? null, testMergeSha: checks.testMerge?.sha ?? null,
+      problemCode: null, manualRecheck: false,
     });
     store.transition(run.id, ['working', 'needs_attention', 'resolving_conflicts'], 'ready_for_review',
       { attentionCode: null, attentionNote: null });

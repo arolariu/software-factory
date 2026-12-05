@@ -1,5 +1,5 @@
 import type { Phase, PhaseContext } from '../phase.js';
-import { classifyMergeability } from '../github/mergeability.js';
+import { classifyMergeability, conflictEvidenceCurrent } from '../github/mergeability.js';
 import { isPullClosed, isTerminal } from '../states.js';
 import { runStates, type PullInfo, type RunRecord, type RunState } from '../types.js';
 import { retire } from './mentions.js';
@@ -56,7 +56,7 @@ export const githubWatch: Phase = async (ctx) => {
     return;
   }
   if (stage.outcome !== 'skipped' && stage.outcome !== 'resolved') return;
-  if (stage.expectedHeadSha === watched.pull.headSha && mergeability === 'clean') return;
+  if (mergeability === 'clean' && conflictEvidenceCurrent(watched.pull, stage)) return;
   ctx.store.atomic(() => {
     ctx.store.resetConflictStage(run.id, watched.pull.headSha, true);
     if (stage.expectedBaseSha !== null) {

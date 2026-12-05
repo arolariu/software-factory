@@ -9,7 +9,7 @@ import { githubPieces } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
-import { classifyMergeability } from './github/mergeability.js';
+import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -430,7 +430,7 @@ export function createRunEngine(deps: {
         (current.baseRef === run.defaultBranch && current.headRepoId === run.providerRepoId);
       if (conflictStage === undefined ||
         (conflictStage.outcome !== 'skipped' && conflictStage.outcome !== 'resolved') ||
-        conflictStage.expectedHeadSha !== pull.headSha || classifyMergeability(pull) !== 'clean' ||
+        !conflictEvidenceCurrent(pull, conflictStage) || classifyMergeability(pull) !== 'clean' ||
         !supportedRepairTarget(pull) ||
         (conflictStage.outcome === 'resolved' &&
           (pull.baseRef !== run.defaultBranch || pull.headRepoId !== run.providerRepoId))) {
@@ -465,6 +465,7 @@ export function createRunEngine(deps: {
         if (current?.state === 'open') store.setPullDraft(runId, current.draft);
         if (!current || current.state !== 'open' || current.headSha !== input.expectedHeadSha ||
           classifyMergeability(current) !== 'clean' ||
+          !conflictEvidenceCurrent(current, conflictStage) ||
           !supportedRepairTarget(current) ||
           (conflictStage.outcome === 'resolved' &&
             (current.baseRef !== run.defaultBranch || current.headRepoId !== run.providerRepoId))) {
