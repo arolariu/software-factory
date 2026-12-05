@@ -85,7 +85,7 @@ cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
 JSON
 printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefix='github_pat_gho_ghp_ghu_ghs_ghr_';\\nconst db={connectionString:'postgres://postgres@localhost/postgres'};\\nconst scannerExamples = { password: \\\"password='very-long-example-password-123'\\\", clientSecret: \\\"client_secret='abcdefghijklmnopqrstuvwxyz1234567890'\\\", authorization: \\\"Authorization: 'Bearer \${AUTH_TOKEN}'\\\", connection: \\\"connectionString='postgres://factory:example-password-123@localhost/factory'\\\" };\\n" \
   > "$runtime/node_modules/better-sqlite3/README.md"
-printf 'e.ProgressToken=e.createMessageConnection=e.NullLogger;const definition={"$type":"RegexToken","regex":"/[A-Za-z0-9_]+/" };password=requestCurrentURL;token=StringPrototypeSlice;const keyOptions={passphrase:passphrase??null};\\n' \
+printf 'e.ProgressToken=e.createMessageConnection=e.NullLogger;const definition={"$type":"RegexToken","regex":"/[A-Za-z0-9_]+/" };password=requestCurrentURL;token=StringPrototypeSlice;const keyOptions={passphrase:passphrase??null};password=$GITHUB_TOKEN;\\n' \
   > "$runtime/node_modules/better-sqlite3/scanner-source.js"
 node --input-type=module - "$runtime/node_modules/better-sqlite3/scanner-diagnostics.bin" <<'NODE'
 import { writeFileSync } from 'node:fs';
@@ -94,6 +94,7 @@ writeFileSync(
   Buffer.concat([
     Buffer.from('wsse:Password\0\0\0http://schemas.xmlsoap.org/ws/2005/02/trust'),
     Buffer.from('\0\0PKeyAuth AuthToken="\0\0\0PKeyAuth Context="'),
+    Buffer.from('\0password:passphrase:\0'),
   ]),
 );
 NODE

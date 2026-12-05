@@ -1127,6 +1127,7 @@ function scanSecrets(root, tree) {
     'configured provider credential',
     'example-password-123',
     'not-a-real-secret',
+    'passphrase:',
     'password',
     'password123!',
     'secret123',
@@ -1134,7 +1135,7 @@ function scanSecrets(root, tree) {
     'your-client-secret',
   ]);
   const benignCredentialPattern = /^(?:(?:changeme|placeholder|redacted)|(?:replace|change)[-_. ]?me|not[-_. ]a[-_. ](?:real[-_. ]?)?(?:credential|password|secret|token|key)|your[-_. ](?:credential|password|secret|token|key)|(?:example|sample|dummy|mock|fake|test|testing)[-_. ](?:credential|password|passwd|passphrase|secret|token|key)(?:[-_. ]\d+)?|(?:password|passwd|passphrase|secret|token|key)\d+[!@#$%^&*._-]*)$/i;
-  const benignCredentialReference = /^(?:\$\{[A-Za-z_][A-Za-z0-9_.:-]*\}|\{\{[^{}]+\}\}|<[^<>\r\n]+>|process\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[["'][^"']+["']\])|import\.meta\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?|undefined|null|input|value|source|provider)$/i;
+  const benignCredentialReference = /^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_.:-]*\}|\{\{[^{}]+\}\}|<[^<>\r\n]+>|process\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[["'][^"']+["']\])|import\.meta\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?|undefined|null|input|value|source|provider)$/i;
   const isBenignCredential = (candidate) => {
     const value = candidate.trim();
     if (
