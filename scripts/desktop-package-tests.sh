@@ -212,12 +212,18 @@ first_product_code=$(
 second_product_code=$(
   node "$runtime_tool" msi-product-code --revision "$revision"
 )
+first_package_code=$(
+  node "$runtime_tool" msi-package-code --revision "$revision"
+)
 [[ $first_product_code == "$second_product_code" &&
    $first_product_code =~ ^\{[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$ ]] ||
   fail 'MSI product code is not deterministic UUID-shaped'
 grep -Fq 'Id="__FACTORY_PRODUCT_CODE__"' \
   src-tauri/app/windows/msi-per-user.wxs ||
   fail 'WiX template does not use the deterministic product-code placeholder'
+grep -Fq 'Id="__FACTORY_PACKAGE_CODE__"' \
+  src-tauri/app/windows/msi-per-user.wxs ||
+  fail 'WiX template does not use the deterministic package-code placeholder'
 grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not derive the MSI product code'
 grep -Fq 'wix-resources' scripts/package-desktop-sidecar.sh ||
@@ -225,17 +231,24 @@ grep -Fq 'wix-resources' scripts/package-desktop-sidecar.sh ||
 cp src-tauri/app/windows/msi-per-user.wxs "$scratch/prepared.wxs"
 node "$runtime_tool" prepare-wix-template \
   --input "$scratch/prepared.wxs" \
-  --product-code "$first_product_code"
+  --product-code "$first_product_code" \
+  --package-code "$first_package_code"
 grep -Fq "Id=\"$first_product_code\"" "$scratch/prepared.wxs" ||
   fail 'WiX product code was not applied'
 if grep -Fq '{{resources}}' "$scratch/prepared.wxs" ||
   grep -Fq 'resource_file_ids' "$scratch/prepared.wxs"; then
   fail 'WiX default random resource generation was not removed'
 fi
+grep -Fq "Package Id=\"$first_package_code\"" "$scratch/prepared.wxs" ||
+  fail 'WiX package code was not applied'
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   grep -Fq -- '-C link-arg=/Brepro' scripts/package-desktop-sidecar.sh ||
     fail 'Windows Rust linking is not reproducible'
+  grep -Fq 'summary.Property(12)' scripts/package-desktop-sidecar.sh ||
+    fail 'MSI summary timestamps are not normalized'
 fi
+grep -Fq 'normalize-mtimes' scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not normalize resource file times'
 grep -Fq 'cp -- package.json package-lock.json "$stage/"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not stage the production lockfile for npm ci'
@@ -300,6 +313,24 @@ NODE
 
 create_manifest "$runtime"
 bash "$checker" "$runtime" "$target" "$revision"
+node "$runtime_tool" normalize-mtimes \
+  --root "$runtime" \
+  --epoch 1767527045
+node --input-type=module - "$runtime" <<'NODE'
+import { readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+const root = process.argv[2];
+const visit = (directory) => {
+  for (const name of readdirSync(directory)) {
+    const full = join(directory, name);
+    if (statSync(full).isDirectory()) visit(full);
+    else if (Math.floor(statSync(full).mtimeMs / 1000) !== 1767527045) {
+      throw new Error(`mtime was not normalized for ${full}`);
+    }
+  }
+};
+visit(root);
+NODE
 node "$runtime_tool" wix-resources \
   --root "$runtime" \
   --output "$scratch/resources-a.wxs"

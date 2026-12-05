@@ -21,7 +21,7 @@
             Manufacturer="{{manufacturer}}"
             Version="{{version}}">
 
-        <Package Id="*"
+        <Package Id="__FACTORY_PACKAGE_CODE__"
                  Keywords="Installer"
                  InstallerVersion="450"
                  Languages="0"

@@ -10,6 +10,7 @@ import {
   readdirSync,
   realpathSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -1276,13 +1277,13 @@ function selectTarget(options) {
   process.stdout.write(canonicalJson({ ...row, ...definition, copilotExecutables: undefined }));
 }
 
-function msiProductCode(options) {
+function msiCode(options, purpose) {
   assertOnlyOptions(options, new Set(['revision']), ['revision']);
   if (!revisionPattern.test(options.revision)) {
     fail('revision must be a full Git SHA-1');
   }
   const digest = createHash('sha1')
-    .update(`Software Factory desktop MSI\0${options.revision}`)
+    .update(`Software Factory desktop MSI ${purpose}\0${options.revision}`)
     .digest();
   const bytes = Buffer.from(digest.subarray(0, 16));
   bytes[6] = (bytes[6] & 0x0f) | 0x50;
@@ -1291,6 +1292,14 @@ function msiProductCode(options) {
   process.stdout.write(
     `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}}\n`,
   );
+}
+
+function msiProductCode(options) {
+  msiCode(options, 'product');
+}
+
+function msiPackageCode(options) {
+  msiCode(options, 'package');
 }
 
 function xmlEscape(value) {
@@ -1408,23 +1417,46 @@ function writeWixResources(options) {
   writeFileSync(path.resolve(options.output), lines.join('\n'));
 }
 
+function normalizeMtimes(options) {
+  assertOnlyOptions(options, new Set(['root', 'epoch']), ['root', 'epoch']);
+  if (!/^\d+$/.test(options.epoch)) fail('epoch must be an unsigned integer');
+  const root = assertRoot(options.root);
+  const timestamp = new Date(Number(options.epoch) * 1000);
+  if (!Number.isFinite(timestamp.valueOf())) fail('epoch is outside the supported date range');
+  const tree = walk(root);
+  for (const file of tree.files) utimesSync(file.full, timestamp, timestamp);
+  for (const directory of [...tree.directories].reverse()) {
+    utimesSync(path.join(root, ...directory.split('/')), timestamp, timestamp);
+  }
+  utimesSync(root, timestamp, timestamp);
+}
+
 function prepareWixTemplate(options) {
   assertOnlyOptions(
     options,
-    new Set(['input', 'product-code']),
-    ['input', 'product-code'],
+    new Set(['input', 'product-code', 'package-code']),
+    ['input', 'product-code', 'package-code'],
   );
-  if (!/^\{[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$/.test(
-    options['product-code'],
-  )) {
-    fail('MSI product code is not a deterministic UUID');
+  for (const [name, value] of [
+    ['product', options['product-code']],
+    ['package', options['package-code']],
+  ]) {
+    if (!/^\{[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$/.test(
+      value,
+    )) {
+      fail(`MSI ${name} code is not a deterministic UUID`);
+    }
   }
   let source = readFileSync(options.input, 'utf8');
-  const token = '__FACTORY_PRODUCT_CODE__';
-  if (source.split(token).length !== 2) {
-    fail('WiX product-code placeholder count is invalid');
+  for (const [token, value] of [
+    ['__FACTORY_PRODUCT_CODE__', options['product-code']],
+    ['__FACTORY_PACKAGE_CODE__', options['package-code']],
+  ]) {
+    if (source.split(token).length !== 2) {
+      fail(`WiX ${token} placeholder count is invalid`);
+    }
+    source = source.replace(token, value);
   }
-  source = source.replace(token, options['product-code']);
   for (const [start, end] of [
     ['FACTORY_PACKAGER_RESOURCES_START', 'FACTORY_PACKAGER_RESOURCES_END'],
     ['FACTORY_PACKAGER_RESOURCE_REFS_START', 'FACTORY_PACKAGER_RESOURCE_REFS_END'],
@@ -1454,8 +1486,12 @@ function main() {
     collectLicenses(options);
   } else if (command === 'msi-product-code') {
     msiProductCode(options);
+  } else if (command === 'msi-package-code') {
+    msiPackageCode(options);
   } else if (command === 'wix-resources') {
     writeWixResources(options);
+  } else if (command === 'normalize-mtimes') {
+    normalizeMtimes(options);
   } else if (command === 'prepare-wix-template') {
     prepareWixTemplate(options);
   } else if (command === 'validate-targets') {
@@ -1465,7 +1501,7 @@ function main() {
     selectTarget(options);
   } else {
     fail(
-      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-product-code|prepare-wix-template|validate-icons|validate-targets|target|wix-resources> --...',
+      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-package-code|msi-product-code|normalize-mtimes|prepare-wix-template|validate-icons|validate-targets|target|wix-resources> --...',
     );
   }
 }

@@ -56,8 +56,10 @@ IFS='|' read -r \
   archive archive_sha256 node_executable sqlite_prebuild copilot_package \
   bundle node_platform node_arch guardian <<< "$selected"
 msi_product_code=null
+msi_package_code=null
 if [[ $bundle == msi ]]; then
   msi_product_code=$(node "$manifest_tool" msi-product-code --revision "$revision")
+  msi_package_code=$(node "$manifest_tool" msi-package-code --revision "$revision")
 fi
 
 case "$target:$(uname -s):$(uname -m)" in
@@ -139,7 +141,8 @@ git -C "$repo" archive --format=tar "$revision" | tar -xf - -C "$build"
 if [[ $bundle == msi ]]; then
   node "$build/scripts/desktop-resource-manifest.mjs" prepare-wix-template \
     --input "$build/src-tauri/app/windows/msi-per-user.wxs" \
-    --product-code "$msi_product_code"
+    --product-code "$msi_product_code" \
+    --package-code "$msi_package_code"
 fi
 
 export RUSTUP_TOOLCHAIN=$rust_toolchain
@@ -232,6 +235,9 @@ node "$manifest_tool" create \
   --target "$target" \
   --revision "$revision" \
   --built-at "$built_at"
+node "$manifest_tool" normalize-mtimes \
+  --root "$stage" \
+  --epoch "$commit_epoch"
 bash "$build/scripts/check-desktop-resources.sh" "$stage" "$target" "$revision"
 
 rm -rf -- "$build/src-tauri/target/desktop-resources"
@@ -295,6 +301,27 @@ if find "$bundle_directory" -type f -iname '*.exe' -print | grep -q .; then
   fail 'Tauri produced an executable installer'
 fi
 package_name=$(basename -- "$package")
+if [[ $bundle == msi ]]; then
+  normalize_summary="$scratch/normalize-msi-summary.vbs"
+  cat > "$normalize_summary" <<'VBScript'
+Option Explicit
+Dim installer, database, summary, epoch, value
+Set installer = CreateObject("WindowsInstaller.Installer")
+Set database = installer.OpenDatabase(WScript.Arguments(0), 2)
+Set summary = database.SummaryInformation(2)
+epoch = DateSerial(1970, 1, 1) + TimeSerial(0, 0, 0)
+value = DateAdd("s", CDbl(WScript.Arguments(1)), epoch)
+summary.Property(12) = value
+summary.Property(13) = value
+summary.Persist
+VBScript
+  cscript_path="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/cscript.exe"
+  [[ -x $cscript_path ]] || fail 'Windows cscript.exe is required for MSI normalization'
+  "$cscript_path" //nologo \
+    "$(cygpath -w "$normalize_summary")" \
+    "$(cygpath -w "$package")" \
+    "$commit_epoch"
+fi
 
 package_output="$scratch/output"
 mkdir -- "$package_output"
@@ -318,6 +345,7 @@ node --input-type=module - \
   "$sqlite_prebuild" \
   "$copilot_package" \
   "$msi_product_code" \
+  "$msi_package_code" \
   "$build/src-tauri/target/desktop-resources/runtime-manifest.json" \
   "$build/src-tauri/target/desktop-resources/resources.sha256" <<'NODE'
 import { createHash } from 'node:crypto';
@@ -335,6 +363,7 @@ const [
   sqlitePrebuild,
   copilotPackage,
   msiProductCode,
+  msiPackageCode,
   runtimeManifestPath,
   resourcesSha256Path,
 ] = process.argv.slice(2);
@@ -361,6 +390,7 @@ const evidence = {
     sqlitePrebuild,
     copilotPackage,
     msiProductCode: msiProductCode === 'null' ? null : msiProductCode,
+    msiPackageCode: msiPackageCode === 'null' ? null : msiPackageCode,
     manifest: runtimeManifest,
   },
   package: {
