@@ -321,6 +321,11 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
   }
   if (observed.status === 'pending') return true;
   if (observed.status === 'absent') return true;
+  if (observed.status === 'retry') {
+    const deadline = startedAt + copilotReviewWaitMs;
+    store.schedule(run.id, Math.min(ctx.now() + (observed.retryAfter ?? 60) * 1_000, deadline));
+    return true;
+  }
   if (observed.status === 'skipped') {
     skipApiReview(ctx, piece, stored, observed.reason);
     return false;
