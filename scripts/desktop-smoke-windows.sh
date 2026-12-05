@@ -133,6 +133,35 @@ if (-not [FactorySmoke.Window]::PostMessage(
 )) { exit 8 }
 POWERSHELL
 
+msi_operation="$smoke/msi-operation.ps1"
+cat > "$msi_operation" <<'POWERSHELL'
+param(
+  [Parameter(Mandatory = $true)][string]$Action,
+  [Parameter(Mandatory = $true)][string]$Package,
+  [string]$InstallDir = '',
+  [string]$Log = ''
+)
+$quotedPackage = '"' + $Package + '"'
+$arguments = @($Action, $quotedPackage, '/qn', '/norestart', 'REBOOT=ReallySuppress')
+if ($Action -eq '/i') {
+  $arguments += @(
+    ('INSTALLDIR=' + $InstallDir),
+    'AUTOLAUNCHAPP=',
+    'WIXUI_EXITDIALOGOPTIONALCHECKBOX=0'
+  )
+}
+if ($Log) {
+  $arguments += @('/L*V', $Log)
+}
+$process = Start-Process `
+  -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+  -ArgumentList $arguments `
+  -PassThru `
+  -Wait `
+  -NoNewWindow
+exit $process.ExitCode
+POWERSHELL
+
 probe_ps() {
   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(cygpath -w "$process_probe")" "$@" | tr -d '\r'
@@ -238,11 +267,12 @@ fi
 install_msi() {
   local source=$1
   local log="$smoke/install-$(date +%s%N).log"
-  msiexec.exe /i "$(cygpath -w "$source")" /qn /norestart \
-    "INSTALLDIR=$(cygpath -w "$install")" \
-    AUTOLAUNCHAPP=0 \
-    WIXUI_EXITDIALOGOPTIONALCHECKBOX=0 \
-    /L*V "$(cygpath -w "$log")" >/dev/null 2>&1 ||
+  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+    -File "$(cygpath -w "$msi_operation")" \
+    /i \
+    "$(cygpath -w "$source")" \
+    "$(cygpath -w "$install")" \
+    "$(cygpath -w "$log")" >/dev/null 2>&1 ||
     fail 'MSI installation failed'
   installed=true
   installed_package=$source
@@ -255,7 +285,10 @@ install_msi() {
 uninstall_msi() {
   local source=$installed_package
   [[ $installed == true && -n $source ]] || return 0
-  msiexec.exe /x "$(cygpath -w "$source")" /qn /norestart >/dev/null 2>&1 ||
+  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+    -File "$(cygpath -w "$msi_operation")" \
+    /x \
+    "$(cygpath -w "$source")" >/dev/null 2>&1 ||
     fail 'MSI uninstall failed'
   installed=false
   installed_package=
