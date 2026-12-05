@@ -52,6 +52,22 @@ it.each(['abandon', 'draft', 'close'] as const)('submits %s explicitly with Ente
   expect(onconfirm).toHaveBeenCalledExactlyOnceWith(choice);
 });
 
+it.each(['abandon', 'draft', 'close'] as const)('wraps focus around the selected %s radio', async (choice) => {
+  const onconfirm = vi.fn();
+  instance = mount(StopDialog, { target, props: { open: true, onconfirm } });
+  const dialog = page.getByRole('dialog');
+  const radio = dialog.getByRole('radio', { name: choice === 'abandon' ? /Abandon/ : choice === 'draft' ? /Mark as draft/ : /Close only/ });
+  const confirm = dialog.getByRole('button', { name: 'Stop run' });
+  await radio.click();
+  await userEvent.tab({ shift: true });
+  await expect.element(confirm).toHaveFocus();
+  await userEvent.tab();
+  await expect.element(radio).toHaveFocus();
+  await userEvent.tab();
+  await expect.element(dialog.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  expect(onconfirm).not.toHaveBeenCalled();
+});
+
 it('disables draft for draft and closed pull requests and avoids destructive options for merged ones', async () => {
   const onconfirm = vi.fn();
   instance = mount(StopDialog, { target, props: { open: true, draft: true, onconfirm } });

@@ -50,7 +50,7 @@
   function trapFocus(event: KeyboardEvent) {
     if (event.key !== 'Tab') return;
     const controls = [...dialog.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)')];
-    const first = controls[0];
+    const first = dialog.querySelector<HTMLElement>('input[type="radio"]:checked:not(:disabled)') ?? controls[0];
     const last = controls.at(-1);
     if (event.shiftKey && document.activeElement === first) {
       event.preventDefault();
