@@ -13,6 +13,7 @@ afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -55,7 +56,7 @@ async function click(root: HTMLElement, text: string) {
   });
 }
 
-function signedInOwner(runDefaults?: (init?: RequestInit) => Response, copilot?: {
+function signedInOwner(runDefaults?: (init?: RequestInit) => Response | Promise<Response>, copilot?: {
   accounts: Accounts; catalog: (accountId: string) => Response | Promise<Response>;
 }) {
   let settings: object = {
@@ -390,6 +391,7 @@ it('saves the team runs mode without a repository list', async () => {
   expect(saves()[0]?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
   expect(JSON.parse(String(saves()[0]?.[1]?.body))).toEqual({ version: 3, repositoryEnabled: true, teamRuns: 'factory_managed' });
   await expect.element(mode).toHaveValue('factory_managed');
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
 });
 
 it("lists the default Copilot account's enabled models in the run defaults and saves a planner", async () => {
@@ -436,6 +438,7 @@ it("lists the default Copilot account's enabled models in the run defaults and s
   await click(root, 'Save');
   await vi.waitFor(() => expect(saves()).toHaveLength(1));
   await expect.element(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
   for (const select of [mode, planner, implementer, reviewer]) await select.selectOptions('No default');
   await click(root, 'Save');
   await vi.waitFor(() => expect(saves()).toHaveLength(2));
@@ -449,6 +452,86 @@ it("lists the default Copilot account's enabled models in the run defaults and s
   ]);
   await expect.element(planner).toHaveValue('');
   expect(optionNames(implementer.element())).toEqual(listed);
+});
+
+it('reports a team-runs error response without showing save success', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const wire = signedInOwner();
+  const original = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/settings/instance' && init?.method === 'PUT') return new Response(null, { status: 503 });
+    return original(url, init);
+  });
+  const root = mountSetup();
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+  await click(root, 'Save team runs');
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
+    .toContain('That action could not be completed. Check your session or try again.'));
+  expect(root.querySelector('.toast[role="status"]')).toBeNull();
+  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+});
+
+it('reports a rejected team-runs save without showing save success', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const wire = signedInOwner();
+  const original = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/settings/instance' && init?.method === 'PUT') throw new Error('offline');
+    return original(url, init);
+  });
+  const root = mountSetup();
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+  await click(root, 'Save team runs');
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
+    .toContain('That action could not be completed. Check your session or try again.'));
+  expect(root.querySelector('.toast[role="status"]')).toBeNull();
+  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
+});
+
+it('ignores a repeated run-default save while the PUT is pending and reports rejection', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const wire = signedInOwner((init) => init?.method === 'PUT' ? pending.promise : json({
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null,
+  }), {
+    accounts: { items: [], defaultAccountId: null },
+    catalog: () => json({ models: [], quota: null }),
+  });
+  const root = mountSetup();
+  const button = page.getByRole('button', { name: 'Save', exact: true });
+  await expect.element(button).toBeEnabled();
+  (button.element() as HTMLButtonElement).click();
+  (button.element() as HTMLButtonElement).click();
+  await expect.element(button).toBeDisabled();
+  await vi.waitFor(() => expect(wire.mock.calls.filter(([url, init]) =>
+    url === '/api/copilot/run-defaults' && init?.method === 'PUT')).toHaveLength(1));
+  pending.reject(new Error('offline'));
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
+    .toContain('That action could not be completed. Check your session or try again.'));
+  expect(root.querySelector('.toast[role="status"]')).toBeNull();
+  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  await expect.element(button).toBeEnabled();
+});
+
+it('reports a run-default error response without showing save success', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  signedInOwner((init) => init?.method === 'PUT' ? new Response(null, { status: 503 }) : json({
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null,
+  }), {
+    accounts: { items: [], defaultAccountId: null },
+    catalog: () => json({ models: [], quota: null }),
+  });
+  const root = mountSetup();
+  const button = page.getByRole('button', { name: 'Save', exact: true });
+  await expect.element(button).toBeEnabled();
+  await click(root, 'Save');
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
+    .toContain('That action could not be completed. Check your session or try again.'));
+  expect(root.querySelector('.toast[role="status"]')).toBeNull();
+  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  await expect.element(button).toBeEnabled();
 });
 
 it.each([
