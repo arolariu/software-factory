@@ -342,6 +342,9 @@ VBScript
     "$(cygpath -w "$normalize_summary")" \
     "$(cygpath -w "$package")" \
     "$commit_epoch"
+  node "$build/scripts/desktop-resource-manifest.mjs" normalize-msi-compound \
+    --input "$package" \
+    --epoch "$commit_epoch"
 fi
 
 package_output="$scratch/output"

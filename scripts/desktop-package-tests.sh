@@ -246,6 +246,8 @@ if [[ $target == x86_64-pc-windows-msvc ]]; then
     fail 'Windows Rust linking is not reproducible'
   grep -Fq 'summary.Property(12)' scripts/package-desktop-sidecar.sh ||
     fail 'MSI summary timestamps are not normalized'
+  grep -Fq 'normalize-msi-compound' scripts/package-desktop-sidecar.sh ||
+    fail 'MSI compound-file timestamps are not normalized'
 fi
 grep -Fq 'normalize-mtimes' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not normalize resource file times'
@@ -326,6 +328,46 @@ node "$runtime_tool" normalize-mtimes \
 node "$runtime_tool" normalize-mtimes \
   --root "$runtime/$node_executable" \
   --epoch 1767527045
+node --input-type=module - "$scratch/synthetic.msi" <<'NODE'
+import { writeFileSync } from 'node:fs';
+const bytes = Buffer.alloc(1536, 0xff);
+const magic = Buffer.from('D0CF11E0A1B11AE1', 'hex');
+magic.copy(bytes);
+bytes.writeUInt16LE(0x003e, 24);
+bytes.writeUInt16LE(0x0003, 26);
+bytes.writeUInt16LE(0xfffe, 28);
+bytes.writeUInt16LE(9, 30);
+bytes.writeUInt16LE(6, 32);
+bytes.writeUInt32LE(1, 44);
+bytes.writeUInt32LE(1, 48);
+bytes.writeUInt32LE(0, 76);
+bytes.writeUInt32LE(0xFFFFFFFD, 512);
+bytes.writeUInt32LE(0xFFFFFFFE, 516);
+const name = 'Root Entry';
+let offset = 1024;
+for (let index = 0; index < name.length; index += 1) {
+  bytes.writeUInt16LE(name.charCodeAt(index), offset + (index * 2));
+}
+bytes.writeUInt16LE((name.length + 1) * 2, offset + 64);
+bytes[offset + 66] = 5;
+bytes[offset + 67] = 0;
+bytes.writeUInt32LE(0xFFFFFFFE, offset + 116);
+bytes.writeBigUInt64LE(1n, offset + 100);
+bytes.writeBigUInt64LE(2n, offset + 108);
+writeFileSync(process.argv[2], bytes);
+NODE
+node "$runtime_tool" normalize-msi-compound \
+  --input "$scratch/synthetic.msi" \
+  --epoch 1767527045
+node --input-type=module - "$scratch/synthetic.msi" <<'NODE'
+import { readFileSync } from 'node:fs';
+const bytes = readFileSync(process.argv[2]);
+const expected = 1767527045n * 10_000_000n + 116444736000000000n;
+if (bytes.readBigUInt64LE(1024 + 100) !== expected
+  || bytes.readBigUInt64LE(1024 + 108) !== expected) {
+  throw new Error('compound timestamps were not normalized');
+}
+NODE
 node --input-type=module - "$runtime" <<'NODE'
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';

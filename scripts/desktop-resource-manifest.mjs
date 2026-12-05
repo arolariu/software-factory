@@ -1437,6 +1437,62 @@ function normalizeMtimes(options) {
   utimesSync(root, timestamp, timestamp);
 }
 
+function normalizeMsiCompound(options) {
+  assertOnlyOptions(options, new Set(['input', 'epoch']), ['input', 'epoch']);
+  if (!/^\d+$/.test(options.epoch)) fail('epoch must be an unsigned integer');
+  const file = readFileSync(options.input);
+  const signature = Buffer.from('d0cf11e0a1b11ae1', 'hex');
+  if (!file.subarray(0, 8).equals(signature)) fail('MSI is not a compound-file database');
+  const sectorSize = 1 << file.readUInt16LE(30);
+  if (sectorSize !== 512 && sectorSize !== 4096) fail('MSI compound sector size is invalid');
+  const numberOfFatSectors = file.readUInt32LE(44);
+  const firstDirectorySector = file.readUInt32LE(48);
+  const sectorOffset = (sector) => (sector + 1) * sectorSize;
+  const fatSectors = [];
+  for (let index = 0; index < 109; index += 1) {
+    const sector = file.readUInt32LE(76 + (index * 4));
+    if (sector !== 0xffffffff) fatSectors.push(sector);
+  }
+  if (fatSectors.length < numberOfFatSectors) {
+    fail('MSI compound DIFAT chain is unsupported');
+  }
+  const fat = [];
+  for (const sector of fatSectors.slice(0, numberOfFatSectors)) {
+    const offset = sectorOffset(sector);
+    if (offset + sectorSize > file.length) fail('MSI FAT sector is outside the file');
+    for (let position = 0; position < sectorSize; position += 4) {
+      fat.push(file.readUInt32LE(offset + position));
+    }
+  }
+  const followChain = (start) => {
+    const result = [];
+    const visited = new Set();
+    let sector = start;
+    while (sector !== 0xfffffffe && sector !== 0xffffffff) {
+      if (visited.has(sector) || sector >= fat.length) {
+        fail('MSI compound-sector chain is invalid');
+      }
+      visited.add(sector);
+      result.push(sector);
+      sector = fat[sector];
+    }
+    return result;
+  };
+  const fileTime = BigInt(options.epoch) * 10_000_000n + 116444736000000000n;
+  for (const sector of followChain(firstDirectorySector)) {
+    const base = sectorOffset(sector);
+    if (base + sectorSize > file.length) fail('MSI directory sector is outside the file');
+    for (let offset = base; offset + 128 <= base + sectorSize; offset += 128) {
+      const nameLength = file.readUInt16LE(offset + 64);
+      const type = file[offset + 66];
+      if (nameLength < 2 || nameLength > 64 || ![1, 2, 5].includes(type)) continue;
+      file.writeBigUInt64LE(fileTime, offset + 100);
+      file.writeBigUInt64LE(fileTime, offset + 108);
+    }
+  }
+  writeFileSync(options.input, file);
+}
+
 function prepareWixTemplate(options) {
   assertOnlyOptions(
     options,
@@ -1498,6 +1554,8 @@ function main() {
     writeWixResources(options);
   } else if (command === 'normalize-mtimes') {
     normalizeMtimes(options);
+  } else if (command === 'normalize-msi-compound') {
+    normalizeMsiCompound(options);
   } else if (command === 'prepare-wix-template') {
     prepareWixTemplate(options);
   } else if (command === 'validate-targets') {
@@ -1507,7 +1565,7 @@ function main() {
     selectTarget(options);
   } else {
     fail(
-      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-package-code|msi-product-code|normalize-mtimes|prepare-wix-template|validate-icons|validate-targets|target|wix-resources> --...',
+      'Usage: desktop-resource-manifest.mjs <create|check|collect-licenses|msi-package-code|msi-product-code|normalize-msi-compound|normalize-mtimes|prepare-wix-template|validate-icons|validate-targets|target|wix-resources> --...',
     );
   }
 }
