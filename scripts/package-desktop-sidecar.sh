@@ -307,11 +307,17 @@ find "$stage/node_modules" -depth \
      -o -name .idea -o -name .vscode -o -name coverage \
      -o -name test -o -name tests -o -name __tests__ \
      -o -name fixture -o -name fixtures -o -name benchmark \
-     -o -name benchmarks -o -name proof -o -name proofs \) \
+     -o -name benchmarks -o -name doc -o -name docs \
+     -o -name documentation -o -name example -o -name examples \
+     -o -name proof -o -name proofs \) \
   -type d -exec rm -rf -- {} +
 find "$stage/node_modules" -type f \
   \( -name '.npmignore' -o -name '.gitignore' -o -name '.yarnrc*' \
-     -o -name '*.test.*' -o -name '*.spec.*' \) \
+     -o -name '*.test.*' -o -name '*.spec.*' -o -name '*.tst.*' \) \
+  -delete
+find "$stage/node_modules" -type f \
+  \( -iname '*.md' -o -iname '*.mdx' -o -iname '*.rst' \) \
+  ! -iname 'LICENSE*' ! -iname 'COPYING*' ! -iname 'NOTICE*' \
   -delete
 
 mkdir -p -- "$stage/licenses/node" "$stage/licenses/packages"

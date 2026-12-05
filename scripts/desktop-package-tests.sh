@@ -83,9 +83,9 @@ JSON
 cat > "$runtime/node_modules/better-sqlite3/package.json" <<'JSON'
 {"name":"better-sqlite3","version":"13.2.0","license":"MIT","optionalDependencies":{"recursive-optional":"2.0.0"}}
 JSON
-printf "const redacted = { password: 'secret123' };\\nconst help = { client_secret: 'configured provider credential' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: 'BufferSource' };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefix='github_pat_gho_ghp_ghu_ghs_ghr_';\\nconst db={connectionString:'postgres://postgres@localhost/postgres'};\\nconst scannerExamples = { password: \\\"password='very-long-example-password-123'\\\", clientSecret: \\\"client_secret='abcdefghijklmnopqrstuvwxyz1234567890'\\\", authorization: \\\"Authorization: 'Bearer \${AUTH_TOKEN}'\\\", connection: \\\"connectionString='postgres://factory:example-password-123@localhost/factory'\\\" };\\n" \
+printf "const redacted = { password: '<TOKEN>' };\\nconst help = { client_secret: 'example' };\\nconst secret = configured.providerSecret;\\nconst schema = { secretValue: BufferSource };\\nconst options={connectionString:e,disableTracking:true};\\nconst prefix='github_pat_gho_ghp_ghu_ghs_ghr_';\\nconst db={connectionString:'postgres://postgres@localhost/postgres'};\\nconst scannerExamples = { password: \\\"password='<PASSWORD>'\\\", clientSecret: \\\"client_secret='<CLIENT_SECRET>'\\\", authorization: \\\"Authorization: 'Bearer \${AUTH_TOKEN}'\\\", connection: \\\"connectionString='postgres://factory:change-me@localhost/factory'\\\" };\\n" \
   > "$runtime/node_modules/better-sqlite3/README.md"
-printf 'e.ProgressToken=e.createMessageConnection=e.NullLogger;const definition={"$type":"RegexToken","regex":"/[A-Za-z0-9_]+/" };password=requestCurrentURL;token=StringPrototypeSlice;const keyOptions={passphrase:passphrase??null};password=$GITHUB_TOKEN;const token = await tokenForAccount();const key = sha256Hex(payload);const options = {gitHubToken:token,token:current};const {access_token:token,refresh_token:refresh}=body;const schema={secret:nonempty};const syntax={invalid_key:"invalid_key",POINT_KEY:"point"};const accessToken=string(payload["access_token"]);const output={refreshToken:refreshed === undefined ? previous : refreshed};const error={token:`merge ${t}`};const lexerError={token:"->>-"};const warning=`token: `+value;const next=`text`;const label = enabled ? "Disable repository authorization" : "Enable repository authorization";declare function build(token: IToken): string;\\n' \
+printf 'e.ProgressToken=e.createMessageConnection=e.NullLogger;const definition={"$type":"RegexToken","regex":"/[A-Za-z0-9_]+/" };password=requestCurrentURL;token=StringPrototypeSlice;const keyOptions={passphrase:passphrase??null};password=$GITHUB_TOKEN;const token = await tokenForAccount();const key = sha256Hex(payload);const options = {gitHubToken:token,token:current};const {access_token:token,refresh_token:refresh}=body;const schema={secret:nonempty};const syntax={invalid_key:"invalid_key",POINT_KEY:"point"};const accessToken=string(payload["access_token"]);const output={refreshToken:refreshed === undefined ? previous : refreshed};const error={token:`merge ${t}`};const lexerError={token:"<TOKEN>"};const warning=`token: `+value;const next=`text`;const label = enabled ? "Disable repository authorization" : "Enable repository authorization";declare function build(token: IToken): string;\\n' \
   > "$runtime/node_modules/better-sqlite3/scanner-source.js"
 node --input-type=module - "$runtime/node_modules/better-sqlite3/scanner-diagnostics.bin" <<'NODE'
 import { writeFileSync } from 'node:fs';
@@ -94,22 +94,24 @@ writeFileSync(
   Buffer.concat([
     Buffer.from('wsse:Password\0\0\0http://schemas.xmlsoap.org/ws/2005/02/trust'),
     Buffer.from('\0\0PKeyAuth AuthToken="\0\0\0PKeyAuth Context="'),
-    Buffer.from('\0password:passphrase:\0secret=return\0'),
+    Buffer.from('\0password:<PASSWORD>\0secret=$TOKEN\0'),
+    Buffer.concat([Buffer.from('Engine token: integrity='), Buffer.from([0xc0, 0x0b])]),
+    Buffer.concat([Buffer.from('\0token='), Buffer.from([0x80]), Buffer.from([0])]),
   ]),
 );
 NODE
 mkdir -p -- "$runtime/node_modules/better-sqlite3/docs"
-printf '```sh\ncurl localhost:8080/auth?username=admin&password=Password123!\n```\n' \
+printf '```sh\ncurl localhost:8080/auth?username=admin&password="<PASSWORD>"\n```\n' \
   > "$runtime/node_modules/better-sqlite3/docs/TypeScript.md"
 cat > "$runtime/node_modules/better-sqlite3/docs/credential-placeholders.md" <<'EOF'
-password = "changeme"
-password = "example-password-123"
+password = "change-me"
+password = "example"
 password = "[REDACTED]"
-password = "password for user, if required"
+password = "<PASSWORD>"
 password = "EXAMPLE"
 password = "process.env.PASSWORD"
-client_secret = "your-client-secret"
-client_secret = "YOUR-CLIENT-SECRET"
+client_secret = "your-token"
+client_secret = "YOUR-TOKEN"
 client_secret = "<client-secret>"
 Authorization: Bearer my-token
 Authorization: bearer my-token
@@ -120,22 +122,21 @@ token = "${TOKEN}"
 token = "$TOKEN"
 token = "PLACEHOLDER"
 token = "my-token"
-token = "YOUR-*"
 token = "********"
-apiKey = "abc"
-token = "xyz"
-password = "pass1"
+apiKey = "<API_KEY>"
+token = "<TOKEN>"
+password = "<PASSWORD>"
 token = "${TOKEN:-placeholder}"
 token = "${TOKEN:-$FALLBACK}"
-client_secret = "${CLIENT_SECRET:-your-client-secret}"
-connectionString = "postgres://factory:changeme@localhost/factory?token=${TOKEN}&client_secret=your-client-secret"
+client_secret = "${CLIENT_SECRET:-your-token}"
+connectionString = "postgres://factory:change-me@localhost/factory?token=${TOKEN}&client_secret=your-token"
 https://example.test/callback?token=********&client_secret=${CLIENT_SECRET}
 EOF
 mkdir -p -- "$runtime/node_modules/better-sqlite3/schemas"
 cat > "$runtime/node_modules/better-sqlite3/schemas/credential.schema.json" <<'EOF'
 {
-  "api-key": "Authentication from an API key credential.",
-  "token": "Authentication from a GitHub token."
+  "api-key": "<API_KEY>",
+  "token": "<TOKEN>"
 }
 EOF
 mkdir -p -- "$runtime/node_modules/dompurify"
@@ -310,6 +311,15 @@ assert_rejects() {
   fi
 }
 
+assert_accepts() {
+  local name=$1
+  shift
+  if ! "$@" > "$scratch/$name.log" 2>&1; then
+    cat "$scratch/$name.log" >&2
+    fail "$name was rejected"
+  fi
+}
+
 [[ ! -e scripts/package-windows-sidecar.sh ]] ||
   fail 'obsolete Windows packager remains'
 [[ ! -e scripts/check-windows-resources.sh ]] ||
@@ -341,6 +351,8 @@ grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not derive the MSI product code'
 grep -Fq 'wix-resources' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not replace random Tauri resource IDs'
+grep -Fq -- "-iname '*.md'" scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not prune production dependency documentation'
 cp src-tauri/app/windows/msi-per-user.wxs "$scratch/prepared.wxs"
 node "$runtime_tool" prepare-wix-template \
   --input "$scratch/prepared.wxs" \
@@ -867,6 +879,7 @@ for forbidden in \
   'signing.p12' \
   'signing/client.pvk' \
   'certificates/device.mobileprovision' \
+  'types/index.tst.ts' \
   'proofs/output.json' \
   'proof/output.txt' \
   'web/app.js.map'
@@ -1079,6 +1092,127 @@ NODE
 assert_rejects binary-secret 'credential-like content' \
   bash "$checker" "$case_root" "$target" "$revision"
 
+while IFS='~' read -r case_name relative content; do
+  case_root=$(reset_case "$case_name")
+  mkdir -p -- "$(dirname -- "$case_root/dist/web/$relative")"
+  printf '%s\n' "$content" > "$case_root/dist/web/$relative"
+  rm -f -- \
+    "$case_root/runtime-manifest.json" \
+    "$case_root/resources.paths" \
+    "$case_root/resources.sha256"
+  assert_rejects "$case_name" 'credential-like content' \
+    create_manifest "$case_root"
+done <<'EOF'
+readme-short-token~README.md~token=abc
+readme-inline-token~README.md~Documentation says "token=abc".
+readme-code-token~README.md~Documentation: `token=abc`
+readme-literal-word~README.md~token=literal
+scanner-line-short-token~scanner-example.txt~const scannerExample = true; token=abc
+authorization-bearer-unquoted~authorization.txt~Authorization: Bearer abc
+authorization-bearer-quoted~authorization.txt~Authorization = "Bearer abc"
+authorization-bearer-payload-quoted~authorization.txt~Authorization: Bearer "abc"
+authorization-basic-case-insensitive~authorization.txt~aUtHoRiZaTiOn: bAsIc YQ==
+authorization-basic-payload-quoted~authorization.txt~Authorization: Basic 'YQ=='
+authorization-token~authorization.txt~AUTHORIZATION: TOKEN abc
+curl-authorization-double-quoted~curl.txt~curl -H "Authorization: Bearer abc" https://example.test
+curl-authorization-single-quoted~curl.txt~curl --header 'Authorization: Basic YQ==' https://example.test
+short-password-field~secret.txt~password=abc
+short-token-any~secret.txt~token:any
+short-passphrase-field~secret.txt~passphrase=abc
+short-client-secret-field~secret.txt~client_secret=abc
+short-secret-value-field~secret.txt~secret_value=abc
+short-access-token-field~secret.txt~access_token=abc
+short-auth-token-field~secret.txt~auth_token=abc
+short-refresh-token-field~secret.txt~refresh_token=abc
+short-api-token-field~secret.txt~api_token=abc
+short-api-key-field~secret.txt~api_key=abc
+short-access-key-field~secret.txt~access_key=abc
+short-secret-key-field~secret.txt~secret_key=abc
+short-private-key-field~secret.txt~private_key=abc
+short-encryption-key-field~secret.txt~encryption_key=abc
+prefixed-secret-access-key~secret.txt~AWS_SECRET_ACCESS_KEY=k42
+shell-default-literal~fallback.txt~token="${TOKEN:-abc}"
+logical-or-literal~fallback.txt~token = process.env.TOKEN || abc
+logical-nullish-literal~fallback.txt~token = currentToken ?? "abc"
+logical-or-word-literal~fallback.txt~token = left || literal
+logical-nullish-word-literal~fallback.txt~token = left ?? literal
+url-real-userinfo-placeholder-query~url.txt~https://user:abc@example.test/resource?token=${TOKEN}
+url-placeholder-userinfo-real-query~url.txt~https://user:${PASSWORD}@example.test/resource?token=abc
+url-placeholder-query-real-client-secret~url.txt~https://example.test/resource?token=<TOKEN>&client_secret=abc
+EOF
+
+while IFS='~' read -r case_name relative content; do
+  case_root=$(reset_case "$case_name")
+  mkdir -p -- "$(dirname -- "$case_root/dist/web/$relative")"
+  printf '%s\n' "$content" > "$case_root/dist/web/$relative"
+  rm -f -- \
+    "$case_root/runtime-manifest.json" \
+    "$case_root/resources.paths" \
+    "$case_root/resources.sha256"
+  assert_accepts "$case_name-create" create_manifest "$case_root"
+  assert_accepts "$case_name-check" \
+    bash "$checker" "$case_root" "$target" "$revision"
+done <<'EOF'
+cache-key~cache-key.txt~cache_key=abc
+camel-cache-key~cache-key.txt~cacheKey=abc
+label-key~label-key.txt~label_key=abc
+camel-label-key~label-key.txt~labelKey=abc
+sort-key~sort-key.txt~sort_key=abc
+camel-sort-key~sort-key.txt~sortKey=abc
+short-dynamic-length~dynamic.txt~token=a1
+await-expression~dynamic.js~const token = await tokenForAccount();
+null-pointer-expression~dynamic.cc~HANDLE token = nullptr;
+token-call-expression~dynamic.js~const token = tokenForAccount();
+authorization-scheme-only~dynamic.md~the `Authorization: Bearer` header format
+provider-reference~dynamic.js~const client_secret = configured.providerSecret;
+property-reference~dynamic.js~const access_token = options.accessToken;
+dynamic-or-expression~dynamic.js~const token = currentToken || fallbackToken;
+dynamic-nullish-expression~dynamic.js~const token = currentToken ?? fallbackToken;
+ternary-nullish-expression~dynamic.js~const refresh_token = refreshed === undefined ? previousToken ?? null : refreshed;
+token-comparison-expression~dynamic.js~if (context.token === "function") consume();
+token-arrow-expression~dynamic.js~const predicate = token => Boolean(token);
+parser-token-label~dynamic.js~const parserLabel = `got '${value}'`; throw Error(`token: ` + terminal);
+minified-parser-token-label~dynamic.js~throw new Error("token: "+H);switch(state){case 1:break}
+parser-token-metadata~dynamic.js~throw Object.assign(new Error(), { token: '->>-', line: 1, loc: {}, expected: [] });
+secret-type-descriptor~dynamic.js~const Types = { associatedData: 'BufferSource', secretValue: 'BufferSource' };
+credential-type-description~dynamic.txt~Expected { token: non-empty string }
+credential-description-map~schema.json~{"env":"Authentication from the environment.","api_key":"Authentication from an API key credential.","token":"Authentication from a GitHub token."}
+buffer-dynamic-expression~dynamic.js~const private_key = Buffer.from(privateKey);
+secret-metadata-name~dynamic.js~const selectSecret = 'SELECT secret FROM records';
+token-metadata-name~dynamic.js~const selectToken = 'SELECT token FROM records';
+invalid-token-metadata~metadata.txt~INVALID_TOKEN=parser
+progress-token-metadata~metadata.txt~ProgressToken=parser
+import-refresh-token-diagnostic~metadata.txt~ImportRefreshToken: broker is present
+generic-secret-label~metadata.txt~secret:Remote storage category
+pwd-metadata~metadata.txt~pwd=runtime
+prose-token-label~metadata.txt~binding off-loopback without a connection token: any reachable client can connect
+prose-password-label~metadata.txt~Reports where the sandbox proxy password: the credential store directory
+credential-label-list~metadata.bin~password:passphrase:
+credential-prefix-list~metadata.bin~password=pwd=runtime-metadata
+sql-token-parameter~dynamic.sql~SELECT * FROM records WHERE token=?2
+grammar-token-definition~dynamic.txt~token = 1*tchar
+template-environment-reference~dynamic.js~const token = `prefix-${TOKEN}`;
+template-colon-reference~dynamic.txt~token=`${secret:reference}`
+quoted-template-environment-reference~dynamic.txt~token="prefix-${TOKEN}"
+lower-angle-placeholder~placeholder.txt~token=<token>
+lower-shell-placeholder~placeholder.txt~token=${token}
+dollar-placeholder~placeholder.txt~token=$TOKEN
+process-env-placeholder~placeholder.txt~token=process.env.TOKEN
+not-a-secret-placeholder~placeholder.txt~token=not-a-secret
+example-placeholder~placeholder.txt~token=EXAMPLE
+placeholder-placeholder~placeholder.txt~token=placeholder
+change-me-placeholder~placeholder.txt~token=CHANGE-ME
+hidden-placeholder~placeholder.txt~password=hidden
+masked-placeholder~placeholder.txt~secret_value=masked
+redacted-placeholder~placeholder.txt~client_secret=redacted
+your-token-placeholder~placeholder.txt~token=YOUR-TOKEN
+my-token-placeholder~placeholder.txt~token=my-token
+wildcard-placeholder~placeholder.txt~token=********
+shell-default-placeholder~fallback.txt~token="${TOKEN:-example}"
+logical-placeholder~fallback.txt~token = left ?? example
+dynamic-url-placeholders~url.txt~https://user:${PASSWORD}@example.test/resource?token=$TOKEN&client_secret=change-me
+EOF
+
 for assignment in password token authorization; do
   case_name="generic-$assignment-secret"
   case_root=$(reset_case "$case_name")
@@ -1116,7 +1250,6 @@ for assignment_case in \
   'short-access-key-id|access_key_id|a12' \
   'short-prefixed-access-key|AWS_SECRET_ACCESS_KEY|k42' \
   'short-api-key|api_key|k42' \
-  'short-prefixed-token|deployment_token|abc' \
   'minimum-password|password|abc' \
   'spaced-token|token|blue moon 42!' \
   'spaced-client-secret|client_secret|blue moon 42!'
@@ -1179,7 +1312,7 @@ assert_rejects credential-beside-example-words 'credential-like content' \
   bash "$checker" "$case_root" "$target" "$revision"
 
 for encoding in utf-16le utf-16be; do
-  for alignment in 0 1; do
+  for alignment in 0 1 2 3; do
     for credential_key in client_secret password; do
       case_name="$encoding-$alignment-$credential_key-secret"
       case_root=$(reset_case "$case_name")
