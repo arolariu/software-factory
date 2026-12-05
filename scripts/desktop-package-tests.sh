@@ -100,6 +100,13 @@ NODE
 mkdir -p -- "$runtime/node_modules/better-sqlite3/docs"
 printf '```sh\ncurl localhost:8080/auth?username=admin&password=Password123!\n```\n' \
   > "$runtime/node_modules/better-sqlite3/docs/TypeScript.md"
+cat > "$runtime/node_modules/better-sqlite3/docs/credential-placeholders.md" <<'EOF'
+password = "changeme"
+password = "example-password-123"
+client_secret = "your-client-secret"
+Authorization: Bearer <token>
+token = "${TOKEN}"
+EOF
 mkdir -p -- "$runtime/node_modules/dompurify"
 cat > "$runtime/node_modules/@github/copilot-sdk/package.json" <<JSON
 {"name":"@github/copilot-sdk","version":"1.0.34","license":"MIT","dependencies":{"dompurify":"3.4.18"},"optionalDependencies":{"$copilot_package":"1.0.34"}}
@@ -1055,6 +1062,32 @@ NODE
   assert_rejects "$case_name" 'credential-like content' \
     bash "$checker" "$case_root" "$target" "$revision"
 done
+
+for authorization in \
+  'Bearer live-credentials-AbC123456' \
+  'Basic bGl2ZTpsaXZlLXBhc3N3b3JkLTAwNw=='
+do
+  case_name="ordinary-authorization-${authorization%% *}"
+  case_root=$(reset_case "$case_name")
+  printf 'Authorization: %s\n' "$authorization" > "$case_root/authorization.txt"
+  assert_rejects "$case_name" 'credential-like content' \
+    bash "$checker" "$case_root" "$target" "$revision"
+done
+
+for password_case in 'short-password|A7!b9C2' 'spaced-password|blue moon 42!'; do
+  case_name=${password_case%%|*}
+  password=${password_case#*|}
+  case_root=$(reset_case "$case_name")
+  printf 'password = "%s"\n' "$password" > "$case_root/password.txt"
+  assert_rejects "$case_name" 'credential-like content' \
+    bash "$checker" "$case_root" "$target" "$revision"
+done
+
+case_root=$(reset_case credential-beside-example-words)
+printf 'const scannerExample = true; password = "prod-example-Credential9!"\n' \
+  > "$case_root/scanner-example.txt"
+assert_rejects credential-beside-example-words 'credential-like content' \
+  bash "$checker" "$case_root" "$target" "$revision"
 
 for encoding in utf-16le utf-16be; do
   for alignment in 0 1; do

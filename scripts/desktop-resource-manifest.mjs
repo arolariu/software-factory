@@ -1118,17 +1118,51 @@ function scanSecrets(root, tree) {
     /\bAIza[0-9A-Za-z_-]{30,}\b/,
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   ];
-  const genericAssignment = /\b(password|passwd|pwd|passphrase|token|authorization|(?:auth|access|refresh|id|oauth|bearer|api|github|gitlab|azure|db|database|client|account|provider|service)(?:[_ -]?(?:password|passwd|pwd|token))|auth(?:orization)?[_ -]?header|client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["'`]?\s*(?::|=)\s*(?:"([^\x00-\x1f\x7f"\r\n]{8,})"|'([^\x00-\x1f\x7f'\r\n]{8,})'|`([^\x00-\x1f\x7f`\r\n]{8,})`|([A-Za-z0-9+/=_.:@%?&$#!\\-]{8,}))/gi;
-  const connectionSecret = /(?:DefaultEndpointsProtocol|AccountName|EndpointSuffix|Server|Data Source|Endpoint)\s*=[^;\r\n]*;[\s\S]{0,512}?(?:AccountKey|SharedAccessKey|Password)\s*=\s*([A-Za-z0-9+/=_.:@%?&$#!-]{8,})/gi;
-  const placeholder = /(?:^|[-_.])(changeme|placeholder|redacted|replace[-_ ]?me|not[-_ ]?a[-_ ]?(?:real[-_ ]?)?secret|your[-_ ]|example|sample|dummy|mock|fake|test[-_ ](?:key|token|secret)?)(?:$|[-_.])|^password\d+[!@#$%^&*._-]*$|\b(?:process\.env(?:\.|\[)|import\.meta\.env|configured|undefined|null|input|value|source|provider)\b|\$\{|\{\{|<[^>]+>|\x24\x7b/i;
-  const scannerExample = (text, match) => {
-    const lineStart = text.lastIndexOf('\n', match.index) + 1;
-    const lineEnd = text.indexOf('\n', match.index);
-    const line = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
-    return (
-      /scanner|credential[-_ ]?scan|secret[-_ ]?scan/i.test(line)
-      && /example|fixture|pattern|sample|demonstrat/i.test(line)
-    );
+  const genericAssignment = /\b(password|passwd|pwd|passphrase|token|authorization|(?:auth|access|refresh|id|oauth|bearer|api|github|gitlab|azure|db|database|client|account|provider|service)(?:[_ -]?(?:password|passwd|pwd|token))|auth(?:orization)?[_ -]?header|client(?:[_ -]?secret)|connection(?:[_ -]?string)|secret(?:[_ -]?(?:key|token|value))?|access(?:[_ -]?key)(?:[_ -]?id)?|account(?:[_ -]?key)|shared(?:[_ -]?access(?:[_ -]?key))|api(?:[_ -]?key))\b["'`]?\s*(?::|=)\s*(?:"([^\x00-\x1f\x7f"\r\n]{1,})"|'([^\x00-\x1f\x7f'\r\n]{1,})'|`([^\x00-\x1f\x7f`\r\n]{1,})`|((?:Basic|Bearer)[ \t]+[A-Za-z0-9+/=_.:@%?&$#!\\-]{1,})|([A-Za-z0-9+/=_.:@%?&$#!\\-]{1,}))/gi;
+  const connectionSecret = /(?:DefaultEndpointsProtocol|AccountName|EndpointSuffix|Server|Data Source|Endpoint)\s*=[^;\r\n]*;[\s\S]{0,512}?(AccountKey|SharedAccessKey|Password)\s*=\s*([^;\s\r\n]{1,})/gi;
+  const benignCredentialValues = new Set([
+    "client_secret='abcdefghijklmnopqrstuvwxyz1234567890'",
+    'client_secret="abcdefghijklmnopqrstuvwxyz1234567890"',
+    'configured',
+    'configured provider credential',
+    'example-password-123',
+    'not-a-real-secret',
+    'password',
+    'password123!',
+    'secret123',
+    'very-long-example-password-123',
+    'your-client-secret',
+  ]);
+  const benignCredentialPattern = /^(?:(?:changeme|placeholder|redacted)|(?:replace|change)[-_. ]?me|not[-_. ]a[-_. ](?:real[-_. ]?)?(?:credential|password|secret|token|key)|your[-_. ](?:credential|password|secret|token|key)|(?:example|sample|dummy|mock|fake|test|testing)[-_. ](?:credential|password|passwd|passphrase|secret|token|key)(?:[-_. ]\d+)?|(?:password|passwd|passphrase|secret|token|key)\d+[!@#$%^&*._-]*)$/i;
+  const benignCredentialReference = /^(?:\$\{[A-Za-z_][A-Za-z0-9_.:-]*\}|\{\{[^{}]+\}\}|<[^<>\r\n]+>|process\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[["'][^"']+["']\])|import\.meta\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?|undefined|null|input|value|source|provider)$/i;
+  const isBenignCredential = (candidate) => {
+    const value = candidate.trim();
+    if (
+      benignCredentialValues.has(value.toLowerCase())
+      || benignCredentialPattern.test(value)
+      || benignCredentialReference.test(value)
+    ) {
+      return true;
+    }
+    const authorization = /^(?:Basic|Bearer)[ \t]+(\S+)$/.exec(value);
+    if (authorization && isBenignCredential(authorization[1])) return true;
+    const connectionUrl = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/@\s]*:([^/@\s]+)@/.exec(value);
+    if (connectionUrl && isBenignCredential(connectionUrl[1])) return true;
+    const embeddedCredentials = [...value.matchAll(
+      /\b(?:password|passwd|pwd|passphrase|accountkey|sharedaccesskey|accesstoken|api[_-]?key|client[_ -]?secret|secret|authorization|auth(?:orization)?[_ -]?header|connection[_ -]?string)\s*[=:]\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|([^;\s&]+))/gi,
+    )].map((match) => match[1] ?? match[2] ?? match[3] ?? match[4]);
+    return embeddedCredentials.length > 0
+      && embeddedCredentials.every((credential) => isBenignCredential(credential));
+  };
+  const plausiblePassword = (value) => {
+    if (value.length < 6) return false;
+    const characterClasses = [
+      /[a-z]/,
+      /[A-Z]/,
+      /\d/,
+      /[^A-Za-z0-9]/,
+    ].filter((pattern) => pattern.test(value)).length;
+    return value.length >= 8 || characterClasses >= 2;
   };
   const scanText = (text, relative) => {
     if (credentialPatterns.some((pattern) => pattern.test(text))) {
@@ -1138,9 +1172,9 @@ function scanSecrets(root, tree) {
     for (;;) {
       const match = genericAssignment.exec(text);
       if (!match) break;
-      const value = (match[2] ?? match[3] ?? match[4] ?? match[5]).trim();
+      const value = (match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6]).trim();
       const key = match[1].replaceAll(/[^a-z]/gi, '').toLowerCase();
-      const bareExpression = match[5] !== undefined
+      const bareExpression = match[6] !== undefined
         && (
           (key === 'secret' && match[1] !== match[1].toUpperCase())
           || /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value)
@@ -1150,14 +1184,19 @@ function scanSecrets(root, tree) {
           )
           || (!/\d/.test(value) && /[a-z][A-Z]/.test(value))
         );
-      const plausibleCredential = value.length >= 16
+      const passwordKey = /(?:password|passwd|pwd|passphrase)/.test(key);
+      const authorization = /^(?:Basic|Bearer)[ \t]+(\S+)$/i.exec(value);
+      const authorizationCredential = key.includes('authorization')
+        && authorization !== null
+        && authorization[1].length >= 8;
+      const plausibleCredential = authorizationCredential
+        || (passwordKey && plausiblePassword(value))
+        || value.length >= 16
         || (
           value.length >= 12
           && /\d/.test(value)
           && (/[A-Z]/.test(value) || /[^A-Za-z0-9]/.test(value))
         );
-      const authorizationCredential = key.includes('authorization')
-        && /^(?:Basic|Bearer)\s+\S{8,}$/i.test(value);
       const connectionCredential = !key.includes('connection')
         || /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]+@/.test(value)
         || /(?:password|pwd|accountkey|sharedaccesskey|accesstoken|api[_-]?key|secret)[=:][^;\s&]+/i.test(value);
@@ -1166,18 +1205,32 @@ function scanSecrets(root, tree) {
         && plausibleCredential
         && (authorizationCredential || connectionCredential)
         && (
-        (!/\s/.test(value) || key.includes('connection') || authorizationCredential)
-        && !placeholder.test(value)
-        && !scannerExample(text, match)
-        && value.length >= 12
+          (!/\s/.test(value)
+            || passwordKey
+            || key.includes('connection')
+            || authorizationCredential)
+          && !isBenignCredential(value)
         )
       ) {
         fail(`credential-like content in ${relative}`);
       }
     }
     connectionSecret.lastIndex = 0;
-    if (connectionSecret.test(text)) {
-      fail(`credential-like content in ${relative}`);
+    for (;;) {
+      const match = connectionSecret.exec(text);
+      if (!match) break;
+      const key = match[1].toLowerCase();
+      const value = match[2].trim();
+      if (
+        (
+          key === 'password'
+            ? plausiblePassword(value)
+            : value.length >= 8
+        )
+        && !isBenignCredential(value)
+      ) {
+        fail(`credential-like content in ${relative}`);
+      }
     }
   };
   const utf16 = [
