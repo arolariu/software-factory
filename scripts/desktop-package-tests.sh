@@ -94,7 +94,7 @@ writeFileSync(
   Buffer.concat([
     Buffer.from('wsse:Password\0\0\0http://schemas.xmlsoap.org/ws/2005/02/trust'),
     Buffer.from('\0\0PKeyAuth AuthToken="\0\0\0PKeyAuth Context="'),
-    Buffer.from('\0password:passphrase:\0'),
+    Buffer.from('\0password:passphrase:\0secret=return\0'),
   ]),
 );
 NODE

@@ -1203,6 +1203,7 @@ function scanSecrets(root, tree) {
     'false',
     'function',
     'new',
+    'return',
     'super',
     'this',
     'true',
