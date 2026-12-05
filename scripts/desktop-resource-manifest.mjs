@@ -752,7 +752,11 @@ function scanSecrets(root, tree) {
     /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/,
     /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
     /\bAKIA[0-9A-Z]{16}\b/,
-    /\b(?:(?:api|access)[_-]?token|client[_-]?secret|password)\s*[:=]\s*["'][^"']{24,}["']/i,
+    /\bnpm_[A-Za-z0-9]{20,}\b/,
+    /\bglpat-[A-Za-z0-9_-]{20,}\b/,
+    /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/,
+    /\bAIza[0-9A-Za-z_-]{30,}\b/,
+    /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   ];
   for (const file of tree.files) {
     const bytes = readFileSync(file.full);
