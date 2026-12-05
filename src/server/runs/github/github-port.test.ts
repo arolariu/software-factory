@@ -365,7 +365,10 @@ it('reads branch heads and scan-safe file content', async () => {
     Response.json({ type: 'file', encoding: 'none', content: '' }),
   );
   await expect(port.branch('main')).resolves.toEqual({
-    sha: 'base-1', requiredCheckContexts: ['legacy', 'required'],
+    sha: 'base-1', requiredChecks: [
+      { context: 'legacy', appId: null },
+      { context: 'required', appId: null },
+    ],
   });
   await expect(port.fileForScan('src/a.ts', 'head-1')).resolves.toEqual({ status: 'text', text });
   await expect(port.fileForScan('src/deleted.ts', 'head-1')).resolves.toEqual({ status: 'missing' });
@@ -397,7 +400,11 @@ it('includes required checks from active rulesets applying to a branch', async (
 
   await expect(port.branch('main')).resolves.toEqual({
     sha: 'base-1',
-    requiredCheckContexts: ['legacy', 'classic-app-check', 'ruleset-check'],
+    requiredChecks: [
+      { context: 'legacy', appId: null },
+      { context: 'classic-app-check', appId: 12 },
+      { context: 'ruleset-check', appId: 34 },
+    ],
   });
   expect(sent(fetcher).map(({ method, url }) => ({ method, url }))).toEqual([
     { method: 'GET', url: `${repo}/branches/main` },
@@ -447,12 +454,13 @@ it('reads a comparison without a file list as incomplete', async () => {
 
 it('lists the latest check runs for a commit', async () => {
   const { fetcher, port } = github(Response.json({ total_count: 2, check_runs: [
-    { id: 1, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/octo-org/widgets/runs/1' },
-    { id: 2, name: 'lint', status: 'queued', conclusion: null, html_url: null },
+    { id: 1, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/octo-org/widgets/runs/1',
+      app: { id: 55 } },
+    { id: 2, name: 'lint', status: 'queued', conclusion: null, html_url: null, app: { id: 56 } },
   ] }));
   expect(await port.checkRuns('abc123')).toEqual([
-    { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/octo-org/widgets/runs/1' },
-    { name: 'lint', status: 'queued', conclusion: null, url: null },
+    { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/octo-org/widgets/runs/1', appId: 55 },
+    { name: 'lint', status: 'queued', conclusion: null, url: null, appId: 56 },
   ]);
   expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/commits/abc123/check-runs?filter=latest&per_page=100` }]);
 });

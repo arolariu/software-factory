@@ -444,7 +444,7 @@ it('waits for every configured required check to appear on the resolved head', a
   const repairedHead = finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
   const readBranch = ports.github.branch;
   ports.github.branch = async (ref) => ({
-    ...(await readBranch(ref))!, requiredCheckContexts: ['required-test'],
+    ...(await readBranch(ref))!, requiredChecks: [{ context: 'required-test', appId: null }],
   });
 
   await githubConflicts(ctx());
@@ -455,6 +455,34 @@ it('waits for every configured required check to appear on the resolved head', a
 
   ports.state.checkRuns.set(repairedHead, [{
     name: 'required-test', status: 'completed', conclusion: 'success', url: null,
+  }]);
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(store.conflictStage(run.id)?.outcome).toBe('resolved');
+});
+
+it('waits for the configured App to pass an App-bound required check', async () => {
+  const world = fixture(true);
+  const { store, run, ports, ctx } = world;
+  const { taskId } = await beginResolver(world);
+  const repairedHead = finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+  const readBranch = ports.github.branch;
+  ports.github.branch = async (ref) => ({
+    ...(await readBranch(ref))!,
+    requiredChecks: [{ context: 'required-test', appId: 73 }],
+  });
+  ports.state.checkRuns.set(repairedHead, [{
+    name: 'required-test', status: 'completed', conclusion: 'success', url: null, ...{ appId: 11 },
+  }]);
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', attempts: 1 });
+
+  ports.state.checkRuns.set(repairedHead, [{
+    name: 'required-test', status: 'completed', conclusion: 'success', url: null, ...{ appId: 73 },
   }]);
   await githubConflicts(ctx());
 

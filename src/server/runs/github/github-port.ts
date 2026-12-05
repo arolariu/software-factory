@@ -31,7 +31,10 @@ const repositoryDetail = Type.Object({
 });
 const requiredStatusChecks = Type.Object({
   contexts: Type.Optional(Type.Array(Type.String())),
-  checks: Type.Optional(Type.Array(Type.Object({ context: Type.String() }))),
+  checks: Type.Optional(Type.Array(Type.Object({
+    context: Type.String(),
+    app_id: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  }))),
 });
 const repositoryRule = Type.Object({
   type: Type.String(),
@@ -71,7 +74,10 @@ const comparison = Type.Object({
   status: Type.Optional(Type.Enum(['ahead', 'behind', 'diverged', 'identical'])),
   files: Type.Optional(Type.Array(pullFile)),
 });
-const checkRun = Type.Object({ name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText });
+const checkRun = Type.Object({
+  name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText,
+  app: Type.Optional(Type.Union([Type.Object({ id: databaseId }), Type.Null()])),
+});
 const combinedStatus = Type.Object({
   statuses: Type.Array(Type.Object({
     context: Type.String(), state: Type.Enum(['error', 'failure', 'pending', 'success']), target_url: nullableText,
@@ -258,16 +264,18 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       );
       if (!complete) throw new ApiFailure('PROVIDER_ERROR');
       const checks = data.protection?.required_status_checks;
-      const rulesetContexts = rules.flatMap((rule) => {
+      const rulesetChecks = rules.flatMap((rule) => {
         if (rule.type !== 'required_status_checks') return [];
-        return payload(requiredRulesetChecks, rule.parameters).required_status_checks.map(({ context }) => context);
+        return payload(requiredRulesetChecks, rule.parameters).required_status_checks
+          .map(({ context, integration_id }) => ({ context, appId: integration_id ?? null }));
       });
-      const requiredCheckContexts = [...new Set([
-        ...(checks?.contexts ?? []),
-        ...(checks?.checks?.map(({ context }) => context) ?? []),
-        ...rulesetContexts,
-      ])];
-      return { sha: data.commit.sha, requiredCheckContexts };
+      const requiredChecks = [
+        ...(checks?.contexts?.map((context) => ({ context, appId: null })) ?? []),
+        ...(checks?.checks?.map(({ context, app_id }) => ({ context, appId: app_id ?? null })) ?? []),
+        ...rulesetChecks,
+      ].filter((check, index, all) => index === all.findIndex((candidate) =>
+        candidate.context === check.context && candidate.appId === check.appId));
+      return { sha: data.commit.sha, requiredChecks };
     },
     async compare(baseSha, headSha) {
       const data = await lookup(read(comparison, `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
@@ -286,6 +294,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         { query: { filter: 'latest' }, key: 'check_runs' });
       return items.map((run) => ({
         name: run.name, status: run.status, conclusion: run.conclusion ?? null, url: publicHttpsUrl(run.html_url),
+        appId: run.app?.id ?? null,
       }));
     },
     async statuses(sha) {

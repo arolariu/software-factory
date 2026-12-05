@@ -175,13 +175,13 @@ async function checksReady(ctx: PhaseContext, pull: PullInfo): Promise<'passed' 
   if (checks.state === 'failed') return 'failed';
   if (checks.state === 'awaiting_approval') return 'blocked';
   if (checks.state === 'pending') return 'pending';
-  const required = (await ctx.ports.github.branch(pull.baseRef))?.requiredCheckContexts ?? [];
-  const passed = new Set([
-    ...checkRuns.filter(({ status, conclusion }) =>
-      status === 'completed' && ['success', 'neutral', 'skipped'].includes(conclusion ?? '')).map(({ name }) => name),
-    ...statuses.filter(({ state }) => state === 'success').map(({ context }) => context),
-  ]);
-  if (required.some((context) => !passed.has(context))) return 'pending';
+  const required = (await ctx.ports.github.branch(pull.baseRef))?.requiredChecks ?? [];
+  const passedChecks = checkRuns.filter(({ status, conclusion }) =>
+    status === 'completed' && ['success', 'neutral', 'skipped'].includes(conclusion ?? ''));
+  const passedStatuses = new Set(statuses.filter(({ state }) => state === 'success').map(({ context }) => context));
+  if (required.some(({ context, appId }) => appId === null
+    ? !passedChecks.some(({ name }) => name === context) && !passedStatuses.has(context)
+    : !passedChecks.some((check) => check.name === context && check.appId === appId))) return 'pending';
   return 'passed';
 }
 
