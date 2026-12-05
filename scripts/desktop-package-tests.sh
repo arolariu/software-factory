@@ -1252,6 +1252,7 @@ generic-secret-label~metadata.txt~secret:Remote storage category
 pwd-metadata~metadata.txt~pwd=runtime
 prose-token-label~metadata.txt~binding off-loopback without a connection token: any reachable client can connect
 prose-password-label~metadata.txt~Reports where the sandbox proxy password: the credential store directory
+full-prose-password-label~metadata.md~Reports where the sandbox proxy password: the credential store directory and the entry identifier within it. Both are derived from configuration.
 credential-label-list~metadata.bin~password:passphrase:
 credential-prefix-list~metadata.bin~password=pwd=runtime-metadata
 sql-token-parameter~dynamic.sql~SELECT * FROM records WHERE token=?2

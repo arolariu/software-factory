@@ -1160,6 +1160,7 @@ function scanSecrets(root, tree) {
   const isCredentialMetadata = (value) => (
     /^(?:ArrayBuffer|Boolean|BufferSource|Number|Object|String)$/.test(value)
     || /^(?:non-empty string|any reachable client can connect|the credential store directory)$/.test(value)
+    || /^the credential store directory and the entry identifier within it\./.test(value)
     || /^Authentication from (?:an API key credential|a GitHub token|the environment)\.$/.test(value)
   );
   const normalizeCredentialField = (name) => name
