@@ -1969,7 +1969,6 @@ function deterministicBuildEnvironment(options) {
     deterministicFlags.push('-C', 'link-arg=/Brepro');
   }
   Object.assign(environment, {
-    ARFLAGS: 'crD',
     BUILD_REVISION: options.revision,
     BUILD_RUN_URL: '',
     BUILD_TIMESTAMP: options['built-at'],
@@ -1986,6 +1985,9 @@ function deterministicBuildEnvironment(options) {
     TZ: 'UTC',
     ZERO_AR_DATE: '1',
   });
+  if (options.target !== 'x86_64-pc-windows-msvc') {
+    environment.ARFLAGS = 'crD';
+  }
   if (definition.platform === 'darwin') {
     environment.MACOSX_DEPLOYMENT_TARGET = '11';
   }

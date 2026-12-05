@@ -521,6 +521,7 @@ ambient_output=$(
           builtAt: process.env.BUILD_TIMESTAMP,
           npmUserConfig: process.env.NPM_CONFIG_USERCONFIG,
           npmCache: process.env.NPM_CONFIG_CACHE,
+          arFlags: process.env.ARFLAGS ?? null,
         }));
       '
 )
@@ -539,7 +540,8 @@ if (value.rustFlags.includes('avx512')
   throw new Error(`ambient build state leaked: ${JSON.stringify(value)}`);
 }
 if (process.platform === 'win32'
-  && !value.rustFlags.includes('-C link-arg=/Brepro')) {
+  && (!value.rustFlags.includes('-C link-arg=/Brepro')
+    || value.arFlags !== null)) {
   throw new Error('Windows Rust linking flags are not deterministic');
 }
 NODE
