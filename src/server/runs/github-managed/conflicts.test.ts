@@ -547,6 +547,55 @@ it('accepts a required check that passed on the PR test-merge commit', async () 
   });
 });
 
+it.each([
+  {
+    label: 'queued',
+    workflow: { status: 'queued', conclusion: null, event: 'push' },
+    state: 'resolving_conflicts',
+    outcome: 'running',
+  },
+  {
+    label: 'held',
+    workflow: { status: 'completed', conclusion: 'action_required', event: 'push' },
+    state: 'needs_attention',
+    outcome: 'failed',
+  },
+  {
+    label: 'deployment-gated',
+    workflow: { status: 'waiting', conclusion: null, event: 'workflow_dispatch' },
+    state: 'needs_attention',
+    outcome: 'failed',
+  },
+] as const)(
+  'does not accept test-merge checks while a $label workflow is unresolved',
+  async ({ workflow, state, outcome }) => {
+    const world = fixture(true);
+    const { store, run, ports, pull, ctx } = world;
+    const { taskId } = await beginResolver(world);
+    const repairedHead = finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+    const mergeHead = 'test-merge-workflow';
+    Object.assign(pull, { baseSha: 'base-main', mergeCommitSha: mergeHead });
+    ports.state.files.set(mergeHead, new Map());
+    ports.state.ancestry.set(mergeHead, new Set([repairedHead, 'base-main']));
+    const readBranch = ports.github.branch;
+    ports.github.branch = async (ref) => ({
+      ...(await readBranch(ref))!,
+      requiredChecks: [{ context: 'required-test', appId: null }],
+    });
+    ports.state.checkRuns.set(mergeHead, [{
+      name: 'required-test', status: 'completed', conclusion: 'success', url: null,
+    }]);
+    ports.state.workflowRuns.push({
+      id: 'test-merge-run', ...workflow, headSha: mergeHead, pullNumbers: [pull.number], url: null,
+    });
+
+    await githubConflicts(ctx());
+
+    expect(store.run(run.id)?.state).toBe(state);
+    expect(store.conflictStage(run.id)).toMatchObject({ outcome, attempts: 1 });
+  },
+);
+
 it.each(['base', 'merge'] as const)(
   'reopens validation when the accepted test-merge %s changes',
   async (changed) => {

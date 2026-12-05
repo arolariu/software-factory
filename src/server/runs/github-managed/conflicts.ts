@@ -227,8 +227,15 @@ async function checksReady(ctx: PhaseContext, pull: PullInfo): Promise<CheckVali
       (baseAncestry === 'ahead' || baseAncestry === 'identical')) {
       const mergeCheckRuns = await ctx.ports.github.checkRuns(mergeHead);
       const mergeStatuses = await ctx.ports.github.statuses(mergeHead);
-      const mergeChecks = classifyChecks({ checkRuns: mergeCheckRuns, statuses: mergeStatuses, heldRuns: 0 });
+      const mergeRuns = await ctx.ports.github.workflowRuns(mergeHead);
+      const mergeChecks = classifyChecks({
+        checkRuns: mergeCheckRuns, statuses: mergeStatuses,
+        heldRuns: heldRunsFor(mergeRuns, mergeHead).length,
+        gatedRuns: gatedRunsFor(mergeRuns, mergeHead).length,
+        runningRuns: runningRunsFor(mergeRuns, mergeHead).length,
+      });
       if (mergeChecks.state === 'failed') return { state: 'failed', testMerge: null };
+      if (mergeChecks.state === 'awaiting_approval') return { state: 'blocked', testMerge: null };
       const allCheckRuns = [...checkRuns, ...mergeCheckRuns];
       const allStatuses = [...statuses, ...mergeStatuses];
       if (mergeChecks.state !== 'pending' &&
