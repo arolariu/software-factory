@@ -488,6 +488,31 @@ it('normalizes review-data rate limits and incomplete or malformed comment pages
   })).resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
 });
 
+it('does not report a partial feedback collection as completed when the bounded payload overflows', async () => {
+  const review = {
+    id: 71, node_id: 'RR_done', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc',
+    body: 'Review summary', submitted_at: '2026-12-05T10:00:00Z',
+    user: { login: 'copilot-pull-request-reviewer[bot]' },
+  };
+  const comments = Array.from({ length: 21 }, (_, id) => ({
+    id: id + 1, body: `Finding ${id}`, user: { login: 'copilot-pull-request-reviewer[bot]' },
+    created_at: '2026-12-05T10:01:00Z',
+  }));
+  const { port } = github(Response.json([review]), Response.json([]), Response.json(comments));
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+  const inline = Array.from({ length: 21 }, (_, id) => ({
+    id: id + 1, pull_request_review_id: 71, path: 'src/page.ts', line: 1, original_line: 1, commit_id: 'abc',
+    body: `Finding ${id}`, is_copilot_code_review: true, copilot_code_review_severity: 'high',
+  }));
+  const threads = { data: { repository: { pullRequest: { reviewThreads: {
+    nodes: [], pageInfo: { hasNextPage: false },
+  } } } } };
+  const tooManyInline = github(Response.json([review]), Response.json(inline), Response.json(threads));
+  await expect(tooManyInline.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+});
+
 it('reads a pull request and returns null when it is missing', async () => {
   const { fetcher, port } = github(
     Response.json({ ...pull, base: { ...pull.base, sha: 'base-1' }, merge_commit_sha: 'merge-test-1' }),

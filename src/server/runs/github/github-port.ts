@@ -386,7 +386,8 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
             }
           }
         }
-        const activeInline = inline.filter((comment) => !hiddenThreads.has(comment.id)).slice(0, maxReviewFindings);
+        const activeInline = inline.filter((comment) => !hiddenThreads.has(comment.id));
+        if (activeInline.length > maxReviewFindings) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
         const findings = activeInline.map((comment) => ({
           severity: comment.copilot_code_review_severity ?? 'medium',
           path: comment.path,
@@ -420,7 +421,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           if (createdAt < submittedAt || createdAt >= nextReviewAt) continue;
           const body = boundedText(comment.body);
           if (!body) continue;
-          if (feedback.length >= maxReviewFindings + 1) break;
+          if (feedback.length >= maxReviewFindings + 1) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
           feedback.push({ source: 'pull_comment', body });
         }
         return { status: 'completed', headSha, providerRef: matching.node_id, findings, feedback };
