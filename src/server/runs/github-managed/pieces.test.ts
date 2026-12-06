@@ -366,14 +366,18 @@ it('persists reconciled submissions and preserves terminal outcomes if a transac
   await f.tick();
   expect(f.rounds()[0]!.danglingFixSubmittedAt).not.toBeNull();
   f.clock.now += 30_000;
+  const previousHead = f.current().pull!.headSha;
+  f.ports.copilot.commit(43, { 'src/a.ts': 'export const a = 4;' });
   f.ports.copilot.task(task, 'idle');
   const activity = vi.spyOn(f.store, 'addActivity').mockImplementationOnce(() => { throw new Error('interrupted'); });
   await expect(f.tick()).rejects.toThrow('interrupted');
   expect(f.row('implementer')?.active).toBe(true);
   expect(f.rounds()[0]!.danglingFixOutcome).toBeNull();
+  expect(f.current().pull!.headSha).toBe(previousHead);
   activity.mockRestore();
   await githubPieces({ ...f.ctx(), store: createRunStore(f.db, () => f.clock.now) });
   expect(f.rounds()[0]).toMatchObject({ danglingFixState: 'finished', danglingFixOutcome: 'completed' });
+  expect(f.current().pull!.headSha).toBe(f.head());
   expect(f.posted(subject)).toHaveLength(1);
 });
 
@@ -1138,6 +1142,43 @@ it('readies a piece with open findings when no round is left', async () => {
     'comment:decision:1', 'mention:implement:a:1', 'mention:review:a:1', 'mention:fix:a:1', 'mention:review:a:2',
     'mention:fix:a:2', 'mention:review:a:3',
   ]);
+});
+
+it('recovers the final review after two ordinary fixes and records the recovery head', async () => {
+  const f = fixture();
+  f.store.updatePiece(f.run.id, 'b', { state: 'skipped' });
+  const unresolved: Verdict = {
+    verdict: 'changes_requested',
+    findings: [
+      { ...findings[0]!, id: 'open', status: 'unaddressed' },
+      { ...findings[1]!, id: 'fixed', status: 'addressed' },
+    ],
+  };
+  await f.implemented();
+  await f.reviewed(unresolved, 1);
+  await f.step({ 'src/a.ts': 'export const a = 2;' });
+  await f.reviewed(unresolved, 2);
+  expect(f.rounds()[1]!.verdict).toMatchObject({ pass: 2, passLimitReached: false });
+  await f.step({ 'src/a.ts': 'export const a = 3;' });
+  expect(f.posted('mention:dangling:a:2')).toHaveLength(0);
+  await f.reviewed(unresolved, 3);
+  expect(f.rounds()[2]!.verdict).toMatchObject({ pass: 3, passLimitReached: true });
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'ready', roundsUsed: 2 });
+  await f.tick();
+  const subject = 'mention:dangling:a:3';
+  expect(f.posted(subject)).toHaveLength(1);
+  expect(f.posted(subject)[0]).toContain('"id": "open"');
+  expect(f.posted(subject)[0]).not.toContain('"id": "fixed"');
+  const previousHead = f.current().pull!.headSha;
+  await f.work({ 'src/a.ts': 'export const a = 4;' });
+  expect(f.head()).not.toBe(previousHead);
+  expect(f.current().pull!.headSha).toBe(f.head());
+  expect(f.store.conflictStage(f.run.id)?.expectedHeadSha).toBe(f.head());
+  expect(f.current().state).toBe('ready_for_review');
+  expect(f.rounds()).toHaveLength(3);
+  expect(f.rounds()[2]).toMatchObject({ danglingFixOutcome: 'completed' });
+  expect(f.posted(subject)).toHaveLength(1);
 });
 
 it('waits up to 30 minutes for pending checks, then readies the piece', async () => {

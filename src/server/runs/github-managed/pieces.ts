@@ -531,7 +531,7 @@ async function noted(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
 }
 
 // Concluded reviews retain their verdicts; only a later explicit status for the same stable ID can resolve an unknown.
-async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
+async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<PullInfo | null> {
   const { run, store, effects } = ctx;
   for (const piece of pieceOrder(store.pieces(run.id))) {
     const rounds = store.rounds(run.id, piece.pieceId);
@@ -540,6 +540,7 @@ async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<bo
       const finish = (outcome: 'no_op' | 'completed' | 'failed', problem: string | null = null, row?: SessionRecord) => {
         store.atomic(() => {
           if (row) retire(ctx, row);
+          if (outcome === 'completed') recordHead(ctx, pull);
           store.updateRound(run.id, piece.pieceId, round.attempt, {
             danglingFixState: 'finished', danglingFixOutcome: outcome, danglingFixProblemCode: problem,
           });
@@ -609,6 +610,11 @@ async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<bo
           continue;
         }
         if (progress.kind === 'failed' || progress.kind === 'ended') {
+          if (progress.kind === 'ended') {
+            const watched = await watchPull(ctx);
+            if (watched.status !== 'open') return null;
+            pull = watched.pull;
+          }
           finish(progress.kind === 'ended' ? 'completed' : 'failed', progress.kind === 'failed' ? 'SESSION_FAILED' : null, row);
           continue;
         }
@@ -616,7 +622,7 @@ async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<bo
           finish('failed', 'SESSION_TIMEOUT', row);
           continue;
         }
-        return false;
+        return null;
       }
       if ((!effect || effect.state === 'reserved') && ctx.now() - startedAt >= danglingReviewWaitMs) {
         finish('failed', 'MENTION_TIMEOUT', row?.pendingTurnId === subject ? row : undefined);
@@ -651,16 +657,17 @@ async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<bo
         const nextPollAt = (store.run(run.id) as RunRecord).nextPollAt;
         if (nextPollAt > startedAt + danglingReviewWaitMs) store.schedule(run.id, startedAt + danglingReviewWaitMs);
       }
-      return false;
+      return null;
     }
   }
-  return true;
+  return pull;
 }
 
 // Once every piece is ready, the pull request passes through hidden review recovery before conflict resolution.
 async function complete(ctx: PhaseContext, pull: PullInfo): Promise<void> {
-  if (!await fixDanglingReviews(ctx, pull)) return;
-  await enterConflictStage(ctx, pull);
+  const recoveredPull = await fixDanglingReviews(ctx, pull);
+  if (recoveredPull === null) return;
+  await enterConflictStage(ctx, recoveredPull);
 }
 
 // Holds the run while its current piece is blocked, since no piece runs past it, and lets a parked run work again once that
