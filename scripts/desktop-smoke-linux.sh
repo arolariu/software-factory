@@ -345,9 +345,9 @@ insert_persistence_marker() {
     FACTORY_SMOKE_DB="$db" ./bin/node --input-type=module -e '
       import { openDatabase } from "./dist/server/persistence/open.js";
       const db = openDatabase(process.env.FACTORY_SMOKE_DB);
-      db.prepare(
-        "INSERT INTO users(id) VALUES (?) ON CONFLICT(id) DO NOTHING"
-      ).run("desktop-smoke-persistence");
+      db.exec("CREATE TABLE IF NOT EXISTS desktop_smoke_persistence(value TEXT PRIMARY KEY)");
+      db.prepare("INSERT OR IGNORE INTO desktop_smoke_persistence(value) VALUES (?)")
+        .run("persistent");
       db.close();
     '
   )
@@ -363,8 +363,8 @@ assert_persistence_marker() {
     FACTORY_SMOKE_DB="$db" ./bin/node --input-type=module -e '
       import { openDatabase } from "./dist/server/persistence/open.js";
       const db = openDatabase(process.env.FACTORY_SMOKE_DB);
-      if (!db.prepare("SELECT id FROM users WHERE id = ?")
-        .get("desktop-smoke-persistence")) {
+      if (!db.prepare("SELECT value FROM desktop_smoke_persistence WHERE value = ?")
+        .get("persistent")) {
         throw new Error("Persistence marker missing");
       }
       db.close();
