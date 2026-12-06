@@ -413,6 +413,35 @@ it('re-reads all feedback after a deferred launch and posts the same review only
   expect(posted(subject)).toHaveLength(1);
 });
 
+it('follows a previously posted legacy API fix after an upgrade', async () => {
+  const { effects, store, run, ports, tick, piece, rounds, row, posted, subjects, head, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  const reviewHead = head();
+  store.updateRound(run.id, 'a', 1, {
+    apiReviewStatus: 'completed', apiReviewHeadSha: reviewHead, apiReviewProviderRef: 'RR_legacy',
+    apiReviewFindingCount: findings.length, verdict: changes,
+  });
+  const subject = 'mention:fix:a:1';
+  store.addSession({
+    runId: run.id, pieceId: 'a', role: 'implementer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: reviewHead, pendingTurnId: subject,
+  });
+  const effect = effects.reserve({
+    runId: run.id, pieceId: 'a', kind: 'post_comment', subject, generation: run.connectionGeneration,
+  });
+  effects.begin(effect.id);
+  const comment = await ports.github.createComment(43, `Previous fix request\n\n${marker(run.id, subject)}`);
+  effects.confirm(effect.id, comment.id);
+  ports.copilot.commit(43, { 'src/a.ts': 'export const a = 5;' });
+  await tick();
+  expect(posted(subject)).toHaveLength(1);
+  expect(subjects().filter((value) => value?.startsWith('mention:fix:'))).toEqual([subject]);
+  expect(row('implementer')?.headSha).toBe(reviewHead);
+  expect(rounds()[0]).toMatchObject({ state: 'followed_up', counted: true });
+  expect(piece().state).toBe('revising');
+});
+
 it('does not post API feedback if the head changes during collection or after a deferred write', async () => {
   const first = fixture();
   await first.implemented();

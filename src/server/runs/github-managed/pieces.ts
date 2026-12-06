@@ -446,6 +446,9 @@ async function review(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): Pr
   if (round?.state === 'reviewing') return followReviewer(ctx, piece, round, pull);
   if (round?.state === 'posted') {
     const reviewed = round as Reviewed;
+    if (reviewed.apiReviewStatus === 'completed' && ctx.effects.attempted(ctx, 'post_comment', fixSubject(piece, reviewed))) {
+      return requestFix(ctx, piece, reviewed, pull, []);
+    }
     if (((reviewed.verdict.verdict === 'approve' && reviewed.verdict.findings.length === 0) ||
       (reviewed.apiReviewStatus === 'completed' && (reviewed.apiReviewFindingCount ?? 0) > 0)) &&
       await fallbackApiReview(ctx, piece, reviewed, pull)) return;
