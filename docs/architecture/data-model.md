@@ -84,7 +84,7 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 
 | Table | Holds | Key columns | Source | Status | Retention |
 |---|---|---|---|---|---|
-| `runs` | One run: one work item, one runtime | `id` PK, `user_id`, `connection_id`, `work_item_key`, `runtime`, `state`, `resume_state`, `phase`, `runner_id`, `limits_json`, `next_advance_at`; UK `(user_id, start_request_id)` | PR #22, run engine spec | PR #22; re-cut | Kept |
+| `runs` | One run: one work item, one runtime; GitHub runs retain the last observed pull-request draft state independently of run readiness | `id` PK, `user_id`, `connection_id`, `work_item_key`, `runtime`, `state`, `resume_state`, `phase`, `runner_id`, `limits_json`, `next_advance_at`, `pull_draft`, nullable `custom_instructions` (at most 4,000 characters); UK `(user_id, start_request_id)` | PR #22, PR #65, run engine spec, `20261204184200` | PR #22; re-cut | Kept |
 | `run_requests` | Receipts of owner operations | UK `(run_id, request_id)`, `operation`, `fingerprint`, `receipt_json`, `applied_at` | PR #22, run engine spec | PR #22; re-cut | Run |
 | `run_messages` | Questions, answers, steer, plan feedback; bounded | `id`, `run_id`, `kind`, `question_id`, `text` | Run engine spec | proposed | Run |
 | `run_events` | The run's event stream; append-only | `id`, UK `(run_id, seq)`, `kind`, `phase`, `session_id`, `source`, `data_json` | Contract spec, ADR 0020 | proposed | Run; `session.progress` compacted 30 days after it ends |
@@ -93,6 +93,7 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 | `run_plan_revisions` | Plan revisions and the owner's decisions | PK `(run_id, revision)` | PR #22 | PR #22 | Run |
 | `run_review_rounds` | Review rounds per piece or head | PK `(run_id, piece_id, attempt)` | PR #22 | PR #22 | Run |
 | `run_pieces` | BYOC pieces: scope, state, work item, branch, pull request | PK `(run_id, piece_id)`, UK `(run_id, ordinal)` | PR #22, BYOC spec | PR #22; change proposed | Run |
+| `run_conflict_stages` | Bounded conflict validation and the exact reviewed head/check-test-merge evidence accepted for merge readiness | `run_id` PK, `outcome`, `attempts`, `expected_head_sha`, `expected_base_sha`, `test_merge_base_sha`, `test_merge_sha`, `deadline_at` | PR #65, run engine spec | PR #65 | Run |
 | `run_piece_dependencies` | Which piece waits for which; replaces `depends_on` JSON | PK `(run_id, piece_id, depends_on)` | BYOC spec | proposed | Run |
 | `needs_you_items` | Needs you items, run-scoped or factory-scoped | `id`, `kind`, `scope`, `run_id`, `piece_id`, `subject`, `action`, `reason`, `decision`, `state`, `opened_seq`, `closed_seq` | Run engine spec | proposed | Run; factory-scoped: 30 days after closing |
 | `run_defaults` | Default runtime and models per role | `user_id` PK, `runtime` (was `work_mode`) | PR #22 | PR #22; change proposed | Kept |

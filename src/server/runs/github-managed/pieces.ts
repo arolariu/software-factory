@@ -1,5 +1,5 @@
 import type { PiecePatch } from '../../persistence/run-store.js';
-import { proceed } from '../effects-runner.js';
+import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../effects-runner.js';
 import { decisionComment, fixMention, implementMention, reviewMention, verdictProblemNote } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { gates, readChecks, type Checks } from '../pull-checks.js';
@@ -12,6 +12,8 @@ import { progressOf, type Progress } from './copilot-sessions.js';
 import { classifyChanges, readVerdict, reviewPath } from './documents.js';
 import { mention, postComment, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
+import { ApiFailure } from '../../http/problems.js';
+import { enterConflictStage } from './conflicts.js';
 
 // The notes a piece gets, besides those of the requests that fail.
 export const pieceNotes = {
@@ -30,7 +32,6 @@ const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attenti
 const planPiece = ({ pieceId: id, title, scope, acceptanceChecks, dependsOn }: PieceRecord): PlanPiece =>
   ({ id, title, scope, acceptanceChecks, dependsOn });
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
-const readyRefused = (code: string) => `Couldn't mark the pull request ready for review (${code}). Mark it ready on GitHub.`;
 
 // A stable dependency order: the next piece is the one of lowest ordinal among those whose dependencies all come earlier. An
 // approved plan has no cycle, so there always is one; were there none, the lowest ordinal would come next.
@@ -246,13 +247,115 @@ async function actOnVerdict(ctx: PhaseContext, piece: PieceRecord, round: Review
   });
 }
 
+const apiReviewWarning = (reason: string) => `Copilot API review: skipped (${reason}); continuing to merge readiness.`;
+
+function skipApiReview(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, reason: string): void {
+  const { run, store } = ctx;
+  store.atomic(() => {
+    store.updateRound(run.id, piece.pieceId, round.attempt, {
+      apiReviewStatus: 'skipped', apiReviewReason: reason, apiReviewCompletedAt: ctx.now(),
+    });
+    store.addActivity(run.id, 'note', apiReviewWarning(reason), piece.pieceId);
+  });
+}
+
+async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: Reviewed, pull: PullInfo): Promise<boolean> {
+  const { run, store, ports: { github }, effects } = ctx;
+  const headSha = round.apiReviewHeadSha ?? pull.headSha;
+  if (round.apiReviewHeadSha !== null && round.apiReviewHeadSha !== pull.headSha) {
+    discard(ctx, piece, round, pull);
+    return true;
+  }
+  if (round.apiReviewHeadSha === null &&
+    pull.headSha !== ((store.run(run.id) as RunRecord).pull as PullRef).headSha) {
+    discard(ctx, piece, round, pull);
+    return true;
+  }
+  if (round.apiReviewStatus === null) {
+    store.updateRound(run.id, piece.pieceId, round.attempt, {
+      apiReviewStatus: 'pending', apiReviewHeadSha: headSha, apiReviewRequestedAt: ctx.now(),
+    });
+  }
+  const stored = store.rounds(run.id, piece.pieceId).find(({ attempt }) => attempt === round.attempt) as Reviewed;
+  if (stored.apiReviewStatus === 'completed' || stored.apiReviewStatus === 'skipped') return false;
+  const startedAt = stored.apiReviewRequestedAt ?? ctx.now();
+  if (ctx.now() - startedAt >= copilotReviewWaitMs) {
+    skipApiReview(ctx, piece, stored, 'TIMEOUT');
+    return false;
+  }
+  const subject = copilotReviewSubject(pull.number, headSha);
+  const requested = await effects.perform(ctx, {
+    pieceId: piece.pieceId, kind: 'request_copilot_review', subject,
+  }, async () => {
+    const result = await github.requestCopilotReview({ pullNumber: pull.number });
+    if (result.status === 'pending' || result.status === 'already_pending') return result.providerRef;
+    if (result.status === 'skipped') return `skipped:${result.reason}`;
+    throw new ApiFailure('RATE_LIMITED', result.retryAfter);
+  });
+  if (requested.status === 'deferred') {
+    const deadline = startedAt + copilotReviewWaitMs;
+    store.schedule(run.id, Math.min(ctx.now() + requested.retryAfter * 1_000, deadline));
+    return true;
+  }
+  if (requested.status === 'uncertain') return true;
+  if (requested.status === 'failed') {
+    skipApiReview(ctx, piece, stored, requested.code);
+    return false;
+  }
+  if (requested.ref.startsWith('skipped:')) {
+    skipApiReview(ctx, piece, stored, requested.ref.slice('skipped:'.length));
+    return false;
+  }
+  if (stored.apiReviewProviderRef !== requested.ref) {
+    store.updateRound(run.id, piece.pieceId, stored.attempt, { apiReviewProviderRef: requested.ref });
+    store.addActivity(run.id, 'note', 'Copilot API review: scheduled', piece.pieceId);
+  }
+  let observed: Awaited<ReturnType<typeof github.observeCopilotReview>>;
+  try {
+    observed = await github.observeCopilotReview({ pullNumber: pull.number, headSha, providerRef: requested.ref });
+  } catch (error) {
+    if (!(error instanceof ApiFailure) || error.code !== 'RATE_LIMITED') throw error;
+    const deadline = startedAt + copilotReviewWaitMs;
+    store.schedule(run.id, Math.min(ctx.now() + (error.retryAfter ?? 60) * 1_000, deadline));
+    return true;
+  }
+  if (observed.status === 'pending') return true;
+  if (observed.status === 'absent') return true;
+  if (observed.status === 'skipped') {
+    skipApiReview(ctx, piece, stored, observed.reason);
+    return false;
+  }
+  if (observed.status !== 'completed') return true;
+  const apiVerdict: Verdict = {
+    verdict: observed.findings.length === 0 ? 'approve' : 'changes_requested',
+    findings: observed.findings,
+  };
+  store.atomic(() => {
+    store.updateRound(run.id, piece.pieceId, stored.attempt, {
+      apiReviewStatus: 'completed', apiReviewProviderRef: observed.providerRef,
+      apiReviewCompletedAt: ctx.now(), apiReviewReason: null, apiReviewFindingCount: observed.findings.length,
+      verdict: apiVerdict,
+    });
+    store.addActivity(run.id, 'note',
+      `Copilot API review: completed, ${observed.findings.length} finding${observed.findings.length === 1 ? '' : 's'}`,
+      piece.pieceId);
+  });
+  return false;
+}
+
 // Reviews the piece in rounds. The latest round is under way, or its verdict waits for the head's checks; otherwise the next
 // round is asked for.
 async function review(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
   const rounds = ctx.store.rounds(ctx.run.id, piece.pieceId);
   const round = rounds.at(-1);
   if (round?.state === 'reviewing') return followReviewer(ctx, piece, round, pull);
-  if (round?.state === 'posted') return actOnVerdict(ctx, piece, round as Reviewed, pull);
+  if (round?.state === 'posted') {
+    const reviewed = round as Reviewed;
+    if (reviewed.verdict.verdict === 'approve' && reviewed.verdict.findings.length === 0 &&
+      await fallbackApiReview(ctx, piece, reviewed, pull)) return;
+    const current = ctx.store.rounds(ctx.run.id, piece.pieceId).at(-1) as Reviewed;
+    return actOnVerdict(ctx, piece, current, pull);
+  }
   return requestReview(ctx, piece, pull, rounds);
 }
 
@@ -281,20 +384,10 @@ async function noted(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
   return result.status === 'failed' || proceed(ctx, result) !== null;
 }
 
-// Once every piece is ready, Copilot's draft pull request is marked ready for review, and so is the run. A refusal leaves the
-// pull request to the requester, with a note: the pieces are done either way.
+// Once every piece is ready, the pull request passes through the optional conflict-resolution stage. A clean pull request
+// skips it and is marked ready in the same pass.
 async function complete(ctx: PhaseContext, pull: PullInfo): Promise<void> {
-  const { run, store, effects, ports: { github } } = ctx;
-  if (pull.draft) {
-    const effect = { pieceId: null, kind: 'mark_ready', subject: `ready:${pull.number}` } as const;
-    const marked = await effects.perform(ctx, effect, async () => {
-      await github.markReadyForReview(pull.number);
-      return 'ready';
-    });
-    if (marked.status === 'failed') store.addActivity(run.id, 'note', readyRefused(marked.code));
-    else if (proceed(ctx, marked) === null) return;
-  }
-  store.transition(run.id, ['working', 'needs_attention'], 'ready_for_review', cleared);
+  await enterConflictStage(ctx, pull);
 }
 
 // Holds the run while its current piece is blocked, since no piece runs past it, and lets a parked run work again once that

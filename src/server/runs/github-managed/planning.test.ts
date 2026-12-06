@@ -121,6 +121,13 @@ it("assigns Copilot to the parent issue with the planner's instructions and mode
   });
 });
 
+it("adds persisted custom instructions to Copilot's assignment", async () => {
+  const customInstructions = 'Use a cursor-keyset design.';
+  const { tick, issue } = fixture({ customInstructions });
+  await tick();
+  expect(issue().assignment?.instructions).toBe(plannerAssignment({ issueNumber: 42, customInstructions }));
+});
+
 it('unassigns Copilot first when it is already assigned', async () => {
   const { effects, ports, run, tick, issue } = fixture();
   issue().assigneeLogins = ['alice', 'copilot-swe-agent[bot]'];

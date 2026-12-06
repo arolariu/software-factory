@@ -15,6 +15,11 @@ import { createWorkMode } from './work-modes.js';
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
+it('declares conflict resolution by runtime capability', () => {
+  expect(createWorkMode('factory_managed').conflictResolution).toBe(false);
+  expect(createWorkMode('github_managed').conflictResolution).toBe(true);
+});
+
 const startedAt = 1_000_000;
 const cursor: PlanPiece = {
   id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [],
@@ -468,4 +473,3 @@ it('continues a factory-managed piece on its PR, and blocks it when the session 
   expect(rows().map(({ active }) => active)).toEqual([false]);
   expect(notes()).toEqual([['p1', 'Refused: resume session for piece p1 (NOT_FOUND)']]);
 });
-

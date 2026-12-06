@@ -211,6 +211,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         repoName: connection.target.name, providerRepoId: repository.id, defaultBranch: repository.defaultBranch,
         requesterLogin: viewer.login, requesterGithubId: viewer.id, workItemKey: input.workItemKey, parentIssueNumber: issue.number,
         title: issue.title, issueUrl: issue.url, workMode,
+        customInstructions: input.customInstructions?.trim() || null,
         planner: { model: planner, reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
         reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
       };
