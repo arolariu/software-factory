@@ -1572,6 +1572,7 @@ credential-label-list~metadata.bin~password:passphrase:
 credential-prefix-list~metadata.bin~password=pwd=runtime-metadata
 sql-token-parameter~dynamic.sql~SELECT * FROM records WHERE token=?2
 grammar-token-definition~dynamic.txt~token = 1*tchar
+angle-abnf-token-definition~dynamic.txt~token = 1*<any CHAR except CTLs or separators>
 template-environment-reference~dynamic.js~const token = `prefix-${TOKEN}`;
 template-colon-reference~dynamic.txt~token=`${secret:reference}`
 quoted-template-environment-reference~dynamic.txt~token="prefix-${TOKEN}"

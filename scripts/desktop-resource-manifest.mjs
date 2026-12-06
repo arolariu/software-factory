@@ -1494,6 +1494,7 @@ function scanSecrets(root, tree) {
       || /^[A-Za-z_$][A-Za-z0-9_$]*\?\?(?:null|undefined|[A-Za-z_$][A-Za-z0-9_$]*)$/.test(value)
       || /^\?[0-9]+/.test(value)
       || /^[0-9]+\*[A-Za-z_$][A-Za-z0-9_$]*$/.test(value)
+      || /^[0-9]+\*/.test(value)
       || /^\+[A-Za-z_$][A-Za-z0-9_$]*\)\s*;\s*switch\s*\(/.test(value)
       || /^(?:Get|Invoke|New|Request|Read|Receive|Acquire|Convert|Select)-[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z][A-Za-z0-9]*)*[ \t]+@?[A-Za-z_$][A-Za-z0-9_$]*/.test(value)
       || /[a-z][A-Z]/.test(value)
