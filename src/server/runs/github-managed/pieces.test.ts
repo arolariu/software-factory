@@ -607,8 +607,8 @@ it('stores no review prose while sending all large inline feedback', async () =>
   expect(JSON.parse(data![1]!)).toEqual(feedback);
 });
 
-it('follows a previously posted legacy API fix after an upgrade', async () => {
-  const { effects, store, run, ports, tick, piece, rounds, row, posted, subjects, head, implemented, reviewed } = fixture();
+it.each(['succeeded', 'failed'] as const)('follows a previously posted legacy API fix after an upgrade: %s', async (outcome) => {
+  const { clock, effects, store, run, ports, tick, piece, rounds, row, posted, subjects, head, notes, implemented, reviewed } = fixture();
   await implemented();
   await reviewed(approved);
   const reviewHead = head();
@@ -634,6 +634,16 @@ it('follows a previously posted legacy API fix after an upgrade', async () => {
   expect(row('implementer')?.headSha).toBe(reviewHead);
   expect(rounds()[0]).toMatchObject({ state: 'followed_up', counted: true });
   expect(piece().state).toBe('revising');
+  clock.now += 30_000;
+  const taskId = ports.copilot.newTask(43, 'in_progress');
+  await tick();
+  clock.now += 30_000;
+  ports.copilot.task(taskId, outcome === 'succeeded' ? 'completed' : 'failed');
+  await tick();
+  expect(rounds()[0]?.state).toBe(outcome === 'succeeded' ? 'concluded' : 'failed');
+  expect(piece()).toMatchObject({ state: 'in_review', blocker: outcome === 'succeeded' ? null : 'reviewer_failed' });
+  expect(notes().flat()).toContain(outcome === 'succeeded' ? 'Copilot remediation: succeeded'
+    : 'Copilot remediation: failed; retry review.');
 });
 
 it('does not post API feedback if the head changes during collection or after a deferred write', async () => {
@@ -673,7 +683,7 @@ it('does not post API feedback if the head changes during collection or after a 
 });
 
 it('leaves API findings open when the shared review limit is exhausted', async () => {
-  const { run, store, ports, tick, piece, rounds, implemented, reviewed } = fixture();
+  const { run, store, ports, tick, piece, rounds, notes, implemented, reviewed } = fixture();
   await implemented();
   await reviewed(approved);
   store.updatePiece(run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
@@ -686,6 +696,7 @@ it('leaves API findings open when the shared review limit is exhausted', async (
   await tick();
   expect(piece()).toMatchObject({ state: 'ready', openFindings: findings.length, roundsUsed: runLimits.maxReviewRounds });
   expect(rounds()[0]).toMatchObject({ state: 'concluded', apiReviewStatus: 'completed', counted: false });
+  expect(notes().flat()).toContain('Copilot remediation: skipped (review round limit)');
 });
 
 it('discards a stale pending API review and returns the new head to mention review', async () => {

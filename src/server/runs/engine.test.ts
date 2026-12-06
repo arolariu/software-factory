@@ -994,6 +994,77 @@ it.each(['completed', 'failed', 'unmeasured', 'detached'] as const)('stops remed
   expect(ports.state.pulls[0]).toMatchObject({ state: 'open', merged: false });
 });
 
+it.each(['confirmed', 'uncertain'] as const)('detaches a %s remediation before round transition after restart', async (state) => {
+  const { run, store, effects, ports, commands, tick, clock, open, offered, workModes } = remediationFixture();
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  const effect = effects.find(run.id, 'post_comment', row.pendingTurnId!)!;
+  store.updateRound(run.id, 'p1', 1, { state: 'posted' });
+  if (state === 'uncertain') {
+    effects.release(effect.id);
+    effects.begin(effect.id);
+    effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  }
+  commands.stop({ id: 'alice' }, run.id);
+  const restarted = createRunEngine({
+    store, effects, access: { open }, offered, workModes, now: () => clock.now, newId: () => 'restart',
+  });
+  clock.now = store.run(run.id)!.nextPollAt;
+  await restarted.runNext();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
+  expect(store.sessions(run.id).find(({ id }) => id === row.id)?.active).toBe(false);
+  expect(ports.state.comments).toHaveLength(1);
+});
+
+it.each(['ACCESS_LOST', 'CONNECTION_REMOVED'] as const)('detaches tracked remediation on stop after %s', async (code) => {
+  const { run, store, ports, commands, tick, clock, pullNumber, open } = remediationFixture();
+  await tick();
+  clock.now += 1;
+  ports.copilot.newTask(pullNumber, 'in_progress');
+  await tick();
+  commands.stop({ id: 'alice' }, run.id);
+  open.mockRejectedValueOnce(new RunAccessLost(code));
+  await tick();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
+  expect(store.activeSession(run.id, 'implementer', 'p1')).toBeUndefined();
+});
+
+it.each(['github.pull', 'github.compare'] as const)('preserves terminal usage if %s fails while stopping', async (target) => {
+  const { run, store, ports, commands, tick, clock, pullNumber } = remediationFixture();
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  clock.now += 1;
+  const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+  await tick();
+  commands.stop({ id: 'alice' }, run.id);
+  ports.copilot.commit(pullNumber, { 'src/change.ts': 'export const changed = true;' });
+  ports.copilot.task(taskId, 'completed');
+  const task = ports.state.tasks.find(({ id }) => id === taskId)!;
+  task.model = 'provider-model';
+  task.usage = { aiCredits: 1.5, premiumRequests: null };
+  const pull = ports.github.pull;
+  let observedBeforePull = false;
+  vi.spyOn(ports.github, 'pull').mockImplementation(async (number) => {
+    const recorded = store.sessions(run.id).find(({ id }) => id === row.id);
+    observedBeforePull = recorded?.active === true && recorded.providerState === 'completed' &&
+      recorded.model === 'provider-model' && recorded.usage?.aiCredits === 1.5;
+    return pull(number);
+  });
+  ports.fault(target, 'refuse', 'PROVIDER_ERROR');
+  await tick();
+  expect(observedBeforePull).toBe(true);
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.sessions(run.id).find(({ id }) => id === row.id)).toMatchObject({
+    active: false, providerState: 'completed', model: 'provider-model', usage: task.usage,
+  });
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
+});
+
 it('advances the generation past an unknown piece effect, blocking only that piece', async () => {
   const implementing = vi.fn<Phase>(async () => {});
   const { engine, store, effects, ports, open, clock, run } = fixture({ implementing });

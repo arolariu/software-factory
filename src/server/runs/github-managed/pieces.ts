@@ -40,6 +40,8 @@ export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber
   const key = JSON.stringify([pullNumber, round.apiReviewProviderRef, round.apiReviewHeadSha]);
   return `mention:fix:${piece.pieceId}:${round.attempt}:${createHash('sha256').update(key).digest('hex')}`;
 };
+export const isApiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number, subject: string | null) =>
+  subject === apiFixSubject(piece, round, pullNumber) || subject === fixSubject(piece, round);
 
 // A stable dependency order: the next piece is the one of lowest ordinal among those whose dependencies all come earlier. An
 // approved plan has no cycle, so there always is one; were there none, the lowest ordinal would come next.
@@ -106,7 +108,7 @@ async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: Pu
   const remediation = store.rounds(run.id, piece.pieceId).findLast((round) =>
     round.state === 'followed_up' && round.apiReviewStatus === 'completed' &&
     (round.apiReviewFindingCount ?? 0) > 0 &&
-    (row === undefined || row.pendingTurnId === apiFixSubject(piece, round, pull.number)));
+    (row === undefined || isApiFixSubject(piece, round, pull.number, row.pendingTurnId)));
   const failRemediation = () => block(ctx, piece, { state: 'in_review', blocker: 'reviewer_failed' }, {
     ...(row && { row }), round: remediation!.attempt, note: 'Copilot remediation: failed; retry review.',
   });
@@ -465,6 +467,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
         state: 'ready', openFindings: (current.apiReviewFindingCount ?? 0) + checks.failing.length, blocker: null,
       });
       store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'concluded' });
+      store.addActivity(run.id, 'note', 'Copilot remediation: skipped (review round limit)', piece.pieceId);
     });
     return true;
   }
