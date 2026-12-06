@@ -5,12 +5,13 @@
   import { safeMarkdown } from '../markdown.js';
   import { fieldMessage, generateSkill, pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
 
-  const { files, note: openedNote = '', saving, onsave, oncancel }: {
+  const { files, note: openedNote = '', saving, onsave, oncancel, allowGeneration = false }: {
     files: SkillFile[];
     note?: string;
     saving: boolean;
     onsave: (files: SkillFile[], note: string) => void;
     oncancel: () => void;
+    allowGeneration?: boolean;
   } = $props();
 
   // Frontmatter runs from an opening `---` line to the next `---` or `...` line, as the server splits SKILL.md.
@@ -121,6 +122,7 @@
   event.preventDefault();
   onsave([{ path: 'SKILL.md', text: skillMdText() }, ...others], note);
 }}>
+  {#if allowGeneration}
   <section class="generation" aria-label="Generate a skill with AI">
     <h4>Generate with AI</h4>
     <label for={`${id}-description`}>Describe the skill you want Copilot to create</label>
@@ -145,6 +147,7 @@
       </div>
     {/if}
   </section>
+  {/if}
   <label for={`${id}-skill-md`}>SKILL.md</label>
   <textarea id={`${id}-skill-md`} bind:value={skillMd} rows="16" spellcheck="false"></textarea>
   <div>

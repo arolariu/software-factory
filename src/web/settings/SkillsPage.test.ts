@@ -788,6 +788,8 @@ it('saves an edit as a new version, says when nothing changed and reloads after 
   const root = mountSkills();
   await open(root, 'repo-conventions');
   await page.getByRole('button', { name: 'Edit' }).click();
+  await expect.element(page.getByRole('button', { name: 'Generate with AI' })).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('Describe the skill you want Copilot to create')).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Remove scripts/check.sh' })).toBeVisible();
   await page.getByLabelText('Note').fill('Add a check');
   await page.getByRole('button', { name: 'Save' }).click();
