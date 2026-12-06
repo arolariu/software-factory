@@ -9,6 +9,7 @@
   import { agentStatus, pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
   import { plural } from '../work/scope-sync.js';
+  import ConflictRecovery from './ConflictRecovery.svelte';
   import { formatCreditsCompact, pendingFamily, type RunDetail } from './control-room-client.js';
   import { mergeReasonText, pullStatus, reasonText, workModeText } from './labels.js';
   import { createPageLoader } from './page-loader.svelte.js';
@@ -135,6 +136,15 @@
   function runCommand(action: 'retry_planning' | 'recheck') {
     void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal),
       action === 'retry_planning' ? 'Retrying planning.' : 'Rechecking GitHub status.');
+  }
+
+  function retryConflicts(guidance: string, accepted: () => void) {
+    void send(() => runAction(runId, {
+      requestId: crypto.randomUUID(), action: 'retry_conflicts', ...(guidance ? { guidance } : {}),
+    }, loader.signal), () => {
+      accepted();
+      return 'Re-launching conflict resolution.';
+    });
   }
 
   function pieceCommand(action: 'retry_piece' | 'retry_review' | 'skip_piece', piece: Piece, rawGuidance?: string) {
@@ -314,6 +324,8 @@
         </li>
       {/each}
     </ol>
+
+    <ConflictRecovery {detail} {busy} onretry={retryConflicts} />
 
     {#if pendingItems.length > 0}
       <section class="pending-stack" aria-label="What needs you">

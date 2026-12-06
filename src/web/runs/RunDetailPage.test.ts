@@ -119,6 +119,49 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+it('submits guided conflict re-launches and disables the form while the request is pending', async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  let release: (() => void) | undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: 'Resolver failed.' },
+    pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
+    conflictAttempts: [{
+      attempt: 1, trigger: 'owner', guidance: 'Earlier guidance', mergerModel: 'merger', observedModel: null,
+      expectedBaseSha: 'base', expectedHeadSha: 'head', state: 'completed', outcome: 'failed',
+      problemCode: 'CONFLICT_RESOLUTION_FAILED', problemNote: 'Resolver failed.',
+      createdAt: '2026-12-03T11:00:00.000Z', updatedAt: '2026-12-03T11:00:00.000Z',
+    }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (init?.method === 'POST') {
+      posts.push({ url, body: JSON.parse(String(init.body)) });
+      await held;
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Instructions: Earlier guidance')).toBeVisible();
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByLabelText(/Additional context for Copilot/).fill('  Keep the published commits.  ');
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  await expect.element(page.getByRole('button', { name: 'Re-launch conflict resolution' })).toBeDisabled();
+  await expect.element(page.getByLabelText(/Additional context for Copilot/)).toBeDisabled();
+  expect(posts[0]).toEqual({
+    url: '/api/runs/run-43/actions',
+    body: { requestId: expect.any(String), action: 'retry_conflicts', guidance: 'Keep the published commits.' },
+  });
+  release?.();
+  await expect.element(page.getByText('Re-launching conflict resolution.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
+});
+
 it('displays the durable premium total without attributing unknown stage costs', async () => {
   const detail: RunDetail = {
     ...sampleDetail,

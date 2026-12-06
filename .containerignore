@@ -390,6 +390,7 @@ src/web/runs/**
 !src/web/runs/RunLaunch.svelte
 !src/web/runs/RunLaunch.test.ts
 !src/web/runs/RunView.svelte
+!src/web/runs/ConflictRecovery.svelte
 !src/web/runs/RunView.test.ts
 !src/web/runs/ActiveRuns.svelte
 !src/web/runs/ActiveRuns.test.ts

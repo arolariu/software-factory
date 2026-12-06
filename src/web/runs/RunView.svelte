@@ -5,6 +5,7 @@
   import { problemCode, requestVersion } from '../portal-read.js';
   import { pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
 
@@ -78,13 +79,14 @@
   }
 
   // Each click is a new request; once it is accepted, the notice says what it changed, and the refresh shows the run after it.
-  async function send(request: () => Promise<unknown>, changed: string) {
+  async function send(request: () => Promise<unknown>, changed: string, accepted?: () => void) {
     busy = true;
     notice = '';
     problem = '';
     try {
       await request();
       notice = changed;
+      accepted?.();
       requesting = false;
       feedback = '';
     } catch (error) {
@@ -110,6 +112,12 @@
 
   function act(action: 'retry_planning' | 'recheck') {
     void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, lifetime), acted[action]);
+  }
+
+  function retryConflicts(guidance: string, accepted: () => void) {
+    void send(() => runAction(runId, {
+      requestId: crypto.randomUUID(), action: 'retry_conflicts', ...(guidance ? { guidance } : {}),
+    }, lifetime), 'Re-launching conflict resolution.', accepted);
   }
 
   function actOnPiece(action: 'retry_piece' | 'retry_review', piece: Piece) {
@@ -262,6 +270,7 @@
     {/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     {#if notice}<p class="muted" role="status">{notice}</p>{/if}
+    <ConflictRecovery {detail} {busy} onretry={retryConflicts} />
     {#if detail.plan && !detail.pieces.length}
       {@const plan = detail.plan}
       <div class="part roomy">

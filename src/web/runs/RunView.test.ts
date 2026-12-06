@@ -118,6 +118,54 @@ function show(reads: (Detail | Response | Promise<Response>)[], reply: Reply = a
 const button = (name: string) => page.getByRole('button', { name, exact: true });
 const lines = (items: Element[]) => items.map((item) => item.textContent?.replace(/\s+/g, ' ').trim());
 
+it('re-launches conflicts with optional guidance and displays repeated attempts outside activity', async () => {
+  const attempt = {
+    attempt: 1, trigger: 'automatic' as const, guidance: null, mergerModel: 'merger', observedModel: null,
+    expectedBaseSha: 'base', expectedHeadSha: 'head', state: 'completed' as const, outcome: 'failed' as const,
+    problemCode: 'CONFLICT_CHECKS_FAILED', problemNote: 'Checks failed.', createdAt: at, updatedAt: at,
+  };
+  const failed = runDetail({
+    pull: pr(84), attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...settled, retryConflicts: available }, conflictAttempts: [
+      attempt, { ...attempt, attempt: 2, trigger: 'owner', guidance: 'Keep both changes.', observedModel: 'observed' },
+    ],
+    activity: [{ at, kind: 'note', label: 'Conflict retry requested with owner guidance', pieceId: null }],
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  const { posts } = show([failed]);
+  await expect.element(button('Re-launch with instructions')).toBeVisible();
+  await expect.element(page.getByText('Instructions: Keep both changes.')).toBeVisible();
+  expect(target.querySelector('.activity')?.textContent).not.toContain('Keep both changes.');
+  await button('Re-launch with instructions').click();
+  await page.getByLabelText(/Additional context for Copilot/).fill('discard this');
+  await button('Cancel').click();
+  await button('Re-launch with instructions').click();
+  await expect.element(page.getByLabelText(/Additional context for Copilot/)).toHaveValue('');
+  await page.getByLabelText(/Additional context for Copilot/).fill('  Preserve both changes.  ');
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0]).toEqual({
+    url: '/api/runs/run-1/actions',
+    body: { requestId: expect.stringMatching(uuid), action: 'retry_conflicts', guidance: 'Preserve both changes.' },
+  });
+  await expect.element(button('Re-launch with instructions')).toBeVisible();
+  await button('Re-launch with instructions').click();
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]?.body).toEqual({ requestId: expect.stringMatching(uuid), action: 'retry_conflicts' });
+});
+
+it.each([
+  ['resolving_conflicts', true, true], ['stopping', true, true], ['stopped', true, true],
+  ['needs_attention', false, true], ['needs_attention', true, false],
+] as const)('does not offer conflict re-launch in %s with unavailable prerequisites', async (state, hasPull, allowed) => {
+  show([runDetail({
+    pull: hasPull ? pr(84) : null, attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: null },
+    actions: { ...settled, retryConflicts: allowed ? available : unavailable('SESSION_ACTIVE') },
+  }, { state, workMode: 'github_managed' })]);
+  await expect.element(page.getByRole('heading', { level: 2 })).toBeVisible();
+  expect(target.textContent).not.toContain('Re-launch with instructions');
+});
+
 // The summary reads the run's work mode, and its state in a chip of its family.
 async function expectState(mode: string, label: string, family: Family) {
   await expect.element(page.getByText(mode)).toBeVisible();
