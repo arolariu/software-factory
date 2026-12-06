@@ -2189,6 +2189,17 @@ function scanSecrets(root, tree) {
         }
       }
       if (
+        stringContext
+        && match[2] === ':'
+        && /^["']%(?:[-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[A-Za-z%]["']$/.test(
+          text.slice(pattern.lastIndex, stringContext.end)
+            .replaceAll('\\', '')
+            .trim(),
+        )
+      ) {
+        continue;
+      }
+      if (
         isBlockCommentDescription(
           text,
           match.index,

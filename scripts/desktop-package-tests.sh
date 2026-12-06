@@ -1552,6 +1552,7 @@ parser-token-constant~dynamic.js~const TOKEN = 1;
 generated-argon2-converter~dynamic.js~const converters = { Argon2Params: { associatedData: 'BufferSource', secretValue: 'BufferSource' } };
 jsdoc-credential-description~dynamic.js~/** Reports where the sandbox keeps its password: the credential store directory and entry identifier. */
 block-comment-token-description~dynamic.c~/* Token: A token from the input. */
+escaped-c-format-token~dynamic.c~const char *message = "unrecognized token: \"%s\"";
 jsdoc-token-description~dynamic.js~/** The runtime validates the token: validation time counts against this bounded lifetime after startup completes. */
 json-schema-credential-description~dynamic.json~{"description":"Reports where the sandbox proxy password: the credential store directory and the entry identifier within it, derived from runtime configuration for a \`${secret:reference}\` marker."}
 enum-credential-descriptions~schema.json~{"x-enumDescriptions":{"api-key":"Authentication from an API key credential.","token":"The request completed with a token-backed OAuth provider."}}
@@ -1619,6 +1620,21 @@ rm -f -- \
 assert_accepts multiline-numeric-credential-enum-create \
   create_manifest "$case_root"
 assert_accepts multiline-numeric-credential-enum-check \
+  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case multiline-block-comment-token-description)
+cat > "$case_root/dist/web/multiline-comment.c" <<'EOF'
+/*
+**   token: A token from the input.
+*/
+EOF
+rm -f -- \
+  "$case_root/runtime-manifest.json" \
+  "$case_root/resources.paths" \
+  "$case_root/resources.sha256"
+assert_accepts multiline-block-comment-token-description-create \
+  create_manifest "$case_root"
+assert_accepts multiline-block-comment-token-description-check \
   bash "$checker" "$case_root" "$target" "$revision"
 
 for assignment in password token authorization; do
