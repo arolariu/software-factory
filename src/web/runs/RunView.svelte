@@ -41,6 +41,7 @@
   let reading = false;
   let now = $state(Date.now());
   let busy = $state(false);
+  let conflictRetrySnapshot = $state<Detail>();
   let notice = $state('');
   let problem = $state('');
   let confirming = $state<Confirmation>();
@@ -117,7 +118,10 @@
   function retryConflicts(guidance: string, accepted: () => void) {
     void send(() => runAction(runId, {
       requestId: crypto.randomUUID(), action: 'retry_conflicts', ...(guidance ? { guidance } : {}),
-    }, lifetime), 'Re-launching conflict resolution.', accepted);
+    }, lifetime), 'Re-launching conflict resolution.', () => {
+      conflictRetrySnapshot = detail;
+      accepted();
+    });
   }
 
   function actOnPiece(action: 'retry_piece' | 'retry_review', piece: Piece) {
@@ -270,7 +274,7 @@
     {/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     {#if notice}<p class="muted" role="status">{notice}</p>{/if}
-    <ConflictRecovery {detail} {busy} onretry={retryConflicts} />
+    <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} onretry={retryConflicts} />
     {#if detail.plan && !detail.pieces.length}
       {@const plan = detail.plan}
       <div class="part roomy">
@@ -395,7 +399,9 @@
       {:else}
         <div class="buttons">
           {#if actions.retryPlanning.available}<button type="button" disabled={busy} onclick={() => act('retry_planning')}>Retry planning</button>{/if}
-          {#if actions.recheck.available}<button type="button" disabled={busy} onclick={() => act('recheck')}>Recheck</button>{/if}
+          {#if actions.recheck.available && !(run.state === 'needs_attention' && (detail.attention?.code.startsWith('CONFLICT_') || detail.attention?.code === 'PULL_HEAD_INVALID'))}
+            <button type="button" disabled={busy} onclick={() => act('recheck')}>Recheck</button>
+          {/if}
           {#if actions.stop.available}
             <button id={`${uid}-stop`} class="danger-action" type="button" disabled={busy} onclick={() => confirm('stop')}>Stop run</button>
           {/if}

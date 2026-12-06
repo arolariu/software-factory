@@ -152,6 +152,32 @@ it('re-launches conflicts with optional guidance and displays repeated attempts 
   await button('Re-launch conflict resolution').click();
   await vi.waitFor(() => expect(posts).toHaveLength(2));
   expect(posts[1]?.body).toEqual({ requestId: expect.stringMatching(uuid), action: 'retry_conflicts' });
+  await expect.element(button('Re-launch with instructions')).toBeEnabled();
+});
+
+it('holds a re-launch after acceptance until a fresh run read succeeds', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const failed = runDetail({
+    pull: pr(84), attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...settled, retryConflicts: available, recheck: available },
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  let release: (response: Response) => void = () => {};
+  const delayed = new Promise<Response>((resolve) => { release = resolve; });
+  const { posts, reads, onAccessLost } = show([failed, delayed, failed]);
+  await expect.element(button('Re-launch with instructions')).toBeVisible();
+  expect(target.textContent).not.toContain('Recheck');
+  await button('Re-launch with instructions').click();
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  await vi.waitFor(() => expect(reads()).toBe(2));
+  await expect.element(button('Re-launch with instructions')).toBeDisabled();
+  release(new Response(null, { status: 500 }));
+  await vi.waitFor(() => expect(onAccessLost).toHaveBeenCalled());
+  await expect.element(page.getByText("This run couldn't be loaded.")).toBeVisible();
+  await expect.element(button('Re-launch with instructions')).toBeDisabled();
+  await button('Retry').click();
+  await expect.element(button('Re-launch with instructions')).toBeEnabled();
+  expect(posts).toHaveLength(1);
 });
 
 it.each([

@@ -35,7 +35,7 @@ const reasons = new Map(Object.entries({
   CONFLICT_MARKERS_PRESENT: 'Conflict markers remain in the pull request. Resolve them or re-launch with instructions.',
   CONFLICT_MARKER_SCAN_INCOMPLETE: 'Software Factory could not verify every changed file. Inspect the pull request or re-launch with instructions.',
   CONFLICT_CHECKS_FAILED: 'Checks failed after conflict resolution. Review the checks or re-launch with instructions.',
-  CONFLICT_CHECKS_BLOCKED: 'Required checks need approval on GitHub. Complete the approval, then use Recheck.',
+  CONFLICT_CHECKS_BLOCKED: 'Required checks need approval on GitHub. Complete the approval, then re-launch conflict resolution.',
   CONFLICT_RESOLUTION_WAITING: 'Copilot is waiting for input on the conflict-resolution task. Continue on GitHub.',
   PULL_HEAD_INVALID: 'The recorded pull-request head is invalid. Check the pull request on GitHub.',
 }));

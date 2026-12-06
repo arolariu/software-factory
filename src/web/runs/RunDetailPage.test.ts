@@ -159,7 +159,49 @@ it('submits guided conflict re-launches and disables the form while the request 
   });
   release?.();
   await expect.element(page.getByText('Re-launching conflict resolution.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeEnabled();
+});
+
+it('holds conflict re-launch through delayed and failed refreshes and hides conflict recheck', async () => {
+  let release: (response: Response) => void = () => {};
+  const delayed = new Promise<Response>((resolve) => { release = resolve; });
+  let reads = 0;
+  const posts: string[] = [];
+  const reportFreshness = vi.fn();
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...sampleDetail.actions, retryConflicts: ok, recheck: ok },
+    pendingItems: [{
+      id: 'conflict-recheck', kind: 'action', type: 'recheck', label: 'Conflict resolution needs attention',
+      detail: 'Checks failed.', pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z',
+      actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(url);
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    if (++reads === 2) return delayed;
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ reportFreshness }) });
   await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
+  expect(target.textContent).not.toContain('Recheck');
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await vi.waitFor(() => expect(reads).toBe(2));
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeDisabled();
+  release(new Response(null, { status: 500 }));
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenCalledWith(expect.objectContaining({ kind: 'stale' })));
+  expect(posts).toEqual(['/api/runs/run-43/actions']);
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeEnabled();
 });
 
 it('displays the durable premium total without attributing unknown stage costs', async () => {

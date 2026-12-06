@@ -42,6 +42,7 @@
   let mergeMethod = $state<MergeMethod>('squash');
 
   let busy = $state(false);
+  let conflictRetrySnapshot = $state<RunDetail | null>(null);
   let notice = $state('');
   let problem = $state('');
   let requestingChanges = $state(false);
@@ -142,6 +143,7 @@
     void send(() => runAction(runId, {
       requestId: crypto.randomUUID(), action: 'retry_conflicts', ...(guidance ? { guidance } : {}),
     }, loader.signal), () => {
+      conflictRetrySnapshot = loader.data;
       accepted();
       return 'Re-launching conflict resolution.';
     });
@@ -325,7 +327,7 @@
       {/each}
     </ol>
 
-    <ConflictRecovery {detail} {busy} onretry={retryConflicts} />
+    <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} onretry={retryConflicts} />
 
     {#if pendingItems.length > 0}
       <section class="pending-stack" aria-label="What needs you">
@@ -477,7 +479,7 @@
               <div class="pending-body">
                 <div class="pending-meta">
                   <StatusChip status={{ family: pendingFamily(item.kind), label: item.label }} />
-                  <span class="muted">{`${item.detail} · `}</span><When at={item.since} ago />
+                  <span class="muted">{`${item.id === 'conflict-recheck' && item.detail === 'Check the pull request on GitHub, then recheck.' ? 'Check the pull request on GitHub.' : item.detail} · `}</span><When at={item.since} ago />
                 </div>
                 {#if pendingCopy(item, detail.attention?.note ?? null) !== item.detail}
                   <p class="pending-copy">{pendingCopy(item, detail.attention?.note ?? null)}</p>
@@ -491,7 +493,7 @@
                   </a>
                 {:else if item.type === 'retry_planning' && detail.actions.retryPlanning.available}
                   <button type="button" onclick={() => runCommand('retry_planning')} disabled={busy}>Retry planning</button>
-                {:else if item.type === 'recheck' && detail.actions.recheck.available}
+                {:else if item.type === 'recheck' && item.id !== 'conflict-recheck' && detail.actions.recheck.available}
                   <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                 {:else if item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
