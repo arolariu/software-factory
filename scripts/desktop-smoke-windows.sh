@@ -141,34 +141,6 @@ if (-not [FactorySmoke.Window]::PostMessage(
 )) { exit 8 }
 POWERSHELL
 
-msi_operation="$smoke/msi-operation.ps1"
-cat > "$msi_operation" <<'POWERSHELL'
-param(
-  [Parameter(Mandatory = $true)][string]$Action,
-  [Parameter(Mandatory = $true)][string]$Package,
-  [string]$InstallDir = '',
-  [string]$Log = ''
-)
-$quotedPackage = '"' + $Package + '"'
-$arguments = @($Action, $quotedPackage, '/qn', '/norestart', 'REBOOT=ReallySuppress')
-if ($Action -eq '/i') {
-  $arguments += @(
-    ('INSTALLDIR=' + $InstallDir),
-    'WIXUI_EXITDIALOGOPTIONALCHECKBOX=0'
-  )
-}
-if ($Log) {
-  $arguments += @('/L*V', $Log)
-}
-$process = Start-Process `
-  -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
-  -ArgumentList $arguments `
-  -PassThru `
-  -Wait `
-  -NoNewWindow
-exit $process.ExitCode
-POWERSHELL
-
 launch_process="$smoke/launch-process.ps1"
 cat > "$launch_process" <<'POWERSHELL'
 param([Parameter(Mandatory = $true)][string]$Application)
@@ -220,11 +192,13 @@ cleanup() {
   done
   if [[ $installed == true && -n $installed_package && -f $installed_package ]]; then
     MSYS2_ARG_CONV_EXCL='*' \
-      powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-      -File "$(cygpath -w "$msi_operation")" \
-      /x \
-      "$(cygpath -w "$installed_package")" \
+      msiexec.exe /x "$(cygpath -w "$installed_package")" \
+      /qn /norestart REBOOT=ReallySuppress \
       > /dev/null 2>&1 || true
+    if [[ -n $app ]]; then
+      local deadline=$((SECONDS + 900))
+      while [[ -e $app ]] && (( SECONDS < deadline )); do sleep 0.5; done
+    fi
   fi
   chmod -R u+w "$smoke" 2>/dev/null || true
   rm -rf -- "$smoke"
@@ -287,17 +261,22 @@ install_msi() {
   local source=$1
   local log="$smoke/install-$(date +%s%N).log"
   MSYS2_ARG_CONV_EXCL='*' \
-    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-    -File "$(cygpath -w "$msi_operation")" \
-    /i \
-    "$(cygpath -w "$source")" \
-    "$(cygpath -w "$install")" \
-    "$(cygpath -w "$log")" >/dev/null 2>&1 ||
+    msiexec.exe /i "$(cygpath -w "$source")" \
+    /qn /norestart \
+    REBOOT=ReallySuppress \
+    "INSTALLDIR=$(cygpath -w "$install")" \
+    WIXUI_EXITDIALOGOPTIONALCHECKBOX=0 \
+    /L*V "$(cygpath -w "$log")" >/dev/null 2>&1 ||
     fail 'MSI installation failed'
   installed=true
   installed_package=$source
-  app=$(find "$install" -type f -iname software-factory.exe -print -quit)
-  runtime=$(find "$install" -type f -iname node.exe -printf '%h\n' -quit)
+  local deadline=$((SECONDS + 900))
+  while (( SECONDS < deadline )); do
+    app=$(find "$install" -type f -iname software-factory.exe -print -quit)
+    runtime=$(find "$install" -type f -iname node.exe -printf '%h\n' -quit)
+    [[ -n $app && -n $runtime ]] && break
+    sleep 0.5
+  done
   [[ -n $app && -n $runtime ]] ||
     fail 'MSI installation is incomplete'
 }
@@ -306,11 +285,13 @@ uninstall_msi() {
   local source=$installed_package
   [[ $installed == true && -n $source ]] || return 0
   MSYS2_ARG_CONV_EXCL='*' \
-    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-    -File "$(cygpath -w "$msi_operation")" \
-    /x \
-    "$(cygpath -w "$source")" >/dev/null 2>&1 ||
+    msiexec.exe /x "$(cygpath -w "$source")" \
+    /qn /norestart REBOOT=ReallySuppress >/dev/null 2>&1 ||
     fail 'MSI uninstall failed'
+  local deadline=$((SECONDS + 900))
+  while [[ -e $app || -e $runtime ]] && (( SECONDS < deadline )); do
+    sleep 0.5
+  done
   installed=false
   installed_package=
   [[ ! -e $app ]] || fail 'MSI uninstall left the installed app'
@@ -382,11 +363,15 @@ const deadline = setTimeout(() => {
     && /^http:\/\/127\.0\.0\.1:[1-9][0-9]*\//.test(item?.url ?? '')
   ));
   if (!target || typeof target.webSocketDebuggerUrl !== 'string') {
+    console.error('WebView target was not available.');
     process.exitCode = 1;
     return;
   }
   const socket = new WebSocket(target.webSocketDebuggerUrl);
-  socket.on('error', () => { process.exitCode = 1; });
+  socket.on('error', () => {
+    console.error('WebView DevTools connection failed.');
+    process.exitCode = 1;
+  });
   socket.on('open', () => {
     const expression = mode === 'origin'
       ? 'location.origin'
@@ -412,6 +397,7 @@ const deadline = setTimeout(() => {
     const exception = message.result?.exceptionDetails;
     const value = message.result?.result?.value;
     if (exception !== undefined || value === undefined) {
+      console.error('WebView portal probe evaluation failed.');
       process.exitCode = 1;
     } else if (mode === 'origin') {
       process.stdout.write(String(value));
@@ -424,12 +410,21 @@ const deadline = setTimeout(() => {
     ) {
       process.stdout.write('200|ok|Overview');
     } else {
+      console.error(JSON.stringify({
+        ready: value[0] === true,
+        status: value[1],
+        body: value[2] === 'ok' ? 'ok' : 'unexpected',
+        page: value[3],
+      }));
       process.exitCode = 1;
     }
     clearTimeout(deadline);
     socket.close();
   });
-})().catch(() => { process.exitCode = 1; });
+})().catch(() => {
+  console.error('WebView target discovery failed.');
+  process.exitCode = 1;
+});
 NODE
 }
 
@@ -457,7 +452,7 @@ wait_ready() {
         }
         [[ $proxy_port == "$app_port" ]] ||
           fail 'WebView origin is not owned by the native app'
-        portal_probe=$(probe_webview "$debug_port" portal 2>/dev/null || true)
+        portal_probe=$(probe_webview "$debug_port" portal || true)
         [[ $portal_probe == '200|ok|Overview' ]] ||
           fail 'Native WebView did not render the packaged Fastify portal'
         return
