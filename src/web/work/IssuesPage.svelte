@@ -42,6 +42,7 @@
   let loadingMore = $state(false);
   let rowsOverride = $state<ScopedIssue[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
+  let snapshotGeneration = 0;
 
   let creating = $state(new URLSearchParams(location.search).get('new') === '1');
   let targetConnectionId = $state('');
@@ -70,16 +71,20 @@
 
   const loader = createPageLoader<IssuesData>(
     async (signal) => {
+      const generation = snapshotGeneration;
+      const view = stateFilter;
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
       const targets = splitScopeConnections(items, shell.scope).checked;
       if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
       const loaded = await loadScopedSnapshots<IssueRow>(
         targets,
-        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
         signal,
       );
-      rowsOverride = null;
-      remainingTruncated = null;
+      if (generation === snapshotGeneration) {
+        rowsOverride = null;
+        remainingTruncated = null;
+      }
       return {
         data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, syncing: loaded.syncing, failed: loaded.failed, truncated: loaded.truncated },
         freshness: loaded.freshness,
@@ -90,7 +95,11 @@
       watchScope: true,
       pollMs: 4_000,
       pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
-      onBeforeLoad: () => { expandedKey = null; detail = null; detailError = ''; startedRunId = null; },
+      onBeforeLoad: () => {
+        snapshotGeneration += 1;
+        loadingMore = false;
+        expandedKey = null; detail = null; detailError = ''; startedRunId = null;
+      },
     },
   );
 
@@ -260,7 +269,7 @@
       aiNote = '';
       bodyPreview = false;
       creating = false;
-      stateFilter = 'open';
+      switchState('open');
       expandedKey = rowId(conn.id, issue.key);
       if (requestId) {
         pendingRun = { connection: conn, issue, requestId, launch, error: '' };
@@ -340,24 +349,31 @@
   }
 
   async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedIssue[]) {
+    const generation = snapshotGeneration;
+    const view = stateFilter;
     loadingMore = true;
     try {
       const more = await loadMoreSnapshotPages<IssueRow>(
         list,
-        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
         loader.signal,
       );
+      if (generation !== snapshotGeneration) return;
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       remainingTruncated = more.truncated;
+    } catch (error) {
+      if (generation === snapshotGeneration) throw error;
     } finally {
-      loadingMore = false;
+      if (generation === snapshotGeneration) loadingMore = false;
     }
   }
 
   function switchState(next: 'open' | 'closed' | 'archived') {
     if (stateFilter === next) return;
     stateFilter = next;
-    void loader.load();
+    rowsOverride = null;
+    remainingTruncated = null;
+    void loader.load(true);
   }
 </script>
 

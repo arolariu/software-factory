@@ -207,6 +207,109 @@ it('uses archived loading, empty, error, Sync and pagination paths', async () =>
   expect(requests).toContain('/api/connections/c1/issues?state=archived&cursor=11');
 });
 
+it('does not show the previous view while an archived read is pending or fails', async () => {
+  const openIssue = { ...sampleIssue, title: 'Launchable open issue', run: null, launch: { available: true } };
+  let connectionReads = 0;
+  let failRead: ((response: Response) => void) | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') {
+      connectionReads += 1;
+      if (connectionReads === 2) return new Promise<Response>((resolve) => { failRead = resolve; });
+      return Response.json({ items: connections });
+    }
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.includes('/issues/42')) return Response.json({
+      issue: openIssue, description: { format: 'text', content: 'Open details' },
+      fields: [], related: [], comments: { items: [], nextCursor: null },
+    });
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: url.includes('state=open') ? [openIssue] : [], nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Launchable open issue' }).click();
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Loading issues…')).toBeVisible();
+  await expect.element(page.getByText('Launchable open issue')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(failRead).toBeDefined());
+  failRead!(new Response(null, { status: 503 }));
+  await expect.element(page.getByText('Issues are unavailable')).toBeVisible();
+  await expect.element(page.getByText('Launchable open issue')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByText('No archived issues found in the synced snapshots.')).toBeVisible();
+});
+
+it('ignores a previous view’s delayed pagination after switching to Archived', async () => {
+  let releasePage: ((response: Response) => void) | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?state=archived')) return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: [{ ...sampleIssue, key: '99', title: 'Archived result', state: 'closed', run: null }], nextCursor: null,
+    });
+    if (url.includes('/issues?state=open')) {
+      const cursor = new URL(url, location.origin).searchParams.get('cursor');
+      const n = cursor ? Number(cursor) : 1;
+      if (n === 11) return new Promise<Response>((resolve) => { releasePage = resolve; });
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [{ ...sampleIssue, key: String(n), title: `Open page ${n}` }], nextCursor: String(n + 1),
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/Showing partial results/)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await vi.waitFor(() => expect(releasePage).toBeDefined());
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Archived result')).toBeVisible();
+  releasePage!(Response.json({
+    freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+    items: [{ ...sampleIssue, key: '11', title: 'Late open page' }], nextCursor: null,
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await expect.element(page.getByText('Archived result')).toBeVisible();
+  await expect.element(page.getByText('Late open page')).not.toBeInTheDocument();
+  await expect.element(page.getByText('Open page 1')).not.toBeInTheDocument();
+});
+
+it('reloads Open after creating a work item from Archived', async () => {
+  const requestedViews: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
+      issue: { ...sampleIssue, key: '98', title: 'New work item', run: null, launch: { available: true } },
+    }, { status: 201 });
+    if (url.includes('/issues?state=')) {
+      const state = new URL(url, location.origin).searchParams.get('state')!;
+      requestedViews.push(state);
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: state === 'archived' ? [{ ...sampleIssue, title: 'Archived work item', state: 'closed', run: null }] : [],
+        nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Archived work item')).toBeVisible();
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('New work item');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'New work item', exact: true })).toBeVisible();
+  await expect.element(page.getByText('Archived work item')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Open', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  expect(requestedViews).toEqual(['open', 'archived', 'open']);
+});
+
 it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
   const synced: string[] = [];
   const createdPayloads: unknown[] = [];
