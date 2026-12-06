@@ -1870,6 +1870,18 @@ function scanSecrets(root, tree) {
       && commentOpen > commentClose
       && /^(?:[a-z]+\s+){5,}[a-z]+/i.test(phrase);
   };
+  const isNullTerminatedDiagnosticLabel = (
+    text,
+    index,
+    separator,
+    assignment,
+  ) => (
+    separator === ':'
+    && !assignment.quoted
+    && (index === 0 || text[index - 1] === '\0')
+    && text[assignment.end] === '\0'
+    && /^[a-z]+(?: [a-z]+){1,5}$/i.test(assignment.value)
+  );
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
     const candidates = [];
@@ -2108,6 +2120,16 @@ function scanSecrets(root, tree) {
           assignment.quoted,
         )
         && !/^["'`]/.test(text.slice(pattern.lastIndex).trimStart())
+      ) {
+        continue;
+      }
+      if (
+        isNullTerminatedDiagnosticLabel(
+          text,
+          match.index,
+          match[2],
+          assignment,
+        )
       ) {
         continue;
       }

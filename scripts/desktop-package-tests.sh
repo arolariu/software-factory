@@ -1387,8 +1387,10 @@ rm -f -- \
   "$case_root/runtime-manifest.json" \
   "$case_root/resources.paths" \
   "$case_root/resources.sha256"
-assert_rejects native-binary-diagnostic-create 'credential-like content' \
+assert_accepts native-binary-diagnostic-create \
   create_manifest "$case_root"
+assert_accepts native-binary-diagnostic-check \
+  bash "$checker" "$case_root" "$target" "$revision"
 
 case_root=$(reset_case native-binary-string-literal)
 cp -- "$native_fixture" \
