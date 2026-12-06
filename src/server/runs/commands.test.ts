@@ -440,12 +440,12 @@ it('re-launches only a failed GitHub conflict stage and records one immutable ow
   const accepted = commands.act(alice, runId, request);
   expect(commands.act(alice, runId, request)).toEqual(accepted);
   expect(store.run(runId)).toMatchObject({
-    state: 'needs_attention', attentionCode: 'CONFLICT_CHECKS_FAILED', attentionNote: 'Required checks failed.',
+    state: 'resolving_conflicts', attentionCode: null, attentionNote: null,
     nextPollAt: clock.now,
   });
   expect(store.conflictStage(runId)).toMatchObject({
-    outcome: 'failed', attempts: 3, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
-    problemCode: 'CONFLICT_CHECKS_FAILED',
+    outcome: 'running', attempts: 0, expectedBaseSha: null, expectedHeadSha: 'head-1',
+    problemCode: null,
   });
   expect(store.conflictAttempts(runId)).toEqual([{
     runId, attempt: 1, trigger: 'owner', guidance: 'Prefer preserving the asynchronous implementation.',
@@ -472,11 +472,23 @@ it('numbers later conflict relaunches separately and refuses an active resolver 
   };
   fail();
   commands.act(alice, runId, { requestId: 'retry-1', action: 'retry_conflicts' });
+  store.updateConflictStage(runId, {
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: 'head-1',
+  });
+  store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+  });
   commands.act(alice, runId, { requestId: 'retry-2', action: 'retry_conflicts' });
   expect(store.conflictAttempts(runId).map(({ attempt, trigger, guidance }) => ({ attempt, trigger, guidance }))).toEqual([
     { attempt: 1, trigger: 'owner', guidance: null }, { attempt: 2, trigger: 'owner', guidance: null },
   ]);
 
+  store.updateConflictStage(runId, {
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: 'head-1',
+  });
+  store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+  });
   const resolver = store.addSession({
     runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'gpt-5',
     reasoningEffort: null, sessionId: 'resolver-1', headSha: 'head-1', pendingTurnId: 'mention:resolve-conflicts:43:2:base:head-1',

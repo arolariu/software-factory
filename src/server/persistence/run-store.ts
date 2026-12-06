@@ -27,7 +27,7 @@ export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdic
 export type NewConflictAttempt = Pick<ConflictAttemptRecord, 'runId' | 'trigger' | 'guidance' | 'mergerModel'
   | 'expectedBaseSha' | 'expectedHeadSha'>;
 export type ConflictAttemptPatch = Partial<Pick<ConflictAttemptRecord, 'observedModel' | 'state' | 'outcome'
-  | 'problemCode' | 'problemNote'>>;
+  | 'problemCode' | 'problemNote' | 'expectedBaseSha' | 'expectedHeadSha'>>;
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
 export type RunDefaults = ApiDto<'runDefaults'>;
 
@@ -313,7 +313,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     problem_code,problem_note,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const writeConflictAttempt = db.prepare(`UPDATE run_conflict_attempts SET
-    observed_model=?,state=?,outcome=?,problem_code=?,problem_note=?,updated_at=?
+    observed_model=?,expected_base_sha=?,expected_head_sha=?,state=?,outcome=?,problem_code=?,problem_note=?,updated_at=?
     WHERE run_id=? AND attempt=?`);
   const costCheckpointRows = db.prepare<[string], CostCheckpointRow>(
     'SELECT * FROM run_cost_checkpoints WHERE run_id=? ORDER BY observation_marker,created_at,run_session_id,stage,source,source_id',
@@ -446,8 +446,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const row = conflictAttemptRow.get(runId, attempt);
     if (!row) return;
     const next = { ...toConflictAttempt(row), ...patch };
-    writeConflictAttempt.run(next.observedModel, next.state, next.outcome, next.problemCode, next.problemNote,
-      now(), runId, attempt);
+    writeConflictAttempt.run(next.observedModel, next.expectedBaseSha, next.expectedHeadSha, next.state, next.outcome,
+      next.problemCode, next.problemNote, now(), runId, attempt);
   });
 
   return {
