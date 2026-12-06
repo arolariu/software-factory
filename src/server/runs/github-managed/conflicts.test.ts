@@ -38,7 +38,7 @@ function fixture(conflictResolution: boolean) {
     run: store.run(run.id)!, ports, store, effects: runner, workMode, now: () => clock.now,
     newId: () => 'unused', signal: undefined,
   });
-  return { clock, store, effects, runner, run, ports, pull, ctx };
+  return { db, clock, store, effects, runner, run, ports, pull, ctx };
 }
 
 async function beginResolver(world: ReturnType<typeof fixture>): Promise<{ taskId: string; originalHead: string }> {
@@ -159,6 +159,32 @@ it.each([false, true])('applies the screenshot count at readiness (frontend: %s)
     await githubConflicts(ctx());
     expect(store.run(run.id)?.state).toBe('ready_for_review');
   });
+
+it('keeps provider evidence text out of run records and activity during validation', async () => {
+  const { db, ports, pull, ctx, store, run } = fixture(true);
+  ports.state.issues[0]!.labels = ['frontend'];
+  const markers = ['synthetic-caption-marker', 'synthetic-image-marker', 'synthetic-prompt-marker',
+    'synthetic-transcript-marker'];
+  pull.body = `## Before and after\n![Before: ${markers[0]}](https://example.test/${markers[1]}.png)\n` +
+    `${markers[2]} ${markers[3]}`;
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('needs_attention');
+  pull.body += '\n![After: updated view](https://example.test/after.png)';
+  store.resetConflictStage(run.id, pull.headSha, false);
+  store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+
+  const tables = db.prepare<[], { name: string }>(
+    "SELECT name FROM sqlite_schema WHERE type='table' AND (name='runs' OR name LIKE 'run\\_%' ESCAPE '\\')",
+  ).all();
+  const persisted = JSON.stringify(tables.map(({ name }) => db.prepare(`SELECT * FROM "${name}"`).all()));
+  const activity = JSON.stringify(store.activity(run.id, 100));
+  for (const marker of markers) {
+    expect(persisted).not.toContain(marker);
+    expect(activity).not.toContain(marker);
+  }
+});
 
 it('skips clean pull requests without repair on a different target', async () => {
   for (const change of [{ baseRef: 'release' }, { headRepoId: 'other' }]) {
