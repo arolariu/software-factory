@@ -69,8 +69,11 @@ sequenceDiagram
       Factory->>GitHub: request Copilot code review once for this head SHA
       alt 201, or 409 because a review is pending
         GitHub->>Review: review the head
-        Review->>GitHub: review comments on the head SHA
-        alt Native review is clean
+        Review->>GitHub: completed review on the head SHA
+        Factory->>GitHub: read all pages of review body, inline threads and reviewer PR comments
+        Factory->>Factory: validate and filter evidence for the PR, reviewer and head
+        alt No actionable feedback
+          Factory-->>Portal: remediation skipped
           Factory->>GitHub: read checks
           alt Checks fail and a fix round remains
             Factory->>GitHub: @copilot fix pass with failed checks and review topics
@@ -80,9 +83,15 @@ sequenceDiagram
             Factory-->>Portal: checks permit existing readiness or retain open failures
           end
         else Native review has findings and a fix round remains
-          Factory->>GitHub: @copilot fix pass with normalized findings, review topics and failed checks
-          GitHub->>Agent: continue on the same PR
-          Agent->>GitHub: fix commits and the new head returns to mention review
+          Factory->>GitHub: ledger-backed @copilot fix pass with fenced findings on the same PR
+          GitHub->>Agent: address findings, commit and push to the same branch, no separate PR
+          Factory->>GitHub: observe remediation task, model and usage
+          alt Task succeeds with a new head
+            Agent->>GitHub: fix commits and the new head returns to mention review
+            Factory-->>Portal: remediation succeeded
+          else Task fails or times out
+            Factory-->>Portal: remediation failed, retry review
+          end
         else Native review has findings and no fix round remains
           Factory->>GitHub: read checks and retain open findings
         end
@@ -120,7 +129,7 @@ sequenceDiagram
     end
   end
   Factory-->>Portal: ready_for_review only after skipped or resolved
-  Note over Owner,Review: Conflict resolution prepares the PR; merging remains an explicit owner action in Software Factory or on GitHub (ADR 0026).
+  Note over Owner,Review: Conflict resolution prepares the PR. Merging remains an explicit owner action in Software Factory or on GitHub (ADR 0026).
 ```
 
 ## Legend
@@ -138,9 +147,10 @@ Every step is planned, so no arrow is styled as planned: nothing in this flow is
 - The run is created `queued` and passes straight through to `planning` once the assignment is confirmed. Polling runs for the whole run; the loop is drawn once. Each write is an effect: `assign_copilot`, `post_comment`, `request_copilot_review`, `approve_workflow_run`, `mark_ready`, `merge_pull`, `close_pull_request`, `unassign_copilot`.
 - A question can come in any pass. Steer works like an answer: an `@copilot` comment, offered in `planning` and `working`.
 - A held workflow run can follow any push by Copilot, plan commits included. A deployment review is never approved.
-- The native fallback is part of review, not a run phase. It is bound to one head SHA and is not requested twice for that SHA. It waits at most 30 minutes, then the optional fallback is skipped with a safe warning. Findings from either review source share the 2-fix-round limit; every completed fix starts mention review again.
+- The native fallback and remediation are part of review, not new run phases. The native request is bound to the PR and head; the fix effect and session also bind the round and review reference. Retries and restarts reconcile uncertain effects rather than launch a duplicate. Evidence excludes dismissed, resolved or detectably outdated feedback where GitHub exposes that state. Findings from either review source share the 2-fix-round limit; every successful fix starts mention review again.
+- The optional native review read waits at most 30 minutes, then skips with a safe warning. If actionable feedback was already established but cannot be reread, the piece blocks for review retry instead. The last head check before posting is not atomic with the GitHub comment write, so a concurrent push remains a known race.
 - When review is complete, the pull request passes through the optional conflict-resolution stage and the run becomes `ready_for_review` with the pull request still draft. Merge remains explicit and owner-controlled: the owner's merge action runs `mark_ready` first while the pull request is draft (ADR 0026).
-- Stop isn't drawn: the factory stops its own actions at once, then cancels the agent task if an API allows it ([M2](m2-github-agent-task-states.md) shows the states).
+- Stop isn't drawn: the factory prevents new effects and tracks the task to a terminal state or detaches without replacement work or a cancellation claim ([M2](m2-github-agent-task-states.md) shows the states). Missing usage remains unmeasured. The current implementation can delay stop on a rate-limited uncertain effect and lose usage observed while a task is still running.
 - Open: whether Copilot honours plan-only instructions (Spike 1), whether a task can be cancelled (Spike 3), and how a question's text is read (Spike 4), in the spec's spikes.
 
 ## Sources
