@@ -96,6 +96,15 @@ Every owner operation is a `POST` with a `requestId`, one per click, under the [
 
 ### Retries
 
+Frontend pull-request readiness uses the shared visual-evidence policy on live
+issue labels, PR description and changed files. If evidence is missing or the
+file listing cannot be verified, the run waits in `needs_attention` with an
+actionable reason; no image text is copied into run activity. The owner can
+correct the PR or labels on GitHub and use Recheck. The worker also polls and
+revalidates automatically, resuming the existing review or conflict-validation
+path when the evidence is valid. Merge checks the evidence again; a completed
+check is not cached across label, description or file changes.
+
 A retry restarts work that failed or stalled, and never repeats what a confirmed effect did; each attempt takes new subjects from its attempt counter (R46). On BYOC, `session` with `runnerId` moves the run to another paired runner (ADR 0019).
 
 | Target | Allowed when | GitHub-managed | Factory-managed | BYOC | Given up |

@@ -70,12 +70,14 @@ const pending = (): TurnRead => ({ status: 'pending', activity: [] });
 const issueRef = ({ number, id, url }: IssueRef): IssueRef => ({ number, id, url });
 const pullInfo = ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
-  baseSha, mergeCommitSha, title, mergeable, mergeableState, additions, deletions, changedFiles,
+  baseSha, mergeCommitSha, title, body, labels, mergeable, mergeableState, additions, deletions, changedFiles,
 }: FakePull): PullInfo => ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
   ...(baseSha !== undefined && { baseSha }),
   ...(mergeCommitSha !== undefined && { mergeCommitSha }),
   ...(title !== undefined && { title }),
+  ...(body !== undefined && { body }),
+  ...(labels !== undefined && { labels: [...labels] }),
   ...(mergeable !== undefined && { mergeable }),
   ...(mergeableState !== undefined && { mergeableState }),
   ...(additions !== undefined && { additions }),
@@ -154,8 +156,9 @@ export function createFakePorts(): FakePorts {
     issue: (issueNumber) => call('github.issue', () => {
       const found = state.issues.find(({ number }) => number === issueNumber);
       if (!found) return null;
-      const { state: issueState, title, body, assigneeLogins } = found;
-      return { ...issueRef(found), state: issueState, title, body, assigneeLogins: [...assigneeLogins] };
+      const { state: issueState, title, body, assigneeLogins, labels } = found;
+      return { ...issueRef(found), state: issueState, title, body, assigneeLogins: [...assigneeLogins],
+        ...(labels !== undefined && { labels: [...labels] }) };
     }),
     requesterComments: (issueNumber, login) => call('github.requesterComments', () => state.comments
       .filter((comment) => comment.issueNumber === issueNumber && comment.authorLogin === login).map(({ body }) => body).slice(0, 20)),

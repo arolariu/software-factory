@@ -916,6 +916,49 @@ it('deduplicates safe worker failure notes and supports immediate refreshRun', a
   expect(log).toHaveBeenCalledTimes(2);
 });
 
+it('rechecks a ready piece when a frontend label is added and removed', async () => {
+  const { store, ports, engine, run } = fixture();
+  work(store, run.id, ['ready', 'ready']);
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043',
+    url: 'https://github.com/org/repo/issues/43', labels: ['ux'] });
+  const { pullNumber } = ports.copilot.openPull({ closes: 43, files: { 'src/server/example.ts': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43',
+    prNumber: pullNumber, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  ports.state.issues[1]!.labels = [];
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+});
+
+it('blocks merge on a newly added frontend label and automatically rechecks corrected evidence', async () => {
+  const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  ports.state.issues[0]!.labels = ['UI'];
+
+  await expect(engine.mergeRun('alice', run.id, { requestId: 'missing', method: 'squash', expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  expect(pull.draft).toBe(true);
+  expect(ports.calls).not.toContain('github.mergePull');
+
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  clock.now += pollMs.parked;
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+});
+
 it('merges a ready_for_review pull request through the ledger, guards stale sha, retries refusals, and reconciles uncertain merges', async () => {
   const { db, clock, store, effects, ports, engine, run: factory } = fixture({ githubWatch });
   store.transition(factory.id, ['planning'], 'stopped');

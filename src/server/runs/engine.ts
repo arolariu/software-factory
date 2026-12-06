@@ -7,6 +7,7 @@ import {
 } from './effects-runner.js';
 import { githubPieces } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
+import { holdVisualEvidence, visualEvidenceAttention, visualEvidenceProblem } from './pull-checks.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
@@ -40,6 +41,8 @@ const plannerEffects = new Set<EffectKind>(['create_session', 'resume_session'])
 const plannerWaitMs = 600_000;
 // A run parked while every remaining piece waits on the requester. Those blockers clear on GitHub, so it keeps polling.
 const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
+const visualWaiting = ({ state, attentionCode }: RunRecord) =>
+  state === 'needs_attention' && attentionCode === visualEvidenceAttention;
 // A planner waiting for the requester, who answers on GitHub. Planning keeps reading it.
 const plannerWaiting = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PLANNER_WAITING';
 // A run held while team runs aren't offered for its repository and work mode.
@@ -49,7 +52,7 @@ const disabled = ({ state, attentionCode }: RunRecord) => state === 'needs_atten
 const plannerHeld = ({ state, resumeState }: RunRecord) => state === 'needs_recovery' && resumeState === 'planning';
 // Runs that wait on the requester, or only on merges and reviews, poll at the slower rate.
 const cadence = (run: RunRecord) => run.state === 'awaiting_approval' || run.state === 'ready_for_review' ||
-  run.state === 'waiting_for_merge' || parked(run) || plannerWaiting(run) || disabled(run) || plannerHeld(run)
+  run.state === 'waiting_for_merge' || parked(run) || visualWaiting(run) || plannerWaiting(run) || disabled(run) || plannerHeld(run)
   ? pollMs.parked : pollMs.active;
 
 // Advances one due run per call, never overlapping. Every provider call runs with the requester's own grants, as opened by
@@ -217,6 +220,13 @@ export function createRunEngine(deps: {
   async function work(ctx: PhaseContext) {
     await phases.implementing(ctx);
     await phases.reviewing(ctx);
+    if (visualWaiting(store.run(ctx.run.id) as RunRecord)) return;
+    for (const piece of store.pieces(ctx.run.id).filter((item) => item.state === 'ready' && item.prNumber !== null)) {
+      const pull = await ctx.ports.github.pull(piece.prNumber as number);
+      if (!pull || pull.state !== 'open') continue;
+      const problem = await visualEvidenceProblem(ctx, pull, piece.issueNumber);
+      if (problem !== null) return holdVisualEvidence(ctx, problem);
+    }
     const next = deriveWorkingState(store.pieces(ctx.run.id));
     if (!parked(ctx.run)) {
       const patch = next === 'needs_attention' ? { attentionCode: 'PIECES_BLOCKED', attentionNote: null } : {};
@@ -224,6 +234,32 @@ export function createRunEngine(deps: {
     } else if (next !== 'needs_attention') {
       store.transition(ctx.run.id, ['needs_attention'], next, { attentionCode: null, attentionNote: null });
     }
+  }
+
+  async function recoverVisual(ctx: PhaseContext): Promise<void> {
+      const { run, store, ports: { github } } = ctx;
+      if (run.workMode === 'github_managed') {
+        if (!run.pull) return;
+        const pull = await github.pull(run.pull.number);
+        if (!pull || pull.state !== 'open') return void await phases.githubWatch(ctx);
+        const problem = await visualEvidenceProblem(ctx, pull);
+        if (problem !== null) return holdVisualEvidence(ctx, problem);
+        store.atomic(() => {
+          store.resetConflictStage(run.id, pull.headSha, true);
+          store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+          store.addActivity(run.id, 'note', 'Visual evidence rechecked');
+        });
+        return;
+      }
+      for (const piece of store.pieces(run.id).filter((item) => item.prNumber !== null &&
+        (item.state === 'ready' || (item.state === 'in_review' &&
+          store.rounds(run.id, item.pieceId).some((round) => round.state === 'posted'))))) {
+        const pull = await github.pull(piece.prNumber as number);
+        if (!pull || pull.state !== 'open') continue;
+        const problem = await visualEvidenceProblem(ctx, pull, piece.issueNumber);
+        if (problem !== null) return holdVisualEvidence(ctx, problem);
+      }
+      store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
   }
 
   // Stopping never closes issues or pull requests: the run waits until no session is queued or in progress. A run stopped
@@ -242,6 +278,7 @@ export function createRunEngine(deps: {
   async function dispatch(ctx: PhaseContext) {
     const { run, ports } = ctx;
     if (run.state === 'stopping') return stop(ctx);
+    if (visualWaiting(run)) return recoverVisual(ctx);
     const phase = run.workMode === 'github_managed'
       ? (parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state])
       : (parked(run) ? work : plannerWaiting(run) ? phases.planning : phaseFor[run.state]);
@@ -437,6 +474,11 @@ export function createRunEngine(deps: {
         revalidate(pull.headSha);
         throw new ApiFailure('ACTION_UNAVAILABLE');
       }
+      const visualProblem = await visualEvidenceProblem(ctx, pull);
+      if (visualProblem !== null) {
+        holdVisualEvidence(ctx, visualProblem);
+        throw new ApiFailure('ACTION_UNAVAILABLE');
+      }
 
       const readySubject = `ready:${pull.number}:${input.requestId}`;
       const mergeSubject = `merge:${pull.number}:${input.expectedHeadSha}`;
@@ -471,6 +513,11 @@ export function createRunEngine(deps: {
             (current.baseRef !== run.defaultBranch || current.headRepoId !== run.providerRepoId))) {
           if (current?.state === 'open') revalidate(current.headSha);
           throw new ApiFailure(current?.headSha !== input.expectedHeadSha ? 'PULL_HEAD_CHANGED' : 'ACTION_UNAVAILABLE');
+        }
+        const problem = await visualEvidenceProblem(ctx, current);
+        if (problem !== null) {
+          holdVisualEvidence(ctx, problem);
+          throw new ApiFailure('ACTION_UNAVAILABLE');
         }
       }
 

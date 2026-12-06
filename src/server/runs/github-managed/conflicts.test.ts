@@ -10,6 +10,7 @@ import { runLimits } from '../types.js';
 import { reconcileDelayMs } from '../effects-runner.js';
 import { githubConflicts } from './conflicts.js';
 import { githubWatch } from './pull.js';
+import { visualEvidenceProblem } from '../pull-checks.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -77,6 +78,45 @@ it('skips a clean pull request and reaches merge without changing its head', asy
   expect(store.activity(run.id, 10).map(({ label }) => label))
     .toContain('Conflict resolution skipped: no merge conflicts');
 });
+
+  it('reclassifies live labels and UI files and validates real before and after images', async () => {
+    const { ports, pull, ctx } = fixture(true);
+    const issue = ports.state.issues[0]!;
+    const screenshots = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+      '![After: new view](https://example.test/new.png)';
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    issue.labels = [' FRONTEND '];
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.body = '## Before and after\n![Before: old view](BEFORE_SCREENSHOT_URL)\n![After: new view](AFTER_SCREENSHOT_URL)';
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('replaced');
+    pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)';
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('at least 2');
+    pull.body = screenshots;
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    issue.labels = [];
+    pull.body = '';
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.files.push({ path: 'src/web/View.svelte', previousPath: null });
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.body = screenshots;
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.complete = false;
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('changed files');
+  });
+
+  it('holds a frontend pull at the readiness boundary and allows evidence to be corrected', async () => {
+    const { ports, store, run, pull, ctx } = fixture(true);
+    ports.state.issues[0]!.labels = ['ux'];
+    await githubConflicts(ctx());
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+    expect(pull.draft).toBe(true);
+    pull.body = '## Before and after\n![Before: previous screen](https://example.test/before.png)\n' +
+      '![After: updated screen](https://example.test/after.png)';
+    store.resetConflictStage(run.id, pull.headSha, false);
+    store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+  });
 
 it('skips clean pull requests without repair on a different target', async () => {
   for (const change of [{ baseRef: 'release' }, { headRepoId: 'other' }]) {

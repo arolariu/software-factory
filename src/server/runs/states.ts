@@ -50,7 +50,7 @@ export function runActions(input: { run: RunRecord; revisions: readonly Revision
   const latestRevision = Math.max(0, ...revisions.map(({ revision }) => revision));
   const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
   const conflictRecheck = run.attentionCode?.startsWith('CONFLICT_') === true ||
-    (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null);
+    (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null) || run.attentionCode === 'VISUAL_EVIDENCE_INVALID';
   return {
     approve: availability(ended, awaiting),
     requestChanges: availability(ended, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),

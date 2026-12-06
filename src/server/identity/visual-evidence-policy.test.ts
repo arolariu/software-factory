@@ -67,6 +67,87 @@ it('does not count headings or images inside code and comments', () => {
   expect(parsed.entries).toHaveLength(2);
 });
 
+it.each([
+  ['four spaces', '    '],
+  ['a tab', '\t'],
+  ['spaces and a tab', '  \t'],
+])('does not count %s indented code as completion evidence', (_name, indent) => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '',
+    `${indent}![Before: old screen](before.png)`,
+    '',
+    `${indent}<img src="after.png" alt="After: updated screen">`,
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(false);
+  expect(result.entries).toEqual([]);
+  expect(result.problems.map(({ code }) => code)).toEqual([
+    'TOO_FEW_IMAGES', 'MISSING_BEFORE', 'MISSING_AFTER',
+  ]);
+});
+
+it('does not find the section heading inside indented code', () => {
+  expect(parseVisualEvidenceSection([
+    '    ## Before and after',
+    '    ![Before: old screen](before.png)',
+    '    ![After: updated screen](after.png)',
+  ].join('\n'))).toEqual({ sectionFound: false, entries: [] });
+});
+
+it('does not count indented code inside or immediately after a blockquote', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '>     ![Before: old screen](before.png)',
+    '>',
+    '> A quoted paragraph.',
+    '',
+    '    ![After: updated screen](after.png)',
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(false);
+  expect(result.entries).toEqual([]);
+});
+
+it('does not count backslash-escaped images as completion evidence', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '\\![Before: old screen](before.png)',
+    '!\\[After: updated screen](after.png)',
+    '\\<img src="after.png" alt="After: updated screen">',
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(false);
+  expect(result.entries).toEqual([]);
+  expect(result.problems.map(({ code }) => code)).toEqual([
+    'TOO_FEW_IMAGES', 'MISSING_BEFORE', 'MISSING_AFTER',
+  ]);
+});
+
+it('accepts rendered images after escaped backslashes and in HTML blocks or paragraph continuations', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '\\\\![Before: old screen](before.png)',
+    '    ![After: updated screen](after.png)',
+    '',
+    '> A quoted paragraph.',
+    '    ![After: quoted screen](quoted.png)',
+    '',
+    '<figure>',
+    '    <img src="detail.png" alt="After: updated detail">',
+    '    <figcaption>After: updated detail</figcaption>',
+    '</figure>',
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(true);
+  expect(result.entries.map(({ syntax, label }) => ({ syntax, label }))).toEqual([
+    { syntax: 'markdown', label: 'before' },
+    { syntax: 'markdown', label: 'after' },
+    { syntax: 'markdown', label: 'after' },
+    { syntax: 'html', label: 'after' },
+  ]);
+});
+
 it('does not count Markdown image syntax inside HTML attributes', () => {
   const result = validateVisualEvidence([
     '## Before and after',

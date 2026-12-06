@@ -51,7 +51,7 @@ it('reads an issue with its assignees', async () => {
   const { fetcher, port } = github(Response.json(issue), Response.json({ ...issue, state: 'closed', body: null, assignees: null }));
   expect(await port.issue(12)).toEqual({
     number: 12, id: '9012', url: issue.html_url, state: 'open', title: 'Fix pagination', body: 'Details',
-    assigneeLogins: ['requester', 'Copilot'],
+    assigneeLogins: ['requester', 'Copilot'], labels: [],
   });
   expect(await port.issue(12)).toMatchObject({ state: 'closed', body: '', assigneeLogins: [] });
   expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/issues/12` }, { method: 'GET', url: `${repo}/issues/12` }]);
@@ -376,11 +376,33 @@ it('reads a pull request and returns null when it is missing', async () => {
   );
   expect(await port.pull(15)).toEqual({
     number: 15, url: pull.html_url, headSha: 'abc123', headRef: 'copilot/fix-pagination', headRepoId: '81', baseRef: 'main',
-    state: 'open', merged: false, draft: true, authorLogin: 'Copilot', baseSha: 'base-1', mergeCommitSha: 'merge-test-1',
+    state: 'open', merged: false, draft: true, authorLogin: 'Copilot', body: '', labels: [],
+    baseSha: 'base-1', mergeCommitSha: 'merge-test-1',
   });
   expect(await port.pull(15)).toMatchObject({ state: 'closed', merged: true, draft: false, authorLogin: null, headRepoId: '' });
   expect(await port.pull(15)).toBeNull();
   expect(sent(fetcher)[0]).toEqual({ method: 'GET', url: `${repo}/pulls/15` });
+});
+
+it('reads fresh issue labels and pull descriptions and labels without changing their spelling', async () => {
+  const { fetcher, port } = github(
+    Response.json({ ...issue, labels: [{ name: 'Frontend' }, { name: ' UX ' }, 'accessibility', { name: null }, {}] }),
+    Response.json({ ...issue, labels: [] }),
+    Response.json({ ...issue, labels: null }),
+    Response.json({ ...pull, body: '## Before and after\n\nEvidence', labels: [{ name: 'ui' }, { name: 'Backend' }] }),
+    Response.json({ ...pull, body: 'Updated evidence', labels: [{ name: 'accessibility' }] }),
+    Response.json({ ...pull, body: null, labels: null }),
+  );
+  expect((await port.issue(12))?.labels).toEqual(['Frontend', ' UX ', 'accessibility']);
+  expect((await port.issue(12))?.labels).toEqual([]);
+  expect((await port.issue(12))?.labels).toEqual([]);
+  expect(await port.pull(15)).toMatchObject({ body: '## Before and after\n\nEvidence', labels: ['ui', 'Backend'] });
+  expect(await port.pull(15)).toMatchObject({ body: 'Updated evidence', labels: ['accessibility'] });
+  expect(await port.pull(15)).toMatchObject({ body: '', labels: [] });
+  expect(sent(fetcher)).toEqual([
+    ...Array.from({ length: 3 }, () => ({ method: 'GET', url: `${repo}/issues/12` })),
+    ...Array.from({ length: 3 }, () => ({ method: 'GET', url: `${repo}/pulls/15` })),
+  ]);
 });
 
 it('lists pull request files with their previous paths', async () => {

@@ -77,11 +77,30 @@ const pieceKeys = (dependsOn: string) => [
   `  - "dependsOn": ${dependsOn}, or [] for none. ` +
     "A piece can't depend on itself, name a piece twice, or take part in a cycle.",
 ];
+const planVisualEvidence = '- For frontend-related work (labels frontend, ui, ux, or accessibility, or UI/UX behavior changes), ' +
+  'reserve before and after screenshot ' +
+  'capture, attachment, and pull-request evidence in the relevant UI piece and its acceptance checks. Preserve the evidence ' +
+  'context there; do not copy screenshots or impose the requirement on backend-only pieces. A separate piece is not required.';
+const implementVisualEvidence = 'For a frontend-related piece (labels frontend, ui, ux, or accessibility, or UI/UX behavior changes): ' +
+  'capture the prior or absent UI ' +
+  'state before editing when possible; otherwise capture it from the base branch. Run the existing UI checks, then capture the ' +
+  'after state at the same viewport and interaction state. Attach real images using the platform\'s existing attachment mechanism. ' +
+  'Replace any placeholders in the pull-request description with the attachments in a `## Before and after` section, labeling ' +
+  'each image Before or After and providing descriptive alt text or captions. Keep the pull request a draft and do not mark it ' +
+  'ready while either image is missing or still a placeholder. This requirement does not apply to backend-only pieces.';
+const reviewVisualEvidence = 'For a frontend-related piece (labels frontend, ui, ux, or accessibility, or UI/UX behavior changes), ' +
+  'review the pull-request ' +
+  'description\'s `## Before and after` section: verify real, accessible Before and After images with descriptive alt text or ' +
+  'captions accurately show the prior or absent state and the changed behavior at the same viewport and interaction state. ' +
+  'Request changes for missing, placeholder, ' +
+  'mislabeled, inaccessible, or misleading evidence; do not invent image data or waive the requirement. ' +
+  'Backend-only pieces do not require visual evidence.';
 const planRules = [
   'Rules:',
   "- Only read. Don't edit files, run commands, or create branches, commits, issues or pull requests.",
   '- Plan 1 to 6 pieces. Each piece becomes a sub-issue that one implementer delivers as one draft pull request.',
   ...pieceKeys('the ids of other pieces whose pull requests must merge before this piece starts'),
+  planVisualEvidence,
   '- End your reply with a readable summary of the plan for the requester (1 to 4,000 characters), followed by the plan ' +
     `as the last ${fence}json block (at most 32,768 bytes), whose only key is "pieces".`,
 ].join('\n');
@@ -134,6 +153,7 @@ function documentRules(issueNumber: number, pullRequestRule: string): string {
     '- Plan 1 to 6 pieces. Each piece is implemented in the same pull request by its own Copilot session, in dependency ' +
       'order, and reviewed on its own.',
     ...pieceKeys('the ids of other pieces that must be implemented first'),
+    planVisualEvidence,
     `- End plan.md with the plan as the last ${fence}json block (at most 32,768 bytes), with exactly the keys "summary" ` +
       '(a readable summary of the plan for the requester, 1 to 4,000 characters) and "pieces".',
     `- ${pullRequestRule}`,
@@ -152,6 +172,7 @@ const codeRules = (issueNumber: number) => [
   `- Commit your changes to this pull request. Don't change anything in \`${documentPaths(issueNumber).directory}/\`: ` +
     'the plan documents and reviews there stay as they are.',
   `- ${keepDraft}`,
+  `- ${implementVisualEvidence}`,
 ].join('\n');
 const planProblemNotes: Record<PlanDocumentProblem, string> = {
   PLAN_FILE_MISSING: 'The pull request has no plan.md.',
@@ -222,6 +243,7 @@ export function plannerRevisionPrompt(input: { feedback: string; previous: Plan 
     fenceUntrusted('requester-feedback', feedback),
     ...(previousPlan ? [`Revise this plan:\n${fenceUntrusted('previous-plan', previousPlan)}`] : []),
     ...ownerGuidance(customInstructions),
+    planVisualEvidence,
     'Reply with the whole revised plan, following the same rules: ' +
       `a readable summary, then the plan as the last ${fence}json block.`,
   ].join('\n\n');
@@ -245,6 +267,7 @@ export function implementerInstructions(input: {
     ...pieceBrief(piece),
     'Stay within this scope and these acceptance checks. Other pieces of the plan have their own issues and pull requests.',
     ...(workMode === 'factory_managed' ? [pullRequest] : []),
+    implementVisualEvidence,
     ...retryGuidance,
     planContext(planSummary),
   ].join('\n\n');
@@ -270,6 +293,7 @@ export function reviewerPrompt(input: { piece: PlanPiece; planSummary: string; p
     `Piece: ${piece.title}`,
     ...pieceBrief(piece),
     planContext(planSummary),
+    reviewVisualEvidence,
     verdictRules('your reply'),
     verdictExample,
   ].join('\n\n');
@@ -277,7 +301,8 @@ export function reviewerPrompt(input: { piece: PlanPiece; planSummary: string; p
 
 export function pieceIssueBody(input: { piece: PlanPiece; parentNumber: number; marker: string }): string {
   const { piece, parentNumber, marker: tag } = input;
-  return [inert(piece.scope), `### Acceptance checks\n\n${checklist(piece.acceptanceChecks)}`, `Part of #${parentNumber}`, tag]
+  return [inert(piece.scope), `### Acceptance checks\n\n${checklist(piece.acceptanceChecks)}`, implementVisualEvidence,
+    `Part of #${parentNumber}`, tag]
     .join('\n\n');
 }
 
@@ -431,6 +456,7 @@ export function reviewMention(input: { issueNumber: number; piece: PlanPiece; pa
     `Review how this pull request implements piece ${pieceName(piece)} of the plan in \`${plan}\`, ` +
       "against the piece's scope and acceptance checks.",
     ...pieceData(piece),
+    reviewVisualEvidence,
     [
       'Rules:',
       `- Write your review to ${code(inert(path))}: a short review that ends with your verdict. Change no other file, and ` +

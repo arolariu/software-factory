@@ -51,6 +51,10 @@ function fixture(options: { workMode?: WorkMode } = {}) {
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
   const ports = createFakePorts();
+  ports.state.issues.push({
+    ...ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43',
+    subIssueIds: [], blockedByIds: [], assigneeLogins: [],
+  });
   ports.state.now = now;
   const run = seedRun(db, store, {
     workMode: options.workMode ?? 'factory_managed',
@@ -583,6 +587,18 @@ it('stops the checks wait while a new run on the head is held', async () => {
   Object.assign(ports.state.workflowRuns[0]!, { status: 'queued', conclusion: null });
   await tick();
   expect(piece()).toMatchObject({ state: 'in_review', checks: 'pending', checksWaitStartedAt: clock.now });
+});
+
+it('holds a reviewed frontend piece until the pull has both real screenshots', async () => {
+  const { ports, review, tick, piece, store, run } = fixture();
+  ports.state.issues[1]!.labels = ['accessibility'];
+  await review(approved);
+  expect(piece().state).toBe('in_review');
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  ports.state.pulls[0]!.body = '## Before and after\n![Before: previous view](https://example.test/before.png)\n' +
+    '![After: updated view](https://example.test/after.png)';
+  await tick();
+  expect(piece().state).toBe('ready');
 });
 
 it('marks the piece ready when the reviewer approves and the checks pass', async () => {

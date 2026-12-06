@@ -1,8 +1,9 @@
 import { ApiFailure } from '../http/problems.js';
+import { classifyFrontendRelated, validateVisualEvidence } from '../identity/visual-evidence-policy.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor, touchesWorkflows } from './checks.js';
 import { proceed, refusal } from './effects-runner.js';
 import type { PhaseContext } from './phase.js';
-import type { EffectKind, PieceBlocker, PieceRecord, PullFile, WorkflowRunInfo } from './types.js';
+import type { EffectKind, PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
 
 export type Checks = ReturnType<typeof classifyChecks>;
 export type HeldApproval = { pending: boolean; gate: Gate | null; refused: boolean };
@@ -16,6 +17,50 @@ export const gateNotes: Record<Gate, string> = {
   deployment_approval: 'A deployment is waiting for approval on GitHub',
 };
 export const gates: ReadonlySet<PieceBlocker | null> = new Set<PieceBlocker | null>(['workflow_approval', 'deployment_approval']);
+
+export const visualEvidenceAttention = 'VISUAL_EVIDENCE_INVALID';
+
+export function holdVisualEvidence(ctx: PhaseContext, note: string): void {
+  const current = ctx.store.run(ctx.run.id);
+  if (!current || (current.state === 'needs_attention' && current.attentionCode === visualEvidenceAttention &&
+    current.attentionNote === note)) return;
+  ctx.store.atomic(() => {
+    if (ctx.store.transition(ctx.run.id, ['working', 'waiting_for_merge', 'ready_for_review', 'resolving_conflicts', 'needs_attention'],
+      'needs_attention', { attentionCode: visualEvidenceAttention, attentionNote: note })) {
+      ctx.store.addActivity(ctx.run.id, 'note', note);
+    }
+  });
+}
+
+function changesUi(path: string): boolean {
+  const name = path.toLowerCase();
+  if (/(^|\/)(?:test|tests|__tests__|docs|documentation)\//.test(name) ||
+    /\.(?:test|spec)\.[^.]+$/.test(name)) return false;
+  return /\.(?:svelte|vue|jsx|tsx|css|scss|sass|less|html)$/.test(name) ||
+    /(^|\/)(?:web|ui|frontend|components|pages|views)\//.test(name) && /\.[cm]?[jt]s$/.test(name);
+}
+
+// Provider text is read for validation only; only the policy's fixed messages enter run activity.
+export async function visualEvidenceProblem(ctx: PhaseContext, pull: PullInfo, issueNumber?: number | null): Promise<string | null> {
+  const github = ctx.ports.github;
+  const issue = await github.issue(ctx.run.parentIssueNumber);
+  const pieceIssue = issueNumber && issueNumber !== ctx.run.parentIssueNumber ? await github.issue(issueNumber) : null;
+  if (!issue || (issueNumber && issueNumber !== ctx.run.parentIssueNumber && !pieceIssue)) {
+    return 'Could not read the work item for visual evidence validation. Recheck the run.';
+  }
+  const files = await changedFiles(ctx, pull.number);
+  const current = await github.pull(pull.number);
+  if (!files.complete || !current || current.headSha !== pull.headSha || current.state !== 'open') {
+    return 'Could not validate visual evidence against the current pull request and changed files. Recheck the run.';
+  }
+  const related = classifyFrontendRelated({
+    labels: [...(issue.labels ?? []), ...(pieceIssue?.labels ?? []), ...(current.labels ?? [])],
+    changesUiUx: files.files.some(({ path, previousPath }) => changesUi(path) || (previousPath !== null && changesUi(previousPath))),
+  });
+  if (!related.isFrontendRelated) return null;
+  const result = validateVisualEvidence(current.body ?? '', 'completion');
+  return result.valid ? null : `${result.problems[0]?.message ?? 'Before and after screenshots are required.'} Update the pull request and recheck.`;
+}
 
 // Performs a piece effect and returns its ref, or null while the piece waits. A refused effect goes to `refused`, with a note
 // that names the effect and the provider's code.

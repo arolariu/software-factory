@@ -84,7 +84,47 @@ export function classifyFrontendWorkItem(input: {
 
 function maskNonRenderedMarkdown(body: string): string {
   const mask = (value: string) => value.replace(/[^\r\n]/g, ' ');
-  return body.replace(rawHtmlContainer, mask).replace(nonRenderedMarkdown, mask);
+  const text = body.replace(rawHtmlContainer, mask).replace(nonRenderedMarkdown, mask);
+  let paragraph = false;
+  let indentedCode = false;
+  let htmlBlock = false;
+  let quoteDepth = 0;
+  return text.replace(/^[^\r\n]*/gm, (line) => {
+    let content = line;
+    let depth = 0;
+    while (/^ {0,3}>[ \t]?/.test(content)) {
+      content = content.replace(/^ {0,3}>[ \t]?/, '');
+      depth += 1;
+    }
+    if (depth !== quoteDepth) {
+      if (depth > quoteDepth || !paragraph) paragraph = false;
+      indentedCode = false;
+      htmlBlock = false;
+      quoteDepth = depth;
+    }
+    if (!content.trim()) {
+      paragraph = false;
+      htmlBlock = false;
+      return line;
+    }
+    const indented = /^(?: {4}| {0,3}\t)/.test(content);
+    if (indented && !htmlBlock && (indentedCode || !paragraph)) {
+      indentedCode = true;
+      return mask(line);
+    }
+    indentedCode = false;
+    if (/^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s/>])/i.test(content)) {
+      htmlBlock = true;
+    }
+    paragraph = !/^[ \t]{0,3}#{1,6}(?:[ \t]+|$)/.test(content);
+    return line;
+  });
+}
+
+function isBackslashEscaped(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) backslashes += 1;
+  return backslashes % 2 === 1;
 }
 
 function beforeAndAfterSection(body: string): { found: boolean; text: string } {
@@ -228,6 +268,7 @@ export function parseVisualEvidenceSection(body: string): ParsedVisualEvidence {
   const htmlRanges = htmlTagRanges(section.text);
   const entries: Array<{ index: number; entry: VisualEvidenceEntry }> = [];
   for (const match of section.text.matchAll(markdownImage)) {
+    if (isBackslashEscaped(section.text, match.index)) continue;
     if (htmlRanges.some(({ start, end }) => match.index >= start && match.index < end)) continue;
     const altText = match[1] ?? '';
     const target = (match[2] ?? match[3] ?? '').trim();
@@ -249,7 +290,7 @@ export function parseVisualEvidenceSection(body: string): ParsedVisualEvidence {
   }
   for (const range of htmlRanges) {
     const tag = section.text.slice(range.start, range.end);
-    if (!/^<\s*img\b/i.test(tag)) continue;
+    if (!/^<\s*img\b/i.test(tag) || isBackslashEscaped(section.text, range.start)) continue;
     const altText = readAttribute(tag, 'alt');
     const target = readAttribute(tag, 'src');
     const context = textAround(section.text, range.start, tag.length);

@@ -15,6 +15,14 @@ const maxComparedFiles = 300;
 const databaseId = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const text = Type.String({ minLength: 1 });
 const nullableText = Type.Optional(Type.Union([Type.String(), Type.Null()]));
+const labels = Type.Optional(Type.Union([
+  Type.Array(Type.Union([Type.String(), Type.Object({ name: nullableText })])), Type.Null(),
+]));
+const labelNames = (items: (string | { name?: string | null })[] | null | undefined): string[] =>
+  (items ?? []).flatMap((item) => {
+    const name = typeof item === 'string' ? item : item.name;
+    return typeof name === 'string' ? [name] : [];
+  });
 const openOrClosed = Type.Enum(['open', 'closed']);
 const account = Type.Object({ login: text });
 const identified = Type.Object({ id: databaseId });
@@ -23,7 +31,7 @@ const issueRef = Type.Object(issueFields);
 const listedIssue = Type.Object({ ...issueFields, body: nullableText, pull_request: Type.Optional(Type.Unknown()) });
 const issueDetail = Type.Object({
   ...issueFields, state: openOrClosed, title: Type.String(), body: nullableText,
-  assignees: Type.Optional(Type.Union([Type.Array(account), Type.Null()])), pull_request: Type.Optional(Type.Unknown()),
+  assignees: Type.Optional(Type.Union([Type.Array(account), Type.Null()])), labels, pull_request: Type.Optional(Type.Unknown()),
 });
 const comment = Type.Object({ id: databaseId, body: nullableText, user: Type.Optional(Type.Union([account, Type.Null()])) });
 const user = Type.Object({ login: text, id: databaseId });
@@ -58,7 +66,7 @@ const nonNegative = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER 
 const nullableCount = Type.Optional(Type.Union([nonNegative, Type.Null()]));
 const pullDetail = Type.Object({
   number: databaseId, html_url: text, state: openOrClosed, merged: Type.Optional(Type.Boolean()), draft: Type.Optional(Type.Boolean()),
-  title: Type.Optional(Type.String()), mergeable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+  title: Type.Optional(Type.String()), body: nullableText, labels, mergeable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
   merge_commit_sha: nullableText,
   mergeable_state: nullableText, additions: nullableCount, deletions: nullableCount, changed_files: nullableCount,
   user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text, sha: Type.Optional(text) }),
@@ -186,7 +194,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       if (!data || data.pull_request) return null;
       return {
         ...refOf(data), state: data.state, title: data.title, body: data.body ?? '',
-        assigneeLogins: (data.assignees ?? []).map(({ login }) => login),
+        assigneeLogins: (data.assignees ?? []).map(({ login }) => login), labels: labelNames(data.labels),
       };
     },
     async requesterComments(issueNumber, login) {
@@ -334,7 +342,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       return data && {
         number: data.number, url: data.html_url, headSha: data.head.sha, headRef: data.head.ref,
         headRepoId: String(data.head.repo?.id ?? ''), baseRef: data.base.ref, state: data.state, merged: data.merged === true,
-        draft: data.draft === true, authorLogin: data.user?.login ?? null,
+        draft: data.draft === true, authorLogin: data.user?.login ?? null, body: data.body ?? '', labels: labelNames(data.labels),
         ...(data.base.sha !== undefined && { baseSha: data.base.sha }),
         ...(data.merge_commit_sha !== undefined && { mergeCommitSha: data.merge_commit_sha }),
         ...(data.title !== undefined && { title: data.title }),
