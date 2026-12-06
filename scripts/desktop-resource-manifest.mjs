@@ -2150,7 +2150,10 @@ function scanSecrets(root, tree) {
         assignment.quoted,
         depth,
         assignment.template && /\$\{[^}]+\}/.test(assignment.value),
-      ).candidates);
+      ).candidates.map((candidate) => ({
+        ...candidate,
+        separator: match[2],
+      })));
     }
     return { found, candidates };
   };
@@ -2182,7 +2185,7 @@ function scanSecrets(root, tree) {
       ...shellDefaults.candidates,
     ];
   };
-  const scanText = (text, relative, encoding) => {
+  const scanText = (text, relative, encoding, native) => {
     if (credentialPatterns.some((pattern) => pattern.test(text))) {
       fail(`credential-like content in ${relative}`);
     }
@@ -2199,6 +2202,12 @@ function scanSecrets(root, tree) {
               : Buffer.byteLength(value, 'utf8')
         ) > 0
         && !isBenignCredential(value)
+        && !(
+          native
+          && candidate.separator === ':'
+          && !candidate.quoted
+          && /^[a-z]+(?: [a-z]+)+$/i.test(value)
+        )
       ) {
         fail(`credential-like content in ${relative} (field ${candidate.fieldName})`);
       }
@@ -2215,6 +2224,7 @@ function scanSecrets(root, tree) {
       [bytes.toString('utf8'), 'utf8'],
       [bytes.toString('latin1'), 'latin1'],
     ]);
+    const native = architectureOf(bytes) !== null;
     for (const offset of [0, 1]) {
       for (const decoder of utf16) {
         const text = decoder.decode(bytes.subarray(offset));
@@ -2222,7 +2232,7 @@ function scanSecrets(root, tree) {
       }
     }
     for (const [text, encoding] of representations) {
-      scanText(text, relative, encoding);
+      scanText(text, relative, encoding, native);
     }
   }
 }
