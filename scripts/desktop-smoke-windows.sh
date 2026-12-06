@@ -141,6 +141,39 @@ if (-not [FactorySmoke.Window]::PostMessage(
 )) { exit 8 }
 POWERSHELL
 
+msi_operation="$smoke/msi-operation.ps1"
+cat > "$msi_operation" <<'POWERSHELL'
+param(
+  [Parameter(Mandatory = $true)][string]$Action,
+  [Parameter(Mandatory = $true)][string]$Package,
+  [string]$InstallDir = '',
+  [string]$Log = ''
+)
+$arguments = @(
+  $Action,
+  ('"' + $Package + '"'),
+  '/qn',
+  '/norestart',
+  'REBOOT=ReallySuppress'
+)
+if ($Action -eq '/i') {
+  $arguments += @(
+    ('INSTALLDIR=' + $InstallDir),
+    'WIXUI_EXITDIALOGOPTIONALCHECKBOX=0'
+  )
+}
+if ($Log) {
+  $arguments += @('/L*V', ('"' + $Log + '"'))
+}
+$process = Start-Process `
+  -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+  -ArgumentList $arguments `
+  -PassThru `
+  -Wait `
+  -NoNewWindow
+exit $process.ExitCode
+POWERSHELL
+
 launch_process="$smoke/launch-process.ps1"
 cat > "$launch_process" <<'POWERSHELL'
 param([Parameter(Mandatory = $true)][string]$Application)
@@ -192,8 +225,10 @@ cleanup() {
   done
   if [[ $installed == true && -n $installed_package && -f $installed_package ]]; then
     MSYS2_ARG_CONV_EXCL='*' \
-      msiexec.exe /x "$(cygpath -w "$installed_package")" \
-      /qn /norestart REBOOT=ReallySuppress \
+      powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+      -File "$(cygpath -w "$msi_operation")" \
+      /x \
+      "$(cygpath -w "$installed_package")" \
       > /dev/null 2>&1 || true
     if [[ -n $app ]]; then
       local deadline=$((SECONDS + 900))
@@ -261,12 +296,12 @@ install_msi() {
   local source=$1
   local log="$smoke/install-$(date +%s%N).log"
   MSYS2_ARG_CONV_EXCL='*' \
-    msiexec.exe /i "$(cygpath -w "$source")" \
-    /qn /norestart \
-    REBOOT=ReallySuppress \
-    "INSTALLDIR=$(cygpath -w "$install")" \
-    WIXUI_EXITDIALOGOPTIONALCHECKBOX=0 \
-    /L*V "$(cygpath -w "$log")" >/dev/null 2>&1 ||
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+    -File "$(cygpath -w "$msi_operation")" \
+    /i \
+    "$(cygpath -w "$source")" \
+    "$(cygpath -w "$install")" \
+    "$(cygpath -w "$log")" >/dev/null 2>&1 ||
     fail 'MSI installation failed'
   installed=true
   installed_package=$source
@@ -285,8 +320,10 @@ uninstall_msi() {
   local source=$installed_package
   [[ $installed == true && -n $source ]] || return 0
   MSYS2_ARG_CONV_EXCL='*' \
-    msiexec.exe /x "$(cygpath -w "$source")" \
-    /qn /norestart REBOOT=ReallySuppress >/dev/null 2>&1 ||
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+    -File "$(cygpath -w "$msi_operation")" \
+    /x \
+    "$(cygpath -w "$source")" >/dev/null 2>&1 ||
     fail 'MSI uninstall failed'
   local deadline=$((SECONDS + 900))
   while [[ -e $app || -e $runtime ]] && (( SECONDS < deadline )); do
@@ -441,9 +478,9 @@ wait_ready() {
       else
         raw=$(probe_webview "$debug_port" origin 2>/dev/null || true)
       fi
-      if [[ $raw =~ ^http://127\.0\.0\.1:[0-9]+$ ]]; then
-        origin=$raw
-        proxy_port=${origin##*:}
+      if [[ $raw =~ ^http://127\.0\.0\.1:([0-9]+)/?$ ]]; then
+        origin=${raw%/}
+        proxy_port=${BASH_REMATCH[1]}
         sidecar_port=$(maybe_one_port "$node_pid")
         app_port=$(maybe_one_port "$pid")
         [[ -n $sidecar_port && -n $app_port ]] || {
