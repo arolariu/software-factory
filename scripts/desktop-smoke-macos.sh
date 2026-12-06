@@ -239,13 +239,24 @@ verify_installed_resources() {
   (
     cd "$runtime"
     actual="$smoke/installed-$(date +%s).paths"
-    find . -mindepth 1 \( -type d -o -type f \) \
-      ! -path ./resources.paths ! -path ./resources.sha256 -print0 |
-      sort -z | while IFS= read -r -d '' entry; do
-        if [[ -d $entry ]]; then printf 'd %s\0' "$entry"
-        else printf 'f %s\0' "$entry"
-        fi
-      done > "$actual"
+    node --input-type=module - "$actual" <<'NODE'
+import { readdirSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const output = process.argv[2];
+const entries = [];
+const visit = (directory, prefix = '') => {
+  for (const name of readdirSync(directory)) {
+    const full = path.join(directory, name);
+    const relative = prefix ? `${prefix}/${name}` : name;
+    if (relative === 'resources.paths' || relative === 'resources.sha256') continue;
+    entries.push(`${statSync(full).isDirectory() ? 'd' : 'f'} ./${relative}`);
+    if (statSync(full).isDirectory()) visit(full, relative);
+  }
+};
+visit('.');
+entries.sort((left, right) => Buffer.from(left).compare(Buffer.from(right)));
+writeFileSync(output, `${entries.join('\0')}\0`);
+NODE
     cmp "$source_dir/resources.paths" "$actual"
   ) || fail 'Installed app resource tree differs from the package manifest'
 }
