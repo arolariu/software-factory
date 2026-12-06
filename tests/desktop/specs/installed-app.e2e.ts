@@ -9,14 +9,69 @@ if (!appValue) {
 const appPath = normalize(isAbsolute(appValue)
   ? appValue
   : resolve(process.cwd(), appValue));
-let ownedProcesses: number[] = [];
+type ProcessIdentity = {
+  pid: number;
+  startIdentity: string;
+  executable: string;
+};
+let ownedProcesses: ProcessIdentity[] = [];
 
-function processTree(): number[] {
+function windowsProcessIdentity(pid: number): ProcessIdentity | undefined {
+  const script = `
+    $row = Get-CimInstance Win32_Process -Filter "ProcessId = $env:FACTORY_DESKTOP_PID" |
+      Select-Object -First 1 ProcessId, CreationDate, ExecutablePath
+    if ($row -and $row.CreationDate -and $row.ExecutablePath) {
+      ConvertTo-Json -Compress ([pscustomobject]@{
+        pid = [int]$row.ProcessId
+        startIdentity = ([DateTime]$row.CreationDate).ToUniversalTime().Ticks.ToString()
+        executable = [string]$row.ExecutablePath
+      })
+    }
+  `;
+  const output = execFileSync('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    script,
+  ], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      FACTORY_DESKTOP_PID: String(pid),
+    },
+  }).trim();
+  return output ? JSON.parse(output) as ProcessIdentity : undefined;
+}
+
+function unixProcessIdentity(pid: number): ProcessIdentity | undefined {
+  try {
+    const startIdentity = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8',
+    }).trim();
+    const executable = process.platform === 'linux'
+      ? execFileSync('readlink', ['-f', `/proc/${pid}/exe`], { encoding: 'utf8' }).trim()
+      : execFileSync('ps', ['-o', 'comm=', '-p', String(pid)], {
+        encoding: 'utf8',
+      }).trim();
+    if (!startIdentity || !executable) return undefined;
+    return { pid, startIdentity, executable };
+  } catch {
+    return undefined;
+  }
+}
+
+function processIdentity(pid: number): ProcessIdentity | undefined {
+  return process.platform === 'win32'
+    ? windowsProcessIdentity(pid)
+    : unixProcessIdentity(pid);
+}
+
+function processTree(): ProcessIdentity[] {
   if (process.platform === 'win32') {
     const script = `
       $expected = [IO.Path]::GetFullPath($env:FACTORY_DESKTOP_APP)
       $rows = @(Get-CimInstance Win32_Process |
-        Select-Object ProcessId, ParentProcessId, ExecutablePath)
+        Select-Object ProcessId, ParentProcessId, CreationDate, ExecutablePath)
       $owned = New-Object 'System.Collections.Generic.HashSet[int]'
       foreach ($row in $rows) {
         if ($row.ExecutablePath -and
@@ -32,7 +87,15 @@ function processTree(): number[] {
           }
         }
       } while ($owned.Count -ne $before)
-      ConvertTo-Json -Compress @($owned)
+      $rows | Where-Object {
+        $owned.Contains([int]$_.ProcessId) -and $_.CreationDate -and $_.ExecutablePath
+      } | ForEach-Object {
+        [pscustomobject]@{
+          pid = [int]$_.ProcessId
+          startIdentity = ([DateTime]$_.CreationDate).ToUniversalTime().Ticks.ToString()
+          executable = [string]$_.ExecutablePath
+        }
+      } | ConvertTo-Json -Compress
     `;
     const output = execFileSync('powershell.exe', [
       '-NoProfile',
@@ -43,8 +106,8 @@ function processTree(): number[] {
       encoding: 'utf8',
       env: { ...process.env, FACTORY_DESKTOP_APP: appPath },
     }).trim();
-    const parsed = JSON.parse(output || '[]') as number | number[];
-    return (Array.isArray(parsed) ? parsed : [parsed]).map(Number);
+    const parsed = JSON.parse(output || '[]') as ProcessIdentity | ProcessIdentity[];
+    return Array.isArray(parsed) ? parsed : [parsed];
   }
 
   const output = execFileSync('ps', ['-axo', 'pid=,ppid=,command='], {
@@ -70,26 +133,26 @@ function processTree(): number[] {
       }
     }
   }
-  return [...owned];
+  return [...owned]
+    .map(processIdentity)
+    .filter((identity): identity is ProcessIdentity => identity !== undefined);
 }
 
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
+function processStillMatches(identity: ProcessIdentity): boolean {
+  const current = processIdentity(identity.pid);
+  return current !== undefined
+    && current.startIdentity === identity.startIdentity
+    && normalize(current.executable) === normalize(identity.executable);
 }
 
-async function waitForProcessesToExit(pids: number[]) {
+async function waitForProcessesToExit(processes: ProcessIdentity[]) {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
-    if (pids.every((pid) => !processAlive(pid))) return;
+    if (processes.every((identity) => !processStillMatches(identity))) return;
     await new Promise((resolveWait) => setTimeout(resolveWait, 100));
   }
   assert.deepEqual(
-    pids.filter(processAlive),
+    processes.filter(processStillMatches).map((identity) => identity.pid),
     [],
     'the installed native app and its child process tree must exit',
   );

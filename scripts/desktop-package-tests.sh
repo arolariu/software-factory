@@ -592,6 +592,8 @@ do
   grep -Fq "$journey" tests/desktop/specs/installed-app.e2e.ts ||
     fail "installed-app E2E omits $journey"
 done
+grep -Fq 'startIdentity' tests/desktop/specs/installed-app.e2e.ts ||
+  fail 'installed-app E2E checks PID liveness without creation identity'
 first_product_code=$(
   node "$runtime_tool" msi-product-code --revision "$revision" --mode production
 )
@@ -1552,6 +1554,7 @@ parser-token-constant~dynamic.js~const TOKEN = 1;
 generated-argon2-converter~dynamic.js~const converters = { Argon2Params: { associatedData: 'BufferSource', secretValue: 'BufferSource' } };
 jsdoc-credential-description~dynamic.js~/** Reports where the sandbox keeps its password: the credential store directory and entry identifier. */
 block-comment-token-description~dynamic.c~/* Token: A token from the input. */
+block-comment-token-label~dynamic.c~/* Token: */
 escaped-c-format-token~dynamic.c~const char *message = "unrecognized token: \"%s\"";
 jsdoc-token-description~dynamic.js~/** The runtime validates the token: validation time counts against this bounded lifetime after startup completes. */
 json-schema-credential-description~dynamic.json~{"description":"Reports where the sandbox proxy password: the credential store directory and the entry identifier within it, derived from runtime configuration for a \`${secret:reference}\` marker."}

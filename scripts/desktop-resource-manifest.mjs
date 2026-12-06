@@ -1911,6 +1911,7 @@ function scanSecrets(root, tree) {
     const phrase = text.slice(valueStart, lineEnd)
       .replace(/\*\/.*$/, '')
       .trim();
+    if (/^\s*\*\//.test(text.slice(valueStart, lineEnd))) return true;
     return (phrase.match(/[a-z]+/gi)?.length ?? 0) >= 5;
   };
   const extractCredentialAssignments = (text, depth = 0) => {
