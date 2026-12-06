@@ -146,12 +146,38 @@ function entryLabel(...texts: string[]): VisualEvidenceEntry['label'] {
   return 'unlabeled';
 }
 
+function htmlTagRanges(text: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (let start = 0; start < text.length; start += 1) {
+    if (text[start] !== '<') continue;
+    const opening = /^<\s*\/?\s*[A-Za-z][A-Za-z0-9-]*(?=[\s/>])/.exec(text.slice(start));
+    if (!opening) continue;
+    let quote = '';
+    let end = start + opening[0].length;
+    for (; end < text.length; end += 1) {
+      const char = text[end] ?? '';
+      if (quote) {
+        if (char === quote) quote = '';
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '>') {
+        ranges.push({ start, end: end + 1 });
+        break;
+      }
+    }
+    if (end < text.length) start = end;
+  }
+  return ranges;
+}
+
 export function parseVisualEvidenceSection(body: string): ParsedVisualEvidence {
   const section = beforeAndAfterSection(body);
   if (!section.found) return { sectionFound: false, entries: [] };
 
+  const htmlRanges = htmlTagRanges(section.text);
   const entries: Array<{ index: number; entry: VisualEvidenceEntry }> = [];
   for (const match of section.text.matchAll(markdownImage)) {
+    if (htmlRanges.some(({ start, end }) => match.index >= start && match.index < end)) continue;
     const altText = match[1] ?? '';
     const target = (match[2] ?? match[3] ?? '').trim();
     const context = textAround(section.text, match.index, match[0].length);

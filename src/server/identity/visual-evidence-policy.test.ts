@@ -58,6 +58,29 @@ it('does not count headings or images inside code and comments', () => {
   expect(parsed.entries).toHaveLength(2);
 });
 
+it('does not count Markdown image syntax inside HTML attributes', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '<img src="after.png" alt="After: updated screen" data-note="> ![Before: prior screen](before.png)">',
+  ].join('\n'), 'completion');
+
+  expect(result.entries).toHaveLength(1);
+  expect(result.problems.map(({ code }) => code)).toEqual(expect.arrayContaining([
+    'TOO_FEW_IMAGES', 'MISSING_BEFORE',
+  ]));
+});
+
+it('continues to accept angle-bracket Markdown image destinations', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '![Before: previous screen](<screenshots/before.png>)',
+    '![After: updated screen](<screenshots/after.png>)',
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(true);
+  expect(result.entries.map(({ syntax }) => syntax)).toEqual(['markdown', 'markdown']);
+});
+
 it('does not inherit labels from an adjacent image and accepts a following caption', () => {
   const unlabeled = validateVisualEvidence([
     '## Before and after',
