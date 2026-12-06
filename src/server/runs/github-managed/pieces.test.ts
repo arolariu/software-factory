@@ -231,7 +231,10 @@ it('readies an approved piece once its checks pass', async () => {
   const { ports, tick, current, piece, rounds, head, posted, implemented, reviewed } = fixture();
   await implemented();
   await reviewed(approved);
-  expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'posted', verdict: approved })]);
+  expect(rounds()).toEqual([expect.objectContaining({
+    attempt: 1, state: 'posted',
+    verdict: { ...approved, pieceId: 'a', pass: 1, passLimitReached: false },
+  })]);
   ports.state.checkRuns.set(head(), [passing]);
   await tick();
   expect(piece()).toMatchObject({
@@ -808,7 +811,10 @@ it('acts on the verdict read on the tick that records the head it was read at', 
   // The review's own commit moved the head, which the run recorded with the verdict.
   expect(head()).not.toBe(reviewedHead);
   expect(current().pull?.headSha).toBe(head());
-  expect(rounds()).toEqual([expect.objectContaining({ state: 'posted', headSha: reviewedHead, verdict: approved })]);
+  expect(rounds()).toEqual([expect.objectContaining({
+    state: 'posted', headSha: reviewedHead,
+    verdict: { ...approved, pieceId: 'a', pass: 1, passLimitReached: false },
+  })]);
   await tick();
   expect(rounds()).toEqual([expect.objectContaining({ state: 'concluded' })]);
   expect(piece()).toMatchObject({ state: 'ready', openFindings: 0 });
@@ -830,7 +836,10 @@ it('asks Copilot to fix the findings with a round left, then reviews again', asy
   expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checksWaitStartedAt: null, blocker: null });
   expect(rounds()).toEqual([expect.objectContaining({
     attempt: 1, state: 'followed_up', counted: true,
-    verdict: { ...changes, findings: findings.map((finding) => ({ ...finding, status: 'unknown' })) },
+    verdict: {
+      ...changes, pieceId: 'a', pass: 1, passLimitReached: false,
+      findings: findings.map((finding) => ({ ...finding, status: 'unknown' })),
+    },
   })]);
   expect(row('implementer')).toMatchObject({ pendingTurnId: subject, headSha: head() });
 
@@ -964,6 +973,22 @@ it('fails the round when the review file is missing or invalid, and Retry review
   await tick();
   expect(rounds().map(({ attempt, state }) => [attempt, state])).toEqual([[1, 'failed'], [2, 'failed'], [3, 'concluded']]);
   expect(piece()).toMatchObject({ state: 'ready', roundsUsed: 0, openFindings: 0 });
+});
+
+it('rejects review metadata that disagrees with the factory-owned round', async () => {
+  const invalid = [
+    { pieceId: 'b' },
+    { pass: 2 },
+    { passLimitReached: true },
+  ];
+  for (const metadata of invalid) {
+    const f = fixture();
+    await f.implemented();
+    await f.reviewed({ ...approved, ...metadata });
+    const path = reviewPath(42, 'a', 1);
+    expect(f.rounds()).toEqual([expect.objectContaining({ state: 'failed', verdict: null })]);
+    expect(f.notes()[0]).toEqual([verdictProblemNote('VERDICT_SCHEMA_INVALID', path), 'a']);
+  }
 });
 
 it('blocks a piece whose review session fails, and Retry review asks again', async () => {

@@ -205,10 +205,17 @@ async function followReviewer(ctx: PhaseContext, piece: PieceRecord, round: Roun
   if (complete && elsewhere) return useUpRound(ctx, piece, round, row, pull);
   const read = await readVerdict(ctx, path, pull.headSha);
   if (!read.ok) return fail(verdictProblemNote(read.problem, path));
+  const passLimitReached = piece.roundsUsed >= runLimits.maxReviewRounds;
+  if ((read.verdict.pieceId !== undefined && read.verdict.pieceId !== piece.pieceId) ||
+    (read.verdict.pass !== undefined && read.verdict.pass !== round.attempt) ||
+    (read.verdict.passLimitReached !== undefined && read.verdict.passLimitReached !== passLimitReached)) {
+    return fail(verdictProblemNote('VERDICT_SCHEMA_INVALID', path));
+  }
+  const verdict = { ...read.verdict, pieceId: piece.pieceId, pass: round.attempt, passLimitReached };
   store.atomic(() => {
     retire(ctx, row);
     recordHead(ctx, pull);
-    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'posted', verdict: read.verdict });
+    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'posted', verdict });
   });
 }
 

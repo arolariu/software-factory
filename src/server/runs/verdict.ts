@@ -37,9 +37,12 @@ export function parseVerdict(text: string): { ok: true; verdict: Verdict } | { o
     return { ok: false, reason: 'VERDICT_JSON_INVALID' };
   }
   if (!Value.Check(verdictBlock, value)) return { ok: false, reason: 'VERDICT_SCHEMA_INVALID' };
-  const verdict: Verdict = {
-    ...value,
-    findings: value.findings.map((finding) => ({ ...finding, status: finding.status ?? 'unknown' })),
+  return { ok: true, verdict: normalizeVerdict(value) };
+}
+
+export function normalizeVerdict(verdict: Verdict): Verdict {
+  return {
+    ...verdict,
+    findings: verdict.findings.map((finding) => ({ ...finding, status: finding.status ?? 'unknown' })),
   };
-  return { ok: true, verdict };
 }

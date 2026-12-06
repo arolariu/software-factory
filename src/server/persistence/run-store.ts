@@ -8,6 +8,7 @@ import {
   type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole, type Verdict, type WorkMode,
   type NewRunCostCheckpoint, type RunCostCheckpoint,
 } from '../runs/types.js';
+import { normalizeVerdict } from '../runs/verdict.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
 export interface Receipt { runId: string; operationId: string }
@@ -146,7 +147,7 @@ const toSession = (row: SessionRow): SessionRecord => ({
 const toRound = (row: RoundRow): RoundRecord => ({
   runId: row.run_id, pieceId: row.piece_id, attempt: row.attempt, headSha: row.head_sha, reviewerSession: row.reviewer_session,
   state: row.state, counted: row.counted === 1,
-  verdict: row.verdict_json === null ? null : JSON.parse(row.verdict_json) as Verdict,
+  verdict: row.verdict_json === null ? null : normalizeVerdict(JSON.parse(row.verdict_json) as Verdict),
   commentId: row.comment_id, followUpRef: row.follow_up_ref, apiReviewStatus: row.api_review_status,
   apiReviewHeadSha: row.api_review_head_sha, apiReviewProviderRef: row.api_review_provider_ref,
   apiReviewRequestedAt: row.api_review_requested_at, apiReviewCompletedAt: row.api_review_completed_at,
