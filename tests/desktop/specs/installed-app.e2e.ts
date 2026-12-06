@@ -106,7 +106,7 @@ describe('installed Software Factory desktop package', () => {
     assert.match(address, /^http:\/\/127\.0\.0\.1:[1-9][0-9]*\//);
     assert.equal(await browser.$('h1').getText(), 'Overview');
 
-    const settings = await browser.$('a[href="/settings"]');
+    const settings = await browser.$('#rail nav a[href="/settings"]');
     await settings.click();
     await browser.waitUntil(async () => /\/settings$/.test(await browser.getUrl()));
     assert.equal(await browser.$('h1').getText(), 'Settings');
@@ -183,7 +183,11 @@ describe('installed Software Factory desktop package', () => {
   it('exits_without_child_processes', async () => {
     ownedProcesses = processTree();
     assert.ok(ownedProcesses.length > 1, 'expected the native guardian and Node child');
-    await browser.closeWindow();
+    try {
+      await browser.closeWindow();
+    } catch (error) {
+      if (!/All window handles were removed/i.test(String(error))) throw error;
+    }
     await waitForProcessesToExit(ownedProcesses);
   });
 });
