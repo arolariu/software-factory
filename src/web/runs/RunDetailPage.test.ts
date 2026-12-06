@@ -120,9 +120,18 @@ const sampleDetail: RunDetail = {
 };
 
 it('links the current pull request beside the unchanged issue action only when a PR exists', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  let detail = sampleDetail;
+  const replacementUrl = 'https://github.com/contoso/catalog-api/pull/85';
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url === '/api/runs/run-43/pull') return Response.json({});
-    return Response.json(sampleDetail);
+    if (init?.method === 'POST' && url === '/api/runs/run-43/refresh') {
+      detail = detail.pull === null
+        ? detail
+        : { ...detail, pull: { ...detail.pull, number: 85, url: replacementUrl } };
+      return Response.json(detail);
+    }
+    return Response.json(detail);
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
 
@@ -137,14 +146,12 @@ it('links the current pull request beside the unchanged issue action only when a
   await expect.element(pull).toHaveAttribute('target', '_blank');
   await expect.element(pull).toHaveAttribute('rel', 'noopener noreferrer');
   await expect.element(pull).toHaveClass('control-link');
-  await unmount(instance);
-  instance = undefined;
 
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url === '/api/runs/run-43/pull') return Response.json({});
-    return Response.json({ ...sampleDetail, pull: null });
-  }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('link', { name: 'Open PR' })).toHaveAttribute('href', replacementUrl);
+
+  detail = { ...detail, pull: null };
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await expect.element(page.getByText("Waiting for Copilot's pull request")).toBeVisible();
   expect(page.getByRole('link', { name: 'Open PR' }).query()).toBeNull();
   await expect.element(page.getByRole('link', { name: 'Open issue' })).toHaveAttribute('href', sampleDetail.run.issueUrl);
