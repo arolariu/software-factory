@@ -53,7 +53,7 @@ it('discovers and fingerprints only supported text in docs, adrs, and docs/adr',
   expect(result.entries.every(({ fingerprint }) => /^[a-f0-9]{64}$/.test(fingerprint))).toBe(true);
 });
 
-it('ignores links, non-regular files, binaries, and oversized or malformed files without throwing', async () => {
+it('ignores links, binaries, and oversized or malformed files without throwing', async () => {
   const outside = join(root, 'outside.md');
   writeFileSync(outside, '# Outside');
   mkdirSync(join(root, 'docs'));
@@ -61,15 +61,28 @@ it('ignores links, non-regular files, binaries, and oversized or malformed files
   symlinkSync(join(root, 'docs'), join(root, 'adrs'));
   write('docs/binary.md', new Uint8Array([0x23, 0, 0x41]));
   write('docs/invalid.md', new Uint8Array([0xc3, 0x28]));
+  write('docs/control.md', new Uint8Array([0x01, 0x02, 0x03]));
   write('docs/oversized.md', 'x'.repeat(65));
   write('docs/valid.txt', 'valid');
-  write('docs/socket.md', '');
-  chmodSync(join(root, 'docs', 'socket.md'), 0);
 
   const result = await createRepositoryDocumentationCache({ maxFileBytes: 32 }).index(source);
 
   expect(result.entries.map(({ path }) => path)).toEqual(['docs/valid.txt']);
   expect(result.cache).toBe('miss');
+});
+
+it('returns an unavailable empty index when an allowed root or file is unreadable', async () => {
+  mkdirSync(join(root, 'docs'));
+  write('docs/valid.txt', 'valid');
+  chmodSync(join(root, 'docs', 'valid.txt'), 0);
+
+  try {
+    const result = await createRepositoryDocumentationCache().index(source);
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    expect(result).toMatchObject({ entries: [], cache: 'unavailable' });
+  } finally {
+    chmodSync(join(root, 'docs', 'valid.txt'), 0o600);
+  }
 });
 
 it('returns an unavailable empty index for missing, non-directory, empty, and over-limit trees', async () => {
@@ -106,6 +119,17 @@ it('caps traversal depth and preserves deterministic normalized paths', async ()
   expect(result.entries.map(({ path }) => path)).toEqual(['docs/one/two.md', 'docs/top.md']);
 });
 
+it('bounds directory enumeration before sorting unsupported or nested entries', async () => {
+  write('docs/a.md', 'a');
+  write('docs/b.ts', 'b');
+  write('docs/c.md', 'c');
+
+  await expect(createRepositoryDocumentationCache({
+    maxFiles: 10,
+    maxDirectoryEntries: 2,
+  }).index(source)).resolves.toMatchObject({ entries: [], cache: 'unavailable' });
+});
+
 it('reuses the index for unchanged metadata and invalidates on revision, file change, and refresh', async () => {
   write('docs/guide.md', '# Guide\n\nFirst.');
   const cache = createRepositoryDocumentationCache();
@@ -130,6 +154,16 @@ it('reuses the index for unchanged metadata and invalidates on revision, file ch
   await expect(cache.index({ ...source, revision: 'rev-2' })).resolves.toMatchObject({ cache: 'miss' });
   cache.invalidate('connection-1');
   await expect(cache.index({ ...source, revision: 'rev-2' })).resolves.toMatchObject({ cache: 'miss' });
+});
+
+it('does not repopulate an invalidated cache from an older in-flight index', async () => {
+  for (let index = 0; index < 50; index++) write(`docs/file-${index}.md`, `# File ${index}`);
+  const cache = createRepositoryDocumentationCache();
+  const pending = cache.index(source);
+  cache.invalidate(source.connectionId, source.repositoryId);
+
+  await expect(pending).resolves.toMatchObject({ cache: 'unavailable' });
+  await expect(cache.index(source)).resolves.toMatchObject({ cache: 'miss' });
 });
 
 it('keeps repository caches isolated by connection and repository identity', async () => {

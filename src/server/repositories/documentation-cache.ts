@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 export interface RepositoryDocumentationSource {
@@ -32,6 +32,7 @@ export interface RepositoryDocumentationCacheOptions {
   maxDepth?: number;
   maxExcerptCharacters?: number;
   readConcurrency?: number;
+  maxDirectoryEntries?: number;
   deadlineMs?: number;
 }
 
@@ -42,10 +43,12 @@ interface Limits {
   maxDepth: number;
   maxExcerptCharacters: number;
   readConcurrency: number;
+  maxDirectoryEntries: number;
   deadlineMs: number;
 }
 
 interface Candidate {
+  root: string;
   path: string;
   absolutePath: string;
   kind: RepositoryDocumentationEntry['kind'];
@@ -64,6 +67,11 @@ interface CachedIndex {
   entries: readonly RepositoryDocumentationEntry[];
 }
 
+interface CacheGeneration {
+  connections: Map<string, number>;
+  repositories: Map<string, number>;
+}
+
 const supportedExtensions = /\.(?:adoc|md|mdx|rst|txt)$/i;
 const hidden = (name: string) => name.startsWith('.');
 const metadata = (file: Candidate) =>
@@ -71,6 +79,7 @@ const metadata = (file: Candidate) =>
 const cacheKey = (source: RepositoryDocumentationSource) => `${source.connectionId}\0${source.repositoryId}`;
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 const noFollow = constants.O_NOFOLLOW ?? 0;
+const compareText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
 function positive(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isInteger(value) && value > 0 ? value : fallback;
@@ -91,6 +100,76 @@ function titleOf(text: string): string | null {
 function within(parent: string, child: string): boolean {
   const path = relative(parent, child);
   return path === '' || (!path.startsWith(`..${sep}`) && path !== '..' && !isAbsolute(path));
+}
+
+function missing(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function raceWithSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const aborted = () => {
+      try {
+        signal.throwIfAborted();
+      } catch (error) {
+        reject(error);
+      }
+    };
+    signal.addEventListener('abort', aborted, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', aborted));
+  });
+}
+
+async function boundedOpen(path: string, signal: AbortSignal) {
+  const pending = open(path, constants.O_RDONLY | noFollow);
+  try {
+    return await raceWithSignal(pending, signal);
+  } catch (error) {
+    void pending.then((handle) => handle.close().catch(() => {}), () => {});
+    throw error;
+  }
+}
+
+async function boundedOpenDirectory(path: string, signal: AbortSignal) {
+  const pending = opendir(path);
+  try {
+    return await raceWithSignal(pending, signal);
+  } catch (error) {
+    void pending.then((directory) => directory.close().catch(() => {}), () => {});
+    throw error;
+  }
+}
+
+async function boundedClose(handle: Awaited<ReturnType<typeof open>>, signal: AbortSignal) {
+  const closing = handle.close();
+  try {
+    await raceWithSignal(closing, signal);
+  } catch {
+    void closing.catch(() => {});
+  }
+}
+
+async function readDirectoryNames(path: string, remaining: number, signal: AbortSignal): Promise<string[]> {
+  const directory = await boundedOpenDirectory(path, signal);
+  const names: string[] = [];
+  try {
+    while (true) {
+      const entry = await raceWithSignal(directory.read(), signal);
+      if (entry === null) break;
+      names.push(entry.name);
+      if (names.length > remaining) throw new Error('Documentation directory entry limit exceeded.');
+    }
+    return names.sort(compareText);
+  } finally {
+    const closing = directory.close();
+    try {
+      await raceWithSignal(closing, signal);
+    } catch {
+      void closing.catch(() => {});
+    }
+  }
 }
 
 function statMetadata(stats: BigIntStats) {
@@ -136,10 +215,14 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
     maxDepth: positive(options.maxDepth, 8),
     maxExcerptCharacters: positive(options.maxExcerptCharacters, 8_000),
     readConcurrency: positive(options.readConcurrency, 4),
+    maxDirectoryEntries: positive(options.maxDirectoryEntries, positive(options.maxFiles, 250) * 8),
     deadlineMs: positive(options.deadlineMs, 1_500),
   };
   const cache = new Map<string, CachedIndex>();
+  const generations: CacheGeneration = { connections: new Map(), repositories: new Map() };
   const now = Date.now;
+  const generation = (source: RepositoryDocumentationSource) =>
+    (generations.connections.get(source.connectionId) ?? 0) + (generations.repositories.get(cacheKey(source)) ?? 0);
 
   async function discover(
     root: string,
@@ -150,23 +233,23 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
   ): Promise<Candidate[]> {
     const start = resolve(root, relativeRoot);
     const results: Candidate[] = [];
+    let entryBudget = limits.maxDirectoryEntries;
     const pending = [{ absolute: start, path: relativeRoot, depth: 0 }];
     while (pending.length > 0) {
       signal.throwIfAborted();
       const current = pending.shift()!;
       let directory: BigIntStats;
       try {
-        directory = await lstat(current.absolute, { bigint: true });
-      } catch {
-        continue;
+        directory = await raceWithSignal(lstat(current.absolute, { bigint: true }), signal);
+      } catch (error) {
+        if (missing(error)) continue;
+        throw error;
       }
       if (directory.isSymbolicLink() || !directory.isDirectory() || !within(root, current.absolute)) continue;
-      let names: string[];
-      try {
-        names = (await readdir(current.absolute)).sort((a, b) => a.localeCompare(b));
-      } catch {
-        return [];
-      }
+      const resolvedDirectory = await raceWithSignal(realpath(current.absolute), signal);
+      if (!within(root, resolvedDirectory)) continue;
+      const names = await readDirectoryNames(resolvedDirectory, entryBudget, signal);
+      entryBudget -= names.length;
       for (const name of names) {
         signal.throwIfAborted();
         if (hidden(name) || (skipDocsAdr && current.path === 'docs' && name.toLowerCase() === 'adr')) continue;
@@ -175,9 +258,10 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
         if (!within(root, absolute)) continue;
         let stats: BigIntStats;
         try {
-          stats = await lstat(absolute, { bigint: true });
-        } catch {
-          continue;
+          stats = await raceWithSignal(lstat(absolute, { bigint: true }), signal);
+        } catch (error) {
+          if (missing(error)) continue;
+          throw error;
         }
         if (stats.isSymbolicLink()) continue;
         if (stats.isDirectory()) {
@@ -187,8 +271,10 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
         if (!stats.isFile() || !supportedExtensions.test(name)) continue;
         const details = statMetadata(stats);
         if (details.size > limits.maxFileBytes) continue;
+        const resolvedFile = await raceWithSignal(realpath(absolute), signal);
+        if (!within(root, resolvedFile)) continue;
         results.push({
-          path, absolutePath: absolute, kind, depth: current.depth + 1, ...details,
+          root, path, absolutePath: resolvedFile, kind, depth: current.depth + 1, ...details,
         });
         if (results.length > limits.maxFiles) throw new Error('Documentation file limit exceeded.');
       }
@@ -205,7 +291,7 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
     if (!groups) return null;
     const byPath = new Map<string, Candidate>();
     for (const candidate of groups.flat()) byPath.set(candidate.path, candidate);
-    const candidates = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
+    const candidates = [...byPath.values()].sort((a, b) => compareText(a.path, b.path));
     if (candidates.length > limits.maxFiles) return null;
     let totalBytes = 0;
     for (const candidate of candidates) {
@@ -218,17 +304,23 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
   async function readCandidate(candidate: Candidate, signal: AbortSignal):
   Promise<RepositoryDocumentationEntry | null> {
     signal.throwIfAborted();
-    let handle;
+    let handle: Awaited<ReturnType<typeof open>> | undefined;
     try {
-      handle = await open(candidate.absolutePath, constants.O_RDONLY | noFollow);
-      const stats = await handle.stat({ bigint: true });
+      handle = await boundedOpen(candidate.absolutePath, signal);
+      const openedPath = await raceWithSignal(realpath(candidate.absolutePath), signal);
+      if (!within(candidate.root, openedPath)) return null;
+      const stats = await raceWithSignal(handle.stat({ bigint: true }), signal);
       if (!stats.isFile() || Number(stats.size) > limits.maxFileBytes ||
         stats.dev.toString() !== candidate.device || stats.ino.toString() !== candidate.inode) return null;
       const bytes = Buffer.alloc(limits.maxFileBytes + 1);
-      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-      signal.throwIfAborted();
-      if (bytesRead > limits.maxFileBytes) return null;
-      const raw = bytes.subarray(0, bytesRead);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await raceWithSignal(handle.read(bytes, offset, bytes.length - offset, offset), signal);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      if (offset > limits.maxFileBytes) return null;
+      const raw = bytes.subarray(0, offset);
       if (raw.includes(0)) return null;
       let text: string;
       try {
@@ -236,7 +328,7 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
       } catch {
         return null;
       }
-      if (!text) return null;
+      if (!text || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) return null;
       return {
         path: candidate.path,
         kind: candidate.kind,
@@ -245,29 +337,37 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
         fingerprint: createHash('sha256').update(raw).digest('hex'),
         depth: candidate.depth,
       };
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
-      return null;
+      if (missing(error) || (error as NodeJS.ErrnoException | undefined)?.code === 'ELOOP') return null;
+      throw error;
     } finally {
-      await handle?.close().catch(() => {});
+      if (handle) await boundedClose(handle, signal);
     }
   }
 
   async function index(source: RepositoryDocumentationSource, parent?: AbortSignal):
   Promise<RepositoryDocumentationIndex> {
     const started = now();
+    const activeGeneration = generation(source);
     const deadline = AbortSignal.timeout(limits.deadlineMs);
     const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
     try {
       signal.throwIfAborted();
       let rootStats: BigIntStats;
       try {
-        rootStats = await lstat(source.workingCopyPath, { bigint: true });
-      } catch {
+        rootStats = await raceWithSignal(lstat(source.workingCopyPath, { bigint: true }), signal);
+      } catch (error) {
+        if (!missing(error)) signal.throwIfAborted();
         return unavailable(started, now);
       }
       if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) return unavailable(started, now);
-      const root = await realpath(source.workingCopyPath);
+      const root = await raceWithSignal(realpath(source.workingCopyPath), signal);
+      const resolvedRootStats = await raceWithSignal(lstat(root, { bigint: true }), signal);
+      if (resolvedRootStats.isSymbolicLink() || !resolvedRootStats.isDirectory() ||
+        resolvedRootStats.dev !== rootStats.dev || resolvedRootStats.ino !== rootStats.ino) {
+        return unavailable(started, now);
+      }
       const candidates = await listCandidates(root, signal);
       if (candidates === null) return unavailable(started, now);
       const key = cacheKey(source);
@@ -281,7 +381,8 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
       const entries = await mapBounded(candidates, limits.readConcurrency, signal, (candidate) =>
         readCandidate(candidate, signal));
       signal.throwIfAborted();
-      entries.sort((a, b) => a.path.localeCompare(b.path));
+      if (generation(source) !== activeGeneration) return unavailable(started, now);
+      entries.sort((a, b) => compareText(a.path, b.path));
       cache.set(key, { root, revision: source.revision, candidates: signatures, entries });
       return { entries, cache: 'miss', durationMs: Math.max(0, now() - started) };
     } catch {
@@ -292,8 +393,13 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
   return {
     index,
     invalidate(connectionId: string, repositoryId?: string) {
-      if (repositoryId !== undefined) cache.delete(`${connectionId}\0${repositoryId}`);
+      if (repositoryId !== undefined) {
+        const key = `${connectionId}\0${repositoryId}`;
+        generations.repositories.set(key, (generations.repositories.get(key) ?? 0) + 1);
+        cache.delete(key);
+      }
       else {
+        generations.connections.set(connectionId, (generations.connections.get(connectionId) ?? 0) + 1);
         const prefix = `${connectionId}\0`;
         for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
       }
