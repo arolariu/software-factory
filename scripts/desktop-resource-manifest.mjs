@@ -2163,10 +2163,7 @@ function scanSecrets(root, tree) {
           pattern.lastIndex,
           stringContext.end,
         ).trim();
-        if (
-          /^[a-z0-9 ,.'()!-]+$/i.test(descriptionPhrase)
-          && (descriptionPhrase.match(/[a-z]+/gi)?.length ?? 0) >= 6
-        ) {
+        if ((descriptionPhrase.match(/[a-z]+/gi)?.length ?? 0) >= 6) {
           continue;
         }
       }
