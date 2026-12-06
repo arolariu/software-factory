@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import { classifyDraftFailure, draftFailureMessage, type DraftFailureCategory } from '../../shared/work-item-draft.js';
   import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
   import { sanitizeHtml } from '../markdown.js';
@@ -24,7 +26,7 @@
 
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
-  interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
+  interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; syncing: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
   interface PendingRunStart { connection: Connection; issue: IssueRow; requestId: string; launch: RunLaunchInput | undefined; error: string }
 
   const shell = useShell();
@@ -49,6 +51,8 @@
   let newLabels = $state('');
   let bodyPreview = $state(false);
   let aiBusy = $state(false);
+  let aiRequestId = 0;
+  let aiRequestController: AbortController | null = null;
   let aiNote = $state('');
   let previousDraft = $state<{ title: string; body: string; labels: string } | null>(null);
   let createBusy = $state(false);
@@ -68,7 +72,7 @@
     async (signal) => {
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
       const targets = splitScopeConnections(items, shell.scope).checked;
-      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], failed: [], truncated: [] }, freshness: null };
+      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
       const loaded = await loadScopedSnapshots<IssueRow>(
         targets,
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
@@ -77,7 +81,7 @@
       rowsOverride = null;
       remainingTruncated = null;
       return {
-        data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, failed: loaded.failed, truncated: loaded.truncated },
+        data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, syncing: loaded.syncing, failed: loaded.failed, truncated: loaded.truncated },
         freshness: loaded.freshness,
       };
     },
@@ -85,7 +89,7 @@
     {
       watchScope: true,
       pollMs: 4_000,
-      pollWhile: (d) => d.unsynced.length > 0 && !syncing,
+      pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
       onBeforeLoad: () => { expandedKey = null; detail = null; detailError = ''; startedRunId = null; },
     },
   );
@@ -140,16 +144,43 @@
   const hasDraftInput = $derived(Boolean(aiPrompt.trim() || newTitle.trim() || newBody.trim()));
   const aiMode = $derived<'generate' | 'enhance'>(newTitle.trim() || newBody.trim() ? 'enhance' : 'generate');
 
+  const draftProblemCategories: Record<string, DraftFailureCategory> = {
+    DRAFT_INVALID_RESPONSE: 'invalid_response',
+    DRAFT_TIMEOUT: 'timeout',
+    DRAFT_NETWORK: 'network',
+    DRAFT_AUTH: 'auth',
+    DRAFT_RATE_LIMIT: 'rate_limit',
+    DRAFT_QUOTA: 'quota',
+    DRAFT_CANCELLED: 'cancelled',
+    DRAFT_INVALID_INPUT: 'invalid_input',
+    DRAFT_UNKNOWN: 'unknown',
+  };
+
+  onDestroy(() => {
+    aiRequestId += 1;
+    aiRequestController?.abort();
+    aiRequestController = null;
+  });
+
   async function enhanceWithAi() {
     const conn = selectedCreateConn;
     if (!conn || aiBusy || createBusy || !hasDraftInput) return;
     const mode = aiMode;
+    const requestId = ++aiRequestId;
+    const requestController = new AbortController();
+    aiRequestController = requestController;
+    const signal = AbortSignal.any([loader.signal, requestController.signal]);
+    const isCurrentRequest = () => aiRequestId === requestId
+      && !signal.aborted
+      && creating
+      && selectedCreateConn?.id === conn.id;
     aiBusy = true;
     createError = '';
     aiNote = '';
     const before = { title: newTitle, body: newBody, labels: newLabels };
     try {
-      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
+      if (!isCurrentRequest()) return;
       const labels = newLabels.split(',').map((s) => s.trim()).filter(Boolean);
       const payload: ApiDto<'draftIssue'> = {
         mode,
@@ -160,14 +191,14 @@
       };
       const drafted = await readPortal<ApiDto<'draftedIssue'>>(
         `/api/connections/${encodeURIComponent(conn.id)}/issues/draft`,
-        loader.signal,
+        signal,
         {
           method: 'POST',
           headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         },
       );
-      if (selectedCreateConn?.id !== conn.id || !creating) return;
+      if (!isCurrentRequest()) return;
       previousDraft = before;
       newTitle = drafted.title;
       newBody = drafted.body;
@@ -176,19 +207,15 @@
         ? '✨ Generated a structured title, description, and labels — review before creating.'
         : '✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.';
     } catch (error) {
-      if (selectedCreateConn?.id !== conn.id || !creating) return;
+      if (!isCurrentRequest()) return;
       const code = problemCode(error);
-      createError = code === 'COPILOT_REAUTH_REQUIRED'
-        ? 'Connect or re-authorize a Copilot account in Settings to use AI drafting. You can still write and create the work item manually.'
-        : code === 'RATE_LIMITED'
-          ? 'Too many AI draft requests are running right now. Try again in a few seconds.'
-          : code === 'INVALID_REQUEST'
-            ? 'AI drafting accepts up to 20,000 description characters and 10 labels (50 characters each). Trim your draft to use AI, or create the work item manually.'
-            : mode === 'generate'
-              ? 'Could not generate a work item with AI. Your draft was left unchanged.'
-              : 'Could not enhance the work item with AI. Your draft was left unchanged.';
+      const category = (code && draftProblemCategories[code]) || classifyDraftFailure(error);
+      createError = draftFailureMessage(category, mode);
     } finally {
-      aiBusy = false;
+      if (aiRequestId === requestId) {
+        aiBusy = false;
+        if (aiRequestController === requestController) aiRequestController = null;
+      }
     }
   }
 
@@ -382,6 +409,7 @@
     {@const loadedRows = rowsOverride ?? loader.data.rows}
     {@const rows = mergeCreated(loadedRows)}
     {@const notSyncedRepos = loader.data.unsynced}
+    {@const syncingRepos = loader.data.syncing}
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
@@ -514,6 +542,12 @@
       <p class="sheet notice sync-banner">
         {`${notSyncedRepos.map((c) => c.name).join(', ')} ${notSyncedRepos.length === 1 ? 'has' : 'have'} not synced yet.`}
         <button type="button" class="quiet-action" onclick={() => void syncScope()} disabled={syncing}>Sync now</button>
+      </p>
+    {/if}
+
+    {#if syncingRepos.length > 0}
+      <p class="sheet notice sync-banner" role="status">
+        {`Syncing ${syncingRepos.map((c) => c.name).join(', ')} in the background…`}
       </p>
     {/if}
 

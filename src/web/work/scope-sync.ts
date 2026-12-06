@@ -28,7 +28,7 @@ export function plural(count: number, one: string, many: string): string {
 }
 
 type SnapshotPage<Item> = {
-  freshness: 'not_synced' | 'unavailable' | 'current' | 'stale';
+  freshness: 'not_synced' | 'unavailable' | 'syncing' | 'current' | 'stale';
   items: Item[] | null;
   fetchedAt: string | null;
   nextCursor?: string | null;
@@ -39,7 +39,7 @@ export interface TruncatedSnapshot { connection: Connection; nextCursor: string 
 async function readPagesFrom<Item>(basePath: string, signal: AbortSignal, startCursor: string | null = null): Promise<SnapshotPage<Item>> {
   const firstUrl = startCursor ? `${basePath}&cursor=${encodeURIComponent(startCursor)}` : basePath;
   const first = await readPortal<SnapshotPage<Item>>(firstUrl, signal);
-  if (first.freshness === 'not_synced' || first.freshness === 'unavailable') return first;
+  if (first.freshness === 'not_synced' || first.freshness === 'unavailable' || first.freshness === 'syncing') return first;
   const items = [...(first.items ?? [])];
   let cursor = first.nextCursor ?? null;
   for (let page = 1; cursor && page < maxSnapshotPages && !signal.aborted; page += 1) {
@@ -57,6 +57,7 @@ export async function loadScopedSnapshots<Item>(
 ): Promise<{
   entries: { connection: Connection; item: Item }[];
   unsynced: Connection[];
+  syncing: Connection[];
   failed: Connection[];
   truncated: TruncatedSnapshot[];
   freshness: Freshness | null;
@@ -66,6 +67,7 @@ export async function loadScopedSnapshots<Item>(
   );
   const entries: { connection: Connection; item: Item }[] = [];
   const unsynced: Connection[] = [];
+  const syncing: Connection[] = [];
   const failed: Connection[] = [];
   const truncated: TruncatedSnapshot[] = [];
   let latestFetched: string | null = null;
@@ -82,6 +84,10 @@ export async function loadScopedSnapshots<Item>(
       unsynced.push(connection);
       continue;
     }
+    if (snapshot.freshness === 'syncing') {
+      syncing.push(connection);
+      continue;
+    }
     if (snapshot.freshness === 'unavailable') {
       failed.push(connection);
       continue;
@@ -96,9 +102,11 @@ export async function loadScopedSnapshots<Item>(
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }
   const freshness: Freshness | null = latestFetched
-    ? (anyStale || failed.length > 0 ? { kind: 'stale', since: latestFetched } : { kind: 'synced', at: latestFetched })
-    : (failed.length > 0 ? { kind: 'unavailable' } : null);
-  return { entries, unsynced, failed, truncated, freshness };
+    ? syncing.length > 0 ? { kind: 'syncing' }
+      : (anyStale || failed.length > 0 ? { kind: 'stale', since: latestFetched } : { kind: 'synced', at: latestFetched })
+    : failed.length > 0 ? { kind: 'unavailable' }
+      : syncing.length > 0 ? { kind: 'syncing' } : null;
+  return { entries, unsynced, syncing, failed, truncated, freshness };
 }
 
 export async function loadMoreSnapshotPages<Item>(

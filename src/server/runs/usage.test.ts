@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { countedSessions, pickUsage, totalUsage } from './usage.js';
+import { countedSessions, durableUsage, pickUsage, totalUsage } from './usage.js';
+import type { RunCostCheckpoint, SessionRecord } from './types.js';
 
 it('prefers tasks API usage and never adds the SDK sample', () => {
   expect(pickUsage({ aiCredits: 2, premiumRequests: null }, { aiCredits: 5, premiumRequests: 3 }))
@@ -45,4 +46,96 @@ it('counts each Copilot task once by the row observed last, and skips rows witho
   ];
   expect(countedSessions(rows).map(({ id }) => id)).toEqual(['r2', 'r6']);
   expect(totalUsage(countedSessions(rows))).toEqual({ aiCredits: 3, premiumRequests: 1, unmeasuredSessions: 0 });
+});
+
+it('projects distinct sources per pass with Tasks API precedence and unknown values', () => {
+  const session = { id: 'pass', sessionId: 'task' } as SessionRecord;
+  const checkpoint = (patch: Partial<RunCostCheckpoint>): RunCostCheckpoint => ({
+    runId: 'run', runSessionId: 'pass', stage: 'planning', source: 'tasks_api', sourceId: 'task',
+    usage: { aiCredits: 2, premiumRequests: null }, sourceCoverage: { aiCredits: 2, premiumRequests: null },
+    observationMarker: 1, createdAt: 1, updatedAt: 1, ...patch,
+  });
+  const sdk = checkpoint({ source: 'sdk', usage: { aiCredits: 5, premiumRequests: 1 } });
+  const tasks = checkpoint({});
+  const second = checkpoint({ sourceId: 'other', usage: { aiCredits: null, premiumRequests: 2 } });
+  expect(durableUsage([session], [sdk, tasks, second]).map(({ usage }) => usage)).toEqual([
+    { aiCredits: 2, premiumRequests: null }, { aiCredits: null, premiumRequests: 2 },
+  ]);
+  const unknown = checkpoint({ usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null });
+  expect(durableUsage([session], [sdk, unknown])[0]?.usage).toEqual(sdk.usage);
+  expect(durableUsage([session], [unknown, sdk])[0]?.usage).toEqual(sdk.usage);
+  expect(durableUsage([session], [unknown])[0]?.usage).toEqual(unknown.usage);
+});
+
+it('preserves unambiguous historical usage but does not attribute reused cumulative samples to a stage', () => {
+  const first = { id: 'first', sessionId: 'task', usageSource: 'tasks_api',
+    usage: { aiCredits: 2, premiumRequests: 1 } } as SessionRecord;
+  const second = { ...first, id: 'second', usage: { aiCredits: 4, premiumRequests: 2 } };
+  expect(durableUsage([first], [])[0]).toMatchObject({ usage: first.usage, aggregateUsage: first.usage, source: 'tasks_api' });
+  expect(durableUsage([first, second], []).map(({ usage }) => usage)).toEqual([null, null]);
+  expect(totalUsage(durableUsage([first, second], []))).toEqual({ aiCredits: 4, premiumRequests: 2, unmeasuredSessions: 2 });
+});
+
+it('retains cumulative coverage in aggregates without assigning the unknown part to a stage', () => {
+  const first = { id: 'first', sessionId: 'task', usage: null } as SessionRecord;
+  const second = { ...first, id: 'second' };
+  const checkpoint = (patch: Partial<RunCostCheckpoint>): RunCostCheckpoint => ({
+    runId: 'run', runSessionId: 'first', stage: 'planning', source: 'tasks_api', sourceId: 'task',
+    usage: { aiCredits: 2, premiumRequests: 1 }, sourceCoverage: { aiCredits: 2, premiumRequests: 1 },
+    observationMarker: 1, createdAt: 1, updatedAt: 1, ...patch,
+  });
+  const next = checkpoint({ runSessionId: 'second', stage: 'review',
+    usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: { aiCredits: 4, premiumRequests: 3 },
+    observationMarker: 2 });
+  const projected = durableUsage([first, second], [checkpoint({}), next]);
+  expect(projected.map(({ usage }) => usage)).toEqual([
+    { aiCredits: 2, premiumRequests: 1 }, { aiCredits: null, premiumRequests: null },
+  ]);
+  expect(totalUsage(projected)).toEqual({ aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1 });
+  expect(totalUsage(durableUsage([first, second], [next]))).toEqual({
+    aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 2,
+  });
+});
+
+it('does not hide a new unmeasured task behind a previous task checkpoint', () => {
+  const session = { id: 'pass', sessionId: 'new', usage: null } as SessionRecord;
+  const checkpoint: RunCostCheckpoint = {
+    runId: 'run', runSessionId: 'pass', stage: 'implementation', source: 'tasks_api', sourceId: 'old',
+    usage: { aiCredits: 2, premiumRequests: null }, sourceCoverage: { aiCredits: 2, premiumRequests: null },
+    observationMarker: 1, createdAt: 1, updatedAt: 1,
+  };
+  const rows = durableUsage([session], [checkpoint]);
+  expect(rows.map(({ usage }) => usage)).toEqual([{ aiCredits: 2, premiumRequests: null }, null]);
+  expect(totalUsage(rows)).toEqual({ aiCredits: 2, premiumRequests: null, unmeasuredSessions: 1 });
+  const unknown = { ...checkpoint, usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null };
+  expect(totalUsage(durableUsage([session], [unknown])).unmeasuredSessions).toBe(1);
+});
+
+it('retains a later persisted cumulative Tasks API sample without assigning its remainder to a stage', () => {
+  const first = { id: 'first', sessionId: 'task', createdAt: 100, observedAt: 120, updatedAt: 120,
+    usageSource: 'tasks_api', usage: { aiCredits: 2, premiumRequests: 1 } } as SessionRecord;
+  const second = { ...first, id: 'second', createdAt: 200, observedAt: 220, updatedAt: 220,
+    usage: { aiCredits: 4, premiumRequests: 3 } };
+  const checkpoint: RunCostCheckpoint = {
+    runId: 'run', runSessionId: 'first', stage: 'planning', source: 'tasks_api', sourceId: 'task',
+    usage: first.usage!, sourceCoverage: first.usage, observationMarker: 120, createdAt: 120, updatedAt: 120,
+  };
+  const project = (row: SessionRecord, entry = checkpoint) => durableUsage([first, row], [entry]);
+  const rows = project(second);
+  expect(rows.map(({ usage }) => usage)).toEqual([first.usage, null]);
+  expect(totalUsage(rows)).toEqual({ aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1 });
+  expect(totalUsage(project({ ...second, observedAt: 110 }))).toEqual({
+    aiCredits: 2, premiumRequests: 1, unmeasuredSessions: 1,
+  });
+  expect(totalUsage(project({ ...second, usageSource: 'sdk' }))).toEqual({
+    aiCredits: 2, premiumRequests: 1, unmeasuredSessions: 1,
+  });
+  expect(totalUsage(project(second, { ...checkpoint, sourceCoverage: null }))).toEqual({
+    aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1,
+  });
+  expect(totalUsage(project(second, { ...checkpoint, observationMarker: 230, sourceCoverage: null }))).toEqual({
+    aiCredits: 2, premiumRequests: 1, unmeasuredSessions: 1,
+  });
+  expect(totalUsage(project(second, { ...checkpoint, observationMarker: 230, sourceCoverage: { aiCredits: 5, premiumRequests: 4 } })))
+    .toEqual({ aiCredits: 5, premiumRequests: 4, unmeasuredSessions: 1 });
 });

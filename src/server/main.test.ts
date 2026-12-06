@@ -36,7 +36,7 @@ it('migrates before listening and releases the database on shutdown', async () =
   await expect(fetch(`${server.address}/healthz`)).rejects.toThrow();
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
   } finally {
     db.close();
   }
@@ -53,7 +53,7 @@ it('rejects an invalid port, a file data location, and an ephemeral container lo
 
 it('refuses a version marker with a missing schema before binding a port', async () => {
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  db.pragma('user_version = 19');
+  db.pragma('user_version = 22');
   db.close();
   await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('required schema objects');
 });
@@ -242,6 +242,24 @@ it.each(['', ' ', '0', '3e3', '0xbb8', ' 3000 '])('rejects CLI PORT=%j rather th
   }
 });
 
+it.each([
+  { FACTORY_REPOSITORY_AUTO_SYNC: 'sometimes' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '0' },
+])('rejects invalid automatic repository Sync policy at startup: %j', async (configuration) => {
+  const previous = process.exitCode;
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect(await runCli({
+      FACTORY_DATA_DIR: dataDir, PORT: await unusedPort(), ...configuration,
+    }, [], artifactDir)).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    expect(report).toHaveBeenCalled();
+  } finally {
+    process.exitCode = previous;
+    report.mockRestore();
+  }
+});
+
 it('loads the mounted identity config at startup and publishes only configured host metadata', async () => {
   const configFile = join(root, 'identity.json');
   const keyFile = join(root, 'identity-key');
@@ -347,7 +365,7 @@ it('backs up both factory.sqlite and credentials.sqlite before applying pending 
 
   const backups = readdirSync(join(dataDir, 'backups'));
   expect(backups).toHaveLength(1);
-  expect(backups[0]).toMatch(/^pre-migration-v12-to-v19-/);
+  expect(backups[0]).toMatch(/^pre-migration-v12-to-v22-/);
   const backupDir = join(dataDir, 'backups', backups[0]!);
   expect(existsSync(join(backupDir, 'factory.sqlite'))).toBe(true);
   expect(existsSync(join(backupDir, 'credentials.sqlite'))).toBe(true);

@@ -113,11 +113,27 @@ it('stores a valid plan as revision 1 and awaits approval', async () => {
     pendingTurnId: null, providerState: 'in_progress', observedAt: clock.now, usageSource: 'tasks_api',
     usage: { aiCredits: 1.5, premiumRequests: 2 },
   });
+  expect(store.costCheckpoints(run.id)).toEqual([expect.objectContaining({
+    stage: 'planning', runSessionId: planner().id, source: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: 2 },
+  })]);
 
   const calls = ports.calls.length;
   await tick();
   expect(ports.calls).toHaveLength(calls);
   expect(store.revisions(run.id)).toHaveLength(1);
+});
+
+it('checkpoints an SDK planner sample even when the Tasks API has no usage', async () => {
+  const { tick, answer, planner, session, store, run } = fixture();
+  await tick();
+  answer(reply(plan));
+  session().turns.set(planner().pendingTurnId!, {
+    status: 'ended', text: reply(plan), activity: [], usage: { aiCredits: null, premiumRequests: 1 },
+  });
+  await tick();
+  expect(store.costCheckpoints(run.id)).toEqual([expect.objectContaining({
+    stage: 'planning', runSessionId: planner().id, source: 'sdk', usage: { aiCredits: null, premiumRequests: 1 },
+  })]);
 });
 
 it('gives one correction turn', async () => {

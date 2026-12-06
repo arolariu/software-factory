@@ -5,7 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
-import { createRepositoryService } from './sync.js';
+import {
+  createRepositoryService, defaultRepositoryAutoSyncPolicy, parseRepositoryAutoSyncPolicy,
+  type RepositoryAutoSyncPolicy,
+} from './sync.js';
 import type { RepositoryAccess, RepositoryProvider } from './provider.js';
 
 const requester = { id: 'user' };
@@ -52,13 +55,151 @@ beforeEach(() => {
 });
 afterEach(() => { db.close(); rmSync(root, { recursive: true }); });
 
-function service(provider = () => ({ issues, pullRequests, issue, checks })) {
+function service(provider = () => ({ issues, pullRequests, issue, checks }),
+  automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy) {
   return createRepositoryService({
-    db, cursorKey: Buffer.alloc(32), now: () => clock,
+    db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync,
     access: { resolve, readGrant, verify, deny, recordVerification },
     provider,
   });
 }
+
+it('defaults automatic Sync to enabled with a positive cooldown and accepts explicit configuration', () => {
+  expect(parseRepositoryAutoSyncPolicy({})).toEqual(defaultRepositoryAutoSyncPolicy);
+  expect(parseRepositoryAutoSyncPolicy({
+    FACTORY_REPOSITORY_AUTO_SYNC: 'false',
+    FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '2500',
+  })).toEqual({ enabled: false, cooldownMs: 2500 });
+  expect(parseRepositoryAutoSyncPolicy({
+    FACTORY_REPOSITORY_AUTO_SYNC: '1',
+    FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '1',
+  })).toEqual({ enabled: true, cooldownMs: 1 });
+});
+
+it.each([
+  { FACTORY_REPOSITORY_AUTO_SYNC: '' },
+  { FACTORY_REPOSITORY_AUTO_SYNC: 'yes' },
+  { FACTORY_REPOSITORY_AUTO_SYNC: 'constructor' },
+  { FACTORY_REPOSITORY_AUTO_SYNC: 'toString' },
+  { FACTORY_REPOSITORY_AUTO_SYNC: '__proto__' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '0' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '-1' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '1.5' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '3e3' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '9007199254740992' },
+])('rejects invalid automatic Sync configuration %j', (env) => {
+  expect(() => parseRepositoryAutoSyncPolicy(env)).toThrow(/^FACTORY_REPOSITORY_AUTO_SYNC/);
+});
+
+it('passes the configured policy to the repository service without changing manual Sync', async () => {
+  const automaticSync = { enabled: false, cooldownMs: 5000 };
+  const api = service(undefined, automaticSync);
+  expect(api.automaticSyncPolicy).toBe(automaticSync);
+  const operation = api.sync(requester, 'conn');
+  expect(api.read(requester, operation.operationId).state).toBe('queued');
+  await api.runNextOperation();
+  expect(api.read(requester, operation.operationId).state).toBe('completed');
+});
+
+function markUnavailable() {
+  db.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,1)')
+    .run('conn', 'work_items', connection.generation, null, null);
+}
+
+it('returns an unavailable snapshot before the automatically queued Sync finishes', async () => {
+  markUnavailable();
+  const api = service();
+  let release: (() => void) | undefined;
+  issues.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve([row('1')]); }));
+  const snapshot = api.issues(requester, 'conn', { state: 'open' });
+  expect(snapshot).toMatchObject({ freshness: 'unavailable', items: null });
+  await vi.waitFor(() => expect(db.prepare("SELECT count(*) AS count FROM repository_sync WHERE state='queued'").get())
+    .toEqual({ count: 1 }));
+  const operation = db.prepare("SELECT id FROM repository_sync WHERE state='queued'").pluck().get() as string;
+  const running = api.runNextOperation();
+  await vi.waitFor(() => expect(release).toBeDefined());
+  expect(api.read(requester, operation).state).toBe('running');
+  expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('syncing');
+  await Promise.resolve();
+  expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
+  release!();
+  await running;
+  expect(api.read(requester, operation).state).toBe('completed');
+  expect(api.issues(requester, 'conn', { state: 'open' })).toMatchObject({
+    freshness: 'current', items: [row('1')],
+  });
+});
+
+it('deduplicates automatic recovery while queued or running and honors the cooldown after failure', async () => {
+  markUnavailable();
+  const api = service();
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    issues.mockRejectedValue(new ApiFailure('PROVIDER_ERROR'));
+    pullRequests.mockRejectedValue(new ApiFailure('PROVIDER_ERROR'));
+    expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
+    expect(api.pullRequests(requester, 'conn', { state: 'active' }).freshness).toBe('not_synced');
+    await Promise.resolve();
+    expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
+    api.issues(requester, 'conn', { state: 'open' });
+    api.issues(requester, 'conn', { state: 'open' });
+    await Promise.resolve();
+    expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
+    await api.runNextOperation();
+    expect(logged).toHaveBeenCalledWith('Automatic repository Sync failed.', expect.objectContaining({
+      connectionId: 'conn', reason: 'unavailable', reasonCode: 'PROVIDER_ERROR',
+    }));
+    api.issues(requester, 'conn', { state: 'open' });
+    await Promise.resolve();
+    expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
+    clock += defaultRepositoryAutoSyncPolicy.cooldownMs;
+    api.issues(requester, 'conn', { state: 'open' });
+    await Promise.resolve();
+    expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 2 });
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+it('does not automatically recover not-synced or access-denied sources', async () => {
+  const api = service();
+  expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('not_synced');
+  await Promise.resolve();
+  expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 0 });
+  markUnavailable();
+  grant = 'denied';
+  expect(() => api.issues(requester, 'conn', { state: 'open' })).toThrow('ACCESS_DENIED');
+  await Promise.resolve();
+  expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 0 });
+});
+
+it('can disable automatic recovery without disabling manual Sync', async () => {
+  markUnavailable();
+  const api = service(undefined, { enabled: false, cooldownMs: 100 });
+  expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
+  await Promise.resolve();
+  expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 0 });
+  const operation = api.sync(requester, 'conn');
+  expect(api.read(requester, operation.operationId).state).toBe('queued');
+});
+
+it('catches an automatic queue failure without changing the unavailable report', async () => {
+  markUnavailable();
+  const api = service();
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
+    current = { ...current, id: 'changed' };
+    await Promise.resolve();
+    expect(logged).toHaveBeenCalledWith('Automatic repository Sync could not be queued.', {
+      connectionId: 'conn', reason: 'unavailable',
+    });
+    expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 0 });
+  } finally {
+    logged.mockRestore();
+  }
+});
 
   it('immediately hides cached rows when one provider source denies access before its sibling settles', async () => {
     const api = service();

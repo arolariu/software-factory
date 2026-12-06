@@ -4,9 +4,9 @@ import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal } from './states.js';
 import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceRecord, type RevisionRecord, type RoundRecord,
-  type ConflictStageRecord, type RunRecord, type SessionRecord,
+  type ConflictStageRecord, type RunRecord, type SessionRecord, type RunCostCheckpoint,
 } from './types.js';
-import { countedSessions } from './usage.js';
+import { durableUsage } from './usage.js';
 
 export type ControlRoomRun = ApiDto<'runsOverview'>['runs'][number];
 export type PendingItem = ControlRoomRun['pendingItems'][number];
@@ -19,6 +19,7 @@ export interface RunMaterial {
   revisions: readonly RevisionRecord[];
   pieces: readonly PieceRecord[];
   sessions: readonly SessionRecord[];
+  costs: readonly RunCostCheckpoint[];
   rounds: readonly RoundRecord[];
   activity: readonly ActivityRecord[];
   conflictStage?: ConflictStageRecord;
@@ -363,18 +364,18 @@ export function runPendingItems(
   });
 }
 
-function summarizeRunUsage(sessions: readonly SessionRecord[]): ControlRoomRun['usage'] {
+function summarizeRunUsage(sessions: readonly SessionRecord[], costs: readonly RunCostCheckpoint[]): ControlRoomRun['usage'] {
   let measured: number | null = null;
   let premiumRequests: number | null = null;
-  let unmeasuredSessions = 0;
-  for (const session of countedSessions(sessions)) {
-    const credits = session.usage?.aiCredits ?? null;
-    if (credits === null) unmeasuredSessions += 1;
-    else measured = (measured ?? 0) + credits;
-    const premium = session.usage?.premiumRequests ?? null;
+  const unmeasuredSessions = new Set<string>();
+  for (const { session, usage, aggregateUsage } of durableUsage(sessions, costs)) {
+    if (usage?.aiCredits == null) unmeasuredSessions.add(session.id);
+    const credits = aggregateUsage?.aiCredits ?? null;
+    if (credits !== null) measured = (measured ?? 0) + credits;
+    const premium = aggregateUsage?.premiumRequests ?? null;
     if (premium !== null) premiumRequests = (premiumRequests ?? 0) + premium;
   }
-  return { measured, unmeasuredSessions, premiumRequests };
+  return { measured, unmeasuredSessions: unmeasuredSessions.size, premiumRequests };
 }
 
 export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
@@ -424,7 +425,7 @@ export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
     pieces: pieceViews,
     liveSessions,
     plannerModel: run.planner.model,
-    usage: summarizeRunUsage(sessions),
+    usage: summarizeRunUsage(sessions, material.costs),
     hasFailedChecks,
     usedAllReviewRounds,
     planRevisions: revisions.length,
@@ -466,9 +467,13 @@ export function summarizeControlRoom(
   let premiumRequests: number | null = null;
   const mergedPrCredits: number[] = [];
   const modelMap = new Map<string, {
-    model: string; role: SessionRecord['role']; source: 'chosen' | 'provider';
+    model: string; role: SessionRecord['role']; source: 'chosen' | 'provider' | 'configured' | 'unknown';
     credits: number | null; sessions: number; unmeasuredSessions: number;
   }>();
+  const countedModels = new Set<string>();
+  const unmeasuredModels = new Set<string>();
+  const unmeasuredRunSessions = new Set<string>();
+  const unmeasuredBuckets = new Set<string>();
 
   let usedAllReviewRounds = 0;
   let failedChecks = 0;
@@ -478,7 +483,7 @@ export function summarizeControlRoom(
   let retries = 0;
 
   for (let index = 0; index < materials.length; index += 1) {
-    const { run, revisions, pieces, sessions, activity } = materials[index]!;
+    const { run, revisions, pieces, sessions, costs, activity } = materials[index]!;
     const row = built[index]!;
     const inPeriod = run.updatedAt >= cutoff || run.createdAt >= cutoff;
 
@@ -503,30 +508,44 @@ export function summarizeControlRoom(
     }
 
     // Aggregate session credits, chart buckets, and model usage strictly by each session's own timestamp.
-    for (const session of countedSessions(sessions)) {
+    for (const { session, usage, aggregateUsage, aggregateSince } of durableUsage(sessions, costs)) {
       const at = session.observedAt ?? session.updatedAt;
       if (at < cutoff || at > now) continue;
-      const credits = session.usage?.aiCredits ?? null;
-      const premium = session.usage?.premiumRequests ?? null;
-      if (credits === null) unmeasuredSessions += 1;
-      else measuredCredits = (measuredCredits ?? 0) + credits;
+      const periodUsage = aggregateSince < cutoff ? usage : aggregateUsage;
+      const credits = periodUsage?.aiCredits ?? null;
+      const premium = periodUsage?.premiumRequests ?? null;
+      if (usage?.aiCredits == null && !unmeasuredRunSessions.has(session.id)) {
+        unmeasuredRunSessions.add(session.id);
+        unmeasuredSessions += 1;
+      }
+      if (credits !== null) measuredCredits = (measuredCredits ?? 0) + credits;
       if (premium !== null) premiumRequests = (premiumRequests ?? 0) + premium;
 
       const bucket = buckets.find((b) => at >= b.start && at < b.end);
       if (bucket) {
-        if (credits === null) bucket.unmeasuredSessions += 1;
-        else bucket.credits = (bucket.credits ?? 0) + credits;
+        const bucketSession = JSON.stringify([bucket.date, session.id]);
+        if (usage?.aiCredits == null && !unmeasuredBuckets.has(bucketSession)) {
+          unmeasuredBuckets.add(bucketSession);
+          bucket.unmeasuredSessions += 1;
+        }
+        const bucketCredits = (aggregateSince < bucket.start ? usage : aggregateUsage)?.aiCredits ?? null;
+        if (bucketCredits !== null) bucket.credits = (bucket.credits ?? 0) + bucketCredits;
       }
 
-      const source: 'chosen' | 'provider' = run.workMode === 'github_managed' && session.role !== 'planner'
-        ? 'provider' : 'chosen';
+      const source = run.workMode === 'github_managed' && session.role === 'resolver'
+        ? session.modelSource ?? 'unknown'
+        : run.workMode === 'github_managed' && session.role !== 'planner' ? 'provider' : 'chosen';
       const key = `${session.model}::${session.role}::${source}`;
       const existing = modelMap.get(key) ?? {
         model: session.model, role: session.role, source, credits: null, sessions: 0, unmeasuredSessions: 0,
       };
-      existing.sessions += 1;
-      if (credits === null) existing.unmeasuredSessions += 1;
-      else existing.credits = (existing.credits ?? 0) + credits;
+      const modelSession = JSON.stringify([key, session.id]);
+      if (!countedModels.has(modelSession)) { countedModels.add(modelSession); existing.sessions += 1; }
+      if (usage?.aiCredits == null && !unmeasuredModels.has(modelSession)) {
+        unmeasuredModels.add(modelSession);
+        existing.unmeasuredSessions += 1;
+      }
+      if (usage?.aiCredits != null) existing.credits = (existing.credits ?? 0) + usage.aiCredits;
       modelMap.set(key, existing);
     }
   }

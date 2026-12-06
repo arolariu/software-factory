@@ -7,6 +7,7 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type NewSession } from '../persistence/run-store.js';
 import { pieceNotes } from './github-managed/pieces.js';
 import { createRunReads } from './reads.js';
+import { captureCost } from './costs.js';
 import { runPendingItems, runPullStatus, runStage } from './control-room.js';
 import type { Plan } from './types.js';
 
@@ -32,6 +33,7 @@ const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   title: `Issue ${issue}`, issueUrl: `https://github.com/org/catalog-api/issues/${issue}`, workMode: 'github_managed',
   planner: { model: 'claude-sonnet-5', reasoningEffort: 'medium' }, implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
+  merger: { model: 'gpt-5', reasoningEffort: null },
   ...patch,
 });
 
@@ -104,6 +106,29 @@ it('computes run stages and pull statuses across lifecycle states', () => {
   expect(runPullStatus({ state: 'working', attentionCode: null, pull: null })).toBe('draft');
 });
 
+it('distinguishes configured, provider-reported and historical resolver attribution', () => {
+  const { store, reads } = fixture();
+  const runId = store.createRun(newRun(42, { merger: { model: 'claude-sonnet-4', reasoningEffort: null } }));
+  const session = store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'claude-sonnet-4',
+    modelSource: 'configured', reasoningEffort: null, sessionId: 'resolver-task', headSha: null, pendingTurnId: null,
+  });
+  store.updateSession(session.id, { observedAt: baseTime, usageSource: 'tasks_api', usage: { aiCredits: 1, premiumRequests: null } });
+  const models = () => reads.overview(alice, { days: '7' }).summary.models;
+  expect(models()).toMatchObject([{ model: 'claude-sonnet-4', role: 'resolver', source: 'configured', credits: 1 }]);
+  store.updateSession(session.id, { model: 'gpt-5', modelSource: 'provider' });
+  expect(models()).toMatchObject([{ model: 'gpt-5', role: 'resolver', source: 'provider', credits: 1 }]);
+  store.updateSession(session.id, { active: false });
+  const historical = store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'legacy',
+    reasoningEffort: null, sessionId: 'historical-task', headSha: null, pendingTurnId: null,
+  });
+  store.updateSession(historical.id, { observedAt: baseTime });
+  expect(models()).toContainEqual({
+    model: 'legacy', role: 'resolver', source: 'unknown', credits: null, sessions: 1, unmeasuredSessions: 1,
+  });
+});
+
 it('builds a full cross-repository overview with pending items, daily credits, models, and friction', () => {
   const { clock, store, reads } = fixture();
 
@@ -120,6 +145,7 @@ it('builds a full cross-repository overview with pending items, daily credits, m
     providerState: 'completed', active: false, observedAt: baseTime - dayMs,
     usageSource: 'tasks_api', usage: { aiCredits: 2.4, premiumRequests: 1 },
   });
+  captureCost(store, planner1, 'tasks_api', planner1.sessionId!, { aiCredits: 2.4, premiumRequests: 1 }, baseTime - dayMs);
 
   // Run 2: working with piece 1 ready + stray note, piece 2 waiting on workflow approval + failed checks + 2 review rounds
   clock.now = baseTime - dayMs;
@@ -146,6 +172,7 @@ it('builds a full cross-repository overview with pending items, daily credits, m
     providerState: 'completed', active: false, observedAt: baseTime - 2 * dayMs,
     usageSource: 'tasks_api', usage: { aiCredits: 6.4, premiumRequests: 2 },
   });
+  captureCost(store, doneSession, 'tasks_api', doneSession.sessionId!, { aiCredits: 6.4, premiumRequests: 2 }, baseTime - 2 * dayMs);
   store.transition(doneId, ['planning'], 'completed');
 
   // Unchecked repo run should be excluded while repo appears in unchecked
@@ -202,6 +229,24 @@ it('builds a full cross-repository overview with pending items, daily credits, m
   expect(emptyRepoScope.summary.runsInFlight).toBe(0);
   expect(emptyRepoScope.summary.credits.measured).toBeNull();
   expect(emptyRepoScope.summary.models).toEqual([]);
+});
+
+it('does not assign unattributed cumulative credits to a recent period or day', () => {
+  const { clock, store, reads } = fixture();
+  clock.now = baseTime - 10 * dayMs;
+  const runId = store.createRun(newRun(45));
+  const first = store.addSession({ ...newSession(runId, null, 'planner', 'model'), sessionId: 'shared' });
+  store.updateSession(first.id, { active: false, observedAt: clock.now });
+  clock.now = baseTime;
+  const second = store.addSession({ ...newSession(runId, null, 'planner', 'model'), sessionId: 'shared' });
+  captureCost(store, second, 'tasks_api', 'shared', { aiCredits: 4, premiumRequests: 1 }, baseTime);
+  const week = reads.overview(alice, { range: '7d' });
+  expect(week.runs[0]?.usage).toMatchObject({ measured: 4, unmeasuredSessions: 2 });
+  expect(week.summary.credits).toMatchObject({ measured: null, unmeasuredSessions: 1 });
+  expect(week.summary.dailyCredits.at(-1)?.credits).toBeNull();
+  const month = reads.overview(alice, { range: '30d' });
+  expect(month.summary.credits.measured).toBe(4);
+  expect(month.summary.dailyCredits.at(-1)?.credits).toBeNull();
 });
 
 it('projects conflict-stage state separately from merge readiness', () => {
