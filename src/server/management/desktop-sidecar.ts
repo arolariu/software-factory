@@ -32,7 +32,12 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
       artifactDir: options.artifactDir,
       dataDir: options.dataDir,
       port: 0,
-      desktop: { channelToken: frame.toString('hex', 0, 32) },
+      desktop: {
+        channelToken: frame.toString('hex', 0, 32),
+        ...(process.env['FACTORY_DESKTOP_SMOKE_READY_FILE']
+          ? { readyFile: process.env['FACTORY_DESKTOP_SMOKE_READY_FILE'] }
+          : {}),
+      },
       management: {
         publicOrigin: desktopOrigin,
         loadVaultKey: () => frame.subarray(32),

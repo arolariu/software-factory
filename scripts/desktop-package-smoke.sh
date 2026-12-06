@@ -46,8 +46,22 @@ esac
 
 evidence=${FACTORY_DESKTOP_SMOKE_EVIDENCE:-"$repo/desktop-smoke-$target.json"}
 mkdir -p -- "$(dirname -- "$evidence")"
+evidence_tool="$repo/scripts/desktop-smoke-evidence.mjs"
+provenance_args=(
+  --target "$target"
+  --package "$package"
+)
+if [[ -n $prior ]]; then
+  provenance_args+=(--prior "$prior")
+fi
+node "$evidence_tool" preflight "${provenance_args[@]}" ||
+  fail 'Package provenance is invalid'
 bash "scripts/desktop-smoke-$platform.sh" \
   "$target" "$package" "$prior" "$evidence"
 [[ -s $evidence ]] || fail 'Native smoke did not create machine-readable evidence'
+node "$evidence_tool" verify \
+  "${provenance_args[@]}" \
+  --evidence "$evidence" ||
+  fail 'Native smoke evidence is invalid'
 printf 'Desktop package smoke passed for %s; evidence: %s\n' \
   "$target" "$evidence"

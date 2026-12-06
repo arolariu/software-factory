@@ -179,11 +179,16 @@ fn node_command(options: &GuardianOptions) -> std::process::Command {
         .current_dir(&options.stage)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(
+            if env::var_os("FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS").is_some() {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            },
+        )
         .env_remove("NODE_OPTIONS")
         .env_remove("NODE_PATH")
-        .env_remove("NODE_TLS_REJECT_UNAUTHORIZED")
-        .env_remove("FACTORY_DESKTOP_SMOKE_READY_FILE");
+        .env_remove("NODE_TLS_REJECT_UNAUTHORIZED");
     command
 }
 

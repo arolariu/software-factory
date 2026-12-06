@@ -1,4 +1,11 @@
-import { statSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fsyncSync,
+  openSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import type SQLite from 'better-sqlite3';
@@ -26,6 +33,54 @@ export interface BuildAppOptions {
   portal?: PortalOptions;
   management?: ManagementRoutes;
   allowRequest?: (request: FastifyRequest) => boolean;
+  desktopReadyFile?: string;
+}
+
+function recordDesktopReady(file: string, body: unknown): void {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new ApiFailure('INVALID_REQUEST');
+  }
+  const values = body as Record<string, unknown>;
+  if (
+    Object.keys(values).sort().join('\0') !== 'marker\0origin'
+    || values['marker'] !== 'factory-dom-ready'
+    || typeof values['origin'] !== 'string'
+  ) {
+    throw new ApiFailure('INVALID_REQUEST');
+  }
+  let origin: URL;
+  try {
+    origin = new URL(values['origin']);
+  } catch {
+    throw new ApiFailure('INVALID_REQUEST');
+  }
+  if (
+    origin.protocol !== 'http:'
+    || origin.hostname !== '127.0.0.1'
+    || !/^[1-9][0-9]*$/.test(origin.port)
+    || Number(origin.port) > 65535
+    || origin.username
+    || origin.password
+    || origin.pathname !== '/'
+    || origin.search
+    || origin.hash
+  ) {
+    throw new ApiFailure('INVALID_REQUEST');
+  }
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(
+      file,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+      0o600,
+    );
+    writeFileSync(descriptor, `${origin.href}\n`);
+    fsyncSync(descriptor);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
@@ -65,6 +120,16 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     reply.header('Cache-Control', 'no-store');
     return options.build;
   });
+  if (options.desktopReadyFile) {
+    app.post('/__factory_desktop_ready', async (request, reply) => {
+      try {
+        recordDesktopReady(options.desktopReadyFile!, request.body);
+        return reply.code(204).send();
+      } catch (error) {
+        return sendProblem(error, request, reply);
+      }
+    });
+  }
   registerPortalRoutes(app, options.portal, options.portal ? undefined : options.management?.setup.preSession);
   if (options.management) registerManagementRoutes(app, options.management, options.portal?.modules.identity);
   app.setNotFoundHandler((request, reply) => {

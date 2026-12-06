@@ -54,11 +54,16 @@ impl Sidecar {
             .current_dir(runtime.stage())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(
+                if std::env::var_os("FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS").is_some() {
+                    Stdio::inherit()
+                } else {
+                    Stdio::null()
+                },
+            )
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
-            .env_remove("NODE_TLS_REJECT_UNAUTHORIZED")
-            .env_remove("FACTORY_DESKTOP_SMOKE_READY_FILE");
+            .env_remove("NODE_TLS_REJECT_UNAUTHORIZED");
         if let Some(client_id) = github_client_id {
             command.arg(client_id);
         }

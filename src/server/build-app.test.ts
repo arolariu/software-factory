@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,6 +78,33 @@ describe('Fastify foundation', () => {
     expect(asset.statusCode).toBe(200);
     expect(asset.headers['cache-control']).toContain('immutable');
     expect((await server.inject('/api/build')).json()).toEqual(build);
+  });
+
+  it('records readiness only from the mounted portal marker and safe loopback origin', async () => {
+    const marker = join(directory, 'factory-dom-ready');
+    app = await buildApp({
+      db,
+      staticRoot: directory,
+      build,
+      desktopReadyFile: marker,
+    });
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/__factory_desktop_ready',
+      payload: { marker: 'factory-dom-ready', origin: 'https://example.test/' },
+    });
+    expect([invalid.statusCode, existsSync(marker)]).toEqual([400, false]);
+
+    const ready = await app.inject({
+      method: 'POST',
+      url: '/__factory_desktop_ready',
+      payload: {
+        marker: 'factory-dom-ready',
+        origin: 'http://127.0.0.1:43123/',
+      },
+    });
+    expect(ready.statusCode).toBe(204);
+    expect(readFileSync(marker, 'utf8')).toBe('http://127.0.0.1:43123/\n');
   });
 
   it('refuses to serve if the portal entry is not a file', async () => {

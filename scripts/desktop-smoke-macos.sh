@@ -65,6 +65,9 @@ mkdir -p -- "$install" "$profile/home" "$upgrade_profile/home" "$mount"
 started_at=$(node -e 'process.stdout.write(new Date().toISOString())')
 started_ms=$(node -e 'process.stdout.write(String(Date.now()))')
 launched_pids=()
+observed_processes="$smoke/processes.tsv"
+observed_ports=()
+post_close_relaunch_acquired=false
 mounted=false
 app=
 runtime=
@@ -81,17 +84,44 @@ original_default=$(
     sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//'
 )
 
+process_identity() {
+  local pid=$1 start executable
+  start=$(ps -o lstart= -p "$pid" 2>/dev/null | sed 's/^[[:space:]]*//')
+  executable=$(ps -o comm= -p "$pid" 2>/dev/null | sed 's/^[[:space:]]*//')
+  [[ -n $start && -n $executable ]] || return 1
+  printf '%s\t%s\t%s\n' "$pid" "$start" "$executable"
+}
+
+process_identity_matches() {
+  local pid=$1 expected=$2
+  [[ $(process_identity "$pid" 2>/dev/null || true) == "$expected" ]]
+}
+
+stop_process_identity() {
+  local identity=$1 pid start executable
+  IFS=$'\t' read -r pid start executable <<< "$identity"
+  if process_identity_matches "$pid" "$identity"; then
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+}
+
+cleanup_process_tree() {
+  local label=$1 row_label role pid start executable identity
+  while IFS=$'\t' read -r row_label role pid start executable; do
+    [[ $row_label == "$label" ]] || continue
+    identity=$(printf '%s\t%s\t%s' "$pid" "$start" "$executable")
+    stop_process_identity "$identity"
+  done < "$observed_processes"
+}
+
 cleanup() {
-  local status=$? pid
+  local status=$? label
   trap - EXIT
-  for pid in "${launched_pids[@]}"; do
-    if kill -0 "$pid" 2>/dev/null; then
-      while IFS= read -r descendant; do
-        [[ -z $descendant ]] || kill -KILL "$descendant" 2>/dev/null || true
-      done < <(descendants_of "$pid" | sort -nr)
-      kill -KILL "$pid" 2>/dev/null || true
-    fi
-  done
+  if [[ -s $observed_processes ]]; then
+    while IFS= read -r label; do
+      cleanup_process_tree "$label"
+    done < <(cut -f1 "$observed_processes" | sort -u)
+  fi
   [[ $mounted != true ]] || hdiutil detach "$mount" -force >/dev/null 2>&1 || true
   if ((${#original_keychains[@]})); then
     security list-keychains -d user -s "${original_keychains[@]}" \
@@ -174,6 +204,55 @@ descendants_of() {
 
 process_name() {
   ps -o comm= -p "$1" | awk -F/ '{print $NF}' | tr -d ' '
+}
+
+process_role() {
+  local executable=$1 name
+  name=$(basename -- "$executable" | tr '[:upper:]' '[:lower:]')
+  case "$name" in
+    software-factory) printf 'app\n' ;;
+    factory-desktop-guardian) printf 'guardian\n' ;;
+    node) printf 'node\n' ;;
+    *webkit*webprocess*|*webview*) printf 'webview\n' ;;
+    *) printf 'descendant\n' ;;
+  esac
+}
+
+record_process_tree() {
+  local label=$1 root=$2 pid identity start executable role key
+  for pid in "$root" $(descendants_of "$root"); do
+    identity=$(process_identity "$pid" 2>/dev/null || true)
+    [[ -n $identity ]] || continue
+    IFS=$'\t' read -r pid start executable <<< "$identity"
+    role=$(process_role "$executable")
+    key=$(printf '%s\t%s\t%s\t%s\t%s' \
+      "$label" "$role" "$pid" "$start" "$executable")
+    grep -Fqx "$key" "$observed_processes" 2>/dev/null ||
+      printf '%s\n' "$key" >> "$observed_processes"
+  done
+}
+
+wait_process_identity_dead() {
+  local identity=$1 label=$2 pid start executable
+  IFS=$'\t' read -r pid start executable <<< "$identity"
+  local deadline=$((SECONDS + 15))
+  while process_identity_matches "$pid" "$identity" &&
+    (( SECONDS < deadline )); do
+    sleep 0.1
+  done
+  process_identity_matches "$pid" "$identity" &&
+    fail "$label survived shutdown"
+  return 0
+}
+
+wait_launch_dead() {
+  local label=$1 row_label role pid start executable
+  while IFS=$'\t' read -r row_label role pid start executable; do
+    [[ $row_label == "$label" ]] || continue
+    wait_process_identity_dead \
+      "$(printf '%s\t%s\t%s' "$pid" "$start" "$executable")" \
+      "$label $role"
+  done < "$observed_processes"
 }
 
 named_descendants() {
@@ -270,7 +349,8 @@ window_visible() {
 wait_ready() {
   local pid=$1 label=$2 deadline=$((SECONDS + 30))
   while (( SECONDS < deadline )); do
-    kill -0 "$pid" 2>/dev/null || fail "$label exited before readiness"
+    process_identity_matches "$pid" "$app_identity" ||
+      fail "$label exited or was replaced before readiness"
     guardian_pid=$(one_process "$pid" 'factory-desktop-guardian' 2>/dev/null || true)
     node_pid=$(one_process "$pid" 'node' 2>/dev/null || true)
     if [[ -n $guardian_pid && -n $node_pid ]] &&
@@ -278,6 +358,8 @@ wait_ready() {
       sidecar_port=$(one_port "$node_pid" 2>/dev/null) &&
       window_visible; then
       origin="http://127.0.0.1:$proxy_port"
+      record_process_tree "$label" "$pid"
+      observed_ports+=("$proxy_port" "$sidecar_port")
       return
     fi
     sleep 0.2
@@ -293,19 +375,18 @@ launch_app() {
     TMPDIR="$smoke/$label-temp" \
     FACTORY_DESKTOP_SMOKE_DATA_DIR="$selected_profile/data" \
     FACTORY_DESKTOP_SMOKE_READY_FILE="$marker" \
+    FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
     "$app" >"$smoke/$label-app.log" 2>&1 &
   app_pid=$!
   launched_pids+=("$app_pid")
+  app_identity=$(process_identity "$app_pid")
+  [[ -n $app_identity ]] ||
+    fail "$label did not expose a stable process identity"
+  record_process_tree "$label" "$app_pid"
+  current_launch_label=$label
   wait_ready "$app_pid" "$label"
-  if [[ $label != upgrade-prior && ! -s $marker ]]; then
-    fail "$label did not report the completed native page load"
-  fi
-}
-
-wait_dead() {
-  local pid=$1 label=$2 deadline=$((SECONDS + 15))
-  while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 0.1; done
-  kill -0 "$pid" 2>/dev/null && fail "$label survived shutdown"
+  [[ -s $marker ]] ||
+    fail "$label did not report the mounted portal DOM marker"
 }
 
 scan_evidence_logs() {
@@ -358,15 +439,10 @@ assert_port_gone() {
 }
 
 normal_close() {
-  local descendant
-  local owned=("$app_pid" "$guardian_pid" "$node_pid")
-  while IFS= read -r descendant; do
-    [[ -z $descendant ]] || owned+=("$descendant")
-  done < <(descendants_of "$app_pid")
   osascript -e \
     'tell application id "dev.arolariu.softwarefactory" to quit' \
     >/dev/null || fail 'Could not request a normal native close'
-  for descendant in "${owned[@]}"; do wait_dead "$descendant" 'Native child'; done
+  wait_launch_dead "$current_launch_label"
   assert_port_gone "$proxy_port"
   assert_port_gone "$sidecar_port"
 }
@@ -460,6 +536,12 @@ initial_guardian_pid=$guardian_pid
 initial_node_pid=$node_pid
 initial_proxy_port=$proxy_port
 initial_sidecar_port=$sidecar_port
+initial_ready_origin=$origin
+initial_dom_ready_marker=false
+[[ $(tr -d '\r\n' < "$ready_marker") == "$initial_ready_origin/" ]] &&
+  initial_dom_ready_marker=true
+[[ $initial_dom_ready_marker == true ]] ||
+  fail 'Mounted macOS portal DOM readiness marker was not observed'
 ordinary_status=$(curl -sS -o /dev/null -w '%{http_code}' "$origin/healthz")
 direct_status=$(curl -sS -o /dev/null -w '%{http_code}' \
   "http://127.0.0.1:$sidecar_port/healthz")
@@ -470,33 +552,39 @@ second_marker="$smoke/second-ready"
 HOME="$profile/home" \
   FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$second_marker" \
+  FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
   "$app" >"$smoke/second-app.log" 2>&1 &
 second_pid=$!
 launched_pids+=("$second_pid")
+second_identity=$(process_identity "$second_pid")
+[[ -n $second_identity ]] ||
+  fail 'Second launch did not expose a stable process identity'
+record_process_tree second "$second_pid"
 sleep 3
-[[ ! -e $second_marker && -z $(named_descendants "$second_pid" node) ]] ||
+[[ ! -e $second_marker ]] ||
   fail 'Second macOS launch acquired the active instance'
-kill "$second_pid" 2>/dev/null || true
-wait_dead "$second_pid" 'Rejected second macOS launch'
+if process_identity_matches "$second_pid" "$second_identity"; then
+  [[ -z $(named_descendants "$second_pid" node) ]] ||
+    fail 'Second macOS launch created a Node child'
+  record_process_tree second "$second_pid"
+fi
+stop_process_identity "$second_identity"
+wait_process_identity_dead "$second_identity" 'Rejected second macOS launch'
 
 normal_close
 persisted_database=$(database_path "$profile")
 insert_persistence_marker "$profile"
 
 launch_app restart "$profile"
+post_close_relaunch_acquired=true
 assert_persistence_marker "$profile" "$persisted_database"
-forced_guardian=$guardian_pid
-forced_node=$node_pid
-forced_descendants=$(descendants_of "$app_pid")
-kill -KILL "$app_pid"
-wait_dead "$app_pid" 'Force-stopped native application'
-wait_dead "$forced_guardian" 'Factory guardian after forced native exit'
-wait_dead "$forced_node" 'Packaged Node after forced native exit'
-for forced_pid in $forced_descendants; do wait_dead "$forced_pid" 'Forced child'; done
+stop_process_identity "$app_identity"
+wait_launch_dead "$current_launch_label"
 assert_port_gone "$proxy_port"
 assert_port_gone "$sidecar_port"
 
 launch_app recovery "$profile"
+post_close_relaunch_acquired=true
 assert_persistence_marker "$profile" "$persisted_database"
 normal_close
 
@@ -509,19 +597,29 @@ missing_marker="$smoke/missing-key-ready"
 HOME="$profile/home" \
   FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$missing_marker" \
+  FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
   "$app" >"$smoke/missing-key-app.log" 2>&1 &
 failed_pid=$!
 launched_pids+=("$failed_pid")
+failed_identity=$(process_identity "$failed_pid")
+[[ -n $failed_identity ]] ||
+  fail 'Missing-key launch did not expose a stable process identity'
+record_process_tree missing-key "$failed_pid"
 sleep 4
-[[ ! -e $missing_marker && -z $(named_descendants "$failed_pid" node) ]] ||
+[[ ! -e $missing_marker ]] ||
   fail 'Missing Keychain key did not fail closed'
+if process_identity_matches "$failed_pid" "$failed_identity"; then
+  [[ -z $(named_descendants "$failed_pid" node) ]] ||
+    fail 'Missing Keychain key started a Node child'
+  record_process_tree missing-key "$failed_pid"
+fi
 if key_store_entry "$profile" 2>/dev/null; then
   fail 'Missing Keychain key was silently replaced'
 fi
 [[ $(digest "$vault") == "$vault_digest_before" ]] ||
   fail 'Missing-key launch mutated the macOS vault'
-kill "$failed_pid" 2>/dev/null || true
-wait_dead "$failed_pid" 'Fail-closed macOS launch'
+stop_process_identity "$failed_identity"
+wait_process_identity_dead "$failed_identity" 'Fail-closed macOS launch'
 
 upgrade_status=not-applicable
 if [[ -n $prior ]]; then
@@ -546,37 +644,101 @@ clear_key_store_entry "$upgrade_profile" 2>/dev/null || true
 rm -rf -- "$install/Software Factory.app"
 [[ ! -e $install/'Software Factory.app' ]] ||
   fail 'macOS uninstall left the application'
+installed_files_absent=true
+
+measured_listeners() {
+  local port total=0
+  while IFS= read -r port; do
+    [[ -n $port ]] || continue
+    if lsof -nP -iTCP:"$port" -sTCP:LISTEN \
+      -t 2>/dev/null | grep -q .; then
+      total=$((total + 1))
+    fi
+  done < <(printf '%s\n' "${observed_ports[@]}" | sort -nu)
+  printf '%s\n' "$total"
+}
+
+measured_orphans() {
+  local total=0 row_label role pid start executable
+  while IFS=$'\t' read -r row_label role pid start executable; do
+    if process_identity_matches "$pid" \
+      "$(printf '%s\t%s\t%s' "$pid" "$start" "$executable")"; then
+      total=$((total + 1))
+    fi
+  done < <(awk -F '\t' '!seen[$3 SUBSEP $4 SUBSEP $5]++' \
+    "$observed_processes")
+  printf '%s\n' "$total"
+}
+
+cleanup_listeners=$(measured_listeners)
+cleanup_orphans=$(measured_orphans)
+if [[ $post_close_relaunch_acquired == true ]]; then
+  cleanup_active_locks=0
+else
+  cleanup_active_locks=1
+fi
 
 finished_at=$(node -e 'process.stdout.write(new Date().toISOString())')
 finished_ms=$(node -e 'process.stdout.write(String(Date.now()))')
 elapsed_ms=$((finished_ms - started_ms))
 node --input-type=module - \
-  "$evidence" "$target" "$package_sha256" "$prior_sha256" "$package_name" \
+  "$evidence" "$target" "$package" "$prior" "$observed_processes" \
   "$started_at" "$finished_at" "$elapsed_ms" \
   "$initial_app_pid" "$initial_guardian_pid" "$initial_node_pid" \
-  "$initial_proxy_port" "$initial_sidecar_port" "$ordinary_status" \
-  "$direct_status" "$upgrade_status" <<'NODE'
-import { writeFileSync } from 'node:fs';
+  "$initial_proxy_port" "$initial_sidecar_port" "$initial_ready_origin/" \
+  "$initial_dom_ready_marker" "$ordinary_status" "$direct_status" \
+  "$upgrade_status" "$cleanup_listeners" "$cleanup_orphans" \
+  "$cleanup_active_locks" "$post_close_relaunch_acquired" \
+  "$installed_files_absent" <<'NODE'
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 const [
-  output, target, packageSha256, priorSha256, packageName,
+  output, target, packagePath, priorPath, processPath,
   startedAt, finishedAt, elapsed,
   appPid, guardianPid, nodePid, proxyPort, sidecarPort,
-  ordinaryStatus, directStatus, upgradeStatus,
+  readyOrigin, domReadyMarker, ordinaryStatus, directStatus,
+  upgradeStatus, cleanupListeners, cleanupOrphans,
+  cleanupActiveLocks, postCloseRelaunchAcquired,
+  installedFilesAbsent,
 ] = process.argv.slice(2);
+const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const buildPath = (packageFile) => path.join(path.dirname(packageFile), 'build-evidence.json');
+const packageBuild = JSON.parse(readFileSync(buildPath(packagePath), 'utf8'));
+const processes = readFileSync(processPath, 'utf8')
+  .trim().split(/\r?\n/).filter(Boolean)
+  .map((line) => {
+    const [label, role, pid, startIdentity, executable] = line.split('\t');
+    return { label, role, pid: Number(pid), startIdentity, executable };
+  });
+const initial = processes.filter((row) => row.label === 'current');
+const countRole = (role) => initial.filter((row) => row.role === role).length;
 const evidence = {
-  schemaVersion: 1,
+  schemaVersion: 2,
+  kind: 'desktop-smoke',
   target,
   mode: 'production',
-  package: { name: packageName, sha256: packageSha256 },
-  packageSha256,
-  priorSha256: priorSha256 || null,
+  package: { name: path.basename(packagePath), sha256: digest(packagePath) },
+  priorPackage: priorPath ? {
+    name: path.basename(priorPath),
+    sha256: digest(priorPath),
+  } : null,
   startedAt,
   finishedAt,
   elapsedMs: Number(elapsed),
+  provenance: {
+    script: 'desktop-smoke-macos.sh',
+    revision: packageBuild.revision,
+    buildEvidenceSha256: digest(buildPath(packagePath)),
+    priorBuildEvidenceSha256: priorPath ? digest(buildPath(priorPath)) : null,
+    msi: null,
+    priorMsi: null,
+  },
+  processes,
   cases: {
-    clean_install: 'pass',
-    exact_package_digest: 'pass',
-    exact_installed_resources: 'pass',
+    clean_install: { status: 'pass' },
+    exact_package_digest: { status: 'pass', sha256: digest(packagePath) },
+    exact_installed_resources: { status: 'pass' },
     first_launch: {
       status: 'pass',
       appPid: Number(appPid),
@@ -584,10 +746,13 @@ const evidence = {
       nodePid: Number(nodePid),
       proxyPort: Number(proxyPort),
       sidecarPort: Number(sidecarPort),
-      keychain: 'isolated',
-      architecture: 'arm64',
+      webviewProcesses: countRole('webview'),
     },
-    native_webview_fastify_portal: 'pass',
+    native_webview_fastify_portal: {
+      status: 'pass',
+      domReadyMarker: domReadyMarker === 'true',
+      readyOrigin,
+    },
     ordinary_browser_rejection: {
       status: 'pass',
       httpStatus: Number(ordinaryStatus),
@@ -596,12 +761,23 @@ const evidence = {
       status: 'pass',
       httpStatus: Number(directStatus),
     },
-    process_hierarchy: { status: 'pass', guardians: 1, nodes: 1 },
-    second_launch_rejection: 'pass',
-    normal_close: 'pass',
-    forced_native_exit: 'pass',
-    cleanup: { status: 'pass', listeners: 0, orphans: 0, activeLocks: 0 },
-    restart_persistence: 'pass',
+    process_hierarchy: {
+      status: 'pass',
+      guardians: countRole('guardian'),
+      nodes: countRole('node'),
+      webviews: countRole('webview'),
+    },
+    second_launch_rejection: { status: 'pass' },
+    normal_close: { status: 'pass' },
+    forced_native_exit: { status: 'pass' },
+    cleanup: {
+      status: 'pass',
+      listeners: Number(cleanupListeners),
+      orphans: Number(cleanupOrphans),
+      activeLocks: Number(cleanupActiveLocks),
+      postCloseRelaunchAcquired: postCloseRelaunchAcquired === 'true',
+    },
+    restart_persistence: { status: 'pass' },
     missing_key_fail_closed: {
       status: 'pass',
       keyRecreated: false,
@@ -610,8 +786,15 @@ const evidence = {
     upgrade: {
       status: upgradeStatus,
       applicable: upgradeStatus !== 'not-applicable',
+      priorProductCode: null,
+      priorRemoved: priorPath ? true : null,
     },
-    uninstall: 'pass',
+    uninstall: {
+      status: 'pass',
+      filesAbsent: installedFilesAbsent === 'true',
+      registrationAbsent: null,
+      productCode: null,
+    },
   },
 };
 writeFileSync(output, `${JSON.stringify(evidence, null, 2)}\n`);

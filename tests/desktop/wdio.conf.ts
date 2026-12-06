@@ -1,5 +1,17 @@
-import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  rmdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { TauriCapabilities, TauriServiceOptions } from '@wdio/tauri-service';
 
@@ -15,10 +27,52 @@ if (!existsSync(app) || !statSync(app).isFile()) {
   throw new Error('FACTORY_DESKTOP_APP must name an installed desktop executable');
 }
 
+function validate_e2e_profile(value: string): string {
+  if (
+    value === '.'
+    || value === '..'
+    || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)
+  ) {
+    throw new Error(
+      'FACTORY_DESKTOP_E2E_PROFILE must be a profile name, not a path',
+    );
+  }
+  return value;
+}
+
+const e2eTaskParent = resolve(repo, '.desktop-e2e-tasks');
+mkdirSync(e2eTaskParent, { recursive: true, mode: 0o700 });
+const e2eTaskRoot = mkdtempSync(resolve(e2eTaskParent, 'run-'));
 const profile = resolve(
-  repo,
-  process.env['FACTORY_DESKTOP_E2E_PROFILE'] ?? '.desktop-e2e-profile',
+  e2eTaskRoot,
+  validate_e2e_profile(process.env['FACTORY_DESKTOP_E2E_PROFILE'] ?? 'profile'),
 );
+const profileOwnerMarker = resolve(profile, '.factory-desktop-e2e-owner');
+const profileOwner = randomUUID();
+
+function owned_profile(): string {
+  const metadata = lstatSync(profile);
+  if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+    throw new Error('E2E profile is not an owned directory');
+  }
+  const root = realpathSync(e2eTaskRoot);
+  const owned = realpathSync(profile);
+  const child = relative(root, owned);
+  if (!child || child === '..' || child.startsWith(`..${sep}`) || isAbsolute(child)) {
+    throw new Error('E2E profile escaped its temporary task root');
+  }
+  if (readFileSync(profileOwnerMarker, 'utf8') !== profileOwner) {
+    throw new Error('E2E profile ownership marker does not match');
+  }
+  return owned;
+}
+
+function remove_owned_profile() {
+  if (existsSync(profile)) {
+    rmSync(owned_profile(), { force: true, recursive: true });
+  }
+  if (existsSync(e2eTaskRoot)) rmdirSync(e2eTaskRoot);
+}
 const appEnvironment: Record<string, string> = {
   FACTORY_DESKTOP_SMOKE_DATA_DIR: resolve(profile, 'data'),
   TEMP: resolve(profile, 'temp'),
@@ -72,7 +126,11 @@ export const config: WebdriverIO.Config = {
     timeout: 90_000,
   },
   onPrepare() {
-    rmSync(profile, { force: true, recursive: true });
+    mkdirSync(profile, { mode: 0o700 });
+    writeFileSync(profileOwnerMarker, profileOwner, {
+      flag: 'wx',
+      mode: 0o600,
+    });
     for (const directory of Object.values(appEnvironment)) {
       mkdirSync(directory, { recursive: true });
     }
@@ -82,6 +140,6 @@ export const config: WebdriverIO.Config = {
     });
   },
   onComplete() {
-    rmSync(profile, { force: true, recursive: true });
+    remove_owned_profile();
   },
 };

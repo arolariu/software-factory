@@ -140,7 +140,6 @@ fn start_shell<R: tauri::Runtime>(
     let origin = binding.origin.clone();
     let navigation_origin = origin.clone();
     let new_window_origin = origin.clone();
-    let readiness_origin = origin.clone();
     let window_builder =
         WebviewWindowBuilder::new(app, "main", WebviewUrl::External("about:blank".parse()?))
             .title("Software Factory")
@@ -157,25 +156,6 @@ fn start_shell<R: tauri::Runtime>(
                     open_external(&url);
                 }
                 NewWindowResponse::Deny
-            })
-            .on_page_load(move |_, payload| {
-                use tauri::webview::PageLoadEvent;
-
-                if payload.event() == PageLoadEvent::Finished
-                    && readiness_origin.allows_navigation(payload.url())
-                    && let Some(marker) = std::env::var_os("FACTORY_DESKTOP_SMOKE_READY_FILE")
-                {
-                    use std::io::Write as _;
-
-                    if let Ok(mut file) = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(marker)
-                    {
-                        let _ = writeln!(file, "{}", readiness_origin.as_url());
-                        let _ = file.sync_all();
-                    }
-                }
             });
     let window = window_builder.build()?;
     window.set_cookie(binding.proof)?;

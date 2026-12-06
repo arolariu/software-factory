@@ -138,9 +138,15 @@ IFS='|' read -r \
   bundle node_platform node_arch guardian <<< "$selected"
 msi_product_code=null
 msi_package_code=null
+msi_upgrade_code=null
 if [[ $bundle == msi ]]; then
-  msi_product_code=$(node "$manifest_tool" msi-product-code --revision "$revision")
-  msi_package_code=$(node "$manifest_tool" msi-package-code --revision "$revision")
+  msi_product_code=$(
+    node "$manifest_tool" msi-product-code --revision "$revision" --mode "$mode"
+  )
+  msi_package_code=$(
+    node "$manifest_tool" msi-package-code --revision "$revision" --mode "$mode"
+  )
+  msi_upgrade_code=$(node "$manifest_tool" msi-upgrade-code --mode "$mode")
 fi
 
 case "$target:$(uname -s):$(uname -m)" in
@@ -390,18 +396,23 @@ if [[ $bundle == msi ]]; then
     --root "$resources" \
     --output "$build/src-tauri/app/windows/msi-resources.wxs"
   generated_windows_config="$build/src-tauri/app/tauri.windows.resources.conf.json"
-  cat > "$generated_windows_config" <<'JSON'
-{
-  "bundle": {
-    "windows": {
-      "wix": {
-        "fragmentPaths": ["./windows/msi-resources.wxs"],
-        "componentGroupRefs": ["FactoryDesktopResources"]
-      }
-    }
-  }
-}
-JSON
+  node --input-type=module - \
+    "$generated_windows_config" \
+    "$msi_upgrade_code" <<'NODE'
+import { writeFileSync } from 'node:fs';
+const [output, upgradeCode] = process.argv.slice(2);
+writeFileSync(output, `${JSON.stringify({
+  bundle: {
+    windows: {
+      wix: {
+        upgradeCode,
+        fragmentPaths: ['./windows/msi-resources.wxs'],
+        componentGroupRefs: ['FactoryDesktopResources'],
+      },
+    },
+  },
+}, null, 2)}\n`);
+NODE
 fi
 
 case "$bundle" in
@@ -531,6 +542,7 @@ node --input-type=module - \
   "$copilot_package" \
   "$msi_product_code" \
   "$msi_package_code" \
+  "$msi_upgrade_code" \
   "$resources/runtime-manifest.json" \
   "$resources/resources.sha256" \
   "$resources_fingerprint" <<'NODE'
@@ -551,6 +563,7 @@ const [
   copilotPackage,
   msiProductCode,
   msiPackageCode,
+  msiUpgradeCode,
   runtimeManifestPath,
   resourcesSha256Path,
   resourcesFingerprint,
@@ -580,6 +593,7 @@ const evidence = {
     copilotPackage,
     msiProductCode: msiProductCode === 'null' ? null : msiProductCode,
     msiPackageCode: msiPackageCode === 'null' ? null : msiPackageCode,
+    msiUpgradeCode: msiUpgradeCode === 'null' ? null : msiUpgradeCode,
     manifest: runtimeManifest,
   },
   package: {

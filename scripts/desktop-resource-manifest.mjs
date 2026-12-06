@@ -1157,31 +1157,6 @@ function scanSecrets(root, tree) {
     return benignCredentialValues.has(value.toLowerCase())
       || benignCredentialPatterns.some((pattern) => pattern.test(value));
   };
-  const isCredentialMetadata = (value) => (
-    /^(?:ArrayBuffer|Boolean|BufferSource|Number|Object|String)$/.test(value)
-    || /^(?:non-empty string|any reachable client can connect|the credential store directory|validation time counts against this lifetime)$/.test(value)
-    || /^A token from the input\.$/.test(value)
-    || /^return FALSE when not a match$/.test(value)
-    || /^the credential store directory and the entry identifier within it\./.test(value)
-    || /^(?:Authentication from (?:an API key credential|a GitHub token|the environment)|The request completed with a token-backed OAuth provider)\.$/.test(value)
-  );
-  const isNativeDiagnostic = (value) => {
-    const words = value.split(' ');
-    return (
-      /^[a-z]+ to [a-z]+ [a-z]+$/.test(value)
-      || /^[^A-Za-z0-9_$]{2,}[a-z]$/.test(value)
-      || (
-        words.length >= 6
-        && words.every((word) => /^[a-z]+$/.test(word))
-        && words.some((word) => word === 'can' || word === 'the')
-      )
-    );
-  };
-  const isNativeFormatSpecifier = (value) => (
-    /^%(?:[-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[A-Za-z%]$/.test(
-      value,
-    )
-  );
   const normalizeCredentialField = (name) => name
     .replaceAll(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replaceAll(/[^a-z0-9]+/gi, '_')
@@ -1668,9 +1643,6 @@ function scanSecrets(root, tree) {
     if (isBenignCredential(value)) {
       return { found: true, candidates: [] };
     }
-    if (isCredentialMetadata(value)) {
-      return { found: true, candidates: [] };
-    }
     if (depth >= 4) {
       return {
         found: true,
@@ -1761,6 +1733,7 @@ function scanSecrets(root, tree) {
     const lineStart = Math.max(
       text.lastIndexOf('\n', index - 1),
       text.lastIndexOf('\r', index - 1),
+      text.lastIndexOf('\0', index - 1),
     ) + 1;
     let quote = '';
     let escaped = false;
@@ -2068,7 +2041,7 @@ function scanSecrets(root, tree) {
       ...shellDefaults.candidates,
     ];
   };
-  const scanText = (text, relative, encoding, native) => {
+  const scanText = (text, relative, encoding) => {
     if (credentialPatterns.some((pattern) => pattern.test(text))) {
       fail(`credential-like content in ${relative}`);
     }
@@ -2076,21 +2049,15 @@ function scanSecrets(root, tree) {
       const value = stripCredentialQuotes(candidate.value).trim();
       if (
         !value.includes('\ufffd')
+        && !/[\u0000-\u001f\u007f-\u009f]/.test(value)
         && (
           encoding === 'latin1'
             ? value.length
             : encoding === 'utf16'
               ? Buffer.byteLength(value, 'utf16le')
               : Buffer.byteLength(value, 'utf8')
-        ) >= 3
+        ) > 0
         && !isBenignCredential(value)
-        && !(
-          native
-          && (
-            isNativeFormatSpecifier(value)
-            || (!candidate.quoted && isNativeDiagnostic(value))
-          )
-        )
       ) {
         fail(`credential-like content in ${relative} (field ${candidate.fieldName})`);
       }
@@ -2103,7 +2070,6 @@ function scanSecrets(root, tree) {
   for (const file of tree.files) {
     const bytes = readFileSync(file.full);
     const relative = normalized(file.relative);
-    const native = architectureOf(bytes) !== null;
     const representations = new Map([
       [bytes.toString('utf8'), 'utf8'],
       [bytes.toString('latin1'), 'latin1'],
@@ -2115,7 +2081,7 @@ function scanSecrets(root, tree) {
       }
     }
     for (const [text, encoding] of representations) {
-      scanText(text, relative, encoding, native);
+      scanText(text, relative, encoding);
     }
   }
 }
@@ -2648,13 +2614,20 @@ function selectTarget(options) {
   process.stdout.write(canonicalJson({ ...row, ...definition, copilotExecutables: undefined }));
 }
 
+function assertMsiMode(mode) {
+  if (mode !== 'production' && mode !== 'e2e') {
+    fail('mode must be production or e2e');
+  }
+}
+
 function msiCode(options, purpose) {
-  assertOnlyOptions(options, new Set(['revision']), ['revision']);
+  assertOnlyOptions(options, new Set(['revision', 'mode']), ['revision', 'mode']);
   if (!revisionPattern.test(options.revision)) {
     fail('revision must be a full Git SHA-1');
   }
+  assertMsiMode(options.mode);
   const digest = createHash('sha1')
-    .update(`Software Factory desktop MSI ${purpose}\0${options.revision}`)
+    .update(`Software Factory desktop MSI ${purpose}\0${options.mode}\0${options.revision}`)
     .digest();
   const bytes = Buffer.from(digest.subarray(0, 16));
   bytes[6] = (bytes[6] & 0x0f) | 0x50;
@@ -2671,6 +2644,19 @@ function msiProductCode(options) {
 
 function msiPackageCode(options) {
   msiCode(options, 'package');
+}
+
+function msiUpgradeCode(options) {
+  assertOnlyOptions(options, new Set(['mode']), ['mode']);
+  assertMsiMode(options.mode);
+  process.stdout.write(
+    options.mode === 'production'
+      ? 'd170233e-c048-5c19-9bc4-8fe8196b1eb9\n'
+      : `${deterministicUuid(
+        'Software Factory desktop MSI upgrade',
+        options.mode,
+      )}\n`,
+  );
 }
 
 function xmlEscape(value) {
@@ -3533,6 +3519,8 @@ async function main() {
     msiProductCode(options);
   } else if (command === 'msi-package-code') {
     msiPackageCode(options);
+  } else if (command === 'msi-upgrade-code') {
+    msiUpgradeCode(options);
   } else if (command === 'wix-resources') {
     writeWixResources(options);
   } else if (command === 'normalize-mtimes') {
@@ -3566,7 +3554,7 @@ async function main() {
     selectTarget(options);
   } else {
     fail(
-      'Usage: desktop-resource-manifest.mjs <check|cleanup-output|collect-licenses|create|freeze-stage|msi-package-code|msi-product-code|normalize-bundle|normalize-msi-compound|normalize-mtimes|prepare-wix-template|publish-output|reserve-output|run-clean|stage-fingerprint|target|validate-icons|validate-targets|vendor-cargo|verify-stage|wix-resources> --...',
+      'Usage: desktop-resource-manifest.mjs <check|cleanup-output|collect-licenses|create|freeze-stage|msi-package-code|msi-product-code|msi-upgrade-code|normalize-bundle|normalize-msi-compound|normalize-mtimes|prepare-wix-template|publish-output|reserve-output|run-clean|stage-fingerprint|target|validate-icons|validate-targets|vendor-cargo|verify-stage|wix-resources> --...',
     );
   }
 }

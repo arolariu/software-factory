@@ -359,6 +359,12 @@ do
     fail "$smoke_script does not scan logs for 64-byte channel values"
   grep -Fq 'scan_known_key_material' "$smoke_script" ||
     fail "$smoke_script does not scan logs for known vault-key material"
+  grep -Fq 'process_identity' "$smoke_script" ||
+    fail "$smoke_script does not retain process start identities"
+  grep -Fq 'record_process_tree' "$smoke_script" ||
+    fail "$smoke_script does not retain observed process trees"
+  grep -Fq 'stop_process_identity' "$smoke_script" ||
+    fail "$smoke_script can kill an unvalidated reused process ID"
 done
 ! grep -Fq 'ps -o comm= -p' scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke uses the truncated Linux process comm field'
@@ -366,8 +372,188 @@ grep -Fq 'readlink -f -- "/proc/$1/exe"' scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke does not resolve native process names from /proc'
 grep -Fq 'installed_product_code=' scripts/desktop-smoke-windows.sh ||
   fail 'Windows smoke does not track the ProductCode of the installed MSI'
+grep -Fq 'ProtectedData' scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke does not explicitly decrypt the protected vault key for scanning'
+grep -Fq 'software-factory/desktop-vault/v1' scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke does not use the DPAPI vault-key entropy'
+grep -Fq 'RedirectStandardOutput' scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke does not capture native output'
+grep -Fq 'RedirectStandardError' scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke does not capture backend output'
+grep -Fq 'FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS' scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke does not enable native backend log capture'
+grep -Fq 'product_registration_absent' scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke does not verify uninstall registration removal'
+grep -Fq 'installed_files_absent' scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke does not verify installed file removal'
+if grep -Eq 'listeners: 0|orphans: 0|activeLocks: 0' \
+  scripts/desktop-smoke-{linux,windows,macos}.sh; then
+  fail 'native smoke emits hardcoded cleanup zeroes'
+fi
+grep -Fq 'desktop-smoke-evidence.mjs' scripts/desktop-package-smoke.sh ||
+  fail 'smoke dispatcher does not use the shared evidence validator'
+grep -Fq 'factory-dom-ready' src/web/main.ts ||
+  fail 'portal does not publish mounted readiness through the controlled origin'
+if grep -Fq '.on_page_load' src-tauri/app/src/main.rs; then
+  fail 'native app treats a generic page-load event as portal readiness'
+fi
+grep -Fq 'validate_e2e_profile' tests/desktop/wdio.conf.ts ||
+  fail 'E2E profile path is not explicitly validated'
+grep -Fq '.factory-desktop-e2e-owner' tests/desktop/wdio.conf.ts ||
+  fail 'E2E cleanup does not prove profile ownership'
 assert_accepts native-smoke-static \
   bash scripts/desktop-package-smoke.sh --static-check
+node --input-type=module - \
+  "$repo/scripts/desktop-smoke-evidence.mjs" \
+  "$target" <<'NODE'
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+const [modulePath, target] = process.argv.slice(2);
+const { validateSmokeEvidence } = await import(pathToFileURL(modulePath));
+const packageSha256 = 'a'.repeat(64);
+const buildEvidenceSha256 = 'b'.repeat(64);
+const windows = target === 'x86_64-pc-windows-msvc';
+const processRows = [
+  {
+    label: 'current',
+    role: 'app',
+    pid: 101,
+    startIdentity: 'start-101',
+    executable: windows ? 'C:\\Factory\\software-factory.exe' : '/factory/software-factory',
+  },
+  {
+    label: 'current',
+    role: 'guardian',
+    pid: 102,
+    startIdentity: 'start-102',
+    executable: windows ? 'C:\\Factory\\factory-desktop-guardian.exe' : '/factory/factory-desktop-guardian',
+  },
+  {
+    label: 'current',
+    role: 'node',
+    pid: 103,
+    startIdentity: 'start-103',
+    executable: windows ? 'C:\\Factory\\node.exe' : '/factory/bin/node',
+  },
+];
+if (windows) {
+  processRows.push({
+    label: 'current',
+    role: 'webview',
+    pid: 104,
+    startIdentity: 'start-104',
+    executable: 'C:\\WebView2\\msedgewebview2.exe',
+  });
+}
+const evidence = {
+  schemaVersion: 2,
+  kind: 'desktop-smoke',
+  target,
+  mode: 'production',
+  package: { name: 'Software Factory.msi', sha256: packageSha256 },
+  priorPackage: null,
+  startedAt: '2026-12-06T10:00:00.000Z',
+  finishedAt: '2026-12-06T10:00:01.000Z',
+  elapsedMs: 1000,
+  provenance: {
+    script: `desktop-smoke-${windows ? 'windows' : target.includes('linux') ? 'linux' : 'macos'}.sh`,
+    revision: 'c'.repeat(40),
+    buildEvidenceSha256,
+    priorBuildEvidenceSha256: null,
+    msi: windows ? {
+      productCode: '{11111111-1111-5111-8111-111111111111}',
+      packageCode: '{22222222-2222-5222-8222-222222222222}',
+      upgradeCode: '{33333333-3333-5333-8333-333333333333}',
+    } : null,
+    priorMsi: null,
+  },
+  processes: processRows,
+  cases: {
+    clean_install: { status: 'pass' },
+    exact_package_digest: { status: 'pass', sha256: packageSha256 },
+    exact_installed_resources: { status: 'pass' },
+    first_launch: {
+      status: 'pass',
+      appPid: 101,
+      guardianPid: 102,
+      nodePid: 103,
+      proxyPort: 43123,
+      sidecarPort: 43122,
+      webviewProcesses: windows ? 1 : 0,
+    },
+    native_webview_fastify_portal: {
+      status: 'pass',
+      domReadyMarker: true,
+      readyOrigin: 'http://127.0.0.1:43123/',
+    },
+    ordinary_browser_rejection: { status: 'pass', httpStatus: 404 },
+    direct_sidecar_rejection: { status: 'pass', httpStatus: 404 },
+    process_hierarchy: {
+      status: 'pass',
+      guardians: 1,
+      nodes: 1,
+      webviews: windows ? 1 : 0,
+    },
+    second_launch_rejection: { status: 'pass' },
+    normal_close: { status: 'pass' },
+    forced_native_exit: { status: 'pass' },
+    cleanup: {
+      status: 'pass',
+      listeners: 0,
+      orphans: 0,
+      activeLocks: 0,
+      postCloseRelaunchAcquired: true,
+    },
+    restart_persistence: { status: 'pass' },
+    missing_key_fail_closed: {
+      status: 'pass',
+      keyRecreated: false,
+      vaultMutated: false,
+    },
+    upgrade: {
+      status: 'not-applicable',
+      applicable: false,
+      priorProductCode: null,
+      priorRemoved: null,
+    },
+    uninstall: {
+      status: 'pass',
+      filesAbsent: true,
+      registrationAbsent: windows ? true : null,
+      productCode: windows
+        ? '{11111111-1111-5111-8111-111111111111}'
+        : null,
+    },
+  },
+};
+const expectations = {
+  target,
+  mode: 'production',
+  package: evidence.package,
+  priorPackage: null,
+  buildEvidenceSha256,
+  priorBuildEvidenceSha256: null,
+};
+validateSmokeEvidence(evidence, expectations);
+const reject = (name, mutate) => {
+  const candidate = structuredClone(evidence);
+  mutate(candidate);
+  assert.throws(
+    () => validateSmokeEvidence(candidate, expectations),
+    undefined,
+    name,
+  );
+};
+reject('unknown field', (value) => { value.unexpected = true; });
+reject('wrong target', (value) => { value.target = 'wrong-target'; });
+reject('wrong mode', (value) => { value.mode = 'e2e'; });
+reject('wrong digest', (value) => { value.package.sha256 = 'd'.repeat(64); });
+reject('wrong process role', (value) => { value.processes[1].role = 'descendant'; });
+reject('wrong process count', (value) => { value.cases.process_hierarchy.nodes = 2; });
+reject('missing process identity', (value) => { value.processes[0].startIdentity = ''; });
+reject('fabricated lock release', (value) => { value.cases.cleanup.postCloseRelaunchAcquired = false; });
+NODE
 bash -n scripts/package-desktop-sidecar.sh
 bash -n "$checker"
 grep -Fq 'export PATH="$(dirname -- "$packaged_node"):$PATH"' \
@@ -407,15 +593,34 @@ do
     fail "installed-app E2E omits $journey"
 done
 first_product_code=$(
-  node "$runtime_tool" msi-product-code --revision "$revision"
+  node "$runtime_tool" msi-product-code --revision "$revision" --mode production
 )
 second_product_code=$(
-  node "$runtime_tool" msi-product-code --revision "$revision"
+  node "$runtime_tool" msi-product-code --revision "$revision" --mode production
+)
+e2e_product_code=$(
+  node "$runtime_tool" msi-product-code --revision "$revision" --mode e2e
 )
 first_package_code=$(
-  node "$runtime_tool" msi-package-code --revision "$revision"
+  node "$runtime_tool" msi-package-code --revision "$revision" --mode production
+)
+e2e_package_code=$(
+  node "$runtime_tool" msi-package-code --revision "$revision" --mode e2e
+)
+first_upgrade_code=$(
+  node "$runtime_tool" msi-upgrade-code --mode production
+)
+second_upgrade_code=$(
+  node "$runtime_tool" msi-upgrade-code --mode production
+)
+e2e_upgrade_code=$(
+  node "$runtime_tool" msi-upgrade-code --mode e2e
 )
 [[ $first_product_code == "$second_product_code" &&
+   $first_product_code != "$e2e_product_code" &&
+   $first_package_code != "$e2e_package_code" &&
+   $first_upgrade_code == "$second_upgrade_code" &&
+   $first_upgrade_code != "$e2e_upgrade_code" &&
    $first_product_code =~ ^\{[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$ ]] ||
   fail 'MSI product code is not deterministic UUID-shaped'
 grep -Fq 'Id="__FACTORY_PRODUCT_CODE__"' \
@@ -426,6 +631,10 @@ grep -Fq 'Id="__FACTORY_PACKAGE_CODE__"' \
   fail 'WiX template does not use the deterministic package-code placeholder'
 grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not derive the MSI product code'
+grep -Fq 'msi-upgrade-code --mode' scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not derive the MSI upgrade identity by build mode'
+grep -Fq 'msiUpgradeCode' scripts/package-desktop-sidecar.sh ||
+  fail 'package evidence omits the mode-specific MSI upgrade identity'
 grep -Fq 'wix-resources' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not replace random Tauri resource IDs'
 grep -Fq -- "-iname '*.md'" scripts/package-desktop-sidecar.sh ||
@@ -1178,10 +1387,20 @@ rm -f -- \
   "$case_root/runtime-manifest.json" \
   "$case_root/resources.paths" \
   "$case_root/resources.sha256"
-assert_accepts native-binary-diagnostic-create \
+assert_rejects native-binary-diagnostic-create 'credential-like content' \
   create_manifest "$case_root"
-assert_accepts native-binary-diagnostic \
-  bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case native-binary-string-literal)
+cp -- "$native_fixture" \
+  "$case_root/dist/web/native-string-literal${native_fixture##*native-fixture}"
+printf '\0token = "String"\0' \
+  >> "$case_root/dist/web/native-string-literal${native_fixture##*native-fixture}"
+rm -f -- \
+  "$case_root/runtime-manifest.json" \
+  "$case_root/resources.paths" \
+  "$case_root/resources.sha256"
+assert_rejects native-binary-string-literal 'credential-like content' \
+  create_manifest "$case_root"
 
 case_root=$(reset_case native-binary-secret)
 cp -- "$native_fixture" \
@@ -1238,7 +1457,22 @@ short-secret-key-field~secret.txt~secret_key=abc
 short-private-key-field~secret.txt~private_key=abc
 short-encryption-key-field~secret.txt~encryption_key=abc
 metadata-wrapped-token~metadata.js~{ token: "abc", type: "String" }
+metadata-string-token~metadata.js~{ token: "String", type: "String" }
+quoted-string-token~metadata.js~const token = "String";
+quoted-buffer-token~metadata.js~const token = "BufferSource";
 prefixed-secret-access-key~secret.txt~AWS_SECRET_ACCESS_KEY=k42
+credential-type-description-literal~dynamic.txt~Expected { token: "non-empty string" }
+credential-type-description-literal-unquoted~dynamic.txt~Expected { token: non-empty string }
+credential-description-map-literal~schema.json~{"env":"Authentication from the environment.","api_key":"Authentication from an API key credential.","token":"Authentication from a GitHub token."}
+oauth-token-description-literal~schema.json~{"token":"The request completed with a token-backed OAuth provider."}
+prose-token-literal~metadata.txt~binding off-loopback without a connection token: any reachable client can connect
+token-time-description-literal~metadata.md~The runtime validates the token: validation time counts against this lifetime, so requests remain bounded.
+sqlite-token-description-literal~metadata.c~Token: A token from the input.
+parser-token-description-literal~metadata.ts~test the lexed token: return FALSE when not a match
+prose-password-literal~metadata.txt~Reports where the sandbox proxy password: the credential store directory
+full-prose-password-literal~metadata.md~Reports where the sandbox proxy password: the credential store directory and the entry identifier within it. Both are derived from configuration.
+native-format-literal~metadata.txt~token=%s
+short-literal-dynamic-shape~dynamic.txt~token=a1
 shell-default-literal~fallback.txt~token="${TOKEN:-abc}"
 parenthesized-nullish-literal~fallback.txt~token = (primary ?? "abc")
 parenthesized-or-literal~fallback.txt~token = (primary || "blue moon 42!")
@@ -1271,7 +1505,6 @@ label-key~label-key.txt~label_key=abc
 camel-label-key~label-key.txt~labelKey=abc
 sort-key~sort-key.txt~sort_key=abc
 camel-sort-key~sort-key.txt~sortKey=abc
-short-dynamic-length~dynamic.txt~token=a1
 await-expression~dynamic.js~const token = await tokenForAccount();
 null-pointer-expression~dynamic.cc~HANDLE token = nullptr;
 token-call-expression~dynamic.js~const token = tokenForAccount();
@@ -1299,29 +1532,19 @@ token-arrow-expression~dynamic.js~const predicate = token => Boolean(token);
 parser-token-label~dynamic.js~const parserLabel = `got '${value}'`; throw Error(`token: ` + terminal);
 minified-parser-token-label~dynamic.js~throw new Error("token: "+H);switch(state){case 1:break}
 parser-token-metadata~dynamic.js~throw Object.assign(new Error(), { token: '->>-', line: 1, loc: {}, expected: [] });
-secret-type-descriptor~dynamic.js~const Types = { associatedData: 'BufferSource', secretValue: 'BufferSource' };
-credential-type-description~dynamic.txt~Expected { token: non-empty string }
 credential-type-declaration~dynamic.ts~interface Credential { token: string; }
 credential-union-declaration~dynamic.ts~interface Credential { readonly token: string | undefined; }
 credential-type-alias~dynamic.ts~export type Token = Item | Other;
 credential-reference-type-declaration~dynamic.ts~interface Credential { token: Token | null | undefined; }
 credential-parameter-type~dynamic.ts~declare function render(token: Tokens.Text | Tokens.Escape): string;
-credential-description-map~schema.json~{"env":"Authentication from the environment.","api_key":"Authentication from an API key credential.","token":"Authentication from a GitHub token."}
-oauth-token-description~schema.json~{"token":"The request completed with a token-backed OAuth provider."}
 buffer-dynamic-expression~dynamic.js~const private_key = Buffer.from(privateKey);
 secret-metadata-name~dynamic.js~const selectSecret = 'SELECT secret FROM records';
 token-metadata-name~dynamic.js~const selectToken = 'SELECT token FROM records';
 invalid-token-metadata~metadata.txt~INVALID_TOKEN=parser
 progress-token-metadata~metadata.txt~ProgressToken=parser
 import-refresh-token-diagnostic~metadata.txt~ImportRefreshToken: broker is present
-generic-secret-label~metadata.txt~secret:Remote storage category
 pwd-metadata~metadata.txt~pwd=runtime
-prose-token-label~metadata.txt~binding off-loopback without a connection token: any reachable client can connect
-token-time-description~metadata.md~The runtime validates the token: validation time counts against this lifetime, so requests remain bounded.
-sqlite-token-description~metadata.c~Token: A token from the input.
-parser-token-description~metadata.ts~test the lexed token: return FALSE when not a match
-prose-password-label~metadata.txt~Reports where the sandbox proxy password: the credential store directory
-full-prose-password-label~metadata.md~Reports where the sandbox proxy password: the credential store directory and the entry identifier within it. Both are derived from configuration.
+generic-secret-label~metadata.txt~secret:Remote storage category
 credential-label-list~metadata.bin~password:passphrase:
 credential-prefix-list~metadata.bin~password=pwd=runtime-metadata
 sql-token-parameter~dynamic.sql~SELECT * FROM records WHERE token=?2
