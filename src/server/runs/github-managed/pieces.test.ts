@@ -1352,11 +1352,13 @@ it('handles uncertain, refused, rate-limited, absent, and single-finding Copilot
 
   observeSpy.mockResolvedValueOnce({
     status: 'completed', headSha: observed.head(), providerRef: 'RR_single', findings: [findings[0]!],
+    feedback: [{ source: 'inline_comment', body: findings[0]!.summary, path: findings[0]!.path }],
   });
   await observed.tick();
   expect(observed.rounds()[0]).toMatchObject({
     apiReviewStatus: 'completed', apiReviewFindingCount: 1, state: 'followed_up',
   });
-  expect(observed.notes()[0]).toEqual(['Copilot API review: completed, 1 finding', 'a']);
+  expect(observed.notes()).toContainEqual(['Copilot API review: completed, 1 finding', 'a']);
+  expect(observed.notes()).toContainEqual(['Copilot remediation: started', 'a']);
   expect(observed.piece()).toMatchObject({ state: 'revising', roundsUsed: 1 });
 });

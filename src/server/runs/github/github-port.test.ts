@@ -872,7 +872,7 @@ it('normalizes 422 and 403 Copilot code review request failures', async () => {
   await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'ACCESS_DENIED' });
 });
 
-it('handles Copilot review observation errors, pagination caps, pending/null refs, and comment fallbacks', async () => {
+it('handles Copilot review observation errors, pagination caps, pending/null refs, and filtered comments', async () => {
   // Provider error on reviews -> skipped; non-provider error -> rethrows.
   const reviewProviderErr = github();
   reviewProviderErr.fetcher.mockImplementation(async () => new Response('', { status: 500 }));
@@ -896,7 +896,10 @@ it('handles Copilot review observation errors, pagination caps, pending/null ref
       { id: 70, node_id: 'RR_pend', state: 'PENDING', is_copilot_code_review: true, commit_id: 'abc' },
     ]),
     Response.json([
-      { id: 71, node_id: 'RR_null_ref', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc' },
+      {
+        id: 71, node_id: 'RR_null_ref', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc',
+        submitted_at: '2026-12-05T10:00:00Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+      },
     ]),
     Response.json([
       {
@@ -908,6 +911,10 @@ it('handles Copilot review observation errors, pagination caps, pending/null ref
         body: 'Check null handling.', is_copilot_code_review: true,
       },
     ]),
+    Response.json({ data: { repository: { pullRequest: { reviewThreads: {
+      nodes: [], pageInfo: { hasNextPage: false },
+    } } } } }),
+    Response.json([]),
   );
   await expect(matching.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'pending' }))
     .resolves.toEqual({ status: 'pending', headSha: 'abc', providerRef: 'pending' });
@@ -918,18 +925,18 @@ it('handles Copilot review observation errors, pagination caps, pending/null ref
       status: 'completed', headSha: 'abc', providerRef: 'RR_null_ref',
       findings: [
         {
-          severity: 'medium', path: 'src/a.ts', line: 14,
-          summary: 'Copilot reported a review finding.', suggestion: 'Address the Copilot code review finding.',
-        },
-        {
           severity: 'medium', path: 'src/b.ts',
           summary: 'Check null handling.', suggestion: 'Address the Copilot code review finding.',
         },
       ],
+      feedback: [{ source: 'inline_comment', body: 'Check null handling.', path: 'src/b.ts' }],
     });
 
   // Comments endpoint: provider error, non-provider error, malformed payload, and truncated pagination.
-  const doneReview = [{ id: 72, node_id: 'RR_done', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc' }];
+  const doneReview = [{
+    id: 72, node_id: 'RR_done', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc',
+    submitted_at: '2026-12-05T10:00:00Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+  }];
   const commentProviderErr = github(Response.json(doneReview));
   commentProviderErr.fetcher.mockImplementation(async () => new Response('', { status: 500 }));
   await expect(commentProviderErr.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
