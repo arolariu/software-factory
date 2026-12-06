@@ -82,7 +82,8 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const sessionUrl = verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url });
   const measured = pickUsage(task.usage, null);
   const configuredModel = row.role === 'planner' ? ctx.run.planner.model
-    : row.role === 'implementer' || row.role === 'resolver' ? ctx.run.implementer.model : ctx.run.reviewer.model;
+    : row.role === 'implementer' ? ctx.run.implementer.model
+      : row.role === 'resolver' ? ctx.run.merger.model : ctx.run.reviewer.model;
   const providerPicked = (ctx.run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
   const resolvedModel = providerPicked && task.model ? task.model : undefined;
   const switchedTask = row.sessionId !== null && row.sessionId !== task.id;

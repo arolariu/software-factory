@@ -344,11 +344,15 @@ it("falls back from an absent or unavailable merger to the implementer without c
     workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'claude-sonnet-4' },
     reviewer: { model: 'gpt-5-mini' }, merger: { model: 'claude-sonnet-4' },
   });
+  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('claude-sonnet-4');
   state.defaults = { ...state.defaults, mergerModel: 'gemini-2.5-pro' };
   expect(await defaults()).toMatchObject({
     planner: { model: 'gpt-5-mini' }, implementer: { model: 'claude-sonnet-4' },
     reviewer: { model: 'gpt-5-mini' }, merger: { model: 'claude-sonnet-4' },
   });
+  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('claude-sonnet-4');
+  state.defaults = { ...state.defaults, mergerModel: 'retired-model' };
+  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('claude-sonnet-4');
 });
 
 it('caches the probe for 60 seconds', async () => {
