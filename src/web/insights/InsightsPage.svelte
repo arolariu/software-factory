@@ -107,14 +107,14 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if loader.loading && !loader.data}
+  {:else if !loader.data}
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading insights…</p></div>
-  {:else if loader.data}
+  {:else}
     {@const overview = loader.data.overview}
     {@const stats = loader.data.stats}
     {@const scoped = overview ? scopeOverview(overview, shell.scope) : null}
-    {@const unchecked = overview?.unchecked ?? stats?.unchecked ?? []}
-    {@const checkedCount = (overview?.repositories ?? stats?.repositories ?? []).length}
+    {@const unchecked = overview ? overview.unchecked : stats!.unchecked}
+    {@const checkedCount = (overview ? overview.repositories : stats!.repositories).length}
     {@const totalModelCredits = (overview?.summary.models ?? []).reduce((sum, item) => sum + (item.credits ?? 0), 0)}
     {@const repoBreakdown = buildRepoBreakdown(overview, stats)}
     {@const maxDelivered = Math.max(1, ...repoBreakdown.map((r) => r.deliveredPrs + r.completedTasks))}
@@ -129,7 +129,7 @@
       </div>
       <div class="metric">
         <span class="metric-label">PRs opened</span>
-        <span class="metric-value">{s ? s.prsOpened : (stats?.draftPrs ?? 0)}</span>
+        <span class="metric-value">{s ? s.prsOpened : stats!.draftPrs}</span>
         <span class="metric-sub muted">{timeRangeLabel(range).toLowerCase()}</span>
       </div>
       <div class="metric">

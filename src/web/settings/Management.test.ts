@@ -659,3 +659,82 @@ it('shows the Keyboard shortcuts group while signed out', async () => {
   await expect.element(page.getByRole('group', { name: 'Keyboard shortcuts' })).toBeVisible();
   await expect.element(page.getByRole('radio', { name: /On: press \/, R, G and \?/ })).toBeChecked();
 });
+
+it('signs out, reconnects a Copilot account needing auth, and renders unmeasured token pricing', async () => {
+  let signedOut = false;
+  const wire = signedInOwner(undefined, {
+    accounts: { items: [copilotAccount('work', 'connected'), copilotAccount('old', 'needs_auth')], defaultAccountId: 'work' },
+    catalog: () => json({
+      models: [
+        {
+          id: 'gpt-5', name: 'GPT-5', policy: 'enabled', reasoning: ['low'], defaultReasoning: null,
+          tokenPricing: { inputPrice: null, outputPrice: null, unit: 'nano_aiu', batchSize: 1000 },
+        },
+        {
+          id: 'claude-sonnet-4', name: 'Claude Sonnet 4', policy: 'enabled', reasoning: [], defaultReasoning: null,
+        },
+      ],
+      quota: null,
+    }),
+  });
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path === '/api/settings/instance' && !init?.method) {
+      return json({ version: 3, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: true });
+    }
+    if (path === '/api/copilot/run-defaults') return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
+    if (path === '/api/me' && signedOut) return new Response(null, { status: 401 });
+    if (path === '/api/auth/logout' && init?.method === 'POST') { signedOut = true; return noContent(); }
+    if (path === '/api/authorization/flows' && init?.method === 'POST') {
+      return json({ flowId: 'reauth-1', browserInstructions: { userCode: 'REAU-1234' } });
+    }
+    return base(url, init);
+  });
+  const root = mountSetup();
+  await click(root, 'Check Copilot catalog for work');
+  await expect.element(page.getByText('Input not reported, output not reported nano-AI units per 1000 tokens')).toBeVisible();
+  await expect.element(page.getByText('Claude Sonnet 4')).toBeVisible();
+
+  await click(root, 'Reconnect Copilot for old');
+  await expect.element(page.getByText('REAU-1234')).toBeVisible();
+  expect(wire.mock.calls.some(([url, init]) =>
+    url === '/api/authorization/flows' && init?.method === 'POST'
+    && String(init.body).includes('"intent":"reconnect_copilot"'))).toBe(true);
+  await click(root, 'Cancel authorization');
+
+  const settingsSection = root.querySelector('section.settings') as HTMLElement;
+  await click(settingsSection, 'Sign out');
+  await expect.element(page.getByRole('button', { name: 'Sign in with GitHub' })).toBeVisible();
+});
+
+it('reports non-401 identity errors and ignores aborts after unmount', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+    const path = String(url);
+    if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: false });
+    if (path === '/api/me') return new Response(null, { status: 500 });
+    return json({ revision: null, builtAt: null, runUrl: null });
+  }));
+  mountSetup();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
+  await cleanup?.();
+  cleanup = undefined;
+
+  const pendingSetup = Promise.withResolvers<Response>();
+  const setupCalled = Promise.withResolvers<void>();
+  vi.stubGlobal('fetch', vi.fn((url: RequestInfo | URL) => {
+    if (String(url) === '/api/setup/status') {
+      setupCalled.resolve();
+      return pendingSetup.promise;
+    }
+    return Promise.resolve(json({ revision: null, builtAt: null, runUrl: null }));
+  }));
+  mountSetup();
+  await setupCalled.promise;
+  const unmountSetup = cleanup as (() => Promise<void>) | undefined;
+  await unmountSetup?.();
+  cleanup = undefined;
+  pendingSetup.reject(new Error('aborted'));
+  await pendingSetup.promise.catch(() => {});
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+});

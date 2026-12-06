@@ -5,6 +5,7 @@ import { nextReviewStep } from '../review-policy.js';
 import { readSessionTurn } from '../turns.js';
 import type { AgentTaskState, PieceRecord, PullInfo, RevisionRecord, RoundRecord, SessionRecord, Verdict } from '../types.js';
 import { pickUsage } from '../usage.js';
+import { captureCost, costObservationMarker } from '../costs.js';
 import { parseVerdict } from '../verdict.js';
 
 type Piece = PieceRecord & { prNumber: number; headSha: string };
@@ -89,9 +90,11 @@ async function startRound(ctx: PhaseContext, piece: Piece, pull: PullInfo): Prom
 async function readVerdict(ctx: PhaseContext, piece: Piece, round: RoundRecord): Promise<Reviewed | null> {
   const { run, store, ports } = ctx;
   const reviewer = store.sessions(run.id).find(({ id }) => id === round.reviewerSession) as SessionRecord;
+  const observationMarker = costObservationMarker(store, reviewer.runId, ctx.now());
   const task = await ports.tasks.task(reviewer.sessionId as string);
   if (task) {
     const measured = pickUsage(task.usage, null);
+    if (measured) captureCost(store, reviewer, measured.source, task.id, measured.usage, observationMarker);
     store.updateSession(reviewer.id, {
       providerState: task.state, observedAt: ctx.now(), ...(measured && { usageSource: measured.source, usage: measured.usage }),
     });

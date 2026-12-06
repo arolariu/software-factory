@@ -701,3 +701,264 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     await world.close();
   }
 });
+
+it('rejects missing or unreadable identity configuration and credential key files on startup', () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-portal-files-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  try {
+    expect(() => openIdentityPortal(data, root, { configFile: join(root, 'missing.json'), keyFile: join(root, 'missing.key') }))
+      .toThrow('Identity configuration is missing or invalid.');
+    const configFile = join(root, 'config.json');
+    const app = (id: string) => ({ id, clientId: id, secret: 'local-fixture' });
+    writeFileSync(configFile, JSON.stringify({
+      publicOrigin: origin, github: [{ hostname: 'github.com', label: 'GitHub', registrations: { portal: app('portal'), repository: app('repo') } }],
+    }));
+    expect(() => openIdentityPortal(data, root, { configFile, keyFile: join(root, 'missing.key') }))
+      .toThrow('Credential encryption key is missing or unreadable.');
+  } finally {
+    data.close();
+    rmSync(root, { recursive: true });
+  }
+});
+
+it('verifies multi-provider connections, enforces host guards on task options and issue creation, and drafts issues safely', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-portal-multi-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
+  const app = (id: string) => ({ id, clientId: id, secret: 'local-fixture' });
+  const registry = createRegistry([
+    { hostname: 'github.com', label: 'GitHub', registrations: { portal: app('gh-p'), repository: app('gh-r'), copilot: app('gh-c') } },
+    { hostname: 'tenant.ghe.com', label: 'GHE', registrations: { portal: app('ghe-p'), repository: app('ghe-r') } },
+  ], { tenantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', registration: app('entra') });
+
+  const transport = vi.fn<typeof fetch>(async () => new Response('', { status: 404 }));
+  const draftWorkItem = vi.fn(async (_token: string, ctx: { repoName: string; recentIssues: readonly string[]; availableLabels?: readonly string[] }) => ({
+    title: `Draft for ${ctx.repoName}`, body: `Issues:${ctx.recentIssues.join(',')}|Labels:${(ctx.availableLabels ?? []).join(',')}`, labels: [],
+  }));
+  const unavailable = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } as const;
+  const describe = vi.fn((): ApiDto<'taskOptions'> => ({
+    copilotAccountId: 'acc', launch: { available: true }, featureBranch: unavailable,
+    models: { availability: unavailable, items: [] },
+  }));
+  const auth = createConfiguredPortal(
+    data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+    randomBytes(32), transport, undefined, { authorize: async () => undefined, launch: async () => { throw new Error('unused'); }, describe },
+    undefined, undefined, draftWorkItem,
+  );
+  const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
+  try {
+    const { identity } = auth;
+    const pre = identity.csrf(undefined).sessionId!;
+    const person = (purpose: string) => ({
+      subject: '42', label: 'me', avatarUrl: null, tokens: { accessToken: `ghu_${purpose}`, refreshToken: null, expiresAt: null },
+    });
+    const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+    const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person('portal')).sessionId!;
+    const principal = identity.resolveRequester(signed)!;
+
+    const ghUrl = 'https://github.com/me/repo';
+    const ghSel = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: ghUrl }, signed, principal);
+    identity.persistAuthorization(signed, ghSel.pending, ghSel.registration, {
+      ...person('gh'), repo: { id: '91', scope: '42', name: 'repo', host: 'github.com', url: ghUrl },
+    });
+    const gheUrl = 'https://tenant.ghe.com/org/ghe-repo';
+    const gheSel = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: gheUrl }, signed, principal);
+    identity.persistAuthorization(signed, gheSel.pending, gheSel.registration, {
+      ...person('ghe'), repo: { id: '92', scope: '43', name: 'ghe-repo', host: 'tenant.ghe.com', url: gheUrl },
+    });
+    const adoUrl = 'https://dev.azure.com/org/proj/_git/ado-repo';
+    const adoSel = identity.selectAuthorization('azure-devops', { intent: 'connect', repositoryUrl: adoUrl }, signed, principal);
+    identity.persistAuthorization(signed, adoSel.pending, adoSel.registration, {
+      subject: 'ado-user', label: 'me', avatarUrl: null,
+      tokens: { accessToken: 'entra-token', refreshToken: null, expiresAt: null },
+      repo: { id: 'ado-repo-id', scope: 'ado-proj-id', name: 'ado-repo', host: 'dev.azure.com', url: adoUrl },
+    });
+    const copilotSel = identity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed, principal);
+    identity.persistAuthorization(signed, copilotSel.pending, copilotSel.registration, person('copilot'));
+
+    const conns = identity.connections(principal).items;
+    const ghConn = conns.find((c) => c.host === 'github.com')!;
+    const gheConn = conns.find((c) => c.host === 'tenant.ghe.com')!;
+    const adoConn = conns.find((c) => c.provider === 'azure_devops')!;
+    const headers = { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken };
+
+    // taskOptions rejects non-github.com hosts and unverified github.com grants
+    expect((await server.inject({ url: `/api/connections/${gheConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    expect((await server.inject({ url: `/api/connections/${adoConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(ghConn.id);
+    expect((await server.inject({ url: `/api/connections/${ghConn.id}/task-options`, headers })).json().code).toBe('ACCESS_UNVERIFIED');
+
+    // withTask leaves open issues on non-github.com hosts without task launch
+    transport.mockResolvedValueOnce(Response.json({
+      number: 7, state: 'open', title: 'GHE open', user: null, body: '', assignees: [],
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    })).mockResolvedValueOnce(Response.json([]));
+    expect((await server.inject({ url: `/api/connections/${gheConn.id}/issues/7`, headers })).json().issue.launch)
+      .toEqual({ available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' });
+
+    // verifyConnection handles Azure DevOps and denies mismatched GitHub repository identity
+    data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(adoConn.id);
+    transport.mockImplementation(async (url) => {
+      const href = String(url);
+      if (href.includes('dev.azure.com')) {
+        return Response.json({ id: 'ado-repo-id', name: 'ado-repo', project: { id: 'ado-proj-id', name: 'proj' } });
+      }
+      if (href.endsWith('/repos/me/repo')) return Response.json({ id: 999, name: 'repo', owner: { id: 42, login: 'me' } });
+      if (href.includes('/user/installations/13/repositories')) return Response.json({ repositories: [{ id: 999 }] });
+      if (href.includes('/user/installations')) {
+        return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } }] });
+      }
+      return new Response('', { status: 404 });
+    });
+    const checked = await server.inject({ method: 'POST', url: '/api/access-checks', headers, payload: {} });
+    expect(checked.statusCode).toBe(200);
+    expect(checked.json().items.find((c: { id: string }) => c.id === adoConn.id).access).toBe('checked');
+    expect(checked.json().items.find((c: { id: string }) => c.id === ghConn.id).access).toBe('denied');
+    // Restore ghConn to valid for subsequent tests
+    data.prepare('UPDATE connection_access SET access_verified_at=?, denied_at=NULL WHERE connection_id=?').run(Date.now(), ghConn.id);
+
+    // createIssue rejects Azure DevOps, handles malformed GitHub payload, and handles GHE minimal payload + failed bg sync
+    expect((await server.inject({
+      method: 'POST', url: `/api/connections/${adoConn.id}/issues`, headers, payload: { title: 'ADO' },
+    })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+
+    transport.mockResolvedValueOnce(Response.json({ unexpected: true }, { status: 201 }));
+    expect((await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues`, headers, payload: { title: 'Bad payload' },
+    })).json().code).toBe('PROVIDER_ERROR');
+
+    transport.mockImplementationOnce(async (url) => {
+      expect(String(url)).toBe('https://api.tenant.ghe.com/repos/org/ghe-repo/issues');
+      // Deny connection right before background sync microtask executes so its catch handler runs safely.
+      data.prepare('UPDATE connection_access SET denied_at=? WHERE connection_id=?').run(Date.now(), gheConn.id);
+      return Response.json({ number: 5, title: 'Minimal GHE', created_at: '2026-12-03T00:00:00Z' }, { status: 201 });
+    });
+    const gheCreated = await server.inject({
+      method: 'POST', url: `/api/connections/${gheConn.id}/issues`, headers, payload: { title: 'Minimal GHE' },
+    });
+    expect(gheCreated.statusCode).toBe(201);
+    expect(gheCreated.json().issue).toMatchObject({ key: '5', author: null, assignees: [], revision: '2026-12-03T00:00:00Z' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+
+    // draftIssue: missing connection, denied connection, valid GitHub (unsynced + mixed labels),
+    // valid GitHub (synced + non-array labels), GHE (label fetch failure), unverified GitHub, and Azure DevOps
+    expect((await server.inject({
+      method: 'POST', url: '/api/connections/missing/issues/draft', headers, payload: { prompt: 'x' },
+    })).statusCode).toBe(404);
+    expect((await server.inject({
+      method: 'POST', url: `/api/connections/${gheConn.id}/issues/draft`, headers, payload: { prompt: 'x' },
+    })).statusCode).toBe(409);
+    data.prepare('UPDATE connection_access SET denied_at=NULL, access_verified_at=? WHERE connection_id=?').run(Date.now(), gheConn.id);
+
+    transport.mockResolvedValueOnce(Response.json([
+      { name: ' bug ' }, { name: '   ' }, { name: 'x'.repeat(51) }, { name: 123 }, {},
+    ]));
+    const d1 = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'fix crash' },
+    });
+    expect(d1.statusCode).toBe(200);
+    expect(d1.json()).toEqual({ title: 'Draft for me/repo', body: 'Issues:|Labels:bug', labels: [] });
+
+    data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(ghConn.id, 'work_items', 1, 'r1', Date.now());
+    data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)').run(
+      ghConn.id, 'work_items', 'open', 0,
+      JSON.stringify({ key: '1', title: 'Existing issue', url: `${ghUrl}/issues/1`, state: 'open', author: null, createdAt: '2026-12-01T00:00:00Z', assignees: [], revision: null, taskId: null, linkedPr: null, launch: unavailable }),
+    );
+    transport.mockResolvedValueOnce(Response.json({ notAnArray: true }));
+    const d2 = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'another' },
+    });
+    expect(d2.statusCode).toBe(200);
+    expect(d2.json().body).toBe('Issues:Existing issue|Labels:');
+
+    transport.mockResolvedValueOnce(new Response('', { status: 500 }));
+    const d3 = await server.inject({
+      method: 'POST', url: `/api/connections/${gheConn.id}/issues/draft`, headers, payload: { prompt: 'ghe draft' },
+    });
+    expect(d3.statusCode).toBe(200);
+    expect(d3.json()).toEqual({ title: 'Draft for org/ghe-repo', body: 'Issues:|Labels:', labels: [] });
+
+    data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(ghConn.id);
+    const d4 = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'unverified' },
+    });
+    expect(d4.statusCode).toBe(200);
+    expect(d4.json().body).toBe('Issues:|Labels:');
+
+    const d5 = await server.inject({
+      method: 'POST', url: `/api/connections/${adoConn.id}/issues/draft`, headers, payload: { prompt: 'ado draft' },
+    });
+    expect(d5.statusCode).toBe(200);
+    expect(d5.json()).toEqual({ title: 'Draft for org/ado-repo', body: 'Issues:|Labels:', labels: [] });
+  } finally {
+    await server.close();
+    await auth.close();
+    data.close();
+    rmSync(root, { recursive: true });
+  }
+});
+
+it('returns null cloud status when the Copilot token cannot be read, and skips overlapping sync ticks while logging launcher errors', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-portal-worker-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true }]);
+  const pendingFetch = Promise.withResolvers<Response>();
+  const fetcher = vi.fn<typeof fetch>(async () => pendingFetch.promise);
+  const auth = createConfiguredPortal(
+    data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+    randomBytes(32), fetcher, undefined, { approvedTarget: { repoId: '91', ownerId: '42' } },
+  );
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const { identity } = auth;
+    const pre = identity.csrf(undefined).sessionId!;
+    const person = (accessToken: string) => ({
+      subject: '42', label: 'me', avatarUrl: null, tokens: { accessToken, refreshToken: null, expiresAt: null },
+    });
+    const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+    const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person('ghu_portal')).sessionId!;
+    const principal = identity.resolveRequester(signed)!;
+    const repoUrl = 'https://github.com/me/disposable';
+    const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: repoUrl }, signed, principal);
+    identity.persistAuthorization(signed, connect.pending, connect.registration, {
+      ...person('ghu_repo'), repo: { id: '91', scope: '42', name: 'disposable', host: 'github.com', url: repoUrl },
+    });
+    const link = identity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed, principal);
+    // Non-ghu token so copilotLaunchAccount succeeds while readCopilotToken rejects with COPILOT_REAUTH_REQUIRED
+    identity.persistAuthorization(signed, link.pending, link.registration, person('unsupported_token'));
+    const conn = identity.repositoryContext(identity.connections(principal).items[0]!.id, principal)!;
+    const account = identity.copilotAccounts(principal).items[0]!;
+    data.prepare(`INSERT INTO tasks (id,connection_id,repo_id,requester_id,repo_identity_id,copilot_identity_id,work_item_key,
+      start_request_id,runtime_kind,runtime_scope,sdk_session_id,state,session_url,created_at,updated_at)
+      VALUES ('t1',?,?,?,?,?,'1','req1','github_cloud','scope','sess1','running','https://github.com/copilot/tasks/sess1',0,1)`)
+      .run(conn.id, conn.repoId, principal.id, conn.identityId, conn.identityId);
+    data.prepare('INSERT INTO task_starts (task_id,request_hash,connection_generation,copilot_account_id) VALUES (?,?,?,?)')
+      .run('t1', 'hash', conn.generation, account.id);
+
+    expect(await auth.portal.modules.tasks.cloudStatus!(principal, 't1')).toEqual({ state: null });
+
+    // Queue a sync so running stays active across two worker ticks, then close DB to trigger launcher error logging.
+    auth.portal.modules.operations.sync(principal, conn.id);
+    vi.useFakeTimers();
+    auth.start();
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    pendingFetch.reject(new Error('abort'));
+    await vi.advanceTimersByTimeAsync(0);
+    data.close();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(errors).toHaveBeenCalledWith('Supervised task worker failed.');
+  } finally {
+    vi.useRealTimers();
+    errors.mockRestore();
+    await auth.close();
+    if (data.open) data.close();
+    rmSync(root, { recursive: true });
+  }
+});

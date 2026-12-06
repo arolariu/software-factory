@@ -89,7 +89,7 @@ Server modules on `main`, and the ones planned:
 | `tasks` | Single-session tasks | Built; replaced by runs |
 | `persistence` | Migrations and stores | Built; [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (proposed): timestamped migrations, a ledger, pre-migration backups |
 | `http` | Routes | Built |
-| `runs` | Run engine, effect ledger, Needs you | Planned ([ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), proposed) |
+| `runs` | Run engine, effect ledger, Needs you, run cost checkpoints and projection | Planned ([ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), proposed); cost checkpoints in PR #70 |
 | `connectors` | The connector port; the GitHub and Azure DevOps connectors | Planned ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
 | `runtimes/*` | The `github-managed`, `factory-managed` and `byoc` adapters behind the runtime contract | Planned ([ADR 0012](../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md), [ADR 0013](../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md), [ADR 0019](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md)) |
 | `drafts` | Drafting sessions, drafts, publishing | Planned ([ADR 0014](../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)) |
@@ -143,7 +143,8 @@ Runner topologies (ADR 0008):
 - **Injection safety.** Agents and platform text are untrusted at every boundary. Every text the factory writes to a platform passes one neutralizer (`@mentions`, HTML comments, character references); untrusted text reaches agents only fenced; local MCP servers run in a process sandbox ([ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed; [threat model](threat-model.md), [T1](diagrams/t1-trust-boundaries-and-data-flows.md)).
 - **Data.** Each table has one owner module that alone writes it; migrations are timestamped and applied after a backup pair of both databases ([ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), proposed; [data model](data-model.md)).
 - **Versions.** Exact pins for the SDKs, the Copilot runtime, Node, git, iroh and the Rust toolchain, each moved by one tested pull request; the runner link accepts the current and previous major, the MCP gateway the current and previous revision ([ADR 0024](../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), proposed).
-- **Usage and cost.** Measured Copilot usage per session, shown as AI credits. No compute cost or budgets yet.
+- **Usage and cost.** Run observers capture normalized Tasks API and Copilot SDK samples in runs-owned stage checkpoints; the run detail, list and overview read their durable projection. A bounded background pass after startup attempts to hydrate missing checkpoints without blocking readiness. Missing measurements remain unmeasured, and merge has no measured Copilot session cost. Measured usage stays with its run; no compute cost or budgets yet. See the [data model](data-model.md#runs) and [restart sequence](diagrams/s11-stop-and-recovery.md).
+- **Cost projection limits.** The current PR's [round-three review](../plans/issue-69/reviews/piece-serve-durable-costs-round-3.md) identifies unresolved cases involving historical Tasks API precedence during SDK hydration and time buckets after a task switch.
 
 ## 10. Decisions
 

@@ -64,6 +64,7 @@ src/server/persistence/**
 !src/server/persistence/20261205220000-runs-copilot-api-review.sql
 !src/server/persistence/20261205230000-runs-merger-model.sql
 !src/server/persistence/20261206010000-runs-model-source.sql
+!src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -170,6 +171,7 @@ src/server/identity/**
 !src/server/identity/store.ts
 !src/server/identity/portal.ts
 !src/server/identity/portal.test.ts
+!src/server/identity/portal-hydration.test.ts
 !src/server/persistence/migrations.ts
 !src/server/persistence/migrations.test.ts
 !src/server/persistence/open.ts
@@ -198,6 +200,9 @@ src/server/runs/**
 !src/server/runs/models.test.ts
 !src/server/runs/usage.ts
 !src/server/runs/usage.test.ts
+!src/server/runs/costs.ts
+!src/server/runs/hydrate-costs.ts
+!src/server/runs/hydrate-costs.test.ts
 !src/server/runs/phase.ts
 !src/server/runs/effects-runner.ts
 !src/server/runs/effects-runner.test.ts
@@ -253,6 +258,7 @@ src/server/runs/github-managed/**
 src/server/runs/copilot/**
 !src/server/runs/copilot/sessions.ts
 !src/server/runs/copilot/sessions.test.ts
+!src/server/runs/copilot/usage-read.test.ts
 !src/server/runs/phases/
 src/server/runs/phases/**
 !src/server/runs/phases/planning.ts

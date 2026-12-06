@@ -6,6 +6,7 @@ import { parsePlan, type PlanProblem } from '../plan.js';
 import { readSessionTurn, turnStopped } from '../turns.js';
 import type { AgentTaskState, EffectKind, Plan, RevisionRecord, RunState, SessionRecord } from '../types.js';
 import { pickUsage } from '../usage.js';
+import { captureCost, costObservationMarker } from '../costs.js';
 
 const maxNoteLength = 4_000;
 const failedTasks = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
@@ -133,9 +134,11 @@ function conclude(ctx: PhaseContext, planner: SessionRecord, text: string): Prom
 // still reads waiting. A turn that stops unfinished ends the planner like a refused effect.
 async function readTurn(ctx: PhaseContext, planner: SessionRecord, turnId: string): Promise<void> {
   const { run, store, ports } = ctx;
+  const observationMarker = costObservationMarker(store, planner.runId, ctx.now());
   const task = await ports.tasks.task(planner.sessionId as string);
   if (task) {
     const measured = pickUsage(task.usage, null);
+    if (measured) captureCost(store, planner, measured.source, task.id, measured.usage, observationMarker);
     store.updateSession(planner.id, {
       providerState: task.state, observedAt: ctx.now(), ...(measured && { usageSource: measured.source, usage: measured.usage }),
     });

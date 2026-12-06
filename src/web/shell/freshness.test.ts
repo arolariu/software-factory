@@ -1,5 +1,18 @@
-import { expect, it } from 'vitest';
+import { mount, unmount } from 'svelte';
+import { afterEach, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
+import FreshnessView from './Freshness.svelte';
 import { freshnessLabel } from './freshness.js';
+
+let target: HTMLDivElement | undefined;
+let app: ReturnType<typeof mount> | undefined;
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  target?.remove();
+  target = undefined;
+});
 
 const now = new Date(2026, 10, 29, 14, 0, 0).getTime();
 const sameDayIso = new Date(2026, 10, 29, 12, 52, 0).toISOString();
@@ -49,4 +62,24 @@ it('formats unavailable and invalid timestamps without inventing a time', () => 
   expect(freshnessLabel({ kind: 'read', at: 'not-a-date' }, now)).toEqual({ lead: 'Read', time: null, iso: null });
   expect(freshnessLabel({ kind: 'synced', at: 'not-a-date' }, now)).toEqual({ lead: 'Synced', time: null, iso: null });
   expect(freshnessLabel({ kind: 'stale', since: 'not-a-date' }, now)).toEqual({ lead: 'Stale', time: null, iso: null });
+});
+
+it('renders Freshness component states for null, unavailable, stale, and read', async () => {
+  target = document.createElement('div');
+  document.body.append(target);
+
+  app = mount(FreshnessView, { target, props: { freshness: null } });
+  expect(target.textContent?.trim()).toBe('');
+  await unmount(app);
+
+  app = mount(FreshnessView, { target, props: { freshness: { kind: 'unavailable' } } });
+  await expect.element(page.getByText('Unavailable', { exact: true })).toBeVisible();
+  expect(target.querySelector('.mark.unavailable')).not.toBeNull();
+  expect(target.querySelector('time')).toBeNull();
+  await unmount(app);
+
+  app = mount(FreshnessView, { target, props: { freshness: { kind: 'stale', since: sameDayIso } } });
+  await expect.element(page.getByText('Stale since', { exact: true })).toBeVisible();
+  expect(target.querySelector('.mark.stale')).not.toBeNull();
+  expect(target.querySelector('time')?.getAttribute('datetime')).toBe(sameDayIso);
 });

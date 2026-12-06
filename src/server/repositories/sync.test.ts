@@ -454,3 +454,42 @@ it('leaves interrupted work recoverable and does not claim new work during shutd
     expect(api.read(requester, first.operationId).state).toBe('completed');
     expect(api.issues(requester, 'conn', { state: 'open' }).items?.map((item) => item.key)).toEqual(['1', '2', '3']);
   });
+
+  it('guards microtask auto-sync races, live generation drift, queued denials, and abort during error', async () => {
+    // 1. Auto-sync microtask backs off when a manual Sync queues the job first (`!queued.created`)
+    markUnavailable();
+    const api = service();
+    api.issues(requester, 'conn', { state: 'open' });
+    api.sync(requester, 'conn');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(db.prepare("SELECT count(*) AS count FROM repository_sync WHERE state='queued'").get()).toEqual({ count: 1 });
+
+    // 2. Queued sync job rejected when grant flips to denied before runNextOperation
+    grant = 'denied';
+    await api.runNextOperation();
+    expect(db.prepare("SELECT state, problem_code FROM repository_sync").get()).toEqual({
+      state: 'failed', problem_code: 'ACCESS_DENIED',
+    });
+
+    // 3. live() detects generation drift mid-request
+    grant = 'valid';
+    issue.mockImplementationOnce(async () => {
+      current = { ...current, generation: 2 };
+      return {
+        issue: row('1'), description: { format: 'text' as const, content: '' }, fields: [], related: [],
+        comments: { items: [], nextCursor: null },
+      };
+    });
+    await expect(api.issue(requester, 'conn', '1', {})).rejects.toThrow('ACCESS_UNVERIFIED');
+
+    // 4. runNextOperation returns true without failing job when signal aborts before catch completes
+    const stop = new AbortController();
+    const op = api.sync(requester, 'conn');
+    verify.mockImplementationOnce(async () => {
+      stop.abort();
+      throw new Error('aborted during verify');
+    });
+    expect(await api.runNextOperation(stop.signal)).toBe(true);
+    expect(api.read(requester, op.operationId).state).toBe('running');
+  });

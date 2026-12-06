@@ -23,11 +23,14 @@ export function startRun(connectionId: string, input: ApiDto<'startRun'>, signal
   return post(`${connectionPath(connectionId)}/runs`, input, signal);
 }
 
+export function safeRunId(runId: unknown): string | null {
+  return typeof runId === 'string' && cleanRunId.test(runId) ? runId : null;
+}
+
 export function confirmedRunId(receipt: ApiDto<'runAccepted'>): string {
-  if (receipt.state !== 'planning' || typeof receipt.runId !== 'string' || !cleanRunId.test(receipt.runId)) {
-    throw new Error('Unconfirmed receipt');
-  }
-  return receipt.runId;
+  const runId = receipt.state === 'planning' ? safeRunId(receipt.runId) : null;
+  if (!runId) throw new Error('Unconfirmed receipt');
+  return runId;
 }
 
 export function defaultRunLaunch(options: ApiDto<'runOptions'>): RunLaunch | undefined {
