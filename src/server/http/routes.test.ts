@@ -761,7 +761,17 @@ it('logs bounded draft diagnostics without owner text, credentials, or full resp
   expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
     draftFailure: { sourceClass: 'object', sourceMessage: 'token=[redacted] provider error', phase: 'service', attempts: 0 },
   });
-  expect(fallbackLog.mock.calls[0]?.[0].draftFailure).not.toHaveProperty('responseExcerpt');
+  expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { responseExcerpt: 'short' },
+  });
+
+  const emptyResponseLog = vi.fn();
+  logDraftFailure({ warn: emptyResponseLog }, new DraftExecutionError('invalid_response', {
+    response: '',
+  }), {});
+  expect(emptyResponseLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { responseExcerpt: '' },
+  });
 
   const stringLog = vi.fn();
   logDraftFailure({ warn: stringLog }, 'opaque failure', {});

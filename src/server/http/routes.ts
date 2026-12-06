@@ -92,8 +92,8 @@ export function logDraftFailure(
     .slice(0, 240);
   const response = diagnostics?.response;
   const safeResponse = response === undefined ? undefined : draftDiagnosticText(response, privateValues);
-  const responseExcerpt = safeResponse && safeResponse.length > 160
-    ? `${safeResponse.slice(0, 160).trimEnd()}…` : undefined;
+  const responseExcerpt = safeResponse === undefined ? undefined
+    : safeResponse.length > 160 ? `${safeResponse.slice(0, 160).trimEnd()}…` : safeResponse;
   const phase = typeof diagnostics?.phase === 'string'
     ? diagnostics.phase.replace(/[^a-z0-9_-]/gi, '').slice(0, 40) || 'service'
     : 'service';
@@ -106,7 +106,7 @@ export function logDraftFailure(
       sourceMessage: safeMessage,
       phase,
       attempts,
-      ...(responseExcerpt && { responseExcerpt }),
+      ...(responseExcerpt !== undefined && { responseExcerpt }),
     },
   }, 'Work item draft failed');
   return category;
