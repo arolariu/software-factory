@@ -146,7 +146,6 @@ $arguments = @($Action, $quotedPackage, '/qn', '/norestart', 'REBOOT=ReallySuppr
 if ($Action -eq '/i') {
   $arguments += @(
     ('INSTALLDIR=' + $InstallDir),
-    'AUTOLAUNCHAPP=',
     'WIXUI_EXITDIALOGOPTIONALCHECKBOX=0'
   )
 }
@@ -205,7 +204,11 @@ cleanup() {
     process_exists "$pid" 2>/dev/null && cleanup_process_tree "$pid"
   done
   if [[ $installed == true && -n $installed_package && -f $installed_package ]]; then
-    msiexec.exe /x "$(cygpath -w "$installed_package")" /qn /norestart \
+    MSYS2_ARG_CONV_EXCL='*' \
+      powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+      -File "$(cygpath -w "$msi_operation")" \
+      /x \
+      "$(cygpath -w "$installed_package")" \
       > /dev/null 2>&1 || true
   fi
   chmod -R u+w "$smoke" 2>/dev/null || true
