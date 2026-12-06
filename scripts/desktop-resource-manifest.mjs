@@ -1824,7 +1824,6 @@ function scanSecrets(root, tree) {
     const start = Math.max(
       text.lastIndexOf('\n', index - 1),
       text.lastIndexOf('\r', index - 1),
-      text.lastIndexOf(';', index - 1),
     ) + 1;
     let quote = '';
     let escaped = false;
