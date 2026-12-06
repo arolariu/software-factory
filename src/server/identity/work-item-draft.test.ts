@@ -79,7 +79,7 @@ it('parses fenced JSON containing code blocks, preserves exact allowed labels, f
     JSON.stringify({
       title: 'Add dark mode toggle for @team',
       body: bodyWithCodeFence,
-      labels: ['Enhancement', 'enhancement', 'frontend', '@ops'],
+      labels: ['Enhancement', 'enhancement', 'frontend', '@ops', 'invented'],
     }),
     '```',
   ].join('\n'), ['enhancement', 'frontend', '@ops']);
@@ -126,7 +126,6 @@ it.each([
   ['{"title":"Title","body":"   ","labels":[]}', 'EMPTY_BODY'],
   ['{"title":"Title","body":"Body","labels":[""]}', 'EMPTY_LABEL'],
   ['{"title":"Title","body":"Body","labels":["   "]}', 'EMPTY_LABEL'],
-  ['{"title":"Title","body":"Body","labels":["invented"]}', 'UNKNOWN_LABEL'],
 ] as const)('returns a precise failure for invalid AI output %#', (reply, problem) => {
   expect(parseDraftResponse(reply, ['enhancement'])).toEqual({ ok: false, problem });
 });
@@ -262,7 +261,7 @@ it('cancels a timed-out draft operation so a late session is disconnected withou
     };
     const result = withCopilotRuntime('fixture', async () => client,
       (runtime, signal) => draftWorkItemWithClient(runtime, baseContext, signal), 85_000);
-    const assertion = expect(result).rejects.toThrow('timed out');
+    const assertion = expect(result).rejects.toMatchObject({ category: 'timeout' });
     await vi.advanceTimersByTimeAsync(85_000);
     await assertion;
     creating.resolve(session);
@@ -285,7 +284,7 @@ it('does not correct a first turn that finishes after the overall deadline', asy
     };
     const result = withCopilotRuntime('fixture', async () => client,
       (runtime, signal) => draftWorkItemWithClient(runtime, baseContext, signal), 85_000);
-    const assertion = expect(result).rejects.toThrow('timed out');
+    const assertion = expect(result).rejects.toMatchObject({ category: 'timeout' });
     await vi.advanceTimersByTimeAsync(85_000);
     await assertion;
     turn.resolve({ data: { content: 'invalid' } });
@@ -393,6 +392,28 @@ it('keeps attempts inside one short SDK deadline and force-stops a timed-out run
   await expect(run('token', baseContext)).rejects.toMatchObject({ category: 'timeout' });
   expect(sendAndWait).toHaveBeenCalledOnce();
   expect(disconnect).toHaveBeenCalledOnce();
+  expect(forceStop).toHaveBeenCalledOnce();
+});
+
+it('cancels the SDK draft without a later correction turn', async () => {
+  const turn = Promise.withResolvers<{ data: { content: string } }>();
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(() => turn.promise);
+  const disconnect = vi.fn(async () => undefined);
+  const forceStop = vi.fn(async () => undefined);
+  const client: OfflineDraftClient = {
+    start: async () => undefined, forceStop, listModels: async () => [],
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+  const controller = new AbortController();
+  const run = createSdkWorkItemDrafter(async () => client);
+  const pending = run('fixture', baseContext, controller.signal);
+  await vi.waitFor(() => expect(sendAndWait).toHaveBeenCalledOnce());
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  turn.resolve({ data: { content: 'invalid' } });
+  await vi.waitFor(() => expect(disconnect).toHaveBeenCalledOnce());
+  expect(sendAndWait).toHaveBeenCalledOnce();
   expect(forceStop).toHaveBeenCalledOnce();
 });
 

@@ -693,7 +693,7 @@ it('serves draft enhancements with stable classified failures, without creating 
   const success = await app.inject({ method: 'POST', url, headers, payload: input });
   expect(success.statusCode).toBe(200);
   expect(success.json()).toEqual(result);
-  expect(draftIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', input);
+  expect(draftIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', input, expect.any(AbortSignal));
   expect(createIssue).not.toHaveBeenCalled();
 
   const categories = [

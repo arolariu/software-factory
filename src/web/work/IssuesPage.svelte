@@ -221,7 +221,7 @@
           typeof drafted.body !== 'string' || drafted.body.length < 1 || drafted.body.length > 20_000 ||
           !Array.isArray(drafted.labels) || drafted.labels.length > 10 ||
           drafted.labels.some((label) => typeof label !== 'string' || label.length < 1 || label.length > 50)) {
-        throw new Error('Invalid draft response');
+        throw Object.assign(new Error('Invalid draft response'), { code: 'DRAFT_INVALID_RESPONSE' });
       }
       previousDraft = before;
       newTitle = drafted.title;

@@ -247,7 +247,7 @@ export function parseDraftResponse(
     const key = trimmed.toLowerCase();
     if (!trimmed) return { ok: false, problem: 'EMPTY_LABEL' };
     const resolved = canonicalByLower ? canonicalByLower.get(key) : trimmed;
-    if (!resolved) return { ok: false, problem: 'UNKNOWN_LABEL' };
+    if (!resolved) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     labels.push(resolved);

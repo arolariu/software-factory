@@ -450,7 +450,7 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     });
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, undefined, undefined, { settings }, draft);
+    randomBytes(32), transport, undefined, undefined, { settings }, undefined, draft);
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
@@ -540,7 +540,8 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
       payload: { prompt: 'Add a webhook' },
     });
-    expect((await send()).statusCode).toBe(200);
+    const firstResponse = await send();
+    expect(firstResponse.statusCode, JSON.stringify(firstResponse.json())).toBe(200);
     expect(draft.mock.calls[0]![1].repositoryDocuments?.map(({ path }) => path)).toEqual(['docs/adr/webhook.md']);
     const groundedPrompt = sendAndWait.mock.calls[0]![0].prompt;
     expect(groundedPrompt).toContain('<untrusted-data source="repository-documents">');
@@ -643,7 +644,7 @@ it('measures retrieval latency and drafts without documents when retrieval is un
       method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
       payload: { prompt: 'A private idea' },
     });
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, JSON.stringify(response.json())).toBe(200);
     expect(draft.mock.calls[0]![1].repositoryDocuments).toEqual([]);
     expect(info.mock.calls[0]![0]).toMatchObject({
       connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0,

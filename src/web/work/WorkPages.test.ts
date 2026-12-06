@@ -914,7 +914,7 @@ it('rejects malformed successful draft responses without partially replacing the
     await vi.waitFor(() => expect(resolveDraft).toBeDefined());
     await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
     resolveDraft(Response.json(malformed));
-    await expect.element(page.getByRole('alert')).toHaveTextContent('Could not enhance the work item with AI. Your draft was left unchanged.');
+    await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item with a valid response. Shorten the draft and try again. Your draft was left unchanged.');
     await expect.element(page.getByLabelText('Title')).toHaveValue('Original title');
     await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Original description');
     await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('original');
@@ -962,7 +962,7 @@ it('prevents activating obscured Preview links while drafting and restores them 
   expect(activations).toBe(0);
 
   resolveDraft(new Response(null, { status: 500 }));
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not enhance the work item with AI. Your draft was left unchanged.');
+  await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.');
   expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(false);
   link.focus();
   expect(document.activeElement).toBe(link);
@@ -1003,7 +1003,7 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
   expect(target.querySelector('[data-testid="draft-loading-title"]')).not.toBeNull();
   expect(target.querySelector('[data-testid="draft-loading-labels"]')).not.toBeNull();
   pending[1]!(new Response(null, { status: 500 }));
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not enhance the work item with AI. Your draft was left unchanged.');
+  await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.');
   expect(status?.textContent).toBe('');
   expect(target.querySelector('[data-testid="draft-loading-description"]')).toBeNull();
   await expect.element(page.getByText('Enhanced description')).toBeVisible();
