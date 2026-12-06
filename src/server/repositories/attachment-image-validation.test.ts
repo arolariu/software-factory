@@ -8,7 +8,8 @@ import {
   sanitizeAttachmentDisplayName, validateAttachmentCount,
   type AttachmentMimeType,
 } from '../../shared/attachments.js';
-import { detectValidatedAttachmentMimeType as detectAttachmentMimeType, validateRepositoryAttachmentImage as validateAttachmentImage } from './attachment-image-validation.js';
+import { createHash } from 'node:crypto';
+import { validateAttachmentImage } from './attachment-image-validation.js';
 
 const fixtures: Record<AttachmentMimeType, Uint8Array> = {
   'image/png': Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
@@ -44,10 +45,13 @@ function writeU32(bytes: Uint8Array, offset: number, value: number): void {
   bytes.set([(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255], offset);
 }
 
-it.each(Object.keys(fixtures) as AttachmentMimeType[])('accepts a real %s fixture and exact MIME type', async (mime) => {
+it.each(Object.keys(fixtures) as AttachmentMimeType[])('accepts a real %s fixture and returns its content digest', async (mime) => {
   const bytes = copy(mime);
-  expect(detectAttachmentMimeType(bytes)).toBe(mime);
-  await expect(validateAttachmentImage(bytes, mime)).resolves.toEqual({ mimeType: mime, sizeBytes: bytes.byteLength });
+  await expect(validateAttachmentImage(bytes, mime)).resolves.toEqual({
+    mimeType: mime,
+    sizeBytes: bytes.byteLength,
+    contentDigest: createHash('sha256').update(bytes).digest('hex'),
+  });
 });
 
 it('checks PNG CRCs and the complete zlib scanline stream', async () => {
@@ -68,30 +72,36 @@ it('checks PNG CRCs and the complete zlib scanline stream', async () => {
   const badCompression = copy('image/png');
   badCompression.set([0xff, 0xff], 41);
   writeU32(badCompression, 52, crc32(badCompression, 37, 52));
-  expect(detectAttachmentMimeType(badCompression)).toBeUndefined();
+  await expect(validateAttachmentImage(badCompression, 'image/png')).rejects.toThrowError(
+    new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE'),
+  );
 
   const badFilter = copy('image/png');
   const compressed = deflateSync(Uint8Array.of(5, 0, 255));
   expect(compressed).toHaveLength(11);
   badFilter.set(compressed, 41);
   writeU32(badFilter, 52, crc32(badFilter, 37, 52));
-  expect(detectAttachmentMimeType(badFilter)).toBeUndefined();
+  await expect(validateAttachmentImage(badFilter, 'image/png')).rejects.toThrowError(
+    new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE'),
+  );
 });
 
 it('rejects malformed JPEG frames, tables and entropy scans', async () => {
   const zeroHeight = copy('image/jpeg');
   zeroHeight.set([0, 0], 76);
-  expect(detectAttachmentMimeType(zeroHeight)).toBeUndefined();
+  await expect(validateAttachmentImage(zeroHeight, 'image/jpeg')).rejects.toThrowError(
+    new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE'),
+  );
 
   const truncatedTable = copy('image/jpeg').slice(0, 70);
-  expect(detectAttachmentMimeType(truncatedTable)).toBeUndefined();
+  await expect(validateAttachmentImage(truncatedTable, 'image/jpeg')).rejects.toThrow();
 
   const missingEntropy = copy('image/jpeg').slice(0, -3);
-  expect(detectAttachmentMimeType(missingEntropy)).toBeUndefined();
+  await expect(validateAttachmentImage(missingEntropy, 'image/jpeg')).rejects.toThrow();
 
   const tooManyPixels = copy('image/jpeg');
   tooManyPixels.set([0x3f, 0xff, 0x3f, 0xff], 75);
-  expect(detectAttachmentMimeType(tooManyPixels)).toBeUndefined();
+  await expect(validateAttachmentImage(tooManyPixels, 'image/jpeg')).rejects.toThrow();
 
   const progressive = copy('image/jpeg');
   progressive[74] = 0xc2;
@@ -100,25 +110,25 @@ it('rejects malformed JPEG frames, tables and entropy scans', async () => {
   );
 });
 
-it('validates GIF dimensions, palettes and LZW image data', () => {
+it('validates GIF dimensions, palettes and LZW image data', async () => {
   const badDimensions = copy('image/gif');
   badDimensions[8] = 0;
   badDimensions[9] = 0;
-  expect(detectAttachmentMimeType(badDimensions)).toBeUndefined();
+  await expect(validateAttachmentImage(badDimensions, 'image/gif')).rejects.toThrow();
 
   const badCodeSize = copy('image/gif');
   badCodeSize[29] = 9;
-  expect(detectAttachmentMimeType(badCodeSize)).toBeUndefined();
+  await expect(validateAttachmentImage(badCodeSize, 'image/gif')).rejects.toThrow();
 
   const prematureEnd = copy('image/gif');
   prematureEnd.set([0x04, 0x00], 31);
-  expect(detectAttachmentMimeType(prematureEnd)).toBeUndefined();
+  await expect(validateAttachmentImage(prematureEnd, 'image/gif')).rejects.toThrow();
 });
 
 it('validates WebP RIFF chunks and rejects unsafe WebP variants', async () => {
   const badSize = copy('image/webp');
   badSize[4] = 1;
-  expect(detectAttachmentMimeType(badSize)).toBeUndefined();
+  await expect(validateAttachmentImage(badSize, 'image/webp')).rejects.toThrow();
 
   const badFrame = copy('image/webp');
   badFrame[24] = (badFrame[24] ?? 0) ^ 1;

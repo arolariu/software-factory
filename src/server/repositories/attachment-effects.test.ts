@@ -25,7 +25,8 @@ function fixture() {
   const store = createAttachmentEffectStore(db, () => clock.now);
   const input: NewAttachmentEffect = {
     userId: 'alice', connectionId: 'conn', uploadBatchId: 'batch', requestId: 'request',
-    displayName: 'screen.png', mimeType: 'image/png', sizeBytes: 100, host: 'github.com', issueUrl: null,
+    displayName: 'screen.png', mimeType: 'image/png', sizeBytes: 100, contentDigest: 'a'.repeat(64),
+    host: 'github.com', issueUrl: null,
   };
   return { db, clock, store, input };
 }
@@ -45,6 +46,7 @@ it('reserves idempotently under the owner-command key and rejects reuse with dif
   expect(first.repositoryPath).toBe(`.software-factory/attachments/${first.id}.png`);
   expect(store.reserve(input)).toEqual(first);
   expect(() => store.reserve({ ...input, sizeBytes: 101 })).toThrow('reused');
+  expect(() => store.reserve({ ...input, contentDigest: 'b'.repeat(64) })).toThrow('reused');
   expect(store.reserve({ ...input, requestId: 'other' }).id).not.toBe(first.id);
   expect(store.reserve({ ...input, uploadBatchId: 'other-batch' }).id).not.toBe(first.id);
 });
@@ -124,6 +126,7 @@ it('enforces required database bounds and the owner-command uniqueness key', () 
   expect(() => store.reserve({ ...input, userId: 'bob', connectionId: 'conn' })).toThrow();
   expect(() => db.prepare("UPDATE attachment_effects SET attempts=4 WHERE id=?").run(id)).toThrow();
   expect(() => db.prepare("UPDATE attachment_effects SET state='confirmed' WHERE id=?").run(id)).toThrow();
+  expect(() => store.reserve({ ...input, requestId: 'invalid-digest', contentDigest: 'not-a-digest' })).toThrow();
   const effect = store.get(id);
   expect(effect?.repositoryPath).toBe(reserved.repositoryPath);
   expect(store.reserve({ ...input, requestId: 'unsafe-name', displayName: '../../unsafe\\name.png' }).displayName).not.toContain('/');

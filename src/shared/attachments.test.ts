@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ATTACHMENT_BRANCH, ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_DISPLAY_NAME,
   AttachmentUploadRequest, AttachmentUploadResponse, AttachmentValidationError, createAttachmentPath,
-  detectAttachmentMimeType, sanitizeAttachmentDisplayName, validateAttachmentCount, validateAttachmentImage,
+  detectAttachmentMimeTypePreflight, preflightAttachmentImage, sanitizeAttachmentDisplayName, validateAttachmentCount,
   type AttachmentMimeType,
 } from './attachments.js';
 
@@ -40,15 +40,15 @@ function image(mime: AttachmentMimeType): Uint8Array {
   }
 }
 
-it.each(['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const)('accepts %s signatures and exact MIME types', (mime) => {
+it.each(['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const)('preflights %s signatures and exact MIME types', (mime) => {
   const bytes = image(mime);
-  expect(detectAttachmentMimeType(bytes)).toBe(mime);
-  expect(validateAttachmentImage(bytes, mime)).toEqual({ mimeType: mime, sizeBytes: bytes.byteLength });
+  expect(detectAttachmentMimeTypePreflight(bytes)).toBe(mime);
+  expect(preflightAttachmentImage(bytes, mime)).toEqual({ mimeType: mime, sizeBytes: bytes.byteLength });
 });
 
-it('rejects declared MIME mismatches, unsupported types, truncation and spoofed signatures', () => {
-  expect(() => validateAttachmentImage(png(), 'image/jpeg')).toThrowError(new AttachmentValidationError('ATTACHMENT_TYPE_MISMATCH'));
-  expect(() => validateAttachmentImage(png(), 'image/svg+xml')).toThrowError(new AttachmentValidationError('ATTACHMENT_UNSUPPORTED_TYPE'));
+it('rejects MIME mismatches, unsupported types and structural truncation during preflight', () => {
+  expect(() => preflightAttachmentImage(png(), 'image/jpeg')).toThrowError(new AttachmentValidationError('ATTACHMENT_TYPE_MISMATCH'));
+  expect(() => preflightAttachmentImage(png(), 'image/svg+xml')).toThrowError(new AttachmentValidationError('ATTACHMENT_UNSUPPORTED_TYPE'));
   for (const bytes of [
     png().slice(0, 8),
     Uint8Array.of(0xff, 0xd8, 0xff, 0xe0),
@@ -56,7 +56,7 @@ it('rejects declared MIME mismatches, unsupported types, truncation and spoofed 
     image('image/webp').slice(0, -1),
     Uint8Array.from(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')),
   ]) {
-    expect(() => validateAttachmentImage(bytes, 'image/png')).toThrow();
+    expect(() => preflightAttachmentImage(bytes, 'image/png')).toThrow();
   }
 });
 
@@ -65,8 +65,8 @@ it('uses one byte limit, accepting the boundary and rejecting the next byte', ()
   boundary.set(image('image/webp'));
   boundary.set(uint32Le(boundary.length - 8), 4);
   boundary.set(uint32Le(boundary.length - 20), 16);
-  expect(validateAttachmentImage(boundary, 'image/webp').sizeBytes).toBe(ATTACHMENT_MAX_BYTES);
-  expect(() => validateAttachmentImage(new Uint8Array(ATTACHMENT_MAX_BYTES + 1), 'image/webp'))
+  expect(preflightAttachmentImage(boundary, 'image/webp').sizeBytes).toBe(ATTACHMENT_MAX_BYTES);
+  expect(() => preflightAttachmentImage(new Uint8Array(ATTACHMENT_MAX_BYTES + 1), 'image/webp'))
     .toThrowError(new AttachmentValidationError('ATTACHMENT_TOO_LARGE'));
 });
 

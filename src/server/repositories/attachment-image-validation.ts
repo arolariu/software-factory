@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import sharp from 'sharp';
 import { ATTACHMENT_MAX_BYTES, attachmentMimeTypes, AttachmentValidationError, type AttachmentMimeType } from '../../shared/attachments.js';
@@ -492,7 +493,7 @@ function validWebp(bytes: Uint8Array): boolean {
   return offset === bytes.length && imageChunks === 1 && (!alphaRequired || sawAlpha);
 }
 
-function detectAttachmentMimeType(bytes: Uint8Array): AttachmentMimeType | undefined {
+function detectDecodedAttachmentMimeType(bytes: Uint8Array): AttachmentMimeType | undefined {
   if (has(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
     return validPng(bytes) ? 'image/png' : undefined;
   }
@@ -510,15 +511,15 @@ function detectAttachmentMimeType(bytes: Uint8Array): AttachmentMimeType | undef
   return undefined;
 }
 
-export async function validateRepositoryAttachmentImage(
+export async function validateAttachmentImage(
   bytes: Uint8Array,
   declaredMimeType: string,
-): Promise<{ mimeType: AttachmentMimeType; sizeBytes: number }> {
+): Promise<{ mimeType: AttachmentMimeType; sizeBytes: number; contentDigest: string }> {
   if (bytes.byteLength === 0 || bytes.byteLength > ATTACHMENT_MAX_BYTES) throw new AttachmentValidationError('ATTACHMENT_TOO_LARGE');
   if (!attachmentMimeTypes.includes(declaredMimeType as AttachmentMimeType)) {
     throw new AttachmentValidationError('ATTACHMENT_UNSUPPORTED_TYPE');
   }
-  const detected = detectAttachmentMimeType(bytes);
+  const detected = detectDecodedAttachmentMimeType(bytes);
   if (!detected) throw new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
   if (detected !== declaredMimeType) throw new AttachmentValidationError('ATTACHMENT_TYPE_MISMATCH');
   try {
@@ -528,7 +529,9 @@ export async function validateRepositoryAttachmentImage(
   } catch {
     throw new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
   }
-  return { mimeType: detected, sizeBytes: bytes.byteLength };
+  return {
+    mimeType: detected,
+    sizeBytes: bytes.byteLength,
+    contentDigest: createHash('sha256').update(bytes).digest('hex'),
+  };
 }
-
-export { detectAttachmentMimeType as detectValidatedAttachmentMimeType };

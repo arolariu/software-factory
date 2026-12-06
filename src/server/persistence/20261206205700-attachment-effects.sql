@@ -9,6 +9,7 @@ CREATE TABLE attachment_effects (
     AND instr(display_name, '/') = 0 AND instr(display_name, char(92)) = 0),
   mime_type TEXT NOT NULL CHECK (mime_type IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp')),
   size_bytes INTEGER NOT NULL CHECK (size_bytes BETWEEN 1 AND 10485760),
+  content_digest TEXT NOT NULL CHECK (length(content_digest) = 64 AND content_digest NOT GLOB '*[^0-9a-f]*'),
   host TEXT NOT NULL CHECK (length(host) BETWEEN 1 AND 253),
   issue_url TEXT CHECK (issue_url IS NULL OR length(issue_url) BETWEEN 1 AND 4096),
   branch TEXT NOT NULL CHECK (branch = 'software-factory/issue-attachments'),

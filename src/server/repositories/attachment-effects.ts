@@ -24,6 +24,7 @@ export type NewAttachmentEffect = {
   displayName: string;
   mimeType: AttachmentMimeType;
   sizeBytes: number;
+  contentDigest: string;
   host: string;
   issueUrl: string | null;
 };
@@ -57,7 +58,8 @@ export interface AttachmentEffectStore {
 
 type Row = {
   id: string; user_id: string; connection_id: string; upload_batch_id: string; kind: 'upload_attachment'; request_id: string;
-  display_name: string; mime_type: AttachmentMimeType; size_bytes: number; host: string; issue_url: string | null;
+  display_name: string; mime_type: AttachmentMimeType; size_bytes: number; content_digest: string;
+  host: string; issue_url: string | null;
   branch: string; repository_path: string; blob_sha: string | null; commit_sha: string | null; attempts: number;
   state: AttachmentEffectState; evidence_kind: AttachmentEvidenceKind | null; evidence_provider_ref: string | null;
   evidence_path: string | null; evidence_blob_sha: string | null; evidence_commit_sha: string | null;
@@ -67,7 +69,8 @@ type Row = {
 const toEffect = (row: Row): AttachmentEffect => ({
   id: row.id, userId: row.user_id, connectionId: row.connection_id, uploadBatchId: row.upload_batch_id,
   kind: row.kind, requestId: row.request_id, displayName: row.display_name, mimeType: row.mime_type,
-  sizeBytes: row.size_bytes, host: row.host, issueUrl: row.issue_url, branch: row.branch, repositoryPath: row.repository_path,
+  sizeBytes: row.size_bytes, contentDigest: row.content_digest, host: row.host, issueUrl: row.issue_url,
+  branch: row.branch, repositoryPath: row.repository_path,
   blobSha: row.blob_sha, commitSha: row.commit_sha, attempts: row.attempts, state: row.state,
   evidence: row.evidence_kind === null || row.evidence_observed_at === null ? null : {
     kind: row.evidence_kind, providerRef: row.evidence_provider_ref, path: row.evidence_path,
@@ -79,7 +82,8 @@ const toEffect = (row: Row): AttachmentEffect => ({
 const equivalent = (left: AttachmentEffect, right: NewAttachmentEffect) =>
   left.userId === right.userId && left.connectionId === right.connectionId && left.uploadBatchId === right.uploadBatchId &&
   left.requestId === right.requestId && left.displayName === sanitizeAttachmentDisplayName(right.displayName) && left.mimeType === right.mimeType &&
-  left.sizeBytes === right.sizeBytes && left.host === right.host && left.issueUrl === right.issueUrl &&
+  left.sizeBytes === right.sizeBytes && left.contentDigest === right.contentDigest &&
+  left.host === right.host && left.issueUrl === right.issueUrl &&
   left.branch === ATTACHMENT_BRANCH;
 
 export function createAttachmentEffectStore(db: SQLite.Database, now: () => number = Date.now): AttachmentEffectStore {
@@ -89,9 +93,9 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
   const activeConnection = db.prepare<[string, string], { id: string }>(`SELECT id FROM repo_connections
     WHERE id=? AND user_id=? AND retired_at IS NULL AND removal_requested_at IS NULL`);
   const insert = db.prepare(`INSERT INTO attachment_effects
-    (id,user_id,connection_id,upload_batch_id,kind,request_id,display_name,mime_type,size_bytes,host,issue_url,branch,
+    (id,user_id,connection_id,upload_batch_id,kind,request_id,display_name,mime_type,size_bytes,content_digest,host,issue_url,branch,
       repository_path,state,reserved_at,updated_at)
-    VALUES (?,?,?,?,'upload_attachment',?,?,?,?,?,?,?,?,'reserved',?,?)`);
+    VALUES (?,?,?,?,'upload_attachment',?,?,?,?,?,?,?,?,?,'reserved',?,?)`);
   const begin = db.prepare<[number, string], Row>(`UPDATE attachment_effects
     SET state='in_flight',attempts=attempts+1,updated_at=?
     WHERE id=? AND state='reserved' AND attempts<3 RETURNING *`);
@@ -134,7 +138,8 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
     const displayName = sanitizeAttachmentDisplayName(input.displayName);
     const repositoryPath = createAttachmentPath(id, input.mimeType);
     insert.run(id, input.userId, input.connectionId, input.uploadBatchId, input.requestId, displayName,
-      input.mimeType, input.sizeBytes, input.host, input.issueUrl, ATTACHMENT_BRANCH, repositoryPath, at, at);
+      input.mimeType, input.sizeBytes, input.contentDigest, input.host, input.issueUrl, ATTACHMENT_BRANCH,
+      repositoryPath, at, at);
     return get(id) as AttachmentEffect;
   }).immediate;
 

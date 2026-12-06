@@ -92,7 +92,7 @@ function skipGifSubBlocks(bytes: Uint8Array, offset: number): number | undefined
   return undefined;
 }
 
-export function detectAttachmentMimeType(bytes: Uint8Array): AttachmentMimeType | undefined {
+export function detectAttachmentMimeTypePreflight(bytes: Uint8Array): AttachmentMimeType | undefined {
   if (has(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
     if (bytes.length < 33 || uint32(bytes, 8) !== 13 || !has(bytes, 12, [0x49, 0x48, 0x44, 0x52]) ||
       uint32(bytes, 16) === 0 || uint32(bytes, 20) === 0) return undefined;
@@ -185,7 +185,7 @@ export function detectAttachmentMimeType(bytes: Uint8Array): AttachmentMimeType 
   return undefined;
 }
 
-export function validateAttachmentImage(
+export function preflightAttachmentImage(
   bytes: Uint8Array,
   declaredMimeType: string,
 ): { mimeType: AttachmentMimeType; sizeBytes: number } {
@@ -193,7 +193,7 @@ export function validateAttachmentImage(
   if (!attachmentMimeTypes.includes(declaredMimeType as AttachmentMimeType)) {
     throw new AttachmentValidationError('ATTACHMENT_UNSUPPORTED_TYPE');
   }
-  const detected = detectAttachmentMimeType(bytes);
+  const detected = detectAttachmentMimeTypePreflight(bytes);
   if (!detected) throw new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
   if (detected !== declaredMimeType) throw new AttachmentValidationError('ATTACHMENT_TYPE_MISMATCH');
   return { mimeType: detected, sizeBytes: bytes.byteLength };
