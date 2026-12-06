@@ -33,7 +33,7 @@
   const uid = $props.id();
   const detailReads = requestVersion();
 
-  let stateFilter = $state<'open' | 'closed'>('open');
+  let stateFilter = $state<'open' | 'closed' | 'archived'>('open');
   let query = $state('');
   let hasRunOnly = $state(false);
   let unassignedOnly = $state(false);
@@ -354,7 +354,7 @@
     }
   }
 
-  function switchState(next: 'open' | 'closed') {
+  function switchState(next: 'open' | 'closed' | 'archived') {
     if (stateFilter === next) return;
     stateFilter = next;
     void loader.load();
@@ -367,6 +367,7 @@
       <div class="seg-toggle" role="group" aria-label="Issue state">
         <button type="button" aria-pressed={stateFilter === 'open'} onclick={() => switchState('open')}>Open</button>
         <button type="button" aria-pressed={stateFilter === 'closed'} onclick={() => switchState('closed')}>Closed</button>
+        <button type="button" aria-pressed={stateFilter === 'archived'} onclick={() => switchState('archived')}>Archived</button>
       </div>
     {/snippet}
     {#snippet actions()}

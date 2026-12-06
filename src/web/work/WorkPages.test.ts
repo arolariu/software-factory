@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { shellContext } from '../shell/context.js';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
@@ -102,6 +102,110 @@ const runOptions = {
   },
   limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
 };
+
+it('selects issue views by keyboard and displays archived rows without run launch', async () => {
+  const requests: string[] = [];
+  const openIssue = { ...sampleIssue, title: 'Open issue', run: null, launch: { available: true } };
+  const archivedIssue = { ...openIssue, key: '43', title: 'Archived issue', state: 'closed', closeReason: 'not_planned' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    requests.push(url);
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues/42') || url.endsWith('/issues/43')) return Response.json({
+      issue: url.endsWith('/42') ? openIssue : archivedIssue,
+      description: { format: 'text', content: 'Issue details' }, fields: [], related: [],
+      comments: { items: [], nextCursor: null },
+    });
+    if (url.includes('/issues?state=')) {
+      const state = new URL(url, location.origin).searchParams.get('state');
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: state === 'open' ? [openIssue] : state === 'archived' ? [archivedIssue] : [], nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Open issue')).toBeVisible();
+  const group = page.getByRole('group', { name: 'Issue state' });
+  const open = group.getByRole('button', { name: 'Open', exact: true });
+  const closed = group.getByRole('button', { name: 'Closed', exact: true });
+  const archived = group.getByRole('button', { name: 'Archived', exact: true });
+  await expect.element(open).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(closed).toHaveAttribute('aria-pressed', 'false');
+  await expect.element(archived).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Open issue' }).click();
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeVisible();
+
+  (target.querySelector('button[aria-pressed="true"]') as HTMLButtonElement).focus();
+  await userEvent.tab();
+  await expect.element(closed).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByText('No closed issues match')).toBeVisible();
+  await expect.element(closed).toHaveAttribute('aria-pressed', 'true');
+  await userEvent.tab();
+  await expect.element(archived).toHaveFocus();
+  await userEvent.keyboard(' ');
+  await expect.element(page.getByText('Archived issue')).toBeVisible();
+  await expect.element(archived).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(closed).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Archived issue' }).click();
+  await expect.element(page.getByText('Issue details')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
+  await page.getByLabelText('Search issues').fill('missing');
+  await expect.element(page.getByText('No archived issues match')).toBeVisible();
+  await page.getByLabelText('Search issues').fill('');
+  await expect.element(page.getByText('Archived issue')).toBeVisible();
+  await open.click();
+  await expect.element(page.getByText('Open issue')).toBeVisible();
+  expect(requests.filter((url) => url.includes('/issues?state='))).toEqual([
+    '/api/connections/c1/issues?state=open', '/api/connections/c1/issues?state=closed',
+    '/api/connections/c1/issues?state=archived', '/api/connections/c1/issues?state=open',
+  ]);
+});
+
+it('uses archived loading, empty, error, Sync and pagination paths', async () => {
+  const requests: string[] = [];
+  let releaseConnections: (() => void) | undefined;
+  const waitForConnections = new Promise<void>((resolve) => { releaseConnections = resolve; });
+  let archivedResult: 'empty' | 'error' | 'pages' = 'empty';
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    requests.push(url);
+    if (url === '/api/connections') {
+      await waitForConnections;
+      return Response.json({ items: connections });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') return Response.json({}, { status: 202 });
+    if (url.includes('/issues?state=archived')) {
+      if (archivedResult === 'error') return new Response(null, { status: 503 });
+      const cursor = new URL(url, location.origin).searchParams.get('cursor');
+      const n = cursor ? Number(cursor) : 1;
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: archivedResult === 'empty' ? [] : [{ ...sampleIssue, state: 'closed', run: null, key: String(n), title: `Archived page ${n}` }],
+        nextCursor: archivedResult === 'pages' && n < 11 ? String(n + 1) : null,
+      });
+    }
+    return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Loading issues…')).toBeVisible();
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Loading issues…')).toBeVisible();
+  releaseConnections!();
+  await expect.element(page.getByText('No archived issues found in the synced snapshots.')).toBeVisible();
+  archivedResult = 'error';
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  archivedResult = 'pages';
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(page.getByText('Archived page 1')).toBeVisible();
+  await expect.element(page.getByText(/Showing partial results/)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Archived page 11')).toBeVisible();
+  expect(requests).toContain('/api/connections/c1/issues?state=archived&cursor=11');
+});
 
 it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
   const synced: string[] = [];
