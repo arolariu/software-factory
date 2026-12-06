@@ -95,6 +95,21 @@ it('confirms only with matching path/blob/commit evidence and then leaves the re
   expect(store.confirmedCount('alice', 'conn', 'batch')).toBe(1);
 });
 
+it.each(['uncertain response', 'restart'])('confirms an upload after an %s without another attempt', (scenario) => {
+  const { store, input } = fixture();
+  const effect = store.reserve(input);
+  store.begin(effect.id);
+  if (scenario === 'restart') store.recoverInterrupted();
+  else store.uncertain(effect.id, unavailable);
+  const evidence: AttachmentEvidence = {
+    kind: 'path_confirmed', providerRef: effect.branch, path: effect.repositoryPath,
+    blobSha: 'b'.repeat(40), commitSha: 'c'.repeat(40), observedAt: 2_000,
+  };
+  expect(store.confirm(effect.id, { ...evidence, path: 'wrong' })).toBeUndefined();
+  expect(store.confirm(effect.id, evidence)).toMatchObject({ state: 'confirmed', attempts: 1, evidence });
+  expect(store.begin(effect.id)).toBeUndefined();
+});
+
 it('guards failure, abandonment and recovery transitions', () => {
   const { db, store, input, clock } = fixture();
   const inFlight = store.reserve(input).id;

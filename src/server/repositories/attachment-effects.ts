@@ -111,7 +111,7 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
     `UPDATE attachment_effects SET state='confirmed',blob_sha=?,commit_sha=?,evidence_kind='path_confirmed',
       evidence_provider_ref=?,evidence_path=repository_path,evidence_blob_sha=?,evidence_commit_sha=?,
       evidence_observed_at=?,updated_at=?
-      WHERE id=? AND state='in_flight' RETURNING *`);
+      WHERE id=? AND state IN ('in_flight','uncertain') RETURNING *`);
   const proveAbsent = db.prepare<[string | null, string, number, number, string], Row>(
     `UPDATE attachment_effects SET state='reserved',evidence_kind='path_absent',
       evidence_provider_ref=?,evidence_path=?,evidence_blob_sha=NULL,evidence_commit_sha=NULL,
