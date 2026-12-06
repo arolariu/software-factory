@@ -1508,6 +1508,7 @@ sort-key~sort-key.txt~sort_key=abc
 camel-sort-key~sort-key.txt~sortKey=abc
 await-expression~dynamic.js~const token = await tokenForAccount();
 powershell-token-command~dynamic.txt~$token = Get-AzAccessToken @params
+native-dollar-marker-password~dynamic.txt~password=$À
 null-pointer-expression~dynamic.cc~HANDLE token = nullptr;
 token-call-expression~dynamic.js~const token = tokenForAccount();
 authorization-scheme-only~dynamic.md~the `Authorization: Bearer` header format

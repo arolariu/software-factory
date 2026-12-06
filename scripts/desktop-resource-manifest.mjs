@@ -1138,6 +1138,7 @@ function scanSecrets(root, tree) {
     /^\{(?:redacted|masked|hidden|placeholder|credential|secret|token|password)\}$/i,
     /^\{\{[^{}]+\}\}$/i,
     /^\$(?:[A-Za-z_][A-Za-z0-9_]*)$/i,
+    /^\$[\u00c0-\u00ff]$/,
     /^\$\{[A-Za-z_][A-Za-z0-9_.]*\}$/i,
     /^process\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[["'][^"']+["']\])$/i,
     /^import\.meta\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?$/i,
