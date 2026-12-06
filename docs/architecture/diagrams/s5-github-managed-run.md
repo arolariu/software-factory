@@ -98,14 +98,18 @@ sequenceDiagram
       else 429 or 503
         Factory->>GitHub: retry with provider backoff, capped by the 30-minute deadline
       else 403, 422, unavailable, malformed, ordinary error or timeout
-        Factory-->>Portal: warning, API review skipped and existing checks/readiness continue
-        Factory->>GitHub: read checks
-        alt Checks fail and a fix round remains
-          Factory->>GitHub: @copilot fix pass with failed checks and review topics
-          GitHub->>Agent: continue on the same PR
-          Agent->>GitHub: fix commits and the new head returns to mention review
-        else Checks pass, wait out, or the fix budget is exhausted
-          Factory-->>Portal: checks permit existing readiness or retain open failures
+        alt No actionable findings established
+          Factory-->>Portal: warning, API review skipped and existing checks/readiness continue
+          Factory->>GitHub: read checks
+          alt Checks fail and a fix round remains
+            Factory->>GitHub: @copilot fix pass with failed checks and review topics
+            GitHub->>Agent: continue on the same PR
+            Agent->>GitHub: fix commits and the new head returns to mention review
+          else Checks pass, wait out, or the fix budget is exhausted
+            Factory-->>Portal: checks permit existing readiness or retain open failures
+          end
+        else Established actionable feedback cannot be reread
+          Factory-->>Portal: piece blocked, retry review
         end
       end
     end
@@ -148,7 +152,7 @@ Every step is planned, so no arrow is styled as planned: nothing in this flow is
 - A question can come in any pass. Steer works like an answer: an `@copilot` comment, offered in `planning` and `working`.
 - A held workflow run can follow any push by Copilot, plan commits included. A deployment review is never approved.
 - The native fallback and remediation are part of review, not new run phases. The native request is bound to the PR and head; the fix effect and session also bind the round and review reference. Retries and restarts reconcile uncertain effects rather than launch a duplicate. Evidence excludes dismissed, resolved or detectably outdated feedback where GitHub exposes that state. Findings from either review source share the 2-fix-round limit; every successful fix starts mention review again.
-- The optional native review read waits at most 30 minutes, then skips with a safe warning. If actionable feedback was already established but cannot be reread, the piece blocks for review retry instead. The last head check before posting is not atomic with the GitHub comment write, so a concurrent push remains a known race.
+- Before actionable findings are established, the optional native review read waits at most 30 minutes, then skips with a safe warning. If established actionable feedback cannot be reread or the reread reaches that deadline, the piece blocks for review retry instead. The last head check before posting is not atomic with the GitHub comment write, so a concurrent push remains a known race.
 - When review is complete, the pull request passes through the optional conflict-resolution stage and the run becomes `ready_for_review` with the pull request still draft. Merge remains explicit and owner-controlled: the owner's merge action runs `mark_ready` first while the pull request is draft (ADR 0026).
 - Stop isn't drawn: the factory prevents new effects and tracks the task to a terminal state or detaches without replacement work or a cancellation claim ([M2](m2-github-agent-task-states.md) shows the states). Missing usage remains unmeasured. The current implementation can delay stop on a rate-limited uncertain effect and lose usage observed while a task is still running.
 - Open: whether Copilot honours plan-only instructions (Spike 1), whether a task can be cancelled (Spike 3), and how a question's text is read (Spike 4), in the spec's spikes.
