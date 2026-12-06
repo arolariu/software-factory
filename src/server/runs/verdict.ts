@@ -46,3 +46,13 @@ export function normalizeVerdict(verdict: Verdict): Verdict {
     findings: verdict.findings.map((finding) => ({ ...finding, status: finding.status ?? 'unknown' })),
   };
 }
+
+export function storedVerdict(json: string): Verdict | null {
+  if (Buffer.byteLength(json) > maxBlockBytes * 2) return null;
+  try {
+    const value: unknown = JSON.parse(json);
+    return Value.Check(verdictBlock, value) ? normalizeVerdict(value) : null;
+  } catch {
+    return null;
+  }
+}

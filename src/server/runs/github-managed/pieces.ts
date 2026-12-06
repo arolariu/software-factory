@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { PiecePatch } from '../../persistence/run-store.js';
-import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../effects-runner.js';
-import { decisionComment, fixMention, implementMention, marker, reviewMention, verdictProblemNote } from '../instructions.js';
+import { copilotReviewSubject, copilotReviewWaitMs, proceed, RunStopping } from '../effects-runner.js';
+import { danglingFixMention, decisionComment, fixMention, implementMention, marker, reviewMention, verdictProblemNote } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { gates, readChecks, type Checks } from '../pull-checks.js';
 import { nextReviewStep } from '../review-policy.js';
 import {
-  runLimits, type CopilotReviewFeedback, type PieceBlocker, type PieceRecord, type PlanPiece, type PullInfo, type PullRef, type RevisionRecord,
+  runLimits, RunAccessLost, type CopilotReviewFeedback, type PieceBlocker, type PieceRecord, type PlanPiece, type PullInfo, type PullRef, type RevisionRecord,
   type RoundRecord, type RunRecord, type SessionRecord, type Verdict,
 } from '../types.js';
 import { progressOf, type Progress } from './copilot-sessions.js';
@@ -34,6 +34,7 @@ const planPiece = ({ pieceId: id, title, scope, acceptanceChecks, dependsOn }: P
   ({ id, title, scope, acceptanceChecks, dependsOn });
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
 const maxCommentBytes = 65_536;
+const danglingWaitMs = 1_800_000;
 const reviewVerdict = (feedback: CopilotReviewFeedback[]): Verdict =>
   ({ verdict: feedback.length === 0 ? 'approve' : 'changes_requested', findings: [] });
 export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
@@ -530,9 +531,119 @@ async function noted(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
   return result.status === 'failed' || proceed(ctx, result) !== null;
 }
 
-// Once every piece is ready, the pull request passes through the optional conflict-resolution stage. A clean pull request
-// skips it and is marked ready in the same pass.
+// Concluded reviews retain their verdicts; only a later explicit status for the same stable ID can resolve an unknown.
+async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
+  const { run, store, effects } = ctx;
+  for (const piece of pieceOrder(store.pieces(run.id))) {
+    const rounds = store.rounds(run.id, piece.pieceId);
+    for (const round of rounds.filter(({ state }) => state === 'concluded' || state === 'followed_up')) {
+      if (round.danglingFixState === 'finished') continue;
+      const finish = (outcome: 'no_op' | 'completed' | 'failed', problem: string | null = null) => {
+        store.atomic(() => {
+          store.updateRound(run.id, piece.pieceId, round.attempt, {
+            danglingFixState: 'finished', danglingFixOutcome: outcome, danglingFixProblemCode: problem,
+          });
+          if (store.pieces(run.id).find((candidate) => candidate.pieceId === piece.pieceId)?.blocker === 'effect_uncertain') {
+            store.updatePiece(run.id, piece.pieceId, { blocker: null });
+          }
+          store.addActivity(run.id, 'note', `Dangling review fix: ${outcome === 'no_op' ? 'no findings' : outcome}`, piece.pieceId);
+        });
+      };
+      if (round.verdict === null) {
+        finish('failed', 'REVIEW_ARTIFACT_MISSING');
+        continue;
+      }
+      const findings = round.verdict.findings.map((finding) => {
+        if ((finding.status ?? 'unknown') !== 'unknown' || !finding.id) return finding;
+        const later = rounds.filter((candidate) => candidate.attempt > round.attempt &&
+          (candidate.state === 'concluded' || candidate.state === 'followed_up')).reverse();
+        const evidence = later.flatMap((candidate) => candidate.verdict?.findings ?? [])
+          .find((candidate) => candidate.id === finding.id && candidate.status && candidate.status !== 'unknown');
+        return evidence?.status ? { ...finding, status: evidence.status } : finding;
+      });
+      if (findings.some((finding, i) => finding.status !== round.verdict!.findings[i]!.status)) {
+        store.updateRound(run.id, piece.pieceId, round.attempt, { verdict: { ...round.verdict, findings } });
+      }
+      const eligible = round.verdict.passLimitReached === true
+        ? findings.filter(({ status }) => status === 'unaddressed') : [];
+      if (eligible.length === 0) {
+        finish('no_op');
+        continue;
+      }
+      const subject = `mention:dangling:${piece.pieceId}:${round.attempt}`;
+      const row = store.activeSession(run.id, 'implementer', piece.pieceId);
+      const effect = effects.find(ctx, 'post_comment', subject);
+      if (effect && (effect.state === 'in_flight' || effect.state === 'uncertain') &&
+        ctx.now() - effect.reservedAt >= danglingWaitMs) {
+        effects.abandon(effect);
+        if (row?.pendingTurnId === subject) retire(ctx, row);
+        finish('failed', 'MENTION_UNCONFIRMED');
+        continue;
+      }
+      if (round.danglingFixState === 'running' && row?.pendingTurnId === subject &&
+        !effects.attempted(ctx, 'post_comment', subject)) {
+        retire(ctx, row);
+        finish('failed', 'MENTION_UNCONFIRMED');
+        continue;
+      }
+      if (effects.confirmedAt(ctx, 'post_comment', subject) !== null) {
+        if (!row || row.pendingTurnId !== subject) {
+          finish('failed', 'SESSION_MISSING');
+          continue;
+        }
+        if (ctx.now() - effects.confirmedAt(ctx, 'post_comment', subject)! >= danglingWaitMs) {
+          retire(ctx, row);
+          finish('failed', 'SESSION_TIMEOUT');
+          continue;
+        }
+        let progress: Progress;
+        try {
+          progress = await progressOf(ctx, row, pull);
+        } catch (error) {
+          if (ctx.signal?.aborted || error instanceof RunStopping || error instanceof RunAccessLost) throw error;
+          retire(ctx, row);
+          finish('failed', 'SESSION_OBSERVATION_FAILED');
+          continue;
+        }
+        if (progress.kind === 'failed' || progress.kind === 'ended') {
+          retire(ctx, row);
+          finish(progress.kind === 'ended' ? 'completed' : 'failed', progress.kind === 'failed' ? 'SESSION_FAILED' : null);
+          continue;
+        }
+        return false;
+      }
+      store.updateRound(run.id, piece.pieceId, round.attempt, { danglingFixState: 'running' });
+      const body = danglingFixMention({ pieceId: piece.pieceId, pass: round.attempt, findings: eligible });
+      if (Buffer.byteLength(`${body}\n\n${marker(run.id, subject)}`, 'utf8') > maxCommentBytes) {
+        finish('failed', 'MENTION_TOO_LARGE');
+        continue;
+      }
+      let posted: Awaited<ReturnType<typeof mention>>;
+      try {
+        posted = await mention(ctx, pull, {
+          role: 'implementer', pieceId: piece.pieceId, subject, body,
+        });
+      } catch (error) {
+        if (ctx.signal?.aborted || error instanceof RunStopping || error instanceof RunAccessLost) throw error;
+        const reserved = store.activeSession(run.id, 'implementer', piece.pieceId);
+        if (reserved?.pendingTurnId === subject) retire(ctx, reserved);
+        finish('failed', 'MENTION_FAILED');
+        continue;
+      }
+      if (posted.status === 'failed') {
+        finish('failed', 'MENTION_FAILED');
+        continue;
+      }
+      if (posted.status === 'sent') store.addActivity(run.id, 'note', 'Dangling review fix: submitted', piece.pieceId);
+      return false;
+    }
+  }
+  return true;
+}
+
+// Once every piece is ready, the pull request passes through hidden review recovery before conflict resolution.
 async function complete(ctx: PhaseContext, pull: PullInfo): Promise<void> {
+  if (!await fixDanglingReviews(ctx, pull)) return;
   await enterConflictStage(ctx, pull);
 }
 

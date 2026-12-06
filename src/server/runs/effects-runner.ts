@@ -22,6 +22,7 @@ export interface EffectsRunner {
   abandon(effect: EffectRecord): void;
   // When the effect was confirmed, or null while it isn't. A confirmed effect never changes again.
   confirmedAt(ctx: PhaseContext, kind: EffectKind, subject: string): number | null;
+  find(ctx: PhaseContext, kind: EffectKind, subject: string): EffectRecord | undefined;
   // Whether the effect may have acted: it is in flight or uncertain, or was confirmed or failed. An effect only reserved never
   // acted: it wasn't begun yet, was deferred, or was released once proven absent.
   attempted(ctx: PhaseContext, kind: EffectKind, subject: string): boolean;
@@ -270,6 +271,9 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     confirmedAt(ctx, kind, subject) {
       const effect = effects.find(ctx.run.id, kind, subject);
       return effect?.state === 'confirmed' ? effect.updatedAt : null;
+    },
+    find(ctx, kind, subject) {
+      return effects.find(ctx.run.id, kind, subject);
     },
     attempted(ctx, kind, subject) {
       const state = effects.find(ctx.run.id, kind, subject)?.state;

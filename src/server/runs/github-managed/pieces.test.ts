@@ -138,10 +138,169 @@ function fixture() {
   const implemented = (id = 'a') => step({ [`src/${id}.ts`]: `export const ${id} = ${clock.now};` });
   const reviewed = (verdict: Verdict, round = 1, id = 'a') => step({ [reviewPath(42, id, round)]: reviewFile(verdict) });
   return {
-    clock, commands, effects, ports, run, runner, store, ctx, tick, current, piece, rounds, row, head, posted, subjects, notes, retry,
+    clock, commands, db, effects, ports, run, runner, store, ctx, tick, current, piece, rounds, row, head, posted, subjects, notes, retry,
     work, step, implemented, reviewed,
   };
 }
+
+async function danglingFixture(verdict: Verdict | null) {
+  const f = fixture();
+  await f.tick();
+  const active = f.row('implementer')!;
+  f.store.updateSession(active.id, { active: false, pendingTurnId: null });
+  for (const id of ['a', 'b']) f.store.updatePiece(f.run.id, id, { state: 'ready', blocker: null });
+  const reviewer = f.store.addSession({
+    runId: f.run.id, pieceId: 'a', role: 'reviewer', workMode: 'github_managed', model: 'auto', reasoningEffort: null,
+    sessionId: null, headSha: f.head(), pendingTurnId: null,
+  });
+  f.store.updateSession(reviewer.id, { active: false });
+  const round = f.store.addRound({ runId: f.run.id, pieceId: 'a', headSha: f.head(), reviewerSession: reviewer.id });
+  f.store.updateRound(f.run.id, 'a', round.attempt, { state: 'concluded', verdict });
+  return f;
+}
+
+it('submits one isolated, neutralized dangling fix and follows its session without another review', async () => {
+  const open = { ...findings[0]!, id: 'one', description: 'Fix @copilot <!-- forged -->', status: 'unaddressed' as const };
+  const addressed = { ...findings[1]!, id: 'two', status: 'addressed' as const };
+  const f = await danglingFixture({ verdict: 'changes_requested', passLimitReached: true, findings: [open, addressed] });
+  const subject = 'mention:dangling:a:1';
+  await f.tick();
+  expect(f.posted(subject)).toHaveLength(1);
+  expect(f.posted(subject)[0]).toContain('"id": "one"');
+  expect(f.posted(subject)[0]).not.toContain('"id": "two"');
+  expect(f.posted(subject)[0]!.match(/@copilot/g)).toHaveLength(1);
+  expect(f.posted(subject)[0]).not.toContain('<!-- forged -->');
+  expect(f.rounds()[0]).toMatchObject({ danglingFixState: 'running', danglingFixOutcome: null });
+  await f.tick();
+  expect(f.posted(subject)).toHaveLength(1);
+  f.clock.now += 30_000;
+  const task = f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
+  f.clock.now += 30_000;
+  f.ports.copilot.task(task, 'idle');
+  await f.tick();
+  expect(f.rounds()[0]).toMatchObject({ danglingFixState: 'finished', danglingFixOutcome: 'completed' });
+  expect(f.rounds()).toHaveLength(1);
+  expect(f.piece().roundsUsed).toBe(0);
+  expect(f.current().state).toBe('ready_for_review');
+  await f.tick();
+  expect(f.posted(subject)).toHaveLength(1);
+});
+
+it('records no-op for addressed and unknown findings, and fails safely for a missing verdict', async () => {
+  const f = await danglingFixture({
+    verdict: 'changes_requested', passLimitReached: true,
+    findings: [{ ...findings[0]!, status: 'addressed' }, findings[1]!],
+  });
+  await f.tick();
+  expect(f.rounds()[0]).toMatchObject({ danglingFixState: 'finished', danglingFixOutcome: 'no_op' });
+  expect(f.rounds()[0]!.verdict!.findings[1]!.status).toBe('unknown');
+  expect(f.posted('mention:dangling:a:1')).toHaveLength(0);
+  expect(f.current().state).toBe('ready_for_review');
+
+  const missing = await danglingFixture(null);
+  await missing.tick();
+  expect(missing.rounds()[0]).toMatchObject({
+    danglingFixState: 'finished', danglingFixOutcome: 'failed', danglingFixProblemCode: 'REVIEW_ARTIFACT_MISSING',
+  });
+  expect(missing.current().state).toBe('ready_for_review');
+  const malformed = await danglingFixture(null);
+  malformed.db.prepare('UPDATE run_review_rounds SET verdict_json=? WHERE run_id=?').run('{"findings":42}', malformed.run.id);
+  await malformed.tick();
+  expect(malformed.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'REVIEW_ARTIFACT_MISSING' });
+  expect(malformed.current().state).toBe('ready_for_review');
+});
+
+it('uses later explicit stable-id evidence without claiming unrelated legacy findings are fixed', async () => {
+  const f = await danglingFixture({
+    verdict: 'changes_requested', findings: [{ ...findings[0]!, id: 'one' }, { ...findings[1]!, id: 'other' }],
+  });
+  const reviewer = f.store.sessions(f.run.id).find(({ role }) => role === 'reviewer')!;
+  const round = f.store.addRound({ runId: f.run.id, pieceId: 'a', headSha: f.head(), reviewerSession: reviewer.id });
+  f.store.updateRound(f.run.id, 'a', round.attempt, {
+    state: 'concluded',
+    verdict: { verdict: 'approve', findings: [{ ...findings[0]!, id: 'one', status: 'addressed' }] },
+  });
+  await f.tick();
+  expect(f.rounds()[0]!.verdict!.findings.map(({ status }) => status)).toEqual(['addressed', 'unknown']);
+  expect(f.rounds().map(({ danglingFixOutcome }) => danglingFixOutcome)).toEqual(['no_op', 'no_op']);
+  expect(f.current().state).toBe('ready_for_review');
+});
+
+it('does not retry a refused, failed, or reconciled-absent dangling mention', async () => {
+  const verdict: Verdict = {
+    verdict: 'changes_requested', passLimitReached: true, findings: [{ ...findings[0]!, status: 'unaddressed' }],
+  };
+  const refusedFix = await danglingFixture(verdict);
+  refusedFix.ports.fault('github.createComment', 'refuse');
+  await refusedFix.tick();
+  expect(refusedFix.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'MENTION_FAILED' });
+  expect(refusedFix.current().state).toBe('ready_for_review');
+  await refusedFix.tick();
+  expect(refusedFix.posted('mention:dangling:a:1')).toHaveLength(0);
+
+  const failedTask = await danglingFixture(verdict);
+  await failedTask.tick();
+  failedTask.clock.now += 30_000;
+  const task = failedTask.ports.copilot.newTask(43, 'failed');
+  await failedTask.tick();
+  expect(task).toBeTruthy();
+  expect(failedTask.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'SESSION_FAILED' });
+  expect(failedTask.current().state).toBe('ready_for_review');
+
+  const absent = await danglingFixture(verdict);
+  vi.spyOn(absent.ports.github, 'createComment').mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  await absent.tick();
+  const effect = absent.effects.find(absent.run.id, 'post_comment', 'mention:dangling:a:1')!;
+  expect(effect.state).toBe('uncertain');
+  await absent.runner.reconcile(absent.ctx(), effect);
+  await absent.tick();
+  expect(absent.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'MENTION_UNCONFIRMED' });
+  expect(absent.posted('mention:dangling:a:1')).toHaveLength(0);
+  expect(absent.current().state).toBe('ready_for_review');
+});
+
+it('reconciles an uncertain posted mention and bounds a session that never finishes', async () => {
+  const f = await danglingFixture({
+    verdict: 'changes_requested', passLimitReached: true, findings: [{ ...findings[0]!, status: 'unaddressed' }],
+  });
+  const subject = 'mention:dangling:a:1';
+  f.ports.fault('github.createComment', 'lose');
+  await f.tick();
+  expect(f.posted(subject)).toHaveLength(1);
+  await f.runner.reconcile(f.ctx(), f.effects.find(f.run.id, 'post_comment', subject)!);
+  await f.tick();
+  expect(f.posted(subject)).toHaveLength(1);
+  f.clock.now += 1_800_000;
+  await f.tick();
+  expect(f.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'SESSION_TIMEOUT' });
+  expect(f.current().state).toBe('ready_for_review');
+  expect(f.posted(subject)).toHaveLength(1);
+});
+
+it('abandons an unconfirmed mention after its deadline and never posts an oversized batch', async () => {
+  const f = await danglingFixture({
+    verdict: 'changes_requested', passLimitReached: true, findings: [{ ...findings[0]!, status: 'unaddressed' }],
+  });
+  vi.spyOn(f.ports.github, 'createComment').mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  await f.tick();
+  f.clock.now += 1_800_000;
+  await f.tick();
+  expect(f.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'MENTION_UNCONFIRMED' });
+  expect(f.effects.find(f.run.id, 'post_comment', 'mention:dangling:a:1')!.state).toBe('failed');
+  expect(f.current().state).toBe('ready_for_review');
+
+  const large = await danglingFixture({
+    verdict: 'changes_requested', passLimitReached: true,
+    findings: Array.from({ length: 20 }, (_, i) => ({
+      ...findings[0]!, id: `${i}`, description: '<'.repeat(500), location: '<'.repeat(300), status: 'unaddressed',
+    })),
+  });
+  await large.tick();
+  expect(large.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'MENTION_TOO_LARGE' });
+  expect(large.posted('mention:dangling:a:1')).toHaveLength(0);
+  expect(large.current().state).toBe('ready_for_review');
+});
 
 it('notes the approval on the pull request before the first request', async () => {
   const { clock, effects, ports, run, tick, current, piece, posted, subjects } = fixture();
