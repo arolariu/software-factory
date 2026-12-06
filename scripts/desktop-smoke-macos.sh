@@ -317,6 +317,39 @@ scan_evidence_logs() {
   done < <(find "$smoke" -type f -name '*.log' -print)
 }
 
+scan_known_key_material() {
+  local selected_profile=$1 account
+  account=$(secret_account "$(key_identity "$selected_profile")")
+  security find-generic-password \
+    -w \
+    -a "$account" \
+    -s dev.arolariu.softwarefactory.desktop-vault \
+    -k "$keychain" |
+    node --input-type=commonjs -e '
+      const { readFileSync, readdirSync, statSync } = require("node:fs");
+      const path = require("node:path");
+      const root = process.argv[1];
+      const material = readFileSync(0);
+      const candidates = [material];
+      if (material.at(-1) === 10) {
+        candidates.push(material.subarray(0, material.at(-2) === 13 ? -2 : -1));
+      }
+      const visit = (directory) => {
+        for (const name of readdirSync(directory)) {
+          const file = path.join(directory, name);
+          if (statSync(file).isDirectory()) visit(file);
+          else if (name.endsWith(".log")) {
+            const bytes = readFileSync(file);
+            if (candidates.some((candidate) => candidate.length && bytes.includes(candidate))) {
+              throw new Error(`A smoke log contains known vault-key material: ${name}`);
+            }
+          }
+        }
+      };
+      visit(root);
+    ' "$smoke"
+}
+
 assert_port_gone() {
   local port=$1
   lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 &&
@@ -470,6 +503,7 @@ normal_close
 vault=$(find "$profile" -type f -name credentials.sqlite -print -quit)
 vault_digest_before=$(digest "$vault")
 key_store_entry "$profile" || fail 'Keychain did not retain the vault key'
+scan_known_key_material "$profile"
 clear_key_store_entry "$profile"
 missing_marker="$smoke/missing-key-ready"
 HOME="$profile/home" \
@@ -502,6 +536,7 @@ if [[ -n $prior ]]; then
   launch_app upgrade-current "$upgrade_profile"
   assert_persistence_marker "$upgrade_profile" "$prior_database"
   normal_close
+  scan_known_key_material "$upgrade_profile"
   upgrade_status=complete
 fi
 

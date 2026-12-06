@@ -175,7 +175,9 @@ descendants_of() {
 }
 
 process_name() {
-  ps -o comm= -p "$1" | tr -d ' '
+  local executable
+  executable=$(readlink -f -- "/proc/$1/exe" 2>/dev/null) || return 1
+  basename -- "$executable"
 }
 
 named_descendants() {
@@ -314,6 +316,37 @@ scan_evidence_logs() {
       fail "A smoke log contains a channel-like 64-byte value: $(basename -- "$log")"
     fi
   done < <(find "$smoke" -type f -name '*.log' -print)
+}
+
+scan_known_key_material() {
+  local selected_profile=$1 account
+  account=$(secret_account "$(key_identity "$selected_profile")")
+  secret-tool lookup \
+    service dev.arolariu.softwarefactory.desktop-vault \
+    username "$account" |
+    node --input-type=commonjs -e '
+      const { readFileSync, readdirSync, statSync } = require("node:fs");
+      const path = require("node:path");
+      const root = process.argv[1];
+      const material = readFileSync(0);
+      const candidates = [material];
+      if (material.at(-1) === 10) {
+        candidates.push(material.subarray(0, material.at(-2) === 13 ? -2 : -1));
+      }
+      const visit = (directory) => {
+        for (const name of readdirSync(directory)) {
+          const file = path.join(directory, name);
+          if (statSync(file).isDirectory()) visit(file);
+          else if (name.endsWith(".log")) {
+            const bytes = readFileSync(file);
+            if (candidates.some((candidate) => candidate.length && bytes.includes(candidate))) {
+              throw new Error(`A smoke log contains known vault-key material: ${name}`);
+            }
+          }
+        }
+      };
+      visit(root);
+    ' "$smoke"
 }
 
 assert_port_gone() {
@@ -463,6 +496,7 @@ normal_close
 vault=$(find "$profile" -type f -name credentials.sqlite -print -quit)
 vault_digest_before=$(digest "$vault")
 key_store_entry "$profile" || fail 'Secret Service did not retain the vault key'
+scan_known_key_material "$profile"
 clear_key_store_entry "$profile"
 missing_marker="$smoke/missing-key-ready"
 HOME="$profile/home" \
@@ -500,6 +534,7 @@ if [[ -n $prior ]]; then
   launch_app upgrade-current "$upgrade_profile"
   assert_persistence_marker "$upgrade_profile" "$prior_database"
   normal_close
+  scan_known_key_material "$upgrade_profile"
   upgrade_status=complete
 fi
 

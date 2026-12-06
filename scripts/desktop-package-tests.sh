@@ -357,7 +357,15 @@ for smoke_script in \
 do
   grep -Fq 'scan_evidence_logs' "$smoke_script" ||
     fail "$smoke_script does not scan logs for 64-byte channel values"
+  grep -Fq 'scan_known_key_material' "$smoke_script" ||
+    fail "$smoke_script does not scan logs for known vault-key material"
 done
+! grep -Fq 'ps -o comm= -p' scripts/desktop-smoke-linux.sh ||
+  fail 'Linux smoke uses the truncated Linux process comm field'
+grep -Fq 'readlink -f -- "/proc/$1/exe"' scripts/desktop-smoke-linux.sh ||
+  fail 'Linux smoke does not resolve native process names from /proc'
+grep -Fq 'installed_product_code=' scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke does not track the ProductCode of the installed MSI'
 assert_accepts native-smoke-static \
   bash scripts/desktop-package-smoke.sh --static-check
 bash -n scripts/package-desktop-sidecar.sh

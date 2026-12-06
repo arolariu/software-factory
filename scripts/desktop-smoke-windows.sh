@@ -74,6 +74,7 @@ started_ms=$(node -e 'process.stdout.write(String(Date.now()))')
 launched_pids=()
 installed=false
 installed_package=
+installed_product_code=
 app=
 runtime=
 current_evidence=
@@ -221,7 +222,7 @@ cleanup() {
       powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
       -File "$(cygpath -w "$msi_operation")" \
       /x \
-      "$msi_product_code" \
+      "$installed_product_code" \
       > /dev/null 2>&1 || true
     if [[ -n $app ]]; then
       local deadline=$((SECONDS + 900))
@@ -289,9 +290,30 @@ if [[ -n $prior ]]; then
     fail 'Prior package digest differs from its SHA-256 sidecar'
 fi
 
+package_product_code() {
+  local source=$1 package_metadata source_mode source_target product_code
+  package_metadata=$(
+    node --input-type=module - "$(dirname -- "$source")/build-evidence.json" <<'NODE'
+import { readFileSync } from 'node:fs';
+const value = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+process.stdout.write(
+  `${value.mode}|${value.target}|${value.runtime?.msiProductCode ?? ''}`,
+);
+NODE
+  )
+  IFS='|' read -r source_mode source_target product_code <<< "$package_metadata"
+  [[ $source_mode == production && $source_target == "$target" ]] ||
+    fail "Package build evidence does not match the requested target: $source"
+  [[ $product_code =~ ^\{[0-9A-F-]+\}$ ]] ||
+    fail "Package build evidence is missing the MSI ProductCode: $source"
+  printf '%s\n' "$product_code"
+}
+
 install_msi() {
   local source=$1
   local log="$smoke/install-$(date +%s%N).log"
+  local product_code
+  product_code=$(package_product_code "$source")
   MSYS2_ARG_CONV_EXCL='*' \
     powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(cygpath -w "$msi_operation")" \
@@ -302,6 +324,7 @@ install_msi() {
     fail 'MSI installation failed'
   installed=true
   installed_package=$source
+  installed_product_code=$product_code
   local deadline=$((SECONDS + 900))
   while (( SECONDS < deadline )); do
     app=$(find "$install" -type f -iname software-factory.exe -print -quit)
@@ -319,7 +342,7 @@ uninstall_msi() {
     powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(cygpath -w "$msi_operation")" \
     /x \
-    "$msi_product_code" >/dev/null 2>&1 ||
+    "$installed_product_code" >/dev/null 2>&1 ||
     fail 'MSI uninstall failed'
   local deadline=$((SECONDS + 900))
   while [[ -e $app || -e $runtime ]] && (( SECONDS < deadline )); do
@@ -327,6 +350,7 @@ uninstall_msi() {
   done
   installed=false
   installed_package=
+  installed_product_code=
   [[ ! -e $app ]] || fail 'MSI uninstall left the installed app'
   [[ ! -e $runtime ]] || fail 'MSI uninstall left the installed runtime'
 }
@@ -454,6 +478,25 @@ scan_evidence_logs() {
       fail "A smoke log contains a channel-like 64-byte value: $(basename -- "$log")"
     fi
   done < <(find "$smoke" -type f -name '*.log' -print)
+}
+
+scan_known_key_material() {
+  node --input-type=commonjs -e '
+    const { readFileSync, readdirSync, statSync } = require("node:fs");
+    const path = require("node:path");
+    const [root, materialPath] = process.argv.slice(1);
+    const material = readFileSync(materialPath);
+    const visit = (directory) => {
+      for (const name of readdirSync(directory)) {
+        const file = path.join(directory, name);
+        if (statSync(file).isDirectory()) visit(file);
+        else if (name.endsWith(".log") && readFileSync(file).includes(material)) {
+          throw new Error(`A smoke log contains known vault-key material: ${name}`);
+        }
+      }
+    };
+    visit(root);
+  ' "$smoke" "$1"
 }
 
 assert_listener_gone() {
@@ -620,6 +663,7 @@ key=$(find "$profile" -type f -name desktop-vault.key.dpapi -print -quit)
 [[ -f $vault && -f $key ]] ||
   fail 'Desktop vault or protected key is missing'
 vault_digest_before=$(digest "$vault")
+scan_known_key_material "$key"
 rm -- "$key"
 missing_marker="$smoke/missing-key-ready"
 failed_pid=$(
