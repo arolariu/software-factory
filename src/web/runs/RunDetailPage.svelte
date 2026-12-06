@@ -217,9 +217,9 @@
         <a class="control-link" href="/runs">Back to Runs</a>
       </div>
     </div>
-  {:else if loader.loading && !loader.data}
+  {:else if !loader.data}
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading run…</p></div>
-  {:else if loader.data}
+  {:else}
     {@const detail = loader.data}
     {@const run = detail.run}
     {@const revisions = revisionsOf(detail)}
@@ -867,7 +867,7 @@
               </ul>
             {/if}
           </section>
-        {:else if activeTab === 'cost'}
+        {:else}
           <section class="sheet" aria-label="Run cost breakdown">
             <div class="card-head">
               <h2>Measured usage by session</h2>

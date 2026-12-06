@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import AppShell from './AppShell.svelte';
+import { accessProblem, PortalReadError, problemCode, problemFields, readCopilotCatalog } from './portal-read.js';
 import { shortcuts, shortcutStorageKey } from './shell/preferences.svelte.js';
 
 let target: HTMLDivElement;
@@ -1132,4 +1133,241 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
   await expect.element(page.getByRole('button', { name: 'Account: Alex Olariu', exact: true })).toBeVisible();
   await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
   await expect.element(picker().getByRole('button', { name: 'contoso/catalog-api · GitHub', exact: true })).toBeVisible();
+});
+
+it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and dismisses a Settings toast', async () => {
+  show('/runs/run-42', undefined, (url) => {
+    if (url === '/api/runs/run-42') return new Response(null, { status: 404 });
+    return new Response(null, { status: 401 });
+  });
+  await expect.poll(() => document.title).toBe('Run · Software Factory');
+  await expect.element(page.getByText('Run unavailable', { exact: true })).toBeVisible();
+
+  await userEvent.keyboard('{Control>}k{/Control}');
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole('option', { name: 'Keyboard shortcuts' }).click();
+  await expect.element(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await unmount(app!);
+
+  show('/settings', undefined, (url, init?: RequestInit) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', signInAvailable: false, paired: true });
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/settings/instance' && init?.method === 'PUT') {
+      return Response.json({ version: 2, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false });
+    }
+    if (url === '/api/settings/instance') {
+      return Response.json({ version: 1, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: false });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections') return Response.json({ items: [] });
+    if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
+    return Response.json({ items: [], nextCursor: null });
+  });
+  const form = await vi.waitFor(() => {
+    const el = target.querySelector('form.team-runs');
+    expect(el).not.toBeNull();
+    return el!;
+  });
+  await page.elementLocator(form.querySelector('button[type="submit"]')!).click();
+  await expect.element(page.getByText('Settings saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss notification', exact: true }).click();
+  await expect.element(page.getByText('Settings saved.')).not.toBeInTheDocument();
+});
+
+it('handles workbench scope switches without ?state=, non-Escape on credits tooltip, blurred narrow rail back, and signed-out summary timer', async () => {
+  // Workbench scope switch without ?state= query param
+  show('/connections/a/pull-requests', undefined, connected());
+  await expect.element(page.getByRole('navigation', { name: 'Repositories' })).toBeVisible();
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/connections/b%3A1/pull-requests');
+  await unmount(app!);
+
+  // Narrow-window rail closes on Back without moving focus to Menu when focus was blurred outside #rail
+  await page.viewport(700, 720);
+  show('/statistics?repo=ra', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
+  await choose('contoso/web-portal · GitHub');
+  await expect.poll(where).toBe('/statistics?repo=rb');
+  const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
+  const overview = page.getByRole('link', { name: 'Overview', includeHidden: true });
+  await menu.click();
+  await expect.element(overview).toHaveFocus();
+  (document.activeElement as HTMLElement).blur();
+  history.back();
+  await expect.poll(where).toBe('/statistics?repo=ra');
+  await expect.element(overview).not.toBeVisible();
+  expect(document.activeElement).not.toBe(menu.element());
+  await unmount(app!);
+  await page.viewport(1080, 720);
+
+  // Credits tooltip ignores non-Escape keydowns, and missing unchecked array defaults to 0
+  show('/settings/skills', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url.startsWith('/api/runs')) {
+      return Response.json({
+        days: 7, repositories: [], runs: [],
+        summary: {
+          runsInFlight: 0, activeSessions: 0, needsYouRuns: 1, needsYouHasDecision: false, oldestWaitAt: null,
+          prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
+          credits: { measured: 10, unmeasuredSessions: 0, premiumRequests: 1 },
+          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+          dailyCredits: [], dailyRunsInFlight: [], models: [],
+          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+        },
+      });
+    }
+    return new Response(null, { status: 401 });
+  });
+  const creditsLink = page.getByRole('link', { name: '10 credits this week', exact: true });
+  await expect.element(creditsLink).toBeVisible();
+  (creditsLink.element() as HTMLElement).focus();
+  await expect.element(page.getByRole('tooltip')).toBeVisible();
+  await userEvent.keyboard('a');
+  await expect.element(page.getByRole('tooltip')).toBeVisible();
+  await unmount(app!);
+
+  // Signed-out summary polling timer skips fetch when connections is null
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const wire = show('/overview');
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(reads(wire, '/api/runs?range=7d')).toBe(0);
+});
+
+it('handles malformed or failing session, summary, skills, MCP, access-check, and post-unmount responses', async () => {
+  // Malformed /api/connections payload and rejecting /api/copilot/accounts
+  show('/overview', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({});
+    if (url === '/api/copilot/accounts') return Promise.reject(new Error('network'));
+    return new Response(null, { status: 401 });
+  });
+  await expect.element(page.getByText('Credits unavailable', { exact: true })).toBeVisible();
+  await unmount(app!);
+
+  // Rejecting /api/runs, /api/skills, /api/mcp-servers, non-array background & manual access checks, and manual check 503/401
+  const uncheckedCatalog = { ...catalog, access: 'unchecked' };
+  let accessCall = 0;
+  show('/statistics', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog] });
+    if (url === '/api/runs?range=7d' || url === '/api/skills' || url === '/api/mcp-servers') {
+      return Promise.reject(new Error('offline'));
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/access-checks') {
+      accessCall += 1;
+      if (accessCall === 1 || accessCall === 2) return Response.json({});
+      if (accessCall === 3) return new Response(null, { status: 503 });
+      return new Response(null, { status: 401 });
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(accessCall).toBe(1));
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  const check = picker().getByRole('button', { name: 'Check access to contoso/catalog-api', exact: true });
+  await check.click();
+  await vi.waitFor(() => expect(accessCall).toBe(2));
+  await check.click();
+  await vi.waitFor(() => expect(accessCall).toBe(3));
+  await check.click();
+  await vi.waitFor(() => expect(accessCall).toBe(4));
+  await unmount(app!);
+
+  // Unmount while /api/me resolves and catalog rejects after abort
+  const delayedMe = Promise.withResolvers<Response>();
+  const delayedCatalog = Promise.withResolvers<Response>();
+  let catalogStarted = false;
+  show('/settings/skills', undefined, (url) => {
+    if (url === '/api/me') return delayedMe.promise;
+    if (url === '/api/copilot/accounts') {
+      return Response.json({
+        items: [{ id: 'work', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'work',
+      });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/copilot/accounts/work/catalog') {
+      catalogStarted = true;
+      return delayedCatalog.promise;
+    }
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(catalogStarted).toBe(true));
+  await unmount(app!);
+  app = undefined;
+  delayedMe.resolve(Response.json({ user: { id: 'u1', displayName: 'Late', avatarUrl: null }, accounts: [] }));
+  delayedCatalog.reject(new DOMException('aborted', 'AbortError'));
+  await tick();
+
+  // Now unmount mid-signOut so the logout catch observes signal.aborted === true
+  const logoutPending = Promise.withResolvers<Response>();
+  let logoutStarted = false;
+  show('/settings/skills', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/auth/logout') {
+      logoutStarted = true;
+      return logoutPending.promise;
+    }
+    return new Response(null, { status: 401 });
+  });
+  await page.getByRole('button', { name: 'Account: Test User', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await vi.waitFor(() => expect(logoutStarted).toBe(true));
+  await unmount(app!);
+  app = undefined;
+  logoutPending.reject(new DOMException('aborted', 'AbortError'));
+  await tick();
+});
+
+it('classifies portal errors and deduplicates/aborts concurrent copilot catalog reads', async () => {
+  expect(accessProblem(new Error('other'))).toBeUndefined();
+  expect(accessProblem(new PortalReadError('AUTH_REQUIRED', 401))).toBe('AUTH_REQUIRED');
+  expect(accessProblem(new PortalReadError('ACCESS_UNVERIFIED', 403))).toBe('ACCESS_UNVERIFIED');
+  expect(accessProblem(new PortalReadError('CSRF_INVALID', 403))).toBeUndefined();
+  expect(accessProblem(new PortalReadError('ACCESS_DENIED', 403))).toBe('ACCESS_DENIED');
+  expect(accessProblem(new PortalReadError('OTHER', 500))).toBeUndefined();
+  expect(problemCode(new PortalReadError('BAD', 400))).toBe('BAD');
+  expect(problemCode(new Error('plain'))).toBeUndefined();
+  expect(problemFields(new PortalReadError('BAD', 400, [{ field: 'name', code: 'REQUIRED' }]))).toEqual([{ field: 'name', code: 'REQUIRED' }]);
+  expect(problemFields(new Error('plain'))).toEqual([]);
+
+  let csrfCalls = 0;
+  let catalogSignal: AbortSignal | undefined;
+  const pendingCatalog = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') {
+      csrfCalls += 1;
+      return Response.json({ csrfToken: 'tok' });
+    }
+    catalogSignal = init?.signal ?? undefined;
+    return pendingCatalog.promise;
+  }));
+
+  // Concurrent callers share one request; same signal is ignored; aborting one keeps the request alive.
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const p1 = readCopilotCatalog('acct-1', c1.signal);
+  const p2 = readCopilotCatalog('acct-1', c2.signal);
+  const p3 = readCopilotCatalog('acct-1', c1.signal);
+  expect(p1).toBe(p2);
+  expect(p1).toBe(p3);
+  await vi.waitFor(() => expect(catalogSignal).toBeDefined());
+  expect(csrfCalls).toBe(1);
+
+  c1.abort();
+  expect(catalogSignal?.aborted).toBe(false);
+  pendingCatalog.resolve(Response.json({ models: [], quota: [], credits: null }));
+  await expect(p2).resolves.toEqual({ models: [], quota: [], credits: null });
+
+  // An already-aborted signal aborts the underlying controller immediately.
+  let abortedSignal: AbortSignal | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+    abortedSignal = init?.signal ?? undefined;
+    throw new DOMException('aborted', 'AbortError');
+  }));
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await expect(readCopilotCatalog('acct-2', preAborted.signal)).rejects.toThrow();
+  expect(abortedSignal?.aborted).toBe(true);
 });

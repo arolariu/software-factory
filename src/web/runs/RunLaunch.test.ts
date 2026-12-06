@@ -108,9 +108,16 @@ it('starts a run with the defaults, planner included', async () => {
 });
 
 it('disables Start run with the reason runs cannot start', async () => {
-  launch(runOptions({ start: unavailable('RUNS_DISABLED') }));
+  launch(runOptions({
+    start: unavailable('RUNS_DISABLED'),
+    workModes: { github_managed: unavailable('MODE_DISABLED'), factory_managed: unavailable('MODE_DISABLED') },
+    defaults: null,
+  }));
   await expect.element(startButton()).toBeDisabled();
   await expect.element(startButton()).toHaveAccessibleDescription('Team runs are turned off for this Factory.');
+  await configureButton().click();
+  await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
+  await expect.element(startButton()).toBeDisabled();
 });
 
 it('asks for models in Configure run when there are no defaults', async () => {

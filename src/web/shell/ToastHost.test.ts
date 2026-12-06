@@ -134,3 +134,41 @@ it('keeps a focused toast available, then resumes its timer after focus leaves',
   await vi.advanceTimersByTimeAsync(toastDurationMs);
   await expect.element(page.getByText('Keyboard action.', { exact: true })).not.toBeInTheDocument();
 });
+
+it('pauses on hover, resumes on mouseleave unless focused, and keeps paused when focus moves inside the same toast', async () => {
+  await unmount(app!);
+  app = undefined;
+  toasts.dispose();
+  vi.useFakeTimers();
+  toasts = createToastQueue();
+  app = mount(ToastHost, { target, props: { toasts } });
+  toasts.show('Pointer and focus.', vi.fn());
+  await tick();
+
+  const toastEl = target.querySelector('[data-toast]') as HTMLElement;
+  const activate = page.getByRole('button', { name: 'Pointer and focus.' }).element() as HTMLButtonElement;
+  const dismiss = page.getByRole('button', { name: 'Dismiss notification: Pointer and focus.' }).element() as HTMLButtonElement;
+
+  // Hover pauses; mouseleave while focused inside keeps paused; moving focus within toast keeps paused.
+  toastEl.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+  activate.focus();
+  toastEl.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+  await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await expect.element(page.getByText('Pointer and focus.', { exact: true })).toBeVisible();
+
+  // Focus moving from activate button to dismiss button inside the same toast stays paused.
+  activate.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: dismiss }));
+  await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await expect.element(page.getByText('Pointer and focus.', { exact: true })).toBeVisible();
+
+  // Focus moving to a Node outside the toast resumes the timer.
+  activate.blur();
+  dismiss.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }));
+  // Re-pause with hover, then mouseleave while unfocused resumes and auto-dismisses.
+  toastEl.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+  await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await expect.element(page.getByText('Pointer and focus.', { exact: true })).toBeVisible();
+  toastEl.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+  await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await expect.element(page.getByText('Pointer and focus.', { exact: true })).not.toBeInTheDocument();
+});
