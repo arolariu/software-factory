@@ -58,7 +58,11 @@ function truncateExcerpt(value: string, limit: number): string {
   const prefixLimit = limit - 1;
   let end = prefixLimit;
   const newline = value.lastIndexOf('\n', prefixLimit - 1);
-  if (newline > 0) end = newline;
+  if (newline > 0) {
+    end = newline;
+  } else {
+    while (end > 0 && !/\s/u.test(value[end - 1]!)) end--;
+  }
   if (end > 0 && /[\uD800-\uDBFF]/.test(value[end - 1]!)) end--;
 
   const prefix = value.slice(0, end).trimEnd();

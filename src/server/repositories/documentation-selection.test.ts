@@ -89,6 +89,25 @@ it('caps an individual excerpt so a single long or weak match cannot take the wh
   expect(selected.reduce((total, item) => total + item.excerpt.length, 0)).toBeLessThanOrEqual(100);
 });
 
+it('truncates an overlong line at a word boundary and skips an unbroken overlong word', () => {
+  const selected = selectRepositoryDocumentation([
+    entry('docs/overlong-line.md', {
+      title: 'Deploy',
+      excerpt: 'deploy this line is very long beyond the excerpt limit',
+    }),
+    entry('docs/unbroken.md', {
+      title: 'Deploy',
+      excerpt: `deploy${'x'.repeat(40)}`,
+    }),
+    entry('docs/next.md', { title: 'Deploy', excerpt: 'deploy next' }),
+  ], 'deploy', { maxFiles: 3, maxCharacters: 80, maxExcerptCharacters: 20 });
+
+  expect(selected.map(({ path, excerpt }) => ({ path, excerpt }))).toEqual([
+    { path: 'docs/next.md', excerpt: 'deploy next' },
+    { path: 'docs/overlong-line.md', excerpt: 'deploy this line…' },
+  ]);
+});
+
 it('returns no excerpts for empty indexes, irrelevant queries, and unusable tiny budgets', () => {
   const entries = [entry('docs/guide.md')];
 
