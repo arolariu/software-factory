@@ -109,6 +109,72 @@ it('does not count indented code inside or immediately after a blockquote', () =
   expect(result.entries).toEqual([]);
 });
 
+it('accepts rendered images in list items after blank lines', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '- Before:',
+    '',
+    '    ![Before: old view](https://example.test/old.png)',
+    '- After:',
+    '',
+    '    ![After: new view](https://example.test/new.png)',
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(true);
+  expect(result.entries.map(({ label }) => label)).toEqual(['before', 'after']);
+});
+
+it('distinguishes nested list images from indented code within the list', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '1. Before:',
+    '',
+    '   - Previous view:',
+    '',
+    '     ![Before: old view](before.png)',
+    '',
+    '         ![After: example in code](code.png)',
+    '2. After:',
+    '',
+    '   <img src="after.png" alt="After: new view">',
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(true);
+  expect(result.entries.map(({ target }) => target)).toEqual(['before.png', 'after.png']);
+});
+
+it('rejects list-item indented code rather than treating it as evidence', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '- Before:',
+    '',
+    '      ![Before: old view](before.png)',
+    '-     <img src="after.png" alt="After: new view">',
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(false);
+  expect(result.entries).toEqual([]);
+});
+
+it('respects tab indentation and ends list context after an unindented paragraph', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '- Before:',
+    '',
+    '\t![Before: old view](before.png)',
+    '',
+    '\t    ![After: list code](list-code.png)',
+    '',
+    'Outside the list.',
+    '',
+    '    ![After: top-level code](outside-code.png)',
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(false);
+  expect(result.entries.map(({ target }) => target)).toEqual(['before.png']);
+  expect(result.problems.map(({ code }) => code)).toContain('MISSING_AFTER');
+});
+
 it('does not count backslash-escaped images as completion evidence', () => {
   const result = validateVisualEvidence([
     '## Before and after',

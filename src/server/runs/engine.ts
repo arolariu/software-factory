@@ -237,29 +237,29 @@ export function createRunEngine(deps: {
   }
 
   async function recoverVisual(ctx: PhaseContext): Promise<void> {
-      const { run, store, ports: { github } } = ctx;
-      if (run.workMode === 'github_managed') {
-        if (!run.pull) return;
-        const pull = await github.pull(run.pull.number);
-        if (!pull || pull.state !== 'open') return void await phases.githubWatch(ctx);
-        const problem = await visualEvidenceProblem(ctx, pull);
-        if (problem !== null) return holdVisualEvidence(ctx, problem);
-        store.atomic(() => {
-          store.resetConflictStage(run.id, pull.headSha, true);
-          store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
-          store.addActivity(run.id, 'note', 'Visual evidence rechecked');
-        });
-        return;
-      }
-      for (const piece of store.pieces(run.id).filter((item) => item.prNumber !== null &&
-        (item.state === 'ready' || (item.state === 'in_review' &&
-          store.rounds(run.id, item.pieceId).some((round) => round.state === 'posted'))))) {
-        const pull = await github.pull(piece.prNumber as number);
-        if (!pull || pull.state !== 'open') continue;
-        const problem = await visualEvidenceProblem(ctx, pull, piece.issueNumber);
-        if (problem !== null) return holdVisualEvidence(ctx, problem);
-      }
-      store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+    const { run, store, ports: { github } } = ctx;
+    if (run.workMode === 'github_managed') {
+      if (!run.pull) return;
+      const pull = await github.pull(run.pull.number);
+      if (!pull || pull.state !== 'open') return void await phases.githubWatch(ctx);
+      const problem = await visualEvidenceProblem(ctx, pull);
+      if (problem !== null) return holdVisualEvidence(ctx, problem);
+      store.atomic(() => {
+        store.resetConflictStage(run.id, pull.headSha, true);
+        store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+        store.addActivity(run.id, 'note', 'Visual evidence rechecked');
+      });
+      return;
+    }
+    for (const piece of store.pieces(run.id).filter((item) => item.prNumber !== null &&
+      (item.state === 'ready' || (item.state === 'in_review' &&
+        store.rounds(run.id, item.pieceId).some((round) => round.state === 'posted'))))) {
+      const pull = await github.pull(piece.prNumber as number);
+      if (!pull || pull.state !== 'open') continue;
+      const problem = await visualEvidenceProblem(ctx, pull, piece.issueNumber);
+      if (problem !== null) return holdVisualEvidence(ctx, problem);
+    }
+    store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
   }
 
   // Stopping never closes issues or pull requests: the run waits until no session is queued or in progress. A run stopped
@@ -278,6 +278,7 @@ export function createRunEngine(deps: {
   async function dispatch(ctx: PhaseContext) {
     const { run, ports } = ctx;
     if (run.state === 'stopping') return stop(ctx);
+    if (visualWaiting(run) && !(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
     if (visualWaiting(run)) return recoverVisual(ctx);
     const phase = run.workMode === 'github_managed'
       ? (parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state])

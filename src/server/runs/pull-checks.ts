@@ -36,7 +36,8 @@ function changesUi(path: string): boolean {
   const name = path.toLowerCase();
   if (/(^|\/)(?:test|tests|__tests__|docs|documentation)\//.test(name) ||
     /\.(?:test|spec)\.[^.]+$/.test(name)) return false;
-  return /\.(?:svelte|vue|jsx|tsx|css|scss|sass|less|html)$/.test(name) ||
+  return /\.(?:svelte|vue|jsx|tsx|css|scss|sass|less|html|svg)$/.test(name) ||
+    /(^|\/)(?:app|application)\.[cm]?jsx?$/.test(name) ||
     /(^|\/)(?:web|ui|frontend|components|pages|views)\//.test(name) && /\.[cm]?[jt]s$/.test(name);
 }
 
@@ -54,7 +55,7 @@ export async function visualEvidenceProblem(ctx: PhaseContext, pull: PullInfo, i
     return 'Could not validate visual evidence against the current pull request and changed files. Recheck the run.';
   }
   const related = classifyFrontendRelated({
-    labels: [...(issue.labels ?? []), ...(pieceIssue?.labels ?? []), ...(current.labels ?? [])],
+    labels: [...((pieceIssue ?? issue).labels ?? []), ...(current.labels ?? [])],
     changesUiUx: files.files.some(({ path, previousPath }) => changesUi(path) || (previousPath !== null && changesUi(previousPath))),
   });
   if (!related.isFrontendRelated) return null;

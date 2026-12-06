@@ -916,6 +916,14 @@ it('deduplicates safe worker failure notes and supports immediate refreshRun', a
   expect(log).toHaveBeenCalledTimes(2);
 });
 
+it('ends an evidence-held run if the parent issue is deleted', async () => {
+  const { store, ports, engine, run } = fixture();
+  store.transition(run.id, ['planning'], 'needs_attention', { attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  ports.state.issues = [];
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
+});
+
 it('rechecks a ready piece when a frontend label is added and removed', async () => {
   const { store, ports, engine, run } = fixture();
   work(store, run.id, ['ready', 'ready']);

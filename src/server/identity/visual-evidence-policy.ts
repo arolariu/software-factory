@@ -89,6 +89,7 @@ function maskNonRenderedMarkdown(body: string): string {
   let indentedCode = false;
   let htmlBlock = false;
   let quoteDepth = 0;
+  const listIndents: number[] = [];
   return text.replace(/^[^\r\n]*/gm, (line) => {
     let content = line;
     let depth = 0;
@@ -100,6 +101,7 @@ function maskNonRenderedMarkdown(body: string): string {
       if (depth > quoteDepth || !paragraph) paragraph = false;
       indentedCode = false;
       htmlBlock = false;
+      listIndents.length = 0;
       quoteDepth = depth;
     }
     if (!content.trim()) {
@@ -107,7 +109,30 @@ function maskNonRenderedMarkdown(body: string): string {
       htmlBlock = false;
       return line;
     }
-    const indented = /^(?: {4}| {0,3}\t)/.test(content);
+    content = content.replace(/^[ \t]*/, (indent) => {
+      let columns = 0;
+      for (const char of indent) columns += char === '\t' ? 4 - columns % 4 : 1;
+      return ' '.repeat(columns);
+    });
+    const indentation = content.length - content.trimStart().length;
+    while (listIndents.length && indentation < (listIndents.at(-1) ?? 0)) listIndents.pop();
+    const listIndent = listIndents.at(-1) ?? 0;
+    content = content.slice(listIndent);
+    const listMarker = /^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)(.*)$/.exec(content);
+    if (listMarker) {
+      const markerEnd = (listMarker[1]?.length ?? 0) + (listMarker[2]?.length ?? 0);
+      let padding = 0;
+      for (const char of listMarker[3] ?? '') {
+        padding += char === '\t' ? 4 - (listIndent + markerEnd + padding) % 4 : 1;
+      }
+      const contentIndent = markerEnd + (padding > 4 ? 1 : padding);
+      listIndents.push(listIndent + contentIndent);
+      content = ' '.repeat(Math.max(0, padding - (contentIndent - markerEnd))) + (listMarker[4] ?? '');
+      paragraph = false;
+      indentedCode = false;
+      htmlBlock = false;
+    }
+    const indented = /^ {4}/.test(content);
     if (indented && !htmlBlock && (indentedCode || !paragraph)) {
       indentedCode = true;
       return mask(line);
@@ -116,7 +141,7 @@ function maskNonRenderedMarkdown(body: string): string {
     if (/^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s/>])/i.test(content)) {
       htmlBlock = true;
     }
-    paragraph = !/^[ \t]{0,3}#{1,6}(?:[ \t]+|$)/.test(content);
+    paragraph = Boolean(content.trim()) && !/^[ \t]{0,3}#{1,6}(?:[ \t]+|$)/.test(content);
     return line;
   });
 }

@@ -104,6 +104,8 @@ correct the PR or labels on GitHub and use Recheck. The worker also polls and
 revalidates automatically, resuming the existing review or conflict-validation
 path when the evidence is valid. Merge checks the evidence again; a completed
 check is not cached across label, description or file changes.
+For a piece with its own issue, its labels and changed files determine its
+classification rather than applying the parent label to an unrelated piece.
 
 A retry restarts work that failed or stalled, and never repeats what a confirmed effect did; each attempt takes new subjects from its attempt counter (R46). On BYOC, `session` with `runnerId` moves the run to another paired runner (ADR 0019).
 
@@ -113,7 +115,7 @@ A retry restarts work that failed or stalled, and never repeats what a confirmed
 | `session` | `needs_attention` in phase `implement` or `review`; on BYOC, the runner lost, offline or unpaired | The failed implement or fix pass again | Nothing pushed: a new session on a fresh clone, through `queued`. Pushed: the failed git step again, never a second pull request (as R79) | The lost sessions restart from their pushed heads, on the same runner or, with `runnerId`, another: a move | The old workspace, kept 24 hours; on a move, the old leases (`RUN_MOVED`) |
 | `review` | A review reason (GitHub-managed); a piece blocked on its reviewer (BYOC) | Request Copilot code review again on the head | Not offered | A new reviewer on the piece's head; the round count holds | The failed round's verdict |
 | `piece` | A piece `failed`, `closed` or blocked on the owner; the run `working`, `waiting_for_merge`, `ready_for_review` or `needs_attention` | Not offered | Not offered | Resume the implementer that has a pull request (R79), else a new one from the last pushed head; a closed pull request gets a replacement, never a reopen | The piece's unsettled effects on its closed pull request, `abandoned` (R91) |
-| `recheck` | The run or a piece in `needs_recovery` | Recheck its uncertain effects | Same | Same, plus the runner's leases | Nothing |
+| `recheck` | The run or a piece in `needs_recovery`, or the run waiting for visual evidence | Recheck uncertain effects or visual evidence | Same | Same, plus the runner's leases | Nothing |
 
 Elsewhere a retry answers `409 STATE_CONFLICT`; where "Not offered", `409 ACTION_UNAVAILABLE` (`NOT_SUPPORTED`).
 

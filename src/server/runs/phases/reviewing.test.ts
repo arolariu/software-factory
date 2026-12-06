@@ -601,6 +601,13 @@ it('holds a reviewed frontend piece until the pull has both real screenshots', a
   expect(piece().state).toBe('ready');
 });
 
+it('does not apply the parent frontend label to an unrelated backend piece', async () => {
+  const { ports, review, piece } = fixture();
+  ports.state.issues[0]!.labels = ['frontend'];
+  await review(approved);
+  expect(piece().state).toBe('ready');
+});
+
 it('marks the piece ready when the reviewer approves and the checks pass', async () => {
   const { ports, run, piece, rounds, followUps, review } = fixture();
   ports.state.checkRuns.set('sha-1', [{ name: 'test', status: 'completed', conclusion: 'success', url: null }]);
