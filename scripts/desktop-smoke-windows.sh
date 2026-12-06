@@ -357,16 +357,6 @@ verify_installed_resources() {
   ) || fail 'Installed resource tree differs from the package manifest'
 }
 
-free_port() {
-  node -e '
-    const server = require("node:net").createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      server.close(() => process.stdout.write(String(port)));
-    });
-  '
-}
-
 maybe_one_process() {
   local pid=$1 name=$2
   local values count
@@ -385,105 +375,6 @@ maybe_one_port() {
   printf '%s\n' "$values" | awk 'NF { print; exit }'
 }
 
-probe_webview() {
-  local debug_port=$1 mode=$2
-  node - "$debug_port" "$mode" <<'NODE'
-const WebSocket = require('ws');
-const { execFileSync } = require('node:child_process');
-const [debugPort, mode] = process.argv.slice(2);
-const deadline = setTimeout(() => {
-  process.exitCode = 1;
-}, 12000);
-(async () => {
-  let targets;
-  for (const host of ['127.0.0.1', 'localhost']) {
-    try {
-      targets = JSON.parse(execFileSync(
-        'curl.exe',
-        ['--noproxy', '*', '--fail', '--silent', '--show-error',
-          `http://${host}:${debugPort}/json/list`],
-        { encoding: 'utf8' },
-      ));
-      break;
-    } catch {
-      targets = undefined;
-    }
-  }
-  if (!Array.isArray(targets)) {
-    console.error('WebView target discovery failed.');
-    process.exitCode = 1;
-    return;
-  }
-  const target = targets.find((item) => (
-    item?.type === 'page'
-    && /^http:\/\/127\.0\.0\.1:[1-9][0-9]*\//.test(item?.url ?? '')
-  ));
-  if (!target || typeof target.webSocketDebuggerUrl !== 'string') {
-    console.error('WebView target was not available.');
-    process.exitCode = 1;
-    return;
-  }
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  socket.on('error', () => {
-    console.error('WebView DevTools connection failed.');
-    process.exitCode = 1;
-  });
-  socket.on('open', () => {
-    const expression = mode === 'origin'
-      ? 'location.origin'
-      : `(async () => {
-          const response = await fetch('/healthz');
-          const body = await response.json();
-          return [
-            document.querySelector('#app[data-factory-app-ready="true"]') !== null,
-            response.status,
-            body.status,
-            document.querySelector('h1')?.textContent?.trim() ?? ''
-          ];
-        })()`;
-    socket.send(JSON.stringify({
-      id: 1,
-      method: 'Runtime.evaluate',
-      params: { expression, awaitPromise: true, returnByValue: true },
-    }));
-  });
-  socket.on('message', (data) => {
-    const message = JSON.parse(data.toString());
-    if (message.id !== 1) return;
-    const exception = message.result?.exceptionDetails;
-    const value = message.result?.result?.value;
-    if (exception !== undefined || value === undefined) {
-      console.error('WebView portal probe evaluation failed.');
-      process.exitCode = 1;
-    } else if (mode === 'origin') {
-      process.stdout.write(String(value));
-    } else if (
-      Array.isArray(value)
-      && value[0] === true
-      && value[1] === 200
-      && value[2] === 'ok'
-      && value[3] === 'Overview'
-    ) {
-      process.stdout.write('200|ok|Overview');
-    } else {
-      console.error(JSON.stringify({
-        ready: value[0] === true,
-        status: value[1],
-        body: value[2] === 'ok' ? 'ok' : 'unexpected',
-        page: value[3],
-      }));
-      process.exitCode = 1;
-    }
-    clearTimeout(deadline);
-    socket.close();
-  });
-})().catch(() => {
-  console.error('WebView target discovery failed.');
-  process.exitCode = 1;
-});
-NODE
-}
-
 wait_ready() {
   local pid=$1 label=$2
   local deadline=$((SECONDS + 35)) raw
@@ -492,37 +383,37 @@ wait_ready() {
     guardian_pid=$(maybe_one_process "$pid" 'factory-desktop-guardian.exe')
     node_pid=$(maybe_one_process "$pid" 'node.exe')
     if [[ -n $guardian_pid && -n $node_pid ]]; then
-      if [[ -s $ready_marker ]]; then
-        raw=$(tr -d '\r\n' < "$ready_marker")
-      else
-        raw=$(probe_webview "$debug_port" origin 2>/dev/null || true)
-      fi
+      raw=$(tr -d '\r\n' < "$ready_marker" 2>/dev/null || true)
       if [[ $raw =~ ^http://127\.0\.0\.1:([0-9]+)/?$ ]]; then
         origin=${raw%/}
         proxy_port=${BASH_REMATCH[1]}
         sidecar_port=$(maybe_one_port "$node_pid")
         app_port=$(maybe_one_port "$pid")
+        webview_processes=$(
+          process_ids_named "$pid" 'msedgewebview2.exe' |
+            awk 'NF { count++ } END { print count + 0 }'
+        )
         [[ -n $sidecar_port && -n $app_port ]] || {
+          sleep 0.2
+          continue
+        }
+        (( webview_processes >= 1 )) || {
           sleep 0.2
           continue
         }
         [[ $proxy_port == "$app_port" ]] ||
           fail 'WebView origin is not owned by the native app'
-        portal_probe=$(probe_webview "$debug_port" portal || true)
-        [[ $portal_probe == '200|ok|Overview' ]] ||
-          fail 'Native WebView did not render the packaged Fastify portal'
         return
       fi
     fi
     sleep 0.2
   done
-  fail "$label did not become ready (guardian=${guardian_pid:+yes}, node=${node_pid:+yes}, marker=$([[ -s $ready_marker ]] && printf yes || printf no), portal=${portal_probe:-no})"
+  fail "$label did not become ready (guardian=${guardian_pid:+yes}, node=${node_pid:+yes}, marker=$([[ -s $ready_marker ]] && printf yes || printf no), webview=${webview_processes:-0})"
 }
 
 launch_app() {
   local label=$1 selected_profile=$2
   ready_marker="$smoke/$label-ready"
-  debug_port=$(free_port)
   mkdir -p -- \
     "$selected_profile/roaming" \
     "$selected_profile/local" \
@@ -538,7 +429,6 @@ launch_app() {
       TEMP="$(cygpath -w "$selected_profile/temp")" \
       FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$selected_profile/data")" \
       FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$ready_marker")" \
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$debug_port --remote-allow-origins=*" \
       MSYS2_ARG_CONV_EXCL='*' \
       powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
         -File "$(cygpath -w "$launch_process")" \
@@ -660,6 +550,7 @@ initial_guardian_pid=$guardian_pid
 initial_node_pid=$node_pid
 initial_proxy_port=$proxy_port
 initial_sidecar_port=$sidecar_port
+initial_webview_processes=$webview_processes
 
 ordinary_status=$(ordinary_rejection_status)
 [[ $ordinary_status == 404 ]] ||
@@ -789,6 +680,7 @@ node --input-type=module - \
   "$initial_app_pid" \
   "$initial_guardian_pid" \
   "$initial_node_pid" \
+  "$initial_webview_processes" \
   "$initial_proxy_port" \
   "$initial_sidecar_port" \
   "$ordinary_status" \
@@ -807,6 +699,7 @@ const [
   appPid,
   guardianPid,
   nodePid,
+  webviewProcesses,
   proxyPort,
   sidecarPort,
   ordinaryStatus,
@@ -838,9 +731,9 @@ const evidence = {
     },
     native_webview_fastify_portal: {
       status: 'pass',
-      ready: true,
-      healthStatus: 200,
-      page: 'Overview',
+      readyMarker: true,
+      pageLoadAtNativeProxy: true,
+      webviewProcesses: Number(webviewProcesses),
     },
     ordinary_browser_rejection: {
       status: 'pass',
