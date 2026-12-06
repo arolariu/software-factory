@@ -1833,7 +1833,7 @@ function scanSecrets(root, tree) {
     return separator === ':'
       && !quoted
       && commentOpen > commentClose
-      && /^the\s+[a-z]+(?:\s+[a-z]+){4,}/i.test(phrase);
+      && /^(?:[a-z]+\s+){5,}[a-z]+/i.test(phrase);
   };
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
