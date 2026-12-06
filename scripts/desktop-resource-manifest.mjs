@@ -1999,8 +1999,13 @@ function scanSecrets(root, tree) {
         const currentDeclaration = /(?:^|[;{}])\s*(?:const|let|var)\s+$/.test(
           text.slice(lineStart, match.index),
         );
+        const numericNamedConstant = (
+          currentDeclaration
+          && /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/.test(match[1])
+          && /^(?:0|[1-9][0-9]*|0x[0-9A-F]+)$/.test(expression.trim())
+        );
         if (
-          isDynamicReferenceExpression(expression)
+          (isDynamicReferenceExpression(expression) || numericNamedConstant)
           && (
             currentDeclaration
             || declaration.test(text.slice(0, match.index))
