@@ -128,12 +128,11 @@
   let menu = $state<HTMLButtonElement>();
   let main: HTMLElement;
   let shownKey: string | undefined;
-  let shellController: AbortController | null = null;
+  const shellController = new AbortController();
   let stopAccessChecks: (() => void) | null = null;
   const creditLoads = requestVersion();
 
   function loadShellSummary() {
-    if (!shellController || shellController.signal.aborted) return;
     const { signal } = shellController;
     fetch('/api/runs?range=7d', { signal })
       .then(async (response) => {
@@ -152,7 +151,7 @@
     const ticket = creditLoads.next();
     credits = null;
     creditsLoading = !!account && account.state !== 'needs_auth';
-    if (!shellController || shellController.signal.aborted || !account || account.state === 'needs_auth') return;
+    if (shellController.signal.aborted || !account || account.state === 'needs_auth') return;
     try {
       const { signal } = shellController;
       const catalog = await readCopilotCatalog(account.id, signal);
@@ -165,7 +164,6 @@
   }
 
   function loadSession() {
-    if (!shellController || shellController.signal.aborted) return;
     const { signal } = shellController;
     const accountTicket = creditLoads.next();
     credits = null;
@@ -270,7 +268,6 @@
   }
 
   async function checkAccess(connectionId: string): Promise<void> {
-    if (!shellController || shellController.signal.aborted) return;
     checking = new Set([...checking, connectionId]);
     try {
       const answer = await requestAccessCheck(connectionId, shellController.signal);
@@ -285,7 +282,6 @@
   }
 
   async function signOut() {
-    if (!shellController || shellController.signal.aborted) return;
     signOutError = false;
     try {
       const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal);
@@ -452,13 +448,11 @@
   });
 
   onMount(() => {
-    const controller = new AbortController();
-    shellController = controller;
     const wide = matchMedia('(min-width: 768px)');
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
-    fetch('/api/build', { signal: controller.signal })
-      .then(async (response) => { if (response.ok && !controller.signal.aborted) build = await response.json(); })
+    fetch('/api/build', { signal: shellController.signal })
+      .then(async (response) => { if (response.ok && !shellController.signal.aborted) build = await response.json(); })
       .catch(() => {});
     loadSession();
     const summaryTimer = setInterval(() => {
@@ -470,7 +464,7 @@
       stopAccessChecks?.();
       stopAccessChecks = null;
       toastController.dispose();
-      controller.abort();
+      shellController.abort();
       navigation.dispose();
       toasts.dispose();
     };
@@ -499,8 +493,7 @@
       {#if runsSummary && runsSummary.needsYouRuns > 0}
         <button type="button" class="needs-pill" data-decision={runsSummary.needsYouHasDecision ? 'true' : 'false'}
           data-numeric onclick={openNeedsYou}>
-          {runsUnchecked > 0 ? `≥ ${runsSummary.needsYouRuns}` : runsSummary.needsYouRuns}
-          {runsSummary.needsYouRuns === 1 ? 'needs you' : 'need you'}
+          {`${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns} ${runsSummary.needsYouRuns === 1 ? 'needs you' : 'need you'}`}
         </button>
       {/if}
       {#if weeklyCreditsLabel}

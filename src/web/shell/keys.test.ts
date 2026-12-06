@@ -94,6 +94,10 @@ it('ignores repeats and mismatched modifiers', () => {
   const modRead = createKeyReader(() => 'modifier');
   expect(modRead(press('KeyR', { key: 'r' }))).toBeNull();
   expect(modRead(press('KeyR', { key: 'r', altKey: true }))).toEqual({ kind: 'scope' });
+
+  // Handles null target (non-Element) and non-QWERTY Ctrl+K (key 'k' with another physical code).
+  expect(onRead(press('KeyR', { key: 'r', target: null }))).toEqual({ kind: 'scope' });
+  expect(onRead(press('KeyV', { key: 'k', ctrlKey: true, target: null }))).toEqual({ kind: 'palette' });
 });
 
 it.each([
@@ -170,8 +174,31 @@ it('moves focus across list rows with J/K, collapses expanded rows on Escape, an
     buttons[0]!.focus();
     fire(buttons[0]!, 'j', { altKey: true });
     expect(document.activeElement).toBe(buttons[0]);
+
+    // Escape on a row with no expanded disclosure and unrelated keys do nothing.
+    fire(buttons[0]!, 'Escape');
+    expect(toggles[0]).not.toHaveBeenCalled();
+    fire(ul, 'Escape');
+    fire(buttons[0]!, 'x');
+
+    // Non-Element event target (Text node) falls back cleanly.
+    const textNode = document.createTextNode('label');
+    ul.append(textNode);
+    textNode.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(buttons[0]);
   } finally {
     action.destroy();
     ul.remove();
+  }
+
+  // Empty list ignores keydowns cleanly.
+  const empty = document.createElement('ul');
+  document.body.append(empty);
+  const emptyAction = listKeys(empty);
+  try {
+    expect(empty.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }))).toBe(true);
+  } finally {
+    emptyAction.destroy();
+    empty.remove();
   }
 });

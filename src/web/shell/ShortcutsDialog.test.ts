@@ -1,4 +1,4 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import ShortcutsDialog from './ShortcutsDialog.svelte';
@@ -39,4 +39,48 @@ it('lists shortcuts in on, modifier, and off modes and links to Settings', async
 
   await userEvent.keyboard('{Escape}');
   await expect.element(dialog).not.toBeInTheDocument();
+});
+
+it('stays closed when open is false, closes via Close button, backdrop click, or Settings link, and handles non-HTMLElement focus', async () => {
+  app = mount(ShortcutsDialog, { target, props: { open: false } });
+  await tick();
+  expect((target.querySelector('dialog') as HTMLDialogElement).open).toBe(false);
+  await unmount(app);
+
+  // Close button
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('tabindex', '0');
+  document.body.append(svg);
+  svg.focus();
+  const stopNav = (event: MouseEvent) => {
+    if ((event.target as Element | null)?.closest('a')) event.preventDefault();
+  };
+  document.addEventListener('click', stopNav);
+  try {
+    app = mount(ShortcutsDialog, { target, props: { open: true } });
+    const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    await expect.element(dialog).toBeVisible();
+    // Clicking inside does not close; clicking Close does.
+    await dialog.getByRole('heading', { name: 'Keyboard shortcuts' }).click();
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await unmount(app);
+
+    // Backdrop click closes.
+    app = mount(ShortcutsDialog, { target, props: { open: true } });
+    await expect.element(dialog).toBeVisible();
+    (target.querySelector('dialog') as HTMLDialogElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await expect.element(dialog).not.toBeInTheDocument();
+    await unmount(app);
+
+    // Settings link closes.
+    app = mount(ShortcutsDialog, { target, props: { open: true } });
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByRole('link', { name: 'Settings', exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+  } finally {
+    document.removeEventListener('click', stopNav);
+    svg.remove();
+  }
 });

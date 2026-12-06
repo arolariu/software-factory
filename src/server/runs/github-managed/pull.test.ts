@@ -58,7 +58,7 @@ it('completes the run when its pull request is merged', async () => {
   to('working');
   const row = request();
   Object.assign(pull, { state: 'closed', merged: true });
-  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(await watchPull(ctx())).toEqual({ status: 'settled', merged: true });
   expect(store.run(run.id)).toMatchObject({ state: 'completed', resumeState: null, attentionCode: null, attentionNote: null });
   expect(store.sessions(run.id)).toEqual([{ ...row, active: false, pendingTurnId: null }]);
 
@@ -92,7 +92,7 @@ it('holds the run once when its pull request is closed', async () => {
   to('working');
   const row = request();
   pull.state = 'closed';
-  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(await watchPull(ctx())).toEqual({ status: 'settled', merged: false });
   const held = store.run(run.id)!;
   expect(held).toMatchObject({ state: 'needs_attention', resumeState: 'working', attentionCode: 'PULL_CLOSED', attentionNote: null });
   expect(store.sessions(run.id)).toEqual([{ ...row, active: false, pendingTurnId: null }]);
@@ -100,7 +100,7 @@ it('holds the run once when its pull request is closed', async () => {
   expect(activity[0]).toMatchObject({ kind: 'state', label: 'Needs attention' });
 
   clock.now += 30_000;
-  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(await watchPull(ctx())).toEqual({ status: 'settled', merged: false });
   expect(store.run(run.id)).toEqual(held);
   expect(store.activity(run.id, 50)).toEqual(activity);
 
@@ -121,7 +121,7 @@ it('holds the run when GitHub no longer returns its pull request, but not when t
   expect(store.run(run.id)?.state).toBe('working');
 
   ports.state.pulls.splice(0);
-  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(await watchPull(ctx())).toEqual({ status: 'settled', merged: false });
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED', attentionNote: null });
 });
 
@@ -133,7 +133,7 @@ it('leaves a stopping run to Stop', async () => {
   to('stopping');
   for (const merged of [false, true]) {
     Object.assign(pull, { state: 'closed', merged });
-    expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+    expect(await watchPull(ctx())).toEqual({ status: 'settled', merged });
     expect(store.run(run.id)?.state).toBe('stopping');
     expect(store.sessions(run.id)).toEqual([row]);
   }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import { classifyDraftFailure, draftFailureMessage, type DraftFailureCategory } from '../../shared/work-item-draft.js';
   import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
   import { sanitizeHtml } from '../markdown.js';
@@ -25,7 +26,7 @@
 
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
-  interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
+  interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; syncing: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
   interface PendingRunStart { connection: Connection; issue: IssueRow; requestId: string; launch: RunLaunchInput | undefined; error: string }
 
   const shell = useShell();
@@ -73,7 +74,7 @@
     async (signal) => {
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
       const targets = splitScopeConnections(items, shell.scope).checked;
-      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], failed: [], truncated: [] }, freshness: null };
+      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
       const loaded = await loadScopedSnapshots<IssueRow>(
         targets,
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
@@ -82,7 +83,7 @@
       rowsOverride = null;
       remainingTruncated = null;
       return {
-        data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, failed: loaded.failed, truncated: loaded.truncated },
+        data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, syncing: loaded.syncing, failed: loaded.failed, truncated: loaded.truncated },
         freshness: loaded.freshness,
       };
     },
@@ -90,7 +91,7 @@
     {
       watchScope: true,
       pollMs: 4_000,
-      pollWhile: (d) => d.unsynced.length > 0 && !syncing,
+      pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
       onBeforeLoad: () => { expandedKey = null; detail = null; detailError = ''; startedRunId = null; },
     },
   );
@@ -165,6 +166,18 @@
 
   onMount(() => () => { clearAiRequest(); });
 
+  const draftProblemCategories: Record<string, DraftFailureCategory> = {
+    DRAFT_INVALID_RESPONSE: 'invalid_response',
+    DRAFT_TIMEOUT: 'timeout',
+    DRAFT_NETWORK: 'network',
+    DRAFT_AUTH: 'auth',
+    DRAFT_RATE_LIMIT: 'rate_limit',
+    DRAFT_QUOTA: 'quota',
+    DRAFT_CANCELLED: 'cancelled',
+    DRAFT_INVALID_INPUT: 'invalid_input',
+    DRAFT_UNKNOWN: 'unknown',
+  };
+
   async function enhanceWithAi() {
     const conn = selectedCreateConn;
     if (!conn || aiBusy || createBusy || !hasDraftInput) return;
@@ -173,6 +186,8 @@
     activeConnection = conn.id;
     aiController = new AbortController();
     const signal = AbortSignal.any([loader.signal, aiController.signal]);
+    const isCurrentRequest = () => ticket === aiRequest
+      && !signal.aborted && creating && selectedCreateConn?.id === conn.id;
     aiBusy = true;
     aiStage = 0;
     aiTimers = [2_000, 5_000].map((delay, index) => setTimeout(() => {
@@ -183,7 +198,7 @@
     const before = { title: newTitle, body: newBody, labels: newLabels };
     try {
       const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
-      if (ticket !== aiRequest || signal.aborted) return;
+      if (!isCurrentRequest()) return;
       const labels = newLabels.split(',').map((s) => s.trim()).filter(Boolean);
       const payload: ApiDto<'draftIssue'> = {
         mode,
@@ -201,7 +216,7 @@
           body: JSON.stringify(payload),
         },
       );
-      if (ticket !== aiRequest || signal.aborted || selectedCreateConn?.id !== conn.id || !creating) return;
+      if (!isCurrentRequest()) return;
       if (!drafted || typeof drafted.title !== 'string' || drafted.title.length < 1 || drafted.title.length > 256 ||
           typeof drafted.body !== 'string' || drafted.body.length < 1 || drafted.body.length > 20_000 ||
           !Array.isArray(drafted.labels) || drafted.labels.length > 10 ||
@@ -216,27 +231,19 @@
         ? '✨ Generated a structured title, description, and labels — review before creating.'
         : '✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.';
     } catch (error) {
-      if (ticket !== aiRequest || signal.aborted || selectedCreateConn?.id !== conn.id || !creating) return;
+      if (!isCurrentRequest()) return;
       const code = problemCode(error);
-      createError = code === 'COPILOT_REAUTH_REQUIRED'
-        ? 'Connect or re-authorize a Copilot account in Settings to use AI drafting. You can still write and create the work item manually.'
-        : code === 'RATE_LIMITED'
-          ? 'Too many AI draft requests are running right now. Try again in a few seconds.'
-          : code === 'INVALID_REQUEST'
-            ? 'AI drafting accepts up to 20,000 description characters and 10 labels (50 characters each). Trim your draft to use AI, or create the work item manually.'
-            : mode === 'generate'
-              ? 'Could not generate a work item with AI. Your draft was left unchanged.'
-              : 'Could not enhance the work item with AI. Your draft was left unchanged.';
+      const category = (code && draftProblemCategories[code]) || classifyDraftFailure(error);
+      createError = draftFailureMessage(category, mode);
     } finally {
       if (ticket === aiRequest) clearAiRequest();
     }
   }
 
-  function undoAiEdit() {
-    if (!previousDraft) return;
-    newTitle = previousDraft.title;
-    newBody = previousDraft.body;
-    newLabels = previousDraft.labels;
+  function undoAiEdit(draft: { title: string; body: string; labels: string }) {
+    newTitle = draft.title;
+    newBody = draft.body;
+    newLabels = draft.labels;
     previousDraft = null;
     aiNote = 'Restored your previous draft.';
   }
@@ -410,18 +417,19 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if loader.loading && !loader.data}
+  {:else if !loader.data}
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading issues…</p></div>
-  {:else if loader.data && loader.data.connections.length === 0}
+  {:else if loader.data.connections.length === 0}
     <div class="sheet state-panel">
       <p class="state-heading">No repositories connected</p>
       <p class="muted">Connect a GitHub or Azure DevOps repository in Settings to sync issues and start runs.</p>
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
-  {:else if loader.data}
+  {:else}
     {@const loadedRows = rowsOverride ?? loader.data.rows}
     {@const rows = mergeCreated(loadedRows)}
     {@const notSyncedRepos = loader.data.unsynced}
+    {@const syncingRepos = loader.data.syncing}
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
@@ -476,7 +484,8 @@
                 {/if}
               </button>
               {#if previousDraft}
-                <button type="button" class="quiet-action" onclick={undoAiEdit} disabled={aiBusy || createBusy}>Undo AI edit</button>
+                {@const savedDraft = previousDraft}
+                <button type="button" class="quiet-action" onclick={() => undoAiEdit(savedDraft)} disabled={aiBusy || createBusy}>Undo AI edit</button>
               {/if}
               <span class="ai-hint muted">Structured into Summary, Context, Requirements, and Acceptance criteria.</span>
             </div>
@@ -492,8 +501,8 @@
             <div class="field-head">
               <label for={`${uid}-body`}>Description (Markdown)</label>
               <div class="seg-toggle mini-toggle" role="group" aria-label="Description view">
-                <button type="button" aria-pressed={!bodyPreview} onclick={() => { bodyPreview = false; }}>Write</button>
-                <button type="button" aria-pressed={bodyPreview} onclick={() => { bodyPreview = true; }}>Preview</button>
+                <button type="button" aria-pressed={!bodyPreview} disabled={aiBusy || createBusy || runStartBusy} onclick={() => { bodyPreview = false; }}>Write</button>
+                <button type="button" aria-pressed={bodyPreview} disabled={aiBusy || createBusy || runStartBusy} onclick={() => { bodyPreview = true; }}>Preview</button>
               </div>
             </div>
             <div class="draft-field">
@@ -530,10 +539,10 @@
             {createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
           </button>
           <button type="submit" value="start" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
-            {runStartBusy ? 'Creating and starting…' : 'Create work item and start agentic run'}
+            Create work item and start agentic run
           </button>
           <button type="submit" value="custom" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
-            {runStartBusy ? 'Creating and starting…' : 'Create work item and start custom agentic run'}
+            Create work item and start custom agentic run
           </button>
           <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }}
             disabled={aiBusy || createBusy || runStartBusy}>Cancel</button>
@@ -569,6 +578,12 @@
       <p class="sheet notice sync-banner">
         {`${notSyncedRepos.map((c) => c.name).join(', ')} ${notSyncedRepos.length === 1 ? 'has' : 'have'} not synced yet.`}
         <button type="button" class="quiet-action" onclick={() => void syncScope()} disabled={syncing}>Sync now</button>
+      </p>
+    {/if}
+
+    {#if syncingRepos.length > 0}
+      <p class="sheet notice sync-banner" role="status">
+        {`Syncing ${syncingRepos.map((c) => c.name).join(', ')} in the background…`}
       </p>
     {/if}
 

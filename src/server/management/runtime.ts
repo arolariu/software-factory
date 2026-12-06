@@ -3,9 +3,11 @@ import { createHmac } from 'node:crypto';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { createCapabilityStores } from '../capabilities/module.js';
+import { createSkillGenerator } from '../capabilities/skill-generation.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import { createConfiguredPortal } from '../identity/portal.js';
+import { ApiFailure } from '../http/problems.js';
 import { createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { createAuthorizationService } from './authorization.js';
 import { createManagementSettings } from './settings.js';
@@ -13,6 +15,9 @@ import { createSetupStore } from './setup.js';
 import { loadOrInitializeVaultKey } from './vault-key.js';
 import type { CatalogInspection } from '../identity/copilot-catalog.js';
 import type { TrialTarget } from '../tasks/github-cloud-admission.js';
+import {
+  defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
+} from '../repositories/sync.js';
 
 export class OwnerAppError extends Error {}
 export class ManagementVaultError extends Error {}
@@ -39,6 +44,7 @@ export interface ManagementOptions {
   githubClientId?: string;
   // The release the built-in skills and MCP server are seeded from.
   release?: string;
+  repositoryAutoSync?: RepositoryAutoSyncPolicy;
   // The runtime clears the returned buffer after opening the vault.
   loadVaultKey?: (vaultExists: boolean) => Buffer;
   inspectCopilot?: CatalogInspection;
@@ -85,10 +91,18 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     // Team runs follow the owner's setting; the cloud trial never serves them.
     const teamRuns = settings && !trialTarget ? { settings: settings.teamRuns } : undefined;
     const configured = githubClientId ? createConfiguredPortal(db, { origin, registry }, vault, cursorKey, fetchWhileOpen, inspectCopilot,
-      trialTarget && { approvedTarget: trialTarget }, teamRuns) : undefined;
+      trialTarget && { approvedTarget: trialTarget }, teamRuns,
+      options.repositoryAutoSync ?? defaultRepositoryAutoSyncPolicy) : undefined;
     const authorization = configured && settings ? createAuthorizationService({
       db, vault, setup, registry, identity: configured.identity, transport: configured.transport, device: createGitHubDeviceFlow(fetchWhileOpen),
       repositoryAllowed: settings.repositoryAllowed, copilotEnabled,
+    }) : undefined;
+    const generateSkill = configured ? createSkillGenerator({
+      async token(requester) {
+        const account = configured.identity.copilotLaunchAccount(requester);
+        if (!account) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        return configured.identity.readCopilotToken(account.id, requester);
+      },
     }) : undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let pending: Promise<void> | undefined;
@@ -99,7 +113,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         }
       : undefined;
     return {
-      origin, setup, authorization, portal: configured?.portal, settings, stores,
+      origin, setup, authorization, portal: configured?.portal, settings, stores, generateSkill,
       disconnectRepository: configured?.identity.disconnectRepository,
       syncConnection,
       start() {

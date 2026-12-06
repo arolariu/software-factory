@@ -82,7 +82,7 @@
     border-radius: 0;
     background: var(--quiet);
     color: var(--muted);
-    font-size: 1.1rem;
+    font-size: var(--text-title);
   }
   .toast-dismiss:hover { background: var(--selection); color: var(--ink); }
   @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }

@@ -5,7 +5,7 @@ import type { RunStore } from '../persistence/run-store.js';
 import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
-import { githubPieces } from './github-managed/pieces.js';
+import { githubPieces, isApiFixSubject } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
@@ -18,9 +18,13 @@ import { reviewing } from './phases/reviewing.js';
 import { deriveWorkingState, isTerminal } from './states.js';
 import {
   RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type EffectRecord, type MergeMethod,
-  type PullInfo, type RunAccess, type RunPorts, type RunRecord, type RunState, type WorkMode,
+  type PullInfo, type RunAccess, type RunPorts, type RunRecord, type RunState, type SessionRecord, type WorkMode,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
+import { verifiedSessionUrl } from './session-url.js';
+import { captureCost, costObservationMarker } from './costs.js';
+import { costTaskTakenUp } from './github-managed/copilot-sessions.js';
+import { pickUsage } from './usage.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -101,12 +105,35 @@ export function createRunEngine(deps: {
     store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
   }
 
+  function remediationRound(run: RunRecord, session: SessionRecord) {
+    if (run.workMode !== 'github_managed' || !run.pull || session.role !== 'implementer' || session.pieceId === null) return;
+    const piece = store.pieces(run.id).find(({ pieceId }) => pieceId === session.pieceId);
+    if (!piece) return;
+    const effect = session.pendingTurnId === null ? undefined : effects.find(run.id, 'post_comment', session.pendingTurnId);
+    const round = store.rounds(run.id, piece.pieceId).findLast((candidate) =>
+      candidate.apiReviewStatus === 'completed' && (candidate.apiReviewFindingCount ?? 0) > 0 &&
+      (candidate.state === 'followed_up' || (candidate.state === 'posted' &&
+        (effect?.state === 'confirmed' || effect?.state === 'uncertain' || effect?.state === 'in_flight'))) &&
+      isApiFixSubject(piece, candidate, run.pull!.number, session.pendingTurnId));
+    return round ? { piece, round } : undefined;
+  }
+
+  function detachRemediation(run: RunRecord, session: SessionRecord) {
+    const remediation = remediationRound(run, session);
+    store.updateSession(session.id, { active: false, ...(remediation && { pendingTurnId: null }) });
+    if (remediation) {
+      store.updateRound(run.id, remediation.piece.pieceId, remediation.round.attempt, { state: 'discarded' });
+      store.addActivity(run.id, 'note', 'Copilot remediation: detached', remediation.piece.pieceId);
+    }
+  }
+
   // A stopping run whose sessions can't be observed any more stops at once; the sessions finish on their own. Returns
   // false when the run isn't stopping.
   function endStopping(runId: string): boolean {
     return store.atomic(() => {
       if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
-      for (const { id } of store.sessions(runId).filter(({ active }) => active)) store.updateSession(id, { active: false });
+      const run = store.run(runId) as RunRecord;
+      for (const session of store.sessions(runId).filter(({ active }) => active)) detachRemediation(run, session);
       return true;
     });
   }
@@ -127,7 +154,10 @@ export function createRunEngine(deps: {
 
   function accessLost(runId: string, code: AccessLostCode) {
     // Removing the connection stops the run; its issues and pull requests stay as they are.
-    if (code === 'CONNECTION_REMOVED') return end(runId, 'stopped', 'CONNECTION_REMOVED');
+    if (code === 'CONNECTION_REMOVED') {
+      if (endStopping(runId)) return;
+      return end(runId, 'stopped', 'CONNECTION_REMOVED');
+    }
     // The requester has already stopped the run, so it never waits for a reconnect.
     if (code !== 'GENERATION_ADVANCED' && endStopping(runId)) return;
     if (code === 'TARGET_GONE') return end(runId, 'failed', 'REPOSITORY_GONE');
@@ -231,8 +261,49 @@ export function createRunEngine(deps: {
   async function stop(ctx: PhaseContext) {
     const { run, ports } = ctx;
     for (const session of store.sessions(run.id).filter(({ active }) => active)) {
+      const observationMarker = costObservationMarker(store, run.id, ctx.now());
       const task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
-      if (!task || !busyTasks.has(task.state)) store.updateSession(session.id, { active: false });
+      const measured = task ? pickUsage(task.usage, null) : null;
+      if (task && measured && (session.workMode !== 'github_managed' || costTaskTakenUp(store, session, task))) {
+        captureCost(store, session, measured.source, task.id, measured.usage, observationMarker);
+      }
+      if (task && busyTasks.has(task.state)) continue;
+      const remediation = remediationRound(run, session);
+      if (!remediation) {
+        store.updateSession(session.id, { active: false });
+        continue;
+      }
+      const { piece, round } = remediation;
+      if (task) store.updateSession(session.id, {
+        providerState: task.state, observedAt: ctx.now(),
+        sessionUrl: verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url }),
+        ...(task.model && { model: task.model }),
+        ...(measured && { usageSource: measured.source, usage: measured.usage }),
+        ...((task.state === 'completed' || task.state === 'idle') && { turnEndedAt: session.turnEndedAt ?? ctx.now() }),
+      });
+      let outcome: 'succeeded' | 'failed' | 'detached' = 'detached';
+      if (task && ['failed', 'timed_out', 'cancelled'].includes(task.state)) outcome = 'failed';
+      if (task && (task.state === 'completed' || task.state === 'idle')) {
+        try {
+          const pull = await ports.github.pull(run.pull!.number);
+          if (pull?.state === 'open') {
+            outcome = pull.headSha === session.headSha ? 'failed' : 'succeeded';
+            if (outcome === 'succeeded') {
+              const compared = await ports.github.compare(session.headSha as string, pull.headSha);
+              if (compared.complete && compared.files.length === 0) outcome = 'failed';
+            }
+          }
+        } catch {
+          outcome = 'detached';
+        }
+      }
+      store.atomic(() => {
+        store.updateSession(session.id, { active: false, pendingTurnId: null });
+        store.updateRound(run.id, piece.pieceId, round.attempt, {
+          state: outcome === 'succeeded' ? 'concluded' : outcome === 'failed' ? 'failed' : 'discarded',
+        });
+        store.addActivity(run.id, 'note', `Copilot remediation: ${outcome}`, piece.pieceId);
+      });
     }
     if (store.sessions(run.id).every(({ active }) => !active)) {
       store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
@@ -294,6 +365,15 @@ export function createRunEngine(deps: {
     const stage = store.conflictStage(runId);
     if (!run || stage?.outcome !== 'running' || now() < stage.deadlineAt) return false;
     store.atomic(() => {
+      const attempt = store.conflictAttempts(runId).findLast(({ state }) => state !== 'completed');
+      if (attempt) {
+        store.updateConflictAttempt(runId, attempt.attempt, {
+          state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+          problemNote: 'Automatic conflict resolution timed out before the stage completed.',
+        });
+      }
+      const resolver = store.activeSession(runId, 'resolver', null);
+      if (resolver) store.updateSession(resolver.id, { active: false });
       store.updateConflictStage(runId, {
         outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
       });

@@ -103,6 +103,7 @@ it.each([
   [() => Response.json({ ...token, token_type: 'other' }), 'PROVIDER_ERROR'],
   [() => Response.json({ ...token, access_token: 'ghp_fixture' }), 'PROVIDER_ERROR'],
   [() => Response.json({ ...token, expires_in: 'bad' }), 'PROVIDER_ERROR'],
+  [() => Response.json({ ...token, expires_in: null }), 'PROVIDER_ERROR'],
   [() => Response.json({ ...token, expires_in: 0 }), 'PROVIDER_ERROR'],
   [() => Response.json({ ...token, expires_in: 31536001 }), 'PROVIDER_ERROR'],
 ] as const)('maps failed redemption to a safe code without reading the profile (%#)', async (response, code) => {
@@ -170,3 +171,35 @@ it.each([{ id: 'invalid id', login: 'user' }, { id: 0, login: 'user' }, { id: 1,
     await expect(createOAuthTransport(fetcher).redeem(basic)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
   },
 );
+
+it('rejects malformed GitHub repository names, missing installation repo access, and secretless redemptions', async () => {
+  const target = registry.repository('https://tenant.ghe.com/org/repo', 'github').target;
+  const badRepo = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(token))
+    .mockResolvedValueOnce(Response.json({ id: 42, login: 'owner' }))
+    .mockResolvedValueOnce(Response.json({ id: 234, name: '../bad', owner: { id: 41, login: 'Org' } }));
+  await expect(createOAuthTransport(badRepo).redeem({ ...basic, target })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+  const notInInstallation = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(token))
+    .mockResolvedValueOnce(Response.json({ id: 42, login: 'owner' }))
+    .mockResolvedValueOnce(Response.json({ id: 234, name: 'Repo', owner: { id: 41, login: 'Org' } }))
+    .mockResolvedValueOnce(Response.json({ installations: [{
+      id: 901, account: { id: 41 }, permissions: { issues: 'read', pull_requests: 'write' },
+    }] }))
+    .mockResolvedValueOnce(Response.json({ repositories: [{ id: 999 }] }));
+  await expect(createOAuthTransport(notInInstallation).redeem({ ...basic, target })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+
+  const { secret: _omitted, ...secretless } = registration;
+  await expect(createOAuthTransport(vi.fn<typeof fetch>()).redeem({ ...basic, registration: secretless }))
+    .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+
+  const adoReg = registry.registration('azure-devops', 'repository');
+  const adoFetch = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ id: 'repo-guid', name: 'Repo', project: { id: 'proj-guid', name: 'Proj' } }));
+  const verified = await createOAuthTransport(adoFetch).verifyRepository(
+    adoReg, { host: 'dev.azure.com', scope: 'org', project: null, name: 'Repo' }, 'entra-token',
+  );
+  expect(verified.id).toBe('repo-guid');
+  expect(adoFetch.mock.calls[0]?.[0]).toBe('https://dev.azure.com/org//_apis/git/repositories/Repo?api-version=7.1');
+});

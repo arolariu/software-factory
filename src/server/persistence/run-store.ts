@@ -4,8 +4,9 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
 import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
-  type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord, type RoundRecord, type RunRecord,
-  type RunState, type SessionRecord, type SessionRole, type Verdict, type WorkMode,
+  type ConflictAttemptRecord, type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord,
+  type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole, type Verdict, type WorkMode,
+  type NewRunCostCheckpoint, type RunCostCheckpoint,
 } from '../runs/types.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
@@ -17,12 +18,16 @@ export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attention
 };
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
-export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
+export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'modelSource' | 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
   | 'readMarker' | 'turnEndedAt' | 'active' | 'usageSource' | 'usage'>>;
-export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId'>;
+export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId' | 'modelSource'>;
 export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'
   | 'apiReviewStatus' | 'apiReviewHeadSha' | 'apiReviewProviderRef' | 'apiReviewRequestedAt' | 'apiReviewCompletedAt'
   | 'apiReviewReason' | 'apiReviewFindingCount'>>;
+export type NewConflictAttempt = Pick<ConflictAttemptRecord, 'runId' | 'trigger' | 'guidance' | 'mergerModel'
+  | 'expectedBaseSha' | 'expectedHeadSha'>;
+export type ConflictAttemptPatch = Partial<Pick<ConflictAttemptRecord, 'observedModel' | 'state' | 'outcome'
+  | 'problemCode' | 'problemNote' | 'expectedBaseSha' | 'expectedHeadSha'>>;
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
 export type RunDefaults = ApiDto<'runDefaults'>;
 
@@ -33,6 +38,7 @@ type RunRow = {
   issue_url: string; work_mode: WorkMode; custom_instructions: string | null;
   planner_model: string; planner_effort: string | null; implementer_model: string;
   implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
+  merger_model: string | null;
   conflict_max_attempts: number; conflict_stage_ms: number;
   state: RunState; resume_state: RunState | null; attention_code: string | null; attention_note: string | null;
   pending_feedback: string | null; plan_correction_used: number; pull_number: number | null; pull_url: string | null;
@@ -52,6 +58,7 @@ type PieceRow = {
 };
 type SessionRow = {
   id: string; run_id: string; piece_id: string | null; role: SessionRole; work_mode: WorkMode; model: string;
+  model_source: 'configured' | 'provider' | null;
   reasoning_effort: string | null; session_id: string | null; session_url: string | null; head_sha: string | null;
   pending_turn_id: string | null; provider_state: SessionRecord['providerState']; observed_at: number | null;
   read_marker: number | null; turn_ended_at: number | null; active: number;
@@ -67,10 +74,21 @@ type RoundRow = {
   created_at: number; updated_at: number;
 };
 type ActivityRow = { id: number; run_id: string; piece_id: string | null; kind: ActivityKind; label: string; occurred_at: number };
+type CostCheckpointRow = {
+  run_id: string; stage: RunCostCheckpoint['stage']; run_session_id: string; source: RunCostCheckpoint['source']; source_id: string;
+  ai_credits: number | null; premium_requests: number | null; source_ai_credits: number | null;
+  source_premium_requests: number | null; observation_marker: number; created_at: number; updated_at: number;
+};
 type ConflictStageRow = {
   run_id: string; outcome: ConflictStageOutcome; attempts: number; max_attempts: number; expected_base_sha: string | null;
   expected_head_sha: string; test_merge_base_sha: string | null; test_merge_sha: string | null; started_at: number;
   deadline_at: number; problem_code: string | null; updated_at: number; manual_recheck: number;
+};
+type ConflictAttemptRow = {
+  run_id: string; attempt: number; trigger: ConflictAttemptRecord['trigger']; guidance: string | null; merger_model: string;
+  observed_model: string | null; expected_base_sha: string | null; expected_head_sha: string;
+  state: ConflictAttemptRecord['state']; outcome: ConflictAttemptRecord['outcome']; problem_code: string | null;
+  problem_note: string | null; created_at: number; updated_at: number;
 };
 type ListQuery = { requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number };
 
@@ -90,6 +108,7 @@ const toRun = (row: RunRow): RunRecord => ({
   planner: { model: row.planner_model, reasoningEffort: row.planner_effort },
   implementer: { model: row.implementer_model, reasoningEffort: row.implementer_effort },
   reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },
+  merger: { model: row.merger_model ?? row.implementer_model, reasoningEffort: null },
   conflictLimits: { maxAttempts: row.conflict_max_attempts, timeoutMs: row.conflict_stage_ms },
   state: row.state, resumeState: row.resume_state, attentionCode: row.attention_code, attentionNote: row.attention_note,
   pendingFeedback: row.pending_feedback, planCorrectionUsed: row.plan_correction_used === 1,
@@ -115,6 +134,7 @@ const toPiece = (row: PieceRow): PieceRecord => ({
 });
 const toSession = (row: SessionRow): SessionRecord => ({
   id: row.id, runId: row.run_id, pieceId: row.piece_id, role: row.role, workMode: row.work_mode, model: row.model,
+  ...(row.model_source === null ? {} : { modelSource: row.model_source }),
   reasoningEffort: row.reasoning_effort, sessionId: row.session_id, sessionUrl: row.session_url, headSha: row.head_sha,
   pendingTurnId: row.pending_turn_id, providerState: row.provider_state, observedAt: row.observed_at,
   readMarker: row.read_marker, turnEndedAt: row.turn_ended_at, active: row.active === 1, usageSource: row.usage_source,
@@ -140,6 +160,20 @@ const toConflictStage = (row: ConflictStageRow): ConflictStageRecord => ({
   testMergeBaseSha: row.test_merge_base_sha, testMergeSha: row.test_merge_sha, deadlineAt: row.deadline_at,
   problemCode: row.problem_code, manualRecheck: row.manual_recheck === 1, updatedAt: row.updated_at,
 });
+const toConflictAttempt = (row: ConflictAttemptRow): ConflictAttemptRecord => ({
+  runId: row.run_id, attempt: row.attempt, trigger: row.trigger, guidance: row.guidance, mergerModel: row.merger_model,
+  observedModel: row.observed_model, expectedBaseSha: row.expected_base_sha, expectedHeadSha: row.expected_head_sha,
+  state: row.state, outcome: row.outcome, problemCode: row.problem_code, problemNote: row.problem_note,
+  createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
+  runId: row.run_id, stage: row.stage, runSessionId: row.run_session_id, source: row.source, sourceId: row.source_id,
+  usage: { aiCredits: row.ai_credits, premiumRequests: row.premium_requests },
+  sourceCoverage: row.source_ai_credits === null && row.source_premium_requests === null
+    ? null
+    : { aiCredits: row.source_ai_credits, premiumRequests: row.source_premium_requests },
+  observationMarker: row.observation_marker, createdAt: row.created_at, updatedAt: row.updated_at,
+});
 
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
 // resume_state: entering a blocked state remembers the state to return to, and leaving one forgets it.
@@ -151,10 +185,10 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const insertRun = db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,
       copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
       parent_issue_number,title,issue_url,work_mode,custom_instructions,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
-      reviewer_effort,reviewer_same_family,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at)
+      reviewer_effort,reviewer_same_family,merger_model,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at)
     VALUES (@id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,@repoOwner,@repoName,
       @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,
-      @customInstructions,@plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,
+      @customInstructions,@plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,@mergerModel,
       @conflictMaxAttempts,@conflictStageMs,'planning',@at,@at,@at)
     ON CONFLICT DO NOTHING`);
   const runById = db.prepare<[string], RunRow>('SELECT * FROM runs WHERE id=?');
@@ -202,13 +236,25 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     head_sha=?,head_ref=?,rounds_used=?,open_findings=?,checks=?,checks_passed=?,checks_total=?,checks_wait_started_at=?,
     assigned_at=?,attempts=?,retry_guidance=?,updated_at=? WHERE run_id=? AND piece_id=?`);
   const sessionRows = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,rowid');
+  const hydrationBounds = db.prepare<[], { minimum: number | null; maximum: number | null }>(
+    'SELECT min(rowid) AS minimum,max(rowid) AS maximum FROM run_sessions WHERE session_id IS NOT NULL AND session_id<>\'\'');
+  const missingCost = `NOT EXISTS (SELECT 1 FROM run_cost_checkpoints c WHERE c.run_id=s.run_id
+    AND c.run_session_id=s.id AND c.source_id=s.session_id AND (c.ai_credits IS NOT NULL OR c.premium_requests IS NOT NULL))`;
+  const hydrationQuery = (condition: string) => db.prepare<[number, number, number], SessionRow>(`SELECT s.* FROM run_sessions s
+    WHERE s.rowid>=? AND s.rowid<? AND s.session_id IS NOT NULL AND s.session_id<>'' AND (${condition})
+      AND NOT EXISTS (SELECT 1 FROM run_sessions later WHERE later.run_id=s.run_id AND later.session_id=s.session_id
+        AND (later.created_at>s.created_at OR (later.created_at=s.created_at AND later.rowid>s.rowid)))
+    ORDER BY s.rowid LIMIT ?`);
+  const hydrationMissing = hydrationQuery(missingCost);
+  const hydrationActive = hydrationQuery(`NOT (${missingCost}) AND s.active=1`);
+  const hydrationRest = hydrationQuery(`NOT (${missingCost}) AND s.active=0`);
   const sessionRow = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE id=?');
   const activeSessionRow = db.prepare<[string, SessionRole, string | null], SessionRow>(`SELECT * FROM run_sessions
     WHERE run_id=? AND role=? AND piece_id IS ? AND active=1 ORDER BY created_at DESC,rowid DESC LIMIT 1`);
   const insertSession = db.prepare<unknown[], SessionRow>(`INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,
-    reasoning_effort,session_id,head_sha,pending_turn_id,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)
+    reasoning_effort,session_id,head_sha,pending_turn_id,model_source,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?)
     ON CONFLICT DO NOTHING RETURNING *`);
-  const writeSession = db.prepare(`UPDATE run_sessions SET model=?,session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
+  const writeSession = db.prepare(`UPDATE run_sessions SET model=?,model_source=?,session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
     observed_at=?,read_marker=?,turn_ended_at=?,active=?,usage_source=?,ai_credits=?,premium_requests=?,updated_at=? WHERE id=?`);
   const roundRows = db.prepare<[string, string], RoundRow>('SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt');
   const roundRow = db.prepare<[string, string, number], RoundRow>(
@@ -228,10 +274,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     (SELECT max(id) FROM run_activity WHERE run_id=? AND kind='note' AND piece_id IS NOT NULL GROUP BY piece_id)`);
   const defaultsRow = db.prepare<[string], {
     work_mode: WorkMode | null; planner_model: string | null; implementer_model: string | null; reviewer_model: string | null;
-  }>('SELECT work_mode,planner_model,implementer_model,reviewer_model FROM run_defaults WHERE user_id=?');
-  const upsertDefaults = db.prepare(`INSERT INTO run_defaults (user_id,work_mode,planner_model,implementer_model,reviewer_model,updated_at)
-    VALUES (?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET work_mode=excluded.work_mode,planner_model=excluded.planner_model,
-      implementer_model=excluded.implementer_model,reviewer_model=excluded.reviewer_model,updated_at=excluded.updated_at`);
+    merger_model: string | null;
+  }>('SELECT work_mode,planner_model,implementer_model,reviewer_model,merger_model FROM run_defaults WHERE user_id=?');
+  const upsertDefaults = db.prepare(`INSERT INTO run_defaults (user_id,work_mode,planner_model,implementer_model,reviewer_model,merger_model,updated_at)
+    VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET work_mode=excluded.work_mode,planner_model=excluded.planner_model,
+      implementer_model=excluded.implementer_model,reviewer_model=excluded.reviewer_model,merger_model=excluded.merger_model,
+      updated_at=excluded.updated_at`);
   const repositoryRuns = db.prepare<[string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND ${nonterminal} ORDER BY created_at,id`);
   const repositoryPieces = db.prepare<[string], PieceRow>(`SELECT p.* FROM run_pieces p JOIN runs r ON r.id=p.run_id
     WHERE r.repo_id=? AND r.${nonterminal} ORDER BY r.created_at,r.id,p.ordinal`);
@@ -251,6 +299,46 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const writeConflictStage = db.prepare(`UPDATE run_conflict_stages SET outcome=?,attempts=?,max_attempts=?,
     expected_base_sha=?,expected_head_sha=?,test_merge_base_sha=?,test_merge_sha=?,started_at=?,deadline_at=?,
     problem_code=?,manual_recheck=?,updated_at=? WHERE run_id=?`);
+  const conflictAttemptRows = db.prepare<[string], ConflictAttemptRow>(
+    'SELECT * FROM run_conflict_attempts WHERE run_id=? ORDER BY attempt',
+  );
+  const conflictAttemptRow = db.prepare<[string, number], ConflictAttemptRow>(
+    'SELECT * FROM run_conflict_attempts WHERE run_id=? AND attempt=?',
+  );
+  const lastConflictAttempt = db.prepare<[string], { attempt: number }>(
+    'SELECT coalesce(max(attempt),0) AS attempt FROM run_conflict_attempts WHERE run_id=?',
+  );
+  const insertConflictAttempt = db.prepare(`INSERT INTO run_conflict_attempts
+    (run_id,attempt,trigger,guidance,merger_model,observed_model,expected_base_sha,expected_head_sha,state,outcome,
+    problem_code,problem_note,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const writeConflictAttempt = db.prepare(`UPDATE run_conflict_attempts SET
+    observed_model=?,expected_base_sha=?,expected_head_sha=?,state=?,outcome=?,problem_code=?,problem_note=?,updated_at=?
+    WHERE run_id=? AND attempt=?`);
+  const costCheckpointRows = db.prepare<[string], CostCheckpointRow>(
+    'SELECT * FROM run_cost_checkpoints WHERE run_id=? ORDER BY observation_marker,created_at,run_session_id,stage,source,source_id',
+  );
+  const matchingRunSession = db.prepare<[string, string], { id: string }>(
+    'SELECT id FROM run_sessions WHERE id=? AND run_id=?',
+  );
+  const upsertCostCheckpoint = db.prepare(`INSERT INTO run_cost_checkpoints
+    (run_id,stage,run_session_id,source,source_id,ai_credits,premium_requests,source_ai_credits,source_premium_requests,
+    observation_marker,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(run_id,stage,run_session_id,source,source_id) DO UPDATE SET
+    ai_credits=max(coalesce(excluded.ai_credits,run_cost_checkpoints.ai_credits),coalesce(run_cost_checkpoints.ai_credits,excluded.ai_credits)),
+    premium_requests=max(coalesce(excluded.premium_requests,run_cost_checkpoints.premium_requests),
+      coalesce(run_cost_checkpoints.premium_requests,excluded.premium_requests)),
+    source_ai_credits=max(coalesce(excluded.source_ai_credits,run_cost_checkpoints.source_ai_credits),
+      coalesce(run_cost_checkpoints.source_ai_credits,excluded.source_ai_credits)),
+    source_premium_requests=max(coalesce(excluded.source_premium_requests,run_cost_checkpoints.source_premium_requests),
+      coalesce(run_cost_checkpoints.source_premium_requests,excluded.source_premium_requests)),
+    observation_marker=excluded.observation_marker,
+    updated_at=excluded.updated_at
+    WHERE excluded.observation_marker>run_cost_checkpoints.observation_marker`);
+  const fillCostCheckpoint = db.prepare(`UPDATE run_cost_checkpoints SET
+    ai_credits=coalesce(ai_credits,?),premium_requests=coalesce(premium_requests,?),updated_at=?
+    WHERE run_id=? AND stage=? AND run_session_id=? AND source=? AND source_id=? AND observation_marker=?`);
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -312,7 +400,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (!row) return;
     const next = { ...toSession(row), ...patch };
     const usage = next.usage ?? { aiCredits: null, premiumRequests: null };
-    writeSession.run(next.model, next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
+    writeSession.run(next.model, next.modelSource ?? null, next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
       next.turnEndedAt, Number(next.active), next.usageSource, usage.aiCredits, usage.premiumRequests, now(), id);
   });
   const updateRound = db.transaction((runId: string, pieceId: string, attempt: number, patch: RoundPatch) => {
@@ -343,6 +431,24 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     writeConflictStage.run('running', row.attempts, row.max_attempts, null, expectedHeadSha, null, null, at,
       at + (row.deadline_at - row.started_at), null, Number(manualRecheck), at, runId);
   });
+  const addConflictAttempt = db.transaction((input: NewConflictAttempt): ConflictAttemptRecord => {
+    const run = load(input.runId);
+    if (!run) throw new TypeError('CONFLICT_ATTEMPT_RUN_MISSING');
+    const attempt = (lastConflictAttempt.get(input.runId)?.attempt ?? 0) + 1;
+    const at = now();
+    insertConflictAttempt.run(
+      input.runId, attempt, input.trigger, input.guidance, input.mergerModel, null, input.expectedBaseSha,
+      input.expectedHeadSha, 'requested', null, null, null, at, at,
+    );
+    return toConflictAttempt(conflictAttemptRow.get(input.runId, attempt) as ConflictAttemptRow);
+  });
+  const updateConflictAttempt = db.transaction((runId: string, attempt: number, patch: ConflictAttemptPatch): void => {
+    const row = conflictAttemptRow.get(runId, attempt);
+    if (!row) return;
+    const next = { ...toConflictAttempt(row), ...patch };
+    writeConflictAttempt.run(next.observedModel, next.expectedBaseSha, next.expectedHeadSha, next.state, next.outcome,
+      next.problemCode, next.problemNote, now(), runId, attempt);
+  });
 
   return {
     atomic<T>(work: () => T): T { return db.transaction(work).immediate(); },
@@ -361,22 +467,41 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     createRun(run: NewRun): string {
       const id = randomUUID();
-      const { planner, implementer, reviewer } = run;
+      const { planner, implementer, reviewer, merger } = run;
       const inserted = insertRun.run({
         ...run, id, customInstructions: run.customInstructions ?? null,
         plannerModel: planner.model, plannerEffort: planner.reasoningEffort, implementerModel: implementer.model,
         implementerEffort: implementer.reasoningEffort, reviewerModel: reviewer.model, reviewerEffort: reviewer.reasoningEffort,
-        reviewerSameFamily: Number(reviewer.sameFamily), conflictMaxAttempts: runLimits.maxConflictAttempts,
+        reviewerSameFamily: Number(reviewer.sameFamily), mergerModel: merger.model,
+        conflictMaxAttempts: runLimits.maxConflictAttempts,
         conflictStageMs: runLimits.conflictStageMs, at: now(),
       });
       if (inserted.changes === 0) throw new ApiFailure('RUN_ALREADY_ACTIVE');
       return id;
     },
     run: load,
+    costHydrationCandidates(limit: number, random: () => number = Math.random): SessionRecord[] {
+      if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+      const { minimum, maximum } = hydrationBounds.get()!;
+      if (minimum === null || maximum === null) return [];
+      const pivot = minimum + Math.floor(random() * (maximum - minimum + 1));
+      const rows: SessionRow[] = [];
+      for (const query of [hydrationMissing, hydrationActive, hydrationRest]) {
+        if (rows.length >= limit) break;
+        rows.push(...query.all(pivot, maximum + 1, limit - rows.length));
+        if (rows.length < limit) rows.push(...query.all(minimum, pivot, limit - rows.length));
+      }
+      return rows.map(toSession);
+    },
     conflictStage(runId: string): ConflictStageRecord | undefined {
       const row = conflictStageRow.get(runId);
       return row && toConflictStage(row);
     },
+    conflictAttempts(runId: string): ConflictAttemptRecord[] {
+      return conflictAttemptRows.all(runId).map(toConflictAttempt);
+    },
+    addConflictAttempt: addConflictAttempt.immediate,
+    updateConflictAttempt: updateConflictAttempt.immediate,
     startConflictStage(runId: string, expectedHeadSha: string): ConflictStageRecord {
       const at = now();
       const run = load(runId) as RunRecord;
@@ -386,6 +511,38 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     updateConflictStage: updateConflictStage.immediate,
     resetConflictStage: resetConflictStage.immediate,
+    upsertCostCheckpoint(checkpoint: NewRunCostCheckpoint): boolean {
+      const marker = checkpoint.observationMarker;
+      if (!Number.isSafeInteger(marker) || marker < 0) throw new TypeError('INVALID_COST_OBSERVATION_MARKER');
+      for (const value of [
+        checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests,
+        checkpoint.sourceCoverage?.aiCredits, checkpoint.sourceCoverage?.premiumRequests,
+      ]) {
+        if (value !== null && value !== undefined && (!Number.isFinite(value) || value < 0)) {
+          throw new TypeError('INVALID_COST_USAGE');
+        }
+      }
+      if (!matchingRunSession.get(checkpoint.runSessionId, checkpoint.runId)) {
+        throw new TypeError('COST_CHECKPOINT_SESSION_MISMATCH');
+      }
+      const at = now();
+      const coverage = checkpoint.sourceCoverage;
+      return upsertCostCheckpoint.run(
+        checkpoint.runId, checkpoint.stage, checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId,
+        checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests, coverage?.aiCredits ?? null,
+        coverage?.premiumRequests ?? null, marker, at, at,
+      ).changes === 1;
+    },
+    fillMissingCostCheckpoint(checkpoint: RunCostCheckpoint, usage: RunCostCheckpoint['usage']): boolean {
+      for (const value of [usage.aiCredits, usage.premiumRequests]) {
+        if (value !== null && (!Number.isFinite(value) || value < 0)) throw new TypeError('INVALID_COST_USAGE');
+      }
+      return fillCostCheckpoint.run(usage.aiCredits, usage.premiumRequests, now(), checkpoint.runId, checkpoint.stage,
+        checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId, checkpoint.observationMarker).changes === 1;
+    },
+    costCheckpoints(runId: string): RunCostCheckpoint[] {
+      return costCheckpointRows.all(runId).map(toCostCheckpoint);
+    },
     activeRunForIssue(repoId: string, workItemKey: string): RunRecord | undefined {
       const row = activeForIssue.get(repoId, workItemKey);
       return row && toRun(row);
@@ -429,7 +586,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     addSession(session: NewSession): SessionRecord {
       const at = now();
       const row = insertSession.get(randomUUID(), session.runId, session.pieceId, session.role, session.workMode, session.model,
-        session.reasoningEffort, session.sessionId, session.headSha, session.pendingTurnId, at, at);
+        session.reasoningEffort, session.sessionId, session.headSha, session.pendingTurnId, session.modelSource ?? null, at, at);
       if (!row) throw new ApiFailure('PIECE_BUSY');
       return toSession(row);
     },
@@ -450,10 +607,14 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const row = defaultsRow.get(userId);
       return row && {
         workMode: row.work_mode, plannerModel: row.planner_model, implementerModel: row.implementer_model, reviewerModel: row.reviewer_model,
+        mergerModel: row.merger_model,
       };
     },
     saveRunDefaults(userId: string, defaults: RunDefaults): void {
-      upsertDefaults.run(userId, defaults.workMode, defaults.plannerModel, defaults.implementerModel, defaults.reviewerModel, now());
+      const mergerModel = defaults.mergerModel === undefined
+        ? defaultsRow.get(userId)?.merger_model ?? null : defaults.mergerModel;
+      upsertDefaults.run(userId, defaults.workMode, defaults.plannerModel, defaults.implementerModel, defaults.reviewerModel,
+        mergerModel, now());
     },
     // The nonterminal runs in a repository and their pieces, whoever started them, oldest run first.
     activeRunsIn(repoId: string): RunRecord[] { return repositoryRuns.all(repoId).map(toRun); },

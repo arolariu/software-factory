@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import type { Plan, Verdict, WorkMode } from '../runs/types.js';
+import { captureCost, costObservationMarker } from '../runs/costs.js';
 import { migrate } from './migrations.js';
 import { createRunStore, type NewRun, type NewSession } from './run-store.js';
 
 const databases: SQLite.Database[] = [];
-afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+afterEach(() => { for (const db of databases.splice(0)) if (db.open) db.close(); });
 
 const uuid = /^[0-9a-f-]{36}$/;
 const plan: Plan = {
@@ -22,6 +25,7 @@ const newRun = (issue = 42, patch: Partial<NewRun> = {}): NewRun => ({
   title: 'Fix pagination on large imports', issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'factory_managed',
   planner: { model: 'claude-opus-4', reasoningEffort: 'medium' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
   reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+  merger: { model: 'claude-sonnet-4', reasoningEffort: null },
   ...patch,
 });
 const bob = { requesterId: 'bob', connectionId: 'bob-conn', identityId: 'bob-identity', requesterLogin: 'bob', requesterGithubId: '15' };
@@ -30,8 +34,8 @@ const implementer = (runId: string, pieceId: string, sessionId: string): NewSess
   sessionId, headSha: null, pendingTurnId: 'turn-1',
 });
 
-function fixture() {
-  const db = new SQLite(':memory:');
+function fixture(filename = ':memory:') {
+  const db = new SQLite(filename);
   databases.push(db);
   db.pragma('foreign_keys=ON');
   migrate(db);
@@ -48,6 +52,224 @@ function fixture() {
   const clock = { now: 1_000 };
   return { db, clock, store: createRunStore(db, () => clock.now) };
 }
+
+it('persists ordered conflict attempts and updates only outcome attribution', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun(42, {
+    workMode: 'github_managed', merger: { model: 'claude-sonnet-4', reasoningEffort: null },
+  }));
+  const automatic = store.addConflictAttempt({
+    runId, trigger: 'automatic', guidance: null, mergerModel: store.run(runId)!.merger.model,
+    expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
+  });
+  clock.now = 2_000;
+  const owner = store.addConflictAttempt({
+    runId, trigger: 'owner', guidance: 'Prefer the new parser.', mergerModel: store.run(runId)!.merger.model,
+    expectedBaseSha: null, expectedHeadSha: 'head-2',
+  });
+  expect([automatic.attempt, owner.attempt]).toEqual([1, 2]);
+  store.updateConflictAttempt(runId, owner.attempt, {
+    state: 'running', observedModel: 'provider-model',
+  });
+  store.updateConflictAttempt(runId, owner.attempt, {
+    state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_CHECKS_FAILED', problemNote: 'Required checks failed.',
+  });
+  expect(store.conflictAttempts(runId)).toEqual([
+    {
+      ...automatic, createdAt: 1_000, updatedAt: 1_000,
+    },
+    {
+      ...owner, state: 'completed', outcome: 'failed', observedModel: 'provider-model',
+      problemCode: 'CONFLICT_CHECKS_FAILED', problemNote: 'Required checks failed.', updatedAt: 2_000,
+    },
+  ]);
+  expect(store.conflictAttempts(runId)[1]?.guidance).toBe('Prefer the new parser.');
+});
+
+it('stores the effective implementer fallback for historical conflict attempts', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  db.prepare("UPDATE runs SET merger_model=NULL,implementer_model='historical-implementer' WHERE id=?").run(runId);
+  const attempt = store.addConflictAttempt({
+    runId, trigger: 'owner', guidance: null, mergerModel: store.run(runId)!.merger.model,
+    expectedBaseSha: null, expectedHeadSha: 'head-1',
+  });
+  expect(attempt.mergerModel).toBe('historical-implementer');
+});
+
+it('rejects conflict attempts for missing runs and ignores updates to missing attempts', () => {
+  const { store } = fixture();
+  expect(() => store.addConflictAttempt({
+    runId: 'missing-run', trigger: 'owner', guidance: null, mergerModel: 'gpt-5',
+    expectedBaseSha: null, expectedHeadSha: 'head-1',
+  })).toThrow('CONFLICT_ATTEMPT_RUN_MISSING');
+
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  store.updateConflictAttempt(runId, 99, { state: 'running', observedModel: 'provider-model' });
+  expect(store.conflictAttempts(runId)).toEqual([]);
+});
+
+it('persists idempotent cost checkpoints and rejects stale or mismatched observations', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  const pass = store.addSession(implementer(runId, 'p1', 'task-1'));
+  const checkpoint = {
+    runId, stage: 'implementation', runSessionId: pass.id, source: 'tasks_api', sourceId: 'task-1',
+    usage: { aiCredits: 1.25, premiumRequests: 2 }, sourceCoverage: { aiCredits: 4.5, premiumRequests: 3 },
+    observationMarker: 100,
+  } as const;
+
+  expect(store.upsertCostCheckpoint(checkpoint)).toBe(true);
+  expect(store.upsertCostCheckpoint(checkpoint)).toBe(false);
+  clock.now = 2_000;
+  expect(store.upsertCostCheckpoint({
+    ...checkpoint, usage: { aiCredits: 0.25, premiumRequests: 1 }, observationMarker: 99,
+  })).toBe(false);
+  expect(store.costCheckpoints(runId)).toEqual([{ ...checkpoint, createdAt: 1_000, updatedAt: 1_000 }]);
+
+  expect(store.upsertCostCheckpoint({
+    ...checkpoint, usage: { aiCredits: 1.75, premiumRequests: null }, sourceCoverage: { aiCredits: 5, premiumRequests: 3 },
+    observationMarker: 101,
+  })).toBe(true);
+  expect(store.costCheckpoints(runId)).toEqual([{
+    ...checkpoint, usage: { aiCredits: 1.75, premiumRequests: 2 },
+    sourceCoverage: { aiCredits: 5, premiumRequests: 3 }, observationMarker: 101, createdAt: 1_000, updatedAt: 2_000,
+  }]);
+  expect(store.upsertCostCheckpoint({
+    ...checkpoint, usage: { aiCredits: 1, premiumRequests: null },
+    sourceCoverage: { aiCredits: 4, premiumRequests: null }, observationMarker: 102,
+  })).toBe(true);
+  expect(store.costCheckpoints(runId)[0]).toMatchObject({
+    usage: { aiCredits: 1.75, premiumRequests: 2 }, sourceCoverage: { aiCredits: 5, premiumRequests: 3 },
+  });
+  const otherRun = store.createRun(newRun(43));
+  expect(() => store.upsertCostCheckpoint({ ...checkpoint, runId: otherRun, observationMarker: 103 }))
+    .toThrow('COST_CHECKPOINT_SESSION_MISMATCH');
+});
+
+it('round-trips null cost measurements as unknown rather than zero', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  const pass = store.addSession({
+    ...implementer(runId, 'p1', 'session-1'), role: 'reviewer', headSha: 'abc',
+  });
+  store.upsertCostCheckpoint({
+    runId, stage: 'review', runSessionId: pass.id, source: 'sdk', sourceId: 'session-1',
+    usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null, observationMarker: 10,
+  });
+  expect(store.costCheckpoints(runId)[0]).toMatchObject({
+    usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null,
+  });
+});
+
+it('reconstructs cost checkpoints from the same SQLite database', () => {
+  const filename = `.run-cost-restart-${randomUUID()}.sqlite`;
+  const { db, store } = fixture(filename);
+  let restartedDb: SQLite.Database | undefined;
+  try {
+    const runId = store.createRun(newRun());
+    const planner = store.addSession({
+      ...implementer(runId, 'unused', 'planner-task'), pieceId: null, role: 'planner',
+    });
+    store.createPieces(runId, plan);
+    const implementation = store.addSession(implementer(runId, 'p1', 'implementation-task'));
+    const checkpoints = [
+      {
+        runId, stage: 'planning', runSessionId: planner.id, source: 'tasks_api', sourceId: 'planner-task',
+        usage: { aiCredits: 1.5, premiumRequests: null }, sourceCoverage: { aiCredits: 1.5, premiumRequests: null },
+        observationMarker: 10,
+      },
+      {
+        runId, stage: 'implementation', runSessionId: implementation.id, source: 'sdk', sourceId: 'implementation-task',
+        usage: { aiCredits: null, premiumRequests: 2 }, sourceCoverage: { aiCredits: null, premiumRequests: 2 },
+        observationMarker: 20,
+      },
+    ] as const;
+    checkpoints.forEach((checkpoint) => store.upsertCostCheckpoint(checkpoint));
+    db.close();
+
+    restartedDb = new SQLite(filename);
+    databases.push(restartedDb);
+    restartedDb.pragma('foreign_keys = ON');
+    migrate(restartedDb);
+    expect(createRunStore(restartedDb).costCheckpoints(runId)).toEqual(checkpoints.map((checkpoint) => ({
+      ...checkpoint, createdAt: 1_000, updatedAt: 1_000,
+    })));
+  } finally {
+    restartedDb?.close();
+    db.close();
+    for (const suffix of ['', '-shm', '-wal']) rmSync(`${filename}${suffix}`, { force: true });
+  }
+});
+
+it('retains cumulative task boundaries and known values across partial and stale observations', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  const planner = store.addSession({ ...implementer(runId, 'unused', 'task'), workMode: 'github_managed', pieceId: null, role: 'planner' });
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 1, premiumRequests: 2 }, 100);
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 1.5, premiumRequests: null }, 101);
+  store.updateSession(planner.id, { active: false });
+  store.createPieces(runId, plan);
+  clock.now += 1;
+  const implementation = store.addSession({ ...implementer(runId, 'p1', 'task'), workMode: 'github_managed' });
+  captureCost(store, implementation, 'tasks_api', 'task', { aiCredits: 4, premiumRequests: 3 }, 102);
+  store.updateSession(implementation.id, { active: false });
+  clock.now += 1;
+  const reviewer = store.addSession({ ...implementer(runId, 'p1', 'task'), workMode: 'github_managed', role: 'reviewer' });
+  captureCost(store, reviewer, 'tasks_api', 'task', { aiCredits: 5, premiumRequests: 4 }, 103);
+  captureCost(store, implementation, 'tasks_api', 'task', { aiCredits: 9, premiumRequests: 9 }, 104);
+  captureCost(store, reviewer, 'tasks_api', 'task', { aiCredits: 4, premiumRequests: 3 }, 102);
+  expect(store.costCheckpoints(runId).map(({ stage, usage, sourceCoverage }) => ({ stage, usage, sourceCoverage }))).toEqual([
+    { stage: 'planning', usage: { aiCredits: 1.5, premiumRequests: 2 }, sourceCoverage: { aiCredits: 1.5, premiumRequests: 2 } },
+    { stage: 'implementation', usage: { aiCredits: 2.5, premiumRequests: 1 }, sourceCoverage: { aiCredits: 4, premiumRequests: 3 } },
+    { stage: 'review', usage: { aiCredits: 1, premiumRequests: 1 }, sourceCoverage: { aiCredits: 5, premiumRequests: 4 } },
+  ]);
+});
+
+it('leaves a reused task delta unknown when its earlier boundary was not observed', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  const planner = store.addSession({ ...implementer(runId, 'unused', 'task'), workMode: 'github_managed', pieceId: null, role: 'planner' });
+  store.updateSession(planner.id, { active: false });
+  store.createPieces(runId, plan);
+  clock.now += 1;
+  const implementation = store.addSession({ ...implementer(runId, 'p1', 'task'), workMode: 'github_managed' });
+  captureCost(store, implementation, 'tasks_api', 'task', { aiCredits: 4, premiumRequests: null }, 2_000);
+  expect(store.costCheckpoints(runId)[0]).toMatchObject({
+    usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: { aiCredits: 4, premiumRequests: null },
+  });
+});
+
+it('attributes a resolver sample to merge conflict solving', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  const resolver = store.addSession({
+    ...implementer(runId, 'unused', 'resolver-task'), pieceId: null, role: 'resolver',
+  });
+  captureCost(store, resolver, 'sdk', 'resolver-task', { aiCredits: 0.5, premiumRequests: null }, 1_000);
+  expect(store.costCheckpoints(runId)[0]).toMatchObject({
+    stage: 'merge_conflict_solving', source: 'sdk', usage: { aiCredits: 0.5, premiumRequests: null },
+  });
+});
+
+it('orders concurrent observations and advances beyond persisted markers after reconstruction', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun());
+  const planner = store.addSession({ ...implementer(runId, 'unused', 'task'), pieceId: null, role: 'planner' });
+  const first = costObservationMarker(store, runId, 1_000);
+  const second = costObservationMarker(store, runId, 1_000);
+  expect(second).toBeGreaterThan(first);
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 2, premiumRequests: null }, second);
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 1, premiumRequests: null }, first);
+  const restarted = createRunStore(db, () => 1_000);
+  expect(costObservationMarker(restarted, runId, 1_000)).toBeGreaterThan(second);
+  expect(restarted.costCheckpoints(runId)[0]?.usage.aiCredits).toBe(2);
+  store.updateSession(planner.id, { sessionId: 'replacement' });
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 9, premiumRequests: 2 }, second + 1);
+  expect(store.costCheckpoints(runId)[0]?.usage.aiCredits).toBe(2);
+});
 
 it('creates a run and replays its receipt', () => {
   const { store } = fixture();
@@ -550,15 +772,135 @@ it('clips activity labels to 200 characters', () => {
 });
 
 it('saves run defaults per user', () => {
-  const { store } = fixture();
+  const { db, store } = fixture();
   expect(store.runDefaults('alice')).toBeUndefined();
-  store.saveRunDefaults('alice', { workMode: 'github_managed', plannerModel: 'claude-opus-4', implementerModel: 'gpt-5', reviewerModel: null });
-  store.saveRunDefaults('bob', { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: 'claude-sonnet-4' });
+  store.saveRunDefaults('alice', {
+    workMode: 'github_managed', plannerModel: 'claude-opus-4', implementerModel: 'gpt-5', reviewerModel: null,
+    mergerModel: 'gpt-5-mini',
+  });
+  store.saveRunDefaults('bob', {
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: 'claude-sonnet-4', mergerModel: null,
+  });
+  store.saveRunDefaults('alice', {
+    workMode: 'factory_managed', plannerModel: 'gpt-5-mini', implementerModel: null, reviewerModel: 'claude-sonnet-4',
+    mergerModel: 'claude-sonnet-4',
+  });
   store.saveRunDefaults('alice', {
     workMode: 'factory_managed', plannerModel: 'gpt-5-mini', implementerModel: null, reviewerModel: 'claude-sonnet-4',
   });
   expect(store.runDefaults('alice')).toEqual({
     workMode: 'factory_managed', plannerModel: 'gpt-5-mini', implementerModel: null, reviewerModel: 'claude-sonnet-4',
+    mergerModel: 'claude-sonnet-4',
   });
-  expect(store.runDefaults('bob')).toEqual({ workMode: null, plannerModel: null, implementerModel: null, reviewerModel: 'claude-sonnet-4' });
+  expect(store.runDefaults('bob')).toEqual({
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: 'claude-sonnet-4', mergerModel: null,
+  });
+  expect(createRunStore(db).runDefaults('alice')).toEqual(store.runDefaults('alice'));
+});
+
+it('reads historical runs with no merger as using their pinned implementer', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun());
+  db.prepare("UPDATE runs SET merger_model=NULL,implementer_model='historical-implementer' WHERE id=?").run(runId);
+  expect(store.run(runId)?.merger).toEqual({ model: 'historical-implementer', reasoningEffort: null });
+});
+
+it('handles missing rows, modelSource provenance, conflict stage resets, latestNotes, and null default mergerModel', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+
+  // Missing row updates are safe no-ops
+  store.updateSession('missing-session', { active: false });
+  store.updateRound(runId, 'p1', 99, { state: 'discarded' });
+  store.updateConflictStage('missing-run', { outcome: 'resolved' });
+  expect(store.conflictStage(runId)).toBeUndefined();
+
+  // Session modelSource round-trip
+  const configured = store.addSession({
+    ...implementer(runId, 'p1', 'sess-src'), modelSource: 'configured',
+  });
+  expect(configured.modelSource).toBe('configured');
+
+  // resetConflictStage creates a stage when absent (default manualRecheck=true) and resets when present
+  store.resetConflictStage(runId, 'head-1');
+  expect(store.conflictStage(runId)).toMatchObject({
+    runId, outcome: 'running', expectedHeadSha: 'head-1', manualRecheck: true,
+  });
+  clock.now = 5_000;
+  store.updateConflictStage(runId, { outcome: 'failed', problemCode: 'CONFLICT' });
+  store.resetConflictStage(runId, 'head-2', false);
+  expect(store.conflictStage(runId)).toMatchObject({
+    runId, outcome: 'running', expectedHeadSha: 'head-2', manualRecheck: false, problemCode: null,
+  });
+
+  // latestNotes returns the latest 'note' activity per piece
+  store.addActivity(runId, 'note', 'first note', 'p1');
+  clock.now = 6_000;
+  store.addActivity(runId, 'note', 'latest note', 'p1');
+  store.addActivity(runId, 'note', 'p2 note', 'p2');
+  const notes = store.latestNotes(runId);
+  expect(notes.get('p1')?.label).toBe('latest note');
+  expect(notes.get('p2')?.label).toBe('p2 note');
+
+  // saveRunDefaults with undefined mergerModel when no prior defaults exist stores null
+  store.saveRunDefaults('bob', {
+    workMode: 'factory_managed', plannerModel: 'gpt-5', implementerModel: 'gpt-5', reviewerModel: 'claude-sonnet-4',
+  });
+  expect(store.runDefaults('bob')?.mergerModel).toBeNull();
+});
+
+it('validates cost checkpoints, fills missing checkpoints, and selects cost hydration candidates across tiers', () => {
+  const { store } = fixture();
+
+  // Empty DB and non-positive/non-integer limits
+  expect(store.costHydrationCandidates(0)).toEqual([]);
+  expect(store.costHydrationCandidates(-5)).toEqual([]);
+  expect(store.costHydrationCandidates(1.5)).toEqual([]);
+  expect(store.costHydrationCandidates(5)).toEqual([]);
+
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  const s1 = store.addSession(implementer(runId, 'p1', 'cid-1'));
+  const s2 = store.addSession(implementer(runId, 'p2', 'cid-2'));
+  const s3 = store.addSession({ ...implementer(runId, 'p1', 'cid-3'), role: 'reviewer', headSha: 'abc' });
+  store.updateSession(s3.id, { active: false });
+
+  // Invalid marker and invalid usage values throw TypeError
+  expect(() => store.upsertCostCheckpoint({
+    runId, stage: 'implementation', runSessionId: s1.id, source: 'sdk', sourceId: 'cid-1',
+    usage: { aiCredits: 1, premiumRequests: null }, sourceCoverage: null, observationMarker: -1,
+  })).toThrow('INVALID_COST_OBSERVATION_MARKER');
+  expect(() => store.upsertCostCheckpoint({
+    runId, stage: 'implementation', runSessionId: s1.id, source: 'sdk', sourceId: 'cid-1',
+    usage: { aiCredits: -1, premiumRequests: null }, sourceCoverage: null, observationMarker: 1,
+  })).toThrow('INVALID_COST_USAGE');
+  expect(() => store.upsertCostCheckpoint({
+    runId, stage: 'implementation', runSessionId: s1.id, source: 'sdk', sourceId: 'cid-1',
+    usage: { aiCredits: 1, premiumRequests: null }, sourceCoverage: { aiCredits: Number.NaN, premiumRequests: null }, observationMarker: 1,
+  })).toThrow('INVALID_COST_USAGE');
+
+  // Insert null checkpoint then fillMissingCostCheckpoint (validation + hit + miss)
+  store.upsertCostCheckpoint({
+    runId, stage: 'implementation', runSessionId: s2.id, source: 'sdk', sourceId: 'cid-2',
+    usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null, observationMarker: 10,
+  });
+  const cp = store.costCheckpoints(runId)[0]!;
+  expect(() => store.fillMissingCostCheckpoint(cp, { aiCredits: -2, premiumRequests: null })).toThrow('INVALID_COST_USAGE');
+  expect(() => store.fillMissingCostCheckpoint(cp, { aiCredits: null, premiumRequests: Number.POSITIVE_INFINITY })).toThrow('INVALID_COST_USAGE');
+  expect(store.fillMissingCostCheckpoint(cp, { aiCredits: 2.5, premiumRequests: 1 })).toBe(true);
+  expect(store.fillMissingCostCheckpoint({ ...cp, observationMarker: 999 }, { aiCredits: 3, premiumRequests: 2 })).toBe(false);
+
+  // Give s3 (inactive) a known cost checkpoint so all 3 tiers exist: missing (s1), active (s2), rest (s3)
+  store.upsertCostCheckpoint({
+    runId, stage: 'review', runSessionId: s3.id, source: 'sdk', sourceId: 'cid-3',
+    usage: { aiCredits: 1, premiumRequests: 1 }, sourceCoverage: null, observationMarker: 11,
+  });
+
+  // Pivot near end forces wrap-around query; requesting all 3 exercises all tiers
+  const all = store.costHydrationCandidates(3, () => 0.99);
+  expect(all.map((s) => s.id)).toEqual([s1.id, s2.id, s3.id]);
+
+  // Limiting to 1 triggers early break (`if (rows.length >= limit) break;`) and default random arg
+  expect(store.costHydrationCandidates(1)).toHaveLength(1);
 });

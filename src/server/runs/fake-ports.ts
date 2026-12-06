@@ -4,8 +4,8 @@ import { ApiFailure } from '../http/problems.js';
 import type { NewRun, RunStore } from '../persistence/run-store.js';
 import { isCopilotLogin } from './evidence.js';
 import type {
-  AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, Finding, GitHubPort, IssueInfo, IssueRef, PullFile, PullInfo,
-  RunPorts, RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
+  AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, CopilotReviewFeedback, Finding, GitHubPort, IssueInfo,
+  IssueRef, PullFile, PullInfo, RunPorts, RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
 } from './types.js';
 
 export type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
@@ -17,6 +17,7 @@ export interface FakeComment { id: string; issueNumber: number; authorLogin: str
 export interface FakePull extends PullInfo { files: PullFile[]; complete: boolean; closingIssueNumbers: number[] }
 export interface FakeCopilotReview {
   pullNumber: number; headSha: string; providerRef: string; state: 'pending' | 'completed'; findings: Finding[];
+  feedback?: CopilotReviewFeedback[];
 }
 export interface FakeSession {
   id: string; branch: string; model: string; reasoningEffort: string | null;
@@ -222,7 +223,13 @@ export function createFakePorts(): FakePorts {
         : { status: 'absent', headSha, providerRef } as const;
       return review.state === 'pending'
         ? { status: 'pending', headSha, providerRef: review.providerRef } as const
-        : { status: 'completed', headSha, providerRef: review.providerRef, findings: structuredClone(review.findings) } as const;
+        : {
+          status: 'completed', headSha, providerRef: review.providerRef, findings: structuredClone(review.findings),
+          feedback: structuredClone(review.feedback ?? review.findings.map((finding) => ({
+            source: 'inline_comment' as const, body: finding.summary, path: finding.path,
+            ...(finding.line !== undefined ? { line: finding.line } : {}),
+          }))),
+        } as const;
     }),
     pull: (pullNumber) => call('github.pull', () => {
       const found = state.pulls.find(({ number }) => number === pullNumber);
@@ -393,6 +400,7 @@ export function seedRun(db: SQLite.Database, store: RunStore, patch: Partial<New
     workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'high' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
     ...patch,
   };
   db.prepare('INSERT OR IGNORE INTO users (id) VALUES (?)').run(run.requesterId);

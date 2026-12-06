@@ -118,6 +118,132 @@ function show(reads: (Detail | Response | Promise<Response>)[], reply: Reply = a
 const button = (name: string) => page.getByRole('button', { name, exact: true });
 const lines = (items: Element[]) => items.map((item) => item.textContent?.replace(/\s+/g, ' ').trim());
 
+it('re-launches conflicts with optional guidance and displays repeated attempts outside activity', async () => {
+  const attempt = {
+    attempt: 1, trigger: 'automatic' as const, guidance: null, mergerModel: 'merger', observedModel: null,
+    expectedBaseSha: 'base', expectedHeadSha: 'head', state: 'completed' as const, outcome: 'failed' as const,
+    problemCode: 'CONFLICT_CHECKS_FAILED', problemNote: 'Checks failed.', createdAt: at, updatedAt: at,
+  };
+  const failed = runDetail({
+    pull: pr(84), attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...settled, retryConflicts: available }, conflictAttempts: [
+      attempt, { ...attempt, attempt: 2, trigger: 'owner', guidance: 'Keep both changes.', observedModel: 'observed' },
+    ],
+    activity: [{ at, kind: 'note', label: 'Conflict retry requested with owner guidance', pieceId: null }],
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  const { posts } = show([failed]);
+  await expect.element(button('Re-launch with instructions')).toBeVisible();
+  await expect.element(page.getByText('Instructions: Keep both changes.')).toBeVisible();
+  expect(target.querySelector('.activity')?.textContent).not.toContain('Keep both changes.');
+  await button('Re-launch with instructions').click();
+  await page.getByLabelText(/Additional context for Copilot/).fill('discard this');
+  await button('Cancel').click();
+  await button('Re-launch with instructions').click();
+  await expect.element(page.getByLabelText(/Additional context for Copilot/)).toHaveValue('');
+  await page.getByLabelText(/Additional context for Copilot/).fill('  Preserve both changes.  ');
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0]).toEqual({
+    url: '/api/runs/run-1/actions',
+    body: { requestId: expect.stringMatching(uuid), action: 'retry_conflicts', guidance: 'Preserve both changes.' },
+  });
+  await expect.element(button('Re-launch with instructions')).toBeVisible();
+  await button('Re-launch with instructions').click();
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]?.body).toEqual({ requestId: expect.stringMatching(uuid), action: 'retry_conflicts' });
+  await expect.element(button('Re-launch with instructions')).toBeEnabled();
+});
+
+it('holds a re-launch after acceptance until a fresh run read succeeds', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const failed = runDetail({
+    pull: pr(84), attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...settled, retryConflicts: available, recheck: available },
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  let release: (response: Response) => void = () => {};
+  const delayed = new Promise<Response>((resolve) => { release = resolve; });
+  const { posts, reads, onAccessLost } = show([failed, delayed, failed]);
+  await expect.element(button('Re-launch with instructions')).toBeVisible();
+  expect(target.textContent).not.toContain('Recheck');
+  await button('Re-launch with instructions').click();
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  await vi.waitFor(() => expect(reads()).toBe(2));
+  await expect.element(button('Re-launch with instructions')).toBeDisabled();
+  release(new Response(null, { status: 500 }));
+  await vi.waitFor(() => expect(onAccessLost).toHaveBeenCalled());
+  await expect.element(page.getByText("This run couldn't be loaded.")).toBeVisible();
+  await expect.element(button('Re-launch with instructions')).toBeDisabled();
+  await button('Retry').click();
+  await expect.element(button('Re-launch with instructions')).toBeEnabled();
+  expect(posts).toHaveLength(1);
+});
+
+it('retains the original conflict request after a lost response and failed refresh', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const failed = runDetail({
+    pull: pr(84), attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...settled, retryConflicts: available },
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  let calls = 0;
+  const { posts } = show([failed, new Response(null, { status: 500 }), failed], () => {
+    if (++calls === 1) return Promise.reject(new TypeError('Lost response'));
+    if (calls === 2) return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 });
+    return Response.json({ operationId: 'op-1' }, { status: 202 });
+  });
+  await button('Re-launch with instructions').click();
+  await page.getByLabelText('Additional context for Copilot (optional)').fill('Keep both changes.');
+  await button('Re-launch conflict resolution').click();
+  await expect.element(page.getByText('The re-launch was not confirmed. Retry the same request before starting another.')).toBeVisible();
+  await expect.element(page.getByLabelText('Additional context for Copilot (optional)')).toBeDisabled();
+  await expect.element(button('Cancel')).toBeDisabled();
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]).toEqual(posts[0]);
+  await expect.element(button('Cancel')).toBeDisabled();
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(3));
+  expect(posts[2]).toEqual(posts[0]);
+  await expect.element(button('Re-launch with instructions')).toBeEnabled();
+});
+
+it('offers recheck for an invalid pull head', async () => {
+  const invalid = runDetail({
+    pull: pr(84), attention: { code: 'PULL_HEAD_INVALID', note: 'Invalid head.' },
+    actions: { ...settled, recheck: available, retryConflicts: unavailable('NOT_NEEDED') },
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  const { posts } = show([invalid]);
+  await button('Recheck').click();
+  await vi.waitFor(() => expect(posts[0]?.body).toEqual({ requestId: expect.stringMatching(uuid), action: 'recheck' }));
+  expect(target.textContent).not.toContain('Re-launch with instructions');
+});
+
+it('allows editing again after a confirmed conflict retry rejection', async () => {
+  const failed = runDetail({
+    pull: pr(84), attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...settled, retryConflicts: available },
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  show([failed], () => Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 }));
+  await button('Re-launch with instructions').click();
+  await button('Re-launch conflict resolution').click();
+  await expect.element(button('Cancel')).toBeEnabled();
+  await button('Cancel').click();
+  await expect.element(button('Re-launch with instructions')).toBeEnabled();
+});
+
+it.each([
+  ['resolving_conflicts', true, true], ['stopping', true, true], ['stopped', true, true],
+  ['needs_attention', false, true], ['needs_attention', true, false],
+] as const)('does not offer conflict re-launch in %s with unavailable prerequisites', async (state, hasPull, allowed) => {
+  show([runDetail({
+    pull: hasPull ? pr(84) : null, attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: null },
+    actions: { ...settled, retryConflicts: allowed ? available : unavailable('SESSION_ACTIVE') },
+  }, { state, workMode: 'github_managed' })]);
+  await expect.element(page.getByRole('heading', { level: 2 })).toBeVisible();
+  expect(target.textContent).not.toContain('Re-launch with instructions');
+});
+
 // The summary reads the run's work mode, and its state in a chip of its family.
 async function expectState(mode: string, label: string, family: Family) {
   await expect.element(page.getByText(mode)).toBeVisible();
@@ -448,6 +574,14 @@ it("links a GitHub-managed run's pull request, plan documents, outside-file warn
   await expect.element(page.getByRole('link', { name: 'plan.md' })).toHaveAttribute('href', documents.plan);
   await expect.element(page.getByRole('link', { name: 'adr.md' })).toHaveAttribute('href', documents.adr);
   await expect.element(page.getByText('This pull request also changes 2 files outside the plan documents.')).toBeVisible();
+});
+
+it('uses singular wording when a plan PR changes 1 file outside the plan documents', async () => {
+  show([runDetail({
+    pull: { number: 44, url: 'https://github.com/org/repo/pull/44' },
+    plan: { ...planRevision(1), outsideFiles: 1 },
+  }, { state: 'awaiting_plan_approval', workMode: 'github_managed' })]);
+  await expect.element(page.getByText('This pull request also changes 1 file outside the plan documents.')).toBeVisible();
 });
 
 it('shows plan documents above pieces, piece notes, and links a waiting GitHub-managed reviewer session', async () => {
