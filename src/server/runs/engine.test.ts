@@ -21,6 +21,7 @@ import { planning } from './phases/planning.js';
 import {
   RunAccessLost, type AgentTask, type EffectKind, type PieceState, type Plan, type RunAccess, type RunRecord, type WorkMode,
 } from './types.js';
+import { totalUsage } from './usage.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -904,6 +905,194 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   Object.assign(ports.state.pulls[0]!, { state: 'closed', merged: true });
   await tick();
   expect(store.run(gh.id)?.state).toBe('completed');
+});
+
+function remediationFixture() {
+  const f = fixture({ githubPieces });
+  const { db, store, effects, ports, clock, engine, run: factory } = f;
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: {} });
+  ports.copilot.task(taskId, 'completed');
+  const pull = ports.state.pulls[0]!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.appendRevision(run.id, plan, { headSha: pull.headSha, outsideFiles: 0 });
+  store.decideRevision(run.id, 1, 'approve', null);
+  store.createPieces(run.id, plan);
+  store.transition(run.id, ['planning'], 'working');
+  store.updatePiece(run.id, 'p1', { state: 'in_review', attempts: 1 });
+  const reviewer = store.addSession({
+    runId: run.id, pieceId: 'p1', role: 'reviewer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: taskId, headSha: pull.headSha, pendingTurnId: null,
+  });
+  store.updateSession(reviewer.id, { active: false });
+  const round = store.addRound({ runId: run.id, pieceId: 'p1', headSha: pull.headSha, reviewerSession: reviewer.id });
+  store.updateRound(run.id, 'p1', round.attempt, { state: 'posted', verdict: { verdict: 'approve', findings: [] } });
+  const decision = effects.reserve({
+    runId: run.id, pieceId: null, kind: 'post_comment', subject: 'comment:decision:1', generation: 1,
+  });
+  effects.confirm(decision.id, 'decision-comment');
+  const capabilities: RunCapabilities = { options: unused, admit: unused, offered: () => true };
+  const commands = createRunCommands({
+    store, effects, capabilities, access: () => 'valid', requestKey: new Uint8Array(32), now: () => clock.now,
+  });
+  const request = ports.github.requestCopilotReview;
+  vi.spyOn(ports.github, 'requestCopilotReview').mockImplementation(async (input) => {
+    const result = await request(input);
+    if (result.status === 'pending') {
+      ports.copilot.completeReview(pullNumber, pull.headSha, [
+        { severity: 'high', path: 'src/cursor.ts', summary: 'Handle the cursor.', suggestion: 'Validate the cursor.' },
+      ]);
+    }
+    return result;
+  });
+  const tick = async () => {
+    clock.now = store.run(run.id)!.nextPollAt;
+    await engine.runNext();
+  };
+  return { ...f, run, pullNumber, commands, tick };
+}
+
+it('does not post remediation when stop arrives during the native review read', async () => {
+  const { run, store, ports, commands, tick, db } = remediationFixture();
+  const observe = ports.github.observeCopilotReview;
+  const observed = vi.spyOn(ports.github, 'observeCopilotReview').mockImplementation(async (input) => {
+    const result = await observe(input);
+    commands.stop({ id: 'alice' }, run.id);
+    return result;
+  });
+
+  await tick();
+  expect(observed).toHaveBeenCalledOnce();
+  expect(store.run(run.id)?.state).toBe('stopping');
+  expect(ports.state.comments).toEqual([]);
+  expect(db.prepare("SELECT attempts FROM run_effects WHERE run_id=? AND subject LIKE 'mention:fix:%'")
+    .all(run.id).every((effect) => (effect as { attempts: number }).attempts === 0)).toBe(true);
+  await tick();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(ports.state.comments).toEqual([]);
+  expect(ports.state.pulls[0]).toMatchObject({ state: 'open', merged: false });
+});
+
+it.each(['completed', 'failed', 'unmeasured', 'detached'] as const)('stops remediation with outcome: %s', async (outcome) => {
+  const { run, store, ports, commands, tick, clock, pullNumber, db } = remediationFixture();
+  const tracked = outcome !== 'detached';
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  expect(row.pendingTurnId).toMatch(/^mention:fix:p1:1:/);
+  expect(ports.state.comments).toHaveLength(1);
+  clock.now += 1;
+  const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+  if (tracked) {
+    await tick();
+    expect(store.activeSession(run.id, 'implementer', 'p1')).toMatchObject({ id: row.id, sessionId: taskId });
+  }
+  const effectsBefore = db.prepare('SELECT kind, subject, state, attempts FROM run_effects WHERE run_id=? ORDER BY rowid').all(run.id);
+  const sessionsBefore = store.sessions(run.id).length;
+  commands.stop({ id: 'alice' }, run.id);
+  await tick();
+  expect(store.run(run.id)?.state).toBe(tracked ? 'stopping' : 'stopped');
+  expect(store.sessions(run.id).find(({ id }) => id === row.id)?.active).toBe(tracked);
+  if (tracked) {
+    const task = ports.state.tasks.find(({ id }) => id === taskId)!;
+    task.model = 'provider-model';
+    task.usage = outcome === 'unmeasured' ? null : { aiCredits: 1.5, premiumRequests: null };
+    if (outcome === 'completed') ports.copilot.commit(pullNumber, { 'src/change.ts': 'export const changed = true;' });
+    ports.copilot.task(taskId, outcome === 'unmeasured' ? 'failed' : outcome);
+    await tick();
+    expect(store.run(run.id)?.state).toBe('stopped');
+    const recorded = store.sessions(run.id).find(({ id }) => id === row.id)!;
+    expect(recorded).toMatchObject({
+      active: false, providerState: outcome === 'unmeasured' ? 'failed' : outcome, model: 'provider-model',
+      usageSource: outcome === 'unmeasured' ? null : 'tasks_api',
+      usage: outcome === 'unmeasured' ? null : { aiCredits: 1.5, premiumRequests: null },
+    });
+    expect(totalUsage([recorded])).toEqual({
+      aiCredits: outcome === 'unmeasured' ? null : 1.5, premiumRequests: null,
+      unmeasuredSessions: outcome === 'unmeasured' ? 1 : 0,
+    });
+  }
+  const expected = outcome === 'completed' ? 'succeeded' : outcome === 'unmeasured' ? 'failed' : outcome;
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe(
+    outcome === 'completed' ? 'concluded' : outcome === 'detached' ? 'discarded' : 'failed',
+  );
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain(`Copilot remediation: ${expected}`);
+  expect(store.sessions(run.id)).toHaveLength(sessionsBefore);
+  expect(db.prepare('SELECT kind, subject, state, attempts FROM run_effects WHERE run_id=? ORDER BY rowid').all(run.id))
+    .toEqual(effectsBefore);
+  expect(ports.state.comments).toHaveLength(1);
+  expect(ports.state.pulls[0]).toMatchObject({ state: 'open', merged: false });
+});
+
+it.each(['confirmed', 'uncertain'] as const)('detaches a %s remediation before round transition after restart', async (state) => {
+  const { run, store, effects, ports, commands, tick, clock, open, offered, workModes } = remediationFixture();
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  const effect = effects.find(run.id, 'post_comment', row.pendingTurnId!)!;
+  store.updateRound(run.id, 'p1', 1, { state: 'posted' });
+  if (state === 'uncertain') {
+    effects.release(effect.id);
+    effects.begin(effect.id);
+    effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  }
+  commands.stop({ id: 'alice' }, run.id);
+  const restarted = createRunEngine({
+    store, effects, access: { open }, offered, workModes, now: () => clock.now, newId: () => 'restart',
+  });
+  clock.now = store.run(run.id)!.nextPollAt;
+  await restarted.runNext();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
+  expect(store.sessions(run.id).find(({ id }) => id === row.id)?.active).toBe(false);
+  expect(ports.state.comments).toHaveLength(1);
+});
+
+it.each(['ACCESS_LOST', 'CONNECTION_REMOVED'] as const)('detaches tracked remediation on stop after %s', async (code) => {
+  const { run, store, ports, commands, tick, clock, pullNumber, open } = remediationFixture();
+  await tick();
+  clock.now += 1;
+  ports.copilot.newTask(pullNumber, 'in_progress');
+  await tick();
+  commands.stop({ id: 'alice' }, run.id);
+  open.mockRejectedValueOnce(new RunAccessLost(code));
+  await tick();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
+  expect(store.activeSession(run.id, 'implementer', 'p1')).toBeUndefined();
+});
+
+it.each(['github.pull', 'github.compare'] as const)('preserves terminal usage if %s fails while stopping', async (target) => {
+  const { run, store, ports, commands, tick, clock, pullNumber } = remediationFixture();
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  clock.now += 1;
+  const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+  await tick();
+  commands.stop({ id: 'alice' }, run.id);
+  ports.copilot.commit(pullNumber, { 'src/change.ts': 'export const changed = true;' });
+  ports.copilot.task(taskId, 'completed');
+  const task = ports.state.tasks.find(({ id }) => id === taskId)!;
+  task.model = 'provider-model';
+  task.usage = { aiCredits: 1.5, premiumRequests: null };
+  const pull = ports.github.pull;
+  let observedBeforePull = false;
+  vi.spyOn(ports.github, 'pull').mockImplementation(async (number) => {
+    const recorded = store.sessions(run.id).find(({ id }) => id === row.id);
+    observedBeforePull = recorded?.active === true && recorded.providerState === 'completed' &&
+      recorded.model === 'provider-model' && recorded.usage?.aiCredits === 1.5;
+    return pull(number);
+  });
+  ports.fault(target, 'refuse', 'PROVIDER_ERROR');
+  await tick();
+  expect(observedBeforePull).toBe(true);
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.sessions(run.id).find(({ id }) => id === row.id)).toMatchObject({
+    active: false, providerState: 'completed', model: 'provider-model', usage: task.usage,
+  });
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
 });
 
 it('advances the generation past an unknown piece effect, blocking only that piece', async () => {

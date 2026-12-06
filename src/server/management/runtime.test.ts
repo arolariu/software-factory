@@ -35,7 +35,7 @@ it('propagates hosted key/vault errors directly and wraps native loadVaultKey fa
   })).toThrow(ManagementVaultError);
 
   // Hosted key file invalid rethrows original error directly
-  writeFileSync(join(root, 'management-vault.key'), 'too-short');
+  writeFileSync(join(root, 'management-vault.key'), 'too-short', { mode: 0o600 });
   expect(() => openManagementRuntime(db, root, { publicOrigin }))
     .toThrow('Credential encryption key must contain 32 bytes.');
 

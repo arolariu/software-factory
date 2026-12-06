@@ -101,7 +101,10 @@ it('schedules one native Copilot review per pull head and observes its completio
   }] as const;
   copilot.completeReview(61, 'abc', [...findings]);
   await expect(github.observeCopilotReview({ pullNumber: 61, headSha: 'abc', providerRef: first.providerRef }))
-    .resolves.toEqual({ status: 'completed', headSha: 'abc', providerRef: 'RR_fake_1', findings });
+    .resolves.toEqual({
+      status: 'completed', headSha: 'abc', providerRef: 'RR_fake_1', findings,
+      feedback: [{ source: 'inline_comment', body: 'Decode once', path: 'src/page.ts', line: 12 }],
+    });
   expect(state.copilotReviews).toHaveLength(1);
   expect(calls.filter((call) => call.includes('CopilotReview'))).toEqual([
     'github.requestCopilotReview', 'github.requestCopilotReview', 'github.observeCopilotReview', 'github.observeCopilotReview',
