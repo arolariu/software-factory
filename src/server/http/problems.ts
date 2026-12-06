@@ -36,6 +36,7 @@ const problems = {
   INVALID_SKILL: [422, 'Skill is invalid'],
   INVALID_SERVER: [422, 'MCP server definition is invalid'],
   INVALID_LOADOUT: [422, 'Loadout is invalid'],
+  VISUAL_EVIDENCE_INVALID: [422, 'Frontend visual evidence is invalid'],
   REQUIRED_TOOL: [422, 'A required tool is missing'],
   SKILL_NAME_TAKEN: [409, 'Skill name is taken'],
   SERVER_NAME_TAKEN: [409, 'Server name is taken'],

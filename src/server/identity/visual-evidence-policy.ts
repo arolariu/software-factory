@@ -9,6 +9,7 @@ export type VisualEvidenceProblemCode =
   | 'MISSING_DESCRIPTION'
   | 'MISSING_TARGET'
   | 'INVALID_TARGET'
+  | 'MISSING_CAPTURE_INSTRUCTION'
   | 'PLACEHOLDER_MISMATCH'
   | 'PLACEHOLDER_EVIDENCE';
 
@@ -65,6 +66,23 @@ export function classifyFrontendRelated(input: {
   if (input.labels.some((label) => frontendLabels.has(label.trim().toLowerCase()))) reasons.push('label');
   if (input.changesUiUx) reasons.push('ui-ux-change');
   return { isFrontendRelated: reasons.length > 0, reasons };
+}
+
+const uiUxText =
+  /\b(?:accessibility|button|dark mode|dialog|form field|front[- ]end|keyboard (?:focus|navigation)|light mode|modal|screen reader|settings panel|tooltip|toast|ui|user experience|user interface|ux)\b/i;
+
+export function classifyFrontendWorkItem(input: {
+  labels: readonly string[];
+  title?: string | undefined;
+  body?: string | undefined;
+  prompt?: string | undefined;
+  changesUiUx?: boolean | undefined;
+}): FrontendClassification {
+  const text = [input.title, input.body, input.prompt].filter((part): part is string => Boolean(part?.trim())).join('\n');
+  return classifyFrontendRelated({
+    labels: input.labels,
+    changesUiUx: input.changesUiUx === true || uiUxText.test(text),
+  });
 }
 
 function maskNonRenderedMarkdown(body: string): string {
@@ -286,6 +304,13 @@ export function validateVisualEvidence(body: string, mode: VisualEvidenceMode): 
       });
     }
     if (mode === 'draft' && entry.isPlaceholder) {
+      if (!/[\p{L}\p{N}]/u.test(entry.caption)) {
+        problems.push({
+          code: 'MISSING_CAPTURE_INSTRUCTION',
+          message: `Screenshot ${entryIndex + 1} needs a short instruction explaining what to capture.`,
+          entryIndex,
+        });
+      }
       const matchesLabel = entry.label === 'before'
         ? beforePlaceholder.test(entry.target)
         : entry.label === 'after' && afterPlaceholder.test(entry.target);

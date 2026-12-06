@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   classifyFrontendRelated, parseVisualEvidenceSection, validateVisualEvidence,
+  classifyFrontendWorkItem,
 } from './visual-evidence-policy.js';
 
 it.each(['frontend', 'ui', 'ux', 'accessibility'])('classifies the %s label case-insensitively', (label) => {
@@ -15,6 +16,14 @@ it('classifies explicit UI/UX changes without duplicating label predicates', () 
     .toEqual({ isFrontendRelated: true, reasons: ['ui-ux-change'] });
   expect(classifyFrontendRelated({ labels: ['UX'], changesUiUx: true }))
     .toEqual({ isFrontendRelated: true, reasons: ['label', 'ui-ux-change'] });
+});
+
+it('classifies frontend behavior from work-item title and description text', () => {
+  expect(classifyFrontendWorkItem({ labels: [], title: 'Add a dark mode toggle' }).isFrontendRelated).toBe(true);
+  expect(classifyFrontendWorkItem({ labels: [], body: 'Rework the keyboard focus state in the modal' }).isFrontendRelated).toBe(true);
+  expect(classifyFrontendWorkItem({ labels: ['backend'], prompt: 'Fix retry pagination' }).isFrontendRelated).toBe(false);
+  expect(classifyFrontendWorkItem({ labels: ['backend'], prompt: 'Toggle database retries' }).isFrontendRelated).toBe(false);
+  expect(classifyFrontendWorkItem({ labels: ['backend'], prompt: 'Fix serialized object layout' }).isFrontendRelated).toBe(false);
 });
 
 it('extracts only the exact Before and after section and counts Markdown and HTML images', () => {
@@ -186,11 +195,26 @@ it('accepts descriptive labeled placeholders in draft mode', () => {
   const result = validateVisualEvidence([
     '## Before and after',
     '![Before: settings page before the new toggle exists](BEFORE_SCREENSHOT_URL)',
+    'Capture the previous settings screen before editing.',
     '![After: settings page with the accessible new toggle](AFTER_SCREENSHOT_URL)',
+    'Capture the implemented settings screen in the same viewport.',
   ].join('\n'), 'draft');
 
   expect(result.valid).toBe(true);
   expect(result.entries.map(({ isPlaceholder }) => isPlaceholder)).toEqual([true, true]);
+});
+
+it('requires a capture instruction for each draft placeholder', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '![Before: prior settings state](BEFORE_SCREENSHOT_URL)',
+    '![After: updated settings state](AFTER_SCREENSHOT_URL)',
+  ].join('\n'), 'draft');
+
+  expect(result.problems.map(({ code }) => code)).toEqual([
+    'MISSING_CAPTURE_INSTRUCTION',
+    'MISSING_CAPTURE_INSTRUCTION',
+  ]);
 });
 
 it.each([

@@ -5,6 +5,9 @@ import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../runs/instructions.js';
 import { createSdk, withCopilotRuntime, type Runtime } from './copilot-runtime.js';
+import {
+  classifyFrontendWorkItem, validateVisualEvidence, type VisualEvidenceProblem,
+} from './visual-evidence-policy.js';
 
 export interface DraftContext {
   repoName: string;
@@ -63,6 +66,9 @@ export function buildDraftPrompt({ repoName, recentIssues, availableLabels = [],
   const labelRule = availableLabels.length > 0
     ? '- `labels`: 0 to 5 labels chosen ONLY from the repository\'s available labels listed in repository-context (preserving exact spelling), plus any relevant owner-provided `currentLabels`.'
     : '- `labels`: return an empty array `[]` unless `currentLabels` already contains owner-provided labels (keep only those exact owner-provided labels; do not invent new label names).';
+  const frontendInput = classifyFrontendWorkItem({
+    labels: input.labels ?? [], title: input.title, body: input.body, prompt: input.prompt,
+  }).isFrontendRelated;
 
   return [
     actionLine,
@@ -77,6 +83,13 @@ export function buildDraftPrompt({ repoName, recentIssues, availableLabels = [],
     '  - `## Requirements` — concrete, testable bullet points covering behavior, data/API contracts, and edge cases.',
     '  - `## Acceptance criteria` — `- [ ]` verifiable checklist items an implementer and reviewer can validate.',
     '  - `## Notes for Copilot` — concise architectural guardrails, test expectations, or rollout considerations.',
+    frontendInput
+      ? '- This is frontend-related. `body` MUST include `## Before and after` with two labeled Markdown image placeholders: ' +
+        '`![Before: describe the prior or absent UI state](BEFORE_SCREENSHOT_URL)` and ' +
+        '`![After: describe the expected implemented UI state](AFTER_SCREENSHOT_URL)`, plus concrete capture instructions.'
+      : '- If the work affects UI/UX behavior or uses a `frontend`, `ui`, `ux`, or `accessibility` label, `body` MUST include ' +
+        '`## Before and after` with labeled BEFORE_SCREENSHOT_URL and AFTER_SCREENSHOT_URL placeholders and concrete capture instructions. ' +
+        'Otherwise omit that section.',
     '- Preserve every concrete detail, file path, requirement, and constraint from the owner input; expand ambiguity into actionable criteria without inventing unrelated features.',
     labelRule,
     `Reply ONLY with a single ${fence}json code block matching this exact JSON shape (no surrounding prose):`,
@@ -84,10 +97,14 @@ export function buildDraftPrompt({ repoName, recentIssues, availableLabels = [],
   ].join('\n\n');
 }
 
-const correctionPrompt = [
+const baseCorrectionPrompt = [
   'Your previous reply was not valid JSON matching the required schema.',
   `Reply ONLY with one ${fence}json code block containing {"title": string (1..256 chars), "body": string (1..20000 chars), "labels": string[] (0..10 items, each 1..50 chars)}.`,
 ].join('\n');
+const visualCorrectionPrompt = [
+  'Frontend-related work items MUST include `## Before and after` with exactly labeled Before and After image placeholders,',
+  'descriptive alt text, and one capture instruction for each. Use BEFORE_SCREENSHOT_URL for Before and AFTER_SCREENSHOT_URL for After.',
+].join(' ');
 
 function extractJsonCandidate(reply: string): string {
   const opening = [...reply.matchAll(jsonFenceOpen)].at(-1) ?? [...reply.matchAll(plainFenceOpen)].at(-1);
@@ -101,6 +118,7 @@ function extractJsonCandidate(reply: string): string {
 export function parseDraftResponse(
   reply: string,
   allowedLabels?: readonly string[],
+  requireVisualEvidence = false,
 ): ApiDto<'draftedIssue'> | null {
   const candidate = extractJsonCandidate(reply);
   let parsed: unknown;
@@ -128,24 +146,51 @@ export function parseDraftResponse(
     labels.push(resolved);
     if (labels.length >= 10) break;
   }
-  return { title, body, labels };
+  const draft = { title, body, labels };
+  return visualEvidenceProblems(draft, requireVisualEvidence).length === 0 ? draft : null;
+}
+
+export function visualEvidenceProblems(
+  draft: { title: string; body: string; labels: readonly string[] },
+  requireVisualEvidence = false,
+): VisualEvidenceProblem[] {
+  const frontend = requireVisualEvidence || classifyFrontendWorkItem(draft).isFrontendRelated;
+  return frontend ? validateVisualEvidence(draft.body, 'draft').problems : [];
+}
+
+function visualFailure(problems: readonly VisualEvidenceProblem[]): ApiFailure {
+  const first = problems[0];
+  return new ApiFailure(
+    'VISUAL_EVIDENCE_INVALID',
+    undefined,
+    first ? [{ field: 'body', code: first.code }] : [],
+  );
 }
 
 export async function draftWorkItemWithClient(client: OfflineDraftClient, context: DraftContext): Promise<ApiDto<'draftedIssue'>> {
   const status = await client.getAuthStatus();
   if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
   const allowedLabels = [...(context.availableLabels ?? []), ...(context.input.labels ?? [])];
+  const frontendInput = classifyFrontendWorkItem({
+    labels: context.input.labels ?? [],
+    title: context.input.title,
+    body: context.input.body,
+    prompt: context.input.prompt,
+  }).isFrontendRelated;
   const session = await client.createSession({
     availableTools: [],
     onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
   });
   try {
     const first = await session.sendAndWait({ prompt: buildDraftPrompt(context) }, firstTurnTimeoutMs);
-    const parsedFirst = parseDraftResponse(first?.data?.content ?? '', allowedLabels);
+    const parsedFirst = parseDraftResponse(first?.data?.content ?? '', allowedLabels, frontendInput);
     if (parsedFirst) return parsedFirst;
-    const second = await session.sendAndWait({ prompt: correctionPrompt }, correctionTimeoutMs);
-    const parsedSecond = parseDraftResponse(second?.data?.content ?? '', allowedLabels);
+    const correction = `${baseCorrectionPrompt}\n\n${visualCorrectionPrompt}`;
+    const second = await session.sendAndWait({ prompt: correction }, correctionTimeoutMs);
+    const parsedSecond = parseDraftResponse(second?.data?.content ?? '', allowedLabels, frontendInput);
     if (parsedSecond) return parsedSecond;
+    const secondProblems = parseVisualProblems(second?.data?.content ?? '', frontendInput);
+    if (secondProblems.length > 0) throw visualFailure(secondProblems);
     throw new ApiFailure('PROVIDER_ERROR');
   } finally {
     await session.disconnect().catch(() => {});
@@ -161,6 +206,24 @@ export const draftWorkItemWithSdk: WorkItemDrafter = (token, context) =>
     (client) => draftWorkItemWithClient(client, context),
     draftTimeoutMs,
   );
+
+function parseVisualProblems(reply: string, requireVisualEvidence: boolean):
+  VisualEvidenceProblem[] {
+  const candidate = extractJsonCandidate(reply);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    return [];
+  }
+  if (!Value.Check(rawDraftSchema, parsed)) return [];
+  const draft = {
+    title: parsed.title,
+    body: parsed.body,
+    labels: (parsed.labels ?? []).filter((label): label is string => typeof label === 'string'),
+  };
+  return visualEvidenceProblems(draft, requireVisualEvidence);
+}
 
 export function createWorkItemDrafter(deps: {
   copilotAccounts(requester: Requester): ApiDto<'copilotAccounts'>;
@@ -182,7 +245,16 @@ export function createWorkItemDrafter(deps: {
     if (active >= maxConcurrentDrafts) throw new ApiFailure('RATE_LIMITED', 5);
     active += 1;
     try {
-      return await runDraft(token, context);
+      const draft = await runDraft(token, context);
+      const frontendInput = classifyFrontendWorkItem({
+        labels: context.input.labels ?? [],
+        title: context.input.title,
+        body: context.input.body,
+        prompt: context.input.prompt,
+      });
+      const problems = visualEvidenceProblems(draft, frontendInput.isFrontendRelated);
+      if (problems.length > 0) throw visualFailure(problems);
+      return draft;
     } catch (error) {
       throw error instanceof ApiFailure ? error : new ApiFailure('PROVIDER_ERROR');
     } finally {
