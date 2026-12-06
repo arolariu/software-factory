@@ -637,6 +637,9 @@ grep -Fq '<Property Id="ALLUSERS" Value="2" Secure="yes" />' \
 grep -Fq '<Property Id="MSIINSTALLPERUSER" Value="1" Secure="yes" />' \
   src-tauri/app/windows/msi-per-user.wxs ||
   fail 'WiX template does not force per-user MSI installation'
+grep -Fq 'InstallPrivileges="limited"' \
+  src-tauri/app/windows/msi-per-user.wxs ||
+  fail 'WiX template requests elevated MSI privileges'
 grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not derive the MSI product code'
 grep -Fq 'msi-upgrade-code --mode' scripts/package-desktop-sidecar.sh ||

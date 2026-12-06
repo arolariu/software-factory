@@ -24,6 +24,7 @@
         <Package Id="__FACTORY_PACKAGE_CODE__"
                  Keywords="Installer"
                  InstallerVersion="450"
+                 InstallPrivileges="limited"
                  Languages="0"
                  Compressed="yes"
                  InstallScope="perUser"
