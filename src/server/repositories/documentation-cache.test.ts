@@ -79,6 +79,16 @@ it('ignores links, binaries, and oversized or malformed files without throwing',
   expect(result.cache).toBe('miss');
 });
 
+it('does not follow a linked docs ancestor when discovering compatibility ADRs', async () => {
+  write('src/adr/private.md', '# Not documentation');
+  write('adrs/public.md', '# Allowed decision');
+  symlinkSync(join(root, 'src'), join(root, 'docs'), 'dir');
+
+  const result = await createRepositoryDocumentationCache().index(source);
+
+  expect(result.entries.map(({ path }) => path)).toEqual(['adrs/public.md']);
+});
+
 it('returns an unavailable empty index when an allowed root or file is unreadable', async () => {
   mkdirSync(join(root, 'docs'));
   write('docs/valid.txt', 'valid');

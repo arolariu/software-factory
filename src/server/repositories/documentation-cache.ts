@@ -261,6 +261,15 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
     const start = resolve(root, relativeRoot);
     const results: Candidate[] = [];
     let entryBudget = limits.maxDirectoryEntries;
+    if (relativeRoot === 'docs/adr') {
+      try {
+        const parent = await raceWithSignal(lstat(resolve(root, 'docs'), { bigint: true }), signal);
+        if (parent.isSymbolicLink() || !parent.isDirectory()) return results;
+      } catch (error) {
+        if (missing(error)) return results;
+        throw error;
+      }
+    }
     const pending = [{ absolute: start, path: relativeRoot, depth: 0 }];
     while (pending.length > 0) {
       signal.throwIfAborted();
