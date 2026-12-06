@@ -1970,8 +1970,7 @@ function scanSecrets(root, tree) {
           && /^(?:0|[1-9][0-9]*|0x[0-9A-F]+)$/.test(expression.trim())
         );
         const minifiedBooleanExpression = (
-          objectLiteral
-          && /^!(?:0|1)$/.test(expression.trim())
+          /^!(?:0|1)$/.test(expression.trim())
         );
         if (
           dynamicReference
