@@ -126,4 +126,38 @@ it('returns no excerpts for empty indexes, irrelevant queries, and unusable tiny
   expect(selectRepositoryDocumentation(entries, '')).toEqual([]);
   expect(selectRepositoryDocumentation(entries, 'unrelated')).toEqual([]);
   expect(selectRepositoryDocumentation(entries, 'guide', { maxCharacters: 1 })).toEqual([]);
+  expect(selectRepositoryDocumentation(entries, 'guide', { maxCharacters: 10, maxExcerptCharacters: 1 })).toEqual([]);
+});
+
+it('breaks ties by exact path and fingerprint and respects file, budget, and surrogate boundaries', () => {
+  const tied = [
+    entry('docs/guide.md', { title: 'Deploy', fingerprint: 'b', excerpt: 'deploy' }),
+    entry('docs/guide.md', { title: 'Deploy', fingerprint: 'a', excerpt: 'deploy' }),
+    entry('docs/Guide.md', { title: 'Deploy', fingerprint: 'c', excerpt: 'deploy' }),
+  ];
+
+  expect(selectRepositoryDocumentation(tied, 'deploy').map(({ path, fingerprint }) => [path, fingerprint])).toEqual([
+    ['docs/Guide.md', 'c'],
+    ['docs/guide.md', 'a'],
+    ['docs/guide.md', 'b'],
+  ]);
+
+  expect(selectRepositoryDocumentation(tied, 'deploy', { maxFiles: 2 })).toHaveLength(2);
+
+  const exactBudget = [
+    entry('docs/a.md', { title: 'Deploy', excerpt: 'deploy 123' }),
+    entry('docs/b.md', { title: 'Deploy', excerpt: 'deploy 456' }),
+    entry('docs/c.md', { title: 'Deploy', excerpt: 'deploy 789' }),
+  ];
+  expect(selectRepositoryDocumentation(exactBudget, 'deploy', {
+    maxFiles: 3,
+    maxCharacters: 20,
+    maxExcerptCharacters: 10,
+  }).map(({ path }) => path)).toEqual(['docs/a.md', 'docs/b.md']);
+
+  const surrogate = [entry('docs/emoji.md', { title: 'Deploy', excerpt: 'deploy \uD83D\nsecond line' })];
+  expect(selectRepositoryDocumentation(surrogate, 'deploy', {
+    maxCharacters: 30,
+    maxExcerptCharacters: 12,
+  })[0]?.excerpt).toBe('deploy…');
 });

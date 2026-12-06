@@ -11,8 +11,8 @@ const adrs = '4'.repeat(40);
 const commit = '5'.repeat(40);
 const rootAdr = '6'.repeat(40);
 
-function blob(text: string) {
-  const bytes = Buffer.from(text);
+function blob(text: string | Uint8Array) {
+  const bytes = typeof text === 'string' ? Buffer.from(text) : Buffer.from(text);
   const sha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
   return { sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') };
 }
@@ -188,5 +188,158 @@ describe('GitHub documentation', () => {
     release();
     expect((await pending).cache).toBe('unavailable');
     expect((await service.index(source, 'example')).cache).toBe('miss');
+  });
+
+  it('extracts setext, rst, asciidoc, and absent headings while skipping invalid UTF-8 blobs', async () => {
+    const f = fixture();
+    const setext = blob('Intro\n\nSetext Title\n---\n\nDetails.');
+    const rst = blob('Line\n==\nNext\nabc\nRunbook\n===\n\nSteps.');
+    const plainAdoc = blob('Plain asciidoc without title.');
+    const plainTxt = blob('Plain text without heading.');
+    const invalidUtf8 = blob(new Uint8Array([0xc3, 0x28]));
+    f.data.set(`/git/trees/${root}`, tree(root, [dir('docs', docs)]));
+    f.data.set(`/git/trees/${docs}`, tree(docs, [
+      file('setext.md', setext),
+      file('runbook.rst', rst),
+      file('plain.adoc', plainAdoc),
+      file('plain.txt', plainTxt),
+      file('broken.md', invalidUtf8),
+    ]));
+    for (const item of [setext, rst, plainAdoc, plainTxt, invalidUtf8]) {
+      f.data.set(`/git/blobs/${item.sha}`, item);
+    }
+
+    const result = await createGitHubDocumentation({ fetcher: f.fetcher }).index(source, 'example');
+    expect(result.cache).toBe('miss');
+    expect(result.entries.map(({ path, title }) => [path, title])).toEqual([
+      ['docs/plain.adoc', null],
+      ['docs/plain.txt', null],
+      ['docs/runbook.rst', 'Runbook'],
+      ['docs/setext.md', 'Setext Title'],
+    ]);
+  });
+
+  it('validates JSON shapes, object ids, blob sizes, encodings, and default fetcher fallback', async () => {
+    expect((await createGitHubDocumentation().index({ ...source, host: 'evil.example' }, 'example')).cache)
+      .toBe('unavailable');
+
+    const cases: Array<(data: Map<string, unknown>) => void> = [
+      (data) => data.set('', []),
+      (data) => data.set('/commits/main', { sha: 'not-a-sha', commit: { tree: { sha: root } } }),
+      (data) => data.set(`/git/trees/${docs}`, tree(docs, [{ path: 'bad.md', mode: '100644', type: 'blob', sha: guide.sha, size: -1 }])),
+      (data) => data.set(`/git/blobs/${guide.sha}`, { ...guide, encoding: 'utf-8' }),
+      (data) => data.set(`/git/blobs/${guide.sha}`, { ...guide, content: '!!!not-base64!!!' }),
+    ];
+    for (const mutate of cases) {
+      const f = fixture();
+      mutate(f.data);
+      expect((await createGitHubDocumentation({ fetcher: f.fetcher }).index(source, 'example')).cache)
+        .toBe('unavailable');
+    }
+  });
+
+  it('validates content-length headers and swallows body/reader cancel errors', async () => {
+    const failingStream = (chunk?: Uint8Array) => new ReadableStream<Uint8Array>({
+      start(controller) { if (chunk) controller.enqueue(chunk); },
+      cancel() { return Promise.reject(new Error('cancel failed')); },
+    });
+
+    // Valid content-length passes through normally
+    const valid = fixture();
+    const withValidLength: typeof fetch = async (url, init) => {
+      const res = await valid.fetcher(url, init);
+      const body = await res.text();
+      return new Response(body, { status: res.status, headers: { 'content-length': String(Buffer.byteLength(body)) } });
+    };
+    expect((await createGitHubDocumentation({ fetcher: withValidLength }).index(source, 'example')).cache).toBe('miss');
+
+    // Non-numeric content-length, > maxResponseBytes, and > remaining maxNetworkBytes
+    const badHeaders = [
+      { header: 'abc', options: {} },
+      { header: '100', options: { maxResponseBytes: 50 } },
+    ];
+    for (const { header, options } of badHeaders) {
+      const fetcher: typeof fetch = async () => new Response(failingStream(), { headers: { 'content-length': header } });
+      expect((await createGitHubDocumentation({ ...options, fetcher }).index(source, 'example')).cache)
+        .toBe('unavailable');
+    }
+
+    let requestIndex = 0;
+    const networkHeaderFetcher: typeof fetch = async () => {
+      requestIndex++;
+      if (requestIndex === 1) return new Response(JSON.stringify({ id: 123, default_branch: 'main' }));
+      return new Response(failingStream(), { headers: { 'content-length': '20' } });
+    };
+    expect((await createGitHubDocumentation({
+      fetcher: networkHeaderFetcher,
+      maxResponseBytes: 100,
+      maxNetworkBytes: 45,
+    }).index(source, 'example')).cache).toBe('unavailable');
+
+    // Non-OK response with failing body.cancel()
+    const errorStatusFetcher: typeof fetch = async () => new Response(failingStream(), { status: 500 });
+    expect((await createGitHubDocumentation({ fetcher: errorStatusFetcher }).index(source, 'example')).cache)
+      .toBe('unavailable');
+
+    // Oversized streamed chunk causing reader.cancel() to reject in finally
+    const readerCancelFetcher: typeof fetch = async () => new Response(failingStream(new Uint8Array(64)));
+    expect((await createGitHubDocumentation({ fetcher: readerCancelFetcher, maxResponseBytes: 16 })
+      .index(source, 'example')).cache).toBe('unavailable');
+
+    // Late-resolved fetch with failing body.cancel() and late-rejected fetch after abort
+    let resolveLate!: (value: Response) => void;
+    const lateResolve = new Promise<Response>((resolve) => { resolveLate = resolve; });
+    const abortResolve = new AbortController();
+    const pendingResolve = createGitHubDocumentation({ fetcher: (() => lateResolve) as typeof fetch })
+      .index(source, 'example', abortResolve.signal);
+    abortResolve.abort();
+    expect((await pendingResolve).cache).toBe('unavailable');
+    resolveLate(new Response(failingStream()));
+
+    let rejectLate!: (reason: Error) => void;
+    const lateReject = new Promise<Response>((_resolve, reject) => { rejectLate = reject; });
+    const abortReject = new AbortController();
+    const pendingReject = createGitHubDocumentation({ fetcher: (() => lateReject) as typeof fetch })
+      .index(source, 'example', abortReject.signal);
+    abortReject.abort();
+    expect((await pendingReject).cache).toBe('unavailable');
+    rejectLate(new Error('network down'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('rejects a cache hit invalidated in flight and evicts the oldest entry past 32 repositories', async () => {
+    const f = fixture();
+    let blockCommit = false;
+    let releaseCommit!: () => void;
+    const commitBlocked = new Promise<void>((resolve) => { releaseCommit = resolve; });
+    const fetcher: typeof fetch = async (url, init) => {
+      if (blockCommit && String(url).endsWith('/commits/main')) await commitBlocked;
+      return f.fetcher(url, init);
+    };
+    const service = createGitHubDocumentation({ fetcher });
+    expect((await service.index(source, 'example')).cache).toBe('miss');
+
+    blockCommit = true;
+    const inFlightHit = service.index(source, 'example');
+    await vi.waitFor(() => expect(f.calls).toHaveBeenCalledTimes(12));
+    service.invalidate('other-connection');
+    releaseCommit();
+    expect((await inFlightHit).cache).toBe('unavailable');
+
+    const emptyRoot = '7'.repeat(40);
+    const multiFetcher: typeof fetch = async (url) => {
+      const match = /\/repositories\/(\d+)(.*)$/.exec(String(url))!;
+      const id = Number(match[1]);
+      const path = match[2];
+      if (path === '') return new Response(JSON.stringify({ id, default_branch: 'main' }));
+      if (path === '/commits/main') return new Response(JSON.stringify({ sha: commit, commit: { tree: { sha: emptyRoot } } }));
+      return new Response(JSON.stringify(tree(emptyRoot, [])));
+    };
+    const lru = createGitHubDocumentation({ fetcher: multiFetcher });
+    for (let id = 1; id <= 33; id++) {
+      expect((await lru.index({ ...source, repositoryId: String(id) }, 'example')).cache).toBe('miss');
+    }
+    expect((await lru.index({ ...source, repositoryId: '33' }, 'example')).cache).toBe('hit');
+    expect((await lru.index({ ...source, repositoryId: '1' }, 'example')).cache).toBe('miss');
   });
 });
