@@ -80,8 +80,17 @@ current_evidence=
 
 process_probe="$smoke/process-probe.ps1"
 cat > "$process_probe" <<'POWERSHELL'
-param([string]$Mode, [int]$RootPid, [string]$Name = '', [int]$LocalPort = 0)
-$rows = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name)
+param(
+  [string]$Mode,
+  [int]$RootPid,
+  [string]$Name = '',
+  [int]$LocalPort = 0,
+  [string]$ExecutablePath = ''
+)
+$rows = @(
+  Get-CimInstance Win32_Process |
+    Select-Object ProcessId, ParentProcessId, Name, ExecutablePath
+)
 $owned = New-Object 'System.Collections.Generic.HashSet[int]'
 [void]$owned.Add($RootPid)
 do {
@@ -114,6 +123,13 @@ switch ($Mode) {
   }
   'listener-count' {
     @(Get-NetTCPConnection -State Listen -LocalPort $LocalPort -ErrorAction SilentlyContinue).Count
+  }
+  'by-path' {
+    $expected = [IO.Path]::GetFullPath($ExecutablePath)
+    $rows | Where-Object {
+      $_.ExecutablePath -and
+      [IO.Path]::GetFullPath($_.ExecutablePath) -eq $expected
+    } | ForEach-Object { $_.ProcessId }
   }
 }
 POWERSHELL
@@ -181,6 +197,10 @@ process_descendants() {
 
 process_ports() {
   probe_ps ports "$1"
+}
+
+process_ids_for_app() {
+  probe_ps by-path 0 '' 0 "$(cygpath -w "$app")"
 }
 
 stop_pid() {
@@ -447,6 +467,8 @@ wait_ready() {
 
 launch_app() {
   local label=$1 selected_profile=$2
+  local known_app_pids
+  known_app_pids=$(process_ids_for_app)
   debug_port=$(free_port)
   mkdir -p -- \
     "$selected_profile/roaming" \
@@ -463,7 +485,24 @@ launch_app() {
     FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$selected_profile/data")" \
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$debug_port --remote-allow-origins=*" \
     "$app" >"$smoke/$label-app.log" 2>&1 &
-  app_pid=$!
+  local shell_job=$!
+  local deadline=$((SECONDS + 20))
+  while (( SECONDS < deadline )); do
+    app_pid=
+    while IFS= read -r candidate; do
+      [[ -z $candidate ]] && continue
+      if ! grep -Fxq "$candidate" <<< "$known_app_pids"; then
+        app_pid=$candidate
+        break
+      fi
+    done < <(process_ids_for_app)
+    [[ -n $app_pid ]] && break
+    kill -0 "$shell_job" 2>/dev/null ||
+      fail "$label exited before the native process was observed"
+    sleep 0.1
+  done
+  [[ -n $app_pid ]] ||
+    fail "$label did not create one native application process"
   launched_pids+=("$app_pid")
   wait_ready "$app_pid" "$label"
   initial_descendants=$(process_descendants "$app_pid" | awk 'NF { print }')
@@ -586,6 +625,7 @@ direct_status=$(direct_rejection_status)
   fail 'Direct request reached the protected sidecar'
 
 second_marker="$smoke/second-ready"
+known_app_pids=$(process_ids_for_app)
 APPDATA="$(cygpath -w "$profile/roaming")" \
   LOCALAPPDATA="$(cygpath -w "$profile/local")" \
   USERPROFILE="$(cygpath -w "$profile/home")" \
@@ -593,7 +633,22 @@ APPDATA="$(cygpath -w "$profile/roaming")" \
   FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$profile/data")" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$second_marker")" \
   "$app" >"$smoke/second-app.log" 2>&1 &
-second_pid=$!
+second_job=$!
+deadline=$((SECONDS + 15))
+second_pid=
+while (( SECONDS < deadline )); do
+  while IFS= read -r candidate; do
+    [[ -z $candidate ]] && continue
+    if ! grep -Fxq "$candidate" <<< "$known_app_pids"; then
+      second_pid=$candidate
+      break
+    fi
+  done < <(process_ids_for_app)
+  [[ -n $second_pid ]] && break
+  sleep 0.1
+done
+[[ -n $second_pid ]] ||
+  fail 'Second launch did not create a native application process'
 launched_pids+=("$second_pid")
 sleep 3
 [[ ! -e $second_marker ]] ||
@@ -634,6 +689,7 @@ key=$(find "$profile" -type f -name desktop-vault.key.dpapi -print -quit)
 vault_digest_before=$(digest "$vault")
 rm -- "$key"
 missing_marker="$smoke/missing-key-ready"
+known_app_pids=$(process_ids_for_app)
 APPDATA="$(cygpath -w "$profile/roaming")" \
   LOCALAPPDATA="$(cygpath -w "$profile/local")" \
   USERPROFILE="$(cygpath -w "$profile/home")" \
@@ -641,7 +697,22 @@ APPDATA="$(cygpath -w "$profile/roaming")" \
   FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$profile/data")" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$missing_marker")" \
   "$app" >"$smoke/missing-key-app.log" 2>&1 &
-failed_pid=$!
+failed_job=$!
+deadline=$((SECONDS + 15))
+failed_pid=
+while (( SECONDS < deadline )); do
+  while IFS= read -r candidate; do
+    [[ -z $candidate ]] && continue
+    if ! grep -Fxq "$candidate" <<< "$known_app_pids"; then
+      failed_pid=$candidate
+      break
+    fi
+  done < <(process_ids_for_app)
+  [[ -n $failed_pid ]] && break
+  sleep 0.1
+done
+[[ -n $failed_pid ]] ||
+  fail 'Missing-key launch did not create a native application process'
 launched_pids+=("$failed_pid")
 sleep 4
 [[ ! -e $missing_marker ]] ||
