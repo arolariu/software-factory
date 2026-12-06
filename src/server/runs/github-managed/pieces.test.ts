@@ -307,7 +307,7 @@ it('feeds Copilot API findings through the existing fix pass and round budget', 
   await tick();
   expect(rounds()[0]).toMatchObject({
     apiReviewStatus: 'completed', apiReviewFindingCount: findings.length,
-    verdict: { verdict: 'changes_requested', findings },
+    verdict: { verdict: 'changes_requested', findings: [] },
   });
   const subject = row('implementer')!.pendingTurnId as string;
   expect(subject).toMatch(/^mention:fix:a:1:/);
@@ -428,6 +428,33 @@ it.each(['failed', 'timeout'] as const)('blocks failed remediation for review re
   expect(rounds()[1]).toMatchObject({ state: 'reviewing', attempt: 2 });
 });
 
+it('refreshes the head when remediation completes after the pull was read', async () => {
+  const { clock, ports, tick, piece, rounds, notes, head, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: head(), providerRef: 'RR_head_race', state: 'completed', findings,
+    });
+    return { status: 'pending', providerRef: 'RR_head_race' };
+  });
+  await tick();
+  clock.now += 30_000;
+  const taskId = ports.copilot.newTask(43, 'in_progress');
+  await tick();
+  const tasksSince = ports.tasks.tasksSince;
+  vi.spyOn(ports.tasks, 'tasksSince').mockImplementationOnce(async (...args) => {
+    ports.copilot.commit(43, { 'src/a.ts': 'export const a = 4;' });
+    ports.copilot.task(taskId, 'completed');
+    return tasksSince(...args);
+  });
+  clock.now += 30_000;
+  await tick();
+  expect(piece()).toMatchObject({ state: 'in_review', blocker: null });
+  expect(rounds()[0]).toMatchObject({ state: 'concluded' });
+  expect(notes().flat()).toContain('Copilot remediation: succeeded');
+});
+
 it('reconciles an uncertain API remediation exactly once even when its session moves the head', async () => {
   const { clock, ports, effects, store, ctx, tick, piece, rounds, row, posted, head, implemented, reviewed } = fixture();
   await implemented();
@@ -501,7 +528,8 @@ it('preserves known feedback when a deferred launch cannot reread the review', a
   await tick();
   expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
   expect(rounds()[0]).toMatchObject({
-    apiReviewStatus: 'completed', apiReviewFindingCount: findings.length, verdict: changes,
+    apiReviewStatus: 'completed', apiReviewFindingCount: findings.length,
+    verdict: { verdict: 'changes_requested', findings: [] },
   });
   expect(row('implementer')).toBeUndefined();
   expect(posted(subject)).toEqual([]);
@@ -548,8 +576,8 @@ it('bounds the complete remediation comment without dropping oversized feedback'
   }
 });
 
-it('stores a bounded verdict while sending all large inline feedback', async () => {
-  const { ports, tick, piece, rounds, head, posted, row, implemented, reviewed } = fixture();
+it('stores no review prose while sending all large inline feedback', async () => {
+  const { ports, store, run, tick, piece, rounds, head, posted, row, implemented, reviewed } = fixture();
   await implemented();
   await reviewed(approved);
   const largeFindings: Finding[] = Array.from({ length: 11 }, (_, i) => ({
@@ -568,9 +596,10 @@ it('stores a bounded verdict while sending all large inline feedback', async () 
   expect(JSON.stringify({ verdict: 'changes_requested', findings: largeFindings }).length).toBeGreaterThan(40_000);
   await tick();
   const verdict = rounds()[0]!.verdict!;
-  expect(JSON.stringify(verdict).length).toBeLessThanOrEqual(40_000);
-  expect(verdict.findings).toHaveLength(largeFindings.length);
-  expect(verdict.findings[0]!.summary.endsWith('…')).toBe(true);
+  expect(verdict).toEqual({ verdict: 'changes_requested', findings: [] });
+  expect(rounds()[0]!.apiReviewFindingCount).toBe(largeFindings.length);
+  expect(JSON.stringify(store.activity(run.id, 100))).not.toContain(largeFindings[0]!.summary);
+  expect(JSON.stringify(rounds())).not.toContain(largeFindings[0]!.summary);
   expect(piece().state).toBe('revising');
   const text = posted(row('implementer')!.pendingTurnId!)[0]!;
   expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(65_536);

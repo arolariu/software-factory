@@ -34,24 +34,9 @@ const planPiece = ({ pieceId: id, title, scope, acceptanceChecks, dependsOn }: P
   ({ id, title, scope, acceptanceChecks, dependsOn });
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
 const maxCommentBytes = 65_536;
-const maxVerdictChars = 40_000;
-const findingPreviewChars = 100;
-const reviewVerdict = (feedback: CopilotReviewFeedback[], findings: Verdict['findings']): Verdict => {
-  const verdict: Verdict = { verdict: feedback.length === 0 ? 'approve' : 'changes_requested', findings };
-  if (JSON.stringify(verdict).length <= maxVerdictChars) return verdict;
-  const preview = (value: string) => {
-    const characters = Array.from(value);
-    return characters.length > findingPreviewChars ? `${characters.slice(0, findingPreviewChars).join('')}…` : value;
-  };
-  return {
-    ...verdict,
-    findings: findings.map((finding) => ({
-      ...finding, path: preview(finding.path), summary: preview(finding.summary),
-      suggestion: 'Address the Copilot code review finding.',
-    })),
-  };
-};
-const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
+const reviewVerdict = (feedback: CopilotReviewFeedback[]): Verdict =>
+  ({ verdict: feedback.length === 0 ? 'approve' : 'changes_requested', findings: [] });
+export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
   const key = JSON.stringify([pullNumber, round.apiReviewProviderRef, round.apiReviewHeadSha]);
   return `mention:fix:${piece.pieceId}:${round.attempt}:${createHash('sha256').update(key).digest('hex')}`;
 };
@@ -132,6 +117,11 @@ async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: Pu
   if (progress.kind === 'failed') return remediation ? failRemediation()
     : block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: progress.note });
   if (progress.kind !== 'ended') return;
+  if (remediation) {
+    const current = await ctx.ports.github.pull(pull.number);
+    if (current === null || current.state !== 'open') return;
+    pull = current;
+  }
   if (remediation && pull.headSha === row.headSha) return failRemediation();
   const { files, complete } = await ctx.ports.github.compare(row.headSha as string, pull.headSha);
   if (complete && files.length === 0) {
@@ -446,7 +436,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
       store.updateRound(run.id, piece.pieceId, stored.attempt, {
         apiReviewStatus: 'completed', apiReviewProviderRef: observed.providerRef,
         apiReviewCompletedAt: ctx.now(), apiReviewReason: null, apiReviewFindingCount: observed.feedback.length,
-        verdict: reviewVerdict(observed.feedback, observed.findings),
+        verdict: reviewVerdict(observed.feedback),
       });
       store.addActivity(run.id, 'note', observed.feedback.length === 0
         ? 'Copilot API review: nothing to address'

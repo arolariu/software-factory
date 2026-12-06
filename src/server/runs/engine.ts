@@ -5,7 +5,7 @@ import type { RunStore } from '../persistence/run-store.js';
 import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
-import { githubPieces } from './github-managed/pieces.js';
+import { apiFixSubject, githubPieces } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
@@ -21,6 +21,8 @@ import {
   type PullInfo, type RunAccess, type RunPorts, type RunRecord, type RunState, type WorkMode,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
+import { pickUsage } from './usage.js';
+import { verifiedSessionUrl } from './session-url.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -232,7 +234,46 @@ export function createRunEngine(deps: {
     const { run, ports } = ctx;
     for (const session of store.sessions(run.id).filter(({ active }) => active)) {
       const task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
-      if (!task || !busyTasks.has(task.state)) store.updateSession(session.id, { active: false });
+      if (task && busyTasks.has(task.state)) continue;
+      const piece = session.pieceId === null ? undefined : store.pieces(run.id).find(({ pieceId }) => pieceId === session.pieceId);
+      const round = run.workMode === 'github_managed' && run.pull && piece && session.role === 'implementer'
+        ? store.rounds(run.id, piece.pieceId).findLast((candidate) =>
+          candidate.state === 'followed_up' && candidate.apiReviewStatus === 'completed' &&
+          session.pendingTurnId === apiFixSubject(piece, candidate, run.pull!.number))
+        : undefined;
+      if (!round || !piece) {
+        store.updateSession(session.id, { active: false });
+        continue;
+      }
+      let outcome: 'succeeded' | 'failed' | 'detached' = 'detached';
+      if (task && ['failed', 'timed_out', 'cancelled'].includes(task.state)) outcome = 'failed';
+      if (task && (task.state === 'completed' || task.state === 'idle')) {
+        const pull = await ports.github.pull(run.pull!.number);
+        if (pull?.state === 'open') {
+          outcome = pull.headSha === session.headSha ? 'failed' : 'succeeded';
+          if (outcome === 'succeeded') {
+            const compared = await ports.github.compare(session.headSha as string, pull.headSha);
+            if (compared.complete && compared.files.length === 0) outcome = 'failed';
+          }
+        }
+      }
+      const measured = task ? pickUsage(task.usage, null) : null;
+      store.atomic(() => {
+        store.updateSession(session.id, {
+          active: false, pendingTurnId: null,
+          ...(task && {
+            providerState: task.state, observedAt: ctx.now(),
+            sessionUrl: verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url }),
+            ...(task.model && { model: task.model }),
+            ...(measured && { usageSource: measured.source, usage: measured.usage }),
+            ...((task.state === 'completed' || task.state === 'idle') && { turnEndedAt: session.turnEndedAt ?? ctx.now() }),
+          }),
+        });
+        store.updateRound(run.id, piece.pieceId, round.attempt, {
+          state: outcome === 'succeeded' ? 'concluded' : outcome === 'failed' ? 'failed' : 'discarded',
+        });
+        store.addActivity(run.id, 'note', `Copilot remediation: ${outcome}`, piece.pieceId);
+      });
     }
     if (store.sessions(run.id).every(({ active }) => !active)) {
       store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
