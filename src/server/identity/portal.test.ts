@@ -471,7 +471,7 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
   const connection = identity.repositoryContext(identity.connections(principal).items[0]!.id, principal)!;
   const store = createRunStore(data);
   return {
-    data, transport, auth, server, connection, store,
+    data, transport, auth, server, connection, store, principal,
     headers: { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken },
     // A run the requester started on the issue, bound to their connection and Copilot account.
     seed: (issue: number) => store.createRun({
@@ -493,6 +493,7 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
 
 it('supplies relevant GitHub documentation to drafting and falls back when retrieval fails', async () => {
   const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Add webhook', body: 'Details', labels: [] }));
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
   const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
   try {
     documentation.index.mockResolvedValueOnce({
@@ -510,14 +511,107 @@ it('supplies relevant GitHub documentation to drafting and falls back when retri
     expect(buildDraftPrompt(draft.mock.calls[0]![1])).toContain('<untrusted-data source="repository-documents">');
     expect(buildDraftPrompt(draft.mock.calls[0]![1])).toContain('Configure the webhook.');
     expect(documentation.index).toHaveBeenCalledWith(
-      { connectionId: world.connection.id, repositoryId: '91', host: 'github.com' }, expect.any(String));
+      { connectionId: world.connection.id, repositoryId: '91', host: 'github.com' }, expect.any(String), expect.any(AbortSignal));
+    expect(info).toHaveBeenCalledWith({
+      connectionId: world.connection.id, cache: 'miss', paths: ['docs/webhook.md'],
+      characters: 'Configure the webhook.'.length, durationMs: expect.any(Number),
+    }, 'Repository documentation retrieval');
 
     documentation.index.mockRejectedValueOnce(new Error('unavailable'));
     expect((await send()).statusCode).toBe(200);
     expect(draft.mock.calls[1]![1].repositoryDocuments).toEqual([]);
+    expect(info).toHaveBeenLastCalledWith({
+      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0, durationMs: expect.any(Number),
+    }, 'Repository documentation retrieval');
+    expect(JSON.stringify(info.mock.calls)).not.toContain('Add a webhook');
+    expect(JSON.stringify(info.mock.calls)).not.toContain('Configure the webhook.');
   } finally {
     await world.close();
     documentation.index.mockReset();
+    info.mockRestore();
+  }
+});
+
+it('aborts documentation retrieval when the draft client disconnects', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  let started!: () => void;
+  const retrieving = new Promise<void>((resolve) => { started = resolve; });
+  let cancelled!: () => void;
+  const stopped = new Promise<void>((resolve) => { cancelled = resolve; });
+  documentation.index.mockImplementationOnce(async (_source, _token, signal: AbortSignal) => {
+    started();
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => { cancelled(); resolve(); }, { once: true }));
+    return { entries: [], cache: 'unavailable', durationMs: 1 };
+  });
+  try {
+    const address = await world.server.listen({ host: '127.0.0.1', port: 0 });
+    const controller = new AbortController();
+    const response = fetch(`${address}/api/connections/${world.connection.id}/issues/draft`, {
+      method: 'POST', headers: { ...world.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Add webhook' }), signal: controller.signal,
+    }).catch(() => undefined);
+    await retrieving;
+    controller.abort();
+    await stopped;
+    await response;
+    expect(draft).not.toHaveBeenCalled();
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+  }
+});
+
+it('does not wait for an unresponsive label request after cancellation', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  const pending = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<AbortSignal>();
+  world.transport.mockImplementationOnce(async (_url, init) => {
+    started.resolve(init!.signal as AbortSignal);
+    return pending.promise;
+  });
+  const controller = new AbortController();
+  try {
+    const result = world.auth.portal.modules.repositories.draftIssue!(
+      world.principal, world.connection.id, { prompt: 'Add webhook' }, controller.signal);
+    const signal = await started.promise;
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signal.aborted).toBe(true);
+    expect(documentation.index).not.toHaveBeenCalled();
+    expect(draft).not.toHaveBeenCalled();
+    pending.resolve(Response.json([]));
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+  }
+});
+
+it('measures retrieval latency and drafts without documents when retrieval is unavailable', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  documentation.index.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return { entries: [], cache: 'unavailable', durationMs: 30 };
+  });
+  try {
+    const response = await world.server.inject({
+      method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
+      payload: { prompt: 'A private idea' },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(draft.mock.calls[0]![1].repositoryDocuments).toEqual([]);
+    expect(info.mock.calls[0]![0]).toMatchObject({
+      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0,
+    });
+    expect(info.mock.calls[0]![0].durationMs).toBeGreaterThanOrEqual(20);
+    expect(JSON.stringify(info.mock.calls)).not.toContain('A private idea');
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+    info.mockRestore();
   }
 });
 

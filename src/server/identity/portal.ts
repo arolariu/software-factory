@@ -30,6 +30,19 @@ import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 
 export interface IdentityFiles { configFile: string; keyFile: string }
+
+async function untilAborted<T>(signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  if (!signal) return operation();
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason); };
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(() => { signal.throwIfAborted(); return operation(); }).then(
+      (value) => { signal.removeEventListener('abort', abort); resolve(value); },
+      (error: unknown) => { signal.removeEventListener('abort', abort); reject(error); },
+    );
+  });
+}
 type LaunchOptions = LaunchRuntime | { approvedTarget: TrialTarget; probe?: typeof probeCloudTaskWithSdk };
 type IssueRow = ApiDto<'issue'>['issue'];
 
@@ -267,7 +280,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     void Promise.resolve().then(() => repositories.sync(requester, connectionId)).catch(() => {});
     return { issue };
   }
-  async function draftIssue(requester: Requester, connectionId: string, input: ApiDto<'draftIssue'>): Promise<ApiDto<'draftedIssue'>> {
+  async function draftIssue(requester: Requester, connectionId: string, input: ApiDto<'draftIssue'>,
+    signal?: AbortSignal): Promise<ApiDto<'draftedIssue'>> {
+    signal?.throwIfAborted();
     const connection = identity.repositoryContext(connectionId, requester);
     if (!connection) throw new ApiFailure('NOT_FOUND');
     const access = identity.readGrant(connectionId, requester);
@@ -283,13 +298,19 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     let repositoryDocuments: ReturnType<typeof selectRepositoryDocumentation> = [];
     if (connection.provider === 'github' && access === 'valid') {
       try {
-        const { accessToken } = await identity.readTokens(connection.grantId, requester);
+        const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
+        signal?.throwIfAborted();
         try {
           const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
           const owner = encodeURIComponent(connection.target.scope);
           const repo = encodeURIComponent(connection.target.name);
-          const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
-          const { data } = await rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`);
+          const fetcher: typeof fetch = (url, options) => {
+            const combined = signal && options?.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options?.signal;
+            return request(url, { ...options, ...(combined === undefined ? {} : { signal: combined }) });
+          };
+          const rest = createGitHubRest({ token: accessToken, fetcher, origin });
+          const { data } = await untilAborted(signal,
+            () => rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`));
           if (Array.isArray(data)) {
             availableLabels = data
               .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
@@ -297,17 +318,28 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
               .slice(0, 100);
           }
         } catch { /* Labels are optional. */ }
+        signal?.throwIfAborted();
+        const started = performance.now();
+        let cache: 'hit' | 'miss' | 'unavailable' = 'unavailable';
         try {
-          const index = await documentation.index({
+          const index = await untilAborted(signal, () => documentation.index({
             connectionId, repositoryId: connection.repositoryId, host: connection.target.host,
-          }, accessToken);
+          }, accessToken, signal));
+          signal?.throwIfAborted();
+          cache = index.cache;
           repositoryDocuments = selectRepositoryDocumentation(index.entries,
             [input.prompt, input.title, input.body].filter(Boolean).join('\n'));
         } catch { /* Documentation is optional. */ }
+        if (!signal?.aborted) console.info({
+          connectionId, cache, paths: repositoryDocuments.map(({ path }) => path),
+          characters: repositoryDocuments.reduce((sum, { excerpt }) => sum + excerpt.length, 0),
+          durationMs: Math.max(0, performance.now() - started),
+        }, 'Repository documentation retrieval');
       } catch { /* The original idea-only prompt remains available. */ }
     }
+    signal?.throwIfAborted();
     const repoName = `${connection.target.scope}/${connection.target.name}`;
-    return workItemDrafter(requester, { repoName, recentIssues, availableLabels, repositoryDocuments, input });
+    return workItemDrafter(requester, { repoName, recentIssues, availableLabels, repositoryDocuments, input }, signal);
   }
   const portal = {
     publicOrigin: setup.origin,

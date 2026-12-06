@@ -264,10 +264,22 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     return reply.code(201).send(validated(s.issueCreated, await create(principal, request.params.id, request.body)));
   });
   route('POST', '/api/connections/:id/issues/draft', { params: 'byId', body: 'draftIssue' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const draft = ports.repositories.draftIssue;
-    if (!draft) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.draftedIssue, await draft(principal, request.params.id, request.body));
+    const controller = new AbortController();
+    const aborted = () => controller.abort();
+    const closed = () => { if (!reply.raw.writableEnded) controller.abort(); };
+    request.raw.once('aborted', aborted);
+    reply.raw.once('close', closed);
+    if (request.raw.aborted || reply.raw.destroyed) controller.abort();
+    try {
+      const { principal, ports } = await command(request);
+      controller.signal.throwIfAborted();
+      const draft = ports.repositories.draftIssue;
+      if (!draft) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return json(reply, s.draftedIssue, await draft(principal, request.params.id, request.body, controller.signal));
+    } finally {
+      request.raw.off('aborted', aborted);
+      reply.raw.off('close', closed);
+    }
   });
   route('POST', '/api/connections/:id/issues/:key/close', { params: 'byKey', body: 'closeIssue' }, async (request, reply) => {
     const { id: connectionId, key: workItemKey } = request.params;
