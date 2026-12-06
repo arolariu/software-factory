@@ -310,6 +310,55 @@ it('reloads Open after creating a work item from Archived', async () => {
   expect(requestedViews).toEqual(['open', 'archived', 'open']);
 });
 
+it('preserves creation and run recovery when the Open reload fails', async () => {
+  let created = false;
+  let createCount = 0;
+  const starts: { startRequestId: string; workItemKey: string }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') {
+      return created ? new Response(null, { status: 503 }) : Response.json({ items: connections });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      created = true;
+      createCount += 1;
+      return Response.json({
+        issue: { ...sampleIssue, key: '98', title: 'Created from archive', run: null, launch: { available: true } },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return starts.length === 1 ? new Response(null, { status: 503 })
+        : Response.json({ runId: 'run-98', state: 'planning' }, { status: 202 });
+    }
+    if (url.includes('/issues?state=')) return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: url.includes('state=archived')
+        ? [{ ...sampleIssue, title: 'Archived work item', state: 'closed', run: null }]
+        : [], nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Archived work item')).toBeVisible();
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Created from archive');
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await expect.element(page.getByText('Issues are unavailable')).toBeVisible();
+  await expect.element(page.getByText(/Created work item #98 in contoso\/catalog-api/)).toBeVisible();
+  await expect.element(page.getByText('Work item #98 was created, but its run could not be started. The work item will not be created again.')).toBeVisible();
+  await expect.element(page.getByText('Archived work item')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await expect.element(page.getByText(/Created work item #98 in contoso\/catalog-api and started a run/)).toBeVisible();
+  expect(createCount).toBe(1);
+  expect(starts).toHaveLength(2);
+  expect(starts[0]!.workItemKey).toBe('98');
+  expect(starts[1]!.startRequestId).toBe(starts[0]!.startRequestId);
+});
+
 it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
   const synced: string[] = [];
   const createdPayloads: unknown[] = [];

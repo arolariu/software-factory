@@ -402,6 +402,18 @@
     {/snippet}
   </PageHeader>
 
+  {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
+  {#if pendingRun}
+    <div class="sheet notice sync-banner" role="alert">
+      <span>{pendingRun.error || 'The work item was created. Finishing the run start…'}</span>
+      {#if pendingRun.error}
+        <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => void startPendingRun()}>
+          {runStartBusy ? 'Starting…' : 'Retry starting run'}
+        </button>
+      {/if}
+    </div>
+  {/if}
+
   {#if loader.signedOut}
     <SignedOutPanel
       heading="Sign in to browse issues and start runs"
@@ -429,17 +441,6 @@
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
-    {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
-    {#if pendingRun}
-      <div class="sheet notice sync-banner" role="alert">
-        <span>{pendingRun.error || 'The work item was created. Finishing the run start…'}</span>
-        {#if pendingRun.error}
-          <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => void startPendingRun()}>
-            {runStartBusy ? 'Starting…' : 'Retry starting run'}
-          </button>
-        {/if}
-      </div>
-    {/if}
     {#if creating && selectedCreateConn}
       <form class="sheet composer roomy" onsubmit={(e) => void submitWorkItem(e)}>
         <div class="composer-head">
