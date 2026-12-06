@@ -1914,7 +1914,12 @@ function scanSecrets(root, tree) {
             || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(expression)
           )
         );
-        if (dynamicReference) {
+        const numericEnumMember = (
+          objectLiteral
+          && /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(match[1])
+          && /^(?:0|[1-9][0-9]*|0x[0-9A-F]+)$/.test(expression.trim())
+        );
+        if (dynamicReference || numericEnumMember) {
           assignment = {
             ...assignment,
             value: expression,
