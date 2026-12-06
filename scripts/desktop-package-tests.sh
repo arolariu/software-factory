@@ -1595,6 +1595,22 @@ assert_accepts multiline-template-token-diagnostic-create \
 assert_accepts multiline-template-token-diagnostic-check \
   bash "$checker" "$case_root" "$target" "$revision"
 
+case_root=$(reset_case multiline-numeric-credential-enum)
+cat > "$case_root/dist/web/multiline-enum.js" <<'EOF'
+const AUTHENTICATION = {
+  USERNAME_PASSWORD: 2,
+  NO_ACCEPTABLE: 255,
+};
+EOF
+rm -f -- \
+  "$case_root/runtime-manifest.json" \
+  "$case_root/resources.paths" \
+  "$case_root/resources.sha256"
+assert_accepts multiline-numeric-credential-enum-create \
+  create_manifest "$case_root"
+assert_accepts multiline-numeric-credential-enum-check \
+  bash "$checker" "$case_root" "$target" "$revision"
+
 for assignment in password token authorization; do
   case_name="generic-$assignment-secret"
   case_root=$(reset_case "$case_name")

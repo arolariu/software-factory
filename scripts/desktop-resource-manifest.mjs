@@ -1849,7 +1849,11 @@ function scanSecrets(root, tree) {
         braces = Math.max(0, braces - 1);
       }
     }
-    return braces > 0;
+    return braces > 0
+      || (
+        text.lastIndexOf('{', index - 1)
+        > text.lastIndexOf('}', index - 1)
+      );
   };
   const isJSDocCredentialDescription = (
     text,
