@@ -1915,6 +1915,29 @@ function scanSecrets(root, tree) {
     if (/^\s*\*\//.test(text.slice(valueStart, lineEnd))) return true;
     return (phrase.match(/[a-z]+/gi)?.length ?? 0) >= 5;
   };
+  const isLineCommentDescription = (
+    text,
+    index,
+    separator,
+    valueStart,
+  ) => {
+    if (separator !== ':') return false;
+    const lineStart = Math.max(
+      text.lastIndexOf('\n', index - 1),
+      text.lastIndexOf('\r', index - 1),
+    ) + 1;
+    const lineEndMarker = text.indexOf('\n', index);
+    const lineEnd = lineEndMarker === -1 ? text.length : lineEndMarker;
+    const commentStart = text.slice(lineStart, index).lastIndexOf('//');
+    if (commentStart === -1) return false;
+    const absoluteCommentStart = lineStart + commentStart;
+    const previous = text[absoluteCommentStart - 1] ?? '';
+    if (previous && !/[\s;{}]/.test(previous)) return false;
+    const prefix = text.slice(absoluteCommentStart + 2, index).trim();
+    const phrase = text.slice(valueStart, lineEnd).trim();
+    return (prefix.match(/[a-z]+/gi)?.length ?? 0) >= 3
+      && (phrase.match(/[a-z]+/gi)?.length ?? 0) >= 5;
+  };
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
     const candidates = [];
@@ -2203,6 +2226,17 @@ function scanSecrets(root, tree) {
       }
       if (
         isBlockCommentDescription(
+          text,
+          match.index,
+          match[2],
+          pattern.lastIndex,
+        )
+      ) {
+        continue;
+      }
+      if (
+        !assignment.quoted
+        && isLineCommentDescription(
           text,
           match.index,
           match[2],

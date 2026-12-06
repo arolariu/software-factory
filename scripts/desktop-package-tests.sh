@@ -1491,6 +1491,19 @@ url-placeholder-userinfo-real-query~url.txt~https://user:${PASSWORD}@example.tes
 url-placeholder-query-real-client-secret~url.txt~https://example.test/resource?token=<TOKEN>&client_secret=abc
 EOF
 
+case_root=$(reset_case line-comment-token-description)
+cat > "$case_root/dist/web/generated-parser.js" <<'EOF'
+// test the lexed token: return FALSE when not a match, otherwise return token
+EOF
+rm -f -- \
+  "$case_root/runtime-manifest.json" \
+  "$case_root/resources.paths" \
+  "$case_root/resources.sha256"
+assert_accepts line-comment-token-description-create \
+  create_manifest "$case_root"
+assert_accepts line-comment-token-description-check \
+  bash "$checker" "$case_root" "$target" "$revision"
+
 while IFS='~' read -r case_name relative content; do
   case_root=$(reset_case "$case_name")
   mkdir -p -- "$(dirname -- "$case_root/dist/web/$relative")"
