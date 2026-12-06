@@ -1820,6 +1820,37 @@ function scanSecrets(root, tree) {
       value,
     )
   );
+  const isInsideObjectLiteral = (text, index) => {
+    const start = Math.max(
+      text.lastIndexOf('\n', index - 1),
+      text.lastIndexOf('\r', index - 1),
+      text.lastIndexOf(';', index - 1),
+    ) + 1;
+    let quote = '';
+    let escaped = false;
+    let braces = 0;
+    for (let position = start; position < index; position += 1) {
+      const character = text[position];
+      if (quote) {
+        if (!escaped && character === quote) quote = '';
+        if (!escaped && character === '\\') escaped = true;
+        else escaped = false;
+        continue;
+      }
+      if (
+        character === '"'
+        || character === "'"
+        || character === '\u0060'
+      ) {
+        quote = character;
+      } else if (character === '{') {
+        braces += 1;
+      } else if (character === '}') {
+        braces = Math.max(0, braces - 1);
+      }
+    }
+    return braces > 0;
+  };
   const isJSDocCredentialDescription = (
     text,
     index,
@@ -1919,10 +1950,7 @@ function scanSecrets(root, tree) {
           pattern.lastIndex,
         );
         const expression = text.slice(pattern.lastIndex, expressionEnd);
-        const objectLiteral = (
-          text.lastIndexOf('{', match.index)
-          > text.lastIndexOf('}', match.index)
-        );
+        const objectLiteral = isInsideObjectLiteral(text, match.index);
         const dynamicReference = (
           isDynamicReferenceExpression(expression)
           && (

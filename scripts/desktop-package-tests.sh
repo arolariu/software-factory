@@ -1545,7 +1545,7 @@ parser-token-constant~dynamic.js~const TOKEN = 1;
 generated-argon2-converter~dynamic.js~const converters = { Argon2Params: { associatedData: 'BufferSource', secretValue: 'BufferSource' } };
 jsdoc-credential-description~dynamic.js~/** Reports where the sandbox keeps its password: the credential store directory and entry identifier. */
 jsdoc-token-description~dynamic.js~/** The runtime validates the token: validation time counts against this bounded lifetime after startup completes. */
-minified-boolean-credential-capability~dynamic.js~const formats = { password: !0, binary: !0 };
+minified-boolean-credential-capability~dynamic.js~const formats = { int32: { type: "number" }, password: !0, binary: !0 };
 buffer-dynamic-expression~dynamic.js~const private_key = Buffer.from(privateKey);
 secret-metadata-name~dynamic.js~const selectSecret = 'SELECT secret FROM records';
 token-metadata-name~dynamic.js~const selectToken = 'SELECT token FROM records';
