@@ -270,3 +270,27 @@ it('reports no pull request before the planner opens one, and the open one after
     state: 'planning', pull: { number: 43, url: pull.url, headSha: head, draft: false },
   });
 });
+
+it('holds an open ready_for_review frontend pull when visual evidence is invalid', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  open();
+  ports.state.issues[0]!.labels = ['frontend'];
+  to('ready_for_review');
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+});
+
+it('leaves a ready_for_review pull alone when its conflict stage is neither skipped nor resolved', async () => {
+  const { ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED' });
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(store.conflictStage(run.id)?.outcome).toBe('failed');
+});

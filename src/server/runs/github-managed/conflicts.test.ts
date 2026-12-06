@@ -2258,3 +2258,41 @@ it('covers followResolution and enterConflictStage guards for non-running stages
     expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_BASE_NOT_CONTAINED' });
   }
 });
+
+it('holds a frontend pull in needs_attention when visual evidence is missing during clean revalidation or after conflict resolution', async () => {
+  // 1. Clean manual recheck (validateClean) fails visual evidence check.
+  {
+    const world = fixture(true);
+    world.ports.state.issues[0]!.labels = ['frontend'];
+    world.store.startConflictStage(world.run.id, world.pull.headSha);
+    world.store.updateConflictStage(world.run.id, { outcome: 'running', attempts: 0, manualRecheck: true });
+    world.store.transition(world.run.id, ['working'], 'resolving_conflicts');
+
+    await githubConflicts(world.ctx());
+
+    expect(world.store.run(world.run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID',
+    });
+    expect(world.store.conflictStage(world.run.id)).toMatchObject({
+      outcome: 'failed', problemCode: 'VISUAL_EVIDENCE_INVALID',
+    });
+  }
+
+  // 2. Resolved conflict validation (validateResolved) fails visual evidence check.
+  {
+    const world = fixture(true);
+    const { taskId } = await beginResolver(world);
+    world.ports.state.issues[0]!.labels = ['ux'];
+    finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+
+    await githubConflicts(world.ctx());
+
+    expect(world.store.run(world.run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID',
+    });
+    expect(world.store.conflictStage(world.run.id)).toMatchObject({
+      outcome: 'failed', problemCode: 'VISUAL_EVIDENCE_INVALID',
+    });
+    expect(world.store.activeSession(world.run.id, 'resolver', null)).toBeUndefined();
+  }
+});

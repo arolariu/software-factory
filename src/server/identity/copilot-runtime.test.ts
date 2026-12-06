@@ -1,5 +1,20 @@
-import { expect, it, vi } from 'vitest';
-import { withCopilotRuntime, type Runtime } from './copilot-runtime.js';
+import * as fs from 'node:fs';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createSdk, raceWithAbort, withCopilotRuntime, type Runtime } from './copilot-runtime.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    mkdtempDisposableSync: vi.fn((...args: Parameters<typeof actual.mkdtempDisposableSync>) =>
+      actual.mkdtempDisposableSync(...args)),
+  };
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.useRealTimers();
+});
 
 function runtime(): Runtime {
   return {
@@ -86,4 +101,71 @@ it('aborts the reader, clears its deadline, and stops on cancellation', async ()
     pending.reject(new Error('late failure'));
     await vi.advanceTimersByTimeAsync(0);
   } finally { vi.useRealTimers(); }
+});
+
+it('creates a Copilot SDK client with isolated empty-mode options', async () => {
+  const client = await createSdk({
+    gitHubToken: 'ghu_fixture', useLoggedInUser: false, mode: 'empty',
+    workingDirectory: process.cwd(), baseDirectory: process.cwd(), env: {}, logLevel: 'none',
+  });
+  expect(typeof client.start).toBe('function');
+  expect(typeof client.forceStop).toBe('function');
+  expect(typeof client.getAuthStatus).toBe('function');
+  expect(typeof client.listModels).toBe('function');
+});
+
+it('throws TimeoutError when an absolute deadline expires as the reader completes', async () => {
+  vi.useFakeTimers();
+  const client = runtime();
+  const running = withCopilotRuntime('fixture', async () => client, async () => {
+    await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+    return 'too-late';
+  }, 10, 10, true);
+  const failure = expect(running).rejects.toMatchObject({ name: 'TimeoutError' });
+  await vi.advanceTimersByTimeAsync(10);
+  await failure;
+  expect(client.forceStop).toHaveBeenCalledOnce();
+});
+
+it('warns without failing when forceStop or temp directory removal throws', async () => {
+  const actualMk = (await vi.importActual<typeof import('node:fs')>('node:fs')).mkdtempDisposableSync;
+  vi.mocked(fs.mkdtempDisposableSync).mockImplementationOnce((prefix) => {
+    const real = actualMk(prefix);
+    return {
+      path: real.path,
+      remove() {
+        real.remove();
+        throw new Error('EBUSY');
+      },
+      [Symbol.dispose]() { real.remove(); },
+    };
+  });
+  const client = runtime();
+  vi.mocked(client.forceStop).mockRejectedValueOnce(new Error('stop failed'));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await expect(withCopilotRuntime('fixture', async () => client, async () => 'done')).resolves.toBe('done');
+    expect(warn).toHaveBeenCalledWith('Copilot runtime cleanup could not be confirmed.');
+    expect(warn).toHaveBeenCalledWith('Copilot runtime temporary directory could not be removed.');
+  } finally { warn.mockRestore(); }
+});
+
+it('swallows a late rejection when aborted synchronously before deadline attaches', async () => {
+  const client = runtime();
+  const controller = new AbortController();
+  const running = withCopilotRuntime('fixture', async () => client, () => {
+    controller.abort(new DOMException('Cancelled in reader', 'AbortError'));
+    return Promise.reject(new Error('ignored after abort'));
+  }, 10_000, 10_000, controller.signal);
+  await expect(running).rejects.toMatchObject({ name: 'AbortError' });
+  expect(client.forceStop).toHaveBeenCalledOnce();
+});
+
+it('races promises with optional and already-aborted AbortSignals', async () => {
+  await expect(raceWithAbort(Promise.resolve('plain'))).resolves.toBe('plain');
+  const active = new AbortController();
+  await expect(raceWithAbort(Promise.resolve('ok'), active.signal)).resolves.toBe('ok');
+  const aborted = new AbortController();
+  aborted.abort(new DOMException('Already aborted', 'AbortError'));
+  await expect(raceWithAbort(new Promise(() => {}), aborted.signal)).rejects.toMatchObject({ name: 'AbortError' });
 });

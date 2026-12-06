@@ -2116,6 +2116,13 @@ it('exercises openRepository merge paths, generation reconnects, mark_ready fail
   });
 
   const makeReadyRun = (issue: number, draft = true) => {
+    if (!ports.state.issues.some(({ number }) => number === issue)) {
+      ports.state.issues.push({
+        number: issue, id: String(100_000 + issue), url: `https://github.com/org/repo/issues/${issue}`,
+        state: 'open', title: `Issue ${issue}`, body: '', assigneeLogins: [], authorLogin: 'alice',
+        createdAt: 0, subIssueIds: [], blockedByIds: [], assignment: null,
+      });
+    }
     const run = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: issue });
     const { pullNumber } = ports.copilot.openPull({ closes: issue, files: { 'a.ts': String(issue) } });
     const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
@@ -2270,4 +2277,96 @@ it('exercises openRepository merge paths, generation reconnects, mark_ready fail
   await expect(engine.mergeRun('alice', r10.run.id, {
     requestId: 'm-finish-fail', method: 'squash', expectedHeadSha: r10.pull.headSha,
   })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+});
+
+it('handles visual evidence holds during work, recovery edge cases, and post-ready merge checks', async () => {
+  // 1. work() returns early if reviewing transitions the run to VISUAL_EVIDENCE_INVALID.
+  {
+    const reviewing = vi.fn<Phase>(async (ctx) => {
+      ctx.store.transition(ctx.run.id, ['working'], 'needs_attention', {
+        attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+      });
+    });
+    const { store, engine, run } = fixture({ reviewing });
+    work(store, run.id, ['ready', 'ready']);
+    await engine.refreshRun(run.id);
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  }
+
+  // 2. work() skips ready pieces whose pull request is closed.
+  {
+    const { store, ports, engine, run } = fixture();
+    work(store, run.id, ['ready', 'ready']);
+    const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
+    const pull = ports.state.pulls[0]!;
+    pull.state = 'closed';
+    store.updatePiece(run.id, 'p1', { prNumber: pullNumber, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+    await engine.refreshRun(run.id);
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+  }
+
+  // 3. recoverVisual on github_managed without a pull returns cleanly.
+  {
+    const { db, store, engine, run: factory } = fixture();
+    store.transition(factory.id, ['planning'], 'stopped');
+    const gh = seedRun(db, store, { workMode: 'github_managed' });
+    store.transition(gh.id, ['planning'], 'needs_attention', { attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+    await engine.refreshRun(gh.id);
+    expect(store.run(gh.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  }
+
+  // 4. recoverVisual on factory_managed skips closed ready PRs and keeps holding when an in_review posted round lacks evidence.
+  {
+    const { store, ports, engine, run } = fixture();
+    work(store, run.id, ['ready', 'in_review']);
+    const p1Pr = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
+    const closedPull = ports.state.pulls.find((p) => p.number === p1Pr.pullNumber)!;
+    closedPull.state = 'closed';
+    store.updatePiece(run.id, 'p1', {
+      prNumber: p1Pr.pullNumber, prUrl: closedPull.url, headSha: closedPull.headSha, headRef: closedPull.headRef,
+    });
+    const p2Pr = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+    const openPull = ports.state.pulls.find((p) => p.number === p2Pr.pullNumber)!;
+    store.updatePiece(run.id, 'p2', {
+      prNumber: p2Pr.pullNumber, prUrl: openPull.url, headSha: openPull.headSha, headRef: openPull.headRef,
+    });
+    const reviewer = store.addSession({
+      runId: run.id, pieceId: 'p2', role: 'reviewer', workMode: 'factory_managed', model: 'gpt-5',
+      reasoningEffort: null, sessionId: 'rev-1', headSha: openPull.headSha, pendingTurnId: null,
+    });
+    const round = store.addRound({ runId: run.id, pieceId: 'p2', headSha: openPull.headSha, reviewerSession: reviewer.id });
+    store.updateRound(run.id, 'p2', round.attempt, { state: 'posted' });
+    store.transition(run.id, ['working'], 'needs_attention', { attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+
+    await engine.refreshRun(run.id);
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+
+    openPull.body = '## Before and after\n![Before: old button](https://example.test/old.png)\n![After: new button](https://example.test/new.png)';
+    await engine.refreshRun(run.id);
+    expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+  }
+
+  // 5. mergeRun holds visual evidence if a frontend label appears after markReadyForReview.
+  {
+    const { db, store, ports, engine, run: factory } = fixture({ githubWatch });
+    store.transition(factory.id, ['planning'], 'stopped');
+    const gh = seedRun(db, store, { workMode: 'github_managed' });
+    const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
+    const pull = ports.state.pulls[0]!;
+    store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+    store.transition(gh.id, ['planning'], 'ready_for_review');
+    store.startConflictStage(gh.id, pull.headSha);
+    store.updateConflictStage(gh.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+    const origMarkReady = ports.github.markReadyForReview;
+    vi.spyOn(ports.github, 'markReadyForReview').mockImplementationOnce(async (num) => {
+      await origMarkReady(num);
+      ports.state.issues[0]!.labels = ['frontend'];
+    });
+
+    await expect(engine.mergeRun('alice', gh.id, {
+      requestId: 'm-visual-after-ready', method: 'squash', expectedHeadSha: pull.headSha,
+    })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+    expect(store.run(gh.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+    expect(pull.merged).toBe(false);
+  }
 });

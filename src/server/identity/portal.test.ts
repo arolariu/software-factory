@@ -17,6 +17,7 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
+import type { CatalogInspection } from './copilot-catalog.js';
 import { draftWorkItemWithClient, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter } from './work-item-draft.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
@@ -205,6 +206,17 @@ it('binds staged cloud dispatch to both real stored grants and the approved immu
       VALUES ('pending-stop',?,'once','hash','binding','stop','needs_recovery')`).run(taskId);
     expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
     data.exec("DELETE FROM task_controls WHERE id='pending-stop'");
+    // A concurrent grant revocation right as the immediate transaction begins is rejected.
+    const originalTransaction = data.transaction.bind(data);
+    vi.spyOn(data, 'transaction').mockImplementationOnce(((fn: (...args: unknown[]) => unknown) => {
+      const wrapped = originalTransaction((...args: unknown[]) => {
+        data.prepare('UPDATE delegated_grants SET revoked_at=1 WHERE id=?').run(account.id);
+        return fn(...args);
+      });
+      return wrapped;
+    }) as typeof data.transaction);
+    expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
+    data.prepare('UPDATE delegated_grants SET revoked_at=NULL WHERE id=?').run(account.id);
     expect((await record()).json()).toEqual({ state: 'completed' });
     expect((await record()).json()).toEqual({ state: 'completed' });
     upstreamTerminalAt = new Date(Date.parse(upstreamTerminalAt) - 1).toISOString();
@@ -424,7 +436,7 @@ const teamRunPlan: Plan = {
 
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
-async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter) {
+async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter, inspectCopilot?: CatalogInspection) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
   const data = openDatabase(join(root, 'factory.sqlite'));
   migrate(data);
@@ -450,7 +462,7 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     });
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, undefined, undefined, { settings }, undefined, draft);
+    randomBytes(32), transport, inspectCopilot, undefined, { settings }, undefined, draft);
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
@@ -1179,5 +1191,80 @@ it('returns null cloud status when the Copilot token cannot be read, and skips o
     await auth.close();
     if (data.open) data.close();
     rmSync(root, { recursive: true });
+  }
+});
+
+it('drafts directly without an AbortSignal, wires catalog into runs, and guards start/stop hydration timers', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async (_token, ctx) => ({
+    title: `Draft ${ctx.repoName}`, body: `Labels:${(ctx.availableLabels ?? []).join(',')}`, labels: [],
+  }));
+  const inspect = vi.fn<CatalogInspection>(async () => ({ models: [], quota: [], credits: null }));
+  const world = await teamRunPortal(() => ({ mode: 'all' }), draft, inspect);
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  try {
+    world.transport.mockImplementationOnce(async (url) => {
+      expect(String(url)).toContain('/repos/me/disposable/labels');
+      return Response.json([{ name: 'enhancement' }]);
+    });
+    documentation.index.mockResolvedValueOnce({ entries: [], cache: 'miss', durationMs: 1 });
+    const drafted = await world.auth.portal.modules.repositories.draftIssue!(
+      world.principal, world.connection.id, { prompt: 'direct draft without signal' },
+    );
+    expect(drafted).toEqual({ title: 'Draft me/disposable', body: 'Labels:enhancement', labels: [] });
+
+    // Second start() is a no-op, and synchronous stop() clears the pending hydration immediate.
+    world.auth.start();
+    world.auth.start();
+    world.auth.stop();
+    world.auth.start();
+  } finally {
+    info.mockRestore();
+    documentation.index.mockReset();
+    await world.close();
+  }
+});
+
+it('hydrates run session costs inside the worker signal scope and logs hydration failures', async () => {
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const runId = world.seed(17);
+    world.store.addSession({
+      runId, pieceId: null, role: 'planner', workMode: 'github_managed', model: 'm1', reasoningEffort: null,
+      sessionId: 'sess-hydrate-1', headSha: null, pendingTurnId: null,
+    });
+    const baseTransport = world.transport.getMockImplementation();
+    world.transport.mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname === '/agents/repos/me/disposable/tasks/sess-hydrate-1') {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        return Response.json({
+          id: 'sess-hydrate-1', state: 'completed', creator: { id: 42 },
+          sessions: [{ id: 'sess-hydrate-1', usage: { type: 'premium_requests', amount: 0.5 } }],
+        });
+      }
+      return baseTransport ? baseTransport(url, init) : new Response('', { status: 404 });
+    });
+    world.auth.start();
+    await vi.waitFor(() => expect(info).toHaveBeenCalledWith(
+      'Cost hydration completed.',
+      expect.objectContaining({ selected: 1 }),
+    ), { timeout: 3000 });
+  } finally {
+    await world.close();
+  }
+
+  const failing = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    failing.auth.start();
+    failing.data.close();
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(
+      'Cost hydration failed.',
+      { code: 'HYDRATION_FAILED' },
+    ), { timeout: 3000 });
+  } finally {
+    info.mockRestore();
+    errors.mockRestore();
+    await failing.close();
   }
 });

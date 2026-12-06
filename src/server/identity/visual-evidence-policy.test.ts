@@ -490,3 +490,54 @@ it('rejects placeholders in completion mode and accepts two or more real screens
     'INVALID_TARGET', 'INVALID_TARGET',
   ]);
 });
+
+it('handles tabbed list markers, unquoted/single-quoted/self-closing HTML attributes, bare figures, and edge syntax', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '-\tBefore: value < 2 in old state',
+    '<figure><img loading=lazy src = http://example.test/before.png alt = \'Before: old state\' /></figure>',
+    '-\tAfter: updated view',
+    '<figure><img loading=lazy src = after.png alt = "After: updated state" />',
+    '<span title="unclosed',
+  ].join('\n'), 'completion');
+
+  expect(result.valid).toBe(true);
+  expect(result.entries).toMatchObject([
+    { syntax: 'html', label: 'before', target: 'http://example.test/before.png', altText: 'Before: old state' },
+    { syntax: 'html', label: 'after', target: 'after.png', altText: 'After: updated state' },
+  ]);
+
+  const emptyAltAndBadScheme = validateVisualEvidence([
+    '## Before and after',
+    'Before: previous settings screen ![](http://example.test/before.png)',
+    '![After: updated screen](javascript:alert(1))',
+    '<img src="after.png" />',
+  ].join('\n'), 'completion');
+  expect(emptyAltAndBadScheme.entries[0]).toMatchObject({ label: 'before', altText: '', target: 'http://example.test/before.png' });
+  expect(emptyAltAndBadScheme.entries[2]).toMatchObject({ syntax: 'html', altText: '', target: 'after.png' });
+  expect(emptyAltAndBadScheme.problems).toContainEqual(expect.objectContaining({ code: 'INVALID_TARGET', entryIndex: 1 }));
+});
+
+it('reports unlabeled placeholder messages in both draft and completion modes', () => {
+  const body = [
+    '## Before and after',
+    '![Settings overview](BEFORE_SCREENSHOT_URL)',
+    'Capture the settings overview screen.',
+    '![After: updated settings](AFTER_SCREENSHOT_URL)',
+    'Capture the updated settings screen.',
+  ].join('\n');
+
+  const draft = validateVisualEvidence(body, 'draft');
+  expect(draft.problems).toContainEqual({
+    code: 'PLACEHOLDER_MISMATCH',
+    message: 'Screenshot 1 must use the placeholder matching its Before or After label label.',
+    entryIndex: 0,
+  });
+
+  const completion = validateVisualEvidence(body, 'completion');
+  expect(completion.problems).toContainEqual({
+    code: 'PLACEHOLDER_EVIDENCE',
+    message: 'Each screenshot must be replaced with an attached image before completion.',
+    entryIndex: 0,
+  });
+});

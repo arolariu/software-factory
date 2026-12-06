@@ -308,7 +308,7 @@ it('propagates cancellation and retains the concurrency slot until an uncooperat
   controller.abort();
   await expect(first).rejects.toMatchObject({ name: 'AbortError' });
   await expect(drafter(requester, baseContext)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
-  gate.resolve({ title: 'T', body: 'B', labels: [] });
+  gate.resolve({ title: 'T', body: validFrontendBody, labels: [] });
   await Promise.all([second, third]);
   await expect(drafter(requester, baseContext)).resolves.toMatchObject({ title: 'T' });
 });
@@ -407,7 +407,7 @@ it('handles synchronous drafter failures and returns the slot to the pool', asyn
 it('retries one transient provider failure, but no non-retryable category', async () => {
   const valid = {
     data: {
-      content: '```json\n{"title":"Retry recovered","body":"## Summary\\nRecovered.","labels":[]}\n```',
+      content: `\`\`\`json\n${JSON.stringify({ title: 'Retry recovered', body: validFrontendBody, labels: [] })}\n\`\`\``,
     },
   };
   const disconnect = vi.fn(async () => undefined);
@@ -424,7 +424,7 @@ it('retries one transient provider failure, but no non-retryable category', asyn
   };
 
   await expect(draftWorkItemWithClient(client, baseContext, { sleep })).resolves.toEqual({
-    title: 'Retry recovered', body: '## Summary\nRecovered.', labels: [],
+    title: 'Retry recovered', body: validFrontendBody, labels: [],
   });
   expect(sendAndWait).toHaveBeenCalledTimes(2);
   expect(sleep).toHaveBeenCalledOnce();
@@ -693,7 +693,7 @@ it('handles unrestricted labels, Unicode length expansion, exhausted deadlines, 
   // Default setTimeout backoff recovers without custom sleep, and createSdkWorkItemDrafter works with default limits.
   vi.useFakeTimers();
   try {
-    const valid = { data: { content: '{"title":"Recovered","body":"## Summary\\nOk","labels":[]}' } };
+    const valid = { data: { content: JSON.stringify({ title: 'Recovered', body: validFrontendBody, labels: [] }) } };
     const retrySend = vi.fn<OfflineDraftSession['sendAndWait']>()
       .mockRejectedValueOnce({ code: 'PROVIDER_ERROR' })
       .mockResolvedValueOnce(valid);
@@ -703,8 +703,51 @@ it('handles unrestricted labels, Unicode length expansion, exhausted deadlines, 
     };
     const running = createSdkWorkItemDrafter(async () => retryClient)('token', baseContext);
     await vi.advanceTimersByTimeAsync(300);
-    await expect(running).resolves.toEqual({ title: 'Recovered', body: '## Summary\nOk', labels: [] });
+    await expect(running).resolves.toEqual({ title: 'Recovered', body: validFrontendBody, labels: [] });
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('swallows late session disconnect or creation failures and preserves response diagnostics on unexpected backoff errors', async () => {
+  const creating = Promise.withResolvers<OfflineDraftSession>();
+  const lateDisconnect = vi.fn(async () => { throw new Error('late disconnect failure'); });
+  const createSession = vi.fn(() => creating.promise);
+  const lateClient: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession,
+  };
+  const controller = new AbortController();
+  const aborted = draftWorkItemWithClient(lateClient, baseContext, controller.signal);
+  await vi.waitFor(() => expect(createSession).toHaveBeenCalledOnce());
+  controller.abort();
+  await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+  creating.resolve({ sendAndWait: vi.fn(), disconnect: lateDisconnect });
+  await vi.waitFor(() => expect(lateDisconnect).toHaveBeenCalledOnce());
+
+  const failingCreate: OfflineDraftClient = {
+    ...lateClient,
+    createSession: async () => { throw new Error('session startup failed'); },
+  };
+  await expect(draftWorkItemWithClient(failingCreate, baseContext)).rejects.toMatchObject({
+    category: 'unknown', diagnostics: { phase: 'start', attempts: 0 },
+  });
+
+  // Attempt 1 records an invalid response, attempt 2 hits a transient error, and backoff throws unexpectedly.
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
+    .mockResolvedValueOnce({ data: { content: 'not valid json' } })
+    .mockRejectedValueOnce({ code: 'PROVIDER_ERROR' });
+  const backoffClient: OfflineDraftClient = {
+    ...lateClient,
+    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
+  };
+  await expect(draftWorkItemWithClient(backoffClient, baseContext, {
+    sleep: async () => { throw new Error('timer interrupted'); },
+  })).rejects.toMatchObject({
+    category: 'unknown',
+    diagnostics: { phase: 'send', attempts: 2, response: 'not valid json' },
+  });
 });

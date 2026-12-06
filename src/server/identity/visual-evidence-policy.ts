@@ -168,22 +168,22 @@ function beforeAndAfterSection(body: string): { found: boolean; text: string } {
 function readAttribute(tag: string, name: string): string {
   const wanted = name.toLowerCase();
   for (let index = 1; index < tag.length;) {
-    while (/\s/.test(tag[index] ?? '')) index += 1;
+    while (/\s/.test(tag.charAt(index))) index += 1;
     if (tag[index] === '>') break;
     if (tag[index] === '/') { index += 1; continue; }
     const nameStart = index;
-    while (index < tag.length && !/[\s=/>]/.test(tag[index] ?? '')) index += 1;
+    while (index < tag.length && !/[\s=/>]/.test(tag.charAt(index))) index += 1;
     const attributeName = tag.slice(nameStart, index).toLowerCase();
-    while (/\s/.test(tag[index] ?? '')) index += 1;
+    while (/\s/.test(tag.charAt(index))) index += 1;
     if (tag[index] !== '=') continue;
     index += 1;
-    while (/\s/.test(tag[index] ?? '')) index += 1;
+    while (/\s/.test(tag.charAt(index))) index += 1;
     const quote = tag[index] === '"' || tag[index] === "'" ? tag[index++] : '';
     const valueStart = index;
     if (quote) {
       while (index < tag.length && tag[index] !== quote) index += 1;
     } else {
-      while (index < tag.length && !/[\s>]/.test(tag[index] ?? '')) index += 1;
+      while (index < tag.length && !/[\s>]/.test(tag.charAt(index))) index += 1;
     }
     const value = tag.slice(valueStart, index).trim();
     if (attributeName === wanted) return value;
@@ -201,7 +201,7 @@ function textAround(section: string, index: number, length: number): { current: 
   const lineEnd = section.indexOf('\n', index + length);
   const currentLine = section.slice(lineStart, lineEnd < 0 ? section.length : lineEnd);
   const previousLines = section.slice(0, lineStart).trimEnd().split('\n');
-  const previousText = previousLines.at(-1) ?? '';
+  const previousText = previousLines[previousLines.length - 1]!;
   const nextLineStart = lineEnd < 0 ? section.length : lineEnd + 1;
   const nextLineEnd = section.indexOf('\n', nextLineStart);
   const nextLine = section.slice(nextLineStart, nextLineEnd < 0 ? section.length : nextLineEnd);
@@ -271,7 +271,7 @@ function htmlTagRanges(text: string): Array<{ start: number; end: number }> {
     let quote = '';
     let end = start + opening[0].length;
     for (; end < text.length; end += 1) {
-      const char = text[end] ?? '';
+      const char = text[end]!;
       if (quote) {
         if (char === quote) quote = '';
       } else if (char === '"' || char === "'") {
@@ -295,8 +295,8 @@ export function parseVisualEvidenceSection(body: string): ParsedVisualEvidence {
   for (const match of section.text.matchAll(markdownImage)) {
     if (isBackslashEscaped(section.text, match.index)) continue;
     if (htmlRanges.some(({ start, end }) => match.index >= start && match.index < end)) continue;
-    const altText = match[1] ?? '';
-    const target = (match[2] ?? match[3] ?? '').trim();
+    const altText = match[1]!;
+    const target = (match[2] ?? match[3]!).trim();
     const context = textAround(section.text, match.index, match[0].length);
     const captionText = altText
       ? context.current.replace(new RegExp(escapeRegExp(altText), 'g'), '')

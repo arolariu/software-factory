@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { FastifyInstance, InjectOptions } from 'fastify';
+import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { buildApp } from '../build-app.js';
@@ -9,7 +9,7 @@ import { DraftExecutionError, DraftResponseError } from '../identity/work-item-d
 import { openDatabase } from '../persistence/open.js';
 import { ApiFailure } from './problems.js';
 import type { PortalModules } from './portal-modules.js';
-import { logDraftFailure } from './routes.js';
+import { logDraftFailure, registerPortalRoutes } from './routes.js';
 
 const origin = 'https://factory.example';
 const cookie = 'factory_session=session-one';
@@ -865,4 +865,86 @@ it('serves optional task cloud-status, record-cloud-outcome, runs overview, and 
   expect(overviewRes.statusCode).toBe(200);
   expect(overviewRes.json().days).toBe(7);
   expect(overview).toHaveBeenCalledExactlyOnceWith(requester, { days: '7' });
+});
+
+it('serves POST /api/copilot/accounts/:id/catalog when copilotCatalog is configured', async () => {
+  const f = fixtures();
+  const catalogPayload: ApiDto<'copilotCatalog'> = {
+    models: [{ id: 'gpt-5', name: 'GPT-5', policy: 'enabled', reasoning: ['low', 'high'], defaultReasoning: 'high' }],
+    quota: [{ kind: 'premium_interactions', unit: 'requests', used: 10, limit: 100, unlimited: false, resetsAt: null }],
+    credits: null,
+  };
+  const copilotCatalog = vi.fn(() => catalogPayload);
+  const app = await server({ ...f, identity: { ...f.identity, copilotCatalog } });
+
+  const response = await app.inject({ method: 'POST', url: '/api/copilot/accounts/acc-1/catalog', headers });
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(response.json()).toEqual(catalogPayload);
+  expect(copilotCatalog).toHaveBeenCalledExactlyOnceWith(requester, 'acc-1');
+});
+
+it('propagates request abort and ignores post-response close on draft requests', async () => {
+  const f = fixtures();
+  let mode: 'pre-destroyed' | 'aborted-midflight' | 'closed-after-end' = 'pre-destroyed';
+  let observedRaw: { req: import('node:http').IncomingMessage; res: import('node:http').ServerResponse } | undefined;
+  let capturedSignal: AbortSignal | undefined;
+  const draftIssue = vi.fn(async (_req: { id: string }, _id: string, _input: ApiDto<'draftIssue'>, signal?: AbortSignal) => {
+    capturedSignal = signal;
+    if (mode === 'aborted-midflight') {
+      observedRaw!.req.emit('aborted');
+      expect(signal?.aborted).toBe(true);
+      throw signal!.reason;
+    }
+    if (mode === 'closed-after-end') {
+      Object.defineProperty(observedRaw!.res, 'writableEnded', { value: true, configurable: true });
+      try {
+        observedRaw!.res.emit('close');
+      } finally {
+        Reflect.deleteProperty(observedRaw!.res, 'writableEnded');
+      }
+      expect(signal?.aborted).toBe(false);
+    }
+    return { title: 'Drafted', body: '## Summary\nReady.', labels: [] };
+  });
+
+  const localApp = Fastify({ logger: false });
+  localApp.addHook('preHandler', async (request, reply) => {
+    observedRaw = { req: request.raw, res: reply.raw };
+    if (mode === 'pre-destroyed') {
+      Object.defineProperty(reply.raw, 'destroyed', { value: true, configurable: true });
+    }
+  });
+  registerPortalRoutes(localApp, {
+    modules: { ...f, repositories: { ...f.repositories, draftIssue } },
+    publicOrigin: origin,
+  });
+  const address = await localApp.listen({ host: '127.0.0.1', port: 0 });
+  const postDraft = () => fetch(`${address}/api/connections/c/issues/draft`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'Idea' }),
+  });
+  try {
+    const preDestroyed = await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft', headers, payload: { prompt: 'Idea' },
+    });
+    expect(preDestroyed.statusCode).not.toBe(200);
+    expect(draftIssue).not.toHaveBeenCalled();
+
+    mode = 'aborted-midflight';
+    const midflight = await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft', headers, payload: { prompt: 'Idea' },
+    });
+    expect(midflight.json()).toMatchObject({ code: 'DRAFT_CANCELLED' });
+    expect(capturedSignal?.aborted).toBe(true);
+
+    mode = 'closed-after-end';
+    const closedAfterEnd = await postDraft();
+    expect(closedAfterEnd.status).toBe(200);
+    expect(await closedAfterEnd.json()).toEqual({ title: 'Drafted', body: '## Summary\nReady.', labels: [] });
+    expect(capturedSignal?.aborted).toBe(false);
+  } finally {
+    await localApp.close();
+  }
 });
