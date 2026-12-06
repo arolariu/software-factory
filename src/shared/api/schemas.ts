@@ -49,7 +49,9 @@ const person = object({ id, displayName: text });
 // The nonterminal run an issue belongs to, as its parent issue or as one of its pieces' sub-issues.
 const issueRun = object({ runId: id, relation: names('parent', 'piece') });
 const issueRow = object({
-  key: id, title: text, url, state: names('open', 'closed'), author: nullable(person), createdAt: at,
+  key: id, title: text, url, state: names('open', 'closed'),
+  closeReason: Type.Optional(nullable(names('completed', 'not_planned', 'reopened'))),
+  author: nullable(person), createdAt: at,
   assignees: Type.Array(person), revision: nullable(id), taskId: nullable(id),
   linkedPr: nullable(object({ key: id, url })), launch: availability, run: Type.Optional(nullable(issueRun)),
 });
