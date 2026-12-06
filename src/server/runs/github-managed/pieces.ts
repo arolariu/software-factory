@@ -34,6 +34,23 @@ const planPiece = ({ pieceId: id, title, scope, acceptanceChecks, dependsOn }: P
   ({ id, title, scope, acceptanceChecks, dependsOn });
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
 const maxCommentBytes = 65_536;
+const maxVerdictChars = 40_000;
+const findingPreviewChars = 100;
+const reviewVerdict = (feedback: CopilotReviewFeedback[], findings: Verdict['findings']): Verdict => {
+  const verdict: Verdict = { verdict: feedback.length === 0 ? 'approve' : 'changes_requested', findings };
+  if (JSON.stringify(verdict).length <= maxVerdictChars) return verdict;
+  const preview = (value: string) => {
+    const characters = Array.from(value);
+    return characters.length > findingPreviewChars ? `${characters.slice(0, findingPreviewChars).join('')}…` : value;
+  };
+  return {
+    ...verdict,
+    findings: findings.map((finding) => ({
+      ...finding, path: preview(finding.path), summary: preview(finding.summary),
+      suggestion: 'Address the Copilot code review finding.',
+    })),
+  };
+};
 const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
   const key = JSON.stringify([pullNumber, round.apiReviewProviderRef, round.apiReviewHeadSha]);
   return `mention:fix:${piece.pieceId}:${round.attempt}:${createHash('sha256').update(key).digest('hex')}`;
@@ -412,7 +429,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
       store.updateRound(run.id, piece.pieceId, stored.attempt, {
         apiReviewStatus: 'completed', apiReviewProviderRef: observed.providerRef,
         apiReviewCompletedAt: ctx.now(), apiReviewReason: null, apiReviewFindingCount: observed.feedback.length,
-        verdict: { verdict: observed.feedback.length === 0 ? 'approve' : 'changes_requested', findings: observed.findings },
+        verdict: reviewVerdict(observed.feedback, observed.findings),
       });
       store.addActivity(run.id, 'note', observed.feedback.length === 0
         ? 'Copilot API review: nothing to address'

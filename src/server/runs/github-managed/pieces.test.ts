@@ -479,6 +479,36 @@ it('bounds the complete remediation comment without dropping oversized feedback'
   }
 });
 
+it('stores a bounded verdict while sending all large inline feedback', async () => {
+  const { ports, tick, piece, rounds, head, posted, row, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  const largeFindings: Finding[] = Array.from({ length: 11 }, (_, i) => ({
+    severity: 'high', path: `src/file-${i}.ts`, line: i + 1,
+    summary: `${i}:` + '\\'.repeat(100) + 'x'.repeat(3_898), suggestion: 'Address the Copilot code review finding.',
+  }));
+  const feedback = largeFindings.map(({ path, line, summary }) => ({
+    source: 'inline_comment' as const, path, line, body: summary,
+  }));
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: head(), providerRef: 'RR_large_inline', state: 'completed', findings: largeFindings, feedback,
+    });
+    return { status: 'pending', providerRef: 'RR_large_inline' };
+  });
+  expect(JSON.stringify({ verdict: 'changes_requested', findings: largeFindings }).length).toBeGreaterThan(40_000);
+  await tick();
+  const verdict = rounds()[0]!.verdict!;
+  expect(JSON.stringify(verdict).length).toBeLessThanOrEqual(40_000);
+  expect(verdict.findings).toHaveLength(largeFindings.length);
+  expect(verdict.findings[0]!.summary.endsWith('…')).toBe(true);
+  expect(piece().state).toBe('revising');
+  const text = posted(row('implementer')!.pendingTurnId!)[0]!;
+  expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(65_536);
+  const data = /<untrusted-data source="review-findings">\n([\s\S]*?)\n<\/untrusted-data>/.exec(text);
+  expect(JSON.parse(data![1]!)).toEqual(feedback);
+});
+
 it('follows a previously posted legacy API fix after an upgrade', async () => {
   const { effects, store, run, ports, tick, piece, rounds, row, posted, subjects, head, implemented, reviewed } = fixture();
   await implemented();
