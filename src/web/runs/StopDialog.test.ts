@@ -111,6 +111,16 @@ it('closes safely if the stop control is removed while the dialog is open', asyn
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
+it('cancels safely if the stop control is removed while the dialog is open', async () => {
+  const onconfirm = vi.fn();
+  instance = mount(StopDialog, { target, props: { open: true, onconfirm } });
+  const dialog = page.getByRole('dialog', { name: 'Stop this run?' });
+  trigger.remove();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(onconfirm).not.toHaveBeenCalled();
+});
+
 it('explains how a bulk disposition applies to runs with and without a pull', async () => {
   const onconfirm = vi.fn();
   instance = mount(StopDialog, { target, props: { open: true, count: 2, onconfirm } });
@@ -151,6 +161,19 @@ it('disables draft for draft and closed pull requests and avoids destructive opt
   await page.getByRole('radio', { name: /Leave the merged/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
   expect(onconfirm).toHaveBeenCalledExactlyOnceWith('draft');
+});
+
+it.each([
+  { draft: true, closed: false, description: /already draft; no change needed/ },
+  { draft: false, closed: true, description: /pull request is closed/ },
+])('allows close only when draft is unavailable: $description', async ({ draft, closed, description }) => {
+  const onconfirm = vi.fn();
+  instance = mount(StopDialog, { target, props: { open: true, draft, closed, onconfirm } });
+  const dialog = page.getByRole('dialog', { name: 'Stop this run?' });
+  await expect.element(dialog.getByRole('radio', { name: description })).toBeDisabled();
+  await dialog.getByRole('radio', { name: /Close only/ }).click();
+  await dialog.getByRole('button', { name: 'Stop run' }).click();
+  expect(onconfirm).toHaveBeenCalledExactlyOnceWith('close');
 });
 
 it('cancels on backdrop click without submitting', async () => {
