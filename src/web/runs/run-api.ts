@@ -34,7 +34,10 @@ export function defaultRunLaunch(options: ApiDto<'runOptions'>): RunLaunch | und
   if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
   const defaults = options.defaults;
   return defaults.workMode === 'github_managed'
-    ? { copilotAccountId: options.copilotAccountId, workMode: defaults.workMode, planner: { model: defaults.planner.model } }
+    ? {
+      copilotAccountId: options.copilotAccountId, workMode: defaults.workMode, planner: { model: defaults.planner.model },
+      ...(defaults.merger && { merger: defaults.merger }),
+    }
     : { copilotAccountId: options.copilotAccountId, ...defaults };
 }
 

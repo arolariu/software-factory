@@ -29,6 +29,7 @@
   let plannerModel = $state('');
   let implementerModel = $state('');
   let reviewerModel = $state('');
+  let mergerModel = $state('');
   let runModels = $state<CatalogModel[]>([]);
   let runModelsState = $state<RunModelsState>('loading');
   const runModelsHelp: Partial<Record<RunModelsState, string>> = {
@@ -228,6 +229,7 @@
     plannerModel = defaults.plannerModel ?? '';
     implementerModel = defaults.implementerModel ?? '';
     reviewerModel = defaults.reviewerModel ?? '';
+    mergerModel = defaults.mergerModel ?? '';
     runDefaultsStatus = 'ready';
   }
 
@@ -235,7 +237,7 @@
     void perform(async () => {
       showRunDefaults(await mutate<RunDefaults>('/api/copilot/run-defaults', 'PUT', {
         workMode: runWorkMode || null, plannerModel: plannerModel || null, implementerModel: implementerModel || null,
-        reviewerModel: reviewerModel || null,
+        reviewerModel: reviewerModel || null, mergerModel: mergerModel || null,
       }));
       shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
     }, true);
@@ -416,6 +418,10 @@
                 <label for="run-reviewer-model">Reviewer model</label>
                 <select id="run-reviewer-model" bind:value={reviewerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
                   {@render runModelOptions(reviewerModel)}
+                </select>
+                <label for="run-merger-model">Merger model</label>
+                <select id="run-merger-model" bind:value={mergerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
+                  {@render runModelOptions(mergerModel)}
                 </select>
                 <button class="primary" type="submit" disabled={busy}>Save</button>
               </form>
