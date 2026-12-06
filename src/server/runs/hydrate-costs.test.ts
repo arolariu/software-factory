@@ -23,6 +23,7 @@ const newRun: NewRun = {
   issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
   planner: { model: 'model', reasoningEffort: null }, implementer: { model: 'model', reasoningEffort: null },
   reviewer: { model: 'model', reasoningEffort: null, sameFamily: false },
+  merger: { model: 'model', reasoningEffort: null },
 };
 
 function fixture() {
@@ -349,4 +350,71 @@ it('prioritizes missing and active passes over already hydrated historical passe
   expect(selected).toHaveLength(50);
   expect(selected[0]?.id).toBe(missing.id);
   expect(selected[1]?.id).toBe(active.id);
+});
+
+it('handles pre-aborted signals, oversized source IDs, sibling checkpoints, and mid-flight aborts', async () => {
+  const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const { store, runId, add } = fixture();
+
+  // Oversized sourceId (>200 chars) is marked unavailable without opening ports.
+  add('x'.repeat(201));
+  // Existing checkpoint on a sibling session exercises checkpoint-matching lookups in stillLatest and matching.
+  const other = add('other-src');
+  const target = add('target-src');
+  captureCost(store, target, 'tasks_api', 'target-src', { aiCredits: 1, premiumRequests: null }, 150);
+  store.updateSession(other.id, { active: false });
+
+  const open = vi.fn(async () => ({
+    tasks: { task: async (id: string) => task(id, 200, 3) },
+    sessions: { readUsage: async () => null },
+  }) as unknown as RunPorts);
+  await hydrateCosts({ store, access: { open }, signal: signal(), random: () => 0, now: () => 300 });
+  expect(store.costCheckpoints(runId).find((c) => c.sourceId === 'target-src')?.usage.aiCredits).toBe(3);
+
+  // Already-aborted signal breaks immediately before opening any candidate and suppresses the completion log.
+  log.mockClear();
+  open.mockClear();
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await hydrateCosts({ store, access: { open }, signal: preAborted.signal, random: () => 0 });
+  expect(open).not.toHaveBeenCalled();
+  expect(log).not.toHaveBeenCalled();
+
+  // Abort while access.open is pending hits the outer catch abort break.
+  const openPending = Promise.withResolvers<RunPorts>();
+  const openAbort = new AbortController();
+  const openMock = vi.fn(() => openPending.promise);
+  const opening = hydrateCosts({ store, access: { open: openMock }, signal: openAbort.signal, random: () => 0 });
+  await vi.waitFor(() => expect(openMock).toHaveBeenCalledOnce());
+  openAbort.abort();
+  await opening;
+
+  // Abort that lands right as tasks.task resolves hits the post-task abort check.
+  const afterTaskAbort = new AbortController();
+  await hydrateCosts({
+    store,
+    access: access(async () => {
+      Promise.resolve().then(() => Promise.resolve().then(() => afterTaskAbort.abort()));
+      return null;
+    }),
+    signal: afterTaskAbort.signal,
+    random: () => 0,
+  });
+
+  // Abort that lands right as sessions.readUsage resolves hits the post-SDK-usage abort check.
+  const sdkRow = add('sdk-abort', 'factory_managed');
+  const afterSdkAbort = new AbortController();
+  await hydrateCosts({
+    store,
+    access: access(
+      async () => null,
+      async () => {
+        Promise.resolve().then(() => Promise.resolve().then(() => afterSdkAbort.abort()));
+        return { aiCredits: 1, premiumRequests: null };
+      },
+    ),
+    signal: afterSdkAbort.signal,
+    random: () => 0,
+  });
+  expect(store.costCheckpoints(runId).some((c) => c.runSessionId === sdkRow.id)).toBe(false);
 });

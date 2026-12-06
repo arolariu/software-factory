@@ -214,16 +214,15 @@
     } finally {
       if (aiRequestId === requestId) {
         aiBusy = false;
-        if (aiRequestController === requestController) aiRequestController = null;
+        aiRequestController = null;
       }
     }
   }
 
-  function undoAiEdit() {
-    if (!previousDraft) return;
-    newTitle = previousDraft.title;
-    newBody = previousDraft.body;
-    newLabels = previousDraft.labels;
+  function undoAiEdit(draft: { title: string; body: string; labels: string }) {
+    newTitle = draft.title;
+    newBody = draft.body;
+    newLabels = draft.labels;
     previousDraft = null;
     aiNote = 'Restored your previous draft.';
   }
@@ -397,15 +396,15 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if loader.loading && !loader.data}
+  {:else if !loader.data}
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading issues…</p></div>
-  {:else if loader.data && loader.data.connections.length === 0}
+  {:else if loader.data.connections.length === 0}
     <div class="sheet state-panel">
       <p class="state-heading">No repositories connected</p>
       <p class="muted">Connect a GitHub or Azure DevOps repository in Settings to sync issues and start runs.</p>
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
-  {:else if loader.data}
+  {:else}
     {@const loadedRows = rowsOverride ?? loader.data.rows}
     {@const rows = mergeCreated(loadedRows)}
     {@const notSyncedRepos = loader.data.unsynced}
@@ -464,7 +463,8 @@
                 {/if}
               </button>
               {#if previousDraft}
-                <button type="button" class="quiet-action" onclick={undoAiEdit} disabled={aiBusy || createBusy}>Undo AI edit</button>
+                {@const savedDraft = previousDraft}
+                <button type="button" class="quiet-action" onclick={() => undoAiEdit(savedDraft)} disabled={aiBusy || createBusy}>Undo AI edit</button>
               {/if}
               <span class="ai-hint muted">Structured into Summary, Context, Requirements, and Acceptance criteria.</span>
             </div>
@@ -477,8 +477,8 @@
             <div class="field-head">
               <label for={`${uid}-body`}>Description (Markdown)</label>
               <div class="seg-toggle mini-toggle" role="group" aria-label="Description view">
-                <button type="button" aria-pressed={!bodyPreview} onclick={() => { bodyPreview = false; }}>Write</button>
-                <button type="button" aria-pressed={bodyPreview} onclick={() => { bodyPreview = true; }}>Preview</button>
+                <button type="button" aria-pressed={!bodyPreview} disabled={aiBusy || createBusy || runStartBusy} onclick={() => { bodyPreview = false; }}>Write</button>
+                <button type="button" aria-pressed={bodyPreview} disabled={aiBusy || createBusy || runStartBusy} onclick={() => { bodyPreview = true; }}>Preview</button>
               </div>
             </div>
             {#if bodyPreview}
@@ -503,10 +503,10 @@
             {createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
           </button>
           <button type="submit" value="start" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
-            {runStartBusy ? 'Creating and starting…' : 'Create work item and start agentic run'}
+            Create work item and start agentic run
           </button>
           <button type="submit" value="custom" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
-            {runStartBusy ? 'Creating and starting…' : 'Create work item and start custom agentic run'}
+            Create work item and start custom agentic run
           </button>
           <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }}
             disabled={aiBusy || createBusy || runStartBusy}>Cancel</button>
