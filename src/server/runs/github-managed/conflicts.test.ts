@@ -108,9 +108,24 @@ it('skips a clean pull request and reaches merge without changing its head', asy
     pull.files = [{ path: 'src/client/navigation.ts', previousPath: null }];
     expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
     pull.files = [{ path: 'src/server/templates/invoice.html', previousPath: null },
-      { path: 'fixtures/processing.svg', previousPath: null }];
+      { path: 'fixtures/processing.svg', previousPath: null }, { path: 'templates/invoice.html', previousPath: null },
+      { path: 'test-data/diagram.svg', previousPath: null }];
     expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.files = [{ path: 'src/server/views/dashboard.html', previousPath: null }];
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
     pull.complete = false;
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('changed files');
+    pull.body = screenshots;
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.body = '';
+    pull.files = Array.from({ length: 3_000 }, (_, i) => ({ path: `src/server/file-${i}.ts`, previousPath: null }));
+    pull.changedFiles = 3_000;
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.files[0] = { path: 'src/server/views/dashboard.html', previousPath: null };
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.files[0] = pull.files[1]!;
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('changed files');
+    pull.changedFiles = 3_001;
     expect(await visualEvidenceProblem(ctx(), pull)).toContain('changed files');
   });
 

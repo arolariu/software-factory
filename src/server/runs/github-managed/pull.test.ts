@@ -72,6 +72,30 @@ it('completes the run when its pull request is merged', async () => {
   }
 });
 
+it('holds a merged frontend pull until its evidence is corrected', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  const pull = open();
+  ports.state.issues[0]!.labels = ['frontend'];
+  to('working');
+  Object.assign(pull, { state: 'closed', merged: true });
+  await watchPull(ctx());
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  await watchPull(ctx());
+  expect(store.run(run.id)?.state).toBe('completed');
+});
+
+it('holds an externally merged frontend pull while planning awaits approval', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  const pull = open();
+  ports.state.issues[0]!.labels = ['ux'];
+  to('awaiting_approval');
+  Object.assign(pull, { state: 'closed', merged: true });
+  await watchPull(ctx());
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+});
+
 it('restarts conflict resolution when a ready pull request develops conflicts', async () => {
   const { ctx, run, store, open, to } = fixture();
   const pull = open();

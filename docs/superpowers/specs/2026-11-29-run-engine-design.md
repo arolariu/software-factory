@@ -98,17 +98,23 @@ Every owner operation is a `POST` with a `requestId`, one per click, under the [
 
 Frontend pull-request readiness uses the shared visual-evidence policy on live
 issue labels, PR description and changed files. If evidence is missing or the
-file listing cannot be verified, the run waits in `needs_attention` with an
+file listing cannot be verified and the PR lacks complete evidence, the run
+waits in `needs_attention` with an
 actionable reason; no image text is copied into run activity. The owner can
 correct the PR or labels on GitHub and use Recheck. The worker also polls and
 revalidates automatically, resuming the existing review or conflict-validation
 path when the evidence is valid. Merge checks the evidence again; a completed
 check is not cached across label, description or file changes.
 The factory-managed planner receives the live issue labels as untrusted context.
-File classification includes client-side JavaScript and TypeScript paths while
-excluding server and fixture paths from the UI-file signal.
-For a piece with its own issue, its labels and changed files determine its
-classification rather than applying the parent label to an unrelated piece.
+File classification includes client-side JavaScript and TypeScript and rendered
+view paths while excluding backend-only templates and fixture paths. A piece's
+own labels and changed files are checked, and the live parent labels also apply
+when the piece's title or scope identifies UI work. An unrelated backend piece
+does not inherit the parent label. A merged PR is rechecked before the run is
+completed, including when the owner merged it outside the factory.
+At GitHub's 3,000-file limit, the listing is complete only if the live PR count
+confirms exactly 3,000 distinct paths. A larger or otherwise unverifiable listing
+requires complete evidence or a smaller PR before the run can proceed.
 
 A retry restarts work that failed or stalled, and never repeats what a confirmed effect did; each attempt takes new subjects from its attempt counter (R46). On BYOC, `session` with `runnerId` moves the run to another paired runner (ADR 0019).
 

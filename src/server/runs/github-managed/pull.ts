@@ -21,6 +21,13 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
     store.setPullDraft(run.id, pull.draft);
     return { status: 'open', pull };
   }
+  if (pull?.merged === true && run.state !== 'stopping' && !isTerminal(run.state)) {
+    const problem = await visualEvidenceProblem(ctx, pull);
+    if (problem !== null) {
+      holdVisualEvidence(ctx, problem);
+      return { status: 'settled' };
+    }
+  }
   store.atomic(() => {
     const moved = pull?.merged === true
       ? store.transition(run.id, watchedStates, 'completed', { attentionCode: null, attentionNote: null })

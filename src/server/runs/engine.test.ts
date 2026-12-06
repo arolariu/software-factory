@@ -967,6 +967,25 @@ it('blocks merge on a newly added frontend label and automatically rechecks corr
   expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
 });
 
+it('rechecks an externally merged frontend pull before completing the run', async () => {
+  const { db, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  ports.state.issues[0]!.labels = ['frontend'];
+  Object.assign(pull, { state: 'closed', merged: true });
+
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('completed');
+});
+
 it('merges a ready_for_review pull request through the ledger, guards stale sha, retries refusals, and reconciles uncertain merges', async () => {
   const { db, clock, store, effects, ports, engine, run: factory } = fixture({ githubWatch });
   store.transition(factory.id, ['planning'], 'stopped');
