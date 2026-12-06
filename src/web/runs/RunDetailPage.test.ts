@@ -204,6 +204,95 @@ it('holds conflict re-launch through delayed and failed refreshes and hides conf
   await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeEnabled();
 });
 
+it('replays an unconfirmed conflict request with the same guidance and request id', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
+  };
+  const posts: unknown[] = [];
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      if (posts.length === 1) throw new TypeError('Lost response');
+      if (posts.length === 2) return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 });
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    if (++reads === 2) return new Response(null, { status: 500 });
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByLabelText('Additional context for Copilot (optional)').fill('Keep both changes.');
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await expect.element(page.getByText('The re-launch was not confirmed. Retry the same request before starting another.')).toBeVisible();
+  await expect.element(page.getByLabelText('Additional context for Copilot (optional)')).toBeDisabled();
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]).toEqual(posts[0]);
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(3));
+  expect(posts[2]).toEqual(posts[0]);
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeDisabled();
+});
+
+it('offers recheck for an invalid pull head', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'PULL_HEAD_INVALID', note: 'Invalid head.' },
+    actions: { ...sampleDetail.actions, recheck: ok, retryConflicts: off },
+    pendingItems: [{
+      id: 'conflict-recheck', kind: 'action', type: 'recheck', label: 'Conflict resolution needs attention',
+      detail: 'Invalid head.', pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z',
+      actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  const posts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Recheck' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
+  expect(target.textContent).not.toContain('Re-launch with instructions');
+});
+
+it('allows editing again after a confirmed conflict retry rejection', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 });
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeEnabled();
+});
+
 it('displays the durable premium total without attributing unknown stage costs', async () => {
   const detail: RunDetail = {
     ...sampleDetail,

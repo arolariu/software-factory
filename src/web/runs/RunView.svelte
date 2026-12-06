@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import When from '../format/When.svelte';
-  import { problemCode, requestVersion } from '../portal-read.js';
+  import { PortalReadError, problemCode, requestVersion } from '../portal-read.js';
   import { pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
   import ConflictRecovery from './ConflictRecovery.svelte';
@@ -42,6 +42,7 @@
   let now = $state(Date.now());
   let busy = $state(false);
   let conflictRetrySnapshot = $state<Detail>();
+  let conflictRetryPending = $state<{ requestId: string; guidance: string; uncertain: boolean } | null>(null);
   let notice = $state('');
   let problem = $state('');
   let confirming = $state<Confirmation>();
@@ -116,9 +117,23 @@
   }
 
   function retryConflicts(guidance: string, accepted: () => void) {
-    void send(() => runAction(runId, {
-      requestId: crypto.randomUUID(), action: 'retry_conflicts', ...(guidance ? { guidance } : {}),
-    }, lifetime), 'Re-launching conflict resolution.', () => {
+    const request = conflictRetryPending ?? { requestId: crypto.randomUUID(), guidance, uncertain: false };
+    conflictRetryPending = request;
+    void send(async () => {
+      try {
+        return await runAction(runId, {
+          requestId: request.requestId, action: 'retry_conflicts', ...(request.guidance ? { guidance: request.guidance } : {}),
+        }, lifetime);
+      } catch (error) {
+        if (!request.uncertain && error instanceof PortalReadError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+          conflictRetryPending = null;
+        } else {
+          request.uncertain = true;
+        }
+        throw error;
+      }
+    }, 'Re-launching conflict resolution.', () => {
+      conflictRetryPending = null;
       conflictRetrySnapshot = detail;
       accepted();
     });
@@ -274,7 +289,7 @@
     {/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     {#if notice}<p class="muted" role="status">{notice}</p>{/if}
-    <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} onretry={retryConflicts} />
+    <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} pending={conflictRetryPending !== null} onretry={retryConflicts} />
     {#if detail.plan && !detail.pieces.length}
       {@const plan = detail.plan}
       <div class="part roomy">
@@ -399,7 +414,7 @@
       {:else}
         <div class="buttons">
           {#if actions.retryPlanning.available}<button type="button" disabled={busy} onclick={() => act('retry_planning')}>Retry planning</button>{/if}
-          {#if actions.recheck.available && !(run.state === 'needs_attention' && (detail.attention?.code.startsWith('CONFLICT_') || detail.attention?.code === 'PULL_HEAD_INVALID'))}
+          {#if actions.recheck.available && !(run.state === 'needs_attention' && detail.attention?.code.startsWith('CONFLICT_'))}
             <button type="button" disabled={busy} onclick={() => act('recheck')}>Recheck</button>
           {/if}
           {#if actions.stop.available}

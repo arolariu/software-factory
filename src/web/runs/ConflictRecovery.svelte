@@ -2,9 +2,10 @@
   import type { ApiDto } from '../../shared/api/schemas.js';
 
   type Detail = ApiDto<'runDetail'>;
-  let { detail, busy, onretry }: {
+  let { detail, busy, pending, onretry }: {
     detail: Detail;
     busy: boolean;
+    pending: boolean;
     onretry: (guidance: string, accepted: () => void) => void;
   } = $props();
 
@@ -23,24 +24,25 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!available || busy) return;
+    if ((!available && !pending) || busy) return;
     onretry(guidance.trim(), cancel);
   }
 </script>
 
-{#if available || (detail.conflictAttempts?.length ?? 0) > 0}
+{#if available || pending || (detail.conflictAttempts?.length ?? 0) > 0}
   <section class="conflict-recovery" aria-label="Conflict resolution">
-    {#if available}
+    {#if available || pending}
       <h3>Conflict resolution needs attention</h3>
       <p>{detail.attention?.note || 'Conflict resolution did not finish. You can re-launch it with additional instructions.'}</p>
-      {#if open}
+      {#if open || pending}
+        {#if pending}<p>The re-launch was not confirmed. Retry the same request before starting another.</p>{/if}
         <form onsubmit={submit}>
           <label for={`${uid}-guidance`}>Additional context for Copilot <span>(optional)</span></label>
-          <textarea id={`${uid}-guidance`} rows="2" maxlength="4000" bind:value={guidance} disabled={busy}
+          <textarea id={`${uid}-guidance`} rows="2" maxlength="4000" bind:value={guidance} disabled={busy || pending}
             placeholder="Tell Copilot what to do differently when resolving conflicts…"></textarea>
           <div class="buttons">
             <button type="submit" class="primary" disabled={busy}>Re-launch conflict resolution</button>
-            <button type="button" onclick={cancel} disabled={busy}>Cancel</button>
+            <button type="button" onclick={cancel} disabled={busy || pending}>Cancel</button>
           </div>
         </form>
       {:else}

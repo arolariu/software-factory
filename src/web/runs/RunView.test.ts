@@ -180,6 +180,58 @@ it('holds a re-launch after acceptance until a fresh run read succeeds', async (
   expect(posts).toHaveLength(1);
 });
 
+it('retains the original conflict request after a lost response and failed refresh', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const failed = runDetail({
+    pull: pr(84), attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...settled, retryConflicts: available },
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  let calls = 0;
+  const { posts } = show([failed, new Response(null, { status: 500 }), failed], () => {
+    if (++calls === 1) return Promise.reject(new TypeError('Lost response'));
+    if (calls === 2) return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 });
+    return Response.json({ operationId: 'op-1' }, { status: 202 });
+  });
+  await button('Re-launch with instructions').click();
+  await page.getByLabelText('Additional context for Copilot (optional)').fill('Keep both changes.');
+  await button('Re-launch conflict resolution').click();
+  await expect.element(page.getByText('The re-launch was not confirmed. Retry the same request before starting another.')).toBeVisible();
+  await expect.element(page.getByLabelText('Additional context for Copilot (optional)')).toBeDisabled();
+  await expect.element(button('Cancel')).toBeDisabled();
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]).toEqual(posts[0]);
+  await expect.element(button('Cancel')).toBeDisabled();
+  await button('Re-launch conflict resolution').click();
+  await vi.waitFor(() => expect(posts).toHaveLength(3));
+  expect(posts[2]).toEqual(posts[0]);
+  await expect.element(button('Re-launch with instructions')).toBeEnabled();
+});
+
+it('offers recheck for an invalid pull head', async () => {
+  const invalid = runDetail({
+    pull: pr(84), attention: { code: 'PULL_HEAD_INVALID', note: 'Invalid head.' },
+    actions: { ...settled, recheck: available, retryConflicts: unavailable('NOT_NEEDED') },
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  const { posts } = show([invalid]);
+  await button('Recheck').click();
+  await vi.waitFor(() => expect(posts[0]?.body).toEqual({ requestId: expect.stringMatching(uuid), action: 'recheck' }));
+  expect(target.textContent).not.toContain('Re-launch with instructions');
+});
+
+it('allows editing again after a confirmed conflict retry rejection', async () => {
+  const failed = runDetail({
+    pull: pr(84), attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...settled, retryConflicts: available },
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  show([failed], () => Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 }));
+  await button('Re-launch with instructions').click();
+  await button('Re-launch conflict resolution').click();
+  await expect.element(button('Cancel')).toBeEnabled();
+  await button('Cancel').click();
+  await expect.element(button('Re-launch with instructions')).toBeEnabled();
+});
+
 it.each([
   ['resolving_conflicts', true, true], ['stopping', true, true], ['stopped', true, true],
   ['needs_attention', false, true], ['needs_attention', true, false],
