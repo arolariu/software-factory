@@ -447,6 +447,15 @@ wait_dead() {
   fi
 }
 
+scan_evidence_logs() {
+  local log
+  while IFS= read -r log; do
+    if grep -Eq '[[:xdigit:]]{64}' "$log"; then
+      fail "A smoke log contains a channel-like 64-byte value: $(basename -- "$log")"
+    fi
+  done < <(find "$smoke" -type f -name '*.log' -print)
+}
+
 assert_listener_gone() {
   local port=$1
   [[ $(probe_ps listener-count 0 '' "$port" 2>/dev/null) == 0 ]] ||
@@ -659,6 +668,7 @@ if [[ -n $prior ]]; then
   upgrade_status=complete
 fi
 
+scan_evidence_logs
 uninstall_msi
 finished_at=$(node -e 'process.stdout.write(new Date().toISOString())')
 finished_ms=$(node -e 'process.stdout.write(String(Date.now()))')

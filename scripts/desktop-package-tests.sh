@@ -350,6 +350,14 @@ do
   [[ -e $smoke_script ]] || fail "missing native smoke script $smoke_script"
   bash -n "$smoke_script"
 done
+for smoke_script in \
+  scripts/desktop-smoke-linux.sh \
+  scripts/desktop-smoke-windows.sh \
+  scripts/desktop-smoke-macos.sh
+do
+  grep -Fq 'scan_evidence_logs' "$smoke_script" ||
+    fail "$smoke_script does not scan logs for 64-byte channel values"
+done
 assert_accepts native-smoke-static \
   bash scripts/desktop-package-smoke.sh --static-check
 bash -n scripts/package-desktop-sidecar.sh

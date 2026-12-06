@@ -307,6 +307,15 @@ wait_dead() {
   kill -0 "$pid" 2>/dev/null && fail "$label survived shutdown"
 }
 
+scan_evidence_logs() {
+  local log
+  while IFS= read -r log; do
+    if grep -Eq '[[:xdigit:]]{64}' "$log"; then
+      fail "A smoke log contains a channel-like 64-byte value: $(basename -- "$log")"
+    fi
+  done < <(find "$smoke" -type f -name '*.log' -print)
+}
+
 assert_port_gone() {
   local port=$1
   lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 &&
@@ -494,6 +503,7 @@ if [[ -n $prior ]]; then
   upgrade_status=complete
 fi
 
+scan_evidence_logs
 clear_key_store_entry "$profile"
 clear_key_store_entry "$upgrade_profile" 2>/dev/null || true
 rm -f -- "$app"
