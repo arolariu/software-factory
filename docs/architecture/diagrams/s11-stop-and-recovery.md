@@ -68,6 +68,20 @@ sequenceDiagram
     Owner->>Portal: Recheck, once the evidence can exist
     Portal->>Engine: retry with the target recheck
   end
+  opt An uncertain stop-cleanup effect on a stopped run
+    Engine->>Ledger: reconcile cleanup effect without repeating the write
+    Ledger->>Upstream: read live PR or branch state
+    alt Desired state observed
+      Ledger->>Engine: confirm effect and continue cleanup
+    else Desired state not observed
+      Ledger->>Engine: abandon effect and report the failed cleanup part
+    else Read temporarily unavailable
+      Ledger->>Engine: keep cleanup pending and schedule another read
+    else Access refused
+      Ledger->>Engine: report the failed cleanup part
+    end
+    Note over Engine,Ledger: The run remains stopped throughout
+  end
   Engine->>Adapter: reconcile each non-terminal run, oldest first
   alt GitHub-managed
     Adapter->>Upstream: re-read assignees, tasks, the PR, marked comments and reviews
@@ -100,7 +114,7 @@ Every step is planned: PR #13 built reserve, claim and confirm for `main`'s task
 - **Abandoned.** An effect still unknown after the last recheck keeps an unknown outcome as `abandoned`; the stopped run lists it as "may have been posted" ([M6](m6-effect-ledger-entry.md)).
 - **Restart order.** Migrations, then in-flight effects to uncertain and rechecks, then each run's reconcile, oldest first. Owner requests stored before or during the restart apply only after their run's reconcile, in request order, under their subjects; meanwhile the API keeps storing requests and answering `202`. The [run engine spec](../../superpowers/specs/2026-11-29-run-engine-design.md#restart) lists the seven steps.
 - **Per runtime.** GitHub-managed work went on during the outage and is read back. A factory-managed local session ended with the factory process (ADR 0013's spike confirms), so its run needs attention and Retry starts a new session. BYOC sessions went on, with events kept in the runner's outbox; a lease without `hello` lapses 3 minutes after the restart and then follows ADR 0019's lapse window.
-- The comment in part (2) stands for any effect kind; its evidence differs by kind ([run engine spec](../../superpowers/specs/2026-11-29-run-engine-design.md#the-effect-ledger)).
+- The comment in part (2) illustrates ordinary effects; evidence differs by kind. Stop-cleanup effects use the separate live-state reconciliation shown above, never the ordinary retry or `needs_recovery` path ([run engine spec](../../superpowers/specs/2026-11-29-run-engine-design.md#the-effect-ledger)).
 
 ## Sources
 

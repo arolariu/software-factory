@@ -63,6 +63,16 @@ it('cancels a selected disposition without confirming and restores focus', async
   expect(document.activeElement).toBe(trigger);
 });
 
+it('does not submit a pull disposition when no option is selected', async () => {
+  const onconfirm = vi.fn();
+  instance = mount(StopDialog, { target, props: { open: true, onconfirm } });
+  const dialog = page.getByRole('dialog', { name: 'Stop this run?' });
+  await expect.element(dialog.getByRole('button', { name: 'Stop run' })).toBeDisabled();
+  dialog.element().querySelector('form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+  await expect.element(dialog).toBeVisible();
+  expect(onconfirm).not.toHaveBeenCalled();
+});
+
 it('allows a no-pull stop without a disposition', async () => {
   const onconfirm = vi.fn();
   instance = mount(StopDialog, { target, props: { open: true, hasPull: false, onconfirm } });
@@ -72,6 +82,33 @@ it('allows a no-pull stop without a disposition', async () => {
   await dialog.getByRole('button', { name: 'Stop run' }).click();
   expect(onconfirm).toHaveBeenCalledExactlyOnceWith(null);
   expect(document.activeElement).toBe(trigger);
+});
+
+it('wraps focus between the buttons when there is no pull request', async () => {
+  const onconfirm = vi.fn();
+  instance = mount(StopDialog, { target, props: { open: true, hasPull: false, onconfirm } });
+  const dialog = page.getByRole('dialog', { name: 'Stop this run?' });
+  const cancel = dialog.getByRole('button', { name: 'Cancel' });
+  const confirm = dialog.getByRole('button', { name: 'Stop run' });
+  await expect.element(cancel).toHaveFocus();
+  await userEvent.tab({ shift: true });
+  await expect.element(confirm).toHaveFocus();
+  await userEvent.tab();
+  await expect.element(cancel).toHaveFocus();
+  await cancel.click();
+  expect(onconfirm).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(trigger);
+});
+
+it('closes safely if the stop control is removed while the dialog is open', async () => {
+  const onconfirm = vi.fn();
+  instance = mount(StopDialog, { target, props: { open: true, onconfirm } });
+  const dialog = page.getByRole('dialog', { name: 'Stop this run?' });
+  await dialog.getByRole('radio', { name: /Close only/ }).click();
+  trigger.remove();
+  await dialog.getByRole('button', { name: 'Stop run' }).click();
+  expect(onconfirm).toHaveBeenCalledExactlyOnceWith('close');
+  await expect.element(dialog).not.toBeInTheDocument();
 });
 
 it('explains how a bulk disposition applies to runs with and without a pull', async () => {
