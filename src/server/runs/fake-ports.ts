@@ -400,6 +400,7 @@ export function seedRun(db: SQLite.Database, store: RunStore, patch: Partial<New
     workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'high' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
     ...patch,
   };
   db.prepare('INSERT OR IGNORE INTO users (id) VALUES (?)').run(run.requesterId);

@@ -29,6 +29,19 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
   }
 });
 
+it('upgrades existing sessions without inventing model provenance', () => {
+  const db = migrated();
+  try {
+    db.exec('DROP TABLE run_cost_checkpoints; DROP INDEX run_session_run_identity');
+    db.exec('ALTER TABLE run_sessions DROP COLUMN model_source');
+    db.pragma('user_version = 20');
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
+    const column = db.prepare("SELECT name FROM pragma_table_info('run_sessions') WHERE name = 'model_source'").get();
+    expect(column).toEqual({ name: 'model_source' });
+  } finally { db.close(); }
+});
+
 it('upgrades a foundation database without losing existing connection IDs or rows', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factory-upgrade-'));
   const db = openDatabase(join(directory, 'data.sqlite'));
@@ -73,7 +86,7 @@ it('creates the capability store tables and keeps versions immutable', () => {
   const db = migrated();
   try {
     expect(() => migrate(db)).not.toThrow();
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("INSERT INTO skills VALUES ('s','alpha','owner',NULL,1)");
     db.exec(`INSERT INTO skill_versions VALUES ('s',1,'${'a'.repeat(64)}','d',0,'owner',NULL,NULL,1)`);
@@ -85,6 +98,25 @@ it('creates the capability store tables and keeps versions immutable', () => {
     db.exec("INSERT INTO mcp_server_versions VALUES ('m',1,'http','{}',30000,'https://mcp.example','[]','owner',NULL,NULL,1)");
     expect(() => db.exec('UPDATE mcp_server_versions SET timeout_ms=2000')).toThrow('server versions are immutable');
     expect(() => db.exec("INSERT INTO mcp_servers VALUES ('n','DOCS','owner',NULL,1)")).toThrow(/UNIQUE/);
+  } finally {
+    db.close();
+  }
+});
+
+it('migration 22 creates runs-owned cost checkpoints and their read index', () => {
+  const db = migrated();
+  try {
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.prepare<[], { name: string }>(
+      "SELECT name FROM sqlite_schema WHERE name IN ('run_session_run_identity','run_cost_checkpoints_by_run') ORDER BY name",
+    ).all()).toEqual([{ name: 'run_cost_checkpoints_by_run' }, { name: 'run_session_run_identity' }]);
+    expect(db.prepare<[string], { name: string }>(
+      'SELECT name FROM pragma_table_info(?) ORDER BY cid',
+    ).all('run_cost_checkpoints').map(({ name }) => name)).toEqual([
+      'run_id', 'stage', 'run_session_id', 'source', 'source_id', 'ai_credits', 'premium_requests',
+      'source_ai_credits', 'source_premium_requests', 'observation_marker', 'created_at', 'updated_at',
+    ]);
   } finally {
     db.close();
   }
@@ -125,7 +157,7 @@ it('migration 11 adds team runs', () => {
   try {
     db.pragma('foreign_keys = ON');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='team_run_repositories'").all()).toEqual([]);
     db.exec(`
@@ -176,6 +208,41 @@ it('migration 11 adds team runs', () => {
   }
 });
 
+it('migration 20 adds nullable merger columns without rewriting existing rows', () => {
+  const db = new SQLite(':memory:');
+  try {
+    db.pragma('foreign_keys = ON');
+    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
+      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip',
+      '20261204204000-runs-conflict-stage', '20261205183600-runs-pull-draft', '20261205210000-runs-conflict-check-evidence',
+      '20261205220000-runs-copilot-api-review', '20261204184200-runs-custom-instructions'];
+    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
+    db.exec(`
+      INSERT INTO users VALUES ('u1');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('r1','github','github.com','1','2','https://github.com/org/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+      INSERT INTO run_defaults (user_id,planner_model,updated_at) VALUES ('u1','gpt-5',1);
+      INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+        repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+        parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+        state,next_poll_at,created_at,updated_at)
+        VALUES ('run-1','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','7',7,'Test',
+        'https://github.com/org/repo/issues/7','github_managed','gpt-5','auto','auto',0,'working',1,1,1);
+    `);
+    migrate(db);
+    expect(db.prepare('SELECT merger_model FROM run_defaults WHERE user_id=?').get('u1')).toEqual({ merger_model: null });
+    expect(db.prepare('SELECT merger_model FROM runs WHERE id=?').get('run-1')).toEqual({ merger_model: null });
+    expect(() => db.prepare("UPDATE runs SET merger_model='' WHERE id='run-1'").run()).toThrow('CHECK');
+    expect(() => db.prepare("UPDATE run_defaults SET merger_model=? WHERE user_id='u1'").run('x'.repeat(129)))
+      .toThrow('CHECK');
+  } finally {
+    db.close();
+  }
+});
+
 it('migration 11 turns team runs on for an instance that already saved its settings', () => {
   const db = new SQLite(':memory:');
   try {
@@ -184,7 +251,7 @@ it('migration 11 turns team runs on for an instance that already saved its setti
     migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
     db.exec('INSERT INTO management_settings VALUES (1,4,0)');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
     expect(db.prepare('SELECT version,repository_enabled,team_runs FROM management_settings').get())
       .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all' });
   } finally {
@@ -216,7 +283,7 @@ it('migration 13 allows merge_pull effects while preserving existing run_effects
         VALUES ('eff-1','run-1',NULL,'mark_ready','ready:33','confirmed','ready',1,1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec(`INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
       VALUES ('eff-2','run-1',NULL,'merge_pull','merge:33:abc','confirmed','merged',1,1,2,2)`);
@@ -257,7 +324,7 @@ it('migration 14 adds skipped piece state and retry_guidance while preserving re
         VALUES ('run-1','p1',1,'abc','s1','failed',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("UPDATE run_pieces SET state='skipped', blocker=NULL, retry_guidance='Skip signing' WHERE run_id='run-1' AND piece_id='p1'");
@@ -303,7 +370,7 @@ it('migration 15 adds the conflict stage without changing existing run data or e
         'https://github.com/org/repo/pull/34','def','ready_for_review',1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(18);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
     expect(db.prepare("SELECT state FROM runs WHERE id='run-1'").get()).toEqual({ state: 'resolving_conflicts' });
     expect(db.prepare("SELECT id,kind FROM run_effects WHERE run_id='run-1'").all())
       .toEqual([{ id: 'eff-1', kind: 'merge_pull' }]);
@@ -402,7 +469,7 @@ it('migration 18 persists Copilot API review state and permits review request ef
         VALUES ('run-1','p1',1,'abc','s1','posted',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(18);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
     db.exec(`UPDATE run_review_rounds SET api_review_status='completed',api_review_head_sha='abc',
       api_review_provider_ref='RR_1',api_review_requested_at=2,api_review_completed_at=3,api_review_finding_count=2
       WHERE run_id='run-1' AND piece_id='p1' AND attempt=1;
@@ -415,5 +482,53 @@ it('migration 18 persists Copilot API review state and permits review request ef
     });
   } finally {
     db.close();
+  }
+});
+
+it('handles foreign_keys disabled, already-applied version jumps, and rejects foreign key violations', () => {
+  // 1. Running migrate with foreign_keys OFF leaves it OFF
+  const noFk = new SQLite(':memory:');
+  try {
+    noFk.pragma('foreign_keys = OFF');
+    migrate(noFk, [{ version: 1, sql: 'CREATE TABLE t (id INTEGER PRIMARY KEY)' }]);
+    expect(noFk.pragma('foreign_keys', { simple: true })).toBe(0);
+    expect(noFk.pragma('user_version', { simple: true })).toBe(1);
+  } finally {
+    noFk.close();
+  }
+
+  // 2. Concurrent migration advancing user_version before BEGIN IMMEDIATE causes apply() to skip cleanly
+  const skipped = new SQLite(':memory:');
+  try {
+    let reads = 0;
+    const racingStep = {
+      get version() {
+        reads += 1;
+        if (reads > 1) skipped.pragma('user_version = 1');
+        return 1;
+      },
+      sql: 'CREATE TABLE should_not_exist (id INTEGER PRIMARY KEY);',
+    };
+    migrate(skipped, [racingStep]);
+    expect(skipped.pragma('user_version', { simple: true })).toBe(1);
+    expect(skipped.prepare("SELECT name FROM sqlite_schema WHERE name='should_not_exist'").get()).toBeUndefined();
+  } finally {
+    skipped.close();
+  }
+
+  // 3. A migration introducing dangling foreign keys fails the foreign_key_check
+  const brokenFk = new SQLite(':memory:');
+  try {
+    brokenFk.pragma('foreign_keys = ON');
+    expect(() => migrate(brokenFk, [
+      {
+        version: 1,
+        sql: `CREATE TABLE parent (id INTEGER PRIMARY KEY);
+              CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parent(id));
+              INSERT INTO child VALUES (1, 999);`,
+      },
+    ])).toThrow('Migration violated foreign key constraints.');
+  } finally {
+    brokenFk.close();
   }
 });

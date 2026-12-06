@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runCli, startServer, verifyContainerData } from './main.js';
 import { openDatabase } from './persistence/open.js';
 import { createSetupStore } from './management/setup.js';
+import * as ownerRebind from './management/owner-rebind.js';
 
 let root: string;
 let dataDir: string;
@@ -36,7 +37,7 @@ it('migrates before listening and releases the database on shutdown', async () =
   await expect(fetch(`${server.address}/healthz`)).rejects.toThrow();
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(22);
   } finally {
     db.close();
   }
@@ -53,7 +54,7 @@ it('rejects an invalid port, a file data location, and an ephemeral container lo
 
 it('refuses a version marker with a missing schema before binding a port', async () => {
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  db.pragma('user_version = 19');
+  db.pragma('user_version = 22');
   db.close();
   await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('required schema objects');
 });
@@ -242,6 +243,24 @@ it.each(['', ' ', '0', '3e3', '0xbb8', ' 3000 '])('rejects CLI PORT=%j rather th
   }
 });
 
+it.each([
+  { FACTORY_REPOSITORY_AUTO_SYNC: 'sometimes' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '0' },
+])('rejects invalid automatic repository Sync policy at startup: %j', async (configuration) => {
+  const previous = process.exitCode;
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect(await runCli({
+      FACTORY_DATA_DIR: dataDir, PORT: await unusedPort(), ...configuration,
+    }, [], artifactDir)).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    expect(report).toHaveBeenCalled();
+  } finally {
+    process.exitCode = previous;
+    report.mockRestore();
+  }
+});
+
 it('loads the mounted identity config at startup and publishes only configured host metadata', async () => {
   const configFile = join(root, 'identity.json');
   const keyFile = join(root, 'identity-key');
@@ -347,7 +366,7 @@ it('backs up both factory.sqlite and credentials.sqlite before applying pending 
 
   const backups = readdirSync(join(dataDir, 'backups'));
   expect(backups).toHaveLength(1);
-  expect(backups[0]).toMatch(/^pre-migration-v12-to-v19-/);
+  expect(backups[0]).toMatch(/^pre-migration-v12-to-v22-/);
   const backupDir = join(dataDir, 'backups', backups[0]!);
   expect(existsSync(join(backupDir, 'factory.sqlite'))).toBe(true);
   expect(existsSync(join(backupDir, 'credentials.sqlite'))).toBe(true);
@@ -356,5 +375,78 @@ it('backs up both factory.sqlite and credentials.sqlite before applying pending 
     expect(backedUp.pragma('user_version', { simple: true })).toBe(12);
   } finally {
     backedUp.close();
+  }
+});
+
+it('rejects non-file index.html assets, container port 0 / mount verification, and backs up without a vault file', async () => {
+  // index.html as a directory triggers readAssets invalid compiled asset path check
+  rmSync(join(artifactDir, 'web', 'index.html'));
+  mkdirSync(join(artifactDir, 'web', 'index.html'));
+  await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('compiled portal assets');
+  rmdirSync(join(artifactDir, 'web', 'index.html'));
+  writeFileSync(join(artifactDir, 'web', 'index.html'), '<main>Portal</main>');
+
+  // Container mode rejects port 0 and verifies /proc/self/mountinfo on port >= 1
+  await expect(startServer({ dataDir, artifactDir, port: 0, container: true })).rejects.toThrow('PORT');
+  await expect(startServer({ dataDir, artifactDir, port: 3000, container: true })).rejects.toThrow();
+
+  // Pre-migration backup succeeds when credentials.sqlite does not exist
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const { migrate } = await import('./persistence/migrations.js');
+  const db = openDatabase(join(dataDir, 'factory.sqlite'));
+  migrate(db, [{
+    version: 1,
+    sql: readFileSync(new URL('./persistence/001-foundation.sql', import.meta.url), 'utf8'),
+  }]);
+  db.close();
+  const server = await startServer({ dataDir, artifactDir, port: 0 });
+  await server.close();
+  const backups = readdirSync(join(dataDir, 'backups'));
+  expect(backups).toHaveLength(1);
+  expect(existsSync(join(dataDir, 'backups', backups[0]!, 'factory.sqlite'))).toBe(true);
+  expect(existsSync(join(dataDir, 'backups', backups[0]!, 'credentials.sqlite'))).toBe(false);
+});
+
+it('handles CLI container defaults, rebind-github-app command, and shutdown deadline exit', async () => {
+  const previous = process.exitCode;
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const rebindSpy = vi.spyOn(ownerRebind, 'rebindManagedOwner').mockResolvedValueOnce(undefined);
+  try {
+    // --container with default dataDir and empty publicOrigin fails cleanly
+    expect(await runCli({}, ['node', 'factory', '--container'], artifactDir)).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+
+    // rebind-github-app command runs rebindManagedOwner and logs guidance
+    process.exitCode = 0;
+    expect(await runCli({
+      FACTORY_DATA_DIR: dataDir,
+      FACTORY_PUBLIC_ORIGIN: 'https://factory.example',
+      FACTORY_GITHUB_REBIND_CLIENT_ID: 'replacement-client',
+    }, ['node', 'factory', 'rebind-github-app'], artifactDir)).toBeUndefined();
+    expect(rebindSpy).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Owner verified'));
+  } finally {
+    rebindSpy.mockRestore();
+    log.mockRestore();
+    report.mockRestore();
+    process.exitCode = previous;
+  }
+
+  // Shutdown deadline triggers process.exit(1) if server.close stalls past 8 seconds
+  const port = await unusedPort();
+  const server = await runCli({ FACTORY_DATA_DIR: dataDir, PORT: port }, [], artifactDir);
+  if (!server) throw new Error('Expected CLI server');
+  vi.useFakeTimers();
+  const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+  try {
+    const closing = server.close();
+    vi.advanceTimersByTime(8_000);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    vi.useRealTimers();
+    await closing;
+  } finally {
+    exitSpy.mockRestore();
+    vi.useRealTimers();
   }
 });

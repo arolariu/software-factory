@@ -21,8 +21,10 @@ import {
   type PullInfo, type RunAccess, type RunPorts, type RunRecord, type RunState, type SessionRecord, type WorkMode,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
-import { pickUsage } from './usage.js';
 import { verifiedSessionUrl } from './session-url.js';
+import { captureCost, costObservationMarker } from './costs.js';
+import { costTaskTakenUp } from './github-managed/copilot-sessions.js';
+import { pickUsage } from './usage.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -259,7 +261,12 @@ export function createRunEngine(deps: {
   async function stop(ctx: PhaseContext) {
     const { run, ports } = ctx;
     for (const session of store.sessions(run.id).filter(({ active }) => active)) {
+      const observationMarker = costObservationMarker(store, run.id, ctx.now());
       const task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
+      const measured = task ? pickUsage(task.usage, null) : null;
+      if (task && measured && (session.workMode !== 'github_managed' || costTaskTakenUp(store, session, task))) {
+        captureCost(store, session, measured.source, task.id, measured.usage, observationMarker);
+      }
       if (task && busyTasks.has(task.state)) continue;
       const remediation = remediationRound(run, session);
       if (!remediation) {
@@ -267,7 +274,6 @@ export function createRunEngine(deps: {
         continue;
       }
       const { piece, round } = remediation;
-      const measured = task ? pickUsage(task.usage, null) : null;
       if (task) store.updateSession(session.id, {
         providerState: task.state, observedAt: ctx.now(),
         sessionUrl: verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url }),

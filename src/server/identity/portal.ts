@@ -13,7 +13,9 @@ import { createOAuthTransport } from './oauth.js';
 import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
-import { createRepositoryService } from '../repositories/sync.js';
+import {
+  createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
+} from '../repositories/sync.js';
 import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from './copilot-catalog.js';
 import { createWorkItemDrafter, type WorkItemDrafter } from './work-item-draft.js';
@@ -53,7 +55,7 @@ export function openIdentityPortal(db: SQLite.Database, dataDir: string, files: 
 
 export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<typeof parseIdentityConfig>,
   vault: CredentialVault, cursorKey: Buffer, fetcher = fetch, inspectCopilot?: CatalogInspection, launch?: LaunchOptions,
-  runs?: RunsOptions, draftWorkItem?: WorkItemDrafter) {
+  runs?: RunsOptions, automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy, draftWorkItem?: WorkItemDrafter) {
   const workerSignal = new AsyncLocalStorage<AbortSignal>();
   const request: typeof fetch = (input, options) => {
     const worker = workerSignal.getStore();
@@ -78,7 +80,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }
 
   const repositories = createRepositoryService({
-    db, cursorKey,
+    db, cursorKey, automaticSync,
     access: {
       resolve: identity.repositoryContext, readGrant: identity.readGrant, deny: identity.markConnectionDenied,
       recordVerification: identity.markConnectionVerified, verify: verifyConnection,
@@ -128,9 +130,12 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   let running: Promise<void> | undefined;
   let launching: Promise<void> | undefined;
   let advancing: Promise<void> | undefined;
+  let hydrating: Promise<void> | undefined;
+  let hydrationTimer: ReturnType<typeof setImmediate> | undefined;
   const worker = new AbortController();
   const stop = () => {
     clearInterval(timer);
+    if (hydrationTimer) clearImmediate(hydrationTimer);
     worker.abort();
   };
   const unavailable = () => { throw new ApiFailure('TEMPORARILY_UNAVAILABLE'); };
@@ -350,9 +355,19 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   return {
     portal, identity, transport,
     start() {
+      if (timer || worker.signal.aborted) return;
       repositories.recoverInterrupted();
       launcher?.recoverInterrupted();
       teamRuns?.recoverInterrupted();
+      if (teamRuns) {
+        hydrationTimer = setImmediate(() => {
+          hydrationTimer = undefined;
+          if (worker.signal.aborted) return;
+          hydrating = teamRuns.hydrateCosts(worker.signal, (signal, work) => workerSignal.run(signal, work))
+            .catch(() => { console.error('Cost hydration failed.', { code: 'HYDRATION_FAILED' }); })
+            .finally(() => { hydrating = undefined; });
+        }).unref();
+      }
       timer = setInterval(() => {
         if (launcher && !launching) {
           launching = workerSignal.run(worker.signal, () => launcher.runNext(worker.signal))
@@ -373,7 +388,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     stop,
     async close() {
       stop();
-      await Promise.all([running, launching, advancing]);
+      await Promise.all([running, launching, advancing, hydrating]);
       cursorKey.fill(0);
       vault.close();
     },

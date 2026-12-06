@@ -1,6 +1,9 @@
 import SQLite from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Value from 'typebox/value';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
@@ -9,10 +12,17 @@ import { createCursorCodec } from '../repositories/cursors.js';
 import { pieceNotes } from './github-managed/pieces.js';
 import { gateNotes } from './pull-checks.js';
 import { createRunReads } from './reads.js';
-import type { Plan, SessionRecord } from './types.js';
+import { captureCost } from './costs.js';
+import { hydrateCosts } from './hydrate-costs.js';
+import type { Plan, RunAccess, SessionRecord } from './types.js';
 
 const databases: SQLite.Database[] = [];
-afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+const directories: string[] = [];
+afterEach(() => {
+  for (const db of databases.splice(0)) if (db.open) db.close();
+  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
+});
 
 const alice = { id: 'alice' };
 const cursorKey = new Uint8Array(32).fill(3);
@@ -31,6 +41,7 @@ const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   title: `Issue ${issue}`, issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'factory_managed',
   planner: { model: 'claude-opus-4', reasoningEffort: 'medium' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
   reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+  merger: { model: 'gpt-5', reasoningEffort: null },
   ...patch,
 });
 const bob = { requesterId: 'bob', connectionId: 'bob-conn', identityId: 'bob-identity', requesterLogin: 'bob', requesterGithubId: '15' };
@@ -40,8 +51,8 @@ const emptyStatistics = {
   repositories: [], unchecked: [], weekly: [],
 };
 
-function fixture() {
-  const db = new SQLite(':memory:');
+function fixture(file = ':memory:') {
+  const db = new SQLite(file);
   databases.push(db);
   db.pragma('foreign_keys=ON');
   migrate(db);
@@ -66,7 +77,7 @@ function fixture() {
     clock.now = at;
     return store.createRun(newRun(issue, patch));
   };
-  return { clock, store, grants, reads, create };
+  return { db, clock, store, grants, reads, create };
 }
 
 const session = (runId: string, pieceId: string | null, role: 'planner' | 'implementer' | 'reviewer', sessionId: string): NewSession => ({
@@ -418,6 +429,7 @@ it('reports unmeasured sessions instead of zero credits', () => {
     run: { usage: { measured: null, unmeasuredSessions: 1 } }, sessions: [{ usage: null }],
   });
   store.updateSession(planner.id, { active: false, usageSource: 'tasks_api', usage: { aiCredits: 2.5, premiumRequests: null } });
+  captureCost(store, planner, 'tasks_api', 'planner-1', { aiCredits: 2.5, premiumRequests: null }, 1_000);
   store.addSession(session(runId, null, 'planner', 'planner-2'));
   const detail = reads.detail(alice, runId);
   expect(detail.run.usage).toEqual({ measured: 2.5, unmeasuredSessions: 1 });
@@ -426,8 +438,10 @@ it('reports unmeasured sessions instead of zero credits', () => {
   // A session measured only in premium requests has no credits to add, so it counts as unmeasured.
   const premium = store.sessions(runId)[1] as SessionRecord;
   store.updateSession(premium.id, { active: false, usageSource: 'sdk', usage: { aiCredits: null, premiumRequests: 3 } });
+  captureCost(store, premium, 'sdk', 'planner-2', { aiCredits: null, premiumRequests: 3 }, 1_001);
   const third = store.addSession(session(runId, null, 'planner', 'planner-3'));
   store.updateSession(third.id, { usageSource: 'sdk', usage: { aiCredits: 0.5, premiumRequests: 1 } });
+  captureCost(store, third, 'sdk', 'planner-3', { aiCredits: 0.5, premiumRequests: 1 }, 1_002);
   expect(reads.detail(alice, runId).run.usage).toEqual({ measured: 3, unmeasuredSessions: 1 });
 });
 
@@ -647,6 +661,7 @@ it('counts merged pieces as delivered PRs', () => {
   store.transition(done, ['working'], 'completed');
   const measured = store.addSession(session(done, 'p1', 'implementer', 'implementer-1'));
   store.updateSession(measured.id, { active: false, usageSource: 'sdk', usage: { aiCredits: 1.5, premiumRequests: 2 } });
+  captureCost(store, measured, 'sdk', 'implementer-1', { aiCredits: 1.5, premiumRequests: 2 }, 1_000);
   store.addSession(session(done, 'p2', 'implementer', 'implementer-2'));
 
   const active = create(42, 2_000);
@@ -735,10 +750,12 @@ it("counts a Copilot task's usage once across the rows that share it", () => {
   store.updateSession(first.id, {
     active: false, observedAt: 2_000, usageSource: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: null },
   });
+  captureCost(store, first, 'tasks_api', 'task-1', { aiCredits: 1.5, premiumRequests: null }, 1_000);
   const second = store.addSession({ ...session(runId, 'p1', 'implementer', 'task-1'), workMode: 'github_managed' });
   store.updateSession(second.id, {
     active: false, observedAt: 3_000, usageSource: 'tasks_api', usage: { aiCredits: 2.5, premiumRequests: null },
   });
+  captureCost(store, second, 'tasks_api', 'task-1', { aiCredits: 2.5, premiumRequests: null }, 1_001);
   // A reserved row without a task yet is not counted as unmeasured.
   store.addSession({
     runId, pieceId: 'p1', role: 'reviewer', workMode: 'github_managed', model: 'auto', reasoningEffort: null,
@@ -762,4 +779,168 @@ it('counts a completed GitHub-managed run as a delivered pull request', () => {
   store.transition(active, ['planning'], 'ready_for_review');
 
   expect(reads.statistics(alice)).toMatchObject({ active: 1, completed: 1, deliveredPrs: 1 });
+});
+
+it('projects stage costs across SQLite reconstruction and repeated hydration', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const directory = mkdtempSync(join(tmpdir(), 'run-costs-'));
+  directories.push(directory);
+  const file = join(directory, 'runs.sqlite');
+  const { db, clock, store, reads, create } = fixture(file);
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  working(store, runId);
+  const planner = store.addSession({ ...session(runId, null, 'planner', 'shared'), workMode: 'github_managed' });
+  captureCost(store, planner, 'tasks_api', 'shared', { aiCredits: 2, premiumRequests: 1 }, 1_001);
+  store.updateSession(planner.id, { active: false });
+  clock.now = 1_100;
+  const implementer = store.addSession({ ...session(runId, 'p1', 'implementer', 'shared'), workMode: 'github_managed' });
+  captureCost(store, implementer, 'tasks_api', 'shared', { aiCredits: 5, premiumRequests: 2 }, 1_101);
+  store.updateSession(implementer.id, { active: false });
+  expect(reads.detail(alice, runId).run.usage).toEqual({ measured: 5, unmeasuredSessions: 0 });
+  db.close();
+
+  const reopened = new SQLite(file);
+  databases.push(reopened);
+  reopened.pragma('foreign_keys=ON');
+  const restartedStore = createRunStore(reopened, () => clock.now);
+  const restartedReads = createRunReads({
+    store: restartedStore, effects: createRunEffects(reopened, () => clock.now),
+    access: () => 'valid', cursorKey, now: () => clock.now,
+  });
+
+  async function checkHistoricalAndSwitchedSources() {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const directory = mkdtempSync(join(tmpdir(), 'run-costs-'));
+    directories.push(directory);
+    const file = join(directory, 'runs.sqlite');
+    const { db, clock, store, create } = fixture(file);
+    const historical = create(41, 1_000);
+    const old = store.addSession(session(historical, null, 'planner', 'old'));
+    store.updateSession(old.id, { usageSource: 'sdk', usage: { aiCredits: 1.5, premiumRequests: 1 }, active: false });
+
+    const reused = create(42, 2_000, { workMode: 'github_managed' });
+    working(store, reused);
+    const first = store.addSession({ ...session(reused, null, 'planner', 'shared'), workMode: 'github_managed' });
+    store.updateSession(first.id, { active: false });
+    clock.now = 2_100;
+    const second = store.addSession({ ...session(reused, 'p1', 'implementer', 'shared'), workMode: 'github_managed' });
+    captureCost(store, second, 'tasks_api', 'shared', { aiCredits: 4, premiumRequests: 2 }, 2_101);
+    store.updateSession(second.id, { active: false });
+
+    const switched = create(43, 3_000, { workMode: 'github_managed' });
+    const current = store.addSession({ ...session(switched, null, 'planner', 'task-a'), workMode: 'github_managed' });
+    captureCost(store, current, 'tasks_api', 'task-a', { aiCredits: 3, premiumRequests: null }, 3_001);
+    store.updateSession(current.id, { sessionId: 'task-b', usageSource: null, usage: null });
+    db.close();
+
+    const reopen = () => {
+      const connection = new SQLite(file);
+      databases.push(connection);
+      connection.pragma('foreign_keys=ON');
+      const restored = createRunStore(connection, () => clock.now);
+      const reads = createRunReads({ store: restored, effects: createRunEffects(connection, () => clock.now),
+        access: () => 'valid', cursorKey, now: () => clock.now });
+      return { connection, restored, reads };
+    };
+    const snapshot = (reads: ReturnType<typeof createRunReads>) => {
+      const details = [historical, reused, switched].map((id) => reads.detail(alice, id));
+      const list = reads.list(alice, 'conn', { state: 'active' }).items;
+      const overview = reads.overview(alice).runs;
+      for (const detail of details) {
+        expect(list.find((row) => row.runId === detail.run.runId)?.usage).toEqual(detail.run.usage);
+        expect(overview.find((row) => row.runId === detail.run.runId)?.usage).toMatchObject(detail.run.usage);
+      }
+      return details;
+    };
+    const reopened = reopen();
+    const before = snapshot(reopened.reads);
+    expect(before[0]?.run.usage).toEqual({ measured: 1.5, unmeasuredSessions: 0 });
+    expect(before[0]?.costs).toEqual([expect.objectContaining({ aiCredits: 1.5, source: 'sdk' })]);
+    expect(before[1]?.run.usage).toEqual({ measured: 4, unmeasuredSessions: 2 });
+    expect(before[1]?.costs?.map((row) => row.aiCredits)).toEqual([null, null]);
+    expect(before[1]?.costTotals).toEqual({ aiCredits: 4, premiumRequests: 2, unmeasuredSessions: 2 });
+    expect(before[2]?.run.usage).toEqual({ measured: 3, unmeasuredSessions: 1 });
+    expect(before[2]?.costs?.map((row) => row.aiCredits)).toEqual([3, null]);
+    expect(reopened.reads.overview(alice).summary.credits).toEqual({
+      measured: 8.5, unmeasuredSessions: 3, premiumRequests: 3,
+    });
+    const unavailable: RunAccess = { open: async () => { throw new Error('unavailable'); } };
+    for (let i = 0; i < 2; i++) {
+      await hydrateCosts({ store: reopened.restored, access: unavailable, signal: new AbortController().signal });
+      expect(snapshot(reopened.reads)).toEqual(before);
+    }
+    reopened.connection.close();
+    expect(snapshot(reopen().reads)).toEqual(before);
+  }
+  expect(restartedReads.detail(alice, runId).run.usage).toEqual({ measured: 5, unmeasuredSessions: 0 });
+  clock.now = 1_200;
+  const reviewer = restartedStore.addSession(session(runId, 'p1', 'reviewer', 'review-task'));
+  captureCost(restartedStore, reviewer, 'sdk', 'review-task', { aiCredits: 1, premiumRequests: null }, 1_201);
+  restartedStore.updateSession(reviewer.id, { active: false });
+  restartedStore.addSession({ ...session(runId, null, 'planner', 'unavailable'), role: 'resolver' });
+
+  const projection = () => ({
+    detail: restartedReads.detail(alice, runId),
+    list: restartedReads.list(alice, 'conn', { state: 'active' }),
+    overview: restartedReads.overview(alice),
+  });
+  const before = projection();
+  expect(Value.Check(ApiSchemas.runDetail, before.detail)).toBe(true);
+  expect(before.detail.run.usage).toEqual({ measured: 6, unmeasuredSessions: 1 });
+  expect(before.detail.costs).toEqual([
+    expect.objectContaining({ role: 'planner', aiCredits: 2 }),
+    expect.objectContaining({ role: 'implementer', aiCredits: 3 }),
+    expect.objectContaining({ role: 'reviewer', aiCredits: 1 }),
+    expect.objectContaining({ role: 'resolver', aiCredits: null }),
+  ]);
+  expect(before.list.items[0]?.usage).toEqual(before.detail.run.usage);
+  expect(before.overview.runs[0]?.usage).toMatchObject({ measured: 6, unmeasuredSessions: 1 });
+  const unavailable: RunAccess = { open: async () => { throw new Error('unavailable'); } };
+  for (let i = 0; i < 2; i++) {
+    await hydrateCosts({ store: restartedStore, access: unavailable, signal: new AbortController().signal });
+    expect(projection()).toEqual(before);
+  }
+  await checkHistoricalAndSwitchedSources();
+});
+
+it('preserves partially checkpointed cumulative totals through reconstruction and unavailable hydration', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const directory = mkdtempSync(join(tmpdir(), 'run-costs-'));
+  directories.push(directory);
+  const file = join(directory, 'runs.sqlite');
+  const { db, clock, store, reads, create } = fixture(file);
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  working(store, runId);
+  const planner = store.addSession({ ...session(runId, null, 'planner', 'shared'), workMode: 'github_managed' });
+  store.updateSession(planner.id, { active: false, observedAt: 1_010, usageSource: 'tasks_api',
+    usage: { aiCredits: 2, premiumRequests: 1 } });
+  captureCost(store, planner, 'tasks_api', 'shared', { aiCredits: 2, premiumRequests: 1 }, 1_010);
+  clock.now = 2_000;
+  const review = store.addSession({ ...session(runId, 'p1', 'reviewer', 'shared'), workMode: 'github_managed' });
+  store.updateSession(review.id, { active: false, observedAt: 2_010, usageSource: 'tasks_api',
+    usage: { aiCredits: 4, premiumRequests: 3 } });
+  const snapshot = (reader: ReturnType<typeof createRunReads>) => ({
+    detail: reader.detail(alice, runId), list: reader.list(alice, 'conn', { state: 'active' }),
+    overview: reader.overview(alice),
+  });
+  const before = snapshot(reads);
+  expect(before.detail.run.usage).toEqual({ measured: 4, unmeasuredSessions: 1 });
+  expect(before.detail.costTotals).toEqual({ aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1 });
+  expect(before.detail.costs?.map((row) => [row.aiCredits, row.premiumRequests])).toEqual([[2, 1], [null, null]]);
+  expect(before.list.items[0]?.usage).toEqual(before.detail.run.usage);
+  expect(before.overview.runs[0]?.usage).toMatchObject({ measured: 4, premiumRequests: 3, unmeasuredSessions: 1 });
+  expect(Value.Check(ApiSchemas.runDetail, before.detail)).toBe(true);
+  db.close();
+  const reopened = new SQLite(file);
+  databases.push(reopened);
+  reopened.pragma('foreign_keys=ON');
+  const restored = createRunStore(reopened, () => clock.now);
+  const restartedReads = createRunReads({ store: restored, effects: createRunEffects(reopened, () => clock.now),
+    access: () => 'valid', cursorKey, now: () => clock.now });
+  expect(snapshot(restartedReads)).toEqual(before);
+  const unavailable: RunAccess = { open: async () => { throw new Error('unavailable'); } };
+  for (let i = 0; i < 2; i++) {
+    await hydrateCosts({ store: restored, access: unavailable, signal: new AbortController().signal });
+    expect(snapshot(restartedReads)).toEqual(before);
+  }
 });

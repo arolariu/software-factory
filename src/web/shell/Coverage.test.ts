@@ -68,3 +68,36 @@ it('renders nothing when there are no unchecked repositories, or when narrowed t
   show({ unchecked: [], checked: 2 });
   expect(target.textContent?.trim()).toBe('');
 });
+
+it('ignores a duplicate synchronous click while an access check is already in flight', async () => {
+  const pending = Promise.withResolvers<void>();
+  const checkAccess = vi.fn(() => pending.promise);
+  show({ unchecked: [uncheckedRepo], checked: 1 }, { checkAccess });
+  const button = page.getByRole('button', { name: 'Check access to web-portal' }).element() as HTMLButtonElement;
+  button.click();
+  button.click();
+  expect(checkAccess).toHaveBeenCalledOnce();
+  pending.resolve();
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+});
+
+it('falls back to standalone shell ports when mounted without shell context', async () => {
+  const onChecked = vi.fn();
+  app = mount(Coverage, { target, props: { unchecked: [uncheckedRepo], checked: 1, onChecked } });
+  await page.getByRole('button', { name: 'Check access to web-portal' }).click();
+  await vi.waitFor(() => expect(onChecked).toHaveBeenCalledOnce());
+
+  const standalone = [...shellContext({}).values()][0] as ShellPorts;
+  standalone.locationChanged();
+  standalone.setScope(null);
+  await standalone.checkAccess('conn-b');
+  standalone.reportFreshness(null);
+  standalone.notifyToast({ kind: 'success', message: 'ok' });
+  standalone.showToast('ok');
+  standalone.navigate('/');
+  standalone.refreshSummary?.();
+  standalone.refreshSession?.();
+  expect(standalone.scope).toBeNull();
+  expect(standalone.scopeName).toBeNull();
+  expect(standalone.accessVersion).toBe(0);
+});

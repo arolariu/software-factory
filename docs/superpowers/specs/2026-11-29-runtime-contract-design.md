@@ -247,7 +247,7 @@ Transitions that `RunHost.transition` allows:
 
 Conflict resolution is a runtime capability. The engine performs one shared pre-merge stage and may branch only on the capability declaration, never on a runtime name. A clean PR records `skipped`; an unavailable or failed resolution cannot enter `ready_for_review`.
 
-The normalized session role `resolver` is used only for a bounded pre-merge conflict pass. The portal reports its usage and outcome in the Run detail alongside planner, implementer and reviewer sessions. A runtime that lacks the `conflictResolution` capability reports an actionable stage failure and never falls back.
+The normalized session role `resolver` is used only for a bounded pre-merge conflict pass. Its initial model attribution is the pinned merger, the conflict-stage default; an absent or unavailable saved merger falls back to the resolved implementer, and historical runs use their pinned implementer. GitHub-managed mentions do not send a model, and provider-reported actual models replace the initial attribution. The portal reports usage and outcome in Run detail alongside planner, implementer and reviewer sessions. A runtime that lacks the `conflictResolution` capability reports an actionable stage failure and never falls back to another runtime. Final merge remains an owner action.
 
 ### Normalized run events
 

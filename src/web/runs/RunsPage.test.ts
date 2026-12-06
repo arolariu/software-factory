@@ -139,6 +139,7 @@ it('groups automatic conflict resolution with working runs', async () => {
 it('renders empty state, external pending actions, action buttons, +N more, ready/working/waiting groups, and cross-scope notices', async () => {
   const multi: RunsOverview = {
     ...overview,
+    unchecked: [{ id: 'ru', connectionId: 'cu', name: 'contoso/unchecked', provider: 'github' }],
     repositories: [
       { id: 'r1', connectionId: 'c1', name: 'contoso/catalog-api', provider: 'github' },
       { id: 'r2', connectionId: 'c2', name: 'contoso/web-portal', provider: 'github' },
@@ -178,7 +179,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
         }],
       },
       { ...overview.runs[1]!, runId: 'run-work', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '83', state: 'working', stage: 'build', pull: null },
-      { ...overview.runs[1]!, runId: 'run-wait', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '84', state: 'stopping', stage: 'held', pieces: [] },
+      { ...overview.runs[1]!, runId: 'run-wait', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '84', state: 'stopping', stage: 'held', pieces: [], usage: { measured: null, unmeasuredSessions: 1, premiumRequests: null } },
       { ...overview.runs[1]!, runId: 'run-done2', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '85', state: 'stopped', stage: 'done', pull: null },
     ],
   };
@@ -188,11 +189,16 @@ it('renders empty state, external pending actions, action buttons, +N more, read
     if (url.endsWith('/stop') && init?.method === 'POST') return new Response(null, { status: 503 });
     return Response.json(multi);
   }));
-  // First render unscoped to verify external pending link + "+1 more" + failedChecks filtering
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  // First render unscoped to verify external pending link + "+1 more" + failedChecks filtering + null credits sort + coverage check
+  const checkAccess = vi.fn(async () => {});
+  instance = mount(RunsPage, { target, context: shellContext({ checkAccess }) });
   await expect.element(page.getByText('+1 more')).toBeVisible();
   await expect.element(page.getByText('Ready to merge · Conflicts resolved', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
+  await page.getByRole('button', { name: 'Check access to contoso/unchecked' }).click();
+  await vi.waitFor(() => expect(checkAccess).toHaveBeenCalledWith('cu'));
+  await page.getByLabelText('Sort').selectOptions('credits');
+  await page.getByLabelText('Sort').selectOptions('progress');
   await page.getByRole('button', { name: /Approve/ }).click();
   await page.getByRole('button', { name: /Approve/ }).click();
   await page.getByRole('button', { name: /Failed checks/ }).click();
@@ -210,6 +216,8 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   await expect.element(page.getByRole('heading', { name: 'Ready for review' })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Working' })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Waiting' })).toBeVisible();
+  await page.getByRole('button', { name: /Recently finished/ }).click();
+  await expect.element(page.getByText('#85')).toBeVisible();
   await page.getByRole('button', { name: 'Show all repositories' }).click();
   expect(setScope).toHaveBeenCalledWith(null);
   await unmount(instance);
@@ -217,10 +225,13 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...overview, runs: [] })));
   instance = mount(RunsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('No runs yet')).toBeVisible();
-  // Trigger refresh failure while data is already rendered to verify stale alert
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
+  // Trigger refresh failure while data is already rendered to verify stale alert and its Retry button
+  let failOnce = true;
+  vi.stubGlobal('fetch', vi.fn(async () => failOnce ? (failOnce = false, new Response(null, { status: 503 })) : Response.json({ ...overview, runs: [] })));
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect.element(page.getByRole('alert')).toBeVisible();
+  await page.getByRole('alert').getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
 });
 
 it('keeps completed status primary and labels a waiting merge after a skipped conflict stage', async () => {
@@ -260,7 +271,10 @@ it('shows signed-out panel on 401 and retry panel on load error', async () => {
   await expect.element(page.getByText('Sign in to supervise your runs')).toBeVisible();
   await unmount(instance);
 
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
+  const failFetch = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal('fetch', failFetch);
   instance = mount(RunsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Runs are unavailable')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(2));
 });

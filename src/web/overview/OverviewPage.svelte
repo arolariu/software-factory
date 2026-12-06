@@ -105,7 +105,7 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if loader.loading && !loader.data}
+  {:else if !loader.data}
     <div class="sheet summary-strip" aria-busy="true" aria-label="Loading overview metrics">
       {#each [0, 1, 2, 3, 4, 5] as slot (slot)}
         <div class="metric">
@@ -114,7 +114,7 @@
         </div>
       {/each}
     </div>
-  {:else if loader.data}
+  {:else}
     {@const overview = loader.data}
     {@const scoped = scopeOverview(overview, shell.scope)}
     {@const unchecked = overview.unchecked}
@@ -389,7 +389,7 @@
                     <span class="model-info">
                       <span class="swatch" style:background={colorAt(index)} aria-hidden="true"></span>
                       <span class="model-name">{item.model}</span>
-                      <span class="muted">{`· ${item.role} · ${item.source === 'chosen' ? 'chosen' : 'picked by GitHub'}`}</span>
+                      <span class="muted">{`· ${item.role} · ${item.source === 'chosen' ? 'chosen' : item.source === 'provider' ? 'picked by GitHub' : item.source === 'configured' ? 'configured' : 'source unknown'}`}</span>
                     </span>
                     <span class="model-nums">
                       {#if share}<span class="muted">{share}</span>{/if}

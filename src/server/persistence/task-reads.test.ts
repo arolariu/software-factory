@@ -225,3 +225,23 @@ it('pages active tasks and invalidates a cursor when its source changes', () => 
     expect(reads.tasks(requester, 'alice-r', { state: 'active' }).nextCursor).toBeNull();
   } finally { db.close(); }
 });
+
+it('counts draft pull requests and keeps an incomplete week null even when later tasks have measured credits', () => {
+  const { db, reads } = fixture();
+  try {
+    db.exec(`
+      UPDATE tasks SET draft_pr_key='17' WHERE id='ask';
+      INSERT INTO task_observations (task_id,terminal_at) VALUES ('older',1795737600000);
+      INSERT INTO tasks (id,connection_id,repo_id,requester_id,repo_identity_id,copilot_identity_id,work_item_key,
+        start_request_id,runtime_kind,runtime_scope,sdk_session_id,state,created_at,updated_at)
+        VALUES ('zz-later','alice-r','r','alice','a','a','8','zz-later','github_cloud','staging','s8','completed',6,20);
+      INSERT INTO task_observations (task_id,terminal_at,credits) VALUES ('zz-later',1795737600000,7);
+    `);
+    expect(reads.statistics(requester)).toMatchObject({
+      draftPrs: 1,
+      completed: 2,
+      credits: { measured: 11 },
+      weekly: [{ weekStart: '2026-11-23', completed: 2, credits: null }],
+    });
+  } finally { db.close(); }
+});

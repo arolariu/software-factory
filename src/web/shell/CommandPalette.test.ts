@@ -1,4 +1,4 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import CommandPalette from './CommandPalette.svelte';
@@ -83,5 +83,40 @@ it('closes on Escape and restores focus', async () => {
     expect(document.activeElement).toBe(trigger);
   } finally {
     trigger.remove();
+  }
+});
+
+it('stays closed when open is false, wraps with ArrowUp, ignores arrows on empty results, and closes on backdrop click', async () => {
+  show(false);
+  await tick();
+  expect((target.querySelector('dialog') as HTMLDialogElement).open).toBe(false);
+  await unmount(app!);
+
+  const onRun = show(true);
+  const input = page.getByRole('combobox', { name: 'Go to a page or repository' });
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard('{ArrowUp}{Enter}');
+  expect(onRun).toHaveBeenCalledExactlyOnceWith(commands[3]);
+  await unmount(app!);
+
+  // Empty search results ignore ArrowDown, ArrowUp, and Enter; backdrop click closes with non-HTMLElement previousFocus.
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('tabindex', '0');
+  document.body.append(svg);
+  svg.focus();
+  try {
+    const onRun2 = show(true);
+    const input2 = page.getByRole('combobox', { name: 'Go to a page or repository' });
+    await expect.element(input2).toHaveFocus();
+    await userEvent.type(input2, 'zzz');
+    await expect.element(page.getByRole('status')).toHaveTextContent('No results');
+    await userEvent.keyboard('{ArrowDown}{ArrowUp}{Enter}');
+    expect(onRun2).not.toHaveBeenCalled();
+
+    const dialog = target.querySelector('dialog') as HTMLDialogElement;
+    dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await expect.element(page.getByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+  } finally {
+    svg.remove();
   }
 });

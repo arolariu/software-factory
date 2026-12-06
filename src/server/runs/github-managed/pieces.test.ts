@@ -1277,3 +1277,86 @@ it('records the conflict-stage skip when the pieces are ready', async () => {
   expect(notes()).toEqual([['Conflict resolution skipped: no merge conflicts', null]]);
   expect(ports.state.pulls[0]!.draft).toBe(true);
 });
+
+it('defers implementation and review requests while comment creation is rate-limited', async () => {
+  const { clock, ports, run, tick, piece, rounds, work } = fixture();
+  const create = ports.github.createComment;
+  let delayedImplement = false;
+  vi.spyOn(ports.github, 'createComment').mockImplementation(async (issueNumber, body) => {
+    if (!delayedImplement && body.endsWith(marker(run.id, 'mention:implement:a:1'))) {
+      delayedImplement = true;
+      throw new ApiFailure('RATE_LIMITED', 5);
+    }
+    return create(issueNumber, body);
+  });
+  await tick();
+  expect(piece()).toMatchObject({ state: 'pending', attempts: 0, blocker: null });
+
+  clock.now += 5_000;
+  await tick();
+  expect(piece()).toMatchObject({ state: 'implementing', attempts: 1 });
+  await work({ 'src/a.ts': 'export const a = 1;' });
+  expect(piece()).toMatchObject({ state: 'in_review' });
+
+  ports.fault('github.createComment', 'rate_limit');
+  await tick();
+  expect(rounds()).toEqual([]);
+
+  clock.now += 5_000;
+  await tick();
+  expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'reviewing' })]);
+});
+
+it('handles uncertain, refused, rate-limited, absent, and single-finding Copilot API reviews', async () => {
+  // Uncertain request leaves the piece waiting in review until reconciliation settles.
+  const uncertain = fixture();
+  await uncertain.implemented();
+  await uncertain.reviewed(approved);
+  vi.mocked(uncertain.ports.github.requestCopilotReview).mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  await uncertain.tick();
+  expect(uncertain.piece()).toMatchObject({ state: 'in_review', blocker: null });
+  expect(uncertain.rounds()[0]).toMatchObject({ apiReviewStatus: 'pending' });
+
+  // Refused request skips API review with the failure code and concludes the piece.
+  const refusedRun = fixture();
+  await refusedRun.implemented();
+  await refusedRun.reviewed(approved);
+  vi.mocked(refusedRun.ports.github.requestCopilotReview).mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+  await refusedRun.tick();
+  expect(refusedRun.rounds()[0]).toMatchObject({ apiReviewStatus: 'skipped', apiReviewReason: 'ACCESS_DENIED' });
+  expect(refusedRun.notes()[0]).toEqual([
+    'Copilot API review: skipped (ACCESS_DENIED); continuing to merge readiness.', 'a',
+  ]);
+  expect(refusedRun.piece()).toMatchObject({ state: 'ready', openFindings: 0 });
+
+  // Missing apiReviewRequestedAt falls back to now, observeCopilotReview rate limits without retryAfter default to 60s,
+  // non-rate-limit errors propagate, absent keeps waiting, and a single finding uses singular wording.
+  const observed = fixture();
+  await observed.implemented();
+  await observed.reviewed(approved);
+  observed.store.updateRound(observed.run.id, 'a', 1, {
+    apiReviewStatus: 'pending', apiReviewHeadSha: observed.head(), apiReviewRequestedAt: null,
+  });
+  vi.mocked(observed.ports.github.requestCopilotReview).mockResolvedValue({ status: 'pending', providerRef: 'RR_single' });
+  const observeSpy = vi.spyOn(observed.ports.github, 'observeCopilotReview');
+  observeSpy.mockRejectedValueOnce(new ApiFailure('RATE_LIMITED'));
+  await observed.tick();
+  expect(observed.current().nextPollAt).toBe(observed.clock.now + 60_000);
+
+  observeSpy.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  await expect(observed.tick()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+  observeSpy.mockResolvedValueOnce({ status: 'absent', headSha: observed.head(), providerRef: null });
+  await observed.tick();
+  expect(observed.rounds()[0]).toMatchObject({ apiReviewStatus: 'pending' });
+
+  observeSpy.mockResolvedValueOnce({
+    status: 'completed', headSha: observed.head(), providerRef: 'RR_single', findings: [findings[0]!],
+  });
+  await observed.tick();
+  expect(observed.rounds()[0]).toMatchObject({
+    apiReviewStatus: 'completed', apiReviewFindingCount: 1, state: 'followed_up',
+  });
+  expect(observed.notes()[0]).toEqual(['Copilot API review: completed, 1 finding', 'a']);
+  expect(observed.piece()).toMatchObject({ state: 'revising', roundsUsed: 1 });
+});
