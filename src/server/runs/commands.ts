@@ -107,9 +107,6 @@ export function createRunCommands(deps: {
       runId: run.id, trigger: 'owner', guidance: trimmed, mergerModel: run.merger.model,
       expectedBaseSha: stage.expectedBaseSha, expectedHeadSha: stage.expectedHeadSha,
     });
-    store.resetConflictStage(run.id, stage.expectedHeadSha, false);
-    store.updateConflictStage(run.id, { attempts: 0 });
-    store.transition(run.id, ['needs_attention'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
     store.addActivity(run.id, 'note',
       `Conflict resolution retry ${attempt.attempt} requested${trimmed ? ' with owner guidance' : ''}`);
   }

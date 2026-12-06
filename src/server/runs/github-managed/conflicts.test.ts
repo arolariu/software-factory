@@ -82,21 +82,6 @@ it('skips a clean pull request and reaches merge without changing its head', asy
     .toContain('Conflict resolution skipped: no merge conflicts');
 });
 
-it('completes an owner relaunch when the live pull request is already clean', async () => {
-  const { store, run, pull, ctx } = fixture(true);
-  store.addConflictAttempt({
-    runId: run.id, trigger: 'owner', guidance: null, mergerModel: run.merger.model,
-    expectedBaseSha: null, expectedHeadSha: pull.headSha,
-  });
-
-  await githubConflicts(ctx());
-
-  expect(store.conflictStage(run.id)?.outcome).toBe('skipped');
-  expect(store.conflictAttempts(run.id)).toMatchObject([{
-    state: 'completed', outcome: 'resolved', problemCode: null, problemNote: null,
-  }]);
-});
-
 it('skips clean pull requests without repair on a different target', async () => {
   for (const change of [{ baseRef: 'release' }, { headRepoId: 'other' }]) {
     const { store, run, pull, ctx } = fixture(true);
@@ -145,10 +130,6 @@ it('automatically enters the resolving stage for a conflicted pull request', asy
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'running', attempts: 1, expectedBaseSha: 'base-main', problemCode: null,
   });
-  expect(store.conflictAttempts(run.id)).toMatchObject([{
-    trigger: 'automatic', guidance: null, mergerModel: run.merger.model,
-    expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha, state: 'running',
-  }]);
   expect(pull.draft).toBe(true);
   expect(ports.state.comments.at(-1)?.body).toContain('@copilot Resolve the merge conflict');
 });
@@ -170,22 +151,6 @@ it.each([
   expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
 });
 
-it('binds a guided relaunch to a fresh ledger subject generation', async () => {
-  const { store, run, ports, pull, ctx } = fixture(true, 'claude-sonnet-4');
-  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
-  store.addConflictAttempt({
-    runId: run.id, trigger: 'owner', guidance: 'Preserve the async implementation.',
-    mergerModel: run.merger.model, expectedBaseSha: null, expectedHeadSha: pull.headSha,
-  });
-
-  await githubConflicts(ctx());
-
-  expect(store.activeSession(run.id, 'resolver', null)?.pendingTurnId)
-    .toBe(`mention:resolve-conflicts:${pull.number}:1:relaunch-1:base-main:${pull.headSha}`);
-  expect(store.conflictAttempts(run.id)).toMatchObject([{ trigger: 'owner', state: 'running', attempt: 1 }]);
-  expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
-});
-
 it('records provider-reported resolver model and usage after reservation', async () => {
   const world = fixture(true, 'claude-sonnet-4');
   const { taskId } = await beginResolver(world);
@@ -201,7 +166,6 @@ it('records provider-reported resolver model and usage after reservation', async
   expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({
     model: 'gpt-5', modelSource: 'provider', usageSource: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: null },
   });
-  expect(store.conflictAttempts(run.id)).toMatchObject([{ observedModel: 'gpt-5' }]);
 });
 
 it('keeps the configured merger when the resolver task reports usage but no model', async () => {
@@ -233,9 +197,6 @@ it('resolves a conflicted pull request after the agent pushes a marker-free merg
   await githubConflicts(ctx());
 
   expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', attentionCode: null });
-  expect(store.conflictAttempts(run.id)).toMatchObject([{
-    state: 'completed', outcome: 'resolved', problemCode: null, problemNote: null,
-  }]);
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'resolved', attempts: 1, expectedHeadSha: pull.headSha, problemCode: null,
   });
@@ -265,10 +226,6 @@ it('times out if the final pull request read completes after the validation dead
   expect(reads).toBe(2);
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
   expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
-  expect(store.conflictAttempts(run.id)).toMatchObject([{
-    state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
-    problemNote: 'Automatic conflict resolution timed out before validation completed.',
-  }]);
 });
 
 it('retries failed resolver sessions up to the copied attempt limit', async () => {

@@ -302,13 +302,6 @@ export function createRunEngine(deps: {
     const stage = store.conflictStage(runId);
     if (!run || stage?.outcome !== 'running' || now() < stage.deadlineAt) return false;
     store.atomic(() => {
-      const attempt = store.conflictAttempts(runId).findLast(({ state }) => state !== 'completed');
-      if (attempt) {
-        store.updateConflictAttempt(runId, attempt.attempt, {
-          state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
-          problemNote: 'Automatic conflict resolution timed out before the stage completed.',
-        });
-      }
       store.updateConflictStage(runId, {
         outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
       });

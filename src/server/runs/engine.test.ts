@@ -1209,11 +1209,6 @@ it('expires conflict resolution locally before opening provider access', async (
   const { clock, store, open, phases, engine, run } = fixture();
   store.transition(run.id, ['planning'], 'resolving_conflicts');
   store.startConflictStage(run.id, 'head-1');
-  store.addConflictAttempt({
-    runId: run.id, trigger: 'automatic', guidance: null, mergerModel: run.merger.model,
-    expectedBaseSha: null, expectedHeadSha: 'head-1',
-  });
-  store.updateConflictAttempt(run.id, 1, { state: 'running' });
   const deadline = clock.now + 1_000;
   store.updateConflictStage(run.id, { deadlineAt: deadline });
   store.schedule(run.id, clock.now + 60_000);
@@ -1229,9 +1224,6 @@ it('expires conflict resolution locally before opening provider access', async (
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
   });
-  expect(store.conflictAttempts(run.id)).toMatchObject([{
-    state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
-  }]);
 });
 
 it('wakes a resolving run no later than its copied conflict deadline after rate limiting', async () => {
