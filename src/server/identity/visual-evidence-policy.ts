@@ -46,9 +46,6 @@ export interface VisualEvidenceResult extends ParsedVisualEvidence {
 const frontendLabels = new Set(['frontend', 'ui', 'ux', 'accessibility']);
 const heading = /^[ \t]{0,3}#{1,2}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm;
 const markdownImage = /!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\s*\)/g;
-const htmlImage = /<img\b[^>]*>/gi;
-const attribute = (name: string) =>
-  new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>]+))`, 'i');
 const beforePlaceholder = /^BEFORE_SCREENSHOT_URL$/i;
 const afterPlaceholder = /^AFTER_SCREENSHOT_URL$/i;
 const imagePath = /\.(?:avif|gif|jpe?g|png|svg|webp)(?:[?#].*)?$/i;
@@ -104,8 +101,30 @@ function beforeAndAfterSection(body: string): { found: boolean; text: string } {
 }
 
 function readAttribute(tag: string, name: string): string {
-  const match = attribute(name).exec(tag);
-  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim();
+  const wanted = name.toLowerCase();
+  for (let index = 1; index < tag.length;) {
+    while (/\s/.test(tag[index] ?? '')) index += 1;
+    if (tag[index] === '>') break;
+    if (tag[index] === '/') { index += 1; continue; }
+    const nameStart = index;
+    while (index < tag.length && !/[\s=/>]/.test(tag[index] ?? '')) index += 1;
+    const attributeName = tag.slice(nameStart, index).toLowerCase();
+    while (/\s/.test(tag[index] ?? '')) index += 1;
+    if (tag[index] !== '=') continue;
+    index += 1;
+    while (/\s/.test(tag[index] ?? '')) index += 1;
+    const quote = tag[index] === '"' || tag[index] === "'" ? tag[index++] : '';
+    const valueStart = index;
+    if (quote) {
+      while (index < tag.length && tag[index] !== quote) index += 1;
+    } else {
+      while (index < tag.length && !/[\s>]/.test(tag[index] ?? '')) index += 1;
+    }
+    const value = tag.slice(valueStart, index).trim();
+    if (attributeName === wanted) return value;
+    if (quote && tag[index] === quote) index += 1;
+  }
+  return '';
 }
 
 function hasImageSyntax(text: string): boolean {
@@ -137,8 +156,21 @@ function figureCaption(section: string, index: number): string {
 }
 
 function cleanText(text: string): string {
+  const visibleNamedEntities = new Map([
+    ['aacute', 'á'], ['agrave', 'à'], ['acirc', 'â'], ['atilde', 'ã'], ['auml', 'ä'],
+    ['eacute', 'é'], ['egrave', 'è'], ['ecirc', 'ê'], ['euml', 'ë'],
+    ['iacute', 'í'], ['igrave', 'ì'], ['icirc', 'î'], ['iuml', 'ï'],
+    ['oacute', 'ó'], ['ograve', 'ò'], ['ocirc', 'ô'], ['otilde', 'õ'], ['ouml', 'ö'],
+    ['uacute', 'ú'], ['ugrave', 'ù'], ['ucirc', 'û'], ['uuml', 'ü'], ['ntilde', 'ñ'], ['szlig', 'ß'],
+  ]);
   return text
     .replace(/<[^>]+>/g, ' ')
+    .replace(/&#(?:x[\da-f]+|\d+);?/gi, (entity) => {
+      const hex = /^&#x/i.test(entity);
+      const value = Number.parseInt(entity.slice(hex ? 3 : 2), hex ? 16 : 10);
+      return Number.isSafeInteger(value) && value >= 0 && value <= 0x10ffff ? String.fromCodePoint(value) : ' ';
+    })
+    .replace(/&([a-z][\da-z]+);?/gi, (_entity, name: string) => visibleNamedEntities.get(name.toLowerCase()) ?? ' ')
     .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/[*_`#>-]/g, ' ')
@@ -214,14 +246,16 @@ export function parseVisualEvidenceSection(body: string): ParsedVisualEvidence {
       },
     });
   }
-  for (const match of section.text.matchAll(htmlImage)) {
-    const altText = readAttribute(match[0], 'alt');
-    const target = readAttribute(match[0], 'src');
-    const context = textAround(section.text, match.index, match[0].length);
-    const caption = figureCaption(section.text, match.index);
-    const surrounding = context.current.replace(match[0], ' ');
+  for (const range of htmlRanges) {
+    const tag = section.text.slice(range.start, range.end);
+    if (!/^<\s*img\b/i.test(tag)) continue;
+    const altText = readAttribute(tag, 'alt');
+    const target = readAttribute(tag, 'src');
+    const context = textAround(section.text, range.start, tag.length);
+    const caption = figureCaption(section.text, range.start);
+    const surrounding = context.current.replace(tag, ' ');
     entries.push({
-      index: match.index,
+      index: range.start,
       entry: {
         syntax: 'html',
         label: entryLabel(altText, surrounding, caption, context.previous, context.next),
@@ -304,7 +338,7 @@ export function validateVisualEvidence(body: string, mode: VisualEvidenceMode): 
       });
     }
     if (mode === 'draft' && entry.isPlaceholder) {
-      if (!/[\p{L}\p{N}]/u.test(entry.caption)) {
+      if (!/[\p{L}\p{N}]/u.test(cleanText(entry.caption))) {
         problems.push({
           code: 'MISSING_CAPTURE_INSTRUCTION',
           message: `Screenshot ${entryIndex + 1} needs a short instruction explaining what to capture.`,

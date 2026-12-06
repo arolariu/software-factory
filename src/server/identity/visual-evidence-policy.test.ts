@@ -79,6 +79,19 @@ it('does not count Markdown image syntax inside HTML attributes', () => {
   ]));
 });
 
+it('accepts complete HTML images with greater-than signs in attributes', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '<img src="BEFORE_SCREENSHOT_URL" alt="Before: old state > empty">',
+    'Capture the current state before editing.',
+    '<img src="AFTER_SCREENSHOT_URL" alt="After: new state with panel > visible">',
+    'Capture the completed state in the same viewport.',
+  ].join('\n'), 'draft');
+
+  expect(result.valid).toBe(true);
+  expect(result.entries).toHaveLength(2);
+});
+
 it('continues to accept angle-bracket Markdown image destinations', () => {
   const result = validateVisualEvidence([
     '## Before and after',
@@ -181,6 +194,15 @@ it('distinguishes unlabeled images, missing before, missing after, and missing d
     'MISSING_TARGET', 'MISSING_DESCRIPTION', 'UNLABELED_IMAGE',
   ]));
 
+  const quotedFakeAttributes = validateVisualEvidence([
+    '## Before and after',
+    '<img data-note=" alt=Before-prior-settings-page src=before.png">',
+    '![After: updated settings page](after.png)',
+  ].join('\n'), 'completion');
+  expect(quotedFakeAttributes.problems.map(({ code }) => code)).toEqual(expect.arrayContaining([
+    'MISSING_TARGET', 'MISSING_DESCRIPTION', 'MISSING_BEFORE',
+  ]));
+
   const punctuation = validateVisualEvidence([
     '## Before and after',
     '![Before: !!!](before.png)',
@@ -215,6 +237,55 @@ it('requires a capture instruction for each draft placeholder', () => {
     'MISSING_CAPTURE_INSTRUCTION',
     'MISSING_CAPTURE_INSTRUCTION',
   ]);
+
+  const invisible = validateVisualEvidence([
+    '## Before and after',
+    '![Before: &nbsp;](BEFORE_SCREENSHOT_URL)',
+    '&nbsp;',
+    '![After: &#32;](AFTER_SCREENSHOT_URL)',
+    '&#32;',
+  ].join('\n'), 'draft');
+  expect(invisible.problems.map(({ code }) => code)).toEqual(expect.arrayContaining([
+    'MISSING_DESCRIPTION', 'MISSING_CAPTURE_INSTRUCTION',
+  ]));
+
+  const semicolonless = validateVisualEvidence([
+    '## Before and after',
+    '![Before: &nbsp](BEFORE_SCREENSHOT_URL)',
+    '&nbsp',
+    '![After: &#32](AFTER_SCREENSHOT_URL)',
+    '&#32',
+  ].join('\n'), 'draft');
+  expect(semicolonless.problems.map(({ code }) => code)).toEqual(expect.arrayContaining([
+    'MISSING_DESCRIPTION', 'MISSING_CAPTURE_INSTRUCTION',
+  ]));
+
+  const numericOverflow = validateVisualEvidence([
+    '## Before and after',
+    '![Before: &#1114112;](BEFORE_SCREENSHOT_URL)',
+    '&#xFFFFFF;',
+    '![After: prior &#999999999999;](AFTER_SCREENSHOT_URL)',
+    '&#999999999999;',
+  ].join('\n'), 'draft');
+  expect(numericOverflow.problems.map(({ code }) => code)).toEqual(expect.arrayContaining([
+    'MISSING_DESCRIPTION', 'MISSING_CAPTURE_INSTRUCTION',
+  ]));
+
+  const invisibleNamed = validateVisualEvidence([
+    '## Before and after',
+    '![Before: &ZeroWidthSpace;](before.png)',
+    '![After: &zwnj;](after.png)',
+  ].join('\n'), 'completion');
+  expect(invisibleNamed.problems.map(({ code }) => code)).toEqual([
+    'MISSING_DESCRIPTION', 'MISSING_DESCRIPTION',
+  ]);
+
+  const visibleEntity = validateVisualEvidence([
+    '## Before and after',
+    '![Before: caf&eacute;](before.png)',
+    '![After: updated caf&eacute;](after.png)',
+  ].join('\n'), 'completion');
+  expect(visibleEntity.problems).not.toContainEqual(expect.objectContaining({ code: 'MISSING_DESCRIPTION' }));
 });
 
 it.each([
