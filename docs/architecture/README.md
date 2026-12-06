@@ -61,9 +61,13 @@ The owner uses the portal in a browser and, for BYOC, installs and pairs runners
 | Trust | Agents and platform text are untrusted at every boundary | [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) (proposed); [threat model](threat-model.md) |
 | Data and versions | One owner module per table; timestamped migrations after a backup; exact version pins | [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), [ADR 0024](../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) (proposed); [data model](data-model.md) |
 
-For the current GitHub.com AI draft endpoint, the factory makes bounded, best-effort REST reads of
-repository documentation in `docs/`, `adr/`, and `adrs/` before starting the offline session. Selected excerpts are fenced as
-untrusted reference data; unavailable documentation leaves the idea-only prompt unchanged.
+For the current GitHub.com AI draft endpoint, the factory sparsely indexes regular text documents under root
+`docs/`, `adr/`, and `adrs/`, including the `docs/adr/` ADR layout, using bounded REST reads of the default
+branch. There is no local working copy: the factory, not the offline tool-less session, reads and ranks the
+documents. Its in-memory index is keyed by connection, repository and revision; refresh invalidates it and a
+changed revision rebuilds it. Selected excerpts are fenced as untrusted reference data. Missing, unsupported,
+failed or slow retrieval falls back to the idea-only prompt while the request is live. The portal's loading
+stages are client-only estimates, not server progress.
 
 ## 6. Building blocks
 

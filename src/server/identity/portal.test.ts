@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
-import { buildDraftPrompt, type WorkItemDrafter } from './work-item-draft.js';
+import { draftWorkItemWithClient, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter } from './work-item-draft.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../repositories/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
@@ -491,40 +491,80 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
   };
 }
 
-it('supplies relevant GitHub documentation to drafting and falls back when retrieval fails', async () => {
-  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Add webhook', body: 'Details', labels: [] }));
+it('sends selected ADR context to the offline turn and falls back when documentation is missing or unavailable', async () => {
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => ({
+    data: { content: '{"title":"Add webhook","body":"Details","labels":[]}' },
+  }));
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
+  };
+  const draft = vi.fn<WorkItemDrafter>(async (_token, context, signal) =>
+    draftWorkItemWithClient(client, context, signal));
   const info = vi.spyOn(console, 'info').mockImplementation(() => {});
   const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
   try {
-    documentation.index.mockResolvedValueOnce({
-      entries: [
-        { path: 'docs/webhook.md', kind: 'docs', title: 'Webhook', excerpt: 'Configure the webhook.', fingerprint: 'a', depth: 1 },
-        { path: 'docs/other.md', kind: 'docs', title: 'Other', excerpt: 'Unrelated.', fingerprint: 'b', depth: 1 },
-      ], cache: 'miss', durationMs: 1,
-    });
+    const text = '# Webhook\n\nUse the outbox for webhook delivery.';
+    const bytes = Buffer.from(text);
+    const blobSha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const rootSha = '1'.repeat(40);
+    const docsSha = '2'.repeat(40);
+    const adrSha = '3'.repeat(40);
+    let missing = false;
+    const fetcher: typeof fetch = async (url) => {
+      const path = new URL(String(url)).pathname.replace('/repositories/91', '');
+      const tree = (sha: string, entries: unknown[]) => ({ sha, tree: entries, truncated: false });
+      const dir = (path: string, sha: string) => ({ path, sha, mode: '040000', type: 'tree' });
+      const responses: Record<string, unknown> = {
+        '': { id: 91, default_branch: 'main' },
+        '/commits/main': { sha: (missing ? '5' : '4').repeat(40), commit: { tree: { sha: rootSha } } },
+        [`/git/trees/${rootSha}`]: tree(rootSha, missing ? [] : [dir('docs', docsSha)]),
+        [`/git/trees/${docsSha}`]: tree(docsSha, [dir('adr', adrSha)]),
+        [`/git/trees/${adrSha}`]: tree(adrSha, [
+          { path: 'webhook.md', sha: blobSha, size: bytes.length, mode: '100644', type: 'blob' },
+        ]),
+        [`/git/blobs/${blobSha}`]: { sha: blobSha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') },
+      };
+      return responses[path] ? Response.json(responses[path]) : new Response(null, { status: 404 });
+    };
+    const { createGitHubDocumentation } = await vi.importActual<typeof import('../repositories/github-documentation.js')>(
+      '../repositories/github-documentation.js');
+    const source = createGitHubDocumentation({ fetcher });
+    documentation.index.mockImplementation((...args) => source.index(...args));
     const send = () => world.server.inject({
       method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
       payload: { prompt: 'Add a webhook' },
     });
     expect((await send()).statusCode).toBe(200);
-    expect(draft.mock.calls[0]![1].repositoryDocuments?.map(({ path }) => path)).toEqual(['docs/webhook.md']);
-    expect(buildDraftPrompt(draft.mock.calls[0]![1])).toContain('<untrusted-data source="repository-documents">');
-    expect(buildDraftPrompt(draft.mock.calls[0]![1])).toContain('Configure the webhook.');
+    expect(draft.mock.calls[0]![1].repositoryDocuments?.map(({ path }) => path)).toEqual(['docs/adr/webhook.md']);
+    const groundedPrompt = sendAndWait.mock.calls[0]![0].prompt;
+    expect(groundedPrompt).toContain('<untrusted-data source="repository-documents">');
+    expect(groundedPrompt).toContain('Use the outbox for webhook delivery.');
     expect(documentation.index).toHaveBeenCalledWith(
       { connectionId: world.connection.id, repositoryId: '91', host: 'github.com' }, expect.any(String), expect.any(AbortSignal));
     expect(info).toHaveBeenCalledWith({
-      connectionId: world.connection.id, cache: 'miss', paths: ['docs/webhook.md'],
-      characters: 'Configure the webhook.'.length, durationMs: expect.any(Number),
+      connectionId: world.connection.id, cache: 'miss', paths: ['docs/adr/webhook.md'],
+      characters: text.length, durationMs: expect.any(Number),
     }, 'Repository documentation retrieval');
+
+    missing = true;
+    expect((await send()).statusCode).toBe(200);
+    const ideaOnlyPrompt = sendAndWait.mock.calls[1]![0].prompt;
+    expect(ideaOnlyPrompt).not.toContain('source="repository-documents"');
+    expect(ideaOnlyPrompt).toContain('Add a webhook');
 
     documentation.index.mockRejectedValueOnce(new Error('unavailable'));
     expect((await send()).statusCode).toBe(200);
-    expect(draft.mock.calls[1]![1].repositoryDocuments).toEqual([]);
+    expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
+    expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
     expect(info).toHaveBeenLastCalledWith({
       connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0, durationMs: expect.any(Number),
     }, 'Repository documentation retrieval');
     expect(JSON.stringify(info.mock.calls)).not.toContain('Add a webhook');
-    expect(JSON.stringify(info.mock.calls)).not.toContain('Configure the webhook.');
+    expect(JSON.stringify(info.mock.calls)).not.toContain('Use the outbox for webhook delivery.');
   } finally {
     await world.close();
     documentation.index.mockReset();

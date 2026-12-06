@@ -23,6 +23,12 @@ npm start
 
 Open `http://127.0.0.1:3000`. Software Factory always runs in live mode with the public `arolariu-software-factory` GitHub App Client ID (`Iv23liltv4OpmsNxSuQU`) baked in (overrideable via `FACTORY_GITHUB_CLIENT_ID`). Locally, `npm start` listens on loopback (`http://127.0.0.1:3000`) and creates the ignored `data` directory beside `dist` on first run. Set `FACTORY_DATA_DIR` to use a different existing private, writable directory, or set `PORT` to change the port. Container deployments (`--container`) retain `/data` and require a canonical HTTPS `FACTORY_PUBLIC_ORIGIN`. `/healthz` checks schema readiness; `/api/build` returns artifact metadata.
 
+For GitHub.com AI work-item drafting, repository guidance may live under root `docs/`, `adr/`, or `adrs/`;
+`docs/adr/` is also recognized for ADRs. Factory makes bounded, best-effort reads from the default branch;
+missing or inaccessible documentation does not prevent idea-only drafting. While Generate or Enhance is
+pending, the composer shows estimated stages and placeholders without changing the saved fields. The stages
+are not live server progress; errors or cancellation leave the draft intact.
+
 ### Configure delegated identity
 
 #### Interactive hosted setup (preview)

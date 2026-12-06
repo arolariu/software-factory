@@ -57,13 +57,13 @@ flowchart TB
   server -.->|"Events: ids and states, no secrets"| portal
   server -->|"Encrypted grants and MCP secrets"| vault
   server -->|"Device flow, user-to-server tokens"| github
-  github -->|"Issue, PR and review text (untrusted)"| server
+  github -->|"Issue, PR, review and documentation text (untrusted)"| server
   server -.->|"Neutralized text and marker, as the owner"| github
   ado -->|"Work-item and PR text (untrusted)"| server
   server -.->|"Neutralized writes, Entra access token"| ado
   server -.->|"Device flow, refresh token"| entra
   server -.->|"Owner's Copilot token over stdio,<br/>fenced task text"| taskRuntime
-  server -.->|"Copilot token, fenced snapshot text"| draftRuntime
+  server -.->|"Copilot token, fenced snapshot and documentation text"| draftRuntime
   taskRuntime -.->|"Model calls"| copilotApi
   draftRuntime -.->|"Model calls"| copilotApi
   mcpGateway -.->|"Call with only its own secrets,<br/>result back (untrusted)"| localMcp

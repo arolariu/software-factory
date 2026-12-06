@@ -16,9 +16,11 @@ sequenceDiagram
   Portal->>Drafts: POST /api/connections/{id}/drafts
   Drafts->>Drafts: Store the draft as open, and the goal as message 1
   Drafts-->>Portal: 201, draft id
-  opt GitHub.com documentation is available
-    Drafts->>Platform: Bounded documentation reads
-    Platform-->>Drafts: Documentation for lexical selection
+  opt Current GitHub.com AI draft endpoint
+    Note over Portal: Client-only estimated loading stages; saved fields stay unchanged
+    Drafts->>Platform: Bounded default-branch documentation reads
+    Platform-->>Drafts: Untrusted documentation for cached lexical selection
+    Note over Drafts: Missing, slow or failed retrieval falls back to idea-only
   end
   Note over Drafts,Session: No tools and no customizations. Repository context is fenced as untrusted data.
   Drafts->>Session: Open a session and send the first turn
@@ -83,7 +85,8 @@ sequenceDiagram
 
 ## Notes
 
-- The versioned drafting and publishing flow is planned. The current AI draft endpoint performs the best-effort GitHub.com documentation reads shown here before its offline turn.
+- The versioned drafting and publishing flow is planned. The current AI draft endpoint reads `docs/`, `adr/`, `adrs/` and `docs/adr/` through the GitHub.com API, not a local checkout, before its offline turn. Its revision-keyed in-memory index is invalidated on repository refresh; selected excerpts are fenced as reference data.
+- The portal's extracting, ranking and building stages are advisory client timers, not server events. Success applies the validated draft; failure or cancellation restores the unchanged fields and clears the cues.
 - A turn runs one at a time per draft; during a turn, saves and **Create** return `409 TURN_IN_PROGRESS`. **Create** with a version that is no longer current returns `409 DRAFT_VERSION_CHANGED`.
 - Up to 3 drafting sessions run at once, apart from the task-session slot ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) rule 4).
 - When a Copilot precondition fails, the owner can still edit and publish by hand; only the messages are unavailable.
