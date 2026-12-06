@@ -724,7 +724,7 @@ it('lets GitHub-managed rows of any role share a Copilot task, but not factory-m
 });
 
 it('numbers review attempts per piece', () => {
-  const { store, clock } = fixture();
+  const { db, store, clock } = fixture();
   const runId = store.createRun(newRun());
   store.createPieces(runId, plan);
   const reviewer = store.addSession({
@@ -736,7 +736,9 @@ it('numbers review attempts per piece', () => {
     runId, pieceId: 'p1', attempt: 1, headSha: 'abc', reviewerSession: reviewer.id, state: 'reviewing', counted: false,
     verdict: null, commentId: null, followUpRef: null, apiReviewStatus: null, apiReviewHeadSha: null,
     apiReviewProviderRef: null, apiReviewRequestedAt: null, apiReviewCompletedAt: null, apiReviewReason: null,
-    apiReviewFindingCount: null, createdAt: 1_000, updatedAt: 1_000,
+    apiReviewFindingCount: null, danglingFixState: null, danglingFixOutcome: null, danglingFixProblemCode: null,
+    danglingFixStartedAt: null, danglingFixSubmittedAt: null,
+    createdAt: 1_000, updatedAt: 1_000,
   });
 
   clock.now = 2_000;
@@ -751,11 +753,30 @@ it('numbers review attempts per piece', () => {
     apiReviewCompletedAt: 1_900, apiReviewReason: null, apiReviewFindingCount: 1,
   } as const;
   store.updateRound(runId, 'p1', 1, apiReview);
+  store.updateRound(runId, 'p1', 1, {
+    danglingFixState: 'finished', danglingFixOutcome: 'completed', danglingFixProblemCode: null,
+  });
   const second = store.addRound({ runId, pieceId: 'p1', headSha: 'def', reviewerSession: reviewer.id });
   store.updateRound(runId, 'p1', 2, { state: 'discarded' });
+  db.prepare('UPDATE run_review_rounds SET verdict_json=? WHERE run_id=? AND piece_id=? AND attempt=2').run(
+    JSON.stringify({ verdict: 'approve', findings: [{ severity: 'low', path: 'README.md', summary: 'Old', suggestion: 'Fix' }] }),
+    runId, 'p1',
+  );
+  expect(store.rounds(runId, 'p1')[1]?.verdict?.findings[0]?.status).toBe('unknown');
   expect(store.addRound({ runId, pieceId: 'p2', headSha: 'abc', reviewerSession: reviewer.id }).attempt).toBe(1);
   expect(store.rounds(runId, 'p1')).toEqual([
-    { ...first, ...posted, ...apiReview, updatedAt: 2_000 }, { ...second, attempt: 2, state: 'discarded' },
+    {
+      ...first, ...posted, ...apiReview, danglingFixState: 'finished', danglingFixOutcome: 'completed',
+      verdict: { ...verdict, findings: [{ ...verdict.findings[0], status: 'unknown' }] },
+      danglingFixProblemCode: null, updatedAt: 2_000,
+    },
+    {
+      ...second, attempt: 2, state: 'discarded',
+      verdict: {
+        verdict: 'approve',
+        findings: [{ severity: 'low', path: 'README.md', summary: 'Old', suggestion: 'Fix', status: 'unknown' }],
+      },
+    },
   ]);
 });
 

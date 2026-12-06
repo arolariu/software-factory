@@ -415,7 +415,7 @@ it('starts every mention with @copilot and mentions no one else', () => {
     planFixMention({ issueNumber: 42, problem: 'PLAN_FILE_MISSING' }),
     reviseMention({ issueNumber: 42, feedback: `${feedback} ${encodedMentions}` }),
     implementMention({ issueNumber: 42, piece: hostile }),
-    reviewMention({ issueNumber: 42, piece: hostile, path: reviewPath(42, 'p2', 1) }),
+    reviewMention({ issueNumber: 42, piece: hostile, path: reviewPath(42, 'p2', 1), pass: 1, passLimitReached: false }),
     fixMention({
       issueNumber: 42, piece: hostile, path: reviewPath(42, 'p2', 1), findings: [finding], failingChecks: [{ name: '@y', url: null }],
     }),
@@ -445,10 +445,12 @@ it('asks Copilot to implement a piece without changing the plan documents', () =
 
 it('tells the reviewer which file to write and to change nothing else', () => {
   const path = reviewPath(42, 'p2', 2);
-  const text = reviewMention({ issueNumber: 42, piece, path });
+  const text = reviewMention({ issueNumber: 42, piece, path, pass: 2, passLimitReached: true });
   expect(text).toContain(`Write your review to \`${path}\``);
   expect(text).toContain('Change no other file');
   expect(text).toContain('Keep the pull request a draft.');
+  expect(text).toContain('pieceId `p2`, pass 2 and passLimitReached true');
+  expect(text).toContain('"status" ("addressed", "unaddressed" or "unknown")');
   expect(JSON.parse(fenced('plan-piece', text))).toEqual(pieceData(piece));
   expect(parseVerdict(text)).toMatchObject({ ok: true });
 });

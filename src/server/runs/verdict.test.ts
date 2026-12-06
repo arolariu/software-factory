@@ -14,6 +14,26 @@ it('parses approve with no findings', () => {
 
 it('parses changes_requested with a line', () => {
   const verdict = { verdict: 'changes_requested', findings: [{ ...finding, line: 42 }, { ...finding, severity: 'low' }] };
+  expect(parseVerdict(reply(verdict))).toEqual({
+    ok: true,
+    verdict: {
+      ...verdict,
+      findings: verdict.findings.map((item) => ({ ...item, status: 'unknown' })),
+    },
+  });
+});
+
+it('parses structured review and finding metadata', () => {
+  const verdict = {
+    verdict: 'changes_requested', pieceId: 'stream-rows', pass: 2, passLimitReached: true,
+    findings: [{
+      ...finding,
+      id: 'buffered-import-rows',
+      description: 'Rows are still buffered before paging.',
+      location: 'src/import.ts:42',
+      status: 'unaddressed',
+    }],
+  };
   expect(parseVerdict(reply(verdict))).toEqual({ ok: true, verdict });
 });
 
@@ -32,6 +52,17 @@ it.each([
   ['an unknown verdict', { verdict: 'comment', findings: [] }],
   ['an extra key', { verdict: 'approve', findings: [], notes: 'None' }],
   ['a finding with an extra key', { verdict: 'approve', findings: [{ ...finding, author: 'octocat' }] }],
+  ['an invalid piece id', { verdict: 'approve', pieceId: 'Piece 1', findings: [] }],
+  ['pass 0', { verdict: 'approve', pass: 0, findings: [] }],
+  ['a non-boolean pass limit indicator', { verdict: 'approve', passLimitReached: 'yes', findings: [] }],
+  ['an empty finding id', { verdict: 'changes_requested', findings: [{ ...finding, id: '' }] }],
+  ['an overlong finding id', { verdict: 'changes_requested', findings: [{ ...finding, id: 'i'.repeat(129) }] }],
+  ['an empty finding description', { verdict: 'changes_requested', findings: [{ ...finding, description: '' }] }],
+  ['an overlong finding description',
+    { verdict: 'changes_requested', findings: [{ ...finding, description: 'd'.repeat(501) }] }],
+  ['an overlong finding location',
+    { verdict: 'changes_requested', findings: [{ ...finding, location: 'l'.repeat(301) }] }],
+  ['an invalid finding status', { verdict: 'changes_requested', findings: [{ ...finding, status: 'open' }] }],
   ['line 0', { verdict: 'changes_requested', findings: [{ ...finding, line: 0 }] }],
   ['a fractional line', { verdict: 'changes_requested', findings: [{ ...finding, line: 1.5 }] }],
   ['an empty path', { verdict: 'changes_requested', findings: [{ ...finding, path: '' }] }],

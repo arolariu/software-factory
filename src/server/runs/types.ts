@@ -27,8 +27,15 @@ export type ActivityKind = 'state' | 'effect' | 'turn_started' | 'turn_ended' | 
 
 export interface PlanPiece { id: string; title: string; scope: string; acceptanceChecks: string[]; dependsOn: string[] }
 export interface Plan { summary: string; pieces: PlanPiece[] }
-export interface Finding { severity: 'high' | 'medium' | 'low'; path: string; line?: number; summary: string; suggestion: string }
-export interface Verdict { verdict: 'approve' | 'changes_requested'; findings: Finding[] }
+export type FindingStatus = 'addressed' | 'unaddressed' | 'unknown';
+export interface Finding {
+  severity: 'high' | 'medium' | 'low'; path: string; line?: number; summary: string; suggestion: string;
+  id?: string; description?: string; location?: string; status?: FindingStatus;
+}
+export interface Verdict {
+  verdict: 'approve' | 'changes_requested'; findings: Finding[];
+  pieceId?: string; pass?: number; passLimitReached?: boolean;
+}
 export interface ModelChoice { model: string; reasoningEffort: string | null }
 export interface SessionUsage { aiCredits: number | null; premiumRequests: number | null }
 export type RunCostStage = 'planning' | 'implementation' | 'review' | 'merge_conflict_solving';
@@ -91,6 +98,10 @@ export interface RoundRecord {
   apiReviewStatus: 'pending' | 'completed' | 'skipped' | null; apiReviewHeadSha: string | null;
   apiReviewProviderRef: string | null; apiReviewRequestedAt: number | null; apiReviewCompletedAt: number | null;
   apiReviewReason: string | null; apiReviewFindingCount: number | null;
+  danglingFixState: 'pending' | 'running' | 'finished' | null;
+  danglingFixOutcome: 'no_op' | 'completed' | 'failed' | null;
+  danglingFixProblemCode: string | null;
+  danglingFixStartedAt: number | null; danglingFixSubmittedAt: number | null;
 }
 export interface EffectRecord {
   id: string; runId: string; pieceId: string | null; kind: EffectKind; subject: string; state: EffectState;

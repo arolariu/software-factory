@@ -6,7 +6,7 @@ import { createRunEffects, type RunEffects } from '../persistence/run-effects.js
 import { createRunStore, type RunStore } from '../persistence/run-store.js';
 import type { RunCapabilities } from './capabilities.js';
 import { createRunCommands } from './commands.js';
-import { reconcileDelayMs } from './effects-runner.js';
+import { danglingReviewWaitMs, reconcileDelayMs } from './effects-runner.js';
 import { createRunEngine, pollMs } from './engine.js';
 import { captureCost } from './costs.js';
 import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
@@ -952,6 +952,32 @@ function remediationFixture() {
   };
   return { ...f, run, pullNumber, commands, tick };
 }
+
+it('expires a rate-limited dangling comment in the engine before merge readiness', async () => {
+  const { run, store, ports, effects, clock, engine } = remediationFixture();
+  for (const piece of store.pieces(run.id)) store.updatePiece(run.id, piece.pieceId, { state: 'ready' });
+  store.updateRound(run.id, 'p1', 1, {
+    state: 'concluded', verdict: {
+      verdict: 'changes_requested', passLimitReached: true,
+      findings: [{ severity: 'high', path: 'src/a.ts', summary: 'A finding', suggestion: 'Fix it', status: 'unaddressed' }],
+    }, danglingFixState: 'running', danglingFixStartedAt: clock.now,
+  });
+  const subject = 'mention:dangling:p1:1';
+  const effect = effects.reserve({ runId: run.id, pieceId: 'p1', kind: 'post_comment', subject, generation: 1 });
+  effects.begin(effect.id);
+  effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  vi.spyOn(ports.github, 'findCommentByMarker').mockRejectedValue(new ApiFailure('RATE_LIMITED', 3_600));
+  clock.now += reconcileDelayMs;
+  await engine.runNext();
+  expect(store.run(run.id)?.nextPollAt).toBe(effect.reservedAt + danglingReviewWaitMs);
+  clock.now = effect.reservedAt + danglingReviewWaitMs;
+  await engine.runNext();
+  expect(store.rounds(run.id, 'p1')[0]).toMatchObject({
+    danglingFixState: 'finished', danglingFixOutcome: 'failed', danglingFixProblemCode: 'MENTION_UNCONFIRMED',
+  });
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(ports.state.comments.some(({ body }) => body.endsWith(marker(run.id, subject)))).toBe(false);
+});
 
 it('does not post remediation when stop arrives during the native review read', async () => {
   const { run, store, ports, commands, tick, db } = remediationFixture();
