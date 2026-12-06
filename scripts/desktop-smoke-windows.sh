@@ -325,7 +325,9 @@ uninstall_msi() {
 verify_installed_resources() {
   local source=$1 directory=$2
   local source_dir
-  source_dir=$(dirname -- "$source")
+  source_dir=$(
+    cd -- "$(dirname -- "$source")" && pwd -P
+  )
   [[ -s $source_dir/resources.paths && -s $source_dir/resources.sha256 ]] ||
     fail 'Package resource sidecars are missing'
   (
