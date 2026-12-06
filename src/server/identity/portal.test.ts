@@ -842,8 +842,13 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     const { server, headers, connection, data, transport } = world;
     let postedBody: Record<string, unknown> | undefined;
     let issuePosts = 0;
+    let rateLimitNextPost = false;
     transport.mockImplementation(async (url, init) => {
       if (init?.method === 'POST' && String(url).endsWith('/repos/me/disposable/issues')) {
+        if (rateLimitNextPost) {
+          rateLimitNextPost = false;
+          return new Response('', { status: 429, headers: { 'retry-after': '12' } });
+        }
         issuePosts += 1;
         postedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
         return Response.json({
@@ -866,55 +871,39 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     expect(String(postedBody?.['body'])).toContain('&lt;!-- forged -->');
     expect(String(postedBody?.['body'])).toContain('@\u200bowner');
 
-    const invalidFrontend = await server.inject({
+    // Frontend issue without a Before and after section succeeds and appends the bonus capture template.
+    const frontendNoSection = await server.inject({
       method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
-      payload: {
-        title: 'Add settings toggle', labels: ['ui'],
-        body: '## Before and after\n![Before: settings without the toggle](BEFORE_SCREENSHOT_URL)',
-      },
+      payload: { title: 'Add settings toggle', labels: ['ui'], body: '## Summary\nAdd a switch.' },
     });
-    expect(invalidFrontend.statusCode).toBe(422);
-    expect(invalidFrontend.json()).toMatchObject({
-      code: 'VISUAL_EVIDENCE_INVALID', fields: [{ field: 'body', code: 'TOO_FEW_IMAGES' }],
-    });
-    expect(issuePosts).toBe(1);
-
-    const invisibleFrontend = await server.inject({
-      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
-      payload: {
-        title: 'Add settings toggle', labels: ['ui'],
-        body: '## Before and after\n![Before: &nbsp;](BEFORE_SCREENSHOT_URL)\n&nbsp;\n' +
-          '![After: &#32;](AFTER_SCREENSHOT_URL)\n&#32;',
-      },
-    });
-    expect(invisibleFrontend.statusCode).toBe(422);
-    expect(invisibleFrontend.json()).toMatchObject({
-      code: 'VISUAL_EVIDENCE_INVALID', fields: [{ field: 'body', code: 'MISSING_DESCRIPTION' }],
-    });
-    expect(issuePosts).toBe(1);
-
-    const emptyFrontend = await server.inject({
-      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
-      payload: { title: 'Add settings toggle', labels: ['ui'], body: '## Before and after\nEvidence' },
-    });
-    expect(emptyFrontend.statusCode).toBe(422);
-    expect(emptyFrontend.json()).toMatchObject({
-      code: 'VISUAL_EVIDENCE_INVALID', fields: [{ field: 'body', code: 'TOO_FEW_IMAGES' }],
-    });
-    expect(issuePosts).toBe(1);
-    const validFrontend = await server.inject({
-      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
-      payload: {
-        title: 'Add settings toggle', labels: ['ui'],
-        body: '## Before and after\n![Before: previous settings](BEFORE_SCREENSHOT_URL)\nCapture the prior screen.\n' +
-          '![After: updated settings](AFTER_SCREENSHOT_URL)\nCapture the new screen.',
-      },
-    });
-    expect(validFrontend.statusCode).toBe(201);
+    expect(frontendNoSection.statusCode).toBe(201);
+    expect(String(postedBody?.['body'])).toContain('## Summary\nAdd a switch.\n\n## Before and after\n');
+    expect(String(postedBody?.['body'])).toContain('BEFORE_SCREENSHOT_URL');
+    expect(String(postedBody?.['body'])).toContain('AFTER_SCREENSHOT_URL');
     expect(issuePosts).toBe(2);
 
+    // Frontend issue with an existing (even custom/incomplete) Before and after section is published verbatim without duplication.
+    const customFrontend = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Add settings toggle', labels: ['ui'], body: '## Before and after\nOwner notes only.' },
+    });
+    expect(customFrontend.statusCode).toBe(201);
+    expect(postedBody?.['body']).toBe('## Before and after\nOwner notes only.');
+    expect(issuePosts).toBe(3);
+
+    // Near-limit frontend body whose neutralization expands past 65,536 with the bonus skips auto-appending.
+    const expandableBody = `${'@u '.repeat(200)}${'a'.repeat(64_600)}`;
+    const nearLimitFrontend = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Add settings toggle', labels: ['ui'], body: expandableBody },
+    });
+    expect(nearLimitFrontend.statusCode).toBe(201);
+    expect(String(postedBody?.['body']).length).toBeLessThanOrEqual(65_536);
+    expect(String(postedBody?.['body'])).not.toContain('## Before and after');
+    expect(issuePosts).toBe(4);
+
     // Rate-limited GitHub response maps to 429 RATE_LIMITED with Retry-After.
-    transport.mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '12' } }));
+    rateLimitNextPost = true;
     const limited = await server.inject({
       method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
       payload: { title: 'Rate limited' },
@@ -931,7 +920,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
   } finally {
     await world.close();
   }
-});
+}, 10_000);
 
 it('rejects missing or unreadable identity configuration and credential key files on startup', () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-files-'));

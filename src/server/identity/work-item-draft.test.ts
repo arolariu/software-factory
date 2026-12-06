@@ -34,7 +34,7 @@ it('builds a structured prompt that fences repository context, available labels,
   expect(gen).toContain('Add desktop auto-updater');
   expect(gen).toContain('<untrusted-data source="owner-input">');
   expect(gen).toContain('## Acceptance criteria');
-  expect(gen).toContain('This is frontend-related');
+  expect(gen).toContain('Bonus for frontend-related work');
   expect(gen).toContain('BEFORE_SCREENSHOT_URL');
   expect(gen).toContain('AFTER_SCREENSHOT_URL');
 
@@ -149,15 +149,19 @@ it.each([
   expect(parseDraftResponse(reply, ['enhancement'])).toEqual({ ok: false, problem });
 });
 
-it('requires two labeled visual placeholders for frontend drafts and leaves backend drafts unchanged', () => {
+it('accepts frontend drafts with or without visual placeholders and leaves backend drafts unchanged', () => {
   const draft = (body: string, labels = ['frontend'], title = 'Update the settings screen') =>
     JSON.stringify({ title, body, labels });
-  expect(parseDraftResponse(draft('## Summary\nUpdate settings'))).toMatchObject({ ok: false, problem: 'VISUAL_EVIDENCE_INVALID' });
+  expect(parseDraftResponse(draft('## Summary\nUpdate settings'))).toMatchObject({
+    ok: true, draft: { title: 'Update the settings screen', body: '## Summary\nUpdate settings', labels: ['frontend'] },
+  });
   expect(parseDraftResponse(draft([
     '## Before and after',
     '![Before: settings without the panel](BEFORE_SCREENSHOT_URL)',
     'Capture the prior state.',
-  ].join('\n')))).toMatchObject({ ok: false, problem: 'VISUAL_EVIDENCE_INVALID' });
+  ].join('\n')))).toMatchObject({
+    ok: true, draft: { title: 'Update the settings screen', labels: ['frontend'] },
+  });
   expect(parseDraftResponse(draft(validFrontendBody))).toMatchObject({
     ok: true, draft: { title: 'Update the settings screen', labels: ['frontend'] },
   });
@@ -166,15 +170,10 @@ it('requires two labeled visual placeholders for frontend drafts and leaves back
   });
 });
 
-it('rejects an uncorrected frontend draft with the precise visual evidence problem', async () => {
+it('accepts a frontend draft on the first turn even when the model omits Before and after', async () => {
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
     .mockResolvedValueOnce({
       data: { content: '```json\n{"title":"Add dark mode","body":"## Summary\\nAdd the toggle.","labels":["frontend"]}\n```' },
-    })
-    .mockResolvedValueOnce({
-      data: {
-        content: '```json\n{"title":"Add dark mode","body":"## Before and after\\n![Before: prior settings](BEFORE_SCREENSHOT_URL)\\nCapture the old state.","labels":["frontend"]}\n```',
-      },
     });
   const client: OfflineDraftClient = {
     start: async () => undefined,
@@ -184,48 +183,12 @@ it('rejects an uncorrected frontend draft with the precise visual evidence probl
     createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
   };
 
-  await expect(draftWorkItemWithClient(client, baseContext)).rejects.toMatchObject({
-    code: 'VISUAL_EVIDENCE_INVALID',
-    fields: [{ field: 'body', code: 'TOO_FEW_IMAGES' }],
-  });
-  expect(sendAndWait).toHaveBeenCalledTimes(2);
-  expect(sendAndWait.mock.calls[1]?.[0].prompt).toContain('BEFORE_SCREENSHOT_URL for Before');
-});
-
-it('corrects an enhanced frontend draft before returning it', async () => {
-  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
-    .mockResolvedValueOnce({ data: { content: JSON.stringify({ title: 'Improve settings', body: '## Summary\nUpdate settings.', labels: [] }) } })
-    .mockResolvedValueOnce({ data: { content: JSON.stringify({ title: 'Improve settings', body: validFrontendBody, labels: ['frontend'] }) } });
-  const client: OfflineDraftClient = {
-    start: async () => undefined,
-    forceStop: async () => undefined,
-    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token', login: 'owner' }),
-    listModels: async () => [],
-    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
-  };
-  const result = await draftWorkItemWithClient(client, {
-    ...baseContext, input: { title: 'Improve settings', body: 'Add a toggle.', labels: ['frontend'] },
-  });
-  expect(result.body).toBe(validFrontendBody);
-  expect(sendAndWait).toHaveBeenCalledTimes(2);
-  expect(sendAndWait.mock.calls[1]?.[0].prompt).toContain('BEFORE_SCREENSHOT_URL for Before');
-});
-
-it('validates entity-only visual text before neutralization', () => {
-  const invalid = JSON.stringify({
+  await expect(draftWorkItemWithClient(client, baseContext)).resolves.toEqual({
     title: 'Add dark mode',
-    body: [
-      '## Before and after',
-      '![Before: &nbsp;](BEFORE_SCREENSHOT_URL)',
-      '&nbsp;',
-      '![After: &#32;](AFTER_SCREENSHOT_URL)',
-      '&#32;',
-    ].join('\n'),
+    body: '## Summary\nAdd the toggle.',
     labels: ['frontend'],
   });
-
-  expect(parseDraftResponse(invalid)).toMatchObject({ ok: false, problem: 'VISUAL_EVIDENCE_INVALID' });
-  expect(parseDraftResponse(invalid, undefined, true)).toMatchObject({ ok: false, problem: 'VISUAL_EVIDENCE_INVALID' });
+  expect(sendAndWait).toHaveBeenCalledTimes(1);
 });
 
 it('runs an offline tool-less Copilot session with one correction retry and disconnects cleanly', async () => {
@@ -612,17 +575,16 @@ it('validates input, picks a connected GitHub.com account when default is unset,
   });
   await expect(noAccount(requester, baseContext)).rejects.toThrow(ApiFailure);
 
-  const invalidFrontend = createWorkItemDrafter({
+  const withoutVisualEvidence = createWorkItemDrafter({
     copilotAccounts: () => ({
       items: [{ id: 'acc-ok', accountLabel: 'Personal', host: 'github.com', state: 'connected', entitlement: 'verified' }],
       defaultAccountId: 'acc-ok',
     }),
     readCopilotToken,
-    draft: async () => ({ title: 'T', body: '## Summary\nMissing visual evidence', labels: ['frontend'] }),
+    draft: async () => ({ title: 'T', body: '## Summary\nNo visual section', labels: ['frontend'] }),
   });
-  await expect(invalidFrontend(requester, baseContext)).rejects.toMatchObject({
-    code: 'VISUAL_EVIDENCE_INVALID',
-    fields: [{ field: 'body', code: 'MISSING_SECTION' }],
+  await expect(withoutVisualEvidence(requester, baseContext)).resolves.toEqual({
+    title: 'T', body: '## Summary\nNo visual section', labels: ['frontend'],
   });
 
   // Allows up to 3 concurrent drafts and rate-limits the 4th

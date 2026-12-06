@@ -180,6 +180,10 @@ factory-managed readiness flow.
   neutralization remains necessary, and raw agent/provider content must not be
   written to logs or run events.
 
+## Amendments
+
+- **2026-12-06:** Softened decisions 5 and 6 so `POST /api/connections/:id/issues` and `POST /api/connections/:id/issues/draft` never block the owner with `422 VISUAL_EVIDENCE_INVALID`. AI drafting encourages `## Before and after` as an optional bonus for frontend items, and `createIssue` automatically appends a valid `## Before and after` capture template on publish for frontend work items that lack the section (when within GitHub's 65,536-character body limit). Decision 7 (PR completion-mode screenshot enforcement for agents) remains unchanged.
+
 ## Follow-ups
 
 Implementation updates the drafting specification and prompt, the work-item
