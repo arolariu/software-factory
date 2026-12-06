@@ -1989,10 +1989,17 @@ function scanSecrets(root, tree) {
         const minifiedBooleanExpression = (
           /^!(?:0|1)$/.test(expression.trim())
         );
+        const documentedTypeDescriptor = (
+          /^non-empty string$/.test(expression.trim())
+          && /Expected\s*\{\s*$/i.test(
+            text.slice(Math.max(0, match.index - 64), match.index),
+          )
+        );
         if (
           dynamicReference
           || numericEnumMember
           || minifiedBooleanExpression
+          || documentedTypeDescriptor
         ) {
           assignment = {
             ...assignment,

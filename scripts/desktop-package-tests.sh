@@ -1464,7 +1464,6 @@ quoted-string-token~metadata.js~const token = "String";
 quoted-buffer-token~metadata.js~const token = "BufferSource";
 prefixed-secret-access-key~secret.txt~AWS_SECRET_ACCESS_KEY=k42
 credential-type-description-literal~dynamic.txt~Expected { token: "non-empty string" }
-credential-type-description-literal-unquoted~dynamic.txt~Expected { token: non-empty string }
 credential-description-map-literal~schema.json~{"env":"Authentication from the environment.","api_key":"Authentication from an API key credential.","token":"Authentication from a GitHub token."}
 oauth-token-description-literal~schema.json~{"token":"The request completed with a token-backed OAuth provider."}
 prose-token-literal~metadata.txt~binding off-loopback without a connection token: any reachable client can connect
@@ -1543,6 +1542,7 @@ credential-union-declaration~dynamic.ts~interface Credential { readonly token: s
 credential-type-alias~dynamic.ts~export type Token = Item | Other;
 credential-reference-type-declaration~dynamic.ts~interface Credential { token: Token | null | undefined; }
 credential-parameter-type~dynamic.ts~declare function render(token: Tokens.Text | Tokens.Escape): string;
+credential-type-description~dynamic.txt~Expected { token: non-empty string }
 credential-enum-member~dynamic.js~const AUTHENTICATION = { NONE: 0, USERNAME_PASSWORD: 2, NO_ACCEPTABLE: 255 };
 credential-k-enum-member~dynamic.js~const URL_CONTEXT = { kProtocol: 4, kPassword: 5, kPathname: 6 };
 parser-token-constant~dynamic.js~const TOKEN = 1;
