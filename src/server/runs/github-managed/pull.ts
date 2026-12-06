@@ -1,6 +1,7 @@
 import type { Phase, PhaseContext } from '../phase.js';
 import { classifyMergeability, conflictEvidenceCurrent } from '../github/mergeability.js';
 import { isPullClosed, isTerminal } from '../states.js';
+import { holdVisualEvidence, visualEvidenceProblem } from '../pull-checks.js';
 import { runStates, type PullInfo, type RunRecord, type RunState } from '../types.js';
 import { retire } from './mentions.js';
 
@@ -20,6 +21,13 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
     store.setPullDraft(run.id, pull.draft);
     return { status: 'open', pull };
   }
+  if (pull?.merged === true && run.state !== 'stopping' && !isTerminal(run.state)) {
+    const problem = await visualEvidenceProblem(ctx, pull);
+    if (problem !== null) {
+      holdVisualEvidence(ctx, problem);
+      return { status: 'settled' };
+    }
+  }
   store.atomic(() => {
     const moved = pull?.merged === true
       ? store.transition(run.id, watchedStates, 'completed', { attentionCode: null, attentionNote: null })
@@ -36,6 +44,8 @@ export const githubWatch: Phase = async (ctx) => {
   const watched = await watchPull(ctx);
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   if (watched.status !== 'open' || run.state !== 'ready_for_review') return;
+  const problem = await visualEvidenceProblem(ctx, watched.pull);
+  if (problem !== null) return holdVisualEvidence(ctx, problem);
   const stage = ctx.store.conflictStage(run.id);
   const mergeability = classifyMergeability(watched.pull);
   if (stage === undefined) {

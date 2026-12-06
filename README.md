@@ -145,6 +145,18 @@ The portal's Active Sessions and Statistics screens distinguish an unavailable b
 
 ## Team runs
 
+A frontend work item (the `frontend`, `ui`, `ux`, or `accessibility` label, or a UI/UX behavior change) needs a `## Before and after` section. For a new issue, use labeled image placeholders with descriptive capture instructions:
+
+```markdown
+## Before and after
+![Before: settings without the new control](BEFORE_SCREENSHOT_URL)
+Capture the existing screen, including the absent control.
+![After: settings with the new control](AFTER_SCREENSHOT_URL)
+Capture the implemented screen in the same viewport.
+```
+
+For new UI, the before image shows the previous or empty state, not an invented implementation. Replace the placeholders with real attached images in the pull request; additional labeled images are welcome. Backend-only work needs no section. See the [drafting design](docs/superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) and [proposed visual-evidence decision](docs/plans/issue-77/adr.md).
+
 A GitHub-managed team run delivers one open GitHub issue as **one pull request**, driven through GitHub's REST and GraphQL APIs:
 
 1. **Plan:** Factory assigns Copilot to the issue with the planner model you choose. Copilot opens a draft pull request with the plan documents under `docs/plans/issue-<N>/` (`plan.md`, `adr.md`, and later `reviews/piece-<id>-round-<r>.md`).

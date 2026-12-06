@@ -5,7 +5,7 @@
   import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
   import { sanitizeHtml } from '../markdown.js';
-  import { problemCode, readPortal, requestVersion } from '../portal-read.js';
+  import { problemCode, problemFields, readPortal, requestVersion } from '../portal-read.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import {
     confirmedRunId, defaultRunLaunch, readRunOptions, startRun, type RunLaunch as RunLaunchInput,
@@ -145,6 +145,22 @@
 
   const hasDraftInput = $derived(Boolean(aiPrompt.trim() || newTitle.trim() || newBody.trim()));
   const aiMode = $derived<'generate' | 'enhance'>(newTitle.trim() || newBody.trim() ? 'enhance' : 'generate');
+  const visualEvidenceMessage = (error: unknown) => {
+    const code = problemFields(error)[0]?.code;
+    return {
+      MISSING_SECTION: 'Frontend work needs a “## Before and after” section with labeled Before and After screenshot capture instructions.',
+      TOO_FEW_IMAGES: 'The Before and after section needs at least two labeled screenshot captures: one Before and one After.',
+      MISSING_BEFORE: 'The Before and after section needs a labeled Before screenshot capture.',
+      MISSING_AFTER: 'The Before and after section needs a labeled After screenshot capture.',
+      UNLABELED_IMAGE: 'Every screenshot capture in Before and after must be labeled Before or After.',
+      MISSING_DESCRIPTION: 'Every Before/After screenshot needs descriptive alt text or a short caption.',
+      MISSING_TARGET: 'Every Before/After screenshot needs an image target or the matching capture placeholder.',
+      INVALID_TARGET: 'Use an attached image URL, image file path, or the matching capture placeholder.',
+      MISSING_CAPTURE_INSTRUCTION: 'Add a short instruction for what the Before or After screenshot should capture.',
+      PLACEHOLDER_MISMATCH: 'Use BEFORE_SCREENSHOT_URL for the Before capture and AFTER_SCREENSHOT_URL for the After capture.',
+      PLACEHOLDER_EVIDENCE: 'Replace both screenshot capture placeholders with attached images before completion.',
+    }[code ?? ''] ?? 'Add a valid “## Before and after” section with one labeled Before and one labeled After screenshot.';
+  };
   const aiStages = ['Extracting repository context…', 'Ranking relevant guidance…', 'Building your draft…'];
   const aiProgress = [20, 55, 85];
 
@@ -234,7 +250,9 @@
       if (!isCurrentRequest()) return;
       const code = problemCode(error);
       const category = (code && draftProblemCategories[code]) || classifyDraftFailure(error);
-      createError = draftFailureMessage(category, mode);
+      createError = code === 'VISUAL_EVIDENCE_INVALID'
+        ? visualEvidenceMessage(error)
+        : draftFailureMessage(category, mode);
     } finally {
       if (ticket === aiRequest) clearAiRequest();
     }
@@ -288,8 +306,10 @@
         syncNote = `✨ Created work item #${issue.key} in ${conn.name}. Starting a run…`;
         await startPendingRun();
       } else shell.refreshSummary?.();
-    } catch {
-      createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
+    } catch (error) {
+      createError = problemCode(error) === 'VISUAL_EVIDENCE_INVALID'
+        ? visualEvidenceMessage(error)
+        : 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
     } finally {
       createBusy = false;
     }

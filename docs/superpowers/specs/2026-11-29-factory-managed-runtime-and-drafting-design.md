@@ -246,6 +246,15 @@ interface DraftProposal {
 
 The factory parses the block, checks the schema, then the vocabulary: the type, GitHub labels, areas and iterations must exist in the snapshot; Azure DevOps tags may be new, an assumption the connectors design confirms. An invalid block gets one correction turn listing the errors; if that block is invalid too, the reply is kept, no version is made, and the editor shows the errors.
 
+The same validation owns the visual-evidence format for work that is classified as frontend-related by the `frontend`, `ui`, `ux`, or `accessibility` label, or by UI/UX behavior in the owner input. A frontend draft's body has a `## Before and after` section with two labeled Markdown image placeholders:
+
+```markdown
+![Before: describe the previous or absent UI state](BEFORE_SCREENSHOT_URL)
+![After: describe the expected implemented UI state](AFTER_SCREENSHOT_URL)
+```
+
+The placeholders include descriptive alt text and capture instructions. Generate and Enhance both use this format; an invalid response gets a correction turn. For wholly new UI, Before captures the prior empty state or absence of the control, not an imagined old implementation. At draft and manual **Create** time the placeholders are valid; implementation must replace them with real attached images before the later pull-request readiness gate. A label or behavior change is classified again when the owner publishes. Non-frontend work does not need the section. The [proposed visual-evidence decision](../../plans/issue-77/adr.md) specifies the section boundaries and validation modes.
+
 A valid proposal becomes a version authored by `session` after neutralization: every `@` is broken, and `<!--` and `&` references are escaped, as PR #22 does. The owner's saves become versions authored by `owner`, kept as typed.
 
 ### Turns and sessions
