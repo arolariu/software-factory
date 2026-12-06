@@ -533,7 +533,8 @@ it('sends selected ADR context to the offline turn and falls back when documenta
     const { createGitHubDocumentation } = await vi.importActual<typeof import('../repositories/github-documentation.js')>(
       '../repositories/github-documentation.js');
     const source = createGitHubDocumentation({ fetcher });
-    documentation.index.mockImplementation((...args) => source.index(...args));
+    documentation.index.mockImplementation((repository: Parameters<typeof source.index>[0], token: string, signal?: AbortSignal) =>
+      source.index(repository, token, signal));
     const send = () => world.server.inject({
       method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
       payload: { prompt: 'Add a webhook' },
