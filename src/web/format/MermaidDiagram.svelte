@@ -57,7 +57,7 @@
 
   function renderDiagnostic(reason: unknown): string {
     let message = '';
-    let line: unknown;
+    let line = '';
 
     if (typeof reason === 'string') {
       message = reason;
@@ -69,7 +69,14 @@
         loc?: { first_line?: unknown };
       };
       if (typeof value.message === 'string') message = value.message;
-      line = value.line ?? value.hash?.line ?? value.hash?.loc?.first_line ?? value.loc?.first_line;
+      const oneBasedLine = value.hash?.loc?.first_line ?? value.loc?.first_line ?? value.line;
+      if (typeof oneBasedLine === 'number' || typeof oneBasedLine === 'string') {
+        line = String(oneBasedLine).trim();
+      } else if (typeof value.hash?.line === 'number' || typeof value.hash?.line === 'string') {
+        const zeroBasedLine = String(value.hash.line).trim();
+        const numericLine = Number(zeroBasedLine);
+        line = zeroBasedLine && Number.isFinite(numericLine) ? String(numericLine + 1) : '';
+      }
       if (!message) {
         try {
           const serialized = JSON.stringify(reason);
@@ -90,9 +97,8 @@
 
     message = message.trim();
     if (!message) return 'Mermaid did not provide a diagnostic; see the browser console for details.';
-    const normalizedLine = typeof line === 'number' || typeof line === 'string' ? String(line).trim() : '';
-    if (normalizedLine && !new RegExp(`\\bline\\s+${normalizedLine.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(message)) {
-      return `Line ${normalizedLine}: ${message}`;
+    if (line && !/\bline\s*(?::|#)?\s*\d+\b/i.test(message)) {
+      return `Line ${line}: ${message}`;
     }
     return message;
   }

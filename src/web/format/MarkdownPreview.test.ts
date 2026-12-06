@@ -173,7 +173,7 @@ it('discards stale results and recovers with an actionable error after a source 
   state.set('source', 'flowchart LR\n A --> --> B');
   first.resolve({ svg: '<svg><text>stale</text></svg>' });
   await vi.waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(2));
-  await vi.waitFor(() => expect(target.querySelector('.fallback-note')?.textContent).toContain('Line 4: Unexpected "<b>token</b>"'));
+  await vi.waitFor(() => expect(target.querySelector('.fallback-note')?.textContent).toContain('Line 5: Unexpected "<b>token</b>"'));
   expect(target.querySelector('.fallback-note b')).toBeNull();
   expect(target.textContent).not.toContain('stale');
   expect(consoleSpy).toHaveBeenCalledWith('Mermaid render failed.', parseError);
@@ -185,4 +185,28 @@ it('discards stale results and recovers with an actionable error after a source 
   await expect.element(page.getByRole('button', { name: 'Diagram', exact: true })).toBeVisible();
   expect(target.textContent).toContain('recovered');
   expect(target.querySelector('.fallback-note')).toBeNull();
+});
+
+it('normalizes Mermaid diagnostic lines without conflicting with parser locations', async () => {
+  const mermaid = (await import('mermaid')).default;
+  const state = new SvelteMap<string, string>([['source', 'one']]);
+  const errors = [
+    Object.assign(new Error('Parser rejected the token'), { hash: { line: 3, loc: { first_line: 8 } } }),
+    Object.assign(new Error('Parser rejected the token'), { hash: { line: 3 } }),
+    Object.assign(new Error('Parse error on line 2'), { hash: { line: 3 } }),
+  ];
+  const renderSpy = vi.spyOn(mermaid, 'render').mockImplementation(() => Promise.reject(errors.shift()));
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  instance = mount(MermaidDiagram, {
+    target,
+    props: { get source() { return state.get('source') ?? ''; } },
+  });
+
+  await vi.waitFor(() => expect(target.querySelector('.fallback-note')?.textContent).toContain('Line 8: Parser rejected the token'));
+  state.set('source', 'two');
+  await vi.waitFor(() => expect(target.querySelector('.fallback-note')?.textContent).toContain('Line 4: Parser rejected the token'));
+  state.set('source', 'three');
+  await vi.waitFor(() => expect(target.querySelector('.fallback-note')?.textContent).toContain('Parse error on line 2'));
+  expect(target.querySelector('.fallback-note')?.textContent).not.toContain('Line 4:');
+  expect(renderSpy).toHaveBeenCalledTimes(3);
 });
