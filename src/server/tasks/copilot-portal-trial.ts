@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../main.js';
 import { issueOperatorCode } from '../management/operator.js';
 import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
+import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
 import { cloudTrialOrigin } from './github-cloud-admission.js';
 
 type TrialInput = {
@@ -15,6 +16,7 @@ type TrialInput = {
   publicOrigin: string;
   repositoryId: string | undefined;
   userId: string | undefined;
+  env?: NodeJS.ProcessEnv;
 };
 type TrialIO = {
   confirm: (label: string) => Promise<string>;
@@ -38,11 +40,14 @@ export async function runPortalTrial(input: TrialInput, io: TrialIO, artifactDir
     return 2;
   }
   try {
+    const repositoryAutoSync = parseRepositoryAutoSyncPolicy(input.env ?? process.env);
     using workspace = mkdtempDisposableSync(join(tmpdir(), 'factory-copilot-portal-trial-'));
     const server = await startServer({
       artifactDir, dataDir: workspace.path, port: 0,
       cloudTrial: { repoId: repositoryId, ownerId: userId },
-      management: { publicOrigin, githubClientId: clientId, inspectCopilot: inspectCatalogWithSdk },
+      management: {
+        publicOrigin, githubClientId: clientId, inspectCopilot: inspectCatalogWithSdk, repositoryAutoSync,
+      },
     });
     try {
       if (!signal.aborted) {
@@ -77,6 +82,7 @@ if (import.meta.main) {
       clientId: process.env['FACTORY_GITHUB_CLIENT_ID'],
       publicOrigin: cloudTrialOrigin,
       repositoryId: process.argv.length === 4 ? repositoryId : undefined, userId,
+      env: process.env,
     }, {
       report: console.error,
       show({ backend, origin, pairingCode }) {
