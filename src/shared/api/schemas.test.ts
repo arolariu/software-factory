@@ -29,6 +29,7 @@ it('preserves nullable titles and distinguishes inaccessible data from known emp
   })).toBe(true);
   expect(Value.Check(s.issues, { freshness: 'unavailable', items: [], nextCursor: null, fetchedAt: null })).toBe(false);
   expect(Value.Check(s.issues, { freshness: 'unavailable', items: null, nextCursor: null, fetchedAt: null })).toBe(true);
+  expect(Value.Check(s.issues, { freshness: 'syncing', items: null, nextCursor: null, fetchedAt: null })).toBe(true);
   const unavailable = { headRevision: 'rev', availability: { available: false, reasonCode: 'UNVERIFIED' } };
   expect(Value.Check(s.checks, { ...unavailable, passed: 0, total: 0, items: null })).toBe(false);
   expect(Value.Check(s.checks, { ...unavailable, passed: null, total: null, items: null })).toBe(true);

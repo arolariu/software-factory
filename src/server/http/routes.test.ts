@@ -5,9 +5,11 @@ import type { FastifyInstance, InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { buildApp } from '../build-app.js';
+import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
 import { openDatabase } from '../persistence/open.js';
 import { ApiFailure } from './problems.js';
 import type { PortalModules } from './portal-modules.js';
+import { logDraftFailure } from './routes.js';
 
 const origin = 'https://factory.example';
 const cookie = 'factory_session=session-one';
@@ -716,4 +718,134 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
   expect(ok.statusCode).toBe(201);
   expect(ok.json()).toEqual(created);
   expect(createIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', { title: 'Test issue', body: 'Details', labels: ['bug'] });
+});
+
+it('serves draft enhancements with stable classified failures, without creating issues', async () => {
+  const f = fixtures();
+  const result = { title: 'Complete title', body: '## Summary\nDetails', labels: ['bug'] };
+  const draftIssue = vi.fn(async () => result);
+  const createIssue = vi.fn(() => { throw new Error('Enhancement must not publish'); });
+  const app = await server({
+    ...f,
+    repositories: { ...f.repositories, draftIssue, createIssue },
+  });
+  const url = '/api/connections/c/issues/draft';
+  const input = { prompt: 'A new issue', title: 'Existing title', body: 'Existing body', labels: ['bug'], mode: 'enhance' };
+
+  expect((await app.inject({ method: 'POST', url, payload: input })).json()).toMatchObject({ code: 'AUTH_REQUIRED' });
+  expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).json()).toMatchObject({ code: 'CSRF_INVALID' });
+  expect((await app.inject({ method: 'POST', url, headers, payload: { ...input, mode: 'other' } })).statusCode).toBe(400);
+  expect(draftIssue).not.toHaveBeenCalled();
+
+  const success = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(success.statusCode).toBe(200);
+  expect(success.json()).toEqual(result);
+  expect(draftIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', input);
+  expect(createIssue).not.toHaveBeenCalled();
+
+  const categories = [
+    ['invalid_response', 'DRAFT_INVALID_RESPONSE'],
+    ['timeout', 'DRAFT_TIMEOUT'],
+    ['network', 'DRAFT_NETWORK'],
+    ['auth', 'DRAFT_AUTH'],
+    ['rate_limit', 'DRAFT_RATE_LIMIT'],
+    ['quota', 'DRAFT_QUOTA'],
+    ['cancelled', 'DRAFT_CANCELLED'],
+    ['invalid_input', 'DRAFT_INVALID_INPUT'],
+    ['unknown', 'DRAFT_UNKNOWN'],
+  ] as const;
+  for (const [category, code] of categories) {
+    draftIssue.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('classified draft failure'), { category });
+    });
+    const failed = await app.inject({ method: 'POST', url, headers, payload: input });
+    expect(failed.statusCode, category).not.toBe(200);
+    expect(failed.json(), category).toMatchObject({ code });
+    expect(failed.json(), category).not.toHaveProperty('diagnostics');
+    expect(failed.json(), category).not.toHaveProperty('responseExcerpt');
+  }
+  expect(createIssue).not.toHaveBeenCalled();
+
+  draftIssue.mockRejectedValueOnce(new ApiFailure('NOT_FOUND'));
+  const missingConnection = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(missingConnection.statusCode).toBe(404);
+  expect(missingConnection.json()).toMatchObject({ code: 'NOT_FOUND' });
+});
+
+it('keeps draft unavailable when the repository port does not provide enhancement', async () => {
+  const f = fixtures();
+  const app = await server(f);
+  const result = await app.inject({
+    method: 'POST', url: '/api/connections/c/issues/draft', headers,
+    payload: { prompt: 'A new issue' },
+  });
+  expect(result.statusCode).toBe(409);
+  expect(result.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+});
+
+it('logs bounded draft diagnostics without owner text, credentials, or full responses', () => {
+  const prompt = 'PRIVATE_PROMPT_DETAILS';
+  const title = 'PRIVATE_TITLE_DETAILS';
+  const body = 'PRIVATE_BODY_DETAILS';
+  const response = `${JSON.stringify({ title, body, labels: ['bug'] })}${' provider output'.repeat(30)}`;
+  const error = new DraftExecutionError('invalid_response', {
+    phase: 'validate',
+    attempts: 2,
+    source: new Error(['Bearer', 'sample-secret'].join(' ')),
+    response,
+  });
+  const warn = vi.fn();
+
+  expect(logDraftFailure({ warn }, error, { prompt, title, body, labels: ['bug'] })).toBe('invalid_response');
+
+  const [record, message] = warn.mock.calls[0]!;
+  const serialized = JSON.stringify(record);
+  expect(message).toBe('Work item draft failed');
+  expect(record).toMatchObject({
+    draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
+  });
+  expect(record.draftFailure.responseExcerpt.length).toBeLessThanOrEqual(161);
+  for (const privateText of [prompt, title, body, 'sample-secret', response]) {
+    expect(serialized).not.toContain(privateText);
+  }
+  expect(serialized).not.toMatch(/prompt|currentTitle|currentDescription|authorization:\s*Bearer/i);
+
+  const invalidResponseLog = vi.fn();
+  logDraftFailure({ warn: invalidResponseLog }, new DraftResponseError('INVALID_JSON', {
+    phase: 'validate', attempts: 2, response,
+  }), { prompt, title, body, labels: ['bug'] });
+  expect(invalidResponseLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { sourceClass: 'DraftResponseError', sourceMessage: 'INVALID_JSON' },
+  });
+
+  const fallbackLog = vi.fn();
+  logDraftFailure({ warn: fallbackLog }, new DraftExecutionError('network', {
+    phase: '!!!', attempts: -1, source: { message: 'token=sample-secret\nprovider error' }, response: 'short',
+  }), {});
+  expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { sourceClass: 'object', sourceMessage: 'token=[redacted] provider error', phase: 'service', attempts: 0 },
+  });
+  expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { responseExcerpt: 'short' },
+  });
+
+  const emptyResponseLog = vi.fn();
+  logDraftFailure({ warn: emptyResponseLog }, new DraftExecutionError('invalid_response', {
+    response: '',
+  }), {});
+  expect(emptyResponseLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { responseExcerpt: '' },
+  });
+
+  const stringLog = vi.fn();
+  logDraftFailure({ warn: stringLog }, 'opaque failure', {});
+  expect(stringLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { sourceClass: 'string', sourceMessage: '', phase: 'service', attempts: 0 },
+  });
+
+  const codeLog = vi.fn();
+  logDraftFailure({ warn: codeLog }, { code: 'ETIMEDOUT' }, {});
+  expect(codeLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { sourceClass: 'object', sourceMessage: 'ETIMEDOUT', phase: 'service', attempts: 0 },
+  });
 });

@@ -242,6 +242,24 @@ it.each(['', ' ', '0', '3e3', '0xbb8', ' 3000 '])('rejects CLI PORT=%j rather th
   }
 });
 
+it.each([
+  { FACTORY_REPOSITORY_AUTO_SYNC: 'sometimes' },
+  { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '0' },
+])('rejects invalid automatic repository Sync policy at startup: %j', async (configuration) => {
+  const previous = process.exitCode;
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect(await runCli({
+      FACTORY_DATA_DIR: dataDir, PORT: await unusedPort(), ...configuration,
+    }, [], artifactDir)).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    expect(report).toHaveBeenCalled();
+  } finally {
+    process.exitCode = previous;
+    report.mockRestore();
+  }
+});
+
 it('loads the mounted identity config at startup and publishes only configured host metadata', async () => {
   const configFile = join(root, 'identity.json');
   const keyFile = join(root, 'identity-key');
