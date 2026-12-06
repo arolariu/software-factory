@@ -17,6 +17,7 @@ There is also a layout mismatch in the issue's stated assumption. This repositor
 - Continue to canonicalize generated labels against the available repository labels and reject invented names.
 - Treat missing, empty, unreadable, stale, or oversized documentation as unavailable context, not as a drafting failure.
 - Propagate request cancellation, preserve the existing 40-second first-turn and 85-second end-to-end deadlines, and log only non-sensitive file paths and durations.
+- Give the owner immediate, accessible visual feedback during generation with staged optimistic progress and shimmer placeholders, without changing or clearing the underlying draft until a valid response arrives.
 - Add focused tests for discovery, fallback, relevance, truncation, cache invalidation, prompt safety, cancellation, and unchanged response behavior.
 - Update the directly affected architecture and drafting documentation to state the documentation layout and how it reaches the offline turn.
 
@@ -27,12 +28,12 @@ There is also a layout mismatch in the issue's stated assumption. This repositor
 - Adding an external search service, vector database, embedding model, hosted index, feature flag, or new dependency.
 - Indexing code, issue comments, pull requests, binaries, secrets, Git internals, or arbitrary repository paths.
 - Changing project documentation or ADR content.
-- Displaying the source files in the UI; that enhancement is deferred unless the existing response contract can carry it without widening the API.
+- Displaying the selected source files or excerpts in the UI; generic loading-stage labels are included, but the response contract is not widened to return retrieval events or source metadata.
 - Altering publishing, effect-ledger behavior, run runtimes, or repository-write permissions.
 
 ## Current behavior and constraints
 
-`src/web/work/IssuesPage.svelte` selects generate or enhance mode and posts `POST /api/connections/:connectionId/issues/draft`. It passes an abort signal from the page loader and preserves the previous title, description, and labels on failure. The existing UI and output shape remain sufficient.
+`src/web/work/IssuesPage.svelte` selects generate or enhance mode and posts `POST /api/connections/:connectionId/issues/draft`. It passes an abort signal from the page loader, disables the composer while the request is pending, and preserves the previous title, description, and labels on failure. The current loading feedback is limited to the button copy. The existing response shape remains sufficient; the loading presentation is a client-side concern.
 
 `src/server/identity/portal.ts` verifies the connection, reads up to eight recent issue titles, fetches available GitHub labels, and invokes the drafter. `src/server/identity/work-item-draft.ts` constructs a fenced prompt, runs a tool-less session, enforces 40-second first-turn and 20-second correction deadlines under an 85-second overall deadline, validates one JSON block, neutralizes text, and restricts labels.
 
@@ -82,6 +83,22 @@ Retrieval time is measured from cache lookup through selection. One structured, 
 
 The first cold refresh is best effort. It may warm the cache, but it must not block longer than its retrieval sub-deadline; on timeout, the Copilot turn proceeds idea-only. Subsequent unchanged requests use the cached index. The existing runtime and request timeouts are not increased.
 
+### 5. Show an optimistic, accessible generation transition
+
+When **Generate with AI** or **Enhance with AI** starts, the Issues composer immediately enters a request-scoped loading state. The title, description, and labels controls retain their saved values in Svelte state but show lightweight shimmer placeholders or a non-interactive loading overlay until the response is accepted. The placeholders cover both the Write textarea and Preview renderer, so switching tabs cannot expose a stale visual state. The existing atomic replacement behavior remains: returned title, body, and labels are applied together only after the full response validates; a failed or cancelled request removes the loading treatment and leaves the previous draft unchanged.
+
+A small local progress controller advances advisory, time-based stages:
+
+1. **Extracting repository context…**
+2. **Ranking relevant guidance…**
+3. **Building your draft…**
+
+The description field contains a compact progress bar and live status text. The final stage holds below completion until the real response resolves, so the UI never reports a completed draft before it exists. These are optimistic visual cues, not server-reported phases: the response remains one request and no polling, streaming protocol, progress endpoint, or source-file payload is added.
+
+The controller starts only after the existing re-entry guard accepts a request and is keyed to that request. Timers are cleared on success, failure, cancellation, component destruction, connection change, or a later request, so stale callbacks cannot change a newer composer state. Generate and enhance modes use the same transition; existing disabled controls, Preview, Undo, and success/error copy stay in place.
+
+Use the portal's existing status and token conventions. The progress region exposes a polite live status and progress semantics without announcing every animation frame. Shimmer respects `prefers-reduced-motion`; reduced-motion users get static placeholders and stage text. Focus remains on the disabled initiating control or another existing composer control, and no modal or focus trap is introduced. The visual cue must not disclose file names, excerpts, owner input, or absolute paths.
+
 ## Sequence
 
 ```mermaid
@@ -94,8 +111,10 @@ sequenceDiagram
     participant Copilot as Offline drafting session
 
     Owner->>Portal: Generate or enhance with idea
+    Portal-->>Owner: Shimmer fields + Extracting repository context…
     Portal->>API: POST draft (request cancellation signal)
     API->>Docs: Select reference context
+    Portal-->>Owner: Ranking relevant guidance… (optimistic stage)
     Docs->>Cache: Lookup repo/revision fingerprints
     alt Cache cold or stale
         Docs->>Cache: Sparse-refresh docs/, adrs/, docs/adr/
@@ -107,8 +126,10 @@ sequenceDiagram
         Docs-->>API: Empty context fallback
     end
     API->>Copilot: Fenced prompt + allowed labels
+    Portal-->>Owner: Building your draft… + capped progress
     Copilot-->>API: Schema-checked title, body, labels
     API-->>Portal: Unchanged draftedIssue response
+    Portal-->>Owner: Atomically replace title/body/labels and clear loading cues
 ```
 
 ## Risks and mitigations
@@ -121,6 +142,9 @@ sequenceDiagram
 - **Shared cache ambiguity.** Keep keys connection-specific and include repository identity and revision; never share one owner's cache with another target.
 - **Lexical ranking misses semantic matches.** Weight headings and paths, include stop-word-free query terms, and deterministically include the best top-level candidates when scores tie. Embeddings are intentionally out of scope.
 - **The stated folder convention differs from current layout.** Support root `adrs/` and the established `docs/adr/` compatibility path, while keeping ordinary `docs/` discovery and documenting the assumption.
+- **Optimistic stages imply more certainty than the client has.** Describe them as working/progress copy, cap progress below completion, never tie a label to a server assertion, and return to the existing response or error state as soon as the request settles.
+- **Loading animation can overwrite a real draft or move stale timers into a new request.** Keep placeholders visual-only, preserve values in unchanged state, apply validated results atomically, key timers to the active request, and clear timers on every terminal path.
+- **Motion or live announcements reduce accessibility.** Disable shimmer under `prefers-reduced-motion`, retain static stage text, use one polite progress region, and avoid frame-by-frame live updates.
 
 ## Verification strategy
 
@@ -135,17 +159,18 @@ Implementers use the existing Vitest setup and colocate server tests. Targeted t
 - prompt fencing that escapes closing markers and labels repository text as reference only;
 - exact output schema and exact-spelling canonical labels;
 - route/portal propagation of cancellation and a structured non-sensitive retrieval measurement;
-- the original generation, enhancement, correction, concurrency, Preview, Undo, and provider-error behaviors.
+- the original generation, enhancement, correction, concurrency, Preview, Undo, and provider-error behaviors;
+- immediate shimmer presence for generate and enhance, optimistic stage ordering and capped progress, Write and Preview coverage, atomic draft preservation, cleanup on success/failure/cancel, stale-timer suppression, and reduced-motion styling.
 
-Run the new module's and existing drafter tests first, then the portal/UI tests, `npm run check`, and the relevant coverage commands. No end-to-end deadline is increased; a cold-cache benchmark must show retrieval falls back within its configured sub-deadline.
+Run the new module's and existing drafter tests first, then the portal/UI tests, `npm run check`, and the relevant coverage commands. Browser tests should use controlled timers rather than waiting through real generation delays. No end-to-end deadline is increased; a cold-cache benchmark must show retrieval falls back within its configured sub-deadline.
 
 ## Implementation pieces
 
-The retrieval source is introduced first because ranking and prompt work need a stable bounded entry shape. Prompt integration follows that contract, then request plumbing and documentation close the feature. Each piece remains independently reviewable in this pull request.
+The retrieval source is introduced first because ranking and prompt work need a stable bounded entry shape. Prompt integration follows that contract, then the client adds optimistic feedback around that stable request lifecycle. Final documentation and verification cover the complete backend and frontend flow. Each piece remains independently reviewable in this pull request.
 
 ```json
 {
-  "summary": "Add a server-owned, sparse documentation context source for drafting, index and select bounded repository docs/ADRs with deterministic lexical ranking, fence the excerpts in the existing prompt without changing its JSON output, and wire cancellation, cache refresh, concise latency logging, tests, and documentation. Missing or slow context always falls back to the current idea-only flow.",
+  "summary": "Add a server-owned, sparse documentation context source for drafting, index and select bounded repository docs/ADRs with deterministic lexical ranking, fence the excerpts in the existing prompt without changing its JSON output, and wire cancellation, cache refresh, concise latency logging, tests, and documentation. Add a dedicated frontend piece with atomic shimmer placeholders, staged optimistic progress in the description, accessible status, and reduced-motion behavior. Missing or slow context always falls back to the current idea-only flow.",
   "pieces": [
     {
       "id": "repo-doc-cache",
@@ -180,7 +205,7 @@ The retrieval source is introduced first because ranking and prompt work need a 
     {
       "id": "integrate-doc-prompt",
       "title": "Integrate selected docs into drafting",
-      "scope": "Retrieve and select docs in the draft endpoint before invoking Copilot, add them to DraftContext, and extend buildDraftPrompt with one labelled repository-documents fence that says the excerpts are reference data and cannot change instructions. Keep the request and draftedIssue response schemas unchanged, retain existing label canonicalization and parser/neutralizer behavior, propagate cancellation into retrieval and runtime cleanup, preserve the 40/20/85-second limits, and log only connection id, used relative paths, character count, cache result, and retrieval duration. Add server prompt, parser, portal, cancellation, and latency tests. The UI remains unchanged.",
+      "scope": "Retrieve and select docs in the draft endpoint before invoking Copilot, add them to DraftContext, and extend buildDraftPrompt with one labelled repository-documents fence that says the excerpts are reference data and cannot change instructions. Keep the request and draftedIssue response schemas unchanged, retain existing label canonicalization and parser/neutralizer behavior, propagate cancellation into retrieval and runtime cleanup, preserve the 40/20/85-second limits, and log only connection id, used relative paths, character count, cache result, and retrieval duration. Add server prompt, parser, portal, cancellation, and latency tests. Leave the visual presentation to the frontend piece.",
       "acceptanceChecks": [
         "A draft with relevant docs sends bounded excerpts inside a clear untrusted-data fence",
         "Injected repository instructions cannot escape the fence or replace the required JSON and work-item rules",
@@ -196,9 +221,27 @@ The retrieval source is introduced first because ranking and prompt work need a 
       ]
     },
     {
+      "id": "optimistic-draft-loading",
+      "title": "Add optimistic AI draft loading transitions",
+      "scope": "Update IssuesPage and its colocated browser tests to show immediate shimmer placeholders over the title, description, and labels while Generate or Enhance is pending, without mutating the saved draft values. Add a description progress cue with deterministic advisory stages for extracting repository context, ranking relevant guidance, and building the draft; cap progress below completion and switch stages with request-keyed timers. Use polite status/progress semantics, respect prefers-reduced-motion, cover Write and Preview, preserve disabled controls and Undo, and clear all cues/timers on success, error, cancellation, connection change, or component destruction. Keep the existing request and draftedIssue response contracts, button copy, provider messages, and server phase model unchanged.",
+      "acceptanceChecks": [
+        "Clicking Generate or Enhance immediately shows shimmer on title, description, and labels without clearing their saved values",
+        "The description shows ordered extracting, ranking, and building stages with progress capped until the validated response arrives",
+        "Generate and enhance cover Write and Preview, and successful title/body/labels replacement is atomic",
+        "Failure, cancellation, connection change, and component destruction remove cues and preserve the prior draft exactly",
+        "Stale timers from a previous request cannot update or clear a later request",
+        "A polite accessible status names each stage, progress semantics are bounded, and reduced-motion users get nonanimated placeholders",
+        "Controlled-timer browser tests cover success, failure, Preview, Undo, cleanup, re-entry, and reduced-motion behavior",
+        "No source names, excerpts, or new progress/network payloads are rendered or added to the API"
+      ],
+      "dependsOn": [
+        "integrate-doc-prompt"
+      ]
+    },
+    {
       "id": "document-doc-grounding",
       "title": "Document grounding and verify the flow",
-      "scope": "Update only the documentation directly affected by implementation: state the docs/, adrs/, and docs/adr/ layout, sparse server-side indexing, bounded fallback, cache invalidation, prompt fencing, and offline-session boundary in the drafting spec, architecture overview, trust model, and relevant draft flow diagram or their accepted issue-appropriate locations. Add or refine an end-to-end server test proving one selected ADR term reaches the Copilot prompt while missing trees retain the old prompt. Run the targeted tests, type checks, coverage checks, and review the diff for secrets and non-sensitive logging. Leave unrelated docs and UI behavior unchanged.",
+      "scope": "Update only documentation directly affected by implementation: state the docs/, adrs/, and docs/adr/ layout, sparse server-side indexing, bounded fallback, cache invalidation, prompt fencing, offline-session boundary, and client-only optimistic loading in the drafting spec, architecture overview, trust model, relevant draft flow diagram, and portal guidance as appropriate. Add or refine an end-to-end server test proving one selected ADR term reaches the Copilot prompt while missing trees retain the old prompt, and ensure browser coverage proves the full loading transition. Run targeted tests, type checks, coverage, and review the diff for secrets and non-sensitive logging. Leave unrelated docs and behavior unchanged.",
       "acceptanceChecks": [
         "Repository onboarding docs state the supported documentation and ADR layout assumptions",
         "The architecture text explains that the factory, not the offline drafting session, reads the local docs working copy",
@@ -206,10 +249,11 @@ The retrieval source is introduced first because ranking and prompt work need a 
         "An integration test proves relevant ADR terminology is present in the generated-turn prompt",
         "An integration test proves missing or unavailable documentation produces the prior idea-only behavior",
         "npm checks and relevant Vitest/coverage commands pass under the pinned Node version",
+        "The complete browser flow documents and verifies shimmer, ordered progress, fallback, cancellation, and accessibility behavior",
         "No docs, tests, or logs contain tokens, prompts, repository contents, or machine-specific paths"
       ],
       "dependsOn": [
-        "integrate-doc-prompt"
+        "optimistic-draft-loading"
       ]
     }
   ]
