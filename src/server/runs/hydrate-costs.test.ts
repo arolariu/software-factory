@@ -23,6 +23,7 @@ const newRun: NewRun = {
   issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
   planner: { model: 'model', reasoningEffort: null }, implementer: { model: 'model', reasoningEffort: null },
   reviewer: { model: 'model', reasoningEffort: null, sameFamily: false },
+  merger: { model: 'model', reasoningEffort: null },
 };
 
 function fixture() {

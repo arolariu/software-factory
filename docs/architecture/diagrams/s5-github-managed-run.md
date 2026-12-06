@@ -105,6 +105,7 @@ sequenceDiagram
   Factory->>GitHub: read live mergeability for the run PR
   alt No conflicts
     Factory-->>Portal: conflict_resolution.settled, skipped
+    Factory-->>Portal: ready_for_review
   else Mergeable false or dirty
     loop Up to 3 attempts within 30 minutes
       Note over Factory: Record pinned merger on resolver (fallback: implementer); GitHub selects the mention model
@@ -113,6 +114,7 @@ sequenceDiagram
       Factory->>GitHub: re-read head, base ancestry, changed files, markers, mergeability and checks
       alt Revalidated and checks pass
         Factory-->>Portal: conflict_resolution.settled, resolved
+        Factory-->>Portal: ready_for_review
       else Retryable refusal, ancestry, marker, or check failure with attempts remaining
         Factory-->>Portal: resolver.retry, next bounded attempt
       else Timeout, incomplete evidence, terminal approval/capability failure, or attempts exhausted
@@ -135,7 +137,6 @@ sequenceDiagram
       Factory-->>Portal: needs_attention, offer another owner decision
     end
   end
-  Factory-->>Portal: ready_for_review only after skipped or resolved
   Note over Owner,Review: Conflict resolution prepares the PR; merging remains an explicit owner action in Software Factory or on GitHub (ADR 0026).
 ```
 
