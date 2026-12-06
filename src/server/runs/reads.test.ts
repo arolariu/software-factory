@@ -806,6 +806,70 @@ it('projects stage costs across SQLite reconstruction and repeated hydration', a
     store: restartedStore, effects: createRunEffects(reopened, () => clock.now),
     access: () => 'valid', cursorKey, now: () => clock.now,
   });
+
+  async function checkHistoricalAndSwitchedSources() {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const directory = mkdtempSync(join(tmpdir(), 'run-costs-'));
+    directories.push(directory);
+    const file = join(directory, 'runs.sqlite');
+    const { db, clock, store, create } = fixture(file);
+    const historical = create(41, 1_000);
+    const old = store.addSession(session(historical, null, 'planner', 'old'));
+    store.updateSession(old.id, { usageSource: 'sdk', usage: { aiCredits: 1.5, premiumRequests: 1 }, active: false });
+
+    const reused = create(42, 2_000, { workMode: 'github_managed' });
+    working(store, reused);
+    const first = store.addSession({ ...session(reused, null, 'planner', 'shared'), workMode: 'github_managed' });
+    store.updateSession(first.id, { active: false });
+    clock.now = 2_100;
+    const second = store.addSession({ ...session(reused, 'p1', 'implementer', 'shared'), workMode: 'github_managed' });
+    captureCost(store, second, 'tasks_api', 'shared', { aiCredits: 4, premiumRequests: 2 }, 2_101);
+    store.updateSession(second.id, { active: false });
+
+    const switched = create(43, 3_000, { workMode: 'github_managed' });
+    const current = store.addSession({ ...session(switched, null, 'planner', 'task-a'), workMode: 'github_managed' });
+    captureCost(store, current, 'tasks_api', 'task-a', { aiCredits: 3, premiumRequests: null }, 3_001);
+    store.updateSession(current.id, { sessionId: 'task-b', usageSource: null, usage: null });
+    db.close();
+
+    const reopen = () => {
+      const connection = new SQLite(file);
+      databases.push(connection);
+      connection.pragma('foreign_keys=ON');
+      const restored = createRunStore(connection, () => clock.now);
+      const reads = createRunReads({ store: restored, effects: createRunEffects(connection, () => clock.now),
+        access: () => 'valid', cursorKey, now: () => clock.now });
+      return { connection, restored, reads };
+    };
+    const snapshot = (reads: ReturnType<typeof createRunReads>) => {
+      const details = [historical, reused, switched].map((id) => reads.detail(alice, id));
+      const list = reads.list(alice, 'conn', { state: 'active' }).items;
+      const overview = reads.overview(alice).runs;
+      for (const detail of details) {
+        expect(list.find((row) => row.runId === detail.run.runId)?.usage).toEqual(detail.run.usage);
+        expect(overview.find((row) => row.runId === detail.run.runId)?.usage).toMatchObject(detail.run.usage);
+      }
+      return details;
+    };
+    const reopened = reopen();
+    const before = snapshot(reopened.reads);
+    expect(before[0]?.run.usage).toEqual({ measured: 1.5, unmeasuredSessions: 0 });
+    expect(before[0]?.costs).toEqual([expect.objectContaining({ aiCredits: 1.5, source: 'sdk' })]);
+    expect(before[1]?.run.usage).toEqual({ measured: 4, unmeasuredSessions: 2 });
+    expect(before[1]?.costs?.map((row) => row.aiCredits)).toEqual([null, null]);
+    expect(before[2]?.run.usage).toEqual({ measured: 3, unmeasuredSessions: 1 });
+    expect(before[2]?.costs?.map((row) => row.aiCredits)).toEqual([3, null]);
+    expect(reopened.reads.overview(alice).summary.credits).toEqual({
+      measured: 8.5, unmeasuredSessions: 3, premiumRequests: 3,
+    });
+    const unavailable: RunAccess = { open: async () => { throw new Error('unavailable'); } };
+    for (let i = 0; i < 2; i++) {
+      await hydrateCosts({ store: reopened.restored, access: unavailable, signal: new AbortController().signal });
+      expect(snapshot(reopened.reads)).toEqual(before);
+    }
+    reopened.connection.close();
+    expect(snapshot(reopen().reads)).toEqual(before);
+  }
   expect(restartedReads.detail(alice, runId).run.usage).toEqual({ measured: 5, unmeasuredSessions: 0 });
   clock.now = 1_200;
   const reviewer = restartedStore.addSession(session(runId, 'p1', 'reviewer', 'review-task'));
@@ -834,4 +898,5 @@ it('projects stage costs across SQLite reconstruction and repeated hydration', a
     await hydrateCosts({ store: restartedStore, access: unavailable, signal: new AbortController().signal });
     expect(projection()).toEqual(before);
   }
+  await checkHistoricalAndSwitchedSources();
 });

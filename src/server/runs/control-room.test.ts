@@ -207,6 +207,24 @@ it('builds a full cross-repository overview with pending items, daily credits, m
   expect(emptyRepoScope.summary.models).toEqual([]);
 });
 
+it('does not assign unattributed cumulative credits to a recent period or day', () => {
+  const { clock, store, reads } = fixture();
+  clock.now = baseTime - 10 * dayMs;
+  const runId = store.createRun(newRun(45));
+  const first = store.addSession({ ...newSession(runId, null, 'planner', 'model'), sessionId: 'shared' });
+  store.updateSession(first.id, { active: false, observedAt: clock.now });
+  clock.now = baseTime;
+  const second = store.addSession({ ...newSession(runId, null, 'planner', 'model'), sessionId: 'shared' });
+  captureCost(store, second, 'tasks_api', 'shared', { aiCredits: 4, premiumRequests: 1 }, baseTime);
+  const week = reads.overview(alice, { range: '7d' });
+  expect(week.runs[0]?.usage).toMatchObject({ measured: 4, unmeasuredSessions: 2 });
+  expect(week.summary.credits).toMatchObject({ measured: null, unmeasuredSessions: 1 });
+  expect(week.summary.dailyCredits.at(-1)?.credits).toBeNull();
+  const month = reads.overview(alice, { range: '30d' });
+  expect(month.summary.credits.measured).toBe(4);
+  expect(month.summary.dailyCredits.at(-1)?.credits).toBeNull();
+});
+
 it('projects conflict-stage state separately from merge readiness', () => {
   const { clock, store, reads } = fixture();
   const runId = store.createRun(newRun(104));

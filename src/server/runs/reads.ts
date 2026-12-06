@@ -91,13 +91,16 @@ function blockerNote(piece: PieceRecord, sessions: readonly SessionRecord[], rou
 
 // A run's measured AI credits and how many of its sessions have none, by the rule task usage follows: a session without a
 // credit measurement is counted, never added as zero.
-function creditUsage(sessions: readonly { usage: SessionRecord['usage'] }[]): Row['usage'] {
+function creditUsage(sessions: readonly { session: SessionRecord; usage: SessionRecord['usage'];
+  aggregateUsage: SessionRecord['usage'] }[]): Row['usage'] {
   const usage: Row['usage'] = { measured: null, unmeasuredSessions: 0 };
+  const unmeasured = new Set<string>();
   for (const session of sessions) {
-    const credits = session.usage?.aiCredits ?? null;
-    if (credits === null) usage.unmeasuredSessions++;
-    else usage.measured = (usage.measured ?? 0) + credits;
+    if (session.usage?.aiCredits == null) unmeasured.add(session.session.id);
+    const credits = session.aggregateUsage?.aiCredits ?? null;
+    if (credits !== null) usage.measured = (usage.measured ?? 0) + credits;
   }
+  usage.unmeasuredSessions = unmeasured.size;
   return usage;
 }
 
