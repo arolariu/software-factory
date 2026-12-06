@@ -1553,7 +1553,7 @@ generated-argon2-converter~dynamic.js~const converters = { Argon2Params: { assoc
 jsdoc-credential-description~dynamic.js~/** Reports where the sandbox keeps its password: the credential store directory and entry identifier. */
 jsdoc-token-description~dynamic.js~/** The runtime validates the token: validation time counts against this bounded lifetime after startup completes. */
 json-schema-credential-description~dynamic.json~{"description":"Reports where the sandbox proxy password: the credential store directory and the entry identifier within it, derived from runtime configuration for a \`${secret:reference}\` marker."}
-enum-credential-descriptions~schema.json~{"x-enumDescriptions":{"api-key":"Authentication from an API key credential.","token":"Authentication from a GitHub token."}}
+enum-credential-descriptions~schema.json~{"x-enumDescriptions":{"api-key":"Authentication from an API key credential.","token":"The request completed with a token-backed OAuth provider."}}
 minified-boolean-credential-capability~dynamic.js~const formats = { int32: { type: "number" }, password: !0, binary: !0 };
 buffer-dynamic-expression~dynamic.js~const private_key = Buffer.from(privateKey);
 secret-metadata-name~dynamic.js~const selectSecret = 'SELECT secret FROM records';

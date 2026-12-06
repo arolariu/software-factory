@@ -2170,9 +2170,10 @@ function scanSecrets(root, tree) {
       if (
         match[2] === ':'
         && assignment.quoted
-        && /^Authentication (?:from|provided|resolved|delegated)/.test(
-          stripCredentialQuotes(assignment.value),
-        )
+        && (
+          stripCredentialQuotes(assignment.value)
+            .match(/[a-z]+/gi)?.length ?? 0
+        ) >= 4
         && /["']x-enumDescriptions["']\s*:\s*\{[^{}]*$/i.test(
           text.slice(Math.max(0, match.index - 4096), match.index),
         )
