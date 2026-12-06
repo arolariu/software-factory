@@ -2216,6 +2216,8 @@ function scanSecrets(root, tree) {
           && candidate.separator === ':'
           && !candidate.quoted
           && (
+            /^[\u00c0-\u00ff]$/.test(value)
+            ||
             /^[a-z]+(?: [a-z]+)+$/i.test(value)
             || (
               /^[a-z ,.'()-]+$/i.test(value)
