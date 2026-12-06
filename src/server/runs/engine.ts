@@ -448,7 +448,14 @@ export function createRunEngine(deps: {
       if (!opened) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
       const ctx = { ...opened.ctx, run: store.run(runId) as RunRecord };
       const pull = await ctx.ports.github.pull(run.pull.number);
-      if (pull?.merged === true) return finishMerged(runId, requesterId, input.requestId, signed);
+      if (pull?.merged === true) {
+        const problem = await visualEvidenceProblem(ctx, pull);
+        if (problem !== null) {
+          holdVisualEvidence(ctx, problem);
+          throw new ApiFailure('ACTION_UNAVAILABLE');
+        }
+        return finishMerged(runId, requesterId, input.requestId, signed);
+      }
       if (!pull || pull.state !== 'open') throw new ApiFailure('ACTION_UNAVAILABLE');
       store.setPullDraft(runId, pull.draft);
       const revalidate = (headSha: string) => store.atomic(() => {
