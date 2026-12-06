@@ -68,6 +68,8 @@ documents. Its in-memory index is keyed by connection, repository and revision; 
 changed revision rebuilds it. Selected excerpts are fenced as untrusted reference data. Missing, unsupported,
 failed or slow retrieval falls back to the idea-only prompt while the request is live. The portal's loading
 stages are client-only estimates, not server progress.
+The [issue plan](../plans/issue-78/plan.md)'s original working-copy breakdown and acceptance wording predate
+the [GitHub REST decision](../plans/issue-78/adr.md); they do not describe the current implementation.
 
 ## 6. Building blocks
 

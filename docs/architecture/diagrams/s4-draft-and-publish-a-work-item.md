@@ -2,6 +2,35 @@
 
 **Question it answers:** how do an offline drafting session and the owner write a work item together, and how does **Create** publish it exactly once through the connector?
 
+## Current AI draft endpoint
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Owner
+  participant Portal
+  participant Factory
+  participant GitHub
+  participant Session as Copilot runtime (offline drafting session)
+
+  Owner->>Portal: Generate or enhance a work item
+  Note over Portal: Client-only estimated loading stages; saved fields stay unchanged
+  Portal->>Factory: POST /api/connections/{id}/issues/draft
+  opt GitHub.com documentation retrieval
+    Factory->>GitHub: Bounded default-branch documentation reads
+    GitHub-->>Factory: Untrusted documentation for cached lexical selection
+    Note over Factory: Missing, slow or failed retrieval falls back to idea-only
+  end
+  Note over Factory,Session: No tools. Selected repository excerpts are fenced as reference data.
+  Factory->>Session: Send drafting prompt
+  Session-->>Factory: Draft proposal (JSON), with at most one correction turn
+  Factory->>Factory: Validate and neutralize proposal
+  Factory-->>Portal: Validated title, body and labels, or an error
+  Portal-->>Owner: Apply draft together or keep previous fields; clear loading cues
+```
+
+## Planned versioned drafting and publishing
+
 ```mermaid
 sequenceDiagram
   autonumber
@@ -16,12 +45,6 @@ sequenceDiagram
   Portal->>Drafts: POST /api/connections/{id}/drafts
   Drafts->>Drafts: Store the draft as open, and the goal as message 1
   Drafts-->>Portal: 201, draft id
-  opt Current GitHub.com AI draft endpoint
-    Note over Portal: Client-only estimated loading stages; saved fields stay unchanged
-    Drafts->>Platform: Bounded default-branch documentation reads
-    Platform-->>Drafts: Untrusted documentation for cached lexical selection
-    Note over Drafts: Missing, slow or failed retrieval falls back to idea-only
-  end
   Note over Drafts,Session: No tools and no customizations. Repository context is fenced as untrusted data.
   Drafts->>Session: Open a session and send the first turn
   Session-->>Drafts: Reply and a draft proposal (JSON)
