@@ -686,6 +686,49 @@ it('explains the GitHub provider reason for missing Issues write permission', as
   await expect.element(page.getByText('You need write access to this repository.')).toBeVisible();
 });
 
+it('keeps a single-row issue action menu inside the viewport outside its scrolling table', async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  const available = { ...sampleIssue, workflowStatus: 'backlog', triage: { available: true } };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?state=open')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [available],
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  try {
+    await page.viewport(420, 360);
+    instance = mount(IssuesPage, { target, context: shellContext({}) });
+    const trigger = page.getByRole('button', { name: 'Triage issue #42: Add cursor pagination' });
+    await expect.element(trigger).toBeVisible();
+    await trigger.click();
+
+    const menu = page.getByRole('menu', { name: 'Actions for issue #42' });
+    await expect.element(menu).toBeVisible();
+    const box = menu.element().getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(window.innerWidth);
+    expect(box.bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(menu.element().contains(document.elementFromPoint(box.left + 10, box.top + 10))).toBe(true);
+
+    await page.viewport(320, 480);
+    await vi.waitFor(() => {
+      const resized = menu.element().getBoundingClientRect();
+      expect(resized.left).toBeGreaterThanOrEqual(0);
+      expect(resized.right).toBeLessThanOrEqual(window.innerWidth);
+      expect(resized.top).toBeGreaterThanOrEqual(0);
+      expect(resized.bottom).toBeLessThanOrEqual(window.innerHeight);
+    });
+  } finally {
+    await page.viewport(viewport.width, viewport.height);
+  }
+});
+
 it('triages GitHub issue rows with grouped, keyboard, pending, confirmation, validation, and rollback behavior', async () => {
   const available = (overrides: Record<string, unknown> = {}) => ({
     ...sampleIssue, workflowStatus: 'backlog', triage: { available: true }, ...overrides,

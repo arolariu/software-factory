@@ -258,6 +258,42 @@
     return [...document.querySelectorAll<HTMLButtonElement>(`[data-action-menu="${CSS.escape(key)}"] [role="menuitem"]`)];
   }
 
+  function positionActionMenu(key: string) {
+    const trigger = document.getElementById(`${uid}-${key}-triage`);
+    const menu = document.querySelector<HTMLElement>(`[data-action-menu="${CSS.escape(key)}"]`);
+    if (!(trigger instanceof HTMLElement) || !menu || menu.hidden) return;
+
+    const viewportWidth = document.documentElement.clientWidth;
+    const viewportHeight = document.documentElement.clientHeight;
+    const edge = 8;
+    const gap = 4;
+    const triggerRect = trigger.getBoundingClientRect();
+    const wrapRect = trigger.closest('.table-wrap')?.getBoundingClientRect();
+    const outsideViewport = triggerRect.bottom <= 0 || triggerRect.top >= viewportHeight;
+    const outsideTable = wrapRect && (triggerRect.right <= Math.max(0, wrapRect.left) ||
+      triggerRect.left >= Math.min(viewportWidth, wrapRect.right));
+    if (outsideViewport || outsideTable) {
+      actionMenuKey = null;
+      return;
+    }
+
+    const fullHeight = menu.scrollHeight + 2;
+    const spaceBelow = Math.max(0, viewportHeight - triggerRect.bottom - gap - edge);
+    const spaceAbove = Math.max(0, triggerRect.top - gap - edge);
+    const placeAbove = fullHeight > spaceBelow && spaceAbove > spaceBelow;
+    const availableHeight = placeAbove ? spaceAbove : spaceBelow;
+    menu.style.maxBlockSize = `${availableHeight}px`;
+
+    const menuRect = menu.getBoundingClientRect();
+    const left = Math.min(
+      Math.max(triggerRect.right - menuRect.width, edge),
+      Math.max(edge, viewportWidth - edge - menuRect.width),
+    );
+    const top = placeAbove ? triggerRect.top - gap - menuRect.height : triggerRect.bottom + gap;
+    menu.style.insetInlineStart = `${left}px`;
+    menu.style.insetBlockStart = `${Math.max(edge, top)}px`;
+  }
+
   async function toggleActionMenu(entry: ScopedIssue) {
     const key = rowId(entry.connection.id, entry.item.key);
     if (actionMenuKey === key) {
@@ -266,8 +302,21 @@
     }
     actionMenuKey = key;
     await tick();
+    positionActionMenu(key);
     menuButtons(key)[0]?.focus();
   }
+
+  $effect(() => {
+    const key = actionMenuKey;
+    if (!key) return;
+    const reposition = () => positionActionMenu(key);
+    window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', reposition, true);
+    return () => {
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', reposition, true);
+    };
+  });
 
   function closeActionMenu(restoreFocus = false) {
     const key = actionMenuKey;
@@ -902,9 +951,8 @@
   .triage-cell { min-inline-size: 150px; white-space: normal; }
   .current-status { display: inline-block; margin-block-end: var(--space-1); padding: 1px var(--space-2); border-radius: 999px; background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
   .status-conflict { background: var(--danger-surface); color: var(--danger); }
-  .action-wrap { position: relative; }
   .triage-button { min-block-size: 28px; padding: 2px var(--space-2); font-size: var(--text-label); }
-  .action-menu { position: absolute; z-index: 5; inset-block-start: calc(100% + var(--space-1)); inset-inline-end: 0; inline-size: 200px; padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 18%, transparent); }
+  .action-menu { position: fixed; z-index: 50; inset: auto; inline-size: 200px; max-inline-size: calc(100vw - 16px); overflow-y: auto; padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 18%, transparent); }
   .action-menu [role='group'] + [role='group'] { margin-block-start: var(--space-2); padding-block-start: var(--space-2); border-block-start: 1px solid var(--line); }
   .action-group { margin: 0; padding: var(--space-1) var(--space-2); color: var(--muted); font-size: var(--text-label); font-weight: 700; }
   .action-item { display: flex; inline-size: 100%; align-items: center; justify-content: space-between; padding: var(--space-1) var(--space-2); border: 0; background: transparent; text-align: start; }
