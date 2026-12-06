@@ -433,3 +433,23 @@ export function validateVisualEvidence(body: string, mode: VisualEvidenceMode): 
   }
   return { ...parsed, valid: problems.length === 0, problems };
 }
+
+export const defaultVisualEvidenceBonusSection = [
+  '## Before and after',
+  '![Before: current UI state before the change](BEFORE_SCREENSHOT_URL)',
+  'Capture the affected view before implementing the change.',
+  '![After: updated UI state after the change](AFTER_SCREENSHOT_URL)',
+  'Capture the same view and interaction state after implementing the change.',
+].join('\n');
+
+export function appendVisualEvidenceBonus(
+  input: { title?: string | undefined; body?: string | undefined; labels?: readonly string[] | undefined },
+  maxBodyLength = 65_536,
+): string | undefined {
+  if (!classifyFrontendWorkItem({ ...input, labels: input.labels ?? [] }).isFrontendRelated) return input.body;
+  const body = input.body ?? '';
+  if (parseVisualEvidenceSection(body).sectionFound) return input.body;
+  const trimmed = body.trimEnd();
+  const next = trimmed ? `${trimmed}\n\n${defaultVisualEvidenceBonusSection}` : defaultVisualEvidenceBonusSection;
+  return next.length <= maxBodyLength ? next : input.body;
+}

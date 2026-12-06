@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import {
-  classifyFrontendRelated, parseVisualEvidenceSection, validateVisualEvidence,
-  classifyFrontendWorkItem,
+  appendVisualEvidenceBonus, classifyFrontendRelated, classifyFrontendWorkItem, defaultVisualEvidenceBonusSection,
+  parseVisualEvidenceSection, validateVisualEvidence,
 } from './visual-evidence-policy.js';
 
 it.each(['frontend', 'ui', 'ux', 'accessibility'])('classifies the %s label case-insensitively', (label) => {
@@ -540,4 +540,31 @@ it('reports unlabeled placeholder messages in both draft and completion modes', 
     message: 'Each screenshot must be replaced with an attached image before completion.',
     entryIndex: 0,
   });
+});
+
+it('appends a valid Before and after bonus section only for frontend items without one and within length limits', () => {
+  expect(validateVisualEvidence(defaultVisualEvidenceBonusSection, 'draft').valid).toBe(true);
+
+  // Frontend item with omitted or blank body gets the bonus section without leading blank lines.
+  expect(appendVisualEvidenceBonus({ title: 'Add dark mode toggle', labels: [] })).toBe(defaultVisualEvidenceBonusSection);
+  expect(appendVisualEvidenceBonus({ title: 'Add dark mode toggle', body: '   ', labels: [] })).toBe(defaultVisualEvidenceBonusSection);
+
+  // Frontend item with existing body appends the bonus section separated by a blank line.
+  expect(appendVisualEvidenceBonus({
+    title: 'Add dark mode toggle', body: '## Summary\nAdd toggle.', labels: [],
+  })).toBe(`## Summary\nAdd toggle.\n\n${defaultVisualEvidenceBonusSection}`);
+
+  // Existing Before and after section (even incomplete) is preserved verbatim without duplication.
+  const custom = '## Summary\nAdd toggle.\n\n## Before and after\nOwner notes only.';
+  expect(appendVisualEvidenceBonus({ title: 'Add dark mode toggle', body: custom, labels: ['frontend'] })).toBe(custom);
+
+  // Non-frontend items stay untouched (including undefined body).
+  expect(appendVisualEvidenceBonus({ title: 'Fix cursor pagination', labels: ['backend'] })).toBeUndefined();
+  expect(appendVisualEvidenceBonus({
+    title: 'Fix cursor pagination', body: '## Summary\nBackend only.', labels: ['backend'],
+  })).toBe('## Summary\nBackend only.');
+
+  // Near the max length limit, skip appending rather than exceeding the limit.
+  const nearLimit = 'a'.repeat(65_500);
+  expect(appendVisualEvidenceBonus({ title: 'Add dark mode toggle', body: nearLimit, labels: ['ui'] })).toBe(nearLimit);
 });
