@@ -19,9 +19,15 @@ const run: RunRecord = {
   planner: { model: 'gpt-5', reasoningEffort: 'high' },
   implementer: { model: 'gpt-5', reasoningEffort: 'high' },
   reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, state: 'planning', resumeState: null,
+<<<<<<< HEAD
+  attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null,
+  stopDisposition: null, stopPullBranch: null, stopCleanupState: null, stopCleanupMessage: null,
+  nextPollAt: 0, createdAt: 0, updatedAt: 0,
+=======
   conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
   updatedAt: 0,
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 };
 const turn = { sessionId: 'session-1', turnId: 'turn-1' };
 

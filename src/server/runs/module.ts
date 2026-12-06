@@ -49,7 +49,21 @@ export function createRuns(deps: {
     portsFor: access.forRequester, defaults: (requester) => store.runDefaults(requester.id),
     activePieces: (repoId) => store.activePiecesIn(repoId), now,
   });
-  const commands = createRunCommands({ store, effects, capabilities, access: identity.readGrant, requestKey, now });
+  const commands = createRunCommands({
+    store, effects, capabilities, access: identity.readGrant, requestKey, now,
+    async pullBranch(run) {
+      if (run.pull === null) return null;
+      if (run.pull.headRef) return run.pull.headRef;
+      try {
+        const github = access.openRepository ? await access.openRepository(run) : (await access.open(run)).github;
+        const pull = await github.pull(run.pull.number);
+        return pull?.headRepoId === run.providerRepoId ? pull.headRef : null;
+      } catch (error) {
+        if (error instanceof RunAccessLost) throw new ApiFailure('ACTION_UNAVAILABLE');
+        throw error;
+      }
+    },
+  });
   const reads = createRunReads({
     store, effects, access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),

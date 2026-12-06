@@ -23,11 +23,16 @@ const migrations: readonly Migration[] = [
   { version: 12, sql: readMigration('./012-capability-stores.sql') },
   { version: 13, sql: readMigration('./013-run-merge-effect.sql') },
   { version: 14, sql: readMigration('./014-piece-retry-guidance-and-skip.sql') },
+<<<<<<< HEAD
+  { version: 15, sql: readMigration('./20261204192000-runs-stop-disposition.sql') },
+  { version: 16, sql: readMigration('./20261205221500-runs-stop-cleanup-effects.sql') },
+=======
   { version: 15, sql: readMigration('./20261204204000-runs-conflict-stage.sql') },
   { version: 16, sql: readMigration('./20261205183600-runs-pull-draft.sql') },
   { version: 17, sql: readMigration('./20261205210000-runs-conflict-check-evidence.sql') },
   { version: 18, sql: readMigration('./20261205220000-runs-copilot-api-review.sql') },
   { version: 19, sql: readMigration('./20261204184200-runs-custom-instructions.sql') },
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 ];
 
 const requiredTables = [

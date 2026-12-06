@@ -22,6 +22,7 @@ const signal = new AbortController().signal;
 const start: ApiDto<'startRun'> = {
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
 };
+const stop: ApiDto<'stopRun'> = { requestId: 'stop-1', confirmed: true, disposition: 'draft' };
 
 it('sends the CSRF token on unsafe calls', async () => {
   let tokens = 0;
@@ -34,7 +35,7 @@ it('sends the CSRF token on unsafe calls', async () => {
   await expect(startRun('conn:1', start, signal)).resolves.toEqual({ runId: 'run-1', state: 'planning' });
   await expect(decidePlan('run:1', decision, signal)).resolves.toEqual({ operationId: 'op-1' });
   await expect(runAction('run:1', action, signal)).resolves.toEqual({ operationId: 'op-1' });
-  await expect(stopRun('run:1', signal)).resolves.toEqual({ operationId: 'op-1' });
+  await expect(stopRun('run:1', stop, signal)).resolves.toEqual({ operationId: 'op-1' });
   const posted = (token: string) => ({ 'X-CSRF-Token': token, 'Content-Type': 'application/json' });
   expect(calls.map(({ url, init }) => [url, init?.method, init?.headers, init?.body])).toEqual([
     ['/api/auth/csrf', undefined, undefined, undefined],
@@ -44,7 +45,7 @@ it('sends the CSRF token on unsafe calls', async () => {
     ['/api/auth/csrf', undefined, undefined, undefined],
     ['/api/runs/run%3A1/actions', 'POST', posted('token-3'), JSON.stringify(action)],
     ['/api/auth/csrf', undefined, undefined, undefined],
-    ['/api/runs/run%3A1/stop', 'POST', posted('token-4'), '{"confirmed":true}'],
+    ['/api/runs/run%3A1/stop', 'POST', posted('token-4'), JSON.stringify(stop)],
   ]);
   expect(calls.every(({ init }) => init?.signal === signal)).toBe(true);
 });
@@ -71,7 +72,7 @@ it('surfaces problem codes', async () => {
   const active = await startRun('conn:1', start, signal).catch((error: unknown) => error);
   expect(problemCode(active)).toBe('RUN_ALREADY_ACTIVE');
   const calls = serve(() => Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 }));
-  const signedOut = await stopRun('run:1', signal).catch((error: unknown) => error);
+  const signedOut = await stopRun('run:1', stop, signal).catch((error: unknown) => error);
   expect(accessProblem(signedOut)).toBe('AUTH_REQUIRED');
   expect(calls.map(({ url }) => url)).toEqual(['/api/auth/csrf']);
 });

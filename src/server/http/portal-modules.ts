@@ -69,7 +69,7 @@ export interface PortalModules {
       Result<{ statusCode: 200 | 202; detail: ApiDto<'runDetail'> }>;
     decide: Read<'operationAccepted', [string, ApiDto<'planDecision'>]>;
     act: Read<'operationAccepted', [string, ApiDto<'runAction'>]>;
-    stop: Read<'operationAccepted', [string]>;
+    stop: Read<'operationAccepted', [string, ApiDto<'stopRun'>]>;
     defaults: Read<'runDefaults'>;
     saveDefaults: Read<'runDefaults', [ApiDto<'runDefaults'>]>;
   };

@@ -1,13 +1,18 @@
 import { createHmac } from 'node:crypto';
 import SQLite from 'better-sqlite3';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type RunStore } from '../persistence/run-store.js';
 import type { RunCapabilities } from './capabilities.js';
 import { createRunCommands } from './commands.js';
+<<<<<<< HEAD
+import type { Plan, RunRecord, WorkMode } from './types.js';
+=======
 import { runLimits, type Plan, type WorkMode } from './types.js';
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -53,6 +58,7 @@ function fixture() {
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
   const grants = new Map<string, 'valid' | 'denied' | 'unverified'>([['conn', 'valid'], ['bob-conn', 'valid']]);
+  const pullBranch = vi.fn(async (_run: RunRecord): Promise<string | null> => null);
   const admitted: ApiDto<'startRun'>[] = [];
   const capabilities: RunCapabilities = {
     options: () => Promise.reject(new Error('Commands never read run options.')),
@@ -63,12 +69,11 @@ function fixture() {
     },
     offered: () => true,
   };
-  let operations = 0;
   const commands = createRunCommands({
     store, effects, capabilities, access: (connectionId) => grants.get(connectionId) ?? 'denied', requestKey,
-    newId: () => `operation-${++operations}`, now: () => clock.now,
+    pullBranch, now: () => clock.now,
   });
-  return { db, clock, store, effects, grants, admitted, commands };
+  return { db, clock, store, effects, grants, admitted, pullBranch, commands };
 }
 
 // A run whose planner proposed the given number of revisions and awaits the requester.
@@ -509,23 +514,116 @@ it('refuses an action that is not available with ACTION_UNAVAILABLE', () => {
   expect(() => commands.act(alice, runId, { requestId: 'action-5', action: 'retry_piece', pieceId: 'p1' })).toThrow('ACTION_UNAVAILABLE');
 });
 
-it('stops a run with a new operation each time, each one readable as a stop', () => {
+it('stops a run with an idempotent request, readable as a stop', async () => {
   const { clock, store, commands } = fixture();
   const { runId } = awaiting(store);
   clock.now = 5_000;
-  const first = commands.stop(alice, runId);
+  const input = { requestId: 'stop-1', confirmed: true, disposition: null } as const;
+  const first = await commands.stop(alice, runId, input);
   expect(first).toEqual({ operationId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-  expect(store.run(runId)).toMatchObject({ state: 'stopping', nextPollAt: 5_000 });
-  const second = commands.stop(alice, runId);
-  expect(second.operationId).not.toBe(first.operationId);
+  expect(store.run(runId)).toMatchObject({
+    state: 'stopping', nextPollAt: 5_000, stopDisposition: null, stopCleanupState: 'succeeded',
+  });
+  const second = await commands.stop(alice, runId, input);
+  expect(second.operationId).toBe(first.operationId);
+  await expect(commands.stop(alice, runId, {
+    requestId: 'stop-other', confirmed: true, disposition: null,
+  })).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.run(runId)).toMatchObject({ stopDisposition: null, stopCleanupState: 'succeeded' });
   for (const { operationId } of [first, second]) {
     expect(store.operation(operationId)).toEqual({ requesterId: 'alice', kind: 'stop', runId });
   }
   store.transition(runId, ['stopping'], 'stopped');
-  expect(() => commands.stop(alice, runId)).toThrow('ACTION_UNAVAILABLE');
+  await expect(commands.stop(alice, runId, { ...input, requestId: 'stop-2' })).rejects.toThrow('ACTION_UNAVAILABLE');
 });
 
-it("hides another requester's run", () => {
+it('persists a PR stop disposition idempotently and validates no-PR requests', async () => {
+  const { store, commands, pullBranch } = fixture();
+  const noPull = awaiting(store).runId;
+  await expect(commands.stop(alice, noPull, {
+    requestId: 'stop-pr', confirmed: true, disposition: 'draft',
+  })).rejects.toThrow('INVALID_REQUEST');
+  expect(store.run(noPull)?.state).not.toBe('stopping');
+
+  const withPull = store.createRun(newRun(43, { workMode: 'github_managed' }));
+  store.setPull(withPull, {
+    number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc', headRef: 'copilot/issue-43',
+  });
+  const first = await commands.stop(alice, withPull, {
+    requestId: 'stop-pr', confirmed: true, disposition: 'abandon',
+  });
+  expect(await commands.stop(alice, withPull, {
+    requestId: 'stop-pr', confirmed: true, disposition: 'abandon',
+  })).toEqual(first);
+  await expect(commands.stop(alice, withPull, {
+    requestId: 'stop-pr', confirmed: true, disposition: 'close',
+  })).rejects.toThrow('REQUEST_ID_REUSED');
+  expect(pullBranch).not.toHaveBeenCalled();
+  expect(store.run(withPull)).toMatchObject({
+    state: 'stopping', stopDisposition: 'abandon', stopPullBranch: 'copilot/issue-43',
+    stopCleanupState: 'pending', stopCleanupMessage: null,
+  });
+  await expect(commands.stop(alice, withPull, {
+    requestId: 'stop-null', confirmed: true, disposition: null,
+  })).rejects.toThrow('INVALID_REQUEST');
+});
+
+it('hydrates a legacy PR branch before accepting Abandon', async () => {
+  const { store, commands, pullBranch } = fixture();
+  const runId = store.createRun(newRun(43, { workMode: 'github_managed' }));
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  pullBranch.mockResolvedValueOnce('copilot/legacy-43');
+  await expect(commands.stop(alice, runId, {
+    requestId: 'stop-legacy', confirmed: true, disposition: 'abandon',
+  })).resolves.toEqual({ operationId: expect.any(String) });
+  expect(pullBranch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    id: runId, pull: expect.objectContaining({ number: 43 }),
+  }));
+  expect(store.run(runId)).toMatchObject({
+    state: 'stopping', stopDisposition: 'abandon', stopPullBranch: 'copilot/legacy-43',
+  });
+});
+
+it('stops a legacy Abandon when the live PR is already missing', async () => {
+  const { store, commands } = fixture();
+  const runId = store.createRun(newRun(43, { workMode: 'github_managed' }));
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  await expect(commands.stop(alice, runId, {
+    requestId: 'stop-legacy', confirmed: true, disposition: 'abandon',
+  })).resolves.toEqual({ operationId: expect.any(String) });
+  expect(store.run(runId)).toMatchObject({
+    state: 'stopping', stopDisposition: 'abandon', stopPullBranch: null, stopCleanupState: 'pending',
+  });
+});
+
+it.each(['draft', 'close'] as const)('stops a legacy run with %s without reading its branch', async (disposition) => {
+  const { store, commands, pullBranch } = fixture();
+  const runId = store.createRun(newRun(43, { workMode: 'github_managed' }));
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  pullBranch.mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+  await expect(commands.stop(alice, runId, {
+    requestId: `stop-${disposition}`, confirmed: true, disposition,
+  })).resolves.toEqual({ operationId: expect.any(String) });
+  expect(pullBranch).not.toHaveBeenCalled();
+  expect(store.run(runId)).toMatchObject({
+    state: 'stopping', stopDisposition: disposition, stopPullBranch: null, stopCleanupState: 'pending',
+  });
+});
+
+it('stops a legacy run safely when its live branch cannot be read', async () => {
+  const { store, commands, pullBranch } = fixture();
+  const runId = store.createRun(newRun(43, { workMode: 'github_managed' }));
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  pullBranch.mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+  await expect(commands.stop(alice, runId, {
+    requestId: 'stop-legacy', confirmed: true, disposition: 'abandon',
+  })).resolves.toEqual({ operationId: expect.any(String) });
+  expect(store.run(runId)).toMatchObject({
+    state: 'stopping', stopDisposition: 'abandon', stopPullBranch: null, stopCleanupState: 'pending',
+  });
+});
+
+it("hides another requester's run", async () => {
   const { store, grants, commands } = fixture();
   const theirs = store.createRun(newRun(43, bob));
   const mine = awaiting(store).runId;
@@ -533,11 +631,11 @@ it("hides another requester's run", () => {
   for (const runId of [theirs, 'missing']) {
     expect(() => commands.decide(alice, runId, decision)).toThrow('NOT_FOUND');
     expect(() => commands.act(alice, runId, { requestId: 'action-1', action: 'recheck' })).toThrow('NOT_FOUND');
-    expect(() => commands.stop(alice, runId)).toThrow('NOT_FOUND');
+    await expect(commands.stop(alice, runId, { requestId: 'stop-1', confirmed: true, disposition: null })).rejects.toThrow('NOT_FOUND');
   }
   grants.set('conn', 'denied');
   expect(() => commands.decide(alice, mine, decision)).toThrow('NOT_FOUND');
-  expect(() => commands.stop(alice, mine)).toThrow('NOT_FOUND');
+  await expect(commands.stop(alice, mine, { requestId: 'stop-2', confirmed: true, disposition: null })).rejects.toThrow('NOT_FOUND');
   grants.set('conn', 'unverified');
   commands.decide(alice, mine, decision);
   expect(store.run(mine)?.state).toBe('filing');

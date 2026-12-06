@@ -111,7 +111,7 @@ Planned module names are proposals; the [data model](data-model.md) gives each t
 | BYOC run | Pairing, then a lease to a paired runner; planner; owner approval; implementers in containers with the pinned loadout, as the run's runner has room, within the account limit (3 running sessions); MCP tools through the gateway; the runner pushes; the factory opens a draft PR per piece; reviewer rounds | [S7](diagrams/s7-pair-a-runner.md), [S8](diagrams/s8-byoc-run.md), [S9](diagrams/s9-mcp-tool-call.md), [L3](diagrams/l3-issue-to-prs-byoc.md), [M4](diagrams/m4-runner-and-lease-states.md) |
 | Run states | One state machine on every runtime; the most urgent blocker shows | [M1](diagrams/m1-run-states.md) |
 | Talk to a run | Approve, answer and steer from "Needs you" | [S10](diagrams/s10-needs-you.md) |
-| Stop and recover | Stop, crash and restart; the effect ledger and reconcile keep it safe | [S11](diagrams/s11-stop-and-recovery.md), [M6](diagrams/m6-effect-ledger-entry.md) |
+| Stop and recover | Stop, then reconcile owner-selected pull-request cleanup without changing the stopped state; recover interrupted effects | [S11](diagrams/s11-stop-and-recovery.md), [M6](diagrams/m6-effect-ledger-entry.md) |
 | Tokens | Issue, refresh, rotate, revoke | [S12](diagrams/s12-token-lifecycle.md) |
 
 ## 8. Deployment view

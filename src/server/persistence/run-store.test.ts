@@ -54,9 +54,15 @@ it('creates a run and replays its receipt', () => {
   const receipt = store.atomic(() => store.recordRequest('alice', 'start-1', 'start', 'fingerprint', store.createRun(newRun())));
   expect(receipt.operationId).toMatch(uuid);
   expect(store.run(receipt.runId)).toEqual({
+<<<<<<< HEAD
+    ...newRun(), id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
+    pendingFeedback: null, planCorrectionUsed: false, pull: null, stopDisposition: null, stopPullBranch: null,
+    stopCleanupState: null, stopCleanupMessage: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
+=======
     ...newRun(), customInstructions: null, id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
     conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
     pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
   });
   expect(store.receipt('alice', 'start-1', 'start', 'fingerprint')).toEqual(receipt);
   expect(store.receipt('alice', 'start-2', 'start', 'fingerprint')).toBeUndefined();
@@ -171,6 +177,11 @@ it("records the run's pull request", () => {
   const runId = store.createRun(newRun());
   expect(store.run(runId)?.pull).toBeNull();
   clock.now = 2_000;
+<<<<<<< HEAD
+  store.setPull(runId, { number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', headRef: 'copilot/issue-42' });
+  expect(store.run(runId)?.pull).toEqual({
+    number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', headRef: 'copilot/issue-42',
+=======
   store.setPull(runId, { number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', draft: true });
   expect(store.run(runId)?.pull).toEqual({
     number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', draft: true,
@@ -178,9 +189,24 @@ it("records the run's pull request", () => {
   store.setPullDraft(runId, false);
   expect(store.run(runId)?.pull).toEqual({
     number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', draft: false,
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
   });
   expect(store.run(runId)?.updatedAt).toBe(2_000);
   expect(() => db.prepare('UPDATE runs SET pull_url=NULL WHERE id=?').run(runId)).toThrow(/CHECK/);
+});
+
+it('records a manual stop disposition and its branch snapshot', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  store.setPull(runId, {
+    number: 7, url: 'https://github.com/org/repo/pull/7', headSha: 'abc', headRef: 'copilot/issue-42',
+  });
+  clock.now = 2_000;
+  store.recordStop(runId, 'abandon', 'copilot/issue-42');
+  expect(store.run(runId)).toMatchObject({
+    stopDisposition: 'abandon', stopPullBranch: 'copilot/issue-42',
+    stopCleanupState: 'pending', stopCleanupMessage: null, updatedAt: 2_000,
+  });
 });
 
 it("lists the pull requests recorded on a repository's runs", () => {

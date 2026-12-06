@@ -214,6 +214,15 @@ export function createRunReads(deps: {
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
       return {
         run: row(run, pieces, sessions),
+<<<<<<< HEAD
+        pull: run.pull === null ? null : {
+          number: run.pull.number, url: run.pull.url, headRef: run.pull.headRef ?? null,
+        },
+        stop: run.stopCleanupState === null ? null : {
+          disposition: run.stopDisposition,
+          pullBranch: run.stopPullBranch,
+          cleanup: { state: run.stopCleanupState, message: run.stopCleanupMessage },
+=======
         conflictStage: (() => {
           const stage = store.conflictStage(runId);
           return stage === undefined ? null : {
@@ -225,6 +234,7 @@ export function createRunReads(deps: {
         pull: run.pull === null ? null : {
           number: run.pull.number, url: run.pull.url,
           ...(run.pull.draft !== undefined && { draft: run.pull.draft }),
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
         },
         meta: {
           connectionId: run.connectionId,

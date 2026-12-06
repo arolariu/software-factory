@@ -129,11 +129,20 @@ it('run schemas accept the documented shapes', () => {
   const retryPiece = { requestId: 'action-1', action: 'retry_piece', pieceId: 'api' };
   expect(Value.Check(s.runOptions, runOptions)).toBe(true);
   expect(Value.Check(s.startRun, startRun)).toBe(true);
+<<<<<<< HEAD
+  const stop = { requestId: 'stop-1', confirmed: true, disposition: 'abandon' };
+  expect(Value.Check(s.stopRun, stop)).toBe(true);
+  expect(Value.Check(s.stopRun, { ...stop, disposition: null })).toBe(true);
+  expect(Value.Check(s.stopRun, { ...stop, disposition: 'delete' })).toBe(false);
+  expect(Value.Check(s.stopRun, { ...stop, requestId: '' })).toBe(false);
+  expect(Value.Check(s.stopRun, { ...stop, confirmed: false })).toBe(false);
+=======
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'Use small commits.\nAdd focused tests.' })).toBe(true);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: '🧪'.repeat(4_000) })).toBe(true);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: '🧪'.repeat(4_001) })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'safe\u0000unsafe' })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'x'.repeat(4_001) })).toBe(false);
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
   expect(Value.Check(s.runDetail, runDetail)).toBe(true);
   const [piece] = runDetail.pieces;
   const finding = { severity: 'low', path: 'src/search.ts', summary: 'Rename the route.' };

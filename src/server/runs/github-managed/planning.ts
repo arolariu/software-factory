@@ -130,9 +130,13 @@ async function discover(ctx: PhaseContext, row: SessionRecord): Promise<{ row: S
       if (!linkEvidence({ task, pull, closing: await github.closingIssueNumbers(number), expected }).linked) continue;
       const sessionUrl = verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url });
       store.atomic(() => {
+<<<<<<< HEAD
+        store.setPull(run.id, { number: pull.number, url: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+=======
         store.setPull(run.id, {
           number: pull.number, url: pull.url, headSha: pull.headSha, draft: pull.draft,
         });
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
         store.updateSession(row.id, { sessionId: task.id, sessionUrl });
       });
       return { row: { ...row, sessionId: task.id, sessionUrl }, pull };

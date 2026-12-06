@@ -119,7 +119,83 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+<<<<<<< HEAD
+it('stops without a pull request dialog using a null disposition and shows cleanup results', async () => {
+  const posts: unknown[] = [];
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    reads += 1;
+    return Response.json({
+      ...sampleDetail, pull: null,
+      stop: { disposition: null, pullBranch: null, cleanup: { state: 'failed', message: 'Close pull request failed.' } },
+    });
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText(/Pull request cleanup failed/)).toHaveTextContent('Pull request cleanup failed. Close pull request failed.');
+  await page.getByRole('button', { name: 'Stop run' }).first().click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), confirmed: true, disposition: null }]));
+  await vi.waitFor(() => expect(reads).toBe(2));
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+});
+
+it('polls a stopped run with pending cleanup until it succeeds', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      reads += 1;
+      return Response.json({
+        ...sampleDetail, pull: null, run: { ...sampleDetail.run, state: 'stopped' },
+        stop: { disposition: 'close', pullBranch: null, cleanup: { state: reads === 1 ? 'pending' : 'succeeded', message: null } },
+      });
+    }));
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByText('Pull request cleanup is pending.')).toBeVisible();
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect.element(page.getByText('Pull request cleanup completed.')).toBeVisible();
+    expect(reads).toBe(2);
+    await vi.advanceTimersByTimeAsync(24_000);
+    expect(reads).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { draft: true, merged: false },
+  { draft: false, merged: true },
+])('uses live pull status in the stop dialog: $draft, $merged', async ({ draft, merged }) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/runs/run-43/pull') {
+      return Response.json({ pull: {
+        number: 84, url: 'https://github.com/contoso/catalog-api/pull/84', title: 'Pull', state: 'open',
+        draft, merged, mergeable: true, mergeableState: 'clean', headRef: 'branch', baseRef: 'main', headSha: 'abc',
+        additions: 0, deletions: 0, changedFiles: 0, files: [], filesComplete: true,
+        checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] }, documents: null,
+      } });
+    }
+    return Response.json(sampleDetail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('#84 Pull', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Stop run' }).first().click();
+  if (merged) {
+    await expect.element(page.getByRole('radio', { name: /Leave the merged/ })).toBeVisible();
+    await expect.element(page.getByRole('radio', { name: /Abandon/ })).not.toBeInTheDocument();
+  } else {
+    await expect.element(page.getByRole('radio', { name: /already draft; no change needed/ })).toBeDisabled();
+  }
+});
+
+it('renders the 5-station strip, pinned plan approval, all 5 tabs, in-place piece evidence, and actions', async () => {
+=======
 it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piece evidence, and actions', async () => {
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
   const posts: { url: string; body: unknown }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
@@ -163,10 +239,13 @@ it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piec
 
   // Stop run confirmation
   await page.getByRole('button', { name: 'Stop run' }).first().click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await page.getByRole('button', { name: 'Stop run' }).first().click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Stop run' }).click();
-  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/stop')).toBe(true));
+  await page.getByRole('radio', { name: /Abandon/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
+  await vi.waitFor(() => expect(posts).toContainEqual({
+    url: '/api/runs/run-43/stop', body: { requestId: expect.any(String), confirmed: true, disposition: 'abandon' },
+  }));
 
   // Request changes form open, cancel, and submit
   await page.getByRole('button', { name: 'Request changes…' }).click();
@@ -343,10 +422,9 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   await expect.element(page.getByText('Copilot SDK')).toBeVisible();
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await page.getByRole('button', { name: 'Stop run' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Stop run' }).click();
   await expect.element(page.getByText(/The request wasn't confirmed/)).toBeVisible();
   postMode = 'auth';
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Stop run' }).click();
+  await page.getByRole('button', { name: 'Stop run' }).click();
   await expect.element(page.getByText('Sign in to open this run')).toBeVisible();
   await unmount(instance);
 
@@ -389,7 +467,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
     await vi.waitFor(() => expect(fetches).toBeGreaterThanOrEqual(2));
     await page.getByRole('button', { name: 'Retry review' }).click();
     await page.getByRole('region', { name: 'What needs you' }).getByRole('button', { name: 'Stop run' }).click();
-    await expect.element(page.getByRole('alertdialog')).toBeVisible();
+    await expect.element(page.getByRole('dialog')).toBeVisible();
   } finally {
     vi.useRealTimers();
   }

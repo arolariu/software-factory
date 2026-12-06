@@ -16,9 +16,15 @@ const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   planner: { model: 'gpt-5', reasoningEffort: null },
   implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, state: 'working', resumeState: null,
+<<<<<<< HEAD
+  attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null,
+  stopDisposition: null, stopPullBranch: null, stopCleanupState: null, stopCleanupMessage: null,
+  nextPollAt: 0, createdAt: 0, updatedAt: 0, ...patch,
+=======
   conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
   updatedAt: 0, ...patch,
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 });
 const revision = (number: number): RevisionRecord => ({
   runId: 'run-1', revision: number, plan: { summary: 'Plan', pieces: [] }, headSha: null, outsideFiles: null, decision: null,

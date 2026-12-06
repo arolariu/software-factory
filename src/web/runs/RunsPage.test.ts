@@ -108,11 +108,60 @@ it('groups runs, filters by search/facets/stages, toggles recently finished, and
   await page.getByRole('button', { name: 'Stop runs' }).click();
   await page.getByRole('button', { name: 'Cancel' }).click();
   await page.getByRole('button', { name: 'Stop runs' }).click();
-  await page.getByRole('button', { name: 'Confirm stop (1)' }).click();
+  await page.getByRole('radio', { name: /Close only/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
   await vi.waitFor(() => expect(posts).toEqual(['/api/runs/run-1/stop']));
   await vi.waitFor(() => expect(refreshSummary).toHaveBeenCalled());
 });
 
+<<<<<<< HEAD
+it.each([
+  ['abandon', /Abandon/],
+  ['draft', /Mark as draft/],
+  ['close', /Close only/],
+] as const)('applies %s to runs with a pull and null to runs without one', async (disposition, label) => {
+  const posts: { url: string; body: unknown }[] = [];
+  const mixed: RunsOverview = {
+    ...overview,
+    runs: [overview.runs[0]!, { ...overview.runs[0]!, runId: 'run-no-pull', workItemKey: '43', title: 'No pull', pull: null }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/stop') && init?.method === 'POST') {
+      posts.push({ url, body: JSON.parse(String(init.body)) });
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(mixed);
+  }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await page.getByRole('checkbox', { name: 'Select run #42' }).click();
+  await page.getByRole('checkbox', { name: 'Select run #43' }).click();
+  await page.getByRole('button', { name: 'Stop runs' }).click();
+  await page.getByRole('radio', { name: label }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Stop runs' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([
+    { url: '/api/runs/run-1/stop', body: { requestId: expect.any(String), confirmed: true, disposition } },
+    { url: '/api/runs/run-no-pull/stop', body: { requestId: expect.any(String), confirmed: true, disposition: null } },
+  ]));
+});
+
+it('stops a selection without pull requests without a disposition dialog', async () => {
+  const posts: unknown[] = [];
+  const noPull = { ...overview, runs: [{ ...overview.runs[0]!, pull: null }] };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/stop') && init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(noPull);
+  }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await page.getByRole('checkbox', { name: 'Select run #42' }).click();
+  await page.getByRole('button', { name: 'Stop runs' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), confirmed: true, disposition: null }]));
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+=======
 it('groups automatic conflict resolution with working runs', async () => {
   const resolving = {
     ...overview.runs[0]!,
@@ -134,6 +183,7 @@ it('groups automatic conflict resolution with working runs', async () => {
   await expect.element(page.getByText('Resolve merge conflicts')).toBeVisible();
   const section = target.querySelector<HTMLAnchorElement>('a[href="/runs/run-resolving"]')?.closest('section');
   expect(section?.querySelector('h2')?.textContent).toBe('Working');
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 });
 
 it('renders empty state, external pending actions, action buttons, +N more, ready/working/waiting groups, and cross-scope notices', async () => {
@@ -201,7 +251,8 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   // Test bulk stop failure message
   await page.getByRole('checkbox', { name: 'Select run #42' }).click();
   await page.getByRole('button', { name: 'Stop runs' }).click();
-  await page.getByRole('button', { name: 'Confirm stop (1)' }).click();
+  await page.getByRole('radio', { name: /Close only/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click();
   await expect.element(page.getByText(/could not be stopped/)).toBeVisible();
   await unmount(instance);
 

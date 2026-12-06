@@ -117,6 +117,7 @@ const conflictStage = object({
 });
 const checkState = names('awaiting_approval', 'none', 'pending', 'passed', 'failed');
 const pullState = names('draft', 'ready', 'merged', 'closed');
+const stopDisposition = names('abandon', 'draft', 'close');
 const runUsage = object({ aiCredits: nullable(credits), premiumRequests: nullable(credits), unmeasuredSessions: count });
 // A run's pieces counted by state; a state no piece is in may be left out.
 const pieceCounts = Type.Partial(
@@ -312,6 +313,9 @@ export const ApiSchemas = {
     object({ requestId: id, kind: Type.Literal('answer'), questionId: id, text: nonempty }),
   ]),
   confirmed: object({ confirmed: Type.Literal(true) }),
+  stopRun: object({
+    requestId: id, confirmed: Type.Literal(true), disposition: nullable(stopDisposition),
+  }),
   closeIssue: object({ confirmed: Type.Literal(true), expectedRevision: Type.Optional(id) }),
   createIssue: object({
     title: Type.String({ minLength: 1, maxLength: 256 }),
@@ -390,8 +394,18 @@ export const ApiSchemas = {
     }),
   }),
   runDetail: object({
+<<<<<<< HEAD
+    run: runRow,
+    pull: nullable(object({ number: count, url, headRef: Type.Optional(nullable(nonempty)) })),
+    stop: Type.Optional(nullable(object({
+      disposition: nullable(stopDisposition),
+      pullBranch: nullable(nonempty),
+      cleanup: object({ state: names('pending', 'succeeded', 'failed'), message: nullable(text) }),
+    }))),
+=======
     run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
     pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
     meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
     planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     implementer: object({ model: modelName, reasoningEffort: nullable(nonempty) }),

@@ -34,6 +34,14 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
     WHERE id=? AND state IN ('in_flight','uncertain')`);
   const unsettled = db.prepare<[string], EffectRow>(`SELECT * FROM run_effects
     WHERE run_id=? AND state IN ('in_flight','uncertain','failed') ORDER BY reserved_at,rowid`);
+  // A released or abandoned uncertain attempt may still complete after a negative read. Multiple attempts conservatively
+  // retain that possibility even when a later refusal or confirmation overwrote the earlier problem code.
+  const stopConflicts = db.prepare<[string], EffectRow>(`SELECT * FROM run_effects
+    WHERE run_id=? AND kind IN ('merge_pull','mark_ready') AND
+      (state IN ('in_flight','uncertain') OR (state='reserved' AND attempts>0)
+        OR (state='failed' AND (problem_code='PROVIDER_ERROR' OR attempts>1))
+        OR (state='confirmed' AND kind='mark_ready' AND attempts>1))
+    ORDER BY reserved_at,rowid`);
   const interrupted = db.prepare("UPDATE run_effects SET state='uncertain',updated_at=? WHERE state='in_flight'");
 
   function find(runId: string, kind: EffectKind, subject: string): EffectRecord | undefined {
@@ -62,6 +70,7 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
     abandon(id: string, problemCode: string): void { markAbandoned.run(problemCode, now(), id); },
     find,
     unsettled(runId: string): EffectRecord[] { return unsettled.all(runId).map(toEffect); },
+    stopConflicts(runId: string): EffectRecord[] { return stopConflicts.all(runId).map(toEffect); },
     recoverInterrupted(): number { return interrupted.run(now()).changes; },
   };
 }
