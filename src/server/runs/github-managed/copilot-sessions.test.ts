@@ -223,19 +223,56 @@ it('follows a follow-up session in the task GitHub used before', async () => {
   expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
 });
 
+it('attributes a confirmed reused task only its incremental usage', async () => {
+  const { clock, ports, run, store, assign, open, request, progress, row, task, ctx } = fixture();
+  const planner = await assign();
+  clock.now += 60_000;
+  const taskId = open();
+  task(taskId).usage = { aiCredits: 1, premiumRequests: 1 };
+  await progress(planner.id);
+  clock.now += 120_000;
+  ports.copilot.task(taskId, 'idle');
+  await progress(planner.id);
+  retire(ctx(), row(planner.id));
+  clock.now += 60_000;
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  ports.copilot.task(taskId, 'in_progress');
+  task(taskId).usage = { aiCredits: 2, premiumRequests: 3 };
+  await progress(implementer.id);
+  expect(store.costCheckpoints(run.id)).toMatchObject([
+    { runSessionId: planner.id, usage: { aiCredits: 1, premiumRequests: 1 } },
+    { runSessionId: implementer.id, usage: { aiCredits: 1, premiumRequests: 2 } },
+  ]);
+});
+
 it('follows a follow-up session that GitHub reports as a new task', async () => {
-  const { clock, ports, run, store, planned, request, progress, row } = fixture();
-  const taskId = await planned();
+  const { clock, ports, run, store, assign, open, request, progress, row, task, ctx } = fixture();
+  const planner = await assign();
+  clock.now += 60_000;
+  const taskId = open();
+  task(taskId).usage = { aiCredits: 1, premiumRequests: 1 };
+  await progress(planner.id);
+  clock.now += 120_000;
+  ports.copilot.task(taskId, 'idle');
+  await progress(planner.id);
+  retire(ctx(), row(planner.id));
+  clock.now += 60_000;
   const implementer = await request('implementer', 'mention:implement:p1:1');
   // GitHub reports the planner's ended session as completed after the mention. The row follows that task until a session runs.
   clock.now += 10_000;
   ports.copilot.task(taskId, 'completed');
+  task(taskId).usage = { aiCredits: 2, premiumRequests: 2 };
   clock.now += 20_000;
   expect(await progress(implementer.id)).toEqual({ kind: 'working' });
-  expect(row(implementer.id)).toMatchObject({ sessionId: taskId, providerState: 'completed' });
+  expect(row(implementer.id)).toMatchObject({ sessionId: taskId, providerState: 'completed', usage: null, usageSource: null });
+  expect(store.costCheckpoints(run.id)).toMatchObject([
+    { runSessionId: planner.id, usage: { aiCredits: 1, premiumRequests: 1 } },
+  ]);
   // The mention's session then runs in a new task.
   clock.now += 30_000;
   const followUp = ports.copilot.newTask(43, 'queued');
+  task(followUp).usage = { aiCredits: 3, premiumRequests: null };
   expect(await progress(implementer.id)).toEqual({ kind: 'working' });
   expect(row(implementer.id)).toMatchObject({ sessionId: followUp, sessionUrl: taskUrl(followUp), providerState: 'queued' });
 
@@ -247,6 +284,10 @@ it('follows a follow-up session that GitHub reports as a new task', async () => 
   expect(await progress(implementer.id)).toEqual({ kind: 'ended' });
   expect(store.sessions(run.id).map(({ role, sessionId }) => ({ role, sessionId }))).toEqual([
     { role: 'planner', sessionId: taskId }, { role: 'implementer', sessionId: followUp },
+  ]);
+  expect(store.costCheckpoints(run.id)).toMatchObject([
+    { runSessionId: planner.id, sourceId: taskId, usage: { aiCredits: 1, premiumRequests: 1 } },
+    { runSessionId: implementer.id, sourceId: followUp, usage: { aiCredits: 3, premiumRequests: null } },
   ]);
 });
 

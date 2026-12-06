@@ -119,6 +119,21 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+it('displays the durable premium total without attributing unknown stage costs', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    costs: [
+      { sessionId: 's1', role: 'planner', pieceId: null, aiCredits: 1.2, premiumRequests: 1, source: 'tasks_api' },
+      { sessionId: 's2', role: 'implementer', pieceId: 'p1', aiCredits: null, premiumRequests: null, source: 'tasks_api' },
+    ],
+    costTotals: { aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1 },
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ refreshSummary: vi.fn() }) });
+  await expect.element(page.getByText('Premium requests', { exact: true })).toBeVisible();
+  expect(page.getByText('Premium requests', { exact: true }).element().parentElement?.textContent).toContain('3');
+});
+
 it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piece evidence, and actions', async () => {
   const posts: { url: string; body: unknown }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {

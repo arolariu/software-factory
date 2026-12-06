@@ -131,9 +131,12 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   let running: Promise<void> | undefined;
   let launching: Promise<void> | undefined;
   let advancing: Promise<void> | undefined;
+  let hydrating: Promise<void> | undefined;
+  let hydrationTimer: ReturnType<typeof setImmediate> | undefined;
   const worker = new AbortController();
   const stop = () => {
     clearInterval(timer);
+    if (hydrationTimer) clearImmediate(hydrationTimer);
     worker.abort();
   };
   const unavailable = () => { throw new ApiFailure('TEMPORARILY_UNAVAILABLE'); };
@@ -365,9 +368,19 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   return {
     portal, identity, transport,
     start() {
+      if (timer || worker.signal.aborted) return;
       repositories.recoverInterrupted();
       launcher?.recoverInterrupted();
       teamRuns?.recoverInterrupted();
+      if (teamRuns) {
+        hydrationTimer = setImmediate(() => {
+          hydrationTimer = undefined;
+          if (worker.signal.aborted) return;
+          hydrating = teamRuns.hydrateCosts(worker.signal, (signal, work) => workerSignal.run(signal, work))
+            .catch(() => { console.error('Cost hydration failed.', { code: 'HYDRATION_FAILED' }); })
+            .finally(() => { hydrating = undefined; });
+        }).unref();
+      }
       timer = setInterval(() => {
         if (launcher && !launching) {
           launching = workerSignal.run(worker.signal, () => launcher.runNext(worker.signal))
@@ -388,7 +401,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     stop,
     async close() {
       stop();
-      await Promise.all([running, launching, advancing]);
+      await Promise.all([running, launching, advancing, hydrating]);
       cursorKey.fill(0);
       vault.close();
     },

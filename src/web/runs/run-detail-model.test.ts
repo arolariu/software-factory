@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { RunDetail } from './control-room-client.js';
 import {
-  activePieceProgress, buildStations, pendingCopy, pieceChecksText, pieceCreditsText,
+  activePieceProgress, buildStations, costTableRows, pendingCopy, pieceChecksText, pieceCreditsText,
   revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type Piece, type Revision,
 } from './run-detail-model.js';
 
@@ -13,6 +13,37 @@ const basePiece = (patch: Partial<Piece> = {}): Piece => ({
   review: null, blockerNote: null, note: null, previousPrs: [],
   actions: { retryPiece: off, retryReview: off },
   ...patch,
+});
+
+it('uses durable pass costs for the cost table, role cards and pieces', () => {
+  const sessions: RunDetail['sessions'] = [
+    { id: 'p', sessionId: 'shared', role: 'planner', pieceId: null, model: 'm', state: 'completed', observedAt: null, url: null,
+      usage: { source: 'tasks_api', aiCredits: 2, premiumRequests: 1 } },
+    { id: 'i', sessionId: 'shared', role: 'implementer', pieceId: 'p1', model: 'm', state: 'completed', observedAt: null, url: null,
+      usage: { source: 'tasks_api', aiCredits: 5, premiumRequests: 2 } },
+    { id: 'r', sessionId: 'review', role: 'reviewer', pieceId: 'p1', model: 'm', state: 'completed', observedAt: null, url: null, usage: null },
+    { id: 'c', sessionId: 'resolve', role: 'resolver', pieceId: null, model: 'm', state: 'completed', observedAt: null, url: null, usage: null },
+  ];
+  const costs: NonNullable<RunDetail['costs']> = [
+    { sessionId: 'p', role: 'planner', pieceId: null, aiCredits: 2, premiumRequests: 1, source: 'tasks_api' },
+    { sessionId: 'i', role: 'implementer', pieceId: 'p1', aiCredits: 3, premiumRequests: 1, source: 'tasks_api' },
+    { sessionId: 'r', role: 'reviewer', pieceId: 'p1', aiCredits: null, premiumRequests: null, source: null },
+    { sessionId: 'c', role: 'resolver', pieceId: null, aiCredits: 1, premiumRequests: null, source: 'sdk' },
+  ];
+  expect(roleCostBreakdown(sessions, costs)).toMatchObject({
+    premiumTotal: 2, rows: [
+      { role: 'planner', credits: 2 }, { role: 'implementer', credits: 3 },
+      { role: 'reviewer', credits: null }, { role: 'resolver', credits: 1 },
+    ],
+  });
+  expect(roleCostBreakdown(sessions, costs, { aiCredits: 6, premiumRequests: 3, unmeasuredSessions: 1 }))
+    .toMatchObject({ premiumTotal: 3 });
+  expect(roleCostBreakdown(sessions, costs, { aiCredits: 6, premiumRequests: null, unmeasuredSessions: 1 }))
+    .toMatchObject({ premiumTotal: null });
+  expect(pieceCreditsText(sessions, 'p1', costs)).toBe('≥ 3');
+  expect(costTableRows(sessions, costs).map(({ aiCredits }) => aiCredits)).toEqual([2, 3, null, 1]);
+  expect(costTableRows(sessions, []).map(({ aiCredits }) => aiCredits)).toEqual([null, null, null, null]);
+  expect(costTableRows(sessions).map(({ aiCredits }) => aiCredits)).toEqual([2, 5, null, null]);
 });
 
 const baseDetail = (patch: Partial<RunDetail> = {}): RunDetail => ({

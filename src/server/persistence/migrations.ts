@@ -41,6 +41,19 @@ const migrations: readonly Migration[] = [
       }
     },
   },
+  {
+    version: 23, sql: 'SELECT 1',
+    after(db) {
+      const objects = db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('run_cost_checkpoints')").all() as { name: string }[];
+      if (objects.length === 0) db.exec(readMigration('./20261205230210-runs-cost-checkpoints.sql'));
+      db.exec(readMigration('./20261206020000-repositories-issue-effects-compat.sql'));
+      const columns = db.pragma('table_info(repository_issue_effects)') as { name: string }[];
+      if (!columns.some(({ name }) => name === 'stage')) {
+        db.exec(`ALTER TABLE repository_issue_effects ADD COLUMN stage TEXT NOT NULL DEFAULT 'none'
+          CHECK (stage IN ('none', 'duplicate_comment_confirmed'))`);
+      }
+    },
+  },
 ];
 
 const requiredTables = [
@@ -51,7 +64,7 @@ const requiredTables = [
   'management_flows', 'management_flow_admission', 'management_settings', 'management_audit',
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
-  'run_review_rounds', 'run_effects', 'run_requests', 'run_activity', 'run_conflict_stages',
+  'run_review_rounds', 'run_effects', 'run_requests', 'run_activity', 'run_conflict_stages', 'run_cost_checkpoints',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
   'repository_issue_effects',
@@ -61,7 +74,7 @@ const requiredIndexes = [
   'one_pending_control_per_task',
   'one_active_run_per_issue', 'runs_due', 'runs_by_connection', 'one_approved_revision', 'run_session_ids',
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
-  'repository_issue_effects_unsettled', 'one_active_resolver',
+  'repository_issue_effects_unsettled', 'one_active_resolver', 'run_session_run_identity', 'run_cost_checkpoints_by_run',
 ];
 
 export const schemaVersion = migrations.length;

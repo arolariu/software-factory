@@ -90,6 +90,7 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 | `run_events` | The run's event stream; append-only | `id`, UK `(run_id, seq)`, `kind`, `phase`, `session_id`, `source`, `data_json` | Contract spec, ADR 0020 | proposed | Run; `session.progress` compacted 30 days after it ends |
 | `run_effects` | The effect ledger, for runs and drafts | `id` PK, `run_id` or `draft_id`; UK `(run_id, kind, subject)`, `(draft_id, kind, subject)`; `state` (six, `abandoned` among them), `platform_ref` (PR #22's `provider_ref`) | PR #22, run engine spec | PR #22; re-cut | Run, or draft |
 | `run_sessions` | Sessions per role and piece, with cumulative usage and nullable resolver model provenance (`configured` or `provider`) | `id` PK, `run_id`, `piece_id`, `role`, `upstream_ref`, `state`, `usage_source` | PR #22, run engine spec | PR #22; re-cut | Run |
+| `run_cost_checkpoints` | Normalized AI credits and premium requests per stage and pass, cumulative source coverage and observation order; null is unmeasured | PK `(run_id, stage, run_session_id, source, source_id)`; composite FK `(run_id, run_session_id)` to `run_sessions`; `observation_marker` | Tasks API and Copilot SDK observations; `20261205230210-runs-cost-checkpoints.sql` | PR #70 | Run; also deleted with its session |
 | `run_plan_revisions` | Plan revisions and the owner's decisions | PK `(run_id, revision)` | PR #22 | PR #22 | Run |
 | `run_review_rounds` | Review rounds per piece or head | PK `(run_id, piece_id, attempt)` | PR #22 | PR #22 | Run |
 | `run_pieces` | BYOC pieces: scope, state, work item, branch, pull request | PK `(run_id, piece_id)`, UK `(run_id, ordinal)` | PR #22, BYOC spec | PR #22; change proposed | Run |
@@ -169,6 +170,7 @@ A foreign key into another module's table never cascades (ADR 0021 rule 13). Ref
 | `mcp_tool_listings`; `github_managed_passes` | `found_in_run_id`; `effect_id`, `session_id` | `runs`; `run_effects`, `run_sessions` | FK, proposed |
 | `drafts` | `publish_effect_id` | `run_effects` (`runs`) | FK |
 | `run_effects` (`runs`) | `draft_id` | `drafts` (`drafts`) | FK, proposed: one ledger for runs and drafts |
+| `run_cost_checkpoints` (`runs`) | `run_id`, `run_session_id` | `runs`, `run_sessions` (`runs`) | FKs; delete cascades |
 | `runner_leases` (`byoc`) | `run_id`, `run_session_id` | `runs`, `run_sessions` (`runs`) | FK, proposed |
 | `runs`, `delegated_grants` (`identity`) | `runner_id` | `runners` (`byoc`) | FK, proposed |
 | `run_loadout_items` | `source_id`, `version_id`, `server_version_id` | Customization versions | Reference, no FK: pins outlive a deleted source |

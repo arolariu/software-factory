@@ -11,6 +11,7 @@ import { createRunCapabilities, type CatalogModel } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { createRunEngine } from './engine.js';
 import { documentPaths } from './github-managed/documents.js';
+import { hydrateCosts } from './hydrate-costs.js';
 import { createRunReads } from './reads.js';
 import { isTerminal } from './states.js';
 import { RunAccessLost, type AccessLostCode } from './types.js';
@@ -242,6 +243,8 @@ export function createRuns(deps: {
     port,
     runNext: engine.runNext,
     recoverInterrupted: engine.recoverInterrupted,
+    hydrateCosts: (signal: AbortSignal, signalScope: <T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>) =>
+      hydrateCosts({ store, access, signal, now, signalScope }),
     // Names each issue's nonterminal run and keeps Start run from an issue that has one or is a piece of one. An issue says
     // `run: null` only where runs are offered on the connection, so the portal offers Start run only there.
     issueRows(requester: Requester, connectionId: string): (row: IssueRow) => IssueRow {
