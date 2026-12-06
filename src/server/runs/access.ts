@@ -42,6 +42,7 @@ function viewerSessions(github: GitHubPort, open: (expectedLogin: string) => Ses
     start: async (input, signal) => (await session()).start(input, signal),
     send: async (input, signal) => (await session()).send(input, signal),
     readTurn: async (input, signal) => (await session()).readTurn(input, signal),
+    readUsage: async (sessionId, signal) => (await session()).readUsage?.(sessionId, signal) ?? null,
   };
 }
 

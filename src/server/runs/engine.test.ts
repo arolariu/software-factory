@@ -8,6 +8,7 @@ import type { RunCapabilities } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { createRunEngine, pollMs } from './engine.js';
+import { captureCost } from './costs.js';
 import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
 import { reviewPath } from './github-managed/documents.js';
 import { githubConflicts } from './github-managed/conflicts.js';
@@ -293,6 +294,35 @@ it('stops once no session is queued or in progress', async () => {
   expect(store.sessions(run.id).every(({ active }) => !active)).toBe(true);
   expect(ports.calls).toEqual(['tasks.task', 'tasks.task', 'tasks.task', 'tasks.task', 'tasks.task', 'tasks.task']);
   for (const phase of Object.values(phases)) expect(phase).not.toHaveBeenCalled();
+});
+
+it.each([
+  { confirmed: false, state: 'completed' as const, expected: null },
+  { confirmed: true, state: 'completed' as const, expected: 1 },
+  { confirmed: false, state: 'in_progress' as const, expected: 1 },
+])('attributes reused task usage while stopping only when take-up is established: $state, $confirmed',
+async ({ confirmed, state, expected }) => {
+  const { engine, store, ports, clock, db } = fixture();
+  const run = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 43 });
+  work(store, run.id, ['implementing']);
+  const planner = store.addSession({ runId: run.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: 'shared', headSha: null, pendingTurnId: null });
+  captureCost(store, planner, 'tasks_api', 'shared', { aiCredits: 1, premiumRequests: 1 }, clock.now);
+  store.updateSession(planner.id, { active: false });
+  clock.now++;
+  const implementer = store.addSession({ runId: run.id, pieceId: 'p1', role: 'implementer', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: 'shared', headSha: null, pendingTurnId: null });
+  if (confirmed) store.updateSession(implementer.id, { readMarker: clock.now });
+  ports.state.tasks.push({ ...task('shared', state), usage: { aiCredits: 2, premiumRequests: 2 } });
+  store.transition(run.id, ['working'], 'stopping');
+  await engine.runNext();
+  await engine.runNext();
+  const rows = store.costCheckpoints(run.id);
+  expect(rows[0]).toMatchObject({ runSessionId: planner.id, usage: { aiCredits: 1, premiumRequests: 1 } });
+  expect(rows).toHaveLength(expected === null ? 1 : 2);
+  if (expected !== null) expect(rows[1]).toMatchObject({
+    runSessionId: implementer.id, usage: { aiCredits: expected, premiumRequests: expected },
+  });
 });
 
 it('stops a run from needs_recovery without bouncing back while its effects stay unknown', async () => {
