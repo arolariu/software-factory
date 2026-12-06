@@ -139,6 +139,24 @@ it('distinguishes unlabeled images, missing before, missing after, and missing d
     message: 'Screenshot 1 needs an image target.',
     entryIndex: 0,
   });
+
+  const fakeAttributes = validateVisualEvidence([
+    '## Before and after',
+    '<img data-alt="Before: prior settings page" data-src="before.png">',
+    '<img data-alt="After: updated settings page" data-src="after.png">',
+  ].join('\n'), 'completion');
+  expect(fakeAttributes.problems.map(({ code }) => code)).toEqual(expect.arrayContaining([
+    'MISSING_TARGET', 'MISSING_DESCRIPTION', 'UNLABELED_IMAGE',
+  ]));
+
+  const punctuation = validateVisualEvidence([
+    '## Before and after',
+    '![Before: !!!](before.png)',
+    '![After: ...](after.png)',
+  ].join('\n'), 'completion');
+  expect(punctuation.problems.map(({ code }) => code)).toEqual([
+    'MISSING_DESCRIPTION', 'MISSING_DESCRIPTION',
+  ]);
 });
 
 it('accepts descriptive labeled placeholders in draft mode', () => {
@@ -150,6 +168,21 @@ it('accepts descriptive labeled placeholders in draft mode', () => {
 
   expect(result.valid).toBe(true);
   expect(result.entries.map(({ isPlaceholder }) => isPlaceholder)).toEqual([true, true]);
+});
+
+it.each([
+  [
+    '![Before: previous state](AFTER_SCREENSHOT_URL)',
+    '![After: updated state](BEFORE_SCREENSHOT_URL)',
+  ],
+  [
+    '![Before: previous state](BEFORE_SCREENSHOT_URL)',
+    '![After: updated state](BEFORE_SCREENSHOT_URL)',
+  ],
+])('rejects mismatched or duplicated placeholder sides', (before, after) => {
+  const result = validateVisualEvidence(`## Before and after\n${before}\n${after}`, 'draft');
+  expect(result.valid).toBe(false);
+  expect(result.problems.map(({ code }) => code)).toContain('PLACEHOLDER_MISMATCH');
 });
 
 it('rejects placeholders in completion mode and accepts two or more real screenshots', () => {

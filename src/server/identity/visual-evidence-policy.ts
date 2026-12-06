@@ -9,6 +9,7 @@ export type VisualEvidenceProblemCode =
   | 'MISSING_DESCRIPTION'
   | 'MISSING_TARGET'
   | 'INVALID_TARGET'
+  | 'PLACEHOLDER_MISMATCH'
   | 'PLACEHOLDER_EVIDENCE';
 
 export interface FrontendClassification {
@@ -45,14 +46,17 @@ const frontendLabels = new Set(['frontend', 'ui', 'ux', 'accessibility']);
 const heading = /^[ \t]{0,3}#{1,2}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm;
 const markdownImage = /!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\s*\)/g;
 const htmlImage = /<img\b[^>]*>/gi;
-const attribute = (name: string) => new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>]+))`, 'i');
-const placeholderTarget = /^(?:BEFORE|AFTER)_SCREENSHOT_URL$/i;
+const attribute = (name: string) =>
+  new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>]+))`, 'i');
+const beforePlaceholder = /^BEFORE_SCREENSHOT_URL$/i;
+const afterPlaceholder = /^AFTER_SCREENSHOT_URL$/i;
 const imagePath = /\.(?:avif|gif|jpe?g|png|svg|webp)(?:[?#].*)?$/i;
 const beforeWord = /\bbefore\b/i;
 const afterWord = /\bafter\b/i;
 const nonRenderedMarkdown =
   /(^[ \t]*(`{3,}|~{3,}).*$[\s\S]*?^[ \t]*\2[ \t]*$)|(`+[^`\n]+`+)|(<!--[\s\S]*?-->)/gm;
 const rawHtmlContainer = /<(script|style|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const isPlaceholderTarget = (target: string) => beforePlaceholder.test(target) || afterPlaceholder.test(target);
 
 export function classifyFrontendRelated(input: {
   labels: readonly string[]; changesUiUx: boolean;
@@ -162,7 +166,7 @@ export function parseVisualEvidenceSection(body: string): ParsedVisualEvidence {
         altText: altText.trim(),
         caption: cleanText(`${captionText}\n${context.previous}\n${context.next}`),
         target,
-        isPlaceholder: placeholderTarget.test(target),
+        isPlaceholder: isPlaceholderTarget(target),
       },
     });
   }
@@ -171,15 +175,16 @@ export function parseVisualEvidenceSection(body: string): ParsedVisualEvidence {
     const target = readAttribute(match[0], 'src');
     const context = textAround(section.text, match.index, match[0].length);
     const caption = figureCaption(section.text, match.index);
+    const surrounding = context.current.replace(match[0], ' ');
     entries.push({
       index: match.index,
       entry: {
         syntax: 'html',
-        label: entryLabel(altText, context.current, caption, context.previous, context.next),
+        label: entryLabel(altText, surrounding, caption, context.previous, context.next),
         altText,
-        caption: cleanText(`${caption}\n${context.current}\n${context.previous}\n${context.next}`),
+        caption: cleanText(`${caption}\n${surrounding}\n${context.previous}\n${context.next}`),
         target,
-        isPlaceholder: placeholderTarget.test(target),
+        isPlaceholder: isPlaceholderTarget(target),
       },
     });
   }
@@ -192,7 +197,7 @@ function escapeRegExp(text: string): string {
 }
 
 function describe(entry: VisualEvidenceEntry): boolean {
-  return cleanText(entry.altText).length > 0 || entry.caption.length > 0;
+  return /[\p{L}\p{N}]/u.test(cleanText(entry.altText)) || /[\p{L}\p{N}]/u.test(entry.caption);
 }
 
 function renderableTarget(target: string): boolean {
@@ -253,6 +258,18 @@ export function validateVisualEvidence(body: string, mode: VisualEvidenceMode): 
         message: `${entry.label === 'unlabeled' ? 'Each screenshot' : `The ${entry.label} screenshot`} must be replaced with an attached image before completion.`,
         entryIndex,
       });
+    }
+    if (mode === 'draft' && entry.isPlaceholder) {
+      const matchesLabel = entry.label === 'before'
+        ? beforePlaceholder.test(entry.target)
+        : entry.label === 'after' && afterPlaceholder.test(entry.target);
+      if (!matchesLabel) {
+        problems.push({
+          code: 'PLACEHOLDER_MISMATCH',
+          message: `Screenshot ${entryIndex + 1} must use the placeholder matching its ${entry.label === 'unlabeled' ? 'Before or After label' : entry.label} label.`,
+          entryIndex,
+        });
+      }
     }
   });
 
