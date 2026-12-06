@@ -298,6 +298,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     observation_marker=excluded.observation_marker,
     updated_at=excluded.updated_at
     WHERE excluded.observation_marker>run_cost_checkpoints.observation_marker`);
+  const fillCostCheckpoint = db.prepare(`UPDATE run_cost_checkpoints SET
+    ai_credits=coalesce(ai_credits,?),premium_requests=coalesce(premium_requests,?),updated_at=?
+    WHERE run_id=? AND stage=? AND run_session_id=? AND source=? AND source_id=? AND observation_marker=?`);
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -467,6 +470,13 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests, coverage?.aiCredits ?? null,
         coverage?.premiumRequests ?? null, marker, at, at,
       ).changes === 1;
+    },
+    fillMissingCostCheckpoint(checkpoint: RunCostCheckpoint, usage: RunCostCheckpoint['usage']): boolean {
+      for (const value of [usage.aiCredits, usage.premiumRequests]) {
+        if (value !== null && (!Number.isFinite(value) || value < 0)) throw new TypeError('INVALID_COST_USAGE');
+      }
+      return fillCostCheckpoint.run(usage.aiCredits, usage.premiumRequests, now(), checkpoint.runId, checkpoint.stage,
+        checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId, checkpoint.observationMarker).changes === 1;
     },
     costCheckpoints(runId: string): RunCostCheckpoint[] {
       return costCheckpointRows.all(runId).map(toCostCheckpoint);

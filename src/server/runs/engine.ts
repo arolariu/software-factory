@@ -22,6 +22,7 @@ import {
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
 import { captureCost, costObservationMarker } from './costs.js';
+import { costTaskTakenUp } from './github-managed/copilot-sessions.js';
 import { pickUsage } from './usage.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
@@ -236,7 +237,9 @@ export function createRunEngine(deps: {
       const observationMarker = costObservationMarker(store, run.id, ctx.now());
       const task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
       const measured = task && pickUsage(task.usage, null);
-      if (task && measured) captureCost(store, session, measured.source, task.id, measured.usage, observationMarker);
+      if (task && measured && (session.workMode !== 'github_managed' || costTaskTakenUp(store, session, task))) {
+        captureCost(store, session, measured.source, task.id, measured.usage, observationMarker);
+      }
       if (!task || !busyTasks.has(task.state)) store.updateSession(session.id, { active: false });
     }
     if (store.sessions(run.id).every(({ active }) => !active)) {

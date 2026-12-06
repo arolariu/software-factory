@@ -60,5 +60,20 @@ export function recoverPersistedCosts(store: RunStore, runId: string, sourceId: 
         (index > 0 && row.readMarker === null)) continue;
       recordCost(store, row, 'tasks_api', sourceId, row.usage, row.observedAt, true);
     }
+    const checkpoints = store.costCheckpoints(runId).filter((entry) => entry.source === 'tasks_api' && entry.sourceId === sourceId);
+    for (const [index, row] of sessions.entries()) {
+      if (index === 0) continue;
+      const previous = checkpoints.find((entry) => entry.runSessionId === sessions[index - 1]?.id);
+      const current = checkpoints.find((entry) => entry.runSessionId === row.id);
+      if (!previous?.sourceCoverage || previous.observationMarker >= row.createdAt || !current?.sourceCoverage) continue;
+      const delta = (value: number | null, base: number | null) =>
+        value === null || base === null || value < base ? null : value - base;
+      const usage = {
+        aiCredits: current.usage.aiCredits === null ? delta(current.sourceCoverage.aiCredits, previous.sourceCoverage.aiCredits) : null,
+        premiumRequests: current.usage.premiumRequests === null
+          ? delta(current.sourceCoverage.premiumRequests, previous.sourceCoverage.premiumRequests) : null,
+      };
+      if (usage.aiCredits !== null || usage.premiumRequests !== null) store.fillMissingCostCheckpoint(current, usage);
+    }
   });
 }

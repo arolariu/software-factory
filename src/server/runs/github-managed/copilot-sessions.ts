@@ -1,4 +1,4 @@
-import type { SessionPatch } from '../../persistence/run-store.js';
+import type { RunStore, SessionPatch } from '../../persistence/run-store.js';
 import type { PhaseContext } from '../phase.js';
 import { verifiedSessionUrl } from '../session-url.js';
 import type { AgentTask, AgentTaskState, PullInfo, SessionRecord } from '../types.js';
@@ -20,6 +20,11 @@ const busy = new Set<AgentTaskState>(['queued', 'in_progress']);
 const running = new Set<AgentTaskState>([...busy, 'waiting_for_user']);
 const failedStates = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
 const notTakenUp = "Copilot didn't start on the request within 10 minutes";
+
+export function costTaskTakenUp(store: RunStore, row: SessionRecord, task: AgentTask): boolean {
+  const reused = store.sessions(row.runId).some((other) => other.id !== row.id && other.sessionId === task.id);
+  return !reused || busy.has(task.state) || (row.sessionId === task.id && row.readMarker !== null);
+}
 
 // The effect that makes a request: the planner's assignment to the parent issue, or a comment on the run's pull request. Its
 // confirmation starts the request's take-up limit.
@@ -88,18 +93,17 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const providerPicked = (ctx.run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
   const resolvedModel = providerPicked && task.model ? task.model : undefined;
   const switchedTask = row.sessionId !== null && row.sessionId !== task.id;
-  const reusedTask = ctx.store.sessions(row.runId).some((other) => other.id !== row.id && other.sessionId === task.id);
-  const tookUpRequest = busy.has(task.state) || (row.sessionId === task.id && row.readMarker !== null);
-  const usagePatch = measured && (!reusedTask || tookUpRequest)
+  const costEligible = costTaskTakenUp(ctx.store, row, task);
+  const usagePatch = measured && costEligible
     ? { usageSource: measured.source, usage: measured.usage }
-    : (switchedTask || (reusedTask && !tookUpRequest) ? { usageSource: null, usage: null } : {});
+    : (switchedTask || !costEligible ? { usageSource: null, usage: null } : {});
   const record = (patch: SessionPatch) => {
     ctx.store.updateSession(row.id, {
       sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
       ...(resolvedModel !== undefined && { model: resolvedModel }),
       ...usagePatch, ...patch,
     });
-    if (measured && (!reusedTask || tookUpRequest)) {
+    if (measured && costEligible) {
       captureCost(ctx.store, row, measured.source, task.id, measured.usage, observationMarker);
     }
   };

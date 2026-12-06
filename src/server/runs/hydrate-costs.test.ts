@@ -179,9 +179,9 @@ it('leaves ambiguous historical boundaries unmeasured', async () => {
   ]);
 });
 
-it('does not replace a later live checkpoint while recovering an earlier boundary', async () => {
+it('fills missing deltas from a later live checkpoint while recovering an earlier boundary', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {});
-  const { store, runId, add, clock } = fixture();
+  const { store, makeStore, runId, add, clock } = fixture();
   const planner = add('shared');
   store.updateSession(planner.id, {
     observedAt: clock.value, usageSource: 'tasks_api', usage: { aiCredits: 1, premiumRequests: null },
@@ -196,8 +196,35 @@ it('does not replace a later live checkpoint while recovering an earlier boundar
   await hydrateCosts({ store, access: { open: async () => { throw new Error('unavailable'); } },
     signal: signal(), random: () => 0 });
   expect(store.costCheckpoints(runId)).toHaveLength(2);
-  expect(store.costCheckpoints(runId).find((row) => row.runSessionId === implementer.id)).toEqual(live);
+  expect(store.costCheckpoints(runId).find((row) => row.runSessionId === implementer.id)).toMatchObject({
+    observationMarker: live?.observationMarker, sourceCoverage: live?.sourceCoverage,
+    usage: { aiCredits: 2, premiumRequests: null },
+  });
   expect(store.costCheckpoints(runId).find((row) => row.runSessionId === planner.id)?.usage.aiCredits).toBe(1);
+  const reopened = makeStore();
+  await hydrateCosts({ store: reopened, access: { open: async () => { throw new Error('unavailable'); } },
+    signal: signal(), random: () => 0 });
+  expect(reopened.costCheckpoints(runId)).toEqual(store.costCheckpoints(runId));
+});
+
+it('preserves known units and rejects stale fills after a newer observation', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const { store, runId, add, clock } = fixture();
+  const planner = add('shared');
+  store.updateSession(planner.id, {
+    observedAt: clock.value, usageSource: 'tasks_api', usage: { aiCredits: 1, premiumRequests: 1 },
+  });
+  clock.value = 110;
+  const implementer = add('shared', 'github_managed', 'implementer');
+  captureCost(store, implementer, 'tasks_api', 'shared', { aiCredits: 3, premiumRequests: 4 }, 200);
+  const stale = store.costCheckpoints(runId)[0]!;
+  store.upsertCostCheckpoint({ ...stale, observationMarker: 201, usage: { aiCredits: null, premiumRequests: 7 } });
+  expect(store.fillMissingCostCheckpoint(stale, { aiCredits: 99, premiumRequests: 99 })).toBe(false);
+  await hydrateCosts({ store, access: { open: async () => { throw new Error('unavailable'); } },
+    signal: signal(), random: () => 0 });
+  expect(store.costCheckpoints(runId).find((row) => row.runSessionId === implementer.id)).toMatchObject({
+    observationMarker: 201, usage: { aiCredits: 2, premiumRequests: 7 },
+  });
 });
 
 it('accepts newer usage even when the provider task update timestamp stays the same', async () => {
