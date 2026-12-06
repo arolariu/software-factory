@@ -41,7 +41,12 @@ it('advertises readiness only after private startup and closes when the parent p
     expect(frame.toString()).toMatch(/^ready [1-9][0-9]*\n$/);
     url = `http://127.0.0.1:${frame.toString().trim().split(' ')[1]}/healthz`;
     expect((await fetch(url)).status).toBe(404);
-    expect((await fetch(url, { headers: { 'x-factory-desktop-channel': token.toString('hex') } })).status).toBe(200);
+    expect((await fetch(url, {
+      headers: {
+        'x-factory-desktop-channel': token.toString('hex'),
+        origin: 'https://factory.localhost',
+      },
+    })).status).toBe(200);
   } finally {
     control.end();
     await child;
@@ -121,7 +126,12 @@ it('drains instead of accepting any commands sent on the lifetime pipe', async (
   control.write(Buffer.alloc(64, 5));
   const [frame] = await pending;
   const url = `http://127.0.0.1:${frame.toString().trim().split(' ')[1]}/api/setup/status`;
-  const response = await fetch(url, { headers: { 'x-factory-desktop-channel': '05'.repeat(32) } });
+  const response = await fetch(url, {
+    headers: {
+      'x-factory-desktop-channel': '05'.repeat(32),
+      origin: 'https://factory.localhost',
+    },
+  });
   expect(await response.json()).toMatchObject({ signInAvailable: true });
   control.write(Buffer.from([1]));
   await result;
