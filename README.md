@@ -142,7 +142,9 @@ Team runs default to **GitHub-managed and factory-managed** for connected GitHub
 
 ### Choose models
 
-For GitHub-managed runs, only the **planner model** is chosen (it sets the model on Copilot's initial issue assignment). Follow-up `@copilot` mentions in the pull request run on GitHub's **Auto** model (recorded as `auto`). In Settings, under Copilot access, **Run defaults** sets your default work mode and models; **Configure run**, the gear next to **Start run**, overrides the planner model for one run.
+In Settings, under Copilot access, **Run defaults** sets your default work mode and models; **Configure run**, the gear next to **Start run**, overrides them for one run. The **merger** is the conflict-stage default; an absent or unavailable saved merger falls back to the run's pinned implementer (Auto for GitHub-managed runs). Historical runs without a merger use their pinned implementer.
+
+For GitHub-managed runs, only the **planner model** is sent to GitHub (on Copilot's initial issue assignment). Follow-up `@copilot` mentions do not accept a model and run on GitHub's **Auto** model. The resolver session initially records the pinned merger for attribution, not provider selection; a model reported by GitHub replaces that attribution. Model usage distinguishes configured from provider-reported models; historical attribution without provenance is unknown. Conflict resolution prepares the pull request; the final merge remains an explicit owner action.
 
 ### GitHub App permissions
 

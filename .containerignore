@@ -20,6 +20,7 @@ src/shared/api/**
 !src/shared/api/capability-schemas.ts
 !src/shared/api/capability-schemas.test.ts
 !src/shared/api/schemas.test.ts
+!src/shared/work-item-draft.ts
 !src/server/
 src/server/**
 !src/server/build-app.ts
@@ -61,6 +62,8 @@ src/server/persistence/**
 !src/server/persistence/20261205183600-runs-pull-draft.sql
 !src/server/persistence/20261205210000-runs-conflict-check-evidence.sql
 !src/server/persistence/20261205220000-runs-copilot-api-review.sql
+!src/server/persistence/20261205230000-runs-merger-model.sql
+!src/server/persistence/20261206010000-runs-model-source.sql
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts

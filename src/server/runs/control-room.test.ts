@@ -33,6 +33,7 @@ const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   title: `Issue ${issue}`, issueUrl: `https://github.com/org/catalog-api/issues/${issue}`, workMode: 'github_managed',
   planner: { model: 'claude-sonnet-5', reasoningEffort: 'medium' }, implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
+  merger: { model: 'gpt-5', reasoningEffort: null },
   ...patch,
 });
 
@@ -103,6 +104,29 @@ it('computes run stages and pull statuses across lifecycle states', () => {
     pull: { number: 9, url: 'https://github.com/org/repo/pull/9', headSha: 'head', draft: false },
   })).toBe('ready');
   expect(runPullStatus({ state: 'working', attentionCode: null, pull: null })).toBe('draft');
+});
+
+it('distinguishes configured, provider-reported and historical resolver attribution', () => {
+  const { store, reads } = fixture();
+  const runId = store.createRun(newRun(42, { merger: { model: 'claude-sonnet-4', reasoningEffort: null } }));
+  const session = store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'claude-sonnet-4',
+    modelSource: 'configured', reasoningEffort: null, sessionId: 'resolver-task', headSha: null, pendingTurnId: null,
+  });
+  store.updateSession(session.id, { observedAt: baseTime, usageSource: 'tasks_api', usage: { aiCredits: 1, premiumRequests: null } });
+  const models = () => reads.overview(alice, { days: '7' }).summary.models;
+  expect(models()).toMatchObject([{ model: 'claude-sonnet-4', role: 'resolver', source: 'configured', credits: 1 }]);
+  store.updateSession(session.id, { model: 'gpt-5', modelSource: 'provider' });
+  expect(models()).toMatchObject([{ model: 'gpt-5', role: 'resolver', source: 'provider', credits: 1 }]);
+  store.updateSession(session.id, { active: false });
+  const historical = store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'legacy',
+    reasoningEffort: null, sessionId: 'historical-task', headSha: null, pendingTurnId: null,
+  });
+  store.updateSession(historical.id, { observedAt: baseTime });
+  expect(models()).toContainEqual({
+    model: 'legacy', role: 'resolver', source: 'unknown', credits: null, sessions: 1, unmeasuredSessions: 1,
+  });
 });
 
 it('builds a full cross-repository overview with pending items, daily credits, models, and friction', () => {

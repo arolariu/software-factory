@@ -467,7 +467,7 @@ export function summarizeControlRoom(
   let premiumRequests: number | null = null;
   const mergedPrCredits: number[] = [];
   const modelMap = new Map<string, {
-    model: string; role: SessionRecord['role']; source: 'chosen' | 'provider';
+    model: string; role: SessionRecord['role']; source: 'chosen' | 'provider' | 'configured' | 'unknown';
     credits: number | null; sessions: number; unmeasuredSessions: number;
   }>();
   const countedModels = new Set<string>();
@@ -532,8 +532,9 @@ export function summarizeControlRoom(
         if (bucketCredits !== null) bucket.credits = (bucket.credits ?? 0) + bucketCredits;
       }
 
-      const source: 'chosen' | 'provider' = run.workMode === 'github_managed' && session.role !== 'planner'
-        ? 'provider' : 'chosen';
+      const source = run.workMode === 'github_managed' && session.role === 'resolver'
+        ? session.modelSource ?? 'unknown'
+        : run.workMode === 'github_managed' && session.role !== 'planner' ? 'provider' : 'chosen';
       const key = `${session.model}::${session.role}::${source}`;
       const existing = modelMap.get(key) ?? {
         model: session.model, role: session.role, source, credits: null, sessions: 0, unmeasuredSessions: 0,

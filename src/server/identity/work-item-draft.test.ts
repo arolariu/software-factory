@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
-  buildDraftPrompt, createWorkItemDrafter, draftWorkItemWithClient, parseDraftResponse,
+  buildDraftPrompt, createSdkWorkItemDrafter, createWorkItemDrafter, draftWorkItemWithClient, parseDraftResponse,
   type DraftContext, type OfflineDraftClient, type OfflineDraftSession,
 } from './work-item-draft.js';
 
@@ -36,7 +36,7 @@ it('builds a structured prompt that fences repository context, available labels,
   expect(enh).toContain('do not invent new label names');
 });
 
-it('parses fenced JSON containing code blocks, preserves exact allowed labels, filters unknown labels, and keeps neutralization idempotent', () => {
+it('parses fenced JSON containing code blocks, preserves exact allowed labels, and keeps neutralization idempotent', () => {
   const bodyWithCodeFence = [
     '## Summary',
     '',
@@ -55,28 +55,51 @@ it('parses fenced JSON containing code blocks, preserves exact allowed labels, f
     JSON.stringify({
       title: 'Add dark mode toggle for @team',
       body: bodyWithCodeFence,
-      labels: ['Enhancement', 'enhancement', 'frontend', '@ops', 'invented-label'],
+      labels: ['Enhancement', 'enhancement', 'frontend', '@ops'],
     }),
     '```',
   ].join('\n'), ['enhancement', 'frontend', '@ops']);
-  expect(parsed).not.toBeNull();
-  expect(parsed?.title).toBe('Add dark mode toggle for @\u200bteam');
-  expect(parsed?.body).toContain('&lt;!-- note -->');
-  expect(parsed?.body).toContain('```ts\nconst theme = "dark";\n```');
-  expect(parsed?.labels).toEqual(['enhancement', 'frontend', '@ops']);
+  expect(parsed).toMatchObject({ ok: true });
+  if (!parsed.ok) throw new Error(parsed.problem);
+  expect(parsed.draft.title).toBe('Add dark mode toggle for @\u200bteam');
+  expect(parsed.draft.body).toContain('&lt;!-- note -->');
+  expect(parsed.draft.body).toContain('```ts\nconst theme = "dark";\n```');
+  expect(parsed.draft.labels).toEqual(['enhancement', 'frontend', '@ops']);
 
   // Neutralizing again (repeated Enhance or draft-to-publish) is idempotent.
-  expect(neutralizeGitHubText(parsed!.title)).toBe(parsed!.title);
-  expect(neutralizeGitHubText(parsed!.body)).toBe(parsed!.body);
+  expect(neutralizeGitHubText(parsed.draft.title)).toBe(parsed.draft.title);
+  expect(neutralizeGitHubText(parsed.draft.body)).toBe(parsed.draft.body);
   expect(neutralizeGitHubText('&#64;alice &commat;bob')).toBe('&\u200b#64;alice &\u200bcommat;bob');
   expect(neutralizeGitHubText(neutralizeGitHubText('&#64;alice &commat;bob'))).toBe('&\u200b#64;alice &\u200bcommat;bob');
 
-  expect(parseDraftResponse('{"title":"Plain JSON","body":"## Summary\\nWorks"}', [])).toEqual({
-    title: 'Plain JSON', body: '## Summary\nWorks', labels: [],
+  expect(parseDraftResponse('{"title":"Plain JSON","body":"## Summary\\nWorks","labels":[]}', [])).toEqual({
+    ok: true, draft: { title: 'Plain JSON', body: '## Summary\nWorks', labels: [] },
   });
-  expect(parseDraftResponse('not json')).toBeNull();
-  expect(parseDraftResponse('{"title":"","body":"missing title"}')).toBeNull();
-  expect(parseDraftResponse('{"title":"   ","body":"   "}')).toBeNull();
+  expect(parseDraftResponse('```\n{"title":"Fenced JSON","body":"## Summary\\nWorks","labels":[]}\n```', [])).toEqual({
+    ok: true, draft: { title: 'Fenced JSON', body: '## Summary\nWorks', labels: [] },
+  });
+});
+
+it.each([
+  ['', 'EMPTY_RESPONSE'],
+  ['not json', 'INVALID_JSON'],
+  ['{"title":"Missing labels","body":"Body"}', 'MISSING_FIELD'],
+  ['{"title":"Extra","body":"Body","labels":[],"extra":true}', 'EXTRA_FIELD'],
+  ['{"title":42,"body":"Body","labels":[]}', 'INVALID_TYPE'],
+  [JSON.stringify({ title: 'x'.repeat(257), body: 'Body', labels: [] }), 'TITLE_TOO_LONG'],
+  [JSON.stringify({ title: '@'.repeat(200), body: 'Body', labels: [] }), 'TITLE_TOO_LONG'],
+  [JSON.stringify({ title: 'Title', body: 'x'.repeat(20_001), labels: [] }), 'BODY_TOO_LONG'],
+  [JSON.stringify({ title: 'Title', body: 'Body', labels: Array.from({ length: 11 }, () => 'enhancement') }), 'TOO_MANY_LABELS'],
+  [JSON.stringify({ title: 'Title', body: 'Body', labels: ['x'.repeat(51)] }), 'LABEL_TOO_LONG'],
+  ['{"title":"","body":"Body","labels":[]}', 'EMPTY_TITLE'],
+  ['{"title":"   ","body":"Body","labels":[]}', 'EMPTY_TITLE'],
+  ['{"title":"Title","body":"","labels":[]}', 'EMPTY_BODY'],
+  ['{"title":"Title","body":"   ","labels":[]}', 'EMPTY_BODY'],
+  ['{"title":"Title","body":"Body","labels":[""]}', 'EMPTY_LABEL'],
+  ['{"title":"Title","body":"Body","labels":["   "]}', 'EMPTY_LABEL'],
+  ['{"title":"Title","body":"Body","labels":["invented"]}', 'UNKNOWN_LABEL'],
+] as const)('returns a precise failure for invalid AI output %#', (reply, problem) => {
+  expect(parseDraftResponse(reply, ['enhancement'])).toEqual({ ok: false, problem });
 });
 
 it('runs an offline tool-less Copilot session with one correction retry and disconnects cleanly', async () => {
@@ -84,7 +107,7 @@ it('runs an offline tool-less Copilot session with one correction retry and disc
     .mockResolvedValueOnce({ data: { content: 'Sure! Here is a title without JSON.' } })
     .mockResolvedValueOnce({
       data: {
-        content: '```json\n{"title":"Add dark mode toggle","body":"## Summary\\nAdd theme switch.","labels":["enhancement","invented"]}\n```',
+        content: '```json\n{"title":"Add dark mode toggle","body":"## Summary\\nAdd theme switch.","labels":["enhancement"]}\n```',
       },
     });
   const disconnect = vi.fn(async () => undefined);
@@ -111,13 +134,146 @@ it('runs an offline tool-less Copilot session with one correction retry and disc
   expect(sendAndWait).toHaveBeenCalledTimes(2);
   expect(disconnect).toHaveBeenCalledTimes(1);
 
-  // Throws PROVIDER_ERROR when correction also fails
+  // Keeps the final invalid-response reason while retaining the existing problem code.
   sendAndWait.mockResolvedValue({ data: { content: 'still invalid' } });
-  await expect(draftWorkItemWithClient(client, baseContext)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(draftWorkItemWithClient(client, baseContext)).rejects.toMatchObject({
+    code: 'PROVIDER_ERROR', category: 'invalid_response', problem: 'INVALID_JSON',
+  });
 
   // Throws COPILOT_REAUTH_REQUIRED when auth status is invalid
   const unauthed: OfflineDraftClient = { ...client, getAuthStatus: async () => ({ isAuthenticated: false }) };
   await expect(draftWorkItemWithClient(unauthed, baseContext)).rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
+});
+
+it('retries one transient provider failure, but no non-retryable category', async () => {
+  const valid = {
+    data: {
+      content: '```json\n{"title":"Retry recovered","body":"## Summary\\nRecovered.","labels":[]}\n```',
+    },
+  };
+  const disconnect = vi.fn(async () => undefined);
+  const sleep = vi.fn(async () => undefined);
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
+    .mockRejectedValueOnce({ code: 'PROVIDER_ERROR' })
+    .mockResolvedValueOnce(valid);
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+
+  await expect(draftWorkItemWithClient(client, baseContext, { sleep })).resolves.toEqual({
+    title: 'Retry recovered', body: '## Summary\nRecovered.', labels: [],
+  });
+  expect(sendAndWait).toHaveBeenCalledTimes(2);
+  expect(sleep).toHaveBeenCalledOnce();
+  expect(disconnect).toHaveBeenCalledOnce();
+
+  const nonRetryable = [
+    [{ code: 'COPILOT_REAUTH_REQUIRED' }, 'auth'],
+    [{ code: 'RATE_LIMITED' }, 'rate_limit'],
+    [{ code: 'COPILOT_QUOTA_EXCEEDED' }, 'quota'],
+    [new DOMException('The operation was aborted', 'AbortError'), 'cancelled'],
+    [new DOMException('The operation timed out', 'TimeoutError'), 'timeout'],
+    [{ code: 'INVALID_REQUEST' }, 'invalid_input'],
+    [new Error('unexpected SDK failure'), 'unknown'],
+  ] as const;
+  for (const [error, category] of nonRetryable) {
+    const attempt = vi.fn<OfflineDraftSession['sendAndWait']>().mockRejectedValue(error);
+    const isolated: OfflineDraftClient = {
+      ...client,
+      createSession: async () => ({
+        sendAndWait: attempt,
+        disconnect: async () => undefined,
+      }),
+    };
+    await expect(draftWorkItemWithClient(isolated, baseContext, { sleep })).rejects.toMatchObject({ category });
+    expect(attempt).toHaveBeenCalledOnce();
+  }
+});
+
+it('bounds provider retries and disconnects after an exhausted failure', async () => {
+  const disconnect = vi.fn(async () => undefined);
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>().mockRejectedValue({ code: 'PROVIDER_ERROR' });
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+
+  await expect(draftWorkItemWithClient(client, baseContext, { sleep: async () => undefined }))
+    .rejects.toMatchObject({
+      category: 'network', diagnostics: { phase: 'send', attempts: 2, source: { code: 'PROVIDER_ERROR' } },
+    });
+  expect(sendAndWait).toHaveBeenCalledTimes(2);
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it('keeps attempts inside one short SDK deadline and force-stops a timed-out runtime', async () => {
+  const disconnect = vi.fn(async () => undefined);
+  const forceStop = vi.fn(async () => undefined);
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(
+    async () => await new Promise<never>(() => {}),
+  );
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+  const run = createSdkWorkItemDrafter(async () => client, { timeoutMs: 30, startTimeoutMs: 10 });
+
+  await expect(run('token', baseContext)).rejects.toMatchObject({ category: 'timeout' });
+  expect(sendAndWait).toHaveBeenCalledOnce();
+  expect(disconnect).toHaveBeenCalledOnce();
+  expect(forceStop).toHaveBeenCalledOnce();
+});
+
+it('rejects a valid draft turn that resolves at the shared deadline', async () => {
+  vi.useFakeTimers();
+  const valid = {
+    data: { content: '{"title":"Too late","body":"## Summary\\nLate.","labels":[]}' },
+  };
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => {
+    await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+    return valid;
+  });
+  const disconnect = vi.fn(async () => undefined);
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+  const running = draftWorkItemWithClient(client, baseContext, { deadlineAt: Date.now() + 10 });
+  const failure = expect(running).rejects.toMatchObject({ category: 'timeout' });
+  await vi.advanceTimersByTimeAsync(10);
+  await failure;
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it('force-stops a runtime when startup fails and preserves the classified cause', async () => {
+  const forceStop = vi.fn(async () => undefined);
+  const client: OfflineDraftClient = {
+    start: async () => { throw { code: 'ECONNRESET' }; },
+    forceStop,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => { throw new Error('not reached'); },
+  };
+  const run = createSdkWorkItemDrafter(async () => client, { timeoutMs: 100, startTimeoutMs: 50 });
+
+  await expect(run('token', baseContext)).rejects.toMatchObject({
+    category: 'network', code: 'PROVIDER_ERROR',
+    diagnostics: { phase: 'start', attempts: 0, source: { code: 'ECONNRESET' } },
+  });
+  expect(forceStop).toHaveBeenCalledOnce();
 });
 
 it('validates input, picks a connected GitHub.com account when default is unset, maps runtime errors, and enforces 3-session cap', async () => {
