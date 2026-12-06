@@ -20,20 +20,21 @@ const profile = resolve(
   process.env['FACTORY_DESKTOP_E2E_PROFILE'] ?? '.desktop-e2e-profile',
 );
 const appEnvironment: Record<string, string> = {
-  APPDATA: resolve(profile, 'roaming'),
   FACTORY_DESKTOP_SMOKE_DATA_DIR: resolve(profile, 'data'),
-  HOME: resolve(profile, 'home'),
-  LOCALAPPDATA: resolve(profile, 'local'),
   TEMP: resolve(profile, 'temp'),
   TMP: resolve(profile, 'temp'),
   TMPDIR: resolve(profile, 'temp'),
-  USERPROFILE: resolve(profile, 'home'),
-  XDG_CACHE_HOME: resolve(profile, 'xdg', 'cache'),
-  XDG_CONFIG_HOME: resolve(profile, 'xdg', 'config'),
-  XDG_DATA_HOME: resolve(profile, 'xdg', 'data'),
-  XDG_RUNTIME_DIR: resolve(profile, 'xdg', 'runtime'),
-  XDG_STATE_HOME: resolve(profile, 'xdg', 'state'),
 };
+if (process.platform !== 'win32') {
+  Object.assign(appEnvironment, {
+    HOME: resolve(profile, 'home'),
+    XDG_CACHE_HOME: resolve(profile, 'xdg', 'cache'),
+    XDG_CONFIG_HOME: resolve(profile, 'xdg', 'config'),
+    XDG_DATA_HOME: resolve(profile, 'xdg', 'data'),
+    XDG_RUNTIME_DIR: resolve(profile, 'xdg', 'runtime'),
+    XDG_STATE_HOME: resolve(profile, 'xdg', 'state'),
+  });
+}
 const serviceOptions: TauriServiceOptions = {
   appBinaryPath: app,
   driverProvider: 'embedded',
