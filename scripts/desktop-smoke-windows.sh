@@ -221,7 +221,9 @@ cleanup() {
   local status=$? pid
   trap - EXIT
   for pid in "${launched_pids[@]}"; do
-    process_exists "$pid" 2>/dev/null && cleanup_process_tree "$pid"
+    if process_exists "$pid" 2>/dev/null; then
+      cleanup_process_tree "$pid"
+    fi
   done
   if [[ $installed == true && -n $installed_package && -f $installed_package ]]; then
     MSYS2_ARG_CONV_EXCL='*' \
@@ -449,7 +451,9 @@ wait_dead() {
   local pid=$1 label=$2
   local deadline=$((SECONDS + 15))
   while process_exists "$pid" && (( SECONDS < deadline )); do sleep 0.1; done
-  process_exists "$pid" && fail "$label survived shutdown"
+  if process_exists "$pid"; then
+    fail "$label survived shutdown"
+  fi
 }
 
 assert_listener_gone() {
