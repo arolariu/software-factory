@@ -149,21 +149,12 @@ param(
   [string]$InstallDir = '',
   [string]$Log = ''
 )
-$arguments = @(
-  $Action,
-  ('"' + $Package + '"'),
-  '/qn',
-  '/norestart',
-  'REBOOT=ReallySuppress'
-)
+$arguments = "$Action `"$Package`" /qn /norestart REBOOT=ReallySuppress"
 if ($Action -eq '/i') {
-  $arguments += @(
-    ('INSTALLDIR=' + $InstallDir),
-    'WIXUI_EXITDIALOGOPTIONALCHECKBOX=0'
-  )
+  $arguments += " INSTALLDIR=`"$InstallDir`" WIXUI_EXITDIALOGOPTIONALCHECKBOX=0"
 }
 if ($Log) {
-  $arguments += @('/L*V', ('"' + $Log + '"'))
+  $arguments += " /L*V `"$Log`""
 }
 $process = Start-Process `
   -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
