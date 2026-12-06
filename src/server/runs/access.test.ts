@@ -198,4 +198,37 @@ it('binds GitHub writes to the repository grant and sessions to the Copilot gran
     token: 'ghu_copilot', repository: { owner: 'org', name: 'repo' }, expectedLogin: 'alice',
   })));
   expect(sent()).toEqual(Array.from({ length: 3 }, () => ['GET', 'https://api.github.com/user', 'Bearer ghu_repository']));
+
+  // readUsage returns null when the underlying session port does not implement it, and delegates when it does.
+  expect(await before.sessions.readUsage?.('session-1', signal)).toBeNull();
+  const readUsage = vi.fn(async () => ({ aiCredits: 2, premiumRequests: 1 }));
+  sessions.readUsage = readUsage;
+  expect(await before.sessions.readUsage?.('session-1', signal)).toEqual({ aiCredits: 2, premiumRequests: 1 });
+  expect(readUsage).toHaveBeenCalledWith('session-1', signal);
+});
+
+it('opens repository-only access without Copilot grants and enforces connection and generation checks', async () => {
+  const { state, identity, fetcher, access } = world();
+  fetcher.mockResolvedValueOnce(Response.json({ number: 57, id: 100057, html_url: 'https://github.com/org/repo/issues/57' }, { status: 201 }));
+  // Copilot account absence or failure never blocks openRepository.
+  state.account = undefined;
+  identity.readCopilotToken.mockRejectedValue(new ApiFailure('COPILOT_REAUTH_REQUIRED'));
+
+  const github = await access.openRepository!(run);
+  expect(await github.createIssue({ title: 'Repo only', body: 'Body' })).toEqual({
+    number: 57, id: '100057', url: 'https://github.com/org/repo/issues/57',
+  });
+  expect(identity.readCopilotToken).not.toHaveBeenCalled();
+
+  // Connection generation and identity checks match open().
+  state.connection = { ...connection, generation: 1 };
+  expect(await refusal(access.openRepository!(run))).toMatchObject({ code: 'ACCESS_LOST' });
+  state.connection = { ...connection, identityId: 'someone-else' };
+  expect(await refusal(access.openRepository!(run))).toMatchObject({ code: 'ACCOUNT_CHANGED' });
+  state.connection = { ...connection, generation: 3 };
+  expect(await refusal(access.openRepository!(run))).toMatchObject({ code: 'GENERATION_ADVANCED', generation: 3 });
+
+  state.connection = connection;
+  identity.readTokens.mockRejectedValueOnce(new ApiFailure('AUTH_REQUIRED'));
+  expect(await refusal(access.openRepository!(run))).toMatchObject({ code: 'REAUTH_REQUIRED' });
 });

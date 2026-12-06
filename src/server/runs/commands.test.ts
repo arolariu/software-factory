@@ -544,3 +544,54 @@ it("hides another requester's run", () => {
   expect(store.run(mine)?.state).toBe('filing');
   expect(store.run(theirs)?.state).toBe('planning');
 });
+
+it('records retry guidance when provided and skips a piece while abandoning its unsettled effects and unblocking dependents', () => {
+  const { store, effects, commands } = fixture();
+  const threePiecePlan: Plan = {
+    summary: 'Three pieces.',
+    pieces: [
+      { id: 'p1', title: 'First', scope: 's1', acceptanceChecks: [], dependsOn: [] },
+      { id: 'p2', title: 'Second', scope: 's2', acceptanceChecks: [], dependsOn: ['p1'] },
+      { id: 'p3', title: 'Third', scope: 's3', acceptanceChecks: [], dependsOn: [] },
+    ],
+  };
+  const runId = store.createRun(newRun(42));
+  store.createPieces(runId, threePiecePlan);
+  store.transition(runId, ['planning'], 'working');
+
+  // Retry with trimmed guidance records retryGuidance and an activity note.
+  store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+  commands.act(alice, runId, {
+    requestId: 'retry-guidance-1', action: 'retry_piece', pieceId: 'p1', guidance: '  Handle empty arrays  ',
+  });
+  expect(store.pieces(runId).find((p) => p.pieceId === 'p1')?.retryGuidance).toBe('Handle empty arrays');
+  expect(store.activity(runId, 10).some((row) => row.label === 'Retry requested with additional context')).toBe(true);
+
+  // Skip p1: abandons p1's non-failed unsettled effects, leaves failed effects and other pieces' effects alone,
+  // clears prerequisite_closed only on dependents of p1, and resumes a parked run.
+  store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+  store.updatePiece(runId, 'p2', { state: 'blocked', blocker: 'prerequisite_closed' });
+  store.updatePiece(runId, 'p3', { state: 'blocked', blocker: 'prerequisite_closed' });
+  const p1Uncertain = effects.reserve({ runId, pieceId: 'p1', kind: 'assign_copilot', subject: 'assign:p1:1', generation: 1 });
+  effects.begin(p1Uncertain.id);
+  effects.uncertain(p1Uncertain.id, 'PROVIDER_ERROR');
+  const p1Failed = effects.reserve({ runId, pieceId: 'p1', kind: 'post_comment', subject: 'comment:p1:1', generation: 1 });
+  effects.begin(p1Failed.id);
+  effects.fail(p1Failed.id, 'INVALID_REQUEST');
+  const p2Uncertain = effects.reserve({ runId, pieceId: 'p2', kind: 'assign_copilot', subject: 'assign:p2:1', generation: 1 });
+  effects.begin(p2Uncertain.id);
+  effects.uncertain(p2Uncertain.id, 'PROVIDER_ERROR');
+  store.block(runId, 'needs_attention', 'PIECES_BLOCKED');
+
+  commands.act(alice, runId, { requestId: 'skip-1', action: 'skip_piece', pieceId: 'p1' });
+  expect(store.run(runId)?.state).toBe('working');
+  expect(store.pieces(runId).map(({ pieceId, state, blocker }) => [pieceId, state, blocker])).toEqual([
+    ['p1', 'skipped', null],
+    ['p2', 'blocked', null],
+    ['p3', 'blocked', 'prerequisite_closed'],
+  ]);
+  expect(effects.find(runId, 'assign_copilot', 'assign:p1:1')?.state).toBe('failed');
+  expect(effects.find(runId, 'post_comment', 'comment:p1:1')?.state).toBe('failed');
+  expect(effects.find(runId, 'assign_copilot', 'assign:p2:1')?.state).toBe('uncertain');
+  expect(store.activity(runId, 10).some((row) => row.label === 'Piece 1 skipped')).toBe(true);
+});

@@ -520,3 +520,52 @@ it('names the effect that makes a request: an assignment for an assign: subject,
   expect(requestEffect('assign:plan:2')).toEqual({ kind: 'assign_copilot', subject: 'assign:plan:2' });
   expect(requestEffect('mention:revise:2')).toEqual({ kind: 'post_comment', subject: 'mention:revise:2' });
 });
+
+it('falls back to reservation time when the request effect was never confirmed', async () => {
+  const { clock, ctx, planned, pull, progress } = fixture();
+  await planned();
+  const implementer = reserve(ctx(), {
+    role: 'implementer', pieceId: 'p1', subject: 'mention:implement:p1:1', model: 'auto', headSha: (await pull()).headSha,
+  });
+  clock.now = implementer.createdAt + takeUpMs - 1;
+  expect(await progress(implementer.id)).toEqual({ kind: 'waiting' });
+  clock.now += 1;
+  expect(await progress(implementer.id)).toEqual({
+    kind: 'failed', note: "Copilot didn't start on the request within 10 minutes",
+  });
+});
+
+it('keeps the listed task summary when fetching session detail returns null', async () => {
+  const { clock, ports, run, planned, request, progress, row } = fixture();
+  await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 30_000;
+  const summary: AgentTask = {
+    id: 'copilot-task-summary', state: 'in_progress', createdAt: clock.now, updatedAt: clock.now,
+    creatorId: run.requesterGithubId, pullNumbers: [43], url: taskUrl('copilot-task-summary'),
+    usage: null, error: null, hasSessionDetail: false,
+  };
+  vi.spyOn(ports.tasks, 'tasksSince').mockResolvedValueOnce([summary]);
+  vi.spyOn(ports.tasks, 'task').mockResolvedValue(null);
+  expect(await progress(implementer.id)).toEqual({ kind: 'working' });
+  expect(row(implementer.id)).toMatchObject({
+    sessionId: 'copilot-task-summary', providerState: 'in_progress', readMarker: clock.now,
+  });
+});
+
+it('resets a resolver row to the configured merger model when switching to a task with no model', async () => {
+  const { clock, ctx, ports, run, store, planned, pull, progress, row } = fixture();
+  const oldTaskId = await planned();
+  const resolver = reserve(ctx(), {
+    role: 'resolver', pieceId: null, subject: 'mention:resolve-conflicts:43:1', model: run.merger.model,
+    headSha: (await pull()).headSha,
+  });
+  store.updateSession(resolver.id, { sessionId: oldTaskId, model: 'claude-sonnet-4', modelSource: 'provider' });
+  clock.now += 30_000;
+  const nextTaskId = ports.copilot.newTask(43, 'in_progress');
+  ports.state.tasks.find(({ id }) => id === nextTaskId)!.model = null;
+  expect(await progress(resolver.id)).toEqual({ kind: 'working' });
+  expect(row(resolver.id)).toMatchObject({
+    sessionId: nextTaskId, model: run.merger.model, modelSource: 'configured',
+  });
+});

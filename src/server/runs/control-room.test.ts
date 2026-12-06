@@ -8,7 +8,9 @@ import { createRunStore, type NewRun, type NewSession } from '../persistence/run
 import { pieceNotes } from './github-managed/pieces.js';
 import { createRunReads } from './reads.js';
 import { captureCost } from './costs.js';
-import { runPendingItems, runPullStatus, runStage } from './control-room.js';
+import {
+  buildControlRoomRun, resolveTimeRange, runPendingItems, runPullStatus, runStage, summarizeControlRoom,
+} from './control-room.js';
 import type { Plan } from './types.js';
 
 const databases: SQLite.Database[] = [];
@@ -342,4 +344,161 @@ it('derives every pending item variant cleanly and sorts decisions before action
 
   store.transition(r2, ['needs_auth'], 'stopping');
   expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([]);
+});
+
+it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edge cases, buildControlRoomRun rounds/attention, and summary metrics', () => {
+  expect(resolveTimeRange({ days: '30' }).range).toBe('30d');
+  expect(resolveTimeRange({ days: '7' }).range).toBe('7d');
+  expect(summarizeControlRoom([], [], 30, baseTime).dailyCredits).toHaveLength(30);
+  expect(summarizeControlRoom([], [], 7, baseTime).dailyCredits).toHaveLength(7);
+
+  const { clock, store, reads } = fixture();
+
+  // Single-piece plan approval wording ("1 piece") + revision with outsideFiles: null.
+  const singlePlan: Plan = {
+    summary: 'Single piece',
+    pieces: [{ id: 'p1', title: 'Only piece', scope: 'scope', acceptanceChecks: [], dependsOn: [] }],
+  };
+  const rSingle = store.createRun(newRun(201));
+  store.appendRevision(rSingle, singlePlan);
+  store.transition(rSingle, ['planning'], 'awaiting_approval');
+  expect(runPendingItems(store.run(rSingle)!, store.revisions(rSingle), [], [])).toMatchObject([
+    { type: 'plan_approval', detail: 'Plan v1 · 1 piece' },
+  ]);
+
+  // Piece with its own PR (piece.prNumber + piece.prUrl) for deployment_approval,
+  // piece without PR for workflow_approval, piece with agent_waiting + matching/non-matching sessions,
+  // plus sorting of mixed decision/action items and same-kind timestamp ordering.
+  const rPieces = store.createRun(newRun(202, { workMode: 'factory_managed' }));
+  store.createPieces(rPieces, {
+    summary: 'Three pieces',
+    pieces: [
+      { id: 'p1', title: 'P1', scope: 's1', acceptanceChecks: [], dependsOn: [] },
+      { id: 'p2', title: 'P2', scope: 's2', acceptanceChecks: [], dependsOn: [] },
+      { id: 'p3', title: 'P3', scope: 's3', acceptanceChecks: [], dependsOn: [] },
+    ],
+  });
+  clock.now = baseTime - 3_000;
+  store.updatePiece(rPieces, 'p1', { state: 'failed', blocker: 'implementer_failed', checksPassed: null, checksTotal: null });
+  clock.now = baseTime - 2_000;
+  store.updatePiece(rPieces, 'p2', {
+    state: 'implementing', blocker: 'deployment_approval',
+    prNumber: 77, prUrl: 'https://github.com/org/catalog-api/pull/77', headSha: 'sha77',
+  });
+  clock.now = baseTime - 1_000;
+  store.updatePiece(rPieces, 'p3', { state: 'implementing', blocker: 'workflow_approval' });
+  clock.now = baseTime;
+  store.transition(rPieces, ['planning'], 'working');
+
+  const itemsMixed = runPendingItems(store.run(rPieces)!, [], store.pieces(rPieces), []);
+  // Decisions (p2 deployment_approval, p3 workflow_approval) sort before action (p1 retry_piece), oldest first within kind.
+  expect(itemsMixed.map((item) => [item.kind, item.type, item.detail, item.externalUrl])).toEqual([
+    ['decision', 'deployment_approval', 'Deployment gate · PR #77', 'https://github.com/org/catalog-api/pull/77/checks'],
+    ['decision', 'checks_approval', 'Held checks · piece 3', 'https://github.com/org/catalog-api/issues/202'],
+    ['action', 'retry_piece', 'Piece 1 · P1', null],
+  ]);
+
+  // agent_waiting uses sessionUrlFor matching implementer/reviewer session, skipping non-matching sessions.
+  store.updatePiece(rPieces, 'p1', { state: 'implementing', blocker: 'agent_waiting' });
+  const unrelatedSession = store.addSession(newSession(rPieces, null, 'planner', 'gpt-5'));
+  const reviewerSession = store.addSession(newSession(rPieces, 'p1', 'reviewer', 'gpt-5'));
+  const reviewerUrl = `https://github.com/org/catalog-api/copilot/tasks/${reviewerSession.sessionId}`;
+  store.updateSession(reviewerSession.id, { sessionUrl: reviewerUrl });
+  const waitingItems = runPendingItems(store.run(rPieces)!, [], store.pieces(rPieces), store.sessions(rPieces));
+  expect(waitingItems.find((i) => i.type === 'question')?.externalUrl).toBe(reviewerUrl);
+  expect(unrelatedSession.role).toBe('planner');
+
+  // PLANNER_WAITING uses planner sessionUrl, PLAN_INVALID uses fallback detail, PULL_CLOSED with run.pull names PR,
+  // needs_recovery suppresses duplicate run-recovery when a piece already has effect_uncertain, adds fallback note when null,
+  // and needs_auth with REAUTH_REQUIRED uses expiry wording.
+  const rAtt = store.createRun(newRun(203));
+  const pSess = store.addSession(newSession(rAtt, null, 'planner', 'gpt-5'));
+  const plannerUrl = `https://github.com/org/catalog-api/copilot/tasks/${pSess.sessionId}`;
+  store.updateSession(pSess.id, { sessionUrl: plannerUrl });
+  store.transition(rAtt, ['planning'], 'needs_attention', { attentionCode: 'PLANNER_WAITING' });
+  expect(runPendingItems(store.run(rAtt)!, [], [], store.sessions(rAtt))).toMatchObject([
+    { type: 'question', externalUrl: plannerUrl },
+  ]);
+
+  store.transition(rAtt, ['needs_attention'], 'needs_attention', { attentionCode: 'PLAN_INVALID' });
+  expect(runPendingItems(store.run(rAtt)!, [], [], [])).toMatchObject([
+    { type: 'retry_planning', detail: 'Planning needs a retry' },
+  ]);
+
+  store.setPull(rAtt, { number: 55, url: 'https://github.com/org/catalog-api/pull/55', headSha: 'sha55' });
+  store.transition(rAtt, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_CLOSED' });
+  expect(runPendingItems(store.run(rAtt)!, [], [], [])).toMatchObject([
+    { type: 'pull_closed', detail: 'PR #55 was closed without merging' },
+  ]);
+
+  store.createPieces(rAtt, singlePlan);
+  store.transition(rAtt, ['needs_attention'], 'needs_recovery', { attentionCode: 'EFFECT_UNCERTAIN', attentionNote: null });
+  // Piece has non-recheck action -> run-recovery is still emitted with fallback detail.
+  store.updatePiece(rAtt, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+  expect(runPendingItems(store.run(rAtt)!, [], store.pieces(rAtt), []).map((i) => [i.id, i.detail])).toEqual([
+    ['piece-p1-retry-piece', 'Piece 1 · Only piece'],
+    ['run-recovery', 'Change on GitHub unconfirmed'],
+  ]);
+  // Piece has effect_uncertain (recheck) -> run-recovery is deduplicated.
+  store.updatePiece(rAtt, 'p1', { state: 'implementing', blocker: 'effect_uncertain' });
+  expect(runPendingItems(store.run(rAtt)!, [], store.pieces(rAtt), []).map((i) => i.id)).toEqual(['piece-p1-recovery']);
+
+  store.transition(rAtt, ['needs_recovery'], 'needs_auth', { attentionCode: 'REAUTH_REQUIRED' });
+  expect(runPendingItems(store.run(rAtt)!, [], [], [])).toMatchObject([
+    { type: 'reconnect', detail: 'Repository or Copilot access expired' },
+  ]);
+
+  // buildControlRoomRun computes open review round, null checkCounts, and attention on needs_attention/needs_auth/needs_recovery.
+  const builtPieces = buildControlRoomRun({
+    run: store.run(rAtt)!, repoName: 'org/catalog-api', revisions: [], pieces: store.pieces(rPieces),
+    sessions: [], costs: [],
+    rounds: [{
+      runId: rPieces, pieceId: 'p1', attempt: 1, headSha: 'abc123', reviewerSession: reviewerSession.id,
+      state: 'reviewing', counted: false, verdict: null, commentId: null, followUpRef: null,
+      createdAt: baseTime, updatedAt: baseTime, apiReviewStatus: null, apiReviewHeadSha: null,
+      apiReviewProviderRef: null, apiReviewRequestedAt: null, apiReviewCompletedAt: null,
+      apiReviewReason: null, apiReviewFindingCount: null,
+    }],
+    activity: [],
+  });
+  expect(builtPieces.attention).toEqual({ code: 'REAUTH_REQUIRED', note: null });
+  expect(builtPieces.pieces[0]).toMatchObject({ checkCounts: null, round: 1 });
+  const builtRecovery = buildControlRoomRun({
+    run: { ...store.run(rAtt)!, state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN', attentionNote: 'Unconfirmed' },
+    repoName: 'org/catalog-api', revisions: [], pieces: [], sessions: [], costs: [], rounds: [], activity: [],
+  });
+  expect(builtRecovery.attention).toEqual({ code: 'EFFECT_UNCERTAIN', note: 'Unconfirmed' });
+
+  // Even-sized median credits across two completed runs, plus a completed run with unmeasured usage, prsClosedUnmerged, and model tie-breaking by sessions.
+  const rDoneUnmeasured = store.createRun(newRun(208));
+  store.transition(rDoneUnmeasured, ['planning'], 'completed');
+  const rDone1 = store.createRun(newRun(204));
+  const sDone1 = store.addSession(newSession(rDone1, null, 'planner', 'model-a'));
+  store.updateSession(sDone1.id, { active: false, observedAt: baseTime, usageSource: 'tasks_api', usage: { aiCredits: 2, premiumRequests: null } });
+  captureCost(store, sDone1, 'tasks_api', sDone1.sessionId!, { aiCredits: 2, premiumRequests: null }, baseTime);
+  store.transition(rDone1, ['planning'], 'completed');
+
+  const rDone2 = store.createRun(newRun(205));
+  const sDone2 = store.addSession(newSession(rDone2, null, 'planner', 'model-b'));
+  store.updateSession(sDone2.id, { active: false, observedAt: baseTime, usageSource: 'tasks_api', usage: { aiCredits: 4, premiumRequests: null } });
+  captureCost(store, sDone2, 'tasks_api', sDone2.sessionId!, { aiCredits: 4, premiumRequests: null }, baseTime);
+  store.transition(rDone2, ['planning'], 'completed');
+
+  // Two unmeasured models with tied null credits break ties by session count.
+  const rTie = store.createRun(newRun(206));
+  const tieA1 = store.addSession({ ...newSession(rTie, null, 'planner', 'tie-many'), sessionId: 'tie-a1' });
+  store.updateSession(tieA1.id, { active: false, observedAt: baseTime });
+  const tieA2 = store.addSession({ ...newSession(rTie, null, 'planner', 'tie-many'), sessionId: 'tie-a2' });
+  store.updateSession(tieA2.id, { active: false, observedAt: baseTime });
+  const tieB1 = store.addSession({ ...newSession(rTie, null, 'planner', 'tie-one'), sessionId: 'tie-b1' });
+  store.updateSession(tieB1.id, { active: false, observedAt: baseTime });
+
+  const rClosed = store.createRun(newRun(207));
+  store.transition(rClosed, ['planning'], 'needs_attention', { attentionCode: 'PULL_CLOSED' });
+
+  const overview = reads.overview(alice, { range: '7d' });
+  expect(overview.summary.medianCreditsPerMergedPr).toEqual({ value: 3, sampleSize: 2 });
+  expect(overview.summary.prsClosedUnmerged).toBeGreaterThanOrEqual(1);
+  const tieNames = overview.summary.models.filter((m) => m.model.startsWith('tie-')).map((m) => m.model);
+  expect(tieNames).toEqual(['tie-many', 'tie-one']);
 });

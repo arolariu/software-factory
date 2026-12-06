@@ -8,7 +8,7 @@ import { createFakePorts, seedRun } from '../fake-ports.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import { runLimits } from '../types.js';
 import { reconcileDelayMs } from '../effects-runner.js';
-import { githubConflicts } from './conflicts.js';
+import { enterConflictStage, githubConflicts } from './conflicts.js';
 import { githubWatch } from './pull.js';
 
 const databases: SQLite.Database[] = [];
@@ -1400,3 +1400,505 @@ it.each(['refused', 'workflow'] as const)(
     expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', problemCode: 'CONFLICT_CHECKS_BLOCKED' });
   },
 );
+
+it('ignores closed pull requests and keeps resolving_conflicts on repeated indeterminate polls', async () => {
+  const closed = fixture(true);
+  closed.pull.state = 'closed';
+  await githubConflicts(closed.ctx());
+  expect(closed.store.conflictStage(closed.run.id)).toBeUndefined();
+
+  const world = fixture(true);
+  Object.assign(world.pull, { mergeable: null, mergeableState: 'unknown' });
+  await githubConflicts(world.ctx());
+  expect(world.store.run(world.run.id)?.state).toBe('resolving_conflicts');
+  const activities = world.store.activity(world.run.id, 20).length;
+  await githubConflicts(world.ctx());
+  expect(world.store.run(world.run.id)?.state).toBe('resolving_conflicts');
+  expect(world.store.activity(world.run.id, 20)).toHaveLength(activities);
+});
+
+it('reuses cached clean marker scans and evicts old entries past the cache limit', async () => {
+  const world = fixture(true);
+  const { store, run, ports, pull, ctx } = world;
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'running', attempts: 0, manualRecheck: true });
+  const readPull = ports.github.pull;
+  let reads = 0;
+  ports.github.pull = async (number) => {
+    const result = await readPull(number);
+    reads += 1;
+    return reads === 2 && result ? { ...result, mergeable: null, mergeableState: 'unknown' } : result;
+  };
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('working');
+  expect(ports.calls.filter((call) => call === 'github.fileForScan')).toHaveLength(1);
+
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(ports.calls.filter((call) => call === 'github.fileForScan')).toHaveLength(1);
+
+  // Fill the module-level marker scan cache beyond its 100-entry limit to exercise eviction.
+  const bulk = fixture(true);
+  bulk.ports.github.pullFiles = async () => ({ files: [], complete: true });
+  bulk.ports.github.compareAncestry = async () => 'identical';
+  for (let i = 0; i < 102; i += 1) {
+    const head = `evict-head-${i}`;
+    bulk.pull.headSha = head;
+    bulk.store.setPull(bulk.run.id, { number: bulk.pull.number, url: bulk.pull.url, headSha: head });
+    bulk.store.startConflictStage(bulk.run.id, head);
+    bulk.store.updateConflictStage(bulk.run.id, {
+      outcome: 'running', attempts: 0, expectedHeadSha: head, manualRecheck: true,
+    });
+    bulk.store.transition(bulk.run.id, ['working', 'ready_for_review'], 'resolving_conflicts');
+    await githubConflicts(bulk.ctx());
+  }
+  expect(bulk.store.run(bulk.run.id)?.state).toBe('ready_for_review');
+});
+
+it('expires marker scans after pullFiles and before scanning a file', async () => {
+  for (const at of ['pullFiles', 'loop'] as const) {
+    const world = fixture(true);
+    const { clock, store, run, ports, pull, ctx } = world;
+    const { taskId } = await beginResolver(world);
+    finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+    const deadline = store.conflictStage(run.id)!.deadlineAt;
+    const listFiles = ports.github.pullFiles;
+    let expireNext = false;
+    ports.github.pullFiles = async (number) => {
+      const result = await listFiles(number);
+      if (at === 'pullFiles') clock.now = deadline;
+      else expireNext = true;
+      return result;
+    };
+    const baseCtx = ctx();
+    let ticksAfterList = 0;
+    const timedCtx: PhaseContext = {
+      ...baseCtx,
+      now: () => {
+        if (expireNext && ++ticksAfterList >= 2) clock.now = deadline;
+        return clock.now;
+      },
+    };
+    await enterConflictStage(timedCtx, pull);
+    expect(store.run(run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    });
+  }
+});
+
+it('satisfies required checks via commit statuses, handles null conclusions, and covers test-merge pending checks by appId', async () => {
+  const world = fixture(true);
+  const { store, run, ports, ctx } = world;
+  const { taskId } = await beginResolver(world);
+  const repairedHead = finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+  ports.github.branch = async () => ({ sha: 'base-main', requiredChecks: [{ context: 'ci/status', appId: null }] });
+  ports.state.checkRuns.set(repairedHead, [{ name: 'neutral-null', status: 'completed', conclusion: null, url: null }]);
+  ports.state.statuses.set(repairedHead, [{ context: 'ci/status', state: 'success', url: null }]);
+
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+
+  // Test-merge pending check coverage by appId (both mismatch -> pending, and match/null -> passed).
+  const merged = fixture(true);
+  const { taskId: t2 } = await beginResolver(merged);
+  const head2 = finishResolver(merged, t2, { 'src/a.ts': 'merged\n' });
+  const mergeSha = 'test-merge-app-1';
+  Object.assign(merged.pull, { baseSha: 'base-main', mergeCommitSha: mergeSha });
+  merged.ports.state.files.set(mergeSha, new Map());
+  merged.ports.state.ancestry.set(mergeSha, new Set([head2, 'base-main']));
+  merged.ports.github.branch = async () => ({
+    sha: 'base-main',
+    requiredChecks: [
+      { context: 'ci', appId: 10 },
+      { context: 'lint', appId: null },
+    ],
+  });
+  merged.ports.state.checkRuns.set(head2, [
+    { name: 'ci', status: 'in_progress', conclusion: null, url: null, appId: 99 },
+    { name: 'lint', status: 'in_progress', conclusion: null, url: null, appId: 20 },
+  ]);
+  merged.ports.state.checkRuns.set(mergeSha, [
+    { name: 'ci', status: 'completed', conclusion: 'success', url: null, appId: 10 },
+    { name: 'lint', status: 'completed', conclusion: 'success', url: null, appId: 20 },
+  ]);
+  await githubConflicts(merged.ctx());
+  expect(merged.store.run(merged.run.id)?.state).toBe('resolving_conflicts');
+
+  merged.ports.state.checkRuns.set(head2, [
+    { name: 'ci', status: 'in_progress', conclusion: null, url: null, appId: 10 },
+    { name: 'lint', status: 'in_progress', conclusion: null, url: null, appId: 20 },
+  ]);
+  await githubConflicts(merged.ctx());
+  expect(merged.store.run(merged.run.id)?.state).toBe('ready_for_review');
+  expect(merged.store.conflictStage(merged.run.id)).toMatchObject({ testMergeSha: mergeSha });
+});
+
+it('covers validateClean timeouts, check states, marker scan outcomes, and fresh-pull edge cases', async () => {
+  const setupCleanRecheck = () => {
+    const world = fixture(true);
+    world.store.startConflictStage(world.run.id, world.pull.headSha);
+    world.store.updateConflictStage(world.run.id, { outcome: 'running', attempts: 0, manualRecheck: true });
+    return world;
+  };
+
+  // Entry timeout between enterConflictStage and validateClean.
+  {
+    const world = setupCleanRecheck();
+    const deadline = world.store.conflictStage(world.run.id)!.deadlineAt;
+    let calls = 0;
+    await enterConflictStage({ ...world.ctx(), now: () => (++calls >= 2 ? deadline : world.clock.now) }, world.pull);
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  }
+
+  // Timeout during checksReady.
+  {
+    const world = setupCleanRecheck();
+    const deadline = world.store.conflictStage(world.run.id)!.deadlineAt;
+    const orig = world.ports.github.checkRuns;
+    world.ports.github.checkRuns = async (sha) => { world.clock.now = deadline; return orig(sha); };
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  }
+
+  // Pending checks.
+  {
+    const world = setupCleanRecheck();
+    world.ports.state.checkRuns.set(world.pull.headSha, [{ name: 'ci', status: 'in_progress', conclusion: null, url: null }]);
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)?.state).toBe('working');
+  }
+
+  // Blocked checks (deployment gate).
+  {
+    const world = setupCleanRecheck();
+    world.ports.state.workflowRuns.push({
+      id: '950', status: 'waiting', conclusion: null, event: 'pull_request', headSha: world.pull.headSha,
+      pullNumbers: [world.pull.number], url: null,
+    });
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_CHECKS_BLOCKED' });
+  }
+
+  // Failed checks on pull head (also covers checksReady head failure).
+  {
+    const world = setupCleanRecheck();
+    world.ports.state.checkRuns.set(world.pull.headSha, [{ name: 'ci', status: 'completed', conclusion: 'failure', url: null }]);
+    await githubConflicts(world.ctx());
+    expect(world.store.conflictStage(world.run.id)).toMatchObject({ attempts: 1, manualRecheck: false });
+  }
+
+  // Marker scan expired inside fileForScan.
+  {
+    const world = setupCleanRecheck();
+    const deadline = world.store.conflictStage(world.run.id)!.deadlineAt;
+    const scan = world.ports.github.fileForScan;
+    world.ports.github.fileForScan = async (path, ref) => { world.clock.now = deadline; return scan(path, ref); };
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  }
+
+  // Deadline expires right after scanMarkers returns clean.
+  {
+    const world = setupCleanRecheck();
+    const deadline = world.store.conflictStage(world.run.id)!.deadlineAt;
+    let listed = false;
+    world.ports.github.pullFiles = async () => { listed = true; return { files: [], complete: true }; };
+    let afterList = 0;
+    await enterConflictStage({
+      ...world.ctx(),
+      now: () => (listed && ++afterList >= 2 ? deadline : world.clock.now),
+    }, world.pull);
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  }
+
+  // Incomplete marker scan.
+  {
+    const world = setupCleanRecheck();
+    world.ports.github.pullFiles = async () => ({ files: [], complete: false });
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_MARKER_SCAN_INCOMPLETE' });
+  }
+
+  // Pending batched marker scan (>25 files).
+  {
+    const world = setupCleanRecheck();
+    const files = Array.from({ length: 26 }, (_, i) => ({ path: `src/f${i}.ts`, previousPath: null }));
+    world.ports.github.pullFiles = async () => ({ files, complete: true });
+    world.ports.github.fileForScan = async () => ({ status: 'text', text: 'clean\n' });
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)?.state).toBe('working');
+  }
+
+  // Fresh pull timeout, head changed, stale test-merge evidence, and conflicted fresh pull.
+  for (const mode of ['timeout', 'headChanged', 'staleMerge', 'conflicted'] as const) {
+    const world = setupCleanRecheck();
+    const deadline = world.store.conflictStage(world.run.id)!.deadlineAt;
+    if (mode === 'staleMerge') {
+      Object.assign(world.pull, { baseSha: 'base-main', mergeCommitSha: 'tm-1' });
+      world.ports.state.files.set('tm-1', new Map());
+      world.ports.state.ancestry.set('tm-1', new Set([world.pull.headSha, 'base-main']));
+      world.ports.github.branch = async () => ({ sha: 'base-main', requiredChecks: [{ context: 'ci', appId: null }] });
+      world.ports.state.checkRuns.set('tm-1', [{ name: 'ci', status: 'completed', conclusion: 'success', url: null }]);
+    }
+    const readPull = world.ports.github.pull;
+    let reads = 0;
+    world.ports.github.pull = async (number) => {
+      const result = await readPull(number);
+      if (++reads === 2 && result) {
+        if (mode === 'timeout') { world.clock.now = deadline; return result; }
+        if (mode === 'headChanged') return { ...result, headSha: 'newer-head' };
+        if (mode === 'staleMerge') return { ...result, mergeCommitSha: 'tm-2' };
+        return { ...result, mergeable: false, mergeableState: 'dirty' };
+      }
+      return result;
+    };
+    await githubConflicts(world.ctx());
+    if (mode === 'timeout') {
+      expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+    } else if (mode === 'conflicted') {
+      expect(world.store.conflictStage(world.run.id)).toMatchObject({ attempts: 1, manualRecheck: false });
+    } else {
+      expect(world.store.run(world.run.id)?.state).toBe('working');
+    }
+  }
+
+  // Resolver head calculation when run.pull is null.
+  {
+    const world = setupCleanRecheck();
+    const baseCtx = world.ctx();
+    await enterConflictStage({ ...baseCtx, run: { ...baseCtx.run, pull: null } }, world.pull);
+    expect(world.store.run(world.run.id)?.state).toBe('ready_for_review');
+  }
+});
+
+it('covers validateResolved deadline, missing expectedBaseSha, missing base branch, and fresh-pull states', async () => {
+  // Deadline expires during progressOf before validateResolved starts.
+  {
+    const world = fixture(true);
+    const { taskId } = await beginResolver(world);
+    finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+    const deadline = world.store.conflictStage(world.run.id)!.deadlineAt;
+    const orig = world.ports.tasks.tasksSince;
+    world.ports.tasks.tasksSince = async (creatorId, since) => {
+      const result = await orig(creatorId, since);
+      world.clock.now = deadline;
+      return result;
+    };
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  }
+
+  // expectedBaseSha is null when resolver finishes.
+  {
+    const world = fixture(true);
+    const { taskId } = await beginResolver(world);
+    finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+    world.store.updateConflictStage(world.run.id, { expectedBaseSha: null });
+    await githubConflicts(world.ctx());
+    expect(world.store.conflictStage(world.run.id)).toMatchObject({ outcome: 'running', expectedBaseSha: null });
+  }
+
+  // Base branch disappears before checksReady.
+  {
+    const world = fixture(true);
+    const { taskId } = await beginResolver(world);
+    finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+    world.ports.github.branch = async () => null;
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_BASE_NOT_CONTAINED' });
+  }
+
+  // Deadline expires right after scanMarkers returns clean.
+  {
+    const world = fixture(true);
+    const { taskId } = await beginResolver(world);
+    finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+    const deadline = world.store.conflictStage(world.run.id)!.deadlineAt;
+    let listed = false;
+    world.ports.github.pullFiles = async () => { listed = true; return { files: [], complete: true }; };
+    let afterList = 0;
+    await enterConflictStage({
+      ...world.ctx(),
+      now: () => (listed && ++afterList >= 2 ? deadline : world.clock.now),
+    }, world.pull);
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  }
+
+  // Fresh pull head changed, indeterminate, or conflicted in validateResolved.
+  for (const mode of ['headChanged', 'indeterminate', 'conflicted'] as const) {
+    const world = fixture(true);
+    const { taskId } = await beginResolver(world);
+    finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+    const readPull = world.ports.github.pull;
+    let reads = 0;
+    world.ports.github.pull = async (number) => {
+      const result = await readPull(number);
+      if (++reads === 2 && result) {
+        if (mode === 'headChanged') return { ...result, headSha: 'pushed-head' };
+        if (mode === 'indeterminate') return { ...result, mergeable: null, mergeableState: 'unknown' };
+        return { ...result, mergeable: false, mergeableState: 'dirty' };
+      }
+      return result;
+    };
+    await githubConflicts(world.ctx());
+    if (mode === 'conflicted') {
+      expect(world.store.conflictStage(world.run.id)).toMatchObject({ outcome: 'running', expectedBaseSha: null });
+      expect(world.store.activeSession(world.run.id, 'resolver', null)).toBeUndefined();
+    } else {
+      expect(world.store.run(world.run.id)?.state).toBe('resolving_conflicts');
+      expect(world.store.activeSession(world.run.id, 'resolver', null)).toBeDefined();
+    }
+  }
+});
+
+it('covers requestResolution limits, timeouts, closed live pull, missing live base, and refused comments', async () => {
+  // Attempts exhausted before preparing a new attempt.
+  {
+    const world = fixture(true);
+    Object.assign(world.pull, { mergeable: false, mergeableState: 'dirty' });
+    world.store.startConflictStage(world.run.id, world.pull.headSha);
+    world.store.updateConflictStage(world.run.id, {
+      attempts: runLimits.maxConflictAttempts, expectedBaseSha: null,
+    });
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+  }
+
+  // Deadline expires while reading base SHA before requestResolution checks it.
+  {
+    const world = fixture(true);
+    Object.assign(world.pull, { mergeable: false, mergeableState: 'dirty' });
+    world.store.startConflictStage(world.run.id, world.pull.headSha);
+    const deadline = world.store.conflictStage(world.run.id)!.deadlineAt;
+    const orig = world.ports.github.branch;
+    world.ports.github.branch = async (ref) => { world.clock.now = deadline; return orig(ref); };
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  }
+
+  // Live pull closes before mention is posted.
+  {
+    const world = fixture(true);
+    Object.assign(world.pull, { mergeable: false, mergeableState: 'dirty' });
+    const readPull = world.ports.github.pull;
+    let reads = 0;
+    world.ports.github.pull = async (number) => {
+      const result = await readPull(number);
+      return ++reads === 2 && result ? { ...result, state: 'closed' } : result;
+    };
+    await githubConflicts(world.ctx());
+    expect(world.ports.state.comments).toEqual([]);
+  }
+
+  // Live default branch disappears during liveBase read.
+  {
+    const world = fixture(true);
+    Object.assign(world.pull, { mergeable: false, mergeableState: 'dirty' });
+    const orig = world.ports.github.branch;
+    let calls = 0;
+    world.ports.github.branch = async (ref) => (++calls === 2 ? null : orig(ref));
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_BASE_NOT_CONTAINED' });
+  }
+
+  // Deadline expires during liveBase read.
+  {
+    const world = fixture(true);
+    Object.assign(world.pull, { mergeable: false, mergeableState: 'dirty' });
+    world.store.startConflictStage(world.run.id, world.pull.headSha);
+    const deadline = world.store.conflictStage(world.run.id)!.deadlineAt;
+    const orig = world.ports.github.branch;
+    let calls = 0;
+    world.ports.github.branch = async (ref) => {
+      if (++calls === 2) world.clock.now = deadline;
+      return orig(ref);
+    };
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  }
+
+  // Refused comment records activity and resets attempt for retry.
+  {
+    const world = fixture(true);
+    Object.assign(world.pull, { mergeable: false, mergeableState: 'dirty' });
+    world.ports.fault('github.createComment', 'refuse');
+    await githubConflicts(world.ctx());
+    expect(world.store.conflictStage(world.run.id)).toMatchObject({ attempts: 1, expectedBaseSha: null });
+    expect(world.store.activity(world.run.id, 10).some(({ label }) => label.includes('Refused'))).toBe(true);
+  }
+});
+
+it('covers followResolution and enterConflictStage guards for non-running stages, unsupported targets, and missing base', async () => {
+  // followResolution when stage is already failed: agent_waiting is a no-op; failed & ended retire without retrying/validating.
+  for (const nextState of ['waiting_for_user', 'failed', 'completed'] as const) {
+    const world = fixture(true);
+    const { taskId } = await beginResolver(world);
+    world.store.updateConflictStage(world.run.id, { outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_WAITING' });
+    world.clock.now += 1_000;
+    world.ports.copilot.task(taskId, nextState);
+    await githubConflicts(world.ctx());
+    if (nextState === 'waiting_for_user') {
+      expect(world.store.activeSession(world.run.id, 'resolver', null)).toBeDefined();
+    } else {
+      expect(world.store.activeSession(world.run.id, 'resolver', null)).toBeUndefined();
+      expect(world.store.conflictStage(world.run.id)?.outcome).toBe('failed');
+    }
+  }
+
+  // followResolution when progress fails while provider session has not ended (task disappeared after take-up timeout).
+  {
+    const world = fixture(true);
+    const { taskId } = await beginResolver(world);
+    world.ports.state.tasks.splice(world.ports.state.tasks.findIndex(({ id }) => id === taskId), 1);
+    world.clock.now += 700_000;
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+    expect(world.store.activeSession(world.run.id, 'resolver', null)).toBeDefined();
+  }
+
+  // Active resolver session with unsupported target.
+  {
+    const world = fixture(true);
+    await beginResolver(world);
+    world.pull.baseRef = 'release';
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_TARGET_UNSUPPORTED' });
+  }
+
+  // Active resolver session whose comment was never attempted and expectedBaseSha is null (branch exists vs missing).
+  for (const hasBranch of [true, false]) {
+    const world = fixture(true);
+    world.store.startConflictStage(world.run.id, world.pull.headSha);
+    world.store.updateConflictStage(world.run.id, { attempts: 1, expectedBaseSha: null });
+    world.store.addSession({
+      runId: world.run.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'gpt-5',
+      modelSource: 'configured', reasoningEffort: null, sessionId: null, headSha: world.pull.headSha,
+      pendingTurnId: `mention:resolve-conflicts:${world.pull.number}:1:base-main:${world.pull.headSha}`,
+    });
+    if (!hasBranch) world.ports.state.branchHeads.delete('main');
+    await githubConflicts(world.ctx());
+    if (hasBranch) {
+      expect(world.ports.state.comments.some(({ body }) => body.includes('Resolve the merge conflict'))).toBe(true);
+    } else {
+      expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_BASE_NOT_CONTAINED' });
+    }
+  }
+
+  // Clean PR after prior attempt: unsupported target, missing base during manualRecheck, and missing base during retry.
+  {
+    const world = fixture(true);
+    world.store.startConflictStage(world.run.id, world.pull.headSha);
+    world.store.updateConflictStage(world.run.id, { attempts: 1, expectedBaseSha: null });
+    world.pull.baseRef = 'release';
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_TARGET_UNSUPPORTED' });
+  }
+  for (const manualRecheck of [true, false]) {
+    const world = fixture(true);
+    world.store.startConflictStage(world.run.id, world.pull.headSha);
+    world.store.updateConflictStage(world.run.id, { attempts: 1, expectedBaseSha: null, manualRecheck });
+    world.ports.state.branchHeads.delete('main');
+    await githubConflicts(world.ctx());
+    expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_BASE_NOT_CONTAINED' });
+  }
+});
