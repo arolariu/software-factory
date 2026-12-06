@@ -214,7 +214,7 @@ function dedupeTaskSessions(sessions: RunDetail['sessions']): RunDetail['session
   return [...untasked, ...latestByTask.values()];
 }
 
-export function roleCostBreakdown(sessions: RunDetail['sessions'], costs?: RunDetail['costs']) {
+export function roleCostBreakdown(sessions: RunDetail['sessions'], costs?: RunDetail['costs'], totals?: RunDetail['costTotals']) {
   const roles = ['planner', 'implementer', 'reviewer', 'resolver'] as const;
   const deduped = costs === undefined ? dedupeTaskSessions(sessions).map((session) => ({
     role: session.role, pieceId: session.pieceId, aiCredits: session.usage?.aiCredits ?? null,
@@ -235,10 +235,10 @@ export function roleCostBreakdown(sessions: RunDetail['sessions'], costs?: RunDe
     };
   });
   const max = Math.max(1, ...rows.map((r) => r.credits ?? 0));
-  const premiumTotal = deduped.reduce<number | null>((sum, s) => {
+  const premiumTotal = totals === undefined ? deduped.reduce<number | null>((sum, s) => {
     const p = s.premiumRequests;
     return p === null ? sum : (sum ?? 0) + p;
-  }, null);
+  }, null) : totals.premiumRequests;
   return { rows, max, premiumTotal };
 }
 

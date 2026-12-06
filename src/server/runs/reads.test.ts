@@ -857,6 +857,7 @@ it('projects stage costs across SQLite reconstruction and repeated hydration', a
     expect(before[0]?.costs).toEqual([expect.objectContaining({ aiCredits: 1.5, source: 'sdk' })]);
     expect(before[1]?.run.usage).toEqual({ measured: 4, unmeasuredSessions: 2 });
     expect(before[1]?.costs?.map((row) => row.aiCredits)).toEqual([null, null]);
+    expect(before[1]?.costTotals).toEqual({ aiCredits: 4, premiumRequests: 2, unmeasuredSessions: 2 });
     expect(before[2]?.run.usage).toEqual({ measured: 3, unmeasuredSessions: 1 });
     expect(before[2]?.costs?.map((row) => row.aiCredits)).toEqual([3, null]);
     expect(reopened.reads.overview(alice).summary.credits).toEqual({
@@ -899,4 +900,46 @@ it('projects stage costs across SQLite reconstruction and repeated hydration', a
     expect(projection()).toEqual(before);
   }
   await checkHistoricalAndSwitchedSources();
+});
+
+it('preserves partially checkpointed cumulative totals through reconstruction and unavailable hydration', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const directory = mkdtempSync(join(tmpdir(), 'run-costs-'));
+  directories.push(directory);
+  const file = join(directory, 'runs.sqlite');
+  const { db, clock, store, reads, create } = fixture(file);
+  const runId = create(42, 1_000, { workMode: 'github_managed' });
+  working(store, runId);
+  const planner = store.addSession({ ...session(runId, null, 'planner', 'shared'), workMode: 'github_managed' });
+  store.updateSession(planner.id, { active: false, observedAt: 1_010, usageSource: 'tasks_api',
+    usage: { aiCredits: 2, premiumRequests: 1 } });
+  captureCost(store, planner, 'tasks_api', 'shared', { aiCredits: 2, premiumRequests: 1 }, 1_010);
+  clock.now = 2_000;
+  const review = store.addSession({ ...session(runId, 'p1', 'reviewer', 'shared'), workMode: 'github_managed' });
+  store.updateSession(review.id, { active: false, observedAt: 2_010, usageSource: 'tasks_api',
+    usage: { aiCredits: 4, premiumRequests: 3 } });
+  const snapshot = (reader: ReturnType<typeof createRunReads>) => ({
+    detail: reader.detail(alice, runId), list: reader.list(alice, 'conn', { state: 'active' }),
+    overview: reader.overview(alice),
+  });
+  const before = snapshot(reads);
+  expect(before.detail.run.usage).toEqual({ measured: 4, unmeasuredSessions: 1 });
+  expect(before.detail.costTotals).toEqual({ aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1 });
+  expect(before.detail.costs?.map((row) => [row.aiCredits, row.premiumRequests])).toEqual([[2, 1], [null, null]]);
+  expect(before.list.items[0]?.usage).toEqual(before.detail.run.usage);
+  expect(before.overview.runs[0]?.usage).toMatchObject({ measured: 4, premiumRequests: 3, unmeasuredSessions: 1 });
+  expect(Value.Check(ApiSchemas.runDetail, before.detail)).toBe(true);
+  db.close();
+  const reopened = new SQLite(file);
+  databases.push(reopened);
+  reopened.pragma('foreign_keys=ON');
+  const restored = createRunStore(reopened, () => clock.now);
+  const restartedReads = createRunReads({ store: restored, effects: createRunEffects(reopened, () => clock.now),
+    access: () => 'valid', cursorKey, now: () => clock.now });
+  expect(snapshot(restartedReads)).toEqual(before);
+  const unavailable: RunAccess = { open: async () => { throw new Error('unavailable'); } };
+  for (let i = 0; i < 2; i++) {
+    await hydrateCosts({ store: restored, access: unavailable, signal: new AbortController().signal });
+    expect(snapshot(restartedReads)).toEqual(before);
+  }
 });

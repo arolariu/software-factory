@@ -36,6 +36,10 @@ it('uses durable pass costs for the cost table, role cards and pieces', () => {
       { role: 'reviewer', credits: null }, { role: 'resolver', credits: 1 },
     ],
   });
+  expect(roleCostBreakdown(sessions, costs, { aiCredits: 6, premiumRequests: 3, unmeasuredSessions: 1 }))
+    .toMatchObject({ premiumTotal: 3 });
+  expect(roleCostBreakdown(sessions, costs, { aiCredits: 6, premiumRequests: null, unmeasuredSessions: 1 }))
+    .toMatchObject({ premiumTotal: null });
   expect(pieceCreditsText(sessions, 'p1', costs)).toBe('≥ 3');
   expect(costTableRows(sessions, costs).map(({ aiCredits }) => aiCredits)).toEqual([2, 3, null, 1]);
   expect(costTableRows(sessions, []).map(({ aiCredits }) => aiCredits)).toEqual([null, null, null, null]);

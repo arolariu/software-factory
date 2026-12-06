@@ -210,6 +210,7 @@ export function createRunReads(deps: {
       const revisions = store.revisions(runId);
       const pieces = store.pieces(runId);
       const sessions = store.sessions(runId);
+      const costs = durableUsage(sessions, store.costCheckpoints(runId));
       const notes = store.latestNotes(runId);
       const closedPrs = store.closedPrs(runId);
       const latest = revisions.at(-1);
@@ -252,10 +253,11 @@ export function createRunReads(deps: {
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
         pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs)),
         sessions: sessions.map((session) => sessionView(run, session)),
-        costs: durableUsage(sessions, store.costCheckpoints(runId)).map(({ session, usage, source }) => ({
+        costs: costs.map(({ session, usage, source }) => ({
           sessionId: session.id, role: session.role, pieceId: session.pieceId,
           aiCredits: usage?.aiCredits ?? null, premiumRequests: usage?.premiumRequests ?? null, source,
         })),
+        costTotals: totalUsage(costs),
         actions: runActions({ run, revisions, pieces }),
         activity: store.activity(runId, activityLimit)
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),

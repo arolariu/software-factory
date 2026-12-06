@@ -79,17 +79,25 @@ export function durableUsage(sessions: readonly SessionRecord[], checkpoints: re
       if (matching.every((row) => row.usage?.[unit] != null)) continue;
       const withCoverage = matching.filter((row): row is Projection & { checkpoint: RunCostCheckpoint } =>
         row.checkpoint?.sourceCoverage?.[unit] != null);
-      if (withCoverage.length === 0) continue;
-      const latest = withCoverage.reduce((a, b) =>
-        a.checkpoint.observationMarker >= b.checkpoint.observationMarker ? a : b);
-      const coverage = latest.checkpoint.sourceCoverage![unit]!;
+      const latestCheckpoint = Math.max(-1, ...matching.map((row) => row.checkpoint?.observationMarker ?? -1));
+      const historical = matching.filter((row) => row.checkpoint === undefined && row.session.sessionId === sourceId &&
+        row.session.usageSource === 'tasks_api' && row.session.observedAt !== null &&
+        row.session.observedAt >= row.session.createdAt && row.session.observedAt > latestCheckpoint &&
+        row.session.usage?.[unit] != null);
+      const candidates = [
+        ...withCoverage.map((row) => ({ row, marker: row.checkpoint.observationMarker, value: row.checkpoint.sourceCoverage![unit]! })),
+        ...historical.map((row) => ({ row, marker: row.session.observedAt!, value: row.session.usage![unit]! })),
+      ];
+      if (candidates.length === 0 || (latestCheckpoint < 0 && matching.length > 1)) continue;
+      const latest = candidates.reduce((a, b) => a.marker >= b.marker ? a : b);
+      const coverage = latest.value;
       const known = matching.reduce((total, row) => total + (row.usage?.[unit] ?? 0), 0);
       // Coverage includes earlier passes; only its unallocated remainder belongs in the aggregate, never a stage.
       if (coverage > known || (coverage === 0 && matching.every((row) => row.usage?.[unit] == null))) {
-        latest.aggregateSince = Math.min(...matching.map((row) => row.session.createdAt));
-        latest.aggregateUsage = { aiCredits: latest.aggregateUsage?.aiCredits ?? null,
-          premiumRequests: latest.aggregateUsage?.premiumRequests ?? null,
-          [unit]: (latest.aggregateUsage?.[unit] ?? 0) + coverage - known };
+        latest.row.aggregateSince = Math.min(...matching.map((row) => row.session.createdAt));
+        latest.row.aggregateUsage = { aiCredits: latest.row.aggregateUsage?.aiCredits ?? null,
+          premiumRequests: latest.row.aggregateUsage?.premiumRequests ?? null,
+          [unit]: (latest.row.aggregateUsage?.[unit] ?? 0) + coverage - known };
       }
     }
   }

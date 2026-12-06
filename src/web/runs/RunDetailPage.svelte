@@ -227,7 +227,7 @@
     {@const headerChip = runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })}
     {@const prState = pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? detail.pull?.draft)}
     {@const stations = buildStations(detail, revisions, pendingItems, livePull)}
-    {@const roleCosts = roleCostBreakdown(detail.sessions, detail.costs)}
+    {@const roleCosts = roleCostBreakdown(detail.sessions, detail.costs, detail.costTotals)}
     {@const sortedSessions = sortSessionsForRun(detail.sessions)}
     {@const activePieceSummary = activePieceProgress(detail.pieces)}
     {@const filteredActivity = detail.activity.filter((entry) =>

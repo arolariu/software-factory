@@ -110,3 +110,32 @@ it('does not hide a new unmeasured task behind a previous task checkpoint', () =
   const unknown = { ...checkpoint, usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null };
   expect(totalUsage(durableUsage([session], [unknown])).unmeasuredSessions).toBe(1);
 });
+
+it('retains a later persisted cumulative Tasks API sample without assigning its remainder to a stage', () => {
+  const first = { id: 'first', sessionId: 'task', createdAt: 100, observedAt: 120, updatedAt: 120,
+    usageSource: 'tasks_api', usage: { aiCredits: 2, premiumRequests: 1 } } as SessionRecord;
+  const second = { ...first, id: 'second', createdAt: 200, observedAt: 220, updatedAt: 220,
+    usage: { aiCredits: 4, premiumRequests: 3 } };
+  const checkpoint: RunCostCheckpoint = {
+    runId: 'run', runSessionId: 'first', stage: 'planning', source: 'tasks_api', sourceId: 'task',
+    usage: first.usage!, sourceCoverage: first.usage, observationMarker: 120, createdAt: 120, updatedAt: 120,
+  };
+  const project = (row: SessionRecord, entry = checkpoint) => durableUsage([first, row], [entry]);
+  const rows = project(second);
+  expect(rows.map(({ usage }) => usage)).toEqual([first.usage, null]);
+  expect(totalUsage(rows)).toEqual({ aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1 });
+  expect(totalUsage(project({ ...second, observedAt: 110 }))).toEqual({
+    aiCredits: 2, premiumRequests: 1, unmeasuredSessions: 1,
+  });
+  expect(totalUsage(project({ ...second, usageSource: 'sdk' }))).toEqual({
+    aiCredits: 2, premiumRequests: 1, unmeasuredSessions: 1,
+  });
+  expect(totalUsage(project(second, { ...checkpoint, sourceCoverage: null }))).toEqual({
+    aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1,
+  });
+  expect(totalUsage(project(second, { ...checkpoint, observationMarker: 230, sourceCoverage: null }))).toEqual({
+    aiCredits: 2, premiumRequests: 1, unmeasuredSessions: 1,
+  });
+  expect(totalUsage(project(second, { ...checkpoint, observationMarker: 230, sourceCoverage: { aiCredits: 5, premiumRequests: 4 } })))
+    .toEqual({ aiCredits: 5, premiumRequests: 4, unmeasuredSessions: 1 });
+});
