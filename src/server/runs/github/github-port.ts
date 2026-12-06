@@ -1,8 +1,9 @@
 import Type, { type TSchema } from 'typebox';
+import Value from 'typebox/value';
 import { ApiFailure } from '../../http/problems.js';
 import { publicHttpsUrl } from '../../provider-http.js';
 import { numeric } from '../../repositories/client.js';
-import type { GitHubPort, IssueRef, PullFile } from '../types.js';
+import type { CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile } from '../types.js';
 import { lookup, payload, type GitHubRest, type Query } from './rest.js';
 
 const copilotLogin = 'copilot-swe-agent';
@@ -29,13 +30,38 @@ const user = Type.Object({ login: text, id: databaseId });
 const repositoryDetail = Type.Object({
   id: databaseId, default_branch: text, permissions: Type.Optional(Type.Object({ push: Type.Optional(Type.Boolean()) })),
 });
+const requiredStatusChecks = Type.Object({
+  contexts: Type.Optional(Type.Array(Type.String())),
+  checks: Type.Optional(Type.Array(Type.Object({
+    context: Type.String(),
+    app_id: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  }))),
+});
+const repositoryRule = Type.Object({
+  type: Type.String(),
+  parameters: Type.Optional(Type.Unknown()),
+});
+const requiredRulesetChecks = Type.Object({
+  required_status_checks: Type.Array(Type.Object({
+    context: Type.String(),
+    integration_id: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  })),
+});
+const branchDetail = Type.Object({
+  commit: Type.Object({ sha: text }),
+  protection: Type.Optional(Type.Union([
+    Type.Object({ required_status_checks: Type.Optional(Type.Union([requiredStatusChecks, Type.Null()])) }),
+    Type.Null(),
+  ])),
+});
 const nonNegative = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const nullableCount = Type.Optional(Type.Union([nonNegative, Type.Null()]));
 const pullDetail = Type.Object({
   number: databaseId, html_url: text, state: openOrClosed, merged: Type.Optional(Type.Boolean()), draft: Type.Optional(Type.Boolean()),
   title: Type.Optional(Type.String()), mergeable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+  merge_commit_sha: nullableText,
   mergeable_state: nullableText, additions: nullableCount, deletions: nullableCount, changed_files: nullableCount,
-  user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text }),
+  user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text, sha: Type.Optional(text) }),
   head: Type.Object({ sha: text, ref: text, repo: Type.Optional(Type.Union([identified, Type.Null()])) }),
 });
 const mergeResponse = Type.Object({ sha: text, merged: Type.Optional(Type.Boolean()) });
@@ -46,8 +72,14 @@ const contents = Type.Union([
   Type.Object({ type: Type.Literal('file'), encoding: Type.String(), content: Type.String() }),
   Type.Object({ type: Type.Enum(['symlink', 'submodule']) }), Type.Array(Type.Unknown()),
 ]);
-const comparison = Type.Object({ files: Type.Optional(Type.Array(pullFile)) });
-const checkRun = Type.Object({ name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText });
+const comparison = Type.Object({
+  status: Type.Optional(Type.Enum(['ahead', 'behind', 'diverged', 'identical'])),
+  files: Type.Optional(Type.Array(pullFile)),
+});
+const checkRun = Type.Object({
+  name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText,
+  app: Type.Optional(Type.Union([Type.Object({ id: databaseId }), Type.Null()])),
+});
 const combinedStatus = Type.Object({
   statuses: Type.Array(Type.Object({
     context: Type.String(), state: Type.Enum(['error', 'failure', 'pending', 'success']), target_url: nullableText,
@@ -56,6 +88,30 @@ const combinedStatus = Type.Object({
 const workflowRun = Type.Object({
   id: databaseId, status: nullableText, conclusion: nullableText, event: Type.String(), head_sha: text, html_url: nullableText,
   pull_requests: Type.Optional(Type.Union([Type.Array(Type.Object({ number: databaseId })), Type.Null()])),
+});
+const reviewRequest = Type.Object({
+  node_id: text,
+  state: Type.Literal('PENDING'),
+});
+const pullReview = Type.Object({
+  id: databaseId,
+  node_id: text,
+  state: Type.Enum(['PENDING', 'APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']),
+  is_copilot_code_review: Type.Optional(Type.Boolean()),
+  commit_id: Type.Union([text, Type.Null()]),
+});
+const reviewComment = Type.Object({
+  id: databaseId,
+  pull_request_review_id: Type.Union([databaseId, Type.Null()]),
+  path: text,
+  line: nullableCount,
+  original_line: nullableCount,
+  commit_id: text,
+  body: Type.String(),
+  is_copilot_code_review: Type.Optional(Type.Boolean()),
+  copilot_code_review_severity: Type.Optional(Type.Union([
+    Type.Enum(['low', 'medium', 'high']), Type.Null(),
+  ])),
 });
 const installation = Type.Object({ id: databaseId, permissions: Type.Record(Type.String(), Type.String()) });
 const assignable = Type.Object({ repository: Type.Object({ suggestedActors: Type.Object({
@@ -111,6 +167,18 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
   async function post<T extends TSchema>(schema: T, path: string, body: unknown) {
     return payload(schema, (await rest.request('POST', path, { body })).data);
   }
+
+  const failureReason = (data: unknown): string | null => {
+    if (typeof data !== 'object' || data === null || !('failure_reason' in data)) return null;
+    return typeof data.failure_reason === 'string' ? data.failure_reason : null;
+  };
+  const reviewProblem = (data: unknown): CopilotReviewRequestResult => {
+    const reason = failureReason(data);
+    if (reason === 'ACTOR_FLAGGED') return { status: 'skipped', reason };
+    if (reason?.includes('QUOTA')) return { status: 'skipped', reason: 'NO_QUOTA' };
+    if (reason?.includes('ELIGIB')) return { status: 'skipped', reason: 'NOT_ELIGIBLE' };
+    return { status: 'skipped', reason: 'UNAVAILABLE' };
+  };
 
   return {
     async viewer() {
@@ -185,12 +253,98 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       const data = payload(assignable, await rest.graphql(assignableQuery, { owner, name }));
       return data.repository.suggestedActors.nodes.some(({ login }) => login === copilotLogin);
     },
+    async requestCopilotReview({ pullNumber }) {
+      try {
+        const response = await rest.request<unknown>('POST', `${base}/pulls/${pullNumber}/copilot-code-review`, {
+          apiVersion: '2026-03-10', acceptedStatuses: [201, 403, 409, 422, 429, 503],
+        });
+        if (response.status === 409) return { status: 'already_pending', providerRef: 'pending' };
+        if (response.status === 429) {
+          return { status: 'retry', reason: 'RATE_LIMITED', ...(response.retryAfter !== undefined && { retryAfter: response.retryAfter }) };
+        }
+        if (response.status === 503) {
+          return { status: 'retry', reason: 'PROVIDER_ERROR', ...(response.retryAfter !== undefined && { retryAfter: response.retryAfter }) };
+        }
+        if (response.status === 422) return reviewProblem(response.data);
+        if (response.status === 403) {
+          return failureReason(response.data) === 'ACTOR_FLAGGED'
+            ? { status: 'skipped', reason: 'ACTOR_FLAGGED' }
+            : { status: 'skipped', reason: 'ACCESS_DENIED' };
+        }
+        if (response.status !== 201 || !Value.Check(reviewRequest, response.data)) {
+          return { status: 'skipped', reason: 'MALFORMED' };
+        }
+        return { status: 'pending', providerRef: response.data.node_id };
+      } catch (error) {
+        if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {
+          return {
+            status: 'retry', reason: 'RATE_LIMITED',
+            ...(error.retryAfter !== undefined && { retryAfter: error.retryAfter }),
+          };
+        }
+        throw error;
+      }
+    },
+    async observeCopilotReview({ pullNumber, headSha, providerRef }) {
+      let reviewPage: Awaited<ReturnType<GitHubRest['paginate']>>;
+      try {
+        reviewPage = await rest.paginate(`${base}/pulls/${pullNumber}/reviews`, { apiVersion: '2026-03-10', maxPages: 3 });
+      } catch (error) {
+        if (error instanceof ApiFailure && error.code === 'PROVIDER_ERROR') {
+          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        }
+        throw error;
+      }
+      if (!Value.Check(Type.Array(pullReview), reviewPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
+      if (!reviewPage.complete) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+      const reviews = reviewPage.items;
+      const matching = reviews.filter((review) => review.is_copilot_code_review === true &&
+        (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) &&
+          (review.commit_id === null || review.commit_id === headSha))))
+        .findLast((review) => review.state === 'PENDING') ?? reviews.findLast((review) =>
+          review.is_copilot_code_review === true &&
+          (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) && review.commit_id === headSha)));
+      if (!matching) {
+        return { status: providerRef === 'pending' ? 'pending' : 'absent', headSha, providerRef };
+      }
+      if (matching.state === 'PENDING') {
+        return { status: 'pending', headSha, providerRef: matching.node_id };
+      }
+      if (matching.state === 'DISMISSED') return { status: 'skipped', reason: 'UNAVAILABLE' };
+      if (matching.commit_id !== headSha) return { status: 'absent', headSha, providerRef: null };
+      let commentPage: Awaited<ReturnType<GitHubRest['paginate']>>;
+      try {
+        commentPage = await rest.paginate(`${base}/pulls/${pullNumber}/comments`, { apiVersion: '2026-03-10', maxPages: 3 });
+      } catch (error) {
+        if (error instanceof ApiFailure && error.code === 'PROVIDER_ERROR') {
+          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        }
+        throw error;
+      }
+      if (!Value.Check(Type.Array(reviewComment), commentPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
+      if (!commentPage.complete) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+      const findings = commentPage.items.filter((comment) =>
+        comment.is_copilot_code_review === true && comment.pull_request_review_id === matching.id &&
+        comment.commit_id === headSha)
+        .map((comment) => ({
+          severity: comment.copilot_code_review_severity ?? 'medium',
+          path: comment.path,
+          ...(typeof comment.line === 'number'
+            ? { line: comment.line }
+            : typeof comment.original_line === 'number' ? { line: comment.original_line } : {}),
+          summary: comment.body.trim() || 'Copilot reported a review finding.',
+          suggestion: 'Address the Copilot code review finding.',
+        }));
+      return { status: 'completed', headSha, providerRef: matching.node_id, findings };
+    },
     async pull(pullNumber) {
       const data = await lookup(read(pullDetail, `${base}/pulls/${pullNumber}`));
       return data && {
         number: data.number, url: data.html_url, headSha: data.head.sha, headRef: data.head.ref,
         headRepoId: String(data.head.repo?.id ?? ''), baseRef: data.base.ref, state: data.state, merged: data.merged === true,
         draft: data.draft === true, authorLogin: data.user?.login ?? null,
+        ...(data.base.sha !== undefined && { baseSha: data.base.sha }),
+        ...(data.merge_commit_sha !== undefined && { mergeCommitSha: data.merge_commit_sha }),
         ...(data.title !== undefined && { title: data.title }),
         ...(data.mergeable !== undefined && { mergeable: data.mergeable }),
         ...(data.mergeable_state !== undefined && { mergeableState: data.mergeable_state }),
@@ -241,6 +395,33 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       // GitHub inlines a file only up to 1 MB: a larger one comes with encoding "none" and no content.
       return data.encoding === 'base64' ? Buffer.from(data.content, 'base64').toString('utf8') : '';
     },
+    async fileForScan(path, ref) {
+      const data = await lookup(read(contents, `${base}/contents/${path.split('/').map(encodeURIComponent).join('/')}`, { ref }));
+      if (!data) return { status: 'missing' };
+      if (Array.isArray(data) || data.type !== 'file' || data.encoding !== 'base64') return { status: 'unavailable' };
+      return { status: 'text', text: Buffer.from(data.content, 'base64').toString('utf8') };
+    },
+    async branch(ref) {
+      const data = await lookup(read(branchDetail, `${base}/branches/${encodeURIComponent(ref)}`));
+      if (!data) return null;
+      const { items: rules, complete } = await list(
+        repositoryRule, `${base}/rules/branches/${encodeURIComponent(ref)}`, 5,
+      );
+      if (!complete) throw new ApiFailure('PROVIDER_ERROR');
+      const checks = data.protection?.required_status_checks;
+      const rulesetChecks = rules.flatMap((rule) => {
+        if (rule.type !== 'required_status_checks') return [];
+        return payload(requiredRulesetChecks, rule.parameters).required_status_checks
+          .map(({ context, integration_id }) => ({ context, appId: integration_id ?? null }));
+      });
+      const requiredChecks = [
+        ...(checks?.contexts?.map((context) => ({ context, appId: null })) ?? []),
+        ...(checks?.checks?.map(({ context, app_id }) => ({ context, appId: app_id ?? null })) ?? []),
+        ...rulesetChecks,
+      ].filter((check, index, all) => index === all.findIndex((candidate) =>
+        candidate.context === check.context && candidate.appId === check.appId));
+      return { sha: data.commit.sha, requiredChecks };
+    },
     async compare(baseSha, headSha) {
       const data = await lookup(read(comparison, `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
       // A comparison GitHub can't make, or sends without its file list, says nothing about what changed.
@@ -248,11 +429,17 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       // GitHub lists at most 300 of the files a comparison changes.
       return { files: data.files.map(changedFile), complete: data.files.length < maxComparedFiles };
     },
+    async compareAncestry(baseSha, headSha) {
+      const data = await lookup(read(comparison,
+        `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
+      return data?.status ?? null;
+    },
     async checkRuns(sha) {
       const { items } = await list(checkRun, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 3,
         { query: { filter: 'latest' }, key: 'check_runs' });
       return items.map((run) => ({
         name: run.name, status: run.status, conclusion: run.conclusion ?? null, url: publicHttpsUrl(run.html_url),
+        appId: run.app?.id ?? null,
       }));
     },
     async statuses(sha) {

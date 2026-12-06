@@ -8,6 +8,7 @@ import { createFakePorts, seedRun } from '../fake-ports.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import type { Plan, PullInfo, RunState } from '../types.js';
 import { autoModel, reserve } from './mentions.js';
+import { githubConflicts } from './conflicts.js';
 import { githubWatch, recordHead, watchPull } from './pull.js';
 
 const databases: SQLite.Database[] = [];
@@ -71,6 +72,20 @@ it('completes the run when its pull request is merged', async () => {
   }
 });
 
+it('restarts conflict resolution when a ready pull request develops conflicts', async () => {
+  const { ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped' });
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', expectedHeadSha: pull.headSha });
+});
+
 it('holds the run once when its pull request is closed', async () => {
   const { clock, ctx, run, store, open, to, request } = fixture();
   const pull = open();
@@ -126,6 +141,87 @@ it('leaves a stopping run to Stop', async () => {
   }
 });
 
+it('reopens conflict resolution when a ready pull request becomes conflicted', async () => {
+  const { clock, ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'resolving_conflicts', attentionCode: null, attentionNote: null, nextPollAt: clock.now,
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 0, expectedBaseSha: null, expectedHeadSha: pull.headSha, manualRecheck: true,
+  });
+});
+
+it.each([
+  { mergeable: true, mergeableState: 'clean', state: 'ready_for_review', outcome: 'skipped' },
+  { mergeable: false, mergeableState: 'dirty', state: 'resolving_conflicts', outcome: 'running' },
+  { mergeable: null, mergeableState: 'unknown', state: 'resolving_conflicts', outcome: 'running' },
+] as const)(
+  'initializes a missing ready-stage record from $mergeableState mergeability',
+  async ({ mergeable, mergeableState, state, outcome }) => {
+    const { ctx, run, store, open, to } = fixture();
+    const pull = open();
+    to('ready_for_review');
+    Object.assign(pull, { mergeable, mergeableState });
+
+    await githubWatch(ctx());
+
+    expect(store.run(run.id)?.state).toBe(state);
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome, attempts: 0, expectedHeadSha: pull.headSha, manualRecheck: false,
+    });
+  },
+);
+
+it('revalidates a missing stage when the clean live pull head changed', async () => {
+  const { ctx, run, store, ports, open, to } = fixture();
+  const pull = open();
+  const reviewedHead = pull.headSha;
+  to('ready_for_review');
+  const replacementHead = ports.copilot.commit(pull.number, { 'src/a.ts': 'replacement\n' });
+  ports.state.ancestry.set(replacementHead, new Set(['base-main']));
+
+  await githubWatch(ctx());
+  expect(store.run(run.id)).toMatchObject({
+    state: 'resolving_conflicts',
+    pull: { headSha: reviewedHead },
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 0, expectedHeadSha: replacementHead, manualRecheck: true,
+  });
+
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedHeadSha: replacementHead, manualRecheck: false,
+  });
+});
+
+it('revalidates a ready pull request while GitHub mergeability is indeterminate', async () => {
+  const { ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, {
+    outcome: 'resolved', attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+  });
+  Object.assign(pull, { mergeable: null, mergeableState: 'unknown' });
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha, manualRecheck: true,
+  });
+});
+
 it('reports no pull request before the planner opens one, and the open one after', async () => {
   const { ctx, ports, run, store, open } = fixture();
   expect(await watchPull(ctx())).toEqual({ status: 'none' });
@@ -134,14 +230,21 @@ it('reports no pull request before the planner opens one, and the open one after
   const first = open().headSha;
   const pull: PullInfo = {
     number: 43, url: 'https://github.com/org/repo/pull/43', headSha: first, headRef: 'copilot/pull-43', headRepoId: '7',
-    baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    baseRef: 'main', state: 'open', merged: false, draft: true, mergeable: true, mergeableState: 'clean',
+    authorLogin: 'Copilot',
   };
   expect(await watchPull(ctx())).toEqual({ status: 'open', pull });
+  pull.draft = false;
+  ports.state.pulls[0]!.draft = false;
+  expect(await watchPull(ctx())).toEqual({ status: 'open', pull });
+  expect(store.run(run.id)?.pull).toMatchObject({ headSha: first, draft: false });
 
   // The watch reports Copilot's later commits, and the run records a head only when a phase acts on it.
   const head = ports.copilot.commit(43, { 'src/rows.ts': 'export const rows = [];' });
   expect(await watchPull(ctx())).toEqual({ status: 'open', pull: { ...pull, headSha: head } });
-  expect(store.run(run.id)?.pull).toEqual({ number: 43, url: pull.url, headSha: first });
+  expect(store.run(run.id)?.pull).toEqual({ number: 43, url: pull.url, headSha: first, draft: false });
   recordHead(ctx(), { ...pull, headSha: head });
-  expect(store.run(run.id)).toMatchObject({ state: 'planning', pull: { number: 43, url: pull.url, headSha: head } });
+  expect(store.run(run.id)).toMatchObject({
+    state: 'planning', pull: { number: 43, url: pull.url, headSha: head, draft: false },
+  });
 });

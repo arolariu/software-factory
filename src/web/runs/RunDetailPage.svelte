@@ -236,7 +236,7 @@
     {@const revisions = revisionsOf(detail)}
     {@const pendingItems = detail.pendingItems ?? []}
     {@const headerChip = runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })}
-    {@const prState = pullStatus(run.state, detail.attention?.code ?? null)}
+    {@const prState = pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? detail.pull?.draft)}
     {@const stations = buildStations(detail, revisions, pendingItems, livePull)}
     {@const roleCosts = roleCostBreakdown(detail.sessions)}
     {@const sortedSessions = sortSessionsForRun(detail.sessions)}
@@ -987,7 +987,7 @@
 
   .station-strip {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     margin: 0;
     padding: 0;
     list-style: none;

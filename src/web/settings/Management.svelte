@@ -3,7 +3,7 @@
   import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
   import When from '../format/When.svelte';
-  import { requestVersion } from '../portal-read.js';
+  import { readCopilotCatalog, requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import ShortcutSetting from '../shell/ShortcutSetting.svelte';
@@ -75,12 +75,19 @@
     });
   }
 
-  async function perform(action: () => Promise<void>) {
+  async function perform(action: () => Promise<void>, saving = false) {
     if (busy) return;
     busy = true;
     message = '';
     try { await action(); }
-    catch { if (!lifetime.signal.aborted) message = 'That action could not be completed. Check your session or try again.'; }
+    catch (error) {
+      if (lifetime.signal.aborted) return;
+      message = 'That action could not be completed. Check your session or try again.';
+      if (saving) {
+        console.error('Settings save failed', error);
+        shell.notifyToast({ kind: 'error', message });
+      }
+    }
     finally { busy = false; }
   }
 
@@ -184,7 +191,8 @@
         version: previous.version, repositoryEnabled: previous.repositoryEnabled, teamRuns: teamRunsMode,
       });
       showTeamRuns(settings);
-    });
+      shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
+    }, true);
   }
 
   function checkCatalog(accountId: string) {
@@ -199,6 +207,7 @@
     void perform(async () => {
       await mutate('/api/copilot/accounts/default', 'PUT', { accountId });
       defaultCopilotAccount = accountId;
+      shell.refreshSession?.();
     });
   }
 
@@ -228,7 +237,8 @@
         workMode: runWorkMode || null, plannerModel: plannerModel || null, implementerModel: implementerModel || null,
         reviewerModel: reviewerModel || null,
       }));
-    });
+      shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
+    }, true);
   }
 
   // Not through perform: the catalog takes a few seconds, and the rest of Settings stays usable meanwhile.
@@ -237,7 +247,7 @@
     runModels = [];
     runModelsState = !account ? 'unlinked' : account.state === 'needs_auth' ? 'reauth' : 'loading';
     if (!account || account.state === 'needs_auth') return;
-    const models = await mutate<ApiDto<'copilotCatalog'>>(`/api/copilot/accounts/${encodeURIComponent(account.id)}/catalog`, 'POST')
+    const models = await readCopilotCatalog(account.id, lifetime.signal)
       .then((data) => data.models, () => null);
     if (!runModelLoads.current(ticket)) return;
     runModels = models?.filter((model) => model.policy === 'enabled') ?? [];

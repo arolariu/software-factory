@@ -9,7 +9,7 @@
   import { runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
   import {
-    formatCreditsCompact, isRunTerminal, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runPendingHref,
+    conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runPendingHref,
     runProgressRank, scopeOverview, type ControlRoomRun, type RunStage, type RunsOverview,
   } from './control-room-client.js';
   import { createPageLoader } from './page-loader.svelte.js';
@@ -82,7 +82,8 @@
       if (isRunTerminal(run.state)) finished.push(run);
       else if (run.pendingItems.length > 0) needs.push(run);
       else if (run.state === 'ready_for_review' || run.state === 'waiting_for_merge') ready.push(run);
-      else if (run.state === 'planning' || run.state === 'filing' || run.state === 'working') working.push(run);
+      else if (run.state === 'planning' || run.state === 'filing' || run.state === 'working' ||
+        run.state === 'resolving_conflicts') working.push(run);
       else waiting.push(run);
     }
     const active = [
@@ -118,12 +119,23 @@
     return { text: `${passed}/${total}`, failed: run.hasFailedChecks };
   }
 
+  function settledConflict(run: ControlRoomRun): string | null {
+    const outcome = run.conflictStage?.outcome;
+    return outcome === 'skipped' || outcome === 'resolved' ? conflictStageLabel(run.conflictStage) : null;
+  }
+
   function statusFor(run: ControlRoomRun) {
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
-      return { family: pendingFamily(first.kind), label: first.label };
+      const conflict = first.type === 'merge_ready' ? settledConflict(run) : null;
+      return {
+        family: pendingFamily(first.kind),
+        label: conflict === null ? first.label : `${first.label} · ${conflict}`,
+      };
     }
-    return runStatus(run.state);
+    const base = runStatus(run.state);
+    const conflict = run.state === 'ready_for_review' || run.state === 'waiting_for_merge' ? settledConflict(run) : null;
+    return conflict === null ? base : { family: base.family, label: `${base.label} · ${conflict}` };
   }
 
   async function stopSelected(disposition: ApiDto<'stopRun'>['disposition']) {
@@ -396,7 +408,7 @@
                         </a>
                       </td>
                       {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
-                      <td><StatusChip status={runStatus(run.state)} /></td>
+                      <td><StatusChip status={statusFor(run)} /></td>
                       <td><PiecesBar pieces={run.pieces} /></td>
                       <td>
                         {#if run.pull}

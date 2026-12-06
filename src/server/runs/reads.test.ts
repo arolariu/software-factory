@@ -673,6 +673,7 @@ it('counts merged pieces as delivered PRs', () => {
 it("shows a GitHub-managed run's pull request and plan documents", () => {
   const { store, reads, create } = fixture();
   const runId = create(42, 1_000, { workMode: 'github_managed' });
+<<<<<<< HEAD
   store.setPull(runId, {
     number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc', headRef: 'copilot/issue-42',
   });
@@ -687,6 +688,13 @@ it("shows a GitHub-managed run's pull request and plan documents", () => {
     disposition: 'abandon', pullBranch: 'copilot/issue-42',
     cleanup: { state: 'pending', message: null },
   });
+=======
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc', draft: true });
+  store.appendRevision(runId, plan, { headSha: 'abc', outsideFiles: 2 });
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.pull).toEqual({ number: 43, url: 'https://github.com/org/repo/pull/43', draft: true });
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
   expect(detail.plan).toMatchObject({
     revision: 1, outsideFiles: 2,
     documents: {
@@ -695,6 +703,22 @@ it("shows a GitHub-managed run's pull request and plan documents", () => {
       adr: 'https://github.com/org/repo/blob/abc/docs/plans/issue-42/adr.md',
     },
   });
+});
+
+it('projects the durable conflict stage into run detail', () => {
+  const { clock, store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  clock.now = 2_000;
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, { outcome: 'running', attempts: 2, expectedBaseSha: 'base-1' });
+  const detail = reads.detail(alice, runId);
+
+  expect(detail.conflictStage).toMatchObject({
+    outcome: 'running', attempts: 2, maxAttempts: 3, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
+  });
+  expect(detail.conflictStage?.startedAt).toBe('1970-01-01T00:00:02.000Z');
+  expect(detail.conflictStage?.deadlineAt).toBe('1970-01-01T00:30:02.000Z');
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
 });
 
 it("shows a piece's latest note only when it's informational", () => {

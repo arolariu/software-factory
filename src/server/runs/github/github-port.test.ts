@@ -254,15 +254,129 @@ it('reports whether Copilot can be assigned in the repository', async () => {
   });
 });
 
+it('requests native Copilot code review with the 2026 API and normalizes request outcomes', async () => {
+  const { fetcher, port } = github(
+    Response.json({ node_id: 'RR_new', state: 'PENDING' }, { status: 201 }),
+    new Response(null, { status: 409 }),
+    Response.json({ failure_reason: 'NO_QUOTA' }, { status: 422 }),
+    Response.json({ failure_reason: 'ACTOR_FLAGGED' }, { status: 403 }),
+    Response.json({ failure_reason: 'RATE_LIMITED' }, { status: 429, headers: { 'retry-after': '7' } }),
+    Response.json({ message: 'You have exceeded a secondary rate limit.' }, {
+      status: 403, headers: { 'retry-after': '11' },
+    }),
+    Response.json({ message: 'Unavailable' }, { status: 503 }),
+    Response.json({ node_id: 42, state: 'COMPLETE' }, { status: 201 }),
+  );
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'pending', providerRef: 'RR_new' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({
+    status: 'already_pending', providerRef: 'pending',
+  });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'NO_QUOTA' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'ACTOR_FLAGGED' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({
+    status: 'retry', reason: 'RATE_LIMITED', retryAfter: 7,
+  });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({
+    status: 'retry', reason: 'RATE_LIMITED', retryAfter: 11,
+  });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({
+    status: 'retry', reason: 'PROVIDER_ERROR', retryAfter: 60,
+  });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
+  expect(sent(fetcher)[0]).toEqual({
+    method: 'POST', url: `${repo}/pulls/15/copilot-code-review`,
+  });
+  expect(fetcher.mock.calls[0]?.[1]?.body).toBeUndefined();
+  expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-GitHub-Api-Version': '2026-03-10' });
+});
+
+it('propagates an indeterminate Copilot review POST failure for effect reconciliation', async () => {
+  const { port, fetcher } = github();
+  fetcher.mockRejectedValueOnce(new TypeError('The connection closed.'));
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+it('observes only a completed Copilot review and its findings on the captured head', async () => {
+  const { fetcher, port } = github(
+    Response.json([
+      { id: 71, node_id: 'RR_old', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'old-head' },
+      { id: 72, node_id: 'RR_current', state: 'CHANGES_REQUESTED', is_copilot_code_review: true, commit_id: 'abc123' },
+      { id: 73, node_id: 'RR_human', state: 'COMMENTED', is_copilot_code_review: false, commit_id: 'abc123' },
+    ]),
+    Response.json([
+      {
+        id: 81, pull_request_review_id: 72, path: 'src/page.ts', line: 12, original_line: 9, commit_id: 'abc123',
+        body: 'Decode exactly once.', is_copilot_code_review: true, copilot_code_review_severity: 'high',
+      },
+      {
+        id: 82, pull_request_review_id: 72, path: 'src/old.ts', line: null, original_line: 5, commit_id: 'old-head',
+        body: 'Old finding.', is_copilot_code_review: true, copilot_code_review_severity: 'low',
+      },
+      {
+        id: 83, pull_request_review_id: 73, path: 'src/human.ts', line: 4, original_line: 4, commit_id: 'abc123',
+        body: 'Human finding.', is_copilot_code_review: false, copilot_code_review_severity: null,
+      },
+    ]),
+  );
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc123', providerRef: 'RR_current' }))
+    .resolves.toEqual({
+      status: 'completed', headSha: 'abc123', providerRef: 'RR_current',
+      findings: [{
+        severity: 'high', path: 'src/page.ts', line: 12, summary: 'Decode exactly once.',
+        suggestion: 'Address the Copilot code review finding.',
+      }],
+    });
+  expect(sent(fetcher).map(({ method, url }) => [method, url])).toEqual([
+    ['GET', `${repo}/pulls/15/reviews?per_page=100`],
+    ['GET', `${repo}/pulls/15/comments?per_page=100`],
+  ]);
+  expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-GitHub-Api-Version': '2026-03-10' });
+});
+
+it.each(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'] as const)(
+  'treats Copilot review state %s as completed', async (state) => {
+    const review = { id: 71, node_id: 'RR_done', state, is_copilot_code_review: true, commit_id: 'abc' };
+    const { port } = github(Response.json([review]), Response.json([]));
+    await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+      .resolves.toEqual({ status: 'completed', headSha: 'abc', providerRef: 'RR_done', findings: [] });
+  },
+);
+
+it('skips a dismissed Copilot review and rejects an unknown state', async () => {
+  const dismissed = { id: 71, node_id: 'RR_dismissed', state: 'DISMISSED', is_copilot_code_review: true, commit_id: 'abc' };
+  const unknown = { id: 72, node_id: 'RR_unknown', state: 'SUPERSEDED', is_copilot_code_review: true, commit_id: 'abc' };
+  const { port } = github(Response.json([dismissed]), Response.json([unknown]));
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_dismissed' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'UNAVAILABLE' });
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_unknown' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
+});
+
+it('normalizes pending, absent, stale-head and malformed Copilot review observations', async () => {
+  const pending = { id: 71, node_id: 'RR_pending', state: 'PENDING', is_copilot_code_review: true, commit_id: null };
+  const wrongHead = { id: 72, node_id: 'RR_done', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'old' };
+  const { port } = github(
+    Response.json([pending]), Response.json([]), Response.json([wrongHead]), Response.json([{ id: 'not-a-number' }]),
+  );
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_pending' }))
+    .resolves.toEqual({ status: 'pending', headSha: 'abc', providerRef: 'RR_pending' });
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_missing' }))
+    .resolves.toEqual({ status: 'absent', headSha: 'abc', providerRef: 'RR_missing' });
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .resolves.toEqual({ status: 'absent', headSha: 'abc', providerRef: null });
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_pending' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
+});
+
 it('reads a pull request and returns null when it is missing', async () => {
   const { fetcher, port } = github(
-    Response.json(pull),
+    Response.json({ ...pull, base: { ...pull.base, sha: 'base-1' }, merge_commit_sha: 'merge-test-1' }),
     Response.json({ ...pull, state: 'closed', merged: true, draft: false, user: null, head: { ...pull.head, repo: null } }),
     new Response('', { status: 404 }),
   );
   expect(await port.pull(15)).toEqual({
     number: 15, url: pull.html_url, headSha: 'abc123', headRef: 'copilot/fix-pagination', headRepoId: '81', baseRef: 'main',
-    state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    state: 'open', merged: false, draft: true, authorLogin: 'Copilot', baseSha: 'base-1', mergeCommitSha: 'merge-test-1',
   });
   expect(await port.pull(15)).toMatchObject({ state: 'closed', merged: true, draft: false, authorLogin: null, headRepoId: '' });
   expect(await port.pull(15)).toBeNull();
@@ -410,6 +524,68 @@ it('reads a file at a commit', async () => {
   ]);
 });
 
+it('reads branch heads and scan-safe file content', async () => {
+  const text = '<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n';
+  const { fetcher, port } = github(
+    Response.json({
+      commit: { sha: 'base-1' }, protected: true,
+      protection: { required_status_checks: {
+        contexts: ['legacy'], checks: [{ context: 'required', app_id: null }],
+      } },
+    }),
+    Response.json([]),
+    Response.json({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') }),
+    new Response('', { status: 404 }),
+    Response.json({ type: 'file', encoding: 'none', content: '' }),
+  );
+  await expect(port.branch('main')).resolves.toEqual({
+    sha: 'base-1', requiredChecks: [
+      { context: 'legacy', appId: null },
+      { context: 'required', appId: null },
+    ],
+  });
+  await expect(port.fileForScan('src/a.ts', 'head-1')).resolves.toEqual({ status: 'text', text });
+  await expect(port.fileForScan('src/deleted.ts', 'head-1')).resolves.toEqual({ status: 'missing' });
+  await expect(port.fileForScan('src/big.ts', 'head-1')).resolves.toEqual({ status: 'unavailable' });
+  expect(sent(fetcher).map(({ url }) => url)).toEqual([
+    `${repo}/branches/main`, `${repo}/rules/branches/main?per_page=100`, `${repo}/contents/src/a.ts?ref=head-1`,
+    `${repo}/contents/src/deleted.ts?ref=head-1`, `${repo}/contents/src/big.ts?ref=head-1`,
+  ]);
+});
+
+it('includes required checks from active rulesets applying to a branch', async () => {
+  const { fetcher, port } = github(
+    Response.json({
+      commit: { sha: 'base-1' }, protected: true,
+      protection: { required_status_checks: {
+        contexts: ['legacy'], checks: [{ context: 'classic-app-check', app_id: 12 }],
+      } },
+    }),
+    Response.json([
+      { type: 'required_linear_history' },
+      { type: 'required_status_checks', parameters: {
+        required_status_checks: [
+          { context: 'ruleset-check', integration_id: 34 },
+          { context: 'classic-app-check', integration_id: 12 },
+        ],
+      } },
+    ]),
+  );
+
+  await expect(port.branch('main')).resolves.toEqual({
+    sha: 'base-1',
+    requiredChecks: [
+      { context: 'legacy', appId: null },
+      { context: 'classic-app-check', appId: 12 },
+      { context: 'ruleset-check', appId: 34 },
+    ],
+  });
+  expect(sent(fetcher).map(({ method, url }) => ({ method, url }))).toEqual([
+    { method: 'GET', url: `${repo}/branches/main` },
+    { method: 'GET', url: `${repo}/rules/branches/main?per_page=100` },
+  ]);
+});
+
 it('lists the files changed between two commits', async () => {
   const { fetcher, port } = github(
     Response.json({ status: 'ahead', files: [
@@ -433,6 +609,17 @@ it('lists the files changed between two commits', async () => {
   ]);
 });
 
+it('reports comparison ancestry separately from changed files', async () => {
+  const { port } = github(
+    Response.json({ status: 'ahead', files: [] }),
+    Response.json({ status: 'diverged', files: [] }),
+    new Response('', { status: 404 }),
+  );
+  await expect(port.compareAncestry('base', 'head')).resolves.toBe('ahead');
+  await expect(port.compareAncestry('base', 'other')).resolves.toBe('diverged');
+  await expect(port.compareAncestry('gone', 'head')).resolves.toBeNull();
+});
+
 it('reads a comparison without a file list as incomplete', async () => {
   const { fetcher, port } = github(Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, commits: [] }));
   expect(await port.compare('abc', 'def')).toEqual({ files: [], complete: false });
@@ -441,12 +628,13 @@ it('reads a comparison without a file list as incomplete', async () => {
 
 it('lists the latest check runs for a commit', async () => {
   const { fetcher, port } = github(Response.json({ total_count: 2, check_runs: [
-    { id: 1, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/octo-org/widgets/runs/1' },
-    { id: 2, name: 'lint', status: 'queued', conclusion: null, html_url: null },
+    { id: 1, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/octo-org/widgets/runs/1',
+      app: { id: 55 } },
+    { id: 2, name: 'lint', status: 'queued', conclusion: null, html_url: null, app: { id: 56 } },
   ] }));
   expect(await port.checkRuns('abc123')).toEqual([
-    { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/octo-org/widgets/runs/1' },
-    { name: 'lint', status: 'queued', conclusion: null, url: null },
+    { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/octo-org/widgets/runs/1', appId: 55 },
+    { name: 'lint', status: 'queued', conclusion: null, url: null, appId: 56 },
   ]);
   expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/commits/abc123/check-runs?filter=latest&per_page=100` }]);
 });

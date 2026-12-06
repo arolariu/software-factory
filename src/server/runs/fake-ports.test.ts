@@ -86,6 +86,7 @@ it('keeps a single Copilot assignee with the assignment it was given last', asyn
   expect(state.issues[0]).toMatchObject({ assigneeLogins: ['bob'], assignment: null });
 });
 
+<<<<<<< HEAD
 it('simulates stop cleanup and its lost-response faults', async () => {
   const { github, state, copilot, fault, calls } = createFakePorts();
   const { pullNumber } = copilot.openPull({ closes: 42, files: {} });
@@ -105,6 +106,28 @@ it('simulates stop cleanup and its lost-response faults', async () => {
   await expect(github.draftPull(999)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect(state.branches.has('main')).toBe(true);
   expect(calls).toContain('github.deleteBranch');
+=======
+it('schedules one native Copilot review per pull head and observes its completion', async () => {
+  const { github, copilot, state, calls } = createFakePorts();
+  state.pulls.push(pull);
+  const first = await github.requestCopilotReview({ pullNumber: 61 });
+  if (!('providerRef' in first)) throw new Error(`Unexpected review request result: ${first.status}`);
+  await expect(github.requestCopilotReview({ pullNumber: 61 })).resolves.toEqual({
+    status: 'already_pending', providerRef: 'pending',
+  });
+  await expect(github.observeCopilotReview({ pullNumber: 61, headSha: 'abc', providerRef: first.providerRef }))
+    .resolves.toEqual({ status: 'pending', headSha: 'abc', providerRef: 'RR_fake_1' });
+  const findings = [{
+    severity: 'medium', path: 'src/page.ts', line: 12, summary: 'Decode once', suggestion: 'Use one decode',
+  }] as const;
+  copilot.completeReview(61, 'abc', [...findings]);
+  await expect(github.observeCopilotReview({ pullNumber: 61, headSha: 'abc', providerRef: first.providerRef }))
+    .resolves.toEqual({ status: 'completed', headSha: 'abc', providerRef: 'RR_fake_1', findings });
+  expect(state.copilotReviews).toHaveLength(1);
+  expect(calls.filter((call) => call.includes('CopilotReview'))).toEqual([
+    'github.requestCopilotReview', 'github.requestCopilotReview', 'github.observeCopilotReview', 'github.observeCopilotReview',
+  ]);
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 });
 
 it("holds a hung call until the call's signal, or else the state's signal, aborts", async () => {
@@ -140,7 +163,8 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   const opened = await github.pull(43);
   expect(opened).toEqual({
     number: 43, url: 'https://github.com/org/repo/pull/43', headSha: expect.any(String), headRef: expect.any(String),
-    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, mergeable: true,
+    mergeableState: 'clean', authorLogin: 'Copilot',
   });
   await expect(github.closingIssueNumbers(43)).resolves.toEqual([42]);
   await expect(github.pullFiles(43)).resolves.toEqual({
@@ -161,6 +185,10 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   await expect(github.fileAt(adr, head)).resolves.toBeNull();
   await expect(github.fileAt('src/cursor.ts', first)).resolves.toBeNull();
   await expect(github.fileAt(plan, 'unknown')).resolves.toBeNull();
+  await expect(github.branch('main')).resolves.toEqual({ sha: 'base-main' });
+  await expect(github.fileForScan(plan, first)).resolves.toEqual({ status: 'text', text: '# Plan' });
+  await expect(github.fileForScan('missing.ts', first)).resolves.toEqual({ status: 'missing' });
+  await expect(github.compareAncestry('base-main', first)).resolves.toBe('ahead');
   await expect(github.compare(first, head)).resolves.toEqual({
     files: [{ path: adr, previousPath: null }, { path: 'src/cursor.ts', previousPath: null }], complete: true,
   });
@@ -187,6 +215,6 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   // Copilot's own actions aren't calls of the ports.
   expect(new Set(calls)).toEqual(new Set([
     'github.pull', 'github.closingIssueNumbers', 'github.pullFiles', 'tasks.task', 'github.fileAt', 'github.compare',
-    'github.markReadyForReview',
+    'github.markReadyForReview', 'github.branch', 'github.fileForScan', 'github.compareAncestry',
   ]));
 });

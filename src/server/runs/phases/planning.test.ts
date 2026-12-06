@@ -87,6 +87,15 @@ it("starts the planner with the run's planner model and effort, not the implemen
   expect(ports.state.sessions).toEqual([expect.objectContaining({ id: 'id-1', model: 'claude-sonnet-4', reasoningEffort: 'medium' })]);
 });
 
+it('uses persisted custom instructions in the planner prompt', async () => {
+  const customInstructions = 'Prefer a streaming parser and focused unit tests.';
+  const { tick, ports } = fixture({ customInstructions });
+  await tick();
+  expect(ports.state.sessions[0]?.prompts[0]?.prompt).toBe(plannerPrompt({
+    repository: 'org/repo', issue, requesterComments: [], customInstructions,
+  }));
+});
+
 it('stores a valid plan as revision 1 and awaits approval', async () => {
   const { tick, answer, planner, ports, store, run, clock } = fixture();
   await tick();

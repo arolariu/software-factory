@@ -6,9 +6,14 @@ import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
 import { githubPieces } from './github-managed/pieces.js';
+import { githubConflicts } from './github-managed/conflicts.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
+<<<<<<< HEAD
 import { progressOf } from './github-managed/copilot-sessions.js';
+=======
+import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -17,14 +22,15 @@ import { reviewing } from './phases/reviewing.js';
 import { deriveWorkingState, isTerminal } from './states.js';
 import {
   RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type EffectRecord, type MergeMethod,
-  type RunAccess, type RunPorts, type RunRecord, type RunState, type WorkMode,
+  type PullInfo, type RunAccess, type RunPorts, type RunRecord, type RunState, type WorkMode,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
 import { cleanupStoppedRun } from './stop-cleanup.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
-type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces' | 'githubWatch';
+type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces'
+  | 'githubConflicts' | 'githubWatch';
 // An opened run's context, and whether opening it already settled its effects (after a reconnect).
 type Opened = { ctx: PhaseContext; settled: boolean };
 const workingStates: readonly RunState[] = ['working', 'waiting_for_merge', 'ready_for_review'];
@@ -77,16 +83,18 @@ export function createRunEngine(deps: {
   recoverInterrupted(): void;
 } {
   const {
-    store, effects, access, workModes = () => createWorkMode(), offered = () => true,
+    store, effects, access, workModes = (mode) => createWorkMode(mode), offered = () => true,
     requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
   } = deps;
-  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubWatch, ...deps.phases };
+  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubConflicts, githubWatch,
+    ...deps.phases };
   const runner = createEffectsRunner({ effects, store, now });
   const phaseFor: Partial<Record<RunState, Phase>> = {
     planning: phases.planning, filing: phases.filing, working: work, waiting_for_merge: work, ready_for_review: work,
   };
   const githubPhaseFor: Partial<Record<RunState, Phase>> = {
     planning: phases.githubPlanning, awaiting_approval: phases.githubWatch, working: phases.githubPieces,
+    resolving_conflicts: phases.githubConflicts,
     ready_for_review: phases.githubWatch,
   };
   let running: Promise<void> | undefined;
@@ -139,7 +147,7 @@ export function createRunEngine(deps: {
     // The requester has already stopped the run, so it never waits for a reconnect.
     if (code !== 'GENERATION_ADVANCED' && endStopping(runId)) return;
     if (code === 'TARGET_GONE') return end(runId, 'failed', 'REPOSITORY_GONE');
-    if (hold(runId, 'needs_auth', code)) store.schedule(runId, now() + pollMs.auth);
+    if (hold(runId, 'needs_auth', code)) schedule(runId, now() + pollMs.auth);
   }
 
   // Settles the run's uncertain effects. One that stays unknown blocks its piece, or, for an effect on the whole run (a filing
@@ -213,7 +221,7 @@ export function createRunEngine(deps: {
       await ports.tasks.tasksSince(run.requesterGithubId, now());
     } catch (error) {
       if (!lostAccess(error)) throw error;
-      if (!endStopping(run.id)) store.schedule(run.id, now() + pollMs.auth);
+      if (!endStopping(run.id)) schedule(run.id, now() + pollMs.auth);
       return false;
     }
     store.resume(run.id);
@@ -290,11 +298,11 @@ export function createRunEngine(deps: {
     if (offered(run)) {
       if (!disabled(run)) return true;
       store.resume(runId);
-      store.schedule(runId, now() + cadence(store.run(runId) as RunRecord));
+      schedule(runId, now() + cadence(store.run(runId) as RunRecord));
       return true;
     }
     if (!disabled(run)) store.transition(runId, blockableStates, 'needs_attention', { attentionCode: 'RUNS_DISABLED', attentionNote: null });
-    store.schedule(runId, now() + pollMs.parked);
+    schedule(runId, now() + pollMs.parked);
     return false;
   }
 
@@ -305,27 +313,56 @@ export function createRunEngine(deps: {
     const lost = lostAccess(error);
     if (lost) return accessLost(runId, lost);
     if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {
-      return store.schedule(runId, now() + retryAfterSeconds(error) * 1_000);
+      return schedule(runId, now() + retryAfterSeconds(error) * 1_000);
     }
     if (signal?.aborted) return;
     console.error('Team run worker failed.');
     const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
     const note = `GitHub status check failed (${code}); retrying automatically`;
     if (store.activity(runId, 1)[0]?.label !== note) store.addActivity(runId, 'note', note);
-    store.schedule(runId, now() + pollMs.waiting);
+    schedule(runId, now() + pollMs.waiting);
+  }
+
+  function schedule(runId: string, at: number): void {
+    const run = store.run(runId);
+    const stage = run === undefined ? undefined : store.conflictStage(runId);
+    store.schedule(runId, stage?.outcome === 'running' ? Math.min(at, stage.deadlineAt) : at);
+  }
+
+  function expireConflict(runId: string): boolean {
+    const run = store.run(runId);
+    const stage = store.conflictStage(runId);
+    if (!run || stage?.outcome !== 'running' || now() < stage.deadlineAt) return false;
+    store.atomic(() => {
+      store.updateConflictStage(runId, {
+        outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+      });
+      store.transition(runId, ['working', 'resolving_conflicts'], 'needs_attention', {
+        attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+        attentionNote: 'Automatic conflict resolution timed out before the stage completed.',
+      });
+      store.addActivity(runId, 'note', 'Automatic conflict resolution timed out before the stage completed.');
+    });
+    return true;
   }
 
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
+<<<<<<< HEAD
     if (due.state === 'stopped' && due.stopCleanupState === 'pending') {
       await cleanupStoppedRun({ run: due, store, effects, access, now, signal });
       return;
     }
     store.schedule(due.id, now() + cadence(due));
+=======
+    if (expireConflict(due.id)) return;
+    schedule(due.id, now() + cadence(due));
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
     try {
       const opened = await open(due, signal);
       if (!opened) return;
       if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
       if (!offer(due.id)) return;
+      if (expireConflict(due.id)) return;
       // The run as it is now: a stop may have landed while the tick awaited the provider.
       const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
       if (opened.settled || await settled(current())) await dispatch(current());
@@ -423,7 +460,31 @@ export function createRunEngine(deps: {
       const pull = await ctx.ports.github.pull(run.pull.number);
       if (pull?.merged === true) return finishMerged(runId, requesterId, input.requestId, signed);
       if (!pull || pull.state !== 'open') throw new ApiFailure('ACTION_UNAVAILABLE');
-      if (pull.headSha !== input.expectedHeadSha) throw new ApiFailure('PULL_HEAD_CHANGED');
+      store.setPullDraft(runId, pull.draft);
+      const revalidate = (headSha: string) => store.atomic(() => {
+        store.resetConflictStage(runId, headSha, true);
+        store.transition(runId, ['ready_for_review'], 'resolving_conflicts',
+          { attentionCode: null, attentionNote: null });
+        store.addActivity(runId, 'note', 'Pull request changed after conflict validation; resolving conflicts again');
+        store.schedule(runId, now());
+      });
+      const liveStage = store.conflictStage(runId);
+      if (pull.headSha !== input.expectedHeadSha) {
+        if (liveStage?.expectedHeadSha !== pull.headSha) revalidate(pull.headSha);
+        throw new ApiFailure('PULL_HEAD_CHANGED');
+      }
+      const conflictStage = liveStage;
+      const supportedRepairTarget = (current: PullInfo) => conflictStage?.outcome !== 'resolved' ||
+        (current.baseRef === run.defaultBranch && current.headRepoId === run.providerRepoId);
+      if (conflictStage === undefined ||
+        (conflictStage.outcome !== 'skipped' && conflictStage.outcome !== 'resolved') ||
+        !conflictEvidenceCurrent(pull, conflictStage) || classifyMergeability(pull) !== 'clean' ||
+        !supportedRepairTarget(pull) ||
+        (conflictStage.outcome === 'resolved' &&
+          (pull.baseRef !== run.defaultBranch || pull.headRepoId !== run.providerRepoId))) {
+        revalidate(pull.headSha);
+        throw new ApiFailure('ACTION_UNAVAILABLE');
+      }
 
       const readySubject = `ready:${pull.number}:${input.requestId}`;
       const mergeSubject = `merge:${pull.number}:${input.expectedHeadSha}`;
@@ -448,6 +509,17 @@ export function createRunEngine(deps: {
           return { status: 'uncertain' };
         }
         if (marked.status === 'deferred') throw new ApiFailure('RATE_LIMITED', marked.retryAfter);
+        const current = await ctx.ports.github.pull(pull.number);
+        if (current?.state === 'open') store.setPullDraft(runId, current.draft);
+        if (!current || current.state !== 'open' || current.headSha !== input.expectedHeadSha ||
+          classifyMergeability(current) !== 'clean' ||
+          !conflictEvidenceCurrent(current, conflictStage) ||
+          !supportedRepairTarget(current) ||
+          (conflictStage.outcome === 'resolved' &&
+            (current.baseRef !== run.defaultBranch || current.headRepoId !== run.providerRepoId))) {
+          if (current?.state === 'open') revalidate(current.headSha);
+          throw new ApiFailure(current?.headSha !== input.expectedHeadSha ? 'PULL_HEAD_CHANGED' : 'ACTION_UNAVAILABLE');
+        }
       }
 
       const mergeEffect = { pieceId: null, kind: 'merge_pull', subject: mergeSubject } as const;

@@ -3,8 +3,11 @@
   import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
   import { sanitizeHtml } from '../markdown.js';
-  import { readPortal, requestVersion } from '../portal-read.js';
+  import { problemCode, readPortal, requestVersion } from '../portal-read.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
+  import {
+    confirmedRunId, defaultRunLaunch, readRunOptions, startRun, type RunLaunch as RunLaunchInput,
+  } from '../runs/run-api.js';
   import RunLaunch from '../runs/RunLaunch.svelte';
   import { reasonText } from '../runs/labels.js';
   import Coverage from '../shell/Coverage.svelte';
@@ -13,6 +16,7 @@
   import PageHeader from '../shell/PageHeader.svelte';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import StatusChip from '../status/StatusChip.svelte';
+  import CustomRunDialog from './CustomRunDialog.svelte';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
     type Connection, type TruncatedSnapshot,
@@ -21,6 +25,7 @@
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
   interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
+  interface PendingRunStart { connection: Connection; issue: IssueRow; requestId: string; launch: RunLaunchInput | undefined; error: string }
 
   const shell = useShell();
   const uid = $props.id();
@@ -38,12 +43,20 @@
 
   let creating = $state(new URLSearchParams(location.search).get('new') === '1');
   let targetConnectionId = $state('');
+  let aiPrompt = $state('');
   let newTitle = $state('');
   let newBody = $state('');
   let newLabels = $state('');
+  let bodyPreview = $state(false);
+  let aiBusy = $state(false);
+  let aiNote = $state('');
+  let previousDraft = $state<{ title: string; body: string; labels: string } | null>(null);
   let createBusy = $state(false);
   let createError = $state('');
   let createdRows = $state<ScopedIssue[]>([]);
+  let customRunOpen = $state(false);
+  let runStartBusy = $state(false);
+  let pendingRun = $state<PendingRunStart | null>(null);
 
   let expandedKey = $state<string | null>(null);
   let detail = $state<ApiDto<'issue'> | null>(null);
@@ -90,13 +103,112 @@
     return [...createdRows.filter((r) => !seen.has(rowId(r.connection.id, r.item.key))), ...base];
   }
 
-  async function submitWorkItem(event: SubmitEvent) {
-    event.preventDefault();
+  async function startPendingRun() {
+    if (runStartBusy || !pendingRun) return;
+    runStartBusy = true;
+    const pending = pendingRun;
+    pendingRun = { ...pending, error: '' };
+    let attempted = pending;
+    try {
+      const options = pending.launch ? undefined : await readRunOptions(pending.connection.id, null, loader.signal);
+      const launch = pending.launch ?? (options && defaultRunLaunch(options));
+      if (!launch) throw new Error('Run options unavailable');
+      attempted = { ...pending, launch };
+      pendingRun = attempted;
+      const receipt = await startRun(pending.connection.id, {
+        startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
+      }, loader.signal);
+      const runId = confirmedRunId(receipt);
+      createdRows = createdRows.map((row) =>
+        row.connection.id === pending.connection.id && row.item.key === pending.issue.key
+          ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } }
+          : row);
+      startedRunId = runId;
+      syncNote = `✨ Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.`;
+      pendingRun = null;
+      shell.refreshSummary?.();
+    } catch {
+      pendingRun = {
+        ...attempted,
+        error: `Work item #${pending.issue.key} was created, but its run could not be started. The work item will not be created again.`,
+      };
+    } finally {
+      runStartBusy = false;
+    }
+  }
+
+  const hasDraftInput = $derived(Boolean(aiPrompt.trim() || newTitle.trim() || newBody.trim()));
+  const aiMode = $derived<'generate' | 'enhance'>(newTitle.trim() || newBody.trim() ? 'enhance' : 'generate');
+
+  async function enhanceWithAi() {
+    const conn = selectedCreateConn;
+    if (!conn || aiBusy || createBusy || !hasDraftInput) return;
+    const mode = aiMode;
+    aiBusy = true;
+    createError = '';
+    aiNote = '';
+    const before = { title: newTitle, body: newBody, labels: newLabels };
+    try {
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
+      const labels = newLabels.split(',').map((s) => s.trim()).filter(Boolean);
+      const payload: ApiDto<'draftIssue'> = {
+        mode,
+        ...(aiPrompt.trim() && { prompt: aiPrompt.trim() }),
+        ...(newTitle.trim() && { title: newTitle.trim() }),
+        ...(newBody.trim() && { body: newBody.trim() }),
+        ...(labels.length > 0 && { labels }),
+      };
+      const drafted = await readPortal<ApiDto<'draftedIssue'>>(
+        `/api/connections/${encodeURIComponent(conn.id)}/issues/draft`,
+        loader.signal,
+        {
+          method: 'POST',
+          headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+      );
+      if (selectedCreateConn?.id !== conn.id || !creating) return;
+      previousDraft = before;
+      newTitle = drafted.title;
+      newBody = drafted.body;
+      newLabels = drafted.labels.join(', ');
+      aiNote = mode === 'generate'
+        ? '✨ Generated a structured title, description, and labels — review before creating.'
+        : '✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.';
+    } catch (error) {
+      if (selectedCreateConn?.id !== conn.id || !creating) return;
+      const code = problemCode(error);
+      createError = code === 'COPILOT_REAUTH_REQUIRED'
+        ? 'Connect or re-authorize a Copilot account in Settings to use AI drafting. You can still write and create the work item manually.'
+        : code === 'RATE_LIMITED'
+          ? 'Too many AI draft requests are running right now. Try again in a few seconds.'
+          : code === 'INVALID_REQUEST'
+            ? 'AI drafting accepts up to 20,000 description characters and 10 labels (50 characters each). Trim your draft to use AI, or create the work item manually.'
+            : mode === 'generate'
+              ? 'Could not generate a work item with AI. Your draft was left unchanged.'
+              : 'Could not enhance the work item with AI. Your draft was left unchanged.';
+    } finally {
+      aiBusy = false;
+    }
+  }
+
+  function undoAiEdit() {
+    if (!previousDraft) return;
+    newTitle = previousDraft.title;
+    newBody = previousDraft.body;
+    newLabels = previousDraft.labels;
+    previousDraft = null;
+    aiNote = 'Restored your previous draft.';
+  }
+
+  async function createWorkItem(launch?: RunLaunchInput, shouldStart = launch !== undefined) {
+    if (aiBusy || createBusy || runStartBusy || pendingRun) return;
     const conn = selectedCreateConn;
     const title = newTitle.trim();
     if (!conn || !title) return;
     createBusy = true;
     createError = '';
+    const requestId = shouldStart ? crypto.randomUUID() : null;
     try {
       const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
       const labels = newLabels.split(',').map((s) => s.trim()).filter(Boolean);
@@ -114,18 +226,37 @@
       );
       createdRows = [{ connection: conn, item: issue }, ...createdRows];
       syncNote = `✨ Created work item #${issue.key} in ${conn.name}.`;
+      aiPrompt = '';
       newTitle = '';
       newBody = '';
       newLabels = '';
+      previousDraft = null;
+      aiNote = '';
+      bodyPreview = false;
       creating = false;
       stateFilter = 'open';
       expandedKey = rowId(conn.id, issue.key);
-      shell.refreshSummary?.();
+      if (requestId) {
+        pendingRun = { connection: conn, issue, requestId, launch, error: '' };
+        syncNote = `✨ Created work item #${issue.key} in ${conn.name}. Starting a run…`;
+        await startPendingRun();
+      } else shell.refreshSummary?.();
     } catch {
       createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
     } finally {
       createBusy = false;
     }
+  }
+
+  async function submitWorkItem(event: SubmitEvent) {
+    event.preventDefault();
+    const action = (event.submitter as HTMLButtonElement | null)?.value;
+    if (action === 'custom') customRunOpen = true;
+    else await createWorkItem(undefined, action === 'start');
+  }
+
+  function confirmCustomRun(launch: RunLaunchInput) {
+    void createWorkItem(launch, true);
   }
 
   function filterRows(rows: readonly ScopedIssue[]): ScopedIssue[] {
@@ -218,7 +349,9 @@
           {syncing ? 'Syncing…' : 'Sync'}
         </button>
         {#if githubTargets.length > 0}
-          <button type="button" class="primary" aria-expanded={creating} onclick={() => { creating = !creating; createError = ''; }}>
+          <button type="button" class="primary" aria-expanded={creating}
+            disabled={createBusy || runStartBusy || !!pendingRun}
+            onclick={() => { creating = !creating; createError = ''; }}>
             {creating ? 'Close' : '✨ New work item'}
           </button>
         {/if}
@@ -253,44 +386,112 @@
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
     {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
+    {#if pendingRun}
+      <div class="sheet notice sync-banner" role="alert">
+        <span>{pendingRun.error || 'The work item was created. Finishing the run start…'}</span>
+        {#if pendingRun.error}
+          <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => void startPendingRun()}>
+            {runStartBusy ? 'Starting…' : 'Retry starting run'}
+          </button>
+        {/if}
+      </div>
+    {/if}
     {#if creating && selectedCreateConn}
       <form class="sheet composer roomy" onsubmit={(e) => void submitWorkItem(e)}>
         <div class="composer-head">
           <h2>✨ Create work item</h2>
-          <p class="muted">Creates a GitHub issue under your account so you can immediately launch a Copilot run on it.</p>
+          <p class="muted">Draft with Copilot offline, refine the structured Markdown, then publish as a GitHub issue ready for factory workers.</p>
         </div>
         {#if createError}<p class="notice" role="alert">{createError}</p>{/if}
+        {#if aiNote}<p class="notice" role="status">{aiNote}</p>{/if}
         <div class="composer-fields">
           {#if githubTargets.length > 1}
             <div class="field">
               <label for={`${uid}-repo`}>Repository</label>
-              <select id={`${uid}-repo`} value={selectedCreateConn.id} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; }}>
+              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; }}>
                 {#each githubTargets as conn (conn.id)}
                   <option value={conn.id}>{conn.name}</option>
                 {/each}
               </select>
             </div>
           {/if}
+          <div class="ai-assist">
+            <label for={`${uid}-ai-prompt`}>
+              Idea or enhancement prompt <span class="muted">(optional — used by Copilot to generate or refine the work item)</span>
+            </label>
+            <textarea
+              id={`${uid}-ai-prompt`}
+              rows="2"
+              maxlength="4000"
+              bind:value={aiPrompt}
+              placeholder="e.g. Add webhook retry backoff with dead-letter visibility and clear acceptance checks…"
+              disabled={aiBusy || createBusy}
+            ></textarea>
+            <div class="ai-assist-bar">
+              <button type="button" class="ai-btn" onclick={() => void enhanceWithAi()} disabled={aiBusy || createBusy || !hasDraftInput} aria-busy={aiBusy}>
+                {#if aiBusy}
+                  {aiMode === 'generate' ? 'Generating draft…' : 'Enhancing with AI…'}
+                {:else}
+                  {aiMode === 'generate' ? '✨ Generate with AI' : '✨ Enhance with AI'}
+                {/if}
+              </button>
+              {#if previousDraft}
+                <button type="button" class="quiet-action" onclick={undoAiEdit} disabled={aiBusy || createBusy}>Undo AI edit</button>
+              {/if}
+              <span class="ai-hint muted">Structured into Summary, Context, Requirements, and Acceptance criteria.</span>
+            </div>
+          </div>
           <label>
             Title
-            <input type="text" bind:value={newTitle} required maxlength="256" placeholder="Short summary of the change or bug…" />
+            <input type="text" bind:value={newTitle} required maxlength="256" placeholder="Short imperative summary of the change or bug…" disabled={aiBusy || createBusy} />
           </label>
-          <label>
-            Description (Markdown)
-            <textarea rows="4" bind:value={newBody} placeholder="Context, acceptance criteria, or links…"></textarea>
-          </label>
+          <div class="field">
+            <div class="field-head">
+              <label for={`${uid}-body`}>Description (Markdown)</label>
+              <div class="seg-toggle mini-toggle" role="group" aria-label="Description view">
+                <button type="button" aria-pressed={!bodyPreview} onclick={() => { bodyPreview = false; }}>Write</button>
+                <button type="button" aria-pressed={bodyPreview} onclick={() => { bodyPreview = true; }}>Preview</button>
+              </div>
+            </div>
+            {#if bodyPreview}
+              <div class="composer-preview">
+                {#if newBody.trim()}
+                  <MarkdownPreview markdown={newBody} />
+                {:else}
+                  <p class="muted">Nothing to preview yet. Write Markdown or use Generate with AI.</p>
+                {/if}
+              </div>
+            {:else}
+              <textarea id={`${uid}-body`} rows="8" bind:value={newBody} placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || createBusy}></textarea>
+            {/if}
+          </div>
           <label>
             Labels (optional, comma-separated)
-            <input type="text" bind:value={newLabels} placeholder="enhancement, frontend" />
+            <input type="text" bind:value={newLabels} placeholder="enhancement, frontend" disabled={aiBusy || createBusy} />
           </label>
         </div>
         <div class="composer-actions">
-          <button type="submit" class="primary" disabled={createBusy || !newTitle.trim()}>
-            {createBusy ? 'Creating…' : 'Create work item'}
+          <button type="submit" class="primary" value="create" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
+            {createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
           </button>
-          <button type="button" onclick={() => { creating = false; createError = ''; }} disabled={createBusy}>Cancel</button>
+          <button type="submit" value="start" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
+            {runStartBusy ? 'Creating and starting…' : 'Create work item and start agentic run'}
+          </button>
+          <button type="submit" value="custom" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
+            {runStartBusy ? 'Creating and starting…' : 'Create work item and start custom agentic run'}
+          </button>
+          <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }}
+            disabled={aiBusy || createBusy || runStartBusy}>Cancel</button>
         </div>
       </form>
+    {/if}
+    {#if selectedCreateConn}
+      <CustomRunDialog
+        bind:open={customRunOpen}
+        connectionId={selectedCreateConn.id}
+        lifetime={loader.signal}
+        onConfirm={confirmCustomRun}
+      />
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
 
@@ -394,7 +595,8 @@
                             <a class="primary" href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
                           {:else if issue.run}
                             <a class="primary" href={`/runs/${encodeURIComponent(issue.run.runId)}`}>Open run</a>
-                          {:else if issue.state === 'open' && issue.run === null}
+                          {:else if issue.state === 'open' && issue.run === null &&
+                            !(pendingRun?.connection.id === entry.connection.id && pendingRun.issue.key === issue.key)}
                             <RunLaunch
                               connectionId={entry.connection.id}
                               {issue}
@@ -500,6 +702,35 @@
   .composer-head p { margin: 0; font-size: var(--text-body); }
   .composer-fields { display: grid; gap: var(--space-3); }
   .composer-fields :where(label, .field) { display: grid; gap: var(--space-1); font-size: var(--text-label); font-weight: 600; color: var(--muted); }
-  .composer-fields textarea { inline-size: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke); border-radius: var(--radius); font: inherit; color: var(--ink); }
+  .composer-fields textarea { inline-size: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke); border-radius: var(--radius); font: inherit; color: var(--ink); font-weight: 400; }
+  .ai-assist {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border: 1px solid color-mix(in srgb, var(--action) 30%, var(--line));
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--selection) 45%, var(--surface));
+  }
+  .ai-assist-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .ai-btn {
+    border-color: var(--action);
+    background: var(--surface);
+    color: var(--action-hover);
+    transition: background-color var(--motion), border-color var(--motion);
+  }
+  .ai-btn:hover:not(:disabled) { background: var(--selection); border-color: var(--action-hover); }
+  .ai-hint { font-size: var(--text-label); font-weight: 400; }
+  .field-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+  .mini-toggle button { min-height: var(--target); padding: 2px 10px; font-size: var(--text-label); }
+  .composer-preview {
+    min-block-size: 140px;
+    padding: var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--canvas);
+    color: var(--ink);
+    font-weight: 400;
+  }
+  .composer-preview p { margin: 0; font-size: var(--text-body); }
   .composer-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 </style>

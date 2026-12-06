@@ -258,7 +258,7 @@
       {#if run.workMode === 'github_managed'}
         {#if detail.pull}
           <a href={detail.pull.url} target="_blank" rel="noreferrer">{`PR #${detail.pull.number}`}</a>
-          <span class="chip">{pullStatus(run.state, detail.attention?.code ?? null)}</span>
+          <span class="chip">{pullStatus(run.state, detail.attention?.code ?? null, detail.pull.draft)}</span>
         {/if}
         <p class="muted">{statusAge(detail.observedAt)}</p>
         <a href={run.issueUrl} target="_blank" rel="noreferrer">Open in GitHub</a>

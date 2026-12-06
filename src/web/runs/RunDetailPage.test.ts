@@ -38,6 +38,7 @@ const sampleDetail: RunDetail = {
   planner: { model: 'claude-sonnet-5', reasoningEffort: 'medium' },
   implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
+  conflictStage: null,
   attention: null,
   pendingItems: [{
     id: 'plan', kind: 'decision', type: 'plan_approval', label: 'Plan approval',
@@ -118,6 +119,7 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+<<<<<<< HEAD
 it('stops without a pull request dialog using a null disposition and shows cleanup results', async () => {
   const posts: unknown[] = [];
   let reads = 0;
@@ -191,6 +193,9 @@ it.each([
 });
 
 it('renders the 5-station strip, pinned plan approval, all 5 tabs, in-place piece evidence, and actions', async () => {
+=======
+it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piece evidence, and actions', async () => {
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
   const posts: { url: string; body: unknown }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
@@ -204,6 +209,7 @@ it('renders the 5-station strip, pinned plan approval, all 5 tabs, in-place piec
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ refreshSummary }) });
 
   await expect.element(page.getByRole('heading', { name: /#43 Retry stalled imports/ })).toBeVisible();
+  await expect.element(page.getByText('Resolve conflicts', { exact: true })).toBeVisible();
   await expect.element(page.getByText(/This pull request also changes 1 file outside the plan documents/)).toBeVisible();
 
   // Expand piece 1 in place, then collapse, then expand piece 2 (dependsOn)
@@ -266,6 +272,48 @@ it('renders the 5-station strip, pinned plan approval, all 5 tabs, in-place piec
   await expect.element(page.getByText('Working')).toBeVisible();
   await page.getByLabelText('Filter activity by kind').selectOptions('effect');
   await expect.element(page.getByText('No activity entries match this filter.')).toBeVisible();
+});
+
+it('renders running and failed conflict-stage outcomes without offering merge', async () => {
+  const outcomes = [
+    {
+      state: 'resolving_conflicts' as const,
+      stage: {
+        outcome: 'running' as const, attempts: 2, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+        startedAt: '2026-12-03T11:30:00.000Z', deadlineAt: '2026-12-03T12:00:00.000Z', problemCode: null,
+      },
+      attention: null,
+      fact: 'Running · attempt 2 of 3',
+    },
+    {
+      state: 'needs_attention' as const,
+      stage: {
+        outcome: 'failed' as const, attempts: 3, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+        startedAt: '2026-12-03T11:30:00.000Z', deadlineAt: '2026-12-03T12:00:00.000Z',
+        problemCode: 'CONFLICT_CHECKS_FAILED',
+      },
+      attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed after conflict resolution.' },
+      fact: 'Failed · CONFLICT_CHECKS_FAILED',
+    },
+  ];
+  for (const outcome of outcomes) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      return Response.json({
+        ...sampleDetail,
+        run: { ...sampleDetail.run, state: outcome.state },
+        conflictStage: outcome.stage,
+        attention: outcome.attention,
+        pendingItems: [],
+        actions: { ...sampleDetail.actions, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' } },
+      });
+    }));
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByText(outcome.fact, { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).not.toBeInTheDocument();
+    await unmount(instance);
+    instance = undefined;
+  }
 });
 
 it('handles action pending cards, fallback attention banners, empty tabs, and command errors', async () => {

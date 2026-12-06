@@ -22,14 +22,15 @@ What each runtime does, who does what, which limits apply, and how the portal ch
 |---|---|---|---|---|
 | Plan | Copilot opens a draft PR whose first commit holds the plan (specs, ADRs, diagrams); the owner approves in the portal or asks for changes; up to 3 revisions, each a plan commit (P, ADR 0012) | None: the task goes straight to implementation | A planner session proposes a plan revision of 1 to 6 pieces; the owner approves; up to 3 revisions | S · S · D, ADR 0019 |
 | Implement | After approval, an `@copilot` mention on the same PR asks Copilot to implement the approved plan | One session edits files in the task workspace | One implementer per piece; sessions start as the run's runner has room, within the account limit (3 running sessions, all roles and runs) | S · D, ADR 0013 · D, ADR 0019 |
-| Review | Copilot code review, then one `@copilot` fix pass per round; up to 2 rounds. The review API takes no topics, so the run's review topics travel in the fix pass (P, ADR 0012) | None: the owner reviews the PR | A reviewer session per PR head; up to 2 rounds | D, ADR 0012 · S · D, ADR 0019 |
+| Review | An `@copilot` review runs first. Only a clean mention verdict schedules Copilot code review through GitHub's API for that head; findings use one `@copilot` fix pass and restart mention review. The two mechanisms share up to 2 fix rounds. Native review is idempotent by head, times out after 30 minutes, and unavailable/error outcomes warn and fail open (P, ADR 0012) | None: the owner reviews the PR | A reviewer session per PR head; up to 2 rounds | D, ADR 0012 · S · D, ADR 0019 |
 | Pull requests | One per run; the plan files stay in the repository | One per run | One draft PR per piece; on GitHub each closes its piece's sub-issue; on Azure DevOps each links its piece's child work item (P, ADR 0015) | D, ADR 0012 · D, ADR 0013 · D, ADR 0019 |
 | Who commits and pushes | Copilot | The factory | The runner, from its own bare repository, to the session branch only, never with force | S |
 | Who opens the PR | Copilot | The factory, through the connector | The factory, through the connector | S |
 | Builds and tests | Yes, in GitHub's agent environment (`copilot-setup-steps`) | No: file tools only, no shell | Yes, inside the session container | S · D, ADR 0013 · S |
 | Isolation | GitHub's agent environment | File tools and the permission handler; a process sandbox once spike G-1 passes (P, ADR 0023) | A container per session on the runner host | S · P, ADR 0023 · S |
 | Workflow runs held on Copilot's pushes | The factory approves them within the run, except when the PR changes workflows or `copilot-setup-steps`: then a `workflow_approval` Needs you item | — | — | P, ADR 0012 |
-| Merge | The owner or the team, on GitHub | The owner, on the platform | The owner, on the platform; while later pieces wait on a pull request, a `merge_needed` Needs you item (P, ADR 0018) | S |
+| Pre-merge conflict resolution | A bounded automatic resolver pass on the run's PR, followed by mergeability, marker and check revalidation | Not available | Capability-dependent | P, issue #64 |
+| Merge | The owner explicitly merges in the portal or on GitHub after the PR is validated; the factory never merges automatically | The owner, on the platform | The owner, on the platform; while later pieces wait on a pull request, a `merge_needed` Needs you item (P, ADR 0018) | S, ADR 0026 |
 
 ## 3. Customizations
 
@@ -64,7 +65,7 @@ These are values the owner can tune, never switches ([ADR 0011](../adr/0011-one-
 | Session time | — | 30 minutes of active time; waiting for an answer doesn't count (P, ADR 0013) | — |
 | Drafting sessions at once | — | Up to 3, outside the task-session slot; each closes after 15 minutes idle (P, ADR 0014) | — |
 | MCP tool calls | — | — | 60 s per call, 1 MiB per result, 4 at once per session, 60 per minute per run (P, ADR 0017) |
-| Review rounds per PR | Up to 2 | — | Up to 2 |
+| Fix rounds per PR | Up to 2, followed by a final review when a fix was made | — | Up to 2 |
 | Session container | — | — | 2 CPUs, 3 GiB |
 | Active runs per work item | One (D, ADR 0018) | One (D, ADR 0018) | One (D, ADR 0018) |
 | Lapse window | — | — | 30 minutes; then the runner is lost and the run waits in `needs_recovery` for a retry or a move (P, ADR 0019) |

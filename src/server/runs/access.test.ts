@@ -15,12 +15,19 @@ const run: RunRecord = {
   id: 'run-1', requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 2,
   copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main', requesterLogin: 'alice',
   requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42, title: 'Fix pagination on large imports',
-  issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'high' },
+  issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'factory_managed', customInstructions: null,
+  planner: { model: 'gpt-5', reasoningEffort: 'high' },
   implementer: { model: 'gpt-5', reasoningEffort: 'high' },
   reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, state: 'planning', resumeState: null,
+<<<<<<< HEAD
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null,
   stopDisposition: null, stopPullBranch: null, stopCleanupState: null, stopCleanupMessage: null,
   nextPollAt: 0, createdAt: 0, updatedAt: 0,
+=======
+  conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+  attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
+  updatedAt: 0,
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 };
 const turn = { sessionId: 'session-1', turnId: 'turn-1' };
 

@@ -10,7 +10,10 @@ export interface CatalogReader {
   getAuthStatus(): Promise<{ isAuthenticated: boolean; authType?: string }>;
   listModels(): Promise<unknown>;
   rpc: {
-    account: { getQuota(input: Record<never, never>): Promise<unknown> };
+    account: {
+      getQuota(input: Record<never, never>): Promise<unknown>;
+      getCurrentAuth?: () => Promise<unknown>;
+    };
     models?: { listTokenPriceUnits(): Promise<unknown> };
   };
 }
@@ -40,8 +43,30 @@ const quotaItem = Type.Object({
   usedRequests: Type.Number({ minimum: 0 }),
   entitlementRequests: Type.Number({ minimum: -1 }),
   resetDate: Type.Optional(Type.String()),
+  tokenBasedBilling: Type.Optional(Type.Boolean()),
+});
+const rawSnapshotMeta = Type.Object({
+  timestamp_utc: Type.Optional(Type.String()),
+  quota_reset_at: Type.Optional(Type.Number()),
+  token_based_billing: Type.Optional(Type.Boolean()),
+});
+const currentAuthResult = Type.Object({
+  authInfo: Type.Optional(Type.Object({
+    copilotUser: Type.Optional(Type.Object({
+      token_based_billing: Type.Optional(Type.Boolean()),
+      quota_reset_date_utc: Type.Optional(Type.String()),
+      quota_reset_date: Type.Optional(Type.String()),
+      quota_snapshots: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+    })),
+  })),
 });
 const quotaKinds = ['chat', 'completions', 'premium_interactions'] as const;
+type QuotaKind = (typeof quotaKinds)[number];
+interface AuthBilling {
+  tokenBasedBilling: boolean;
+  accountResetAt: string | null;
+  snapshots: Map<QuotaKind, { resetAt: string | null; timestampUtc: string | null; tokenBasedBilling?: boolean }>;
+}
 
 async function modelsView(raw: unknown, modelsRpc: CatalogReader['rpc']['models']): Promise<ApiDto<'copilotCatalog'>['models']> {
   if (!Value.Check(catalogModels, raw)) return null;
@@ -71,33 +96,95 @@ async function modelsView(raw: unknown, modelsRpc: CatalogReader['rpc']['models'
   });
 }
 
-function quotaView(raw: unknown): ApiDto<'copilotCatalog'>['quota'] {
-  if (!Value.Check(quotaResult, raw)) return null;
-  const result: NonNullable<ApiDto<'copilotCatalog'>['quota']> = [];
+function isoTimestamp(value: string | undefined): string | null {
+  const parsed = Date.parse(value ?? '');
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+function authBilling(raw: unknown): AuthBilling {
+  const snapshots: AuthBilling['snapshots'] = new Map();
+  if (!Value.Check(currentAuthResult, raw) || !raw.authInfo?.copilotUser) {
+    return { tokenBasedBilling: false, accountResetAt: null, snapshots };
+  }
+  const user = raw.authInfo.copilotUser;
+  const accountResetAt = isoTimestamp(user.quota_reset_date_utc) ?? isoTimestamp(user.quota_reset_date);
+  for (const kind of quotaKinds) {
+    const meta = user.quota_snapshots?.[kind];
+    if (!Value.Check(rawSnapshotMeta, meta)) continue;
+    const resetAt = typeof meta.quota_reset_at === 'number' && Number.isFinite(meta.quota_reset_at) && meta.quota_reset_at > 0
+      ? new Date(meta.quota_reset_at * 1_000).toISOString()
+      : null;
+    snapshots.set(kind, {
+      resetAt,
+      timestampUtc: isoTimestamp(meta.timestamp_utc),
+      ...(meta.token_based_billing !== undefined && { tokenBasedBilling: meta.token_based_billing }),
+    });
+  }
+  return { tokenBasedBilling: user.token_based_billing === true, accountResetAt, snapshots };
+}
+
+function resolveResetAt(snapshotReset: string | undefined, kind: QuotaKind, billingInfo: AuthBilling): string | null {
+  const meta = billingInfo.snapshots.get(kind);
+  if (meta?.resetAt) return meta.resetAt;
+  if (billingInfo.accountResetAt) return billingInfo.accountResetAt;
+  const fallback = isoTimestamp(snapshotReset);
+  if (fallback && meta?.timestampUtc && fallback === meta.timestampUtc) return null;
+  return fallback;
+}
+
+function quotaAndCredits(
+  raw: unknown, billingInfo: AuthBilling,
+): Pick<ApiDto<'copilotCatalog'>, 'quota' | 'credits'> {
+  if (!Value.Check(quotaResult, raw)) return { quota: null, credits: null };
+  const quota: NonNullable<ApiDto<'copilotCatalog'>['quota']> = [];
+  let credits: ApiDto<'copilotCatalog'>['credits'] = null;
   for (const kind of quotaKinds) {
     const value = raw.quotaSnapshots[kind];
     if (value === undefined) continue;
-    if (!Value.Check(quotaItem, value)) return null;
-    const reset = Date.parse(value.resetDate ?? '');
-    result.push({
+    if (!Value.Check(quotaItem, value)) return { quota: null, credits: null };
+    const resetsAt = resolveResetAt(value.resetDate, kind, billingInfo);
+    if (kind === 'premium_interactions') {
+      const meta = billingInfo.snapshots.get(kind);
+      const isCredits = value.tokenBasedBilling === true
+        || (value.tokenBasedBilling !== false && (meta?.tokenBasedBilling === true || billingInfo.tokenBasedBilling));
+      if (isCredits) {
+        credits = value.isUnlimitedEntitlement
+          ? { unit: 'ai_credits', used: value.usedRequests, limit: null, unlimited: true, resetsAt }
+          : {
+            unit: 'ai_credits',
+            used: value.usedRequests,
+            limit: value.entitlementRequests < 0 ? null : value.entitlementRequests,
+            unlimited: false,
+            resetsAt,
+          };
+        continue;
+      }
+    }
+    quota.push({
       kind, unit: 'requests', used: value.usedRequests,
       unlimited: value.isUnlimitedEntitlement,
       limit: value.isUnlimitedEntitlement || value.entitlementRequests < 0 ? null : value.entitlementRequests,
-      resetsAt: Number.isFinite(reset) ? new Date(reset).toISOString() : null,
+      resetsAt,
     });
   }
-  return result;
+  return { quota, credits };
 }
 
 export async function inspectCatalog(client: CatalogReader): Promise<ApiDto<'copilotCatalog'>> {
   const status = await client.getAuthStatus();
   if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
-  const [models, quota] = await Promise.allSettled([
-    client.listModels().then((raw) => modelsView(raw, client.rpc.models)), client.rpc.account.getQuota({}),
+  const [models, quota, auth] = await Promise.allSettled([
+    client.listModels().then((raw) => modelsView(raw, client.rpc.models)),
+    client.rpc.account.getQuota({}),
+    client.rpc.account.getCurrentAuth?.() ?? Promise.resolve(null),
   ]);
+  const resolved = quota.status === 'fulfilled'
+    ? quotaAndCredits(quota.value, authBilling(auth.status === 'fulfilled' ? auth.value : null))
+    : { quota: null, credits: null };
   return {
     models: models.status === 'fulfilled' ? models.value : null,
-    quota: quota.status === 'fulfilled' ? quotaView(quota.value) : null,
+    quota: resolved.quota,
+    credits: resolved.credits,
   };
 }
 

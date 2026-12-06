@@ -34,6 +34,23 @@ it('preserves nullable titles and distinguishes inaccessible data from known emp
   expect(Value.Check(s.checks, { ...unavailable, passed: null, total: null, items: null })).toBe(true);
 });
 
+it('validates the Copilot AI-credit balance without confusing request quota or deriving usage', () => {
+  const catalog = (credits: unknown) => ({ models: [], quota: [], credits });
+  const finite = { unit: 'ai_credits', used: 12.5, limit: 100, unlimited: false, resetsAt: '2026-12-01T00:00:00Z' };
+  expect(Value.Check(s.copilotCatalog, catalog(finite))).toBe(true);
+  expect(Value.Check(s.copilotCatalog, catalog({ ...finite, used: 0, limit: 0 }))).toBe(true);
+  expect(Value.Check(s.copilotCatalog, catalog({ ...finite, used: 120, limit: 100 }))).toBe(true);
+  expect(Value.Check(s.copilotCatalog, catalog({ ...finite, limit: null, unlimited: true }))).toBe(true);
+  expect(Value.Check(s.copilotCatalog, catalog(null))).toBe(true);
+  for (const invalid of [
+    undefined, { ...finite, unit: 'requests' }, { ...finite, used: -1 }, { ...finite, limit: -1 },
+    { ...finite, limit: 100, unlimited: true }, { ...finite, unlimited: undefined },
+    { ...finite, resetsAt: 'not-a-date' }, { ...finite, raw: 'not-for-ui' },
+  ]) {
+    expect(Value.Check(s.copilotCatalog, catalog(invalid))).toBe(false);
+  }
+});
+
 it('run schemas accept the documented shapes', () => {
   const available = { available: true };
   const unavailable = { available: false, reasonCode: 'ACTION_UNAVAILABLE' };
@@ -51,7 +68,10 @@ it('run schemas accept the documented shapes', () => {
       workMode: 'factory_managed', planner: { model: 'claude-opus-4.5' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
       reviewer: { model: 'claude-sonnet-4.5' },
     },
-    limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
+    limits: {
+      maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+      maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+    },
   };
   const startRun = {
     startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed',
@@ -109,12 +129,20 @@ it('run schemas accept the documented shapes', () => {
   const retryPiece = { requestId: 'action-1', action: 'retry_piece', pieceId: 'api' };
   expect(Value.Check(s.runOptions, runOptions)).toBe(true);
   expect(Value.Check(s.startRun, startRun)).toBe(true);
+<<<<<<< HEAD
   const stop = { requestId: 'stop-1', confirmed: true, disposition: 'abandon' };
   expect(Value.Check(s.stopRun, stop)).toBe(true);
   expect(Value.Check(s.stopRun, { ...stop, disposition: null })).toBe(true);
   expect(Value.Check(s.stopRun, { ...stop, disposition: 'delete' })).toBe(false);
   expect(Value.Check(s.stopRun, { ...stop, requestId: '' })).toBe(false);
   expect(Value.Check(s.stopRun, { ...stop, confirmed: false })).toBe(false);
+=======
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'Use small commits.\nAdd focused tests.' })).toBe(true);
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: '🧪'.repeat(4_000) })).toBe(true);
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: '🧪'.repeat(4_001) })).toBe(false);
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'safe\u0000unsafe' })).toBe(false);
+  expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'x'.repeat(4_001) })).toBe(false);
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
   expect(Value.Check(s.runDetail, runDetail)).toBe(true);
   const [piece] = runDetail.pieces;
   const finding = { severity: 'low', path: 'src/search.ts', summary: 'Rename the route.' };

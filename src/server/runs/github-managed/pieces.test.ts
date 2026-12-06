@@ -6,7 +6,7 @@ import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore } from '../../persistence/run-store.js';
 import type { RunCapabilities } from '../capabilities.js';
 import { createRunCommands } from '../commands.js';
-import { createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
+import { copilotReviewWaitMs, createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
 import { createFakePorts, seedRun } from '../fake-ports.js';
 import { decisionComment, fixMention, implementMention, marker, reviewMention, verdictProblemNote } from '../instructions.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
@@ -71,6 +71,15 @@ function fixture() {
   const effects = createRunEffects(db, now);
   const ports = createFakePorts();
   ports.state.now = now;
+  const requestApiReview = ports.github.requestCopilotReview;
+  vi.spyOn(ports.github, 'requestCopilotReview').mockImplementation(async (input) => {
+    const result = await requestApiReview(input);
+    if (result.status === 'pending') {
+      const pull = ports.state.pulls.find(({ number }) => number === input.pullNumber);
+      if (pull) ports.copilot.completeReview(input.pullNumber, pull.headSha, []);
+    }
+    return result;
+  });
   const run = seedRun(db, store, { workMode: 'github_managed' });
   const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: documents });
   ports.copilot.task(taskId, 'completed');
@@ -175,8 +184,14 @@ it('asks for a review once the implement session changed files', async () => {
   const { run, tick, current, piece, rounds, row, head, posted, implemented } = fixture();
   await implemented();
   expect(piece()).toMatchObject({ state: 'in_review', blocker: null });
+<<<<<<< HEAD
   expect(current().pull).toEqual({ number: 43, url: 'https://github.com/org/repo/pull/43', headSha: head(),
     headRef: 'copilot/pull-43' });
+=======
+  expect(current().pull).toEqual({
+    number: 43, url: 'https://github.com/org/repo/pull/43', headSha: head(), draft: true,
+  });
+>>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
   expect(row('implementer')).toBeUndefined();
   await tick();
   const subject = 'mention:review:a:1';
@@ -228,6 +243,196 @@ it('readies an approved piece once its checks pass', async () => {
   // The next piece starts.
   await tick();
   expect(posted('mention:implement:b:1')).toHaveLength(1);
+});
+
+it('runs native Copilot review only after a clean mention verdict and schedules its head once', async () => {
+  const { ports, tick, piece, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(changes);
+  await tick();
+  expect(ports.calls.filter((call) => call === 'github.requestCopilotReview')).toHaveLength(0);
+  expect(piece()).toMatchObject({ state: 'revising' });
+
+  const clean = fixture();
+  await clean.implemented();
+  await clean.reviewed(approved);
+  const request = vi.mocked(clean.ports.github.requestCopilotReview);
+  request.mockImplementationOnce(async ({ pullNumber }) => {
+    const headSha = clean.head();
+    clean.ports.state.copilotReviews.push({
+      pullNumber, headSha, providerRef: 'RR_pending', state: 'pending', findings: [],
+    });
+    return { status: 'pending', providerRef: 'RR_pending' };
+  });
+  await clean.tick();
+  await clean.tick();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(clean.rounds()[0]).toMatchObject({
+    apiReviewStatus: 'pending', apiReviewHeadSha: clean.head(), apiReviewProviderRef: 'RR_pending',
+  });
+  expect(clean.piece()).toMatchObject({ state: 'in_review' });
+});
+
+it('restarts mention review when the head moves before the API fallback starts', async () => {
+  const { ports, tick, piece, rounds, posted, implemented, reviewed, head } = fixture();
+  await implemented();
+  await reviewed(approved);
+  const reviewedHead = head();
+  const moved = ports.copilot.commit(43, { 'src/a.ts': 'export const a = 2;' });
+  await tick();
+  expect(moved).not.toBe(reviewedHead);
+  expect(rounds()[0]).toMatchObject({ state: 'discarded', apiReviewStatus: null });
+  expect(ports.calls).not.toContain('github.requestCopilotReview');
+  expect(piece()).toMatchObject({ state: 'in_review' });
+  await tick();
+  expect(posted('mention:review:a:2')).toHaveLength(1);
+});
+
+it('does not treat a changes-requested verdict with no findings as an API-clean verdict', async () => {
+  const { ports, tick, implemented, reviewed, posted } = fixture();
+  await implemented();
+  await reviewed({ verdict: 'changes_requested', findings: [] });
+  await tick();
+  expect(ports.calls).not.toContain('github.requestCopilotReview');
+  expect(posted('mention:fix:a:1')).toHaveLength(1);
+});
+
+it('feeds Copilot API findings through the existing fix pass and round budget', async () => {
+  const { run, ports, tick, piece, rounds, head, posted, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: head(), providerRef: 'RR_findings', state: 'completed', findings,
+    });
+    return { status: 'pending', providerRef: 'RR_findings' };
+  });
+  await tick();
+  expect(rounds()[0]).toMatchObject({
+    apiReviewStatus: 'completed', apiReviewFindingCount: findings.length,
+    verdict: { verdict: 'changes_requested', findings },
+  });
+  expect(posted('mention:fix:a:1')).toEqual([
+    `${fixMention({
+      issueNumber: 42, piece: pieceA, path: reviewPath(42, 'a', 1), findings, failingChecks: [],
+    })}\n\n${marker(run.id, 'mention:fix:a:1')}`,
+  ]);
+  expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1 });
+});
+
+it('leaves API findings open when the shared review limit is exhausted', async () => {
+  const { run, store, ports, tick, piece, rounds, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  store.updatePiece(run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: ports.state.pulls[0]!.headSha, providerRef: 'RR_limit', state: 'completed', findings,
+    });
+    return { status: 'pending', providerRef: 'RR_limit' };
+  });
+  await tick();
+  expect(piece()).toMatchObject({ state: 'ready', openFindings: findings.length, roundsUsed: runLimits.maxReviewRounds });
+  expect(rounds()[0]).toMatchObject({ state: 'concluded', apiReviewStatus: 'completed', counted: false });
+});
+
+it('discards a stale pending API review and returns the new head to mention review', async () => {
+  const { ports, tick, piece, rounds, head, posted, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: head(), providerRef: 'RR_stale', state: 'pending', findings: [],
+    });
+    return { status: 'pending', providerRef: 'RR_stale' };
+  });
+  await tick();
+  const old = head();
+  const moved = ports.copilot.commit(43, { 'src/a.ts': 'export const a = 2;' });
+  await tick();
+  expect(moved).not.toBe(old);
+  expect(rounds()[0]).toMatchObject({ state: 'discarded', apiReviewHeadSha: old });
+  expect(piece()).toMatchObject({ state: 'in_review' });
+  await tick();
+  expect(posted('mention:review:a:2')).toHaveLength(1);
+});
+
+it('fails open after an API review timeout and after definitive unavailable outcomes', async () => {
+  for (const outcome of ['TIMEOUT', 'NO_QUOTA', 'RATE_LIMITED', 'PROVIDER_ERROR'] as const) {
+    const { clock, ports, tick, piece, rounds, notes, head, implemented, reviewed } = fixture();
+    await implemented();
+    await reviewed(approved);
+    vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
+      if (outcome === 'NO_QUOTA') return { status: 'skipped', reason: 'NO_QUOTA' };
+      if (outcome === 'RATE_LIMITED') return { status: 'retry', reason: 'RATE_LIMITED', retryAfter: 5 };
+      if (outcome === 'PROVIDER_ERROR') return { status: 'retry', reason: 'PROVIDER_ERROR', retryAfter: 5 };
+      ports.state.copilotReviews.push({
+        pullNumber, headSha: head(), providerRef: 'RR_waiting', state: 'pending', findings: [],
+      });
+      return { status: 'pending', providerRef: 'RR_waiting' };
+    });
+    await tick();
+    if (outcome !== 'NO_QUOTA') {
+      if (outcome === 'RATE_LIMITED' || outcome === 'PROVIDER_ERROR') clock.now += 5_000;
+      else clock.now += copilotReviewWaitMs;
+      await tick();
+      if (outcome === 'RATE_LIMITED' || outcome === 'PROVIDER_ERROR') {
+        clock.now += copilotReviewWaitMs;
+        await tick();
+      }
+    }
+    expect(piece()).toMatchObject({ state: 'ready', openFindings: 0 });
+    expect(rounds()[0], outcome).toMatchObject({ state: 'concluded', apiReviewStatus: 'skipped' });
+    expect(notes()[0]?.[0], outcome).toContain('Copilot API review: skipped');
+  }
+});
+
+it('honors provider backoff for deferred API review requests without exceeding the timeout', async () => {
+  const { clock, ports, tick, current, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async () =>
+    ({ status: 'retry', reason: 'RATE_LIMITED', retryAfter: 120 }));
+  await tick();
+  expect(current().nextPollAt).toBe(clock.now + 120_000);
+
+  const startedAt = clock.now;
+  clock.now = startedAt + copilotReviewWaitMs - 30_000;
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async () =>
+    ({ status: 'retry', reason: 'PROVIDER_ERROR' }));
+  await tick();
+  expect(current().nextPollAt).toBe(startedAt + copilotReviewWaitMs);
+});
+
+it('honors observation backoff without exceeding the API review timeout', async () => {
+  const { clock, ports, tick, current, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: ports.state.pulls[0]!.headSha, providerRef: 'RR_observe', state: 'pending', findings: [],
+    });
+    return { status: 'pending', providerRef: 'RR_observe' };
+  });
+  await tick();
+  const startedAt = clock.now;
+  clock.now = startedAt + copilotReviewWaitMs - 45_000;
+  vi.spyOn(ports.github, 'observeCopilotReview').mockRejectedValueOnce(new ApiFailure('RATE_LIMITED', 120));
+  await tick();
+  expect(current().nextPollAt).toBe(startedAt + copilotReviewWaitMs);
+});
+
+it('fails open when observing the API review fails', async () => {
+  const { ports, tick, piece, rounds, notes, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.spyOn(ports.github, 'observeCopilotReview').mockResolvedValueOnce({
+    status: 'skipped', reason: 'PROVIDER_ERROR',
+  });
+  await tick();
+  expect(piece()).toMatchObject({ state: 'ready', openFindings: 0 });
+  expect(rounds()[0]).toMatchObject({ state: 'concluded', apiReviewStatus: 'skipped', apiReviewReason: 'PROVIDER_ERROR' });
+  expect(notes()[0]?.[0]).toContain('Copilot API review: skipped (PROVIDER_ERROR)');
 });
 
 it('acts on the verdict read on the tick that records the head it was read at', async () => {
@@ -351,7 +556,7 @@ it('approves held workflow runs on the head, but not when workflows change', asy
   await other.tick();
   expect(other.ports.calls).not.toContain('github.approveWorkflowRun');
   expect(other.piece()).toMatchObject({ state: 'in_review', blocker: 'workflow_approval', checks: 'awaiting_approval' });
-  expect(other.notes()).toEqual([[gateNotes.workflow_approval, 'a']]);
+  expect(other.notes()[0]).toEqual([gateNotes.workflow_approval, 'a']);
   expect(other.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECES_BLOCKED' });
   // The requester approves the run on GitHub, and its checks pass.
   Object.assign(other.ports.state.workflowRuns[0]!, { status: 'completed', conclusion: 'success' });
@@ -641,7 +846,7 @@ it('passes neutralized retry guidance to Copilot on retry_piece without logging 
 
   await tick();
   expect(current()).toMatchObject({ state: 'ready_for_review' });
-  expect(ports.state.pulls[0]?.draft).toBe(false);
+  expect(ports.state.pulls[0]?.draft).toBe(true);
 });
 
 it('goes back to working once a parked piece moves', async () => {
@@ -678,8 +883,8 @@ it('stops asking once the pull request is closed or merged', async () => {
   }
 });
 
-it('marks the pull request ready for review once every piece is ready', async () => {
-  const { clock, effects, ports, run, tick, current, piece, implemented, reviewed } = fixture();
+it('leaves the draft for the owner once every piece is ready', async () => {
+  const { effects, ports, run, tick, current, piece, implemented, reviewed } = fixture();
   for (const id of ['a', 'b']) {
     await implemented(id);
     await reviewed(approved, 1, id);
@@ -687,16 +892,9 @@ it('marks the pull request ready for review once every piece is ready', async ()
     expect(piece(id)).toMatchObject({ state: 'ready' });
   }
   expect(current().state).toBe('working');
-  // GitHub rate-limits marking it ready, and the run waits.
-  ports.fault('github.markReadyForReview', 'rate_limit');
   await tick();
-  expect(current().state).toBe('working');
+  expect(effects.find(run.id, 'mark_ready', 'ready:43')).toBeUndefined();
   expect(ports.state.pulls[0]!.draft).toBe(true);
-  clock.now += 5_000;
-  await tick();
-  expect(effects.find(run.id, 'mark_ready', 'ready:43'))
-    .toMatchObject({ pieceId: null, state: 'confirmed', providerRef: 'ready' });
-  expect(ports.state.pulls[0]!.draft).toBe(false);
   expect(current()).toMatchObject({ state: 'ready_for_review', attentionCode: null, attentionNote: null });
 
   // A pull request that is no longer a draft is left as it is.
@@ -708,13 +906,11 @@ it('marks the pull request ready for review once every piece is ready', async ()
   expect(other.current().state).toBe('ready_for_review');
 });
 
-it('moves on with a note when marking ready is refused', async () => {
-  const { ports, run, store, tick, current, notes } = fixture();
+it('records the conflict-stage skip when the pieces are ready', async () => {
+  const { ports, store, run, tick, current, notes } = fixture();
   for (const id of ['a', 'b']) store.updatePiece(run.id, id, { state: 'ready', openFindings: 0 });
-  ports.fault('github.markReadyForReview', 'refuse');
   await tick();
   expect(current()).toMatchObject({ state: 'ready_for_review', attentionCode: null });
-  const note = "Couldn't mark the pull request ready for review (ACCESS_DENIED). Mark it ready on GitHub.";
-  expect(notes()).toEqual([[note, null]]);
+  expect(notes()).toEqual([['Conflict resolution skipped: no merge conflicts', null]]);
   expect(ports.state.pulls[0]!.draft).toBe(true);
 });

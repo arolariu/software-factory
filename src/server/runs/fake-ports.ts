@@ -4,8 +4,8 @@ import { ApiFailure } from '../http/problems.js';
 import type { NewRun, RunStore } from '../persistence/run-store.js';
 import { isCopilotLogin } from './evidence.js';
 import type {
-  AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, GitHubPort, IssueInfo, IssueRef, PullFile, PullInfo, RunPorts,
-  RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
+  AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, Finding, GitHubPort, IssueInfo, IssueRef, PullFile, PullInfo,
+  RunPorts, RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
 } from './types.js';
 
 export type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
@@ -15,6 +15,9 @@ export interface FakeIssue extends IssueInfo {
 }
 export interface FakeComment { id: string; issueNumber: number; authorLogin: string; body: string }
 export interface FakePull extends PullInfo { files: PullFile[]; complete: boolean; closingIssueNumbers: number[] }
+export interface FakeCopilotReview {
+  pullNumber: number; headSha: string; providerRef: string; state: 'pending' | 'completed'; findings: Finding[];
+}
 export interface FakeSession {
   id: string; branch: string; model: string; reasoningEffort: string | null;
   prompts: { turnId: string; prompt: string }[]; turns: Map<string, TurnRead>;
@@ -26,6 +29,8 @@ export interface FakeState {
   signal: AbortSignal | undefined;
   viewer: { login: string; id: string };
   repository: { owner: string; name: string; id: string; defaultBranch: string; canPush: boolean };
+  branchHeads: Map<string, string>;
+  ancestry: Map<string, Set<string>>;
   installationPermissions: Record<string, string> | null;
   copilotAssignable: boolean;
   issues: FakeIssue[];
@@ -40,6 +45,7 @@ export interface FakeState {
   checkRuns: Map<string, CheckRun[]>;
   statuses: Map<string, CommitStatus[]>;
   workflowRuns: WorkflowRunInfo[];
+  copilotReviews: FakeCopilotReview[];
   tasks: AgentTask[];
   sessions: FakeSession[];
 }
@@ -54,6 +60,8 @@ export interface FakeCopilot {
   task(taskId: string, state: AgentTaskState): void;
   // A follow-up session that GitHub reports as a new task for the pull request; returns its ID.
   newTask(pullNumber: number, state: AgentTaskState): string;
+  // Completes the latest native Copilot review for a pull request head.
+  completeReview(pullNumber: number, headSha: string, findings: Finding[]): void;
 }
 export type FakePorts = RunPorts & {
   state: FakeState; copilot: FakeCopilot; fault(target: string, mode: FaultMode, code?: string): void; calls: string[];
@@ -63,9 +71,11 @@ const pending = (): TurnRead => ({ status: 'pending', activity: [] });
 const issueRef = ({ number, id, url }: IssueRef): IssueRef => ({ number, id, url });
 const pullInfo = ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
-  title, mergeable, mergeableState, additions, deletions, changedFiles,
+  baseSha, mergeCommitSha, title, mergeable, mergeableState, additions, deletions, changedFiles,
 }: FakePull): PullInfo => ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
+  ...(baseSha !== undefined && { baseSha }),
+  ...(mergeCommitSha !== undefined && { mergeCommitSha }),
   ...(title !== undefined && { title }),
   ...(mergeable !== undefined && { mergeable }),
   ...(mergeableState !== undefined && { mergeableState }),
@@ -95,6 +105,8 @@ export function createFakePorts(): FakePorts {
     signal: undefined,
     viewer: { login: 'alice', id: '14' },
     repository: { owner: 'org', name: 'repo', id: '7', defaultBranch: 'main', canPush: true },
+    branchHeads: new Map([['main', 'base-main']]),
+    ancestry: new Map(),
     installationPermissions: {
       issues: 'write', pull_requests: 'write', actions: 'write', checks: 'read', statuses: 'read', contents: 'write',
     },
@@ -112,6 +124,7 @@ export function createFakePorts(): FakePorts {
     checkRuns: new Map(),
     statuses: new Map(),
     workflowRuns: [],
+    copilotReviews: [],
     tasks: [],
     sessions: [],
   };
@@ -192,6 +205,27 @@ export function createFakePorts(): FakePorts {
       issue.assignment = null;
     }),
     copilotAssignable: () => call('github.copilotAssignable', () => state.copilotAssignable),
+    requestCopilotReview: ({ pullNumber }) => call('github.requestCopilotReview', () => {
+      const pull = pullOf(pullNumber);
+      if (state.copilotReviews.some((review) => review.pullNumber === pullNumber &&
+        review.headSha === pull.headSha && review.state === 'pending')) {
+        return { status: 'already_pending', providerRef: 'pending' } as const;
+      }
+      const providerRef = `RR_fake_${state.copilotReviews.length + 1}`;
+      state.copilotReviews.push({ pullNumber, headSha: pull.headSha, providerRef, state: 'pending', findings: [] });
+      return { status: 'pending', providerRef } as const;
+    }),
+    observeCopilotReview: ({ pullNumber, headSha, providerRef }) => call('github.observeCopilotReview', () => {
+      const review = state.copilotReviews.findLast((candidate) =>
+        candidate.pullNumber === pullNumber && candidate.headSha === headSha &&
+        (candidate.providerRef === providerRef || providerRef === 'pending' || providerRef === null));
+      if (!review) return providerRef === 'pending'
+        ? { status: 'pending', headSha, providerRef } as const
+        : { status: 'absent', headSha, providerRef } as const;
+      return review.state === 'pending'
+        ? { status: 'pending', headSha, providerRef: review.providerRef } as const
+        : { status: 'completed', headSha, providerRef: review.providerRef, findings: structuredClone(review.findings) } as const;
+    }),
     pull: (pullNumber) => call('github.pull', () => {
       const found = state.pulls.find(({ number }) => number === pullNumber);
       return found ? pullInfo(found) : null;
@@ -216,6 +250,15 @@ export function createFakePorts(): FakePorts {
       return { sha: `merged-${sha}` };
     }),
     fileAt: (path, ref) => call('github.fileAt', () => state.files.get(ref)?.get(path) ?? null),
+    fileForScan: (path, ref) => call('github.fileForScan', () => {
+      const tree = state.files.get(ref);
+      if (!tree || !tree.has(path)) return { status: 'missing' };
+      return { status: 'text', text: tree.get(path) as string };
+    }),
+    branch: (ref) => call('github.branch', () => {
+      const sha = state.branchHeads.get(ref);
+      return sha ? { sha } : null;
+    }),
     compare: (base, head) => call('github.compare', () => {
       const before = state.files.get(base);
       const after = state.files.get(head);
@@ -225,6 +268,13 @@ export function createFakePorts(): FakePorts {
         files: [...paths].filter((path) => before.get(path) !== after.get(path)).sort().map((path) => ({ path, previousPath: null })),
         complete: true,
       };
+    }),
+    compareAncestry: (base, head) => call('github.compareAncestry', () => {
+      if (!state.files.has(head) || (!state.files.has(base) && base !== state.branchHeads.get(state.repository.defaultBranch))) {
+        return null;
+      }
+      if (base === head) return 'identical';
+      return state.ancestry.get(head)?.has(base) === true ? 'ahead' : 'diverged';
     }),
     checkRuns: (sha) => call('github.checkRuns', () => structuredClone(state.checkRuns.get(sha) ?? [])),
     statuses: (sha) => call('github.statuses', () => structuredClone(state.statuses.get(sha) ?? [])),
@@ -294,13 +344,16 @@ export function createFakePorts(): FakePorts {
       state.pulls.push({
         number, url: `https://github.com/${owner}/${name}/pull/${number}`, headSha: snapshot(new Map(Object.entries(files))),
         headRef: `copilot/pull-${number}`, headRepoId: id, baseRef: defaultBranch, state: 'open', merged: false, draft: true,
+        mergeable: true, mergeableState: 'clean',
         authorLogin: 'Copilot', files: Object.keys(files).map((path) => ({ path, previousPath: null })), complete: true,
         closingIssueNumbers: [closes],
       });
+      state.ancestry.set(state.pulls.at(-1)!.headSha, new Set([state.branchHeads.get(defaultBranch) as string]));
       return { pullNumber: number, taskId: addTask(number, 'in_progress') };
     },
     commit(pullNumber, changes) {
       const pull = pullOf(pullNumber);
+      const previousHead = pull.headSha;
       const files = new Map(state.files.get(pull.headSha));
       for (const [path, text] of Object.entries(changes)) {
         if (text === null) files.delete(path);
@@ -308,6 +361,8 @@ export function createFakePorts(): FakePorts {
         if (!pull.files.some((file) => file.path === path)) pull.files.push({ path, previousPath: null });
       }
       pull.headSha = snapshot(files);
+      const previousAncestors = state.ancestry.get(previousHead) ?? new Set<string>();
+      state.ancestry.set(pull.headSha, new Set([previousHead, ...previousAncestors]));
       return pull.headSha;
     },
     task(taskId, taskState) {
@@ -316,6 +371,13 @@ export function createFakePorts(): FakePorts {
       task.updatedAt = state.now();
     },
     newTask: addTask,
+    completeReview(pullNumber, headSha, findings) {
+      const review = state.copilotReviews.findLast((candidate) =>
+        candidate.pullNumber === pullNumber && candidate.headSha === headSha);
+      if (!review) throw new ApiFailure('NOT_FOUND');
+      review.state = 'completed';
+      review.findings = structuredClone(findings);
+    },
   };
 
   return {
