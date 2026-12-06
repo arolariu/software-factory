@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
   import { problemCode, requestVersion } from '../portal-read.js';
+  import { useShell } from '../shell/context.js';
   import { reasonText, workModeLabel } from './labels.js';
-  import { readRunOptions, startRun } from './run-api.js';
+  import { confirmedRunId, defaultRunLaunch, readRunOptions, startRun } from './run-api.js';
 
   type Options = ApiDto<'runOptions'>;
   type WorkMode = keyof Options['workModes'];
@@ -17,9 +17,9 @@
   } = $props();
 
   const panel = new AbortController();
+  const shell = useShell();
   const starts = requestVersion();
   const fieldId = $props.id();
-  const cleanId = new RegExp(`^${opaqueIdSegment}$`);
   const modes = [
     ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
     ['factory_managed', `${workModeLabel.factory_managed} (live sessions)`],
@@ -35,6 +35,7 @@
   let implementerId = $state('');
   let implementerEffort = $state('');
   let reviewerId = $state('');
+  let mergerId = $state('');
   let attempt = $state<{ input: StartRun; state: 'starting' | 'retry' }>();
   let problem = $state('');
 
@@ -50,22 +51,24 @@
     ...factoryModels.filter((model) => model.family === implementer?.family),
   ]);
   const reviewer = $derived(reviewers.find((model) => model.id === reviewerId));
+  const mergerModels = $derived(models.filter((model) => model.workModes.includes(workMode)));
+  const merger = $derived(mergerModels.find((model) => model.id === mergerId));
   const sameFamily = $derived(!!implementer && implementer.family === reviewer?.family);
-  const defaultLaunch = $derived<Launch | undefined>(account && options?.defaults
-    ? options.defaults.workMode === 'github_managed'
-      ? { copilotAccountId: account, workMode: 'github_managed', planner: { model: options.defaults.planner.model } }
-      : { copilotAccountId: account, ...options.defaults }
-    : undefined);
+  const defaultLaunch = $derived<Launch | undefined>(options ? defaultRunLaunch(options) : undefined);
   const configuredLaunch = $derived<Launch | undefined>(!account || !planner || !options?.workModes[workMode].available
     ? undefined
     : workMode === 'github_managed'
-      ? { copilotAccountId: account, workMode: 'github_managed', planner: { model: planner.id } }
+      ? {
+        copilotAccountId: account, workMode: 'github_managed', planner: { model: planner.id },
+        ...(mergerId === 'auto' ? { merger: { model: 'auto' } } : merger && { merger: { model: merger.id } }),
+      }
       : implementer && reviewer
         ? {
           copilotAccountId: account, workMode,
           planner: { model: planner.id, ...(plannerEffort && { reasoningEffort: plannerEffort }) },
           implementer: { model: implementer.id, ...(implementerEffort && { reasoningEffort: implementerEffort }) },
           reviewer: { model: reviewer.id },
+          ...(merger && { merger: { model: merger.id } }),
         }
         : undefined);
 
@@ -100,6 +103,7 @@
     implementerId = defaults?.implementer.model ?? '';
     implementerEffort = defaults?.implementer.reasoningEffort ?? '';
     reviewerId = defaults?.reviewer.model ?? '';
+    mergerId = defaults?.merger?.model ?? '';
   }
 
   function cancel() {
@@ -117,8 +121,11 @@
     problem = '';
     try {
       const receipt = await startRun(connectionId, input, lifetime);
-      if (receipt.state !== 'planning' || typeof receipt.runId !== 'string' || !cleanId.test(receipt.runId)) throw new Error('Unconfirmed receipt');
-      if (starts.current(ticket)) onStarted(receipt.runId);
+      const runId = confirmedRunId(receipt);
+      if (!starts.current(ticket)) return;
+      const message = `Run started · #${issue.key} ${issue.title}`;
+      shell.showToast(message, () => shell.navigate(`/runs/${encodeURIComponent(runId)}`));
+      onStarted(runId);
     } catch (error) {
       if (lifetime.aborted || onAccessLost(error) || !starts.current(ticket)) return;
       const code = problemCode(error);
@@ -188,6 +195,13 @@
             <label for={`${fieldId}-planner`}>Planner model</label>
             <select id={`${fieldId}-planner`} bind:value={plannerId} onchange={() => { plannerEffort = ''; }}>
               {@render modelOptions(plannerModels)}
+            </select>
+          </div>
+          <div class="field">
+            <label for={`${fieldId}-merger`}>Merger model</label>
+            <select id={`${fieldId}-merger`} bind:value={mergerId}>
+              {#if workMode === 'github_managed'}<option value="auto">Auto (implementer fallback)</option>{/if}
+              {@render modelOptions(mergerModels)}
             </select>
           </div>
           {#if workMode === 'github_managed'}

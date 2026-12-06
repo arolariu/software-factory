@@ -125,12 +125,26 @@ it('renders the full control room Overview, stage filtering, CreditsChart table 
         pieces: [{ ...sampleOverview.runs[1]!.pieces[1]!, state: 'in_review' }],
         pull: null,
       },
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'resolved', state: 'ready_for_review', stage: 'merge',
+        pendingItems: [{
+          id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #82',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:30:00.000Z',
+          actionLabel: 'Review & merge', externalUrl: null,
+        }],
+        conflictStage: {
+          outcome: 'resolved', attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+          startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+        },
+      },
     ],
     summary: { ...sampleOverview.summary, dailyCredits: thirtyDays },
   }));
   await page.getByLabelText('Date range').selectOptions('30d');
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/runs?range=30d', expect.any(Object)));
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
+  await expect.element(page.getByText('Ready to merge · Conflicts resolved', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Held/ }).click();
   await page.getByRole('button', { name: /Held/ }).click();
   await page.getByRole('button', { name: /Plan/ }).click();
@@ -172,6 +186,75 @@ it('renders the full control room Overview, stage filtering, CreditsChart table 
   fetchMock.mockImplementationOnce(async () => new Response(null, { status: 503 }));
   await page.getByLabelText('Date range').selectOptions('1h');
   await expect.element(page.getByRole('alert')).toBeVisible();
+});
+
+it('distinguishes configured and unknown resolver models from provider reports', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...sampleOverview,
+    summary: {
+      ...sampleOverview.summary,
+      models: [
+        { model: 'configured-model', role: 'resolver', source: 'configured', credits: 1, sessions: 1, unmeasuredSessions: 0 },
+        { model: 'unknown-model', role: 'resolver', source: 'unknown', credits: null, sessions: 1, unmeasuredSessions: 1 },
+        { model: 'actual-model', role: 'resolver', source: 'provider', credits: 1, sessions: 1, unmeasuredSessions: 0 },
+      ],
+    },
+  })));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('· resolver · configured')).toBeVisible();
+  await expect.element(page.getByText('· resolver · source unknown')).toBeVisible();
+  await expect.element(page.getByText('· resolver · picked by GitHub')).toBeVisible();
+});
+
+it('keeps run decisions primary and appends settled conflict outcomes only to merge readiness', async () => {
+  const resolved = {
+    outcome: 'resolved' as const, attempts: 1, maxAttempts: 3,
+    expectedBaseSha: 'base', expectedHeadSha: 'head',
+    startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+  };
+  const data: RunsOverview = {
+    ...sampleOverview,
+    runs: [
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'ready', state: 'ready_for_review', stage: 'merge', conflictStage: resolved,
+        pendingItems: [{
+          id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #82',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:30:00.000Z',
+          actionLabel: 'Review & merge', externalUrl: null,
+        }],
+      },
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'auth', state: 'needs_auth', stage: 'held', conflictStage: resolved,
+        attention: { code: 'REAUTH_REQUIRED', note: null },
+        pendingItems: [{
+          id: 'reconnect', kind: 'action', type: 'reconnect', label: 'Reconnect', detail: 'Access expired',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:30:00.000Z',
+          actionLabel: 'Reconnect', externalUrl: null,
+        }],
+      },
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'waiting-merge', state: 'waiting_for_merge', stage: 'merge', pendingItems: [],
+        conflictStage: {
+          outcome: 'skipped', attempts: 0, maxAttempts: 3, expectedBaseSha: null, expectedHeadSha: 'head',
+          startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+        },
+      },
+    ],
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(data)));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+
+  await expect.element(page.getByText('Ready to merge · Conflicts resolved', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Reconnect', { exact: true }).first()).toBeVisible();
+  await expect.element(page.getByText('Merge needed · Conflicts skipped', { exact: true })).toBeVisible();
+  const authRow = [...target.querySelectorAll<HTMLAnchorElement>('a[href="/runs/auth"]')]
+    .map((link) => link.closest('tr'))
+    .find((row) => row !== null);
+  expect(authRow?.textContent).toContain('Reconnect');
+  expect(authRow?.textContent).not.toContain('Conflicts resolved');
 });
 
 it('shows signed-out panel on 401 and onboarding checklist across partial setup states', async () => {

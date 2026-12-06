@@ -240,10 +240,14 @@ Transitions that `RunHost.transition` allows:
 - `planning` → `awaiting_approval`, `needs_attention`, `needs_recovery`.
 - `awaiting_approval` → `planning` (changes), `filing` or `working` (approved), `rejected`.
 - `filing` → `working`, `needs_recovery`.
-- `working` → `ready_for_review`, `waiting_for_merge`, `completed`, `needs_attention`, `needs_recovery`; `waiting_for_merge` → `working`, `ready_for_review`, `completed`.
+- `working` → `resolving_conflicts`, `waiting_for_merge`, `completed`, `needs_attention`, `needs_recovery`; `resolving_conflicts` → `ready_for_review` or `needs_attention`; `waiting_for_merge` → `working`, `ready_for_review`, `completed`.
 - `ready_for_review` → `completed` once every pull request is merged or closed, or `working` when a BYOC piece starts or on a retry. On GitHub-managed a merge completes the run from any phase (ADR 0012).
 - A `needs_*` state → another as the precedence changes, and back to the state the first blocker interrupted (`resume_state`, PR #22) when the last blocker closes; `needs_recovery` → `needs_attention` when the evidence shows a failure (`EFFECT_FAILED`).
 - `needs_attention` or `needs_recovery` → `queued`, `planning` or `working` on a retry, as the run engine spec's Retries allow; a BYOC run in `needs_recovery` with `RUNNER_LOST` changes runner only by the `session` target with `runnerId`, a move.
+
+Conflict resolution is a runtime capability. The engine performs one shared pre-merge stage and may branch only on the capability declaration, never on a runtime name. A clean PR records `skipped`; an unavailable or failed resolution cannot enter `ready_for_review`.
+
+The normalized session role `resolver` is used only for a bounded pre-merge conflict pass. Its initial model attribution is the pinned merger, the conflict-stage default; an absent or unavailable saved merger falls back to the resolved implementer, and historical runs use their pinned implementer. GitHub-managed mentions do not send a model, and provider-reported actual models replace the initial attribution. The portal reports usage and outcome in Run detail alongside planner, implementer and reviewer sessions. A runtime that lacks the `conflictResolution` capability reports an actionable stage failure and never falls back to another runtime. Final merge remains an owner action.
 
 ### Normalized run events
 
@@ -495,6 +499,7 @@ Controls come from capabilities and state, never from names ([PR #20](https://gi
 | Plan and Approve stations, Plan tab | `phases.plan` | — |
 | File station, Pieces tab | `pullRequestsPerRun` is `one-per-piece` | — |
 | Review station | `phases.review` | — |
+| Resolve conflicts station | `conflictResolution` or a recorded conflict stage | Immediately before Merge |
 | Steer, noting "visible on the pull request" for `pull-request-comment` | `talksToAgent.steer` | As the `steer` row above |
 | Answer box in Needs you | A `question` item | Its text exists; else a link to the platform |
 | Approve, Request changes, Reject | `phases.plan` | `awaiting_approval` |

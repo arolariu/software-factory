@@ -13,7 +13,7 @@ Live testing of a GitHub-managed run (issue `#32` → draft PR `#33`) exposed fo
 3. **Passive "Check GitHub status" button:** Clicking **Check GitHub status** in `RunDetailPage.svelte` only re-read SQLite (`GET /api/runs/:runId`) without waking the run engine, and repeated worker tick failures were logged only to `console.error` rather than surfaced in `run_activity`.
 4. **Incomplete draft PR visibility and off-portal merge:** The Run detail page showed only a PR number link without live draft/mergeability/branch/checks/file details or inline `plan.md`/`adr.md` previews, and completing the **Merge** stage required leaving Software Factory for GitHub.
 
-The goal is a reliable, end-to-end in-portal loop (**Plan → Approve → Build → Review → Merge**) where every Run tab (**Pieces**, **Plan**, **Sessions**, **Activity**, **Cost**) is populated from real GitHub data and the owner can inspect the PR and merge it directly from Software Factory.
+The goal is a reliable, end-to-end in-portal loop (**Plan → Approve → Build → Review → Resolve conflicts → Merge**) where every Run tab (**Pieces**, **Plan**, **Sessions**, **Activity**, **Cost**) is populated from real GitHub data and the owner can inspect the PR and merge it directly from Software Factory.
 
 ## 2. Goals, Non-Goals, and Anti-Goals
 
@@ -133,7 +133,8 @@ The goal is a reliable, end-to-end in-portal loop (**Plan → Approve → Build 
 - **Header & Live PR Banner:**
   - **Check GitHub status** calls `POST /api/runs/:runId/refresh` (with CSRF token), updates `RunDetail`, and reloads live PR details (`GET /api/runs/:runId/pull`) + shell summary.
   - When `detail.pull` exists and live PR data loads, display PR title, Draft / Ready / Merged status chip, `headRef → baseRef` branch chip, mergeability badge (`Mergeable` / `Merge conflicts` / `Checks pending` / `Blocked by repo rules`), `+additions / −deletions · N files`, and check run summary right under the Run header.
-- **5-Station Lifecycle Strip (`Plan → Approve → Build → Review → Merge`):**
+- **6-Station Lifecycle Strip (`Plan → Approve → Build → Review → Resolve conflicts → Merge`):**
+  - Shows `Skipped · no conflicts`, an active attempt count, `Resolved`, or a safe failure code for the conditional pre-merge stage.
   - Reflects live PR draft/checks/mergeability on the **Merge** station (e.g., `draft PR #33`, `ready to merge · 4/4 checks`, `merged`).
 - **Plan Tab:**
   - Keeps structured Plan revisions, pieces, acceptance checks, and revision diff.

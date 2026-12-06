@@ -113,6 +113,29 @@ it('groups runs, filters by search/facets/stages, toggles recently finished, and
   await vi.waitFor(() => expect(refreshSummary).toHaveBeenCalled());
 });
 
+it('groups automatic conflict resolution with working runs', async () => {
+  const resolving = {
+    ...overview.runs[0]!,
+    runId: 'run-resolving',
+    workItemKey: '99',
+    title: 'Resolve merge conflicts',
+    state: 'resolving_conflicts' as const,
+    stage: 'resolve_conflicts' as const,
+    pendingItems: [],
+    conflictStage: {
+      outcome: 'running' as const, attempts: 1, maxAttempts: 3,
+      expectedBaseSha: 'base', expectedHeadSha: 'head',
+      startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+    },
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...overview, runs: [resolving] })));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+
+  await expect.element(page.getByText('Resolve merge conflicts')).toBeVisible();
+  const section = target.querySelector<HTMLAnchorElement>('a[href="/runs/run-resolving"]')?.closest('section');
+  expect(section?.querySelector('h2')?.textContent).toBe('Working');
+});
+
 it('renders empty state, external pending actions, action buttons, +N more, ready/working/waiting groups, and cross-scope notices', async () => {
   const multi: RunsOverview = {
     ...overview,
@@ -142,6 +165,18 @@ it('renders empty state, external pending actions, action buttons, +N more, read
         }],
       },
       { ...overview.runs[1]!, runId: 'run-ready', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '82', state: 'ready_for_review', stage: 'merge' },
+      {
+        ...overview.runs[1]!, runId: 'run-resolved', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '86',
+        state: 'ready_for_review', stage: 'merge', conflictStage: {
+          outcome: 'resolved', attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+          startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+        },
+        pendingItems: [{
+          id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #88',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:30:00.000Z',
+          actionLabel: 'Review & merge', externalUrl: null,
+        }],
+      },
       { ...overview.runs[1]!, runId: 'run-work', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '83', state: 'working', stage: 'build', pull: null },
       { ...overview.runs[1]!, runId: 'run-wait', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '84', state: 'stopping', stage: 'held', pieces: [] },
       { ...overview.runs[1]!, runId: 'run-done2', repoId: 'r2', repoName: 'contoso/web-portal', workItemKey: '85', state: 'stopped', stage: 'done', pull: null },
@@ -156,6 +191,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   // First render unscoped to verify external pending link + "+1 more" + failedChecks filtering
   instance = mount(RunsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('+1 more')).toBeVisible();
+  await expect.element(page.getByText('Ready to merge · Conflicts resolved', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
   await page.getByRole('button', { name: /Approve/ }).click();
   await page.getByRole('button', { name: /Approve/ }).click();
@@ -185,6 +221,37 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect.element(page.getByRole('alert')).toBeVisible();
+});
+
+it('keeps completed status primary and labels a waiting merge after a skipped conflict stage', async () => {
+  const completed: RunsOverview = {
+    ...overview,
+    runs: [
+      {
+        ...overview.runs[1]!,
+        conflictStage: {
+          outcome: 'resolved', attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+          startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+        },
+      },
+      {
+        ...overview.runs[1]!,
+        runId: 'waiting-merge', state: 'waiting_for_merge', stage: 'merge', pendingItems: [],
+        conflictStage: {
+          outcome: 'skipped', attempts: 0, maxAttempts: 3, expectedBaseSha: null, expectedHeadSha: 'head',
+          startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
+        },
+      },
+    ],
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(completed)));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+
+  await expect.element(page.getByText('Merge needed · Conflicts skipped', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /Recently finished/ }).click();
+
+  await expect.element(page.getByText('Completed', { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('Conflicts resolved');
 });
 
 it('shows signed-out panel on 401 and retry panel on load error', async () => {

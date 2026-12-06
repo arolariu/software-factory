@@ -4,6 +4,7 @@
     DefaultLoadouts, LoadoutPreview, McpServerDetail, McpServerRow, RoleLoadout, RolePreview, SkillRow,
   } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
+  import { useShell } from '../shell/context.js';
   import { fieldMessage, hiddenCharactersLabel, type LoadoutNames, readStore, sendStore } from './capability-client.js';
 
   type Role = keyof DefaultLoadouts['roles'];
@@ -46,6 +47,7 @@
   };
   const fallback = 'That action could not be completed. Check your session or try again.';
   const lifetime = new AbortController();
+  const shell = useShell();
   const uid = $props.id();
   let stored = $state<DefaultLoadouts>();
   let chosen = $state<DefaultLoadouts['roles']>();
@@ -192,7 +194,8 @@
     return () => lifetime.abort();
   });
 
-  async function perform(action: () => Promise<void>) {
+  async function perform(action: () => Promise<void>, saving = false) {
+    if (busy) return;
     busy = true;
     status = '';
     alert = '';
@@ -200,8 +203,14 @@
     try {
       await action();
     } catch (error) {
-      alert = explanations[problemCode(error) ?? ''] ?? fallback;
+      if (lifetime.signal.aborted) return;
+      const message = explanations[problemCode(error) ?? ''] ?? fallback;
+      alert = message;
       fields = problemFields(error).map((field) => fieldMessage(field, { roles: sent }));
+      if (saving) {
+        console.error('Settings save failed', error);
+        shell.notifyToast({ kind: 'error', message });
+      }
     } finally {
       busy = false;
     }
@@ -227,14 +236,22 @@
         saved = (await sendStore<DefaultLoadouts>(loadoutsUrl, 'PUT', body, lifetime.signal))!;
       } catch (error) {
         // Defaults saved elsewhere replace the ones on the page, for the requester to review before saving again.
-        if (problemCode(error) === 'SETTINGS_CHANGED') await load();
+        if (problemCode(error) === 'SETTINGS_CHANGED') {
+          try { await load(); }
+          catch (recoveryError) { console.error('Could not reload changed default loadouts', recoveryError); }
+        }
         throw error;
       }
       stored = saved;
       chosen = structuredClone(saved.roles);
       status = 'Saved your default loadouts.';
-      preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal);
-    });
+      shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
+      try {
+        preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal);
+      } catch (error) {
+        console.error('Could not refresh saved default loadouts preview', error);
+      }
+    }, true);
   }
 
   function showPreview() {

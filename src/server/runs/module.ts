@@ -18,7 +18,9 @@ import { RunAccessLost, type AccessLostCode } from './types.js';
 export interface RunsOptions { settings(): TeamRunSettings }
 type IssueRow = ApiDto<'issue'>['issue'];
 
-const noDefaults: ApiDto<'runDefaults'> = { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null };
+const noDefaults: ApiDto<'runDefaults'> = {
+  workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
+};
 
 // Team runs for the portal: their routes, the engine the worker loop advances, and what other views read from runs.
 export function createRuns(deps: {
@@ -232,7 +234,7 @@ export function createRuns(deps: {
     defaults: (requester) => store.runDefaults(requester.id) ?? noDefaults,
     saveDefaults(requester, defaults) {
       store.saveRunDefaults(requester.id, defaults);
-      return defaults;
+      return store.runDefaults(requester.id) ?? noDefaults;
     },
   };
 

@@ -126,12 +126,13 @@ export function buildStations(
     ?? pieces.find((p) => !settled(p.state));
   const approved = revisions.find((rev) => rev.decision === 'approve');
   const anyDecision = pending.some((item) => item.kind === 'decision');
-  const prLabel = pullStatus(run.state, detail.attention?.code ?? null).toLowerCase();
+  const prLabel = pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? pull?.draft).toLowerCase();
 
   const planDone = revisions.length > 0 && run.state !== 'planning';
   const approveDone = Boolean(approved);
   const buildDone = pieces.length > 0 && pieces.every((p) => settled(p.state));
   const mergeDone = run.state === 'completed';
+  const conflict = detail.conflictStage;
 
   const planState: StationState = planDone ? 'done'
     : detail.attention?.code === 'PLANNER_WAITING' ? 'decision' : 'active';
@@ -145,6 +146,10 @@ export function buildStations(
     : approveDone && activePiece?.state === 'in_review'
       ? (anyDecision ? 'decision' : 'active')
     : 'future';
+  const conflictState: StationState = mergeDone && conflict === null || mergeDone && conflict === undefined ? 'future'
+    : mergeDone || conflict?.outcome === 'skipped' || conflict?.outcome === 'resolved' ? 'done'
+    : conflict?.outcome === 'failed' || (detail.attention?.code.startsWith('CONFLICT_') ?? false) ? 'decision'
+    : conflict?.outcome === 'running' || run.state === 'resolving_conflicts' ? 'active' : 'future';
   const mergeState: StationState = mergeDone ? 'done'
     : run.state === 'ready_for_review' || run.state === 'waiting_for_merge' ? 'active' : 'future';
 
@@ -170,6 +175,15 @@ export function buildStations(
       fact: activePiece
         ? `piece ${activePiece.ordinal} · round ${Math.max(1, activePiece.round)} of 2`
         : buildDone ? 'all pieces reviewed' : 'after build',
+    },
+    {
+      id: 'resolve_conflicts', label: 'Resolve conflicts', state: conflictState,
+      fact: conflict?.outcome === 'skipped' ? 'Skipped · no conflicts'
+        : conflict?.outcome === 'resolved' ? 'Resolved'
+        : conflict?.outcome === 'failed' ? `Failed · ${conflict.problemCode ?? 'resolution failed'}`
+        : conflict?.outcome === 'running' ? `Running · attempt ${conflict.attempts} of ${conflict.maxAttempts}`
+        : mergeDone ? 'Not recorded for this historical run' : run.state === 'resolving_conflicts'
+          ? 'Checking mergeability' : 'after review',
     },
     {
       id: 'merge', label: 'Merge', state: mergeState,
@@ -201,7 +215,7 @@ function dedupeTaskSessions(sessions: RunDetail['sessions']): RunDetail['session
 }
 
 export function roleCostBreakdown(sessions: RunDetail['sessions']) {
-  const roles = ['planner', 'implementer', 'reviewer'] as const;
+  const roles = ['planner', 'implementer', 'reviewer', 'resolver'] as const;
   const deduped = dedupeTaskSessions(sessions);
   const rows = roles.map((role) => {
     const matching = sessions.filter((s) => s.role === role);

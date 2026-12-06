@@ -13,9 +13,12 @@ import { createOAuthTransport } from './oauth.js';
 import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
-import { createRepositoryService } from '../repositories/sync.js';
+import {
+  createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
+} from '../repositories/sync.js';
 import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from './copilot-catalog.js';
+import { createWorkItemDrafter, type WorkItemDrafter } from './work-item-draft.js';
 import { createSupervisedLaunch, type LaunchRuntime } from '../tasks/supervised-launch.js';
 import { createGitHubCloudAdmission, type TrialTarget } from '../tasks/github-cloud-admission.js';
 import { probeCloudTaskWithSdk } from '../tasks/cloud-launch.js';
@@ -52,7 +55,7 @@ export function openIdentityPortal(db: SQLite.Database, dataDir: string, files: 
 
 export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<typeof parseIdentityConfig>,
   vault: CredentialVault, cursorKey: Buffer, fetcher = fetch, inspectCopilot?: CatalogInspection, launch?: LaunchOptions,
-  runs?: RunsOptions) {
+  runs?: RunsOptions, automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy, draftWorkItem?: WorkItemDrafter) {
   const workerSignal = new AsyncLocalStorage<AbortSignal>();
   const request: typeof fetch = (input, options) => {
     const worker = workerSignal.getStore();
@@ -77,7 +80,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }
 
   const repositories = createRepositoryService({
-    db, cursorKey,
+    db, cursorKey, automaticSync,
     access: {
       resolve: identity.repositoryContext, readGrant: identity.readGrant, deny: identity.markConnectionDenied,
       recordVerification: identity.markConnectionVerified, verify: verifyConnection,
@@ -96,6 +99,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   const taskUsage = trialTarget && createTaskUsage(db, identity.readGrant);
   const taskOutcomes = createTaskOutcomes(db);
   const catalog = inspectCopilot && createCopilotCatalog(identity.readCopilotToken, inspectCopilot);
+  const workItemDrafter = createWorkItemDrafter({
+    copilotAccounts: identity.copilotAccounts,
+    readCopilotToken: identity.readCopilotToken,
+    ...(draftWorkItem && { draft: draftWorkItem }),
+  });
   const teamRuns = runs && createRuns({ db, options: runs, fetcher: request, cursorKey, identity, ...(catalog && { catalog }) });
   const launchRuntime = launch && 'approvedTarget' in launch ? createGitHubCloudAdmission(launch.approvedTarget, {
     resolveConnection: identity.repositoryContext,
@@ -258,6 +266,40 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     void Promise.resolve().then(() => repositories.sync(requester, connectionId)).catch(() => {});
     return { issue };
   }
+  async function draftIssue(requester: Requester, connectionId: string, input: ApiDto<'draftIssue'>): Promise<ApiDto<'draftedIssue'>> {
+    const connection = identity.repositoryContext(connectionId, requester);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    const access = identity.readGrant(connectionId, requester);
+    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    let recentIssues: string[] = [];
+    try {
+      const snapshot = repositories.issues(requester, connectionId, { state: 'open', limit: '8' });
+      recentIssues = (snapshot.items ?? []).map((item) => item.title).slice(0, 8);
+    } catch {
+      recentIssues = [];
+    }
+    let availableLabels: string[] = [];
+    if (connection.provider === 'github' && access === 'valid') {
+      try {
+        const { accessToken } = await identity.readTokens(connection.grantId, requester);
+        const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
+        const owner = encodeURIComponent(connection.target.scope);
+        const repo = encodeURIComponent(connection.target.name);
+        const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
+        const { data } = await rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`);
+        if (Array.isArray(data)) {
+          availableLabels = data
+            .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
+            .filter((name) => name.length > 0 && name.length <= 50)
+            .slice(0, 100);
+        }
+      } catch {
+        availableLabels = [];
+      }
+    }
+    const repoName = `${connection.target.scope}/${connection.target.name}`;
+    return workItemDrafter(requester, { repoName, recentIssues, availableLabels, input });
+  }
   const portal = {
     publicOrigin: setup.origin,
     modules: {
@@ -274,6 +316,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           return { ...result, issue: withRuns(requester, id)(withTask(requester, id, key, result.issue)) };
         },
         createIssue,
+        draftIssue,
         pullRequests: repositories.pullRequests, checks: repositories.checks, closeIssue: disabled,
       },
       tasks: {

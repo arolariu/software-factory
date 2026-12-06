@@ -70,7 +70,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
     settings,
     entitlement: 'verified' as ApiDto<'copilotAccounts'>['items'][number]['entitlement'],
     catalog: { models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('claude-sonnet-4', 'enabled'),
-      catalogModel('gemini-2.5-pro', 'disabled')] } as ApiDto<'copilotCatalog'>,
+      catalogModel('gemini-2.5-pro', 'disabled')], quota: null, credits: null } as ApiDto<'copilotCatalog'>,
   };
   const identity = {
     repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
@@ -270,11 +270,14 @@ it('offers a reviewer of the same family when the account enables no other, but 
   state.catalog = {
     models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('gpt-5-mini', 'enabled'),
       catalogModel('claude-sonnet-4', 'disabled')],
+    quota: null,
+    credits: null,
   } as ApiDto<'copilotCatalog'>;
   const options = await runs.port.options(alice, 'conn', {});
   expect(options.models.items.map(({ id, family }) => [id, family])).toEqual([['gpt-5', 'openai'], ['gpt-5-mini', 'openai']]);
   expect(options.defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+    merger: { model: 'auto' },
   });
   // Only factory-managed work takes a reviewer, and GitHub refuses the cloud sessions it needs.
   const reviewed = startRun({ workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5-mini' } });
@@ -346,15 +349,28 @@ it('offers only the enabled catalog models, and saves run defaults', async () =>
   expect(catalog).toHaveBeenCalledWith(alice, 'copilot');
   expect(options.defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+    merger: { model: 'auto' },
   });
-  expect(await runs.port.defaults(alice)).toEqual({ workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null });
-  const saved = { workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'claude-sonnet-4', reviewerModel: 'gpt-5' } as const;
+  expect(await runs.port.defaults(alice)).toEqual({
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
+  });
+  const saved = {
+    workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'claude-sonnet-4',
+    reviewerModel: 'gpt-5', mergerModel: 'claude-sonnet-4',
+  } as const;
   expect(await runs.port.saveDefaults(alice, saved)).toEqual(saved);
+  expect(await runs.port.defaults(alice)).toEqual(saved);
+  const legacy = {
+    workMode: saved.workMode, plannerModel: saved.plannerModel, implementerModel: saved.implementerModel,
+    reviewerModel: saved.reviewerModel,
+  };
+  expect(await runs.port.saveDefaults(alice, legacy)).toEqual(saved);
   expect(await runs.port.defaults(alice)).toEqual(saved);
   expect((await runs.port.options(alice, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'claude-sonnet-4' }, reviewer: { model: 'gpt-5' },
+    merger: { model: 'claude-sonnet-4' },
   });
-  state.catalog = { models: null, quota: null };
+  state.catalog = { models: null, quota: null, credits: null };
   expect((await runs.port.options(alice, 'conn', {})).models).toEqual({
     availability: { available: false, reasonCode: 'MODELS_UNAVAILABLE' }, items: [],
   });
@@ -376,6 +392,7 @@ it('opens runs with the requester grants when no access is given', async () => {
     requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42, title: 'Fix pagination on large imports',
     issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null },
     implementer: { model: 'gpt-5', reasoningEffort: null }, reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
   });
   const effects = createRunEffects(db, () => clock.now);
   const effect = effects.reserve({ runId, pieceId: null, kind: 'create_issue', subject: 'issue:p1', generation: 1 });
@@ -399,6 +416,7 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
     issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
     planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
     reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
   });
 
   // No PR yet -> live pull returns { pull: null }
@@ -419,6 +437,8 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   ]);
   store.setPull(runId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(runId, ['planning'], 'ready_for_review');
+  store.startConflictStage(runId, pull.headSha);
+  store.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: pull.headSha });
 
   const live = await runs.port.pull!(alice, runId);
   expect(live.pull).toMatchObject({

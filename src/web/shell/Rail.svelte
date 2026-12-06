@@ -6,11 +6,14 @@
   import type { ApiDto } from '../../shared/api/schemas.js';
   import When from '../format/When.svelte';
   import { icons } from './icons.js';
+  import RailCredits from './RailCredits.svelte';
+  import type { CopilotCredits } from './rail-credits.js';
   import { railEntries, type RailEntry, type RailId, type Route } from './routes.js';
 
-  const { route, hrefs, build, open, onClose, summary = null, badges = {} }: {
+  const { route, hrefs, build, open, onClose, summary = null, badges = {}, credits = null, creditsLoading = false }: {
     route: Route; hrefs: Record<RailId, string>; build: ApiDto<'build'> | null; open: boolean; onClose: () => void;
     summary?: string | null; badges?: Partial<Record<RailId, RailBadge>>;
+    credits?: CopilotCredits | null; creditsLoading?: boolean;
   } = $props();
   const uid = $props.id();
   const work = railEntries.filter((entry) => entry.group === 'work');
@@ -69,6 +72,7 @@
       {/if}
     </div>
     {#if summary}<p class="summary">{summary}</p>{/if}
+    <RailCredits balance={credits} loading={creditsLoading} />
   </footer>
 </div>
 {#if open}<div class="backdrop" aria-hidden="true" onclick={onClose}></div>{/if}

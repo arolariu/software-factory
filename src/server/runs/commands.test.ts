@@ -7,7 +7,7 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type RunStore } from '../persistence/run-store.js';
 import type { RunCapabilities } from './capabilities.js';
 import { createRunCommands } from './commands.js';
-import type { Plan, WorkMode } from './types.js';
+import { runLimits, type Plan, type WorkMode } from './types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -28,6 +28,7 @@ const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   title: 'Fix pagination on large imports', issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'factory_managed',
   planner: { model: 'gpt-5', reasoningEffort: 'high' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
   reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+  merger: { model: 'gpt-5', reasoningEffort: null },
   ...patch,
 });
 const bob = { requesterId: 'bob', connectionId: 'bob-conn', identityId: 'bob-identity', requesterLogin: 'bob', requesterGithubId: '15' };
@@ -59,7 +60,7 @@ function fixture() {
     async admit(_requester, _connectionId, input) {
       admitted.push(input);
       await Promise.resolve();
-      return newRun(Number(input.workItemKey));
+      return newRun(Number(input.workItemKey), { customInstructions: input.customInstructions?.trim() || null });
     },
     offered: () => true,
   };
@@ -101,16 +102,19 @@ const session = (runId: string, pieceId: string, role: 'implementer' | 'reviewer
 } as const);
 
 it('replays a start and rejects a changed reuse', async () => {
-  const { db, admitted, commands } = fixture();
-  const input = startRun();
+  const { db, admitted, commands, store } = fixture();
+  const input = startRun({ customInstructions: 'Prefer focused tests.' });
   const accepted = await commands.start(alice, 'conn', input);
   expect(accepted).toEqual({ runId: expect.stringMatching(/^[0-9a-f-]{36}$/), state: 'planning' });
   expect(await commands.start(alice, 'conn', input)).toEqual(accepted);
   expect(admitted).toEqual([input]);
+  expect(store.run(accepted.runId)?.customInstructions).toBe('Prefer focused tests.');
   const fingerprint = createHmac('sha256', requestKey).update(JSON.stringify(['start', 'conn', input])).digest('hex');
   expect(db.prepare('SELECT fingerprint FROM run_requests WHERE request_id=?').pluck().get('start-1')).toBe(fingerprint);
 
   await expect(commands.start(alice, 'conn', startRun({ workItemKey: '43' }))).rejects.toThrow('REQUEST_ID_REUSED');
+  await expect(commands.start(alice, 'conn', startRun({ ...input, customInstructions: 'Choose another design.' })))
+    .rejects.toThrow('REQUEST_ID_REUSED');
   await expect(commands.start(alice, 'conn-other', input)).rejects.toThrow('REQUEST_ID_REUSED');
   expect(admitted).toHaveLength(1);
 
@@ -362,6 +366,103 @@ it('recheck releases failed effects and resumes the run', () => {
   commands.act(alice, runId, { requestId: 'action-3', action: 'recheck' });
   expect(store.pieces(runId)[1]?.blocker).toBeNull();
   expect(store.run(runId)?.state).toBe('working');
+});
+
+it('rechecks a failed conflict stage without exceeding its copied attempt limit', () => {
+  const { clock, store, commands } = fixture();
+  const runId = working(store);
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, {
+    outcome: 'failed', attempts: 3, problemCode: 'CONFLICT_RESOLUTION_TIMEOUT', expectedHeadSha: 'head-1',
+  });
+  store.transition(runId, ['working'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT', attentionNote: 'Resolution timed out.',
+  });
+
+  commands.act(alice, runId, { requestId: 'action-conflict', action: 'recheck' });
+
+  expect(store.run(runId)).toMatchObject({ state: 'resolving_conflicts', attentionCode: null, nextPollAt: clock.now });
+  expect(store.conflictStage(runId)).toMatchObject({
+    outcome: 'running', attempts: 3, expectedHeadSha: 'head-1', expectedBaseSha: null, problemCode: null,
+    manualRecheck: true, deadlineAt: clock.now + runLimits.conflictStageMs,
+  });
+});
+
+it('preserves the expected base while Recheck follows an outstanding resolver', () => {
+  const { store, commands } = fixture();
+  const runId = working(store);
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, {
+    outcome: 'failed', attempts: 1, problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
+  });
+  store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto', reasoningEffort: null,
+    sessionId: 'resolver-task', headSha: 'head-1', pendingTurnId: 'mention:resolve-conflicts:43:1:base-1:head-1',
+  });
+  store.transition(runId, ['working'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT', attentionNote: 'Resolution timed out.',
+  });
+
+  commands.act(alice, runId, { requestId: 'action-conflict-outstanding', action: 'recheck' });
+
+  expect(store.conflictStage(runId)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1', manualRecheck: true,
+  });
+});
+
+it('does not offer recheck when migrated pull evidence has no pull number to re-read', () => {
+  const { db, store, commands } = fixture();
+  const runId = working(store);
+  store.transition(runId, ['working'], 'needs_attention', {
+    attentionCode: 'PULL_HEAD_INVALID', attentionNote: 'Invalid recorded head.',
+  });
+
+  db.prepare("UPDATE runs SET pull_number=NULL,pull_url=NULL,pull_head_sha=NULL WHERE id=?").run(runId);
+
+  expect(() => commands.act(alice, runId, { requestId: 'action-invalid-head', action: 'recheck' }))
+    .toThrow('ACTION_UNAVAILABLE');
+  expect(store.run(runId)).toMatchObject({ state: 'needs_attention', pull: null });
+  expect(store.conflictStage(runId)).toBeUndefined();
+});
+
+it('rechecks from validated stage evidence when the stored pull head is malformed', () => {
+  const { db, store, commands } = fixture();
+  const runId = working(store);
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, { outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: 'head-2' });
+  store.transition(runId, ['working'], 'needs_attention', { attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+  db.prepare('UPDATE runs SET pull_head_sha=? WHERE id=?').run('', runId);
+  commands.act(alice, runId, { requestId: 'action-recheck-valid-head', action: 'recheck' });
+  expect(store.conflictStage(runId)).toMatchObject({ outcome: 'running', expectedHeadSha: 'head-2' });
+});
+
+it('rechecks a later conflict failure from validated stage head evidence, not malformed run evidence', () => {
+  const { db, store, commands } = fixture();
+  const runId = working(store);
+  const validHead = 'validated-head';
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: validHead });
+  store.transition(runId, ['working'], 'needs_attention', {
+    attentionCode: 'PULL_HEAD_INVALID', attentionNote: 'Invalid recorded head.',
+  });
+  db.prepare('UPDATE runs SET pull_head_sha=? WHERE id=?').run('x'.repeat(201), runId);
+
+  commands.act(alice, runId, { requestId: 'action-invalid-head-1', action: 'recheck' });
+  store.startConflictStage(runId, validHead);
+  store.updateConflictStage(runId, {
+    outcome: 'failed', attempts: 1, problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: validHead,
+  });
+  store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_FAILED', attentionNote: 'Resolver failed.',
+  });
+
+  expect(() => commands.act(alice, runId, { requestId: 'action-invalid-head-2', action: 'recheck' })).not.toThrow();
+  expect(store.conflictStage(runId)).toMatchObject({
+    outcome: 'running', attempts: 1, expectedHeadSha: validHead, manualRecheck: true,
+  });
 });
 
 it('hands a run parked on its pieces back to the engine after a retry or a recheck', () => {

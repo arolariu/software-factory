@@ -43,6 +43,66 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
+it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
+  let snapshotReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) {
+      snapshotReads += 1;
+      if (snapshotReads === 1) {
+        return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+      }
+      if (snapshotReads === 2) {
+        return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
+      }
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(1), { timeout: 6_000 });
+  await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
+  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(2), { timeout: 6_000 });
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+});
+
+it('keeps aggregate freshness at syncing while another repository has cached rows', async () => {
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' };
+  const reportFreshness = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url.includes('/c1/issues?')) return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+    });
+    if (url.includes('/c2/issues?')) return Response.json({
+      freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({ reportFreshness }) });
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'syncing' }));
+});
+const runOptions = {
+  copilotAccountId: 'copilot-1', start: { available: true },
+  workModes: { github_managed: { available: true }, factory_managed: { available: false, reasonCode: 'MODE_DISABLED' } },
+  models: {
+    availability: { available: true },
+    items: [
+      { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low'], workModes: ['github_managed'] },
+      { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed'] },
+    ],
+  },
+  defaults: {
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
+    reviewer: { model: 'claude-sonnet-4' },
+  },
+  limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
+};
+
 it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
   const synced: string[] = [];
   const createdPayloads: unknown[] = [];
@@ -327,6 +387,321 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
   await page.getByRole('button', { name: '✨ New work item' }).click();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect.element(page.getByRole('heading', { name: '✨ Create work item' })).not.toBeInTheDocument();
+});
+
+it('creates and starts a run with defaults while disabling every create action', async () => {
+  let issueRequests = 0;
+  const starts: unknown[] = [];
+  let releaseIssue: (() => void) | undefined;
+  const issueGate = new Promise<void>((resolve) => { releaseIssue = resolve; });
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issueRequests++;
+      await issueGate;
+      return Response.json({
+        issue: { ...sampleIssue, key: '90', title: 'Create and start', run: null, launch: { available: true } },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return Response.json({ runId: 'run-90', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Create work item and start agentic run', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+  await page.getByLabelText('Title').fill('Create and start');
+  const button = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).element() as HTMLButtonElement;
+  button.click();
+  button.click();
+  await vi.waitFor(() => expect(issueRequests).toBe(1));
+  await vi.waitFor(() => expect([...target.querySelectorAll<HTMLButtonElement>('form button')].every((control) => control.disabled))
+    .toBe(true));
+  releaseIssue?.();
+  await vi.waitFor(() => expect(starts).toHaveLength(1));
+  expect(starts[0]).toEqual({
+    startRequestId: expect.stringMatching(/^[0-9a-f-]{36}$/), workItemKey: '90',
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'gpt-5' },
+  });
+  await expect.element(page.getByText(/created work item #90.*started a run/i)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-90');
+});
+
+it('validates custom starts, preserves input on cancel, and starts with chosen options', async () => {
+  const starts: unknown[] = [];
+  let issueRequests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issueRequests++;
+      return Response.json({
+        issue: { ...sampleIssue, key: '91', title: 'Custom start', run: null, launch: { available: true } },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return Response.json({ runId: 'run-91', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  const custom = page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true });
+  (custom.element() as HTMLButtonElement).click();
+  expect(issueRequests).toBe(0);
+  await page.getByLabelText('Title').fill('Custom start');
+  await custom.click();
+  const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
+  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
+  await dialog.getByLabelText('Custom instructions (optional)').fill('Do not rewrite the API.');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Custom start');
+  expect(issueRequests).toBe(0);
+
+  await custom.click();
+  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
+  await dialog.getByLabelText('Model').selectOptions('claude-sonnet-4');
+  await dialog.getByLabelText('Custom instructions (optional)').fill('Do not rewrite the API.');
+  await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
+  await vi.waitFor(() => expect(starts).toHaveLength(1));
+  expect(issueRequests).toBe(1);
+  expect(starts[0]).toMatchObject({
+    startRequestId: expect.stringMatching(/^[0-9a-f-]{36}$/), workItemKey: '91',
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'claude-sonnet-4' },
+    customInstructions: 'Do not rewrite the API.',
+  });
+});
+
+it('does not start after creation failure and retries only the run start after it fails', async () => {
+  let createAttempts = 0;
+  let startAttempts = 0;
+  const startBodies: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      createAttempts++;
+      if (createAttempts === 1) return new Response(null, { status: 403 });
+      return Response.json({
+        issue: { ...sampleIssue, key: '92', title: 'Retry start', run: null, launch: { available: true } },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      startAttempts++;
+      startBodies.push(JSON.parse(String(init.body)));
+      return startAttempts === 1
+        ? new Response(null, { status: 503 })
+        : Response.json({ runId: 'run-92', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Retry start');
+  const start = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true });
+  await start.click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.',
+  );
+  expect(startAttempts).toBe(0);
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Retry start');
+
+  await start.click();
+  await vi.waitFor(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+    'Work item #92 was created, but its run could not be started. The work item will not be created again.',
+  ));
+  expect(createAttempts).toBe(2);
+  expect(startAttempts).toBe(1);
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await vi.waitFor(() => expect(startAttempts).toBe(2));
+  expect(createAttempts).toBe(2);
+  expect(startBodies[1]).toEqual(startBodies[0]);
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-92');
+});
+
+it('keeps an unconfirmed start receipt retryable without changing its request', async () => {
+  const starts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
+      issue: { ...sampleIssue, key: '93', title: 'Retry receipt', run: null, launch: { available: true } },
+    }, { status: 201 });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return starts.length === 1
+        ? Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })
+        : Response.json({ runId: 'run-93', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Retry receipt');
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Retry starting run' }).element()).not.toBeNull());
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  expect(starts[1]).toEqual(starts[0]);
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-93');
+});
+
+it('generates and enhances work items with AI, supports Preview and Undo, and handles AI errors', async () => {
+  const draftCalls: unknown[] = [];
+  let draftError: Response | null = null;
+  let holdDraftResponse = false;
+  let resolveDraftResponse: ((response: Response) => void) | undefined;
+  let draftRequestSignal: AbortSignal | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
+    if (url === '/api/connections/c1/issues/draft' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      draftCalls.push(body);
+      if (draftError) {
+        const res = draftError;
+        draftError = null;
+        return res;
+      }
+      if (holdDraftResponse) {
+        draftRequestSignal = init?.signal as AbortSignal;
+        return await new Promise<Response>((resolve) => { resolveDraftResponse = resolve; });
+      }
+      return Response.json(
+        (body as { mode?: string }).mode === 'generate'
+          ? {
+            title: 'Add webhook retry backoff with dead-letter visibility',
+            body: '## Summary\n\nRetry failed webhooks with exponential backoff.\n\n## Acceptance criteria\n- [ ] Retries back off cleanly',
+            labels: ['enhancement', 'backend'],
+          }
+          : {
+            title: 'Add configurable webhook retry backoff and dead-letter queue',
+            body: '## Summary\n\nEnhanced specification for webhook retries.',
+            labels: ['enhancement', 'reliability'],
+          },
+      );
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+
+  // Empty preview state
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByText(/Nothing to preview yet/)).toBeVisible();
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+
+  // Generate mode error uses the Generate verb and preserves the prompt
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Add webhook retry backoff');
+  draftError = new Response(null, { status: 500 });
+  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'AI could not generate a work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.',
+  );
+
+  // Generate from an idea prompt
+  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  await expect.element(page.getByRole('status')).toHaveTextContent('✨ Generated a structured title, description, and labels — review before creating.');
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
+  expect(draftCalls[1]).toMatchObject({ mode: 'generate', prompt: 'Add webhook retry backoff' });
+
+  // Preview renders the structured Markdown
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByRole('heading', { name: 'Summary' })).toBeVisible();
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+
+  // Enhance existing draft + Undo restores prior draft
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByRole('status')).toHaveTextContent('✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.');
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
+  expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
+
+  const beforeFailure = {
+    idea: (page.getByLabelText(/Idea or enhancement prompt/).element() as HTMLTextAreaElement).value,
+    title: (page.getByLabelText('Title').element() as HTMLInputElement).value,
+    body: (page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value,
+    labels: (page.getByLabelText('Labels (optional, comma-separated)').element() as HTMLInputElement).value,
+  };
+  const failures = [
+    { code: 'DRAFT_INVALID_RESPONSE', status: 502, guidance: 'valid response' },
+    { code: 'DRAFT_TIMEOUT', status: 504, guidance: 'too long' },
+    { code: 'DRAFT_NETWORK', status: 502, guidance: 'connection to AI failed' },
+    { code: 'DRAFT_AUTH', status: 409, guidance: 'Copilot access is unavailable' },
+    { code: 'DRAFT_RATE_LIMIT', status: 429, guidance: 'Too many AI draft requests' },
+    { code: 'DRAFT_QUOTA', status: 429, guidance: 'quota is unavailable or exhausted' },
+    { code: 'DRAFT_CANCELLED', status: 409, guidance: 'request was cancelled' },
+    { code: 'DRAFT_INVALID_INPUT', status: 400, guidance: 'input is too large or invalid' },
+    { code: 'DRAFT_UNKNOWN', status: 502, guidance: 'unexpected error' },
+  ];
+  const messages = new Set<string>();
+  for (const { code, status, guidance } of failures) {
+    draftError = Response.json({ code }, { status });
+    await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+    const alert = page.getByRole('alert');
+    await vi.waitFor(() => {
+      const content = alert.element().textContent ?? '';
+      expect(content).toContain(guidance);
+      expect(content).toContain('Your draft was left unchanged.');
+    });
+    const message = alert.element().textContent ?? '';
+    expect(message).toBe(message.trim());
+    expect(message).not.toMatch(/[\r\n]/);
+    messages.add(message);
+    await expect.element(page.getByLabelText(/Idea or enhancement prompt/)).toHaveValue(beforeFailure.idea);
+    await expect.element(page.getByLabelText('Title')).toHaveValue(beforeFailure.title);
+    await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue(beforeFailure.body);
+    await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue(beforeFailure.labels);
+    await expect.element(page.getByRole('button', { name: '✨ Enhance with AI' })).toBeEnabled();
+  }
+  expect(messages).toHaveLength(failures.length);
+
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
+
+  // Two activations during one in-flight request produce one request; destroying the page aborts it.
+  holdDraftResponse = true;
+  const callCountBeforePending = draftCalls.length;
+  const enhanceButton = page.getByRole('button', { name: '✨ Enhance with AI' }).element();
+  enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await vi.waitFor(() => expect(draftCalls).toHaveLength(callCountBeforePending + 1));
+  await expect.element(page.getByRole('button', { name: 'Enhancing with AI…' })).toBeDisabled();
+  expect(draftRequestSignal?.aborted).toBe(false);
+  await unmount(instance!);
+  instance = undefined;
+  expect(draftRequestSignal?.aborted).toBe(true);
+  resolveDraftResponse?.(Response.json({
+    title: 'Stale response',
+    body: 'Must not be applied.',
+    labels: ['stale'],
+  }));
+  await Promise.resolve();
+  expect(target.textContent).toBe('');
 });
 
 it('aggregates pull requests across repositories, filters, and expands individual checks in place', async () => {

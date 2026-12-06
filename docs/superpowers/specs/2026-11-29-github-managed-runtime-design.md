@@ -4,7 +4,7 @@
 
 ## Intent
 
-The owner starts a run on an open GitHub issue. GitHub's Copilot cloud agent does the work on one draft pull request: it commits a plan and stops; the owner approves it in the portal or asks for changes; an `@copilot` comment has Copilot implement on the same pull request; Copilot code review and `@copilot` fix passes review it. The run ends `ready_for_review`, and the owner or the team merges on GitHub. Run states, phases, Needs you kinds and effect kinds here are proposed in [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), event kinds in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed), and reason codes illustrative until the API spec fixes them.
+The owner starts a run on an open GitHub issue. GitHub's Copilot cloud agent does the work on one draft pull request: it commits a plan and stops; the owner approves it in the portal or asks for changes; an `@copilot` comment has Copilot implement on the same pull request. The same PR is reviewed first by an `@copilot` mention, then, only after an explicit clean verdict, by native Copilot code review through GitHub's API. Findings from either source use `@copilot` fix passes and return to mention review. The run ends `ready_for_review`, and only an explicit owner action merges it. Run states, phases, Needs you kinds and effect kinds here are proposed in [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), event kinds in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed), and reason codes illustrative until the API spec fixes them.
 
 The factory only coordinates, as the owner within the run's limits (ADR 0011 rule 7): it assigns, comments, requests reviews and approves held workflow runs through the effect ledger, polls, emits normalized events and raises Needs you items. It calls no Copilot SDK (ADR 0010 rule 9). This spec and the run contract are enough to build `src/server/runtimes/github-managed/`.
 
@@ -12,7 +12,7 @@ The factory only coordinates, as the owner within the run's limits (ADR 0011 rul
 
 **Goals:** one run per issue on one draft pull request, from plan commit to `ready_for_review`; the same contract as the other runtimes; no write lost or made twice across restarts; every value shows its age, and unmeasured usage is never zero.
 
-**Non-goals:** Azure DevOps (`PLATFORM_UNSUPPORTED`); customizations from the factory (ADR 0010 rule 8: no `custom_agent`, skills, plugins or MCP; GitHub applies the repository's own); pieces and sub-issues; marking ready, approving or merging; inbound webhooks (ADR 0020); runs started by labels or schedules; transcripts.
+**Non-goals:** Azure DevOps (`PLATFORM_UNSUPPORTED`); customizations from the factory (ADR 0010 rule 8: no `custom_agent`, skills, plugins or MCP; GitHub applies the repository's own); pieces and sub-issues; automatic review approval or merge; inbound webhooks (ADR 0020); runs started by labels or schedules; transcripts.
 
 ## Platform facts this design relies on
 
@@ -135,11 +135,13 @@ The run doesn't wait for checks: passes and rounds go on while the item is open.
 
 ### Review rounds
 
-- A round starts when the `implement` pass (round 1) or the previous `fix` pass ends with new commits. A Copilot code review already covering the head (R4) serves the round; otherwise the factory reserves `request_copilot_review`, without `review_effort`.
-- `2xx` or `409`: a review is pending; wait. `422`: the round is `not_reviewed` with its reason; the run is `ready_for_review`, "not reviewed". `429`, `503`: back off from 30 s, doubling to 15 minutes, honouring `retry-after`. No review done 30 minutes after the first request: `needs_attention` (`REVIEW_UNAVAILABLE`) with **Retry review** (`retry` with target `review`). `403 ACTOR_FLAGGED`: `needs_attention` (`REVIEW_ACTOR_FLAGGED`). `INVALID_REVIEW_EFFORT` is a defect.
-- Findings are Copilot's inline comments in that review (A9). None: no fix pass; `ready_for_review`. Some: one `fix` comment with their count, the review topics and the checks already failed on that head; the factory doesn't wait for pending checks.
-- A fix pass with new commits starts the next round if one is left; after the last round's fix pass the run is `ready_for_review`, and the run page says that fix wasn't reviewed again. Without commits: `ready_for_review` with open findings.
-- If the head moves before the fix comment is sent, the new head is reviewed in the same round.
+- A round starts when the `implement` pass or the previous `fix` pass ends with new commits. The factory first posts one `@copilot` mention asking for a verdict file on the current head.
+- Only an explicit `approve` verdict with zero findings starts the native fallback. The factory reserves `request_copilot_review` under a subject containing the pull-request number and head SHA; the same head is requested at most once. A moved head is discarded and starts with mention review again.
+- `201`: observe the returned pending review. `409`: do not request again; observe the existing pending review. `422`, unsupported eligibility/quota responses, `403`, unavailable results and other terminal API errors record `Copilot API review: skipped (<reason>)`, then resume the existing checks and readiness policy. `429` and `503` defer using provider backoff; the next poll is capped by the remaining 30-minute fallback deadline.
+- A completed native review maps its inline comments (A9) into the existing findings model. Zero findings resumes the normal checks path. Findings become the round's verdict and one fix comment carries their normalized text together with review topics and already-failed checks.
+- The mention review and native fallback share `runLimits.maxReviewRounds` (2 fix rounds). A fix consumes one round and, after the implementer moves the head, the next round starts with mention review again. With no round left, the piece becomes ready with open findings or failed checks as today; it never silently starts another loop.
+- The native fallback times out 30 minutes after its first request. It then records a warning and continues to existing merge readiness; it does not put the run in `needs_attention` or merge automatically. An uncertain request remains in the effect ledger and is reconciled; after the deadline it fails open.
+- Pending checks keep their existing bounded wait. The factory requests the API fallback as soon as the mention verdict is clean, without waiting for checks, but a failed check can still trigger the existing fix pass after the API review settles.
 
 ### Steer, questions and stop
 
@@ -149,7 +151,7 @@ The run doesn't wait for checks: passes and rounds go on while the item is open.
 
 ### Ready and usage
 
-In `ready_for_review` the pull request is still a draft; the run page says "Mark it ready and merge on GitHub" and, where approving reviews are required, that someone other than the owner must approve (F7). A merge at any time completes the run; closed unmerged before `ready_for_review`, `needs_attention` (`PULL_CLOSED`) until reopened or stopped; closed after it, `completed`. Usage is each session's `sessions[].usage` (R1), credits and premium requests apart; the run total sums measured sessions and counts the others; review rounds show "not measured" (A11).
+Completing review attempts to mark the pull request ready through the effect ledger. A refused mark-ready operation records a visible warning and the run still reaches `ready_for_review`, leaving the pull request draft for the owner. The run page offers an explicit **Merge pull request** action (ADR 0026); only that owner click may mark a still-draft pull request ready and merge it through the effect ledger, bound to the expected head SHA. Where approving reviews are required, the page says that someone other than the owner must approve (F7). A merge at any time completes the run; closed unmerged before `ready_for_review`, `needs_attention` (`PULL_CLOSED`) until reopened or stopped; closed after it, `completed`. Usage is each session's `sessions[].usage` (R1), credits and premium requests apart; the run total sums measured sessions and counts the others; review rounds show "not measured" (A11).
 
 ### Prompts and comments
 
@@ -191,8 +193,8 @@ Each ends with `<!-- software-factory run=<run-id> effect=<effect-id> -->`; only
 | Plan or revise pass ends with a plan commit | `awaiting_approval` | `session.ended`, `session.usage`, `plan.ready` |
 | Approve; request changes; reject | `working` (phase `implement`); `planning`; `rejected` | `plan.decided`, `run.state_changed`, then `run.phase_changed` or `pr.state_changed` |
 | Implement pass ends with new commits | `working`, phase `review` | `session.ended`, `run.phase_changed` |
-| Review requested; observed; fix comment confirmed | unchanged | `review.requested`; `review.completed`; `fix.requested` |
-| No findings, last fix pass, or review skipped | `ready_for_review` | `run.state_changed` |
+| Mention review clean; native review requested/observed; fix comment confirmed | unchanged | `review.requested`; `review.completed`; `fix.requested` |
+| Native review clean or skipped, or the round limit is exhausted | follows the existing checks/readiness policy | `run.state_changed` when readiness changes |
 | `failed`, `timed_out`, or `cancelled` without a Stop | `needs_attention` | `session.ended`, `run.state_changed` |
 | Task terminal after a Stop | `stopped` | `session.ended`, `run.state_changed` |
 | Head moved; checks changed | unchanged | `pr.head_changed`; `pr.checks_changed` |
@@ -223,12 +225,12 @@ The adapter never writes directly: it asks the run engine to reserve an effect, 
 | `assign_copilot` | `issue:<n>:attempt:<k>` | Copilot assigned, and a task the owner created since | Read both; assign again only if a complete listing shows neither |
 | `unassign_copilot` | `issue:<n>:attempt:<k>` | Copilot no longer assigned | Read the assignees |
 | `post_comment` | `<purpose>:<ordinal>`, e.g. `fix:1`, `steer:<request-id>` | The returned comment id | Find the marker among the owner's comments since the reservation |
-| `request_copilot_review` | `round:<r>:<head-sha>` | `2xx` or `409` | Request again: `409` or a review of that head confirms |
+| `request_copilot_review` | `copilot-review:<pull-number>:<head-sha>` | `201` or `409`, then a review of that head | Observe the pending/completed review for that head; never post a second review for the same SHA |
 | `approve_workflow_run` | `workflow-run:<id>:<head-sha>` | No longer held | Re-read; approve only if still held on that head |
 | `close_pull_request` | `pull:<number>` | Reads closed | Read it |
 | `cancel_agent_task` | `task:<id>` | Reads terminal | Read it |
 
-An effect proven absent after 3 attempts fails with `PROVIDER_ERROR` (R78): `needs_attention`. One that can't be settled: `needs_recovery`.
+An ordinary effect proven absent after 3 attempts fails with `PROVIDER_ERROR` (R78): `needs_attention`. A native Copilot review request is deadline-bounded and fails open after 30 minutes with a safe warning. One that otherwise can't be settled: `needs_recovery`.
 
 ### What PR #22's code keeps
 
@@ -274,7 +276,7 @@ Run reasons and notices added: `PLAN_MISSING`, `PLAN_UNCHANGED` and `PULL_CLOSED
 | Assignment refused (for example the model) | `needs_attention` (`ASSIGNMENT_REFUSED`) | Retry with GitHub's default model |
 | A pass `failed`, `timed_out`, was cancelled on GitHub, or left no plan | `needs_attention` | Retry: unassign and assign again before a pull request exists (same revision), else a `retry` comment |
 | No task 10 minutes after a pass | `needs_attention` | Retry posts the pass again, new subject |
-| Review unavailable, or `ACTOR_FLAGGED` | `needs_attention` | Retry review |
+| Native review unavailable, timed out or refused | unchanged; visible skipped warning | Continue through existing checks and readiness policy |
 | Closed unmerged early, from a fork, or a second pull request | `needs_attention` | Reopen on GitHub, or Stop |
 | `401`, lost access, another account | `needs_auth` | Sign in to GitHub again; resumes on evidence (R52) |
 | An unsettled effect | `needs_recovery` | Recheck |
@@ -329,13 +331,13 @@ Each runs from a development build on a disposable repository and keeps a receip
 4. Each change request posts one `revise`; at the limit only Approve and Reject remain. Reject posts one comment, closes once and unassigns Copilot.
 5. A restart between reserving and confirming any effect neither repeats nor loses it (one fault test per kind).
 6. A held run without workflow changes is approved once; a workflow or setup-steps change, a moved head, an incomplete file list or `waiting` approves nothing.
-7. Review responses follow the rules (`409`, `422`, `429`, `503`, `403 ACTOR_FLAGGED`); no findings, no fix pass; after round 2's fix pass, `ready_for_review`.
+7. Mention review runs first; only its explicit clean verdict requests native review for that head. Native response and timeout paths are bounded and fail open with a visible warning; findings use the fix path, and after round 2's fix pass the existing readiness outcome holds.
 8. Every comment has one live mention, the leading `@copilot `, and a marker; owner text with `@someone`, `<!--` or `&#64;` arrives inert.
 9. `waiting_for_user` raises one `question` with the task's link; an answer posts one comment.
 10. After Stop, no comment, approval or review request goes out, even from a running tick; `stopped` once no task is active.
 11. Never two polls at once per run; the cadence and rate-limit waits hold; incomplete listings never prove absence.
 12. A session without usage shows "unmeasured", and the run total counts it.
-13. The factory never marks the pull request ready, approves it or merges it.
+13. The factory attempts to mark the completed pull request ready automatically and warns if refused; it never merges without the owner's explicit **Merge pull request** action (ADR 0026).
 14. The adapter passes the runtime contract spec's shared contract tests.
 
 ## Left to the builder

@@ -32,6 +32,7 @@ const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   title: `Issue ${issue}`, issueUrl: `https://github.com/org/catalog-api/issues/${issue}`, workMode: 'github_managed',
   planner: { model: 'claude-sonnet-5', reasoningEffort: 'medium' }, implementer: { model: 'gpt-5', reasoningEffort: null },
   reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
+  merger: { model: 'gpt-5', reasoningEffort: null },
   ...patch,
 });
 
@@ -86,14 +87,45 @@ it('computes run stages and pull statuses across lifecycle states', () => {
   expect(runStage({ state: 'working' }, [{ state: 'implementing' }])).toBe('build');
   expect(runStage({ state: 'working' }, [{ state: 'in_review' }])).toBe('review');
   expect(runStage({ state: 'ready_for_review' }, [])).toBe('merge');
+  expect(runStage({ state: 'resolving_conflicts' }, [])).toBe('resolve_conflicts');
   expect(runStage({ state: 'waiting_for_merge' }, [])).toBe('merge');
   expect(runStage({ state: 'needs_attention' }, [])).toBe('held');
   expect(runStage({ state: 'completed' }, [])).toBe('done');
 
-  expect(runPullStatus({ state: 'completed', attentionCode: null })).toBe('merged');
-  expect(runPullStatus({ state: 'needs_attention', attentionCode: 'PULL_CLOSED' })).toBe('closed');
-  expect(runPullStatus({ state: 'ready_for_review', attentionCode: null })).toBe('ready');
-  expect(runPullStatus({ state: 'working', attentionCode: null })).toBe('draft');
+  expect(runPullStatus({ state: 'completed', attentionCode: null, pull: null })).toBe('merged');
+  expect(runPullStatus({ state: 'needs_attention', attentionCode: 'PULL_CLOSED', pull: null })).toBe('closed');
+  expect(runPullStatus({
+    state: 'ready_for_review', attentionCode: null,
+    pull: { number: 9, url: 'https://github.com/org/repo/pull/9', headSha: 'head', draft: true },
+  })).toBe('draft');
+  expect(runPullStatus({
+    state: 'ready_for_review', attentionCode: null,
+    pull: { number: 9, url: 'https://github.com/org/repo/pull/9', headSha: 'head', draft: false },
+  })).toBe('ready');
+  expect(runPullStatus({ state: 'working', attentionCode: null, pull: null })).toBe('draft');
+});
+
+it('distinguishes configured, provider-reported and historical resolver attribution', () => {
+  const { store, reads } = fixture();
+  const runId = store.createRun(newRun(42, { merger: { model: 'claude-sonnet-4', reasoningEffort: null } }));
+  const session = store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'claude-sonnet-4',
+    modelSource: 'configured', reasoningEffort: null, sessionId: 'resolver-task', headSha: null, pendingTurnId: null,
+  });
+  store.updateSession(session.id, { observedAt: baseTime, usageSource: 'tasks_api', usage: { aiCredits: 1, premiumRequests: null } });
+  const models = () => reads.overview(alice, { days: '7' }).summary.models;
+  expect(models()).toMatchObject([{ model: 'claude-sonnet-4', role: 'resolver', source: 'configured', credits: 1 }]);
+  store.updateSession(session.id, { model: 'gpt-5', modelSource: 'provider' });
+  expect(models()).toMatchObject([{ model: 'gpt-5', role: 'resolver', source: 'provider', credits: 1 }]);
+  store.updateSession(session.id, { active: false });
+  const historical = store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'legacy',
+    reasoningEffort: null, sessionId: 'historical-task', headSha: null, pendingTurnId: null,
+  });
+  store.updateSession(historical.id, { observedAt: baseTime });
+  expect(models()).toContainEqual({
+    model: 'legacy', role: 'resolver', source: 'unknown', credits: null, sessions: 1, unmeasuredSessions: 1,
+  });
 });
 
 it('builds a full cross-repository overview with pending items, daily credits, models, and friction', () => {
@@ -196,6 +228,23 @@ it('builds a full cross-repository overview with pending items, daily credits, m
   expect(emptyRepoScope.summary.models).toEqual([]);
 });
 
+it('projects conflict-stage state separately from merge readiness', () => {
+  const { clock, store, reads } = fixture();
+  const runId = store.createRun(newRun(104));
+  clock.now += 1_000;
+  store.setPull(runId, { number: 35, url: 'https://github.com/org/catalog-api/pull/35', headSha: 'head-1' });
+  store.transition(runId, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, { outcome: 'running', attempts: 2, expectedBaseSha: 'base-1' });
+
+  const row = reads.overview(alice, {}).runs.find(({ runId: id }) => id === runId);
+  expect(row).toMatchObject({
+    stage: 'resolve_conflicts',
+    conflictStage: { outcome: 'running', attempts: 2, maxAttempts: 3, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1' },
+  });
+  expect(row?.pendingItems.map(({ type }) => type)).not.toContain('merge_ready');
+});
+
 it('derives every pending item variant cleanly and sorts decisions before actions', () => {
   const { store } = fixture();
   const make = (issue: number) => store.createRun(newRun(issue));
@@ -235,6 +284,17 @@ it('derives every pending item variant cleanly and sorts decisions before action
   store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_CLOSED' });
   expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'pull_closed']]);
 
+  store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([
+    expect.objectContaining({ type: 'recheck', pieceId: null, actionLabel: 'Recheck' }),
+  ]);
+  store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_HEAD_INVALID' });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([]);
+  store.setPull(r2, { number: 33, url: 'https://github.com/org/catalog-api/pull/33', headSha: 'abc' });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([
+    expect.objectContaining({ type: 'recheck', pieceId: null, actionLabel: 'Recheck' }),
+  ]);
+
   store.transition(r2, ['needs_attention'], 'needs_recovery', { attentionCode: 'EFFECT_UNCERTAIN', attentionNote: 'Mention unconfirmed' });
   expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'recheck']]);
 
@@ -254,6 +314,10 @@ it('derives every pending item variant cleanly and sorts decisions before action
       actionLabel: 'Review & merge', externalUrl: null,
     }),
   ]);
+  store.startConflictStage(r3, 'abc');
+  store.updateConflictStage(r3, { outcome: 'running', attempts: 1, expectedBaseSha: 'base' });
+  store.transition(r3, ['ready_for_review'], 'resolving_conflicts');
+  expect(runPendingItems(store.run(r3)!, [], [], [])).toEqual([]);
 
   store.transition(r2, ['needs_auth'], 'stopping');
   expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([]);
