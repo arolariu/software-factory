@@ -979,10 +979,19 @@ it('blocks merge on a newly added frontend label and automatically rechecks corr
   expect(pull.draft).toBe(true);
   expect(ports.calls).not.toContain('github.mergePull');
 
+  store.schedule(run.id, clock.now + pollMs.parked);
+  clock.now += pollMs.parked - 1;
+  await engine.runNext();
+  expect(store.run(run.id)?.attentionCode).toBe('VISUAL_EVIDENCE_INVALID');
+  clock.now += 1;
+  await engine.runNext();
+  expect(store.run(run.id)?.attentionCode).toBe('VISUAL_EVIDENCE_INVALID');
+  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + pollMs.parked);
+
   pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
     '![After: new view](https://example.test/new.png)';
   clock.now += pollMs.parked;
-  await engine.refreshRun(run.id);
+  await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
 });
 
