@@ -105,6 +105,11 @@ it('skips a clean pull request and reaches merge without changing its head', asy
     expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
     pull.files = [{ path: 'assets/logo.svg', previousPath: null }];
     expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.files = [{ path: 'src/client/navigation.ts', previousPath: null }];
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.files = [{ path: 'src/server/templates/invoice.html', previousPath: null },
+      { path: 'fixtures/processing.svg', previousPath: null }];
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
     pull.complete = false;
     expect(await visualEvidenceProblem(ctx(), pull)).toContain('changed files');
   });

@@ -104,6 +104,9 @@ correct the PR or labels on GitHub and use Recheck. The worker also polls and
 revalidates automatically, resuming the existing review or conflict-validation
 path when the evidence is valid. Merge checks the evidence again; a completed
 check is not cached across label, description or file changes.
+The factory-managed planner receives the live issue labels as untrusted context.
+File classification includes client-side JavaScript and TypeScript paths while
+excluding server and fixture paths from the UI-file signal.
 For a piece with its own issue, its labels and changed files determine its
 classification rather than applying the parent label to an unrelated piece.
 

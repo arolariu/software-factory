@@ -36,9 +36,10 @@ function changesUi(path: string): boolean {
   const name = path.toLowerCase();
   if (/(^|\/)(?:test|tests|__tests__|docs|documentation)\//.test(name) ||
     /\.(?:test|spec)\.[^.]+$/.test(name)) return false;
+  if (/(^|\/)(?:server|backend|fixtures?)\//.test(name)) return false;
   return /\.(?:svelte|vue|jsx|tsx|css|scss|sass|less|html|svg)$/.test(name) ||
     /(^|\/)(?:app|application)\.[cm]?jsx?$/.test(name) ||
-    /(^|\/)(?:web|ui|frontend|components|pages|views)\//.test(name) && /\.[cm]?[jt]s$/.test(name);
+    /(^|\/)(?:web|ui|frontend|client|components|pages|views)\//.test(name) && /\.[cm]?[jt]s$/.test(name);
 }
 
 // Provider text is read for validation only; only the policy's fixed messages enter run activity.

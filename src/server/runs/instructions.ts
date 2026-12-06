@@ -205,7 +205,7 @@ export function fenceUntrusted(source: string, text: string): string {
 }
 
 export function plannerPrompt(input: {
-  repository: string; issue: { number: number; title: string; body: string }; requesterComments: string[];
+  repository: string; issue: { number: number; title: string; body: string; labels?: string[] }; requesterComments: string[];
   customInstructions?: string | null;
 }): string {
   const { repository, issue, requesterComments, customInstructions } = input;
@@ -220,6 +220,7 @@ export function plannerPrompt(input: {
     `For example:\n\n${exampleSummary}\n\n${jsonBlock(examplePlan)}`,
     `Issue #${issue.number} title:\n${fenceUntrusted('issue-title', issue.title)}`,
     `Issue body:\n${fenceUntrusted('issue-body', clip(issue.body, 20_000))}`,
+    ...(issue.labels?.length ? [`Issue labels:\n${fenceUntrusted('issue-labels', clip(JSON.stringify(issue.labels), 4_000))}`] : []),
     ...comments,
     ...ownerGuidance(customInstructions),
     `Reply as the rules describe: a readable summary, then the plan as the last ${fence}json block.`,
