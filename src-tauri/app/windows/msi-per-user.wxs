@@ -50,6 +50,10 @@
 
         <Media Id="1" Cabinet="app.cab" EmbedCab="yes" />
 
+        <!-- Force Windows Installer to register and remove a true per-user product. -->
+        <Property Id="ALLUSERS" Value="2" Secure="yes" />
+        <Property Id="MSIINSTALLPERUSER" Value="1" Secure="yes" />
+
         {{#if banner_path}}
         <WixVariable Id="WixUIBannerBmp" Value="{{banner_path}}" />
         {{/if}}

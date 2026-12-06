@@ -397,7 +397,7 @@ IFS='|' read -r \
   fail 'Package build evidence is missing the MSI ProductCode'
 [[ $msi_package_code =~ ^\{[0-9A-F-]+\}$ ]] ||
   fail 'Package build evidence is missing the MSI PackageCode'
-[[ $msi_upgrade_code =~ ^\{[0-9A-F-]+\}$ ]] ||
+[[ $msi_upgrade_code =~ ^\{?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-5[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}\}?$ ]] ||
   fail 'Package build evidence is missing the MSI upgrade identity'
 
 prior_sha256=

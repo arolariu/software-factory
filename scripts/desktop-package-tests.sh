@@ -631,6 +631,12 @@ grep -Fq 'Id="__FACTORY_PRODUCT_CODE__"' \
 grep -Fq 'Id="__FACTORY_PACKAGE_CODE__"' \
   src-tauri/app/windows/msi-per-user.wxs ||
   fail 'WiX template does not use the deterministic package-code placeholder'
+grep -Fq '<Property Id="ALLUSERS" Value="2" Secure="yes" />' \
+  src-tauri/app/windows/msi-per-user.wxs ||
+  fail 'WiX template does not select per-user registration'
+grep -Fq '<Property Id="MSIINSTALLPERUSER" Value="1" Secure="yes" />' \
+  src-tauri/app/windows/msi-per-user.wxs ||
+  fail 'WiX template does not force per-user MSI installation'
 grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not derive the MSI product code'
 grep -Fq 'msi-upgrade-code --mode' scripts/package-desktop-sidecar.sh ||
