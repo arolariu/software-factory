@@ -128,8 +128,10 @@ export function parseDraftResponse(
     return null;
   }
   if (!Value.Check(rawDraftSchema, parsed)) return null;
-  const title = neutralizeGitHubText(parsed.title.trim()).slice(0, 256).trim();
-  const body = neutralizeGitHubText(parsed.body.trim()).slice(0, 20_000).trim();
+  const rawTitle = parsed.title.trim().slice(0, 256).trim();
+  const rawBody = parsed.body.trim().slice(0, 20_000).trim();
+  const title = rawTitle;
+  const body = rawBody;
   if (!title || !body) return null;
   const canonicalByLower = allowedLabels
     ? new Map(allowedLabels.map((name) => [name.trim().toLowerCase(), name.trim()] as const).filter(([k]) => k.length > 0))
@@ -147,7 +149,12 @@ export function parseDraftResponse(
     if (labels.length >= 10) break;
   }
   const draft = { title, body, labels };
-  return visualEvidenceProblems(draft, requireVisualEvidence).length === 0 ? draft : null;
+  if (visualEvidenceProblems(draft, requireVisualEvidence).length > 0) return null;
+  return {
+    title: neutralizeGitHubText(title),
+    body: neutralizeGitHubText(body),
+    labels,
+  };
 }
 
 export function visualEvidenceProblems(

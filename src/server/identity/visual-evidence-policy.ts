@@ -164,6 +164,7 @@ function cleanText(text: string): string {
     ['uacute', 'ú'], ['ugrave', 'ù'], ['ucirc', 'û'], ['uuml', 'ü'], ['ntilde', 'ñ'], ['szlig', 'ß'],
   ]);
   return text
+    .replace(/&\u200b(?=#|[a-z][\da-z]*;?)/gi, '&')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&#(?:x[\da-f]+|\d+);?/gi, (entity) => {
       const hex = /^&#x/i.test(entity);

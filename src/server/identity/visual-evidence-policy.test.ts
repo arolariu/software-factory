@@ -286,6 +286,17 @@ it('requires a capture instruction for each draft placeholder', () => {
     '![After: updated caf&eacute;](after.png)',
   ].join('\n'), 'completion');
   expect(visibleEntity.problems).not.toContainEqual(expect.objectContaining({ code: 'MISSING_DESCRIPTION' }));
+
+  const neutralizedInvisible = validateVisualEvidence([
+    '## Before and after',
+    '![Before: &\u200bnbsp;](BEFORE_SCREENSHOT_URL)',
+    '&\u200bnbsp;',
+    '![After: &\u200b#32;](AFTER_SCREENSHOT_URL)',
+    '&\u200b#32;',
+  ].join('\n'), 'draft');
+  expect(neutralizedInvisible.problems.map(({ code }) => code)).toEqual(expect.arrayContaining([
+    'MISSING_DESCRIPTION', 'MISSING_CAPTURE_INSTRUCTION',
+  ]));
 });
 
 it.each([

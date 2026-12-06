@@ -141,6 +141,23 @@ it('rejects an uncorrected frontend draft with the precise visual evidence probl
   expect(sendAndWait.mock.calls[1]?.[0].prompt).toContain('BEFORE_SCREENSHOT_URL for Before');
 });
 
+it('validates entity-only visual text before neutralization', () => {
+  const invalid = JSON.stringify({
+    title: 'Add dark mode',
+    body: [
+      '## Before and after',
+      '![Before: &nbsp;](BEFORE_SCREENSHOT_URL)',
+      '&nbsp;',
+      '![After: &#32;](AFTER_SCREENSHOT_URL)',
+      '&#32;',
+    ].join('\n'),
+    labels: ['frontend'],
+  });
+
+  expect(parseDraftResponse(invalid)).toBeNull();
+  expect(parseDraftResponse(invalid, undefined, true)).toBeNull();
+});
+
 it('runs an offline tool-less Copilot session with one correction retry and disconnects cleanly', async () => {
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
     .mockResolvedValueOnce({ data: { content: 'Sure! Here is a title without JSON.' } })
