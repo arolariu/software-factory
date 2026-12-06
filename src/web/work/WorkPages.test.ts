@@ -1,7 +1,7 @@
 import { mount, tick, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cdp, page } from 'vitest/browser';
+import { cdp, page, userEvent } from 'vitest/browser';
 import { shellContext } from '../shell/context.js';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
@@ -819,6 +819,55 @@ it('rejects malformed successful draft responses without partially replacing the
     expect(target.querySelector('progress')).toBeNull();
     expect(target.querySelector('[data-testid="draft-loading-title"]')).toBeNull();
   }
+});
+
+it('prevents activating obscured Preview links while drafting and restores them on failure', async () => {
+  let resolveDraft!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { resolveDraft = resolve; });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByLabelText('Description (Markdown)').fill('[Reference](https://example.com/)');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const link = page.getByRole('link', { name: 'Reference' }).element() as HTMLAnchorElement;
+  let activations = 0;
+  link.addEventListener('click', (event) => { event.preventDefault(); activations++; });
+  const clickLinkPosition = async () => {
+    link.scrollIntoView();
+    const rect = link.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    await cdp().send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await cdp().send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  };
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await vi.waitFor(() => expect(resolveDraft).toBeDefined());
+  expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(true);
+  await clickLinkPosition();
+  link.focus();
+  expect(document.activeElement).not.toBe(link);
+  (page.getByRole('button', { name: 'Preview', exact: true }).element() as HTMLButtonElement).focus();
+  await userEvent.tab();
+  await userEvent.keyboard('{Enter}');
+  expect(activations).toBe(0);
+
+  resolveDraft(new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not enhance the work item with AI. Your draft was left unchanged.');
+  expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(false);
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  await clickLinkPosition();
+  expect(activations).toBe(1);
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('[Reference](https://example.com/)');
 });
 
 it('preserves an enhanced draft and undo on failure, and resets loading stages on retry and unmount', async () => {

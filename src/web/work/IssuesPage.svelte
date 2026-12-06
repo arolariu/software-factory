@@ -498,7 +498,7 @@
             </div>
             <div class="draft-field">
               {#if bodyPreview}
-                <div class="composer-preview">
+                <div class="composer-preview" inert={aiBusy}>
                   {#if newBody.trim()}
                     <MarkdownPreview markdown={newBody} />
                   {:else}
