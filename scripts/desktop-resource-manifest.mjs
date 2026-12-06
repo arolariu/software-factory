@@ -1330,7 +1330,7 @@ function scanSecrets(root, tree) {
         if (!escaped && character === quote) {
           const end = index + 1;
           if (
-            /^[ \t]*(?:===|!==|==|!=|\?\?|\?\.|\?|&&|\|\||[+*/%.-])/.test(
+            /^[ \t]*(?:===|!==|==|!=|\?\?|\?\.|\?|&&|\|\||[+*/%-]|\.(?:[A-Za-z_$]|\[))/.test(
               text.slice(end),
             )
           ) {
@@ -1359,7 +1359,7 @@ function scanSecrets(root, tree) {
       const shellEnd = text.indexOf('}', start + 2);
       if (shellEnd !== -1) {
         if (
-          /^[ \t]*(?:===|!==|==|!=|\?\?|\?\.|\?|&&|\|\||[+*/%.-])/.test(
+          /^[ \t]*(?:===|!==|==|!=|\?\?|\?\.|\?|&&|\|\||[+*/%-]|\.(?:[A-Za-z_$]|\[))/.test(
             text.slice(shellEnd + 1),
           )
         ) {
@@ -1402,7 +1402,7 @@ function scanSecrets(root, tree) {
         } else if (character === ')' && --depth === 0) {
           const end = index + 1;
           if (
-            /^[ \t]*(?:===|!==|==|!=|\?\?|\?\.|\?|&&|\|\||[+*/%.-])/.test(
+            /^[ \t]*(?:===|!==|==|!=|\?\?|\?\.|\?|&&|\|\||[+*/%-]|\.(?:[A-Za-z_$]|\[))/.test(
               text.slice(end),
             )
           ) {
@@ -1820,6 +1820,21 @@ function scanSecrets(root, tree) {
       value,
     )
   );
+  const isJSDocCredentialDescription = (
+    text,
+    index,
+    separator,
+    value,
+    quoted,
+  ) => {
+    const commentOpen = text.lastIndexOf('/**', index);
+    const commentClose = text.lastIndexOf('*/', index);
+    const phrase = stripCredentialQuotes(value).trim();
+    return separator === ':'
+      && !quoted
+      && commentOpen > commentClose
+      && /^the\s+[a-z]+(?:\s+[a-z]+){4,}/i.test(phrase);
+  };
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
     const candidates = [];
@@ -2042,6 +2057,18 @@ function scanSecrets(root, tree) {
         && /^,\s*(?:line|lineno|column|location|loc|expected)\s*:/i.test(
           text.slice(assignment.end),
         )
+      ) {
+        continue;
+      }
+      if (
+        isJSDocCredentialDescription(
+          text,
+          match.index,
+          match[2],
+          assignment.value,
+          assignment.quoted,
+        )
+        && !/^["'`]/.test(text.slice(pattern.lastIndex).trimStart())
       ) {
         continue;
       }

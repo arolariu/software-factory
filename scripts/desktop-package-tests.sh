@@ -1470,6 +1470,7 @@ token-time-description-literal~metadata.md~The runtime validates the token: vali
 sqlite-token-description-literal~metadata.c~Token: A token from the input.
 parser-token-description-literal~metadata.ts~test the lexed token: return FALSE when not a match
 prose-password-literal~metadata.txt~Reports where the sandbox proxy password: the credential store directory
+quoted-jsdoc-password-literal~metadata.js~/** Reports where the sandbox proxy password: "the credential store directory". */
 full-prose-password-literal~metadata.md~Reports where the sandbox proxy password: the credential store directory and the entry identifier within it. Both are derived from configuration.
 short-literal-dynamic-shape~dynamic.txt~token=a1
 shell-default-literal~fallback.txt~token="${TOKEN:-abc}"
@@ -1542,6 +1543,7 @@ credential-enum-member~dynamic.js~const AUTHENTICATION = { NONE: 0, USERNAME_PAS
 credential-k-enum-member~dynamic.js~const URL_CONTEXT = { kProtocol: 4, kPassword: 5, kPathname: 6 };
 parser-token-constant~dynamic.js~const TOKEN = 1;
 generated-argon2-converter~dynamic.js~const converters = { Argon2Params: { associatedData: 'BufferSource', secretValue: 'BufferSource' } };
+jsdoc-credential-description~dynamic.js~/** Reports where the sandbox keeps its password: the credential store directory and entry identifier. */
 buffer-dynamic-expression~dynamic.js~const private_key = Buffer.from(privateKey);
 secret-metadata-name~dynamic.js~const selectSecret = 'SELECT secret FROM records';
 token-metadata-name~dynamic.js~const selectToken = 'SELECT token FROM records';
