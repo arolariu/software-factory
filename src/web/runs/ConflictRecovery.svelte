@@ -56,7 +56,7 @@
           <li>
             <strong>{`Attempt ${attempt.attempt} · ${attempt.trigger === 'owner' ? 'Owner re-launch' : 'Automatic'} · ${attempt.outcome ?? attempt.state}`}</strong>
             <p>{`Merger model: ${attempt.mergerModel}`}{#if attempt.observedModel}{` · Observed model: ${attempt.observedModel}`}{/if}</p>
-            {#if attempt.guidance}<p class="guidance">Instructions: {attempt.guidance}</p>{/if}
+            {#if attempt.guidance}<p class="guidance">{`Instructions: ${attempt.guidance}`}</p>{/if}
             {#if attempt.problemNote}<p>{attempt.problemNote}</p>{:else if attempt.problemCode}<p>{attempt.problemCode}</p>{/if}
           </li>
         {/each}

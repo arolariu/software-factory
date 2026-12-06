@@ -583,6 +583,7 @@ it('closes the narrow-window rail across the 768px breakpoint and restores focus
   await page.viewport(768, 720);
   await expect.element(menu).toHaveAttribute('aria-expanded', 'false');
   await page.viewport(700, 720);
+  await expect.poll(() => matchMedia('(min-width: 768px)').matches).toBe(false);
   await expect.element(overview).not.toBeVisible();
 });
 

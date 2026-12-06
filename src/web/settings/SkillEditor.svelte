@@ -33,11 +33,11 @@
   let note = $state(openedNote);
   let previewing = $state(false);
   let description = $state('');
-  let generating = $state(false);
+  let generationController = $state<AbortController | undefined>();
+  const generating = $derived(generationController !== undefined);
   let generationStatus = $state('');
   let generationError = $state('');
   let generationFields = $state<string[]>([]);
-  let generationController: AbortController | undefined;
   let previousDraft = $state<{ skillMd: string; others: SkillFile[]; note: string } | undefined>();
   let destroyed = false;
 
@@ -71,10 +71,8 @@
   }
 
   async function generate() {
-    if (generating || saving || !description.trim()) return;
     const controller = new AbortController();
     generationController = controller;
-    generating = true;
     generationStatus = 'Generating a validated proposal…';
     generationError = '';
     generationFields = [];
@@ -95,22 +93,19 @@
         generationStatus = '';
       }
     } finally {
-      if (generationController === controller) generationController = undefined;
-      if (!destroyed) generating = false;
+      if (!destroyed) generationController = undefined;
     }
   }
 
-  function cancelGeneration() {
-    if (!generationController) return;
-    generationController.abort();
+  function cancelGeneration(controller: AbortController) {
+    controller.abort();
     generationStatus = 'Generation cancelled. Your description and draft are unchanged.';
   }
 
-  function undoGeneration() {
-    if (!previousDraft) return;
-    skillMd = previousDraft.skillMd;
-    others = previousDraft.others;
-    note = previousDraft.note;
+  function undoGeneration(draft: { skillMd: string; others: SkillFile[]; note: string }) {
+    skillMd = draft.skillMd;
+    others = draft.others;
+    note = draft.note;
     previousDraft = undefined;
     generationStatus = 'Restored the draft from before the latest AI replacement.';
     generationError = '';
@@ -132,11 +127,13 @@
       <button type="button" class="primary" disabled={saving || generating || !description.trim()} onclick={() => void generate()}>
         Generate with AI
       </button>
-      {#if generating}
-        <button type="button" onclick={cancelGeneration}>Cancel generation</button>
+      {#if generationController}
+        {@const controller = generationController}
+        <button type="button" onclick={() => cancelGeneration(controller)}>Cancel generation</button>
       {/if}
       {#if previousDraft}
-        <button type="button" disabled={saving} onclick={undoGeneration}>Undo AI replacement</button>
+        {@const draft = previousDraft}
+        <button type="button" disabled={saving} onclick={() => undoGeneration(draft)}>Undo AI replacement</button>
       {/if}
     </div>
     {#if generating}<p role="status" aria-live="polite">{generationStatus}</p>{:else if generationStatus}<p role="status">{generationStatus}</p>{/if}
