@@ -294,6 +294,45 @@ it('returns a failed owner attempt to attention without starting an automatic re
   expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
 });
 
+it.each([
+  ['reviewed head is absent', 'CONFLICT_BASE_NOT_CONTAINED'],
+  ['base commit is absent', 'CONFLICT_BASE_NOT_CONTAINED'],
+  ['checks fail', 'CONFLICT_CHECKS_FAILED'],
+  ['markers remain', 'CONFLICT_MARKERS_PRESENT'],
+] as const)('ends an owner attempt when %s without an automatic retry', async (failure, code) => {
+  const world = fixture(true);
+  const { clock, store, run, ports, pull, ctx } = world;
+  const reviewedHead = pull.headSha;
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  store.startConflictStage(run.id, reviewedHead);
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: 'Preserve the reviewed work.',
+    mergerModel: run.merger.model, expectedBaseSha: null, expectedHeadSha: reviewedHead,
+  });
+  store.resetConflictStage(run.id, reviewedHead, false);
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  const taskId = ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  const head = finishResolver(world, taskId, {
+    'src/a.ts': failure === 'markers remain' ? '<<<<<<< ours\nvalue\n=======\nother\n>>>>>>> theirs\n' : 'merged\n',
+  });
+  if (failure === 'reviewed head is absent') ports.state.ancestry.set(head, new Set(['base-main']));
+  if (failure === 'base commit is absent') ports.state.ancestry.set(head, new Set([reviewedHead]));
+  if (failure === 'checks fail') {
+    ports.state.checkRuns.set(head, [{ name: 'test', status: 'completed', conclusion: 'failure', url: null }]);
+  }
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: code });
+  expect(store.conflictAttempts(run.id)).toMatchObject([{
+    trigger: 'owner', state: 'completed', outcome: 'failed', problemCode: code,
+  }]);
+  expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
+});
+
 it('records a merged pull request as a resolved owner attempt', async () => {
   const { store, run, pull, ctx } = fixture(true);
   store.startConflictStage(run.id, pull.headSha);
