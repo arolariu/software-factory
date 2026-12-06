@@ -118,6 +118,7 @@ sequenceDiagram
   Factory->>GitHub: read live mergeability for the run PR
   alt No conflicts
     Factory-->>Portal: conflict_resolution.settled, skipped
+    Factory-->>Portal: ready_for_review
   else Mergeable false or dirty
     loop Up to 3 attempts within 30 minutes
       Note over Factory: Record pinned merger on resolver (fallback: implementer); GitHub selects the mention model
@@ -126,6 +127,7 @@ sequenceDiagram
       Factory->>GitHub: re-read head, base ancestry, changed files, markers, mergeability and checks
       alt Revalidated and checks pass
         Factory-->>Portal: conflict_resolution.settled, resolved
+        Factory-->>Portal: ready_for_review
       else Retryable refusal, ancestry, marker, or check failure with attempts remaining
         Factory-->>Portal: resolver.retry, next bounded attempt
       else Timeout, incomplete evidence, terminal approval/capability failure, or attempts exhausted
@@ -133,8 +135,22 @@ sequenceDiagram
       end
     end
   end
-  Factory-->>Portal: ready_for_review only after skipped or resolved
-  Note over Owner,Review: Conflict resolution prepares the PR. Merging remains an explicit owner action in Software Factory or on GitHub (ADR 0026).
+  opt Failed conflict stage, owner chooses re-launch
+    Owner->>Portal: Re-launch with optional instructions
+    Portal->>Factory: retry_conflicts with request id
+    Factory->>Factory: record owner attempt and pinned merger
+    Factory->>GitHub: read live PR and base
+    Factory->>Factory: reserve fresh resolver effect
+    Factory->>GitHub: distinct resolver request with fenced guidance
+    GitHub->>Agent: start fresh resolver session on the published head
+    Agent->>GitHub: preserve published commits; resolve and validate
+    alt Revalidated
+      Factory-->>Portal: ready_for_review
+    else Another failure
+      Factory-->>Portal: needs_attention, offer another owner decision
+    end
+  end
+  Note over Owner,Review: Conflict resolution prepares the PR; merging remains an explicit owner action in Software Factory or on GitHub (ADR 0026).
 ```
 
 ## Legend
@@ -155,6 +171,7 @@ Every step is planned, so no arrow is styled as planned: nothing in this flow is
 - The native fallback and remediation are part of review, not new run phases. The native request is bound to the PR and head; the fix effect and session also bind the round and review reference. Retries and restarts reconcile uncertain effects rather than launch a duplicate. Evidence excludes dismissed, resolved or detectably outdated feedback where GitHub exposes that state. Findings from either review source share the 2-fix-round limit; every successful fix starts mention review again.
 - Before actionable findings are established, the optional native review read waits at most 30 minutes, then skips with a safe warning. If established actionable feedback cannot be reread or the reread reaches that deadline, the piece blocks for review retry instead. The last head check before posting is not atomic with the GitHub comment write, so a concurrent push remains a known race.
 - When review is complete, the pull request passes through the optional conflict-resolution stage and the run becomes `ready_for_review` with the pull request still draft. Merge remains explicit and owner-controlled: the owner's merge action runs `mark_ready` first while the pull request is draft (ADR 0026).
+- The guided re-launch sequence is the [issue #76 decision](../../plans/issue-76/adr.md)'s intended contract. PR #81 has open review findings for clean-head validation, Stop liveness and portal recovery; it is not yet fully verified.
 - Stop isn't drawn: the factory prevents new effects and tracks the task to a terminal state or detaches without replacement work or a cancellation claim ([M2](m2-github-agent-task-states.md) shows the states). Missing usage remains unmeasured. The current implementation can delay stop on a rate-limited uncertain effect and lose usage observed while a task is still running.
 - Open: whether Copilot honours plan-only instructions (Spike 1), whether a task can be cancelled (Spike 3), and how a question's text is read (Spike 4), in the spec's spikes.
 

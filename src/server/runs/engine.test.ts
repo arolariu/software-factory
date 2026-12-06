@@ -1410,9 +1410,34 @@ it('expires conflict resolution locally before opening provider access', async (
   expect(store.run(run.id)).toMatchObject({
     state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
   });
+
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
   });
+});
+
+it('retires the resolver row when conflict resolution expires', async () => {
+  const { clock, store, engine, run } = fixture();
+  store.transition(run.id, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(run.id, 'head-1');
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: null, mergerModel: run.merger.model,
+    expectedBaseSha: null, expectedHeadSha: 'head-1',
+  });
+  store.updateConflictAttempt(run.id, 1, { state: 'running' });
+  const resolver = store.addSession({
+    runId: run.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: run.merger.model,
+    reasoningEffort: null, sessionId: 'resolver-1', headSha: 'head-1', pendingTurnId: 'mention:resolve-conflicts:42:1:base:head-1',
+  });
+  const deadline = clock.now + 1_000;
+  store.updateConflictStage(run.id, { deadlineAt: deadline });
+  store.schedule(run.id, deadline);
+  clock.now = deadline;
+
+  await engine.runNext();
+
+  expect(store.activeSession(run.id, 'resolver', null)).toBeUndefined();
+  expect(store.sessions(run.id).find(({ id }) => id === resolver.id)?.active).toBe(false);
 });
 
 it('wakes a resolving run no later than its copied conflict deadline after rate limiting', async () => {
@@ -1493,7 +1518,7 @@ it.each([
     expect(store.conflictStage(run.id)).toMatchObject({
       outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
     });
-    expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({ id: resolver.id, active: true });
+    expect(store.sessions(run.id).find(({ id }) => id === resolver.id)).toMatchObject({ id: resolver.id, active: false });
     expect(effects.find(run.id, 'post_comment', resolver.pendingTurnId as string)?.state).toBe('uncertain');
   },
 );

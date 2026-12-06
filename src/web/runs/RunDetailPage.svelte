@@ -2,13 +2,14 @@
   import { onMount, tick } from 'svelte';
   import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
-  import { accessProblem, problemCode, requestVersion } from '../portal-read.js';
+  import { accessProblem, PortalReadError, problemCode, requestVersion } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
   import { icons } from '../shell/icons.js';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import { agentStatus, pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
   import { plural } from '../work/scope-sync.js';
+  import ConflictRecovery from './ConflictRecovery.svelte';
   import { formatCreditsCompact, pendingFamily, type RunDetail } from './control-room-client.js';
   import { mergeReasonText, pullStatus, reasonText, workModeText } from './labels.js';
   import { createPageLoader } from './page-loader.svelte.js';
@@ -41,6 +42,8 @@
   let mergeMethod = $state<MergeMethod>('squash');
 
   let busy = $state(false);
+  let conflictRetrySnapshot = $state<RunDetail | null>(null);
+  let conflictRetryPending = $state<{ requestId: string; guidance: string; uncertain: boolean } | null>(null);
   let notice = $state('');
   let problem = $state('');
   let requestingChanges = $state(false);
@@ -135,6 +138,30 @@
   function runCommand(action: 'retry_planning' | 'recheck') {
     void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal),
       action === 'retry_planning' ? 'Retrying planning.' : 'Rechecking GitHub status.');
+  }
+
+  function retryConflicts(guidance: string, accepted: () => void) {
+    const request = conflictRetryPending ?? { requestId: crypto.randomUUID(), guidance, uncertain: false };
+    conflictRetryPending = request;
+    void send(async () => {
+      try {
+        return await runAction(runId, {
+          requestId: request.requestId, action: 'retry_conflicts', ...(request.guidance ? { guidance: request.guidance } : {}),
+        }, loader.signal);
+      } catch (error) {
+        if (!request.uncertain && error instanceof PortalReadError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+          conflictRetryPending = null;
+        } else {
+          request.uncertain = true;
+        }
+        throw error;
+      }
+    }, () => {
+      conflictRetryPending = null;
+      conflictRetrySnapshot = loader.data;
+      accepted();
+      return 'Re-launching conflict resolution.';
+    });
   }
 
   function pieceCommand(action: 'retry_piece' | 'retry_review' | 'skip_piece', piece: Piece, rawGuidance?: string) {
@@ -315,6 +342,8 @@
       {/each}
     </ol>
 
+    <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} pending={conflictRetryPending !== null} onretry={retryConflicts} />
+
     {#if pendingItems.length > 0}
       <section class="pending-stack" aria-label="What needs you">
         {#each pendingItems as item (item.id)}
@@ -465,7 +494,7 @@
               <div class="pending-body">
                 <div class="pending-meta">
                   <StatusChip status={{ family: pendingFamily(item.kind), label: item.label }} />
-                  <span class="muted">{`${item.detail} · `}</span><When at={item.since} ago />
+                  <span class="muted">{`${item.id === 'conflict-recheck' && detail.attention?.code !== 'PULL_HEAD_INVALID' && item.detail === 'Check the pull request on GitHub, then recheck.' ? 'Check the pull request on GitHub.' : item.detail} · `}</span><When at={item.since} ago />
                 </div>
                 {#if pendingCopy(item, detail.attention?.note ?? null) !== item.detail}
                   <p class="pending-copy">{pendingCopy(item, detail.attention?.note ?? null)}</p>
@@ -479,7 +508,7 @@
                   </a>
                 {:else if item.type === 'retry_planning' && detail.actions.retryPlanning.available}
                   <button type="button" onclick={() => runCommand('retry_planning')} disabled={busy}>Retry planning</button>
-                {:else if item.type === 'recheck' && detail.actions.recheck.available}
+                {:else if item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
                   <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                 {:else if item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}

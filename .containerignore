@@ -65,6 +65,7 @@ src/server/persistence/**
 !src/server/persistence/20261205230000-runs-merger-model.sql
 !src/server/persistence/20261206010000-runs-model-source.sql
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
+!src/server/persistence/20261206085000-runs-conflict-attempts.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -389,6 +390,7 @@ src/web/runs/**
 !src/web/runs/RunLaunch.svelte
 !src/web/runs/RunLaunch.test.ts
 !src/web/runs/RunView.svelte
+!src/web/runs/ConflictRecovery.svelte
 !src/web/runs/RunView.test.ts
 !src/web/runs/ActiveRuns.svelte
 !src/web/runs/ActiveRuns.test.ts

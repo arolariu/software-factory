@@ -115,6 +115,13 @@ const conflictStage = object({
   attempts: count, maxAttempts: count, expectedBaseSha: nullable(nonempty), expectedHeadSha: nonempty,
   startedAt: at, deadlineAt: at, problemCode: nullable(reasonCode),
 });
+const conflictAttempt = object({
+  attempt: Type.Integer({ minimum: 1 }), trigger: names('automatic', 'owner'),
+  guidance: nullable(Type.String({ maxLength: 4_000 })),
+  mergerModel: modelName, observedModel: nullable(modelName), expectedBaseSha: nullable(nonempty), expectedHeadSha: nonempty,
+  state: names('requested', 'running', 'completed'), outcome: nullable(names('resolved', 'failed')),
+  problemCode: nullable(reasonCode), problemNote: nullable(Type.String({ maxLength: 4_000 })), createdAt: at, updatedAt: at,
+});
 const checkState = names('awaiting_approval', 'none', 'pending', 'passed', 'failed');
 const pullState = names('draft', 'ready', 'merged', 'closed');
 const runUsage = object({ aiCredits: nullable(credits), premiumRequests: nullable(credits), unmeasuredSessions: count });
@@ -395,6 +402,7 @@ export const ApiSchemas = {
   }),
   runDetail: object({
     run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
+    conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: 100 })),
     pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
     meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
     planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
@@ -439,7 +447,8 @@ export const ApiSchemas = {
     }))),
     costTotals: Type.Optional(runUsage),
     actions: object({ approve: availability, requestChanges: availability, reject: availability,
-      retryPlanning: availability, recheck: availability, merge: Type.Optional(availability), stop: availability }),
+      retryPlanning: availability, retryConflicts: Type.Optional(availability), recheck: availability,
+      merge: Type.Optional(availability), stop: availability }),
     activity: Type.Array(object({ at, kind: id, label: text, pieceId: nullable(id) })),
     observedAt: nullable(at),
   }),
@@ -451,6 +460,10 @@ export const ApiSchemas = {
   ]),
   runAction: Type.Union([
     object({ requestId: id, action: names('retry_planning', 'recheck') }),
+    object({
+      requestId: id, action: Type.Literal('retry_conflicts'),
+      guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
+    }),
     object({ requestId: id, action: Type.Literal('retry_review'), pieceId: id }),
     object({
       requestId: id, action: Type.Literal('retry_piece'), pieceId: id,

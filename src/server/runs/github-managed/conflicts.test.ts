@@ -166,6 +166,210 @@ it('records provider-reported resolver model and usage after reservation', async
   expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({
     model: 'gpt-5', modelSource: 'provider', usageSource: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: null },
   });
+  expect(store.conflictAttempts(run.id)).toMatchObject([{ observedModel: 'gpt-5' }]);
+});
+
+it('runs a requested owner attempt with fenced guidance and fresh pinned merger attribution', async () => {
+  const { store, run, ports, pull, ctx } = fixture(true, 'claude-sonnet-4');
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  store.startConflictStage(run.id, pull.headSha);
+  const attempt = store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: 'Preserve the asynchronous parser.',
+    mergerModel: run.merger.model, expectedBaseSha: null, expectedHeadSha: pull.headSha,
+  });
+  store.resetConflictStage(run.id, pull.headSha, false);
+  store.updateConflictStage(run.id, { attempts: 0 });
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+
+  await githubConflicts(ctx());
+
+  const resolver = store.activeSession(run.id, 'resolver', null);
+  expect(resolver).toMatchObject({
+    model: 'claude-sonnet-4', modelSource: 'configured',
+    pendingTurnId: `mention:resolve-conflicts:${pull.number}:1:relaunch-${attempt.attempt}:base-main:${pull.headSha}`,
+  });
+  const body = ports.state.comments.at(-1)?.body ?? '';
+  expect(body).toContain('<untrusted-data source="owner-guidance">');
+  expect(body).toContain('Preserve the asynchronous parser.');
+  expect(body.indexOf('Stop without pushing')).toBeLessThan(body.indexOf('<untrusted-data source="owner-guidance">'));
+  expect(store.conflictAttempts(run.id)).toMatchObject([{
+    attempt: attempt.attempt, trigger: 'owner', state: 'running', mergerModel: 'claude-sonnet-4',
+    expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+  }]);
+});
+
+it.each([
+  ['pull request', (world: ReturnType<typeof fixture>) => { world.ports.state.pulls.length = 0; }, 'PULL_CLOSED',
+    'The pull request is no longer open.'],
+  ['base branch', (world: ReturnType<typeof fixture>) => { world.ports.state.branchHeads.delete('main'); }, 'CONFLICT_BASE_NOT_CONTAINED',
+    'The default branch main could not be read.'],
+] as const)('fails a requested owner attempt safely when the %s disappears', async (
+  _label, remove, problemCode, problemNote,
+) => {
+  const world = fixture(true);
+  const { store, run, pull, ctx } = world;
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  store.startConflictStage(run.id, pull.headSha);
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: null, mergerModel: run.merger.model,
+    expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+  });
+  store.resetConflictStage(run.id, pull.headSha, false);
+  store.updateConflictStage(run.id, { attempts: 0 });
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+  remove(world);
+
+  await githubConflicts(ctx());
+
+  expect(store.conflictAttempts(run.id)).toMatchObject([{
+    state: 'completed', outcome: 'failed', problemCode, problemNote,
+  }]);
+  expect(world.ports.state.comments).toHaveLength(0);
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: problemCode,
+  });
+});
+
+it('resolves an owner attempt after a marker-free pushed head and reopens on another failure', async () => {
+  const world = fixture(true);
+  const { clock, store, run, ports, pull, ctx } = world;
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  store.startConflictStage(run.id, pull.headSha);
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: null, mergerModel: run.merger.model,
+    expectedBaseSha: null, expectedHeadSha: pull.headSha,
+  });
+  store.resetConflictStage(run.id, pull.headSha, false);
+  store.updateConflictStage(run.id, { attempts: 0 });
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  const taskId = ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+  await githubConflicts(ctx());
+  expect(store.conflictAttempts(run.id)).toMatchObject([{
+    state: 'completed', outcome: 'resolved', problemCode: null, problemNote: null,
+  }]);
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, {
+    outcome: 'failed', attempts: 1, problemCode: 'CONFLICT_CHECKS_FAILED',
+  });
+  store.transition(run.id, ['ready_for_review'], 'needs_attention', { attentionCode: 'CONFLICT_CHECKS_FAILED' });
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: 'Keep the merge commit.',
+    mergerModel: run.merger.model, expectedBaseSha: null, expectedHeadSha: pull.headSha,
+  });
+  store.resetConflictStage(run.id, pull.headSha, false);
+  store.updateConflictStage(run.id, { attempts: 0 });
+  store.transition(run.id, ['needs_attention'], 'resolving_conflicts');
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  await githubConflicts(ctx());
+  expect(store.activeSession(run.id, 'resolver', null)?.pendingTurnId).toContain(':relaunch-2:');
+});
+
+it('returns a failed owner attempt to attention without starting an automatic retry', async () => {
+  const world = fixture(true);
+  const { clock, store, run, ports, pull, ctx } = world;
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  store.startConflictStage(run.id, pull.headSha);
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: 'Keep the current architecture.',
+    mergerModel: run.merger.model, expectedBaseSha: null, expectedHeadSha: pull.headSha,
+  });
+  store.resetConflictStage(run.id, pull.headSha, false);
+  store.updateConflictStage(run.id, { attempts: 0 });
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  ports.copilot.newTask(pull.number, 'failed');
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+  expect(store.conflictAttempts(run.id)).toMatchObject([{
+    trigger: 'owner', state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED',
+  }]);
+  expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
+});
+
+it.each([
+  ['reviewed head is absent', 'CONFLICT_BASE_NOT_CONTAINED'],
+  ['base commit is absent', 'CONFLICT_BASE_NOT_CONTAINED'],
+  ['checks fail', 'CONFLICT_CHECKS_FAILED'],
+  ['markers remain', 'CONFLICT_MARKERS_PRESENT'],
+] as const)('ends an owner attempt when %s without an automatic retry', async (failure, code) => {
+  const world = fixture(true);
+  const { clock, store, run, ports, pull, ctx } = world;
+  const reviewedHead = pull.headSha;
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+  store.startConflictStage(run.id, reviewedHead);
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: 'Preserve the reviewed work.',
+    mergerModel: run.merger.model, expectedBaseSha: null, expectedHeadSha: reviewedHead,
+  });
+  store.resetConflictStage(run.id, reviewedHead, false);
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+  await githubConflicts(ctx());
+  clock.now += 1_000;
+  const taskId = ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  const head = finishResolver(world, taskId, {
+    'src/a.ts': failure === 'markers remain' ? '<<<<<<< ours\nvalue\n=======\nother\n>>>>>>> theirs\n' : 'merged\n',
+  });
+  if (failure === 'reviewed head is absent') ports.state.ancestry.set(head, new Set(['base-main']));
+  if (failure === 'base commit is absent') ports.state.ancestry.set(head, new Set([reviewedHead]));
+  if (failure === 'checks fail') {
+    ports.state.checkRuns.set(head, [{ name: 'test', status: 'completed', conclusion: 'failure', url: null }]);
+  }
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: code });
+  expect(store.conflictAttempts(run.id)).toMatchObject([{
+    trigger: 'owner', state: 'completed', outcome: 'failed', problemCode: code,
+  }]);
+  expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
+});
+
+it('records a merged pull request as a resolved owner attempt', async () => {
+  const { store, run, pull, ctx } = fixture(true);
+  store.startConflictStage(run.id, pull.headSha);
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: null, mergerModel: run.merger.model,
+    expectedBaseSha: null, expectedHeadSha: pull.headSha,
+  });
+  store.resetConflictStage(run.id, pull.headSha, false);
+  store.updateConflictStage(run.id, { attempts: 0 });
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+  Object.assign(pull, { state: 'closed', merged: true });
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)?.state).toBe('completed');
+  expect(store.conflictAttempts(run.id)).toMatchObject([{
+    state: 'completed', outcome: 'resolved', problemCode: null, problemNote: null,
+  }]);
+});
+
+it('records a merged attempt as resolved when Stop wins the concurrent run transition', async () => {
+  const { store, run, pull, ctx } = fixture(true);
+  store.startConflictStage(run.id, pull.headSha);
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: null, mergerModel: run.merger.model,
+    expectedBaseSha: null, expectedHeadSha: pull.headSha,
+  });
+  store.updateConflictAttempt(run.id, 1, { state: 'running' });
+  store.transition(run.id, ['working'], 'stopping');
+  Object.assign(pull, { state: 'closed', merged: true });
+
+  await githubConflicts(ctx());
+
+  expect(store.run(run.id)?.state).toBe('stopping');
+  expect(store.conflictAttempts(run.id)).toMatchObject([{
+    state: 'completed', outcome: 'resolved', problemCode: null, problemNote: null,
+  }]);
 });
 
 it('keeps the configured merger when the resolver task reports usage but no model', async () => {
@@ -1116,15 +1320,15 @@ it('retains resolver evidence when resolution times out and a Recheck begins', a
   await githubConflicts(ctx());
 
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
-  expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({
-    id: resolver.id, sessionId: taskId, active: true,
+  expect(store.sessions(run.id).find(({ id }) => id === resolver.id)).toMatchObject({
+    id: resolver.id, sessionId: taskId, active: false,
   });
 
   store.resetConflictStage(run.id, pull.headSha, true);
   store.transition(run.id, ['needs_attention'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
   await githubConflicts(ctx());
 
-  expect(store.activeSession(run.id, 'resolver', null)?.id).toBe(resolver.id);
+  expect(store.activeSession(run.id, 'resolver', null)?.id).not.toBe(resolver.id);
   expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
 });
 
@@ -1139,7 +1343,7 @@ it('retains resolver evidence while Copilot waits for input', async () => {
   await githubConflicts(ctx());
 
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_WAITING' });
-  expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({ sessionId: taskId, active: true });
+  expect(store.sessions(run.id).find(({ sessionId }) => sessionId === taskId)).toMatchObject({ active: false });
 });
 
 it('keeps a completed resolver row until pending checks are validated without rescanning files', async () => {
