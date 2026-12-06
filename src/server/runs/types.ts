@@ -101,6 +101,7 @@ export interface RoundRecord {
   danglingFixState: 'pending' | 'running' | 'finished' | null;
   danglingFixOutcome: 'no_op' | 'completed' | 'failed' | null;
   danglingFixProblemCode: string | null;
+  danglingFixStartedAt: number | null; danglingFixSubmittedAt: number | null;
 }
 export interface EffectRecord {
   id: string; runId: string; pieceId: string | null; kind: EffectKind; subject: string; state: EffectState;

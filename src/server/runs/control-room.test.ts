@@ -458,7 +458,7 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
       createdAt: baseTime, updatedAt: baseTime, apiReviewStatus: null, apiReviewHeadSha: null,
       apiReviewProviderRef: null, apiReviewRequestedAt: null, apiReviewCompletedAt: null,
       apiReviewReason: null, apiReviewFindingCount: null, danglingFixState: null,
-      danglingFixOutcome: null, danglingFixProblemCode: null,
+      danglingFixOutcome: null, danglingFixProblemCode: null, danglingFixStartedAt: null, danglingFixSubmittedAt: null,
     }],
     activity: [],
   });

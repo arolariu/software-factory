@@ -737,6 +737,7 @@ it('numbers review attempts per piece', () => {
     verdict: null, commentId: null, followUpRef: null, apiReviewStatus: null, apiReviewHeadSha: null,
     apiReviewProviderRef: null, apiReviewRequestedAt: null, apiReviewCompletedAt: null, apiReviewReason: null,
     apiReviewFindingCount: null, danglingFixState: null, danglingFixOutcome: null, danglingFixProblemCode: null,
+    danglingFixStartedAt: null, danglingFixSubmittedAt: null,
     createdAt: 1_000, updatedAt: 1_000,
   });
 

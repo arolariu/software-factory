@@ -4,7 +4,7 @@ import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
-import { copilotReviewSubject, createEffectsRunner, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
+import { copilotReviewSubject, createEffectsRunner, danglingReviewWaitMs, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
 import { createFakePorts, seedRun, type FakePull } from './fake-ports.js';
 import { createGitHubPort } from './github/github-port.js';
 import { createGitHubRest } from './github/rest.js';
@@ -72,6 +72,23 @@ function fixture(mode: WorkMode = 'factory_managed') {
   const find = (kind: EffectKind, subject: string) => effects.find(run.id, kind, subject);
   return { clock, effects, ports, run, runner, ctx, store, find, createIssue, uncertain, settleLater, filePieces };
 }
+
+it('bounds rate-limited dangling comment reconciliation and abandons it without retrying', async () => {
+  const { ctx, runner, ports, effects, run, clock, store } = fixture('github_managed');
+  store.createPieces(run.id, plan);
+  store.setPull(run.id, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  ctx.run = store.run(run.id)!;
+  const subject = 'mention:dangling:p1:1';
+  const effect = effects.reserve({ runId: run.id, pieceId: 'p1', kind: 'post_comment', subject, generation: 1 });
+  effects.begin(effect.id);
+  effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  vi.spyOn(ports.github, 'findCommentByMarker').mockRejectedValue(new ApiFailure('RATE_LIMITED', 3_600));
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 1_790 });
+  clock.now += danglingReviewWaitMs - reconcileDelayMs;
+  await expect(runner.settle(ctx)).resolves.toEqual([]);
+  expect(effects.find(run.id, 'post_comment', subject)).toMatchObject({ state: 'failed', attempts: 1 });
+});
 
 it('performs once and replays the confirmation', async () => {
   const { ctx, runner, ports, store, run, find, createIssue } = fixture();

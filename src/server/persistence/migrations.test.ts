@@ -35,12 +35,14 @@ it('upgrades existing sessions without inventing model provenance', () => {
     db.exec('DROP TABLE run_conflict_attempts');
     db.exec('DROP TABLE run_cost_checkpoints; DROP INDEX run_session_run_identity');
     db.exec('ALTER TABLE run_sessions DROP COLUMN model_source');
-    db.exec(`ALTER TABLE run_review_rounds DROP COLUMN dangling_fix_problem_code;
+    db.exec(`ALTER TABLE run_review_rounds DROP COLUMN dangling_fix_submitted_at;
+      ALTER TABLE run_review_rounds DROP COLUMN dangling_fix_started_at;
+      ALTER TABLE run_review_rounds DROP COLUMN dangling_fix_problem_code;
       ALTER TABLE run_review_rounds DROP COLUMN dangling_fix_outcome;
       ALTER TABLE run_review_rounds DROP COLUMN dangling_fix_state`);
     db.pragma('user_version = 20');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     const column = db.prepare("SELECT name FROM pragma_table_info('run_sessions') WHERE name = 'model_source'").get();
     expect(column).toEqual({ name: 'model_source' });
   } finally { db.close(); }
@@ -90,7 +92,7 @@ it('creates the capability store tables and keeps versions immutable', () => {
   const db = migrated();
   try {
     expect(() => migrate(db)).not.toThrow();
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("INSERT INTO skills VALUES ('s','alpha','owner',NULL,1)");
     db.exec(`INSERT INTO skill_versions VALUES ('s',1,'${'a'.repeat(64)}','d',0,'owner',NULL,NULL,1)`);
@@ -110,7 +112,7 @@ it('creates the capability store tables and keeps versions immutable', () => {
 it('migration 22 creates runs-owned cost checkpoints and their read index', () => {
   const db = migrated();
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare<[], { name: string }>(
       "SELECT name FROM sqlite_schema WHERE name IN ('run_session_run_identity','run_cost_checkpoints_by_run') ORDER BY name",
@@ -129,7 +131,7 @@ it('migration 22 creates runs-owned cost checkpoints and their read index', () =
 it('migration 23 creates append-only conflict attempt history', () => {
   const db = migrated();
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare<[string], { name: string }>(
       'SELECT name FROM pragma_table_info(?) ORDER BY cid',
@@ -145,11 +147,12 @@ it('migration 23 creates append-only conflict attempt history', () => {
 it('migration 24 adds bounded dangling-review recovery state', () => {
   const db = migrated();
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     expect(db.prepare<[string, string], { name: string }>(
       'SELECT name FROM pragma_table_info(?) WHERE name LIKE ? ORDER BY cid',
     ).all('run_review_rounds', 'dangling_fix_%').map(({ name }) => name)).toEqual([
       'dangling_fix_state', 'dangling_fix_outcome', 'dangling_fix_problem_code',
+      'dangling_fix_started_at', 'dangling_fix_submitted_at',
     ]);
     const table = db.prepare<[string], { sql: string }>(
       "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?",
@@ -158,6 +161,21 @@ it('migration 24 adds bounded dangling-review recovery state', () => {
   } finally {
     db.close();
   }
+});
+
+it('upgrades recovery timing from schema 24 without changing existing rounds', () => {
+  const db = migrated();
+  try {
+    db.exec(`ALTER TABLE run_review_rounds DROP COLUMN dangling_fix_submitted_at;
+      ALTER TABLE run_review_rounds DROP COLUMN dangling_fix_started_at`);
+    db.pragma('user_version = 24');
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
+    expect(db.prepare<[string, string], { name: string }>(
+      'SELECT name FROM pragma_table_info(?) WHERE name LIKE ? ORDER BY cid',
+    ).all('run_review_rounds', 'dangling_fix_%').map(({ name }) => name).slice(-2))
+      .toEqual(['dangling_fix_started_at', 'dangling_fix_submitted_at']);
+  } finally { db.close(); }
 });
 
 it('indexes tool listings by version, and default loadouts by the skill or server they reference', () => {
@@ -195,7 +213,7 @@ it('migration 11 adds team runs', () => {
   try {
     db.pragma('foreign_keys = ON');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='team_run_repositories'").all()).toEqual([]);
     db.exec(`
@@ -289,7 +307,7 @@ it('migration 11 turns team runs on for an instance that already saved its setti
     migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
     db.exec('INSERT INTO management_settings VALUES (1,4,0)');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     expect(db.prepare('SELECT version,repository_enabled,team_runs FROM management_settings').get())
       .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all' });
   } finally {
@@ -321,7 +339,7 @@ it('migration 13 allows merge_pull effects while preserving existing run_effects
         VALUES ('eff-1','run-1',NULL,'mark_ready','ready:33','confirmed','ready',1,1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec(`INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
       VALUES ('eff-2','run-1',NULL,'merge_pull','merge:33:abc','confirmed','merged',1,1,2,2)`);
@@ -362,7 +380,7 @@ it('migration 14 adds skipped piece state and retry_guidance while preserving re
         VALUES ('run-1','p1',1,'abc','s1','failed',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("UPDATE run_pieces SET state='skipped', blocker=NULL, retry_guidance='Skip signing' WHERE run_id='run-1' AND piece_id='p1'");
@@ -408,7 +426,7 @@ it('migration 15 adds the conflict stage without changing existing run data or e
         'https://github.com/org/repo/pull/34','def','ready_for_review',1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     expect(db.prepare("SELECT state FROM runs WHERE id='run-1'").get()).toEqual({ state: 'resolving_conflicts' });
     expect(db.prepare("SELECT id,kind FROM run_effects WHERE run_id='run-1'").all())
       .toEqual([{ id: 'eff-1', kind: 'merge_pull' }]);
@@ -507,7 +525,7 @@ it('migration 18 persists Copilot API review state and permits review request ef
         VALUES ('run-1','p1',1,'abc','s1','posted',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(25);
     db.exec(`UPDATE run_review_rounds SET api_review_status='completed',api_review_head_sha='abc',
       api_review_provider_ref='RR_1',api_review_requested_at=2,api_review_completed_at=3,api_review_finding_count=2
       WHERE run_id='run-1' AND piece_id='p1' AND attempt=1;

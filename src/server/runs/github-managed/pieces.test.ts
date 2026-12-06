@@ -271,6 +271,9 @@ it('reconciles an uncertain posted mention and bounds a session that never finis
   await f.runner.reconcile(f.ctx(), f.effects.find(f.run.id, 'post_comment', subject)!);
   await f.tick();
   expect(f.posted(subject)).toHaveLength(1);
+  f.clock.now += 30_000;
+  f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
   f.clock.now += 1_800_000;
   await f.tick();
   expect(f.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'SESSION_TIMEOUT' });
@@ -300,6 +303,92 @@ it('abandons an unconfirmed mention after its deadline and never posts an oversi
   expect(large.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'MENTION_TOO_LARGE' });
   expect(large.posted('mention:dangling:a:1')).toHaveLength(0);
   expect(large.current().state).toBe('ready_for_review');
+});
+
+it('bounds waiting for another session and restores the deadline after restart', async () => {
+  const f = await danglingFixture({
+    verdict: 'changes_requested', passLimitReached: true, findings: [{ ...findings[0]!, status: 'unaddressed' }],
+  });
+  f.clock.now += 1;
+  f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
+  const startedAt = f.rounds()[0]!.danglingFixStartedAt;
+  expect(startedAt).toBe(f.clock.now);
+  expect(f.effects.find(f.run.id, 'post_comment', 'mention:dangling:a:1')).toBeUndefined();
+  f.clock.now += 1_800_000;
+  await githubPieces({ ...f.ctx(), store: createRunStore(f.db, () => f.clock.now) });
+  expect(f.rounds()[0]).toMatchObject({
+    danglingFixStartedAt: startedAt, danglingFixOutcome: 'failed', danglingFixProblemCode: 'MENTION_TIMEOUT',
+  });
+  expect(f.posted('mention:dangling:a:1')).toHaveLength(0);
+  expect(f.current().state).toBe('ready_for_review');
+});
+
+it('resumes unattempted reservations and does not retry a released attempted effect', async () => {
+  const verdict: Verdict = {
+    verdict: 'changes_requested', passLimitReached: true, findings: [{ ...findings[0]!, status: 'unaddressed' }],
+  };
+  for (const reserveEffect of [false, true]) {
+    const f = await danglingFixture(verdict);
+    const subject = 'mention:dangling:a:1';
+    f.store.updateRound(f.run.id, 'a', 1, { danglingFixState: 'running', danglingFixStartedAt: f.clock.now });
+    f.store.addSession({
+      runId: f.run.id, pieceId: 'a', role: 'implementer', workMode: 'github_managed', model: 'auto',
+      reasoningEffort: null, sessionId: null, headSha: f.head(), pendingTurnId: subject,
+    });
+    if (reserveEffect) f.effects.reserve({ runId: f.run.id, pieceId: 'a', kind: 'post_comment', subject, generation: 1 });
+    await githubPieces({ ...f.ctx(), store: createRunStore(f.db, () => f.clock.now) });
+    expect(f.posted(subject)).toHaveLength(1);
+    expect(f.rounds()[0]!.danglingFixSubmittedAt).toBe(f.clock.now);
+  }
+  const f = await danglingFixture(verdict);
+  const subject = 'mention:dangling:a:1';
+  const effect = f.effects.reserve({ runId: f.run.id, pieceId: 'a', kind: 'post_comment', subject, generation: 1 });
+  f.effects.begin(effect.id);
+  f.effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  f.effects.release(effect.id);
+  await f.tick();
+  expect(f.posted(subject)).toHaveLength(0);
+  expect(f.rounds()[0]).toMatchObject({ danglingFixOutcome: 'failed', danglingFixProblemCode: 'MENTION_UNCONFIRMED' });
+});
+
+it('persists reconciled submissions and preserves terminal outcomes if a transaction is interrupted', async () => {
+  const f = await danglingFixture({
+    verdict: 'changes_requested', passLimitReached: true, findings: [{ ...findings[0]!, status: 'unaddressed' }],
+  });
+  const subject = 'mention:dangling:a:1';
+  f.ports.fault('github.createComment', 'lose');
+  await f.tick();
+  expect(f.rounds()[0]!.danglingFixSubmittedAt).toBeNull();
+  await f.runner.reconcile(f.ctx(), f.effects.find(f.run.id, 'post_comment', subject)!);
+  f.clock.now += 30_000;
+  const task = f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
+  expect(f.rounds()[0]!.danglingFixSubmittedAt).not.toBeNull();
+  f.clock.now += 30_000;
+  f.ports.copilot.task(task, 'idle');
+  const activity = vi.spyOn(f.store, 'addActivity').mockImplementationOnce(() => { throw new Error('interrupted'); });
+  await expect(f.tick()).rejects.toThrow('interrupted');
+  expect(f.row('implementer')?.active).toBe(true);
+  expect(f.rounds()[0]!.danglingFixOutcome).toBeNull();
+  activity.mockRestore();
+  await githubPieces({ ...f.ctx(), store: createRunStore(f.db, () => f.clock.now) });
+  expect(f.rounds()[0]).toMatchObject({ danglingFixState: 'finished', danglingFixOutcome: 'completed' });
+  expect(f.posted(subject)).toHaveLength(1);
+});
+
+it('observes terminal success before timing out a long-running session', async () => {
+  const f = await danglingFixture({
+    verdict: 'changes_requested', passLimitReached: true, findings: [{ ...findings[0]!, status: 'unaddressed' }],
+  });
+  await f.tick();
+  f.clock.now += 30_000;
+  const task = f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
+  f.clock.now += 1_800_000;
+  f.ports.copilot.task(task, 'idle');
+  await f.tick();
+  expect(f.rounds()[0]).toMatchObject({ danglingFixState: 'finished', danglingFixOutcome: 'completed' });
 });
 
 it('notes the approval on the pull request before the first request', async () => {

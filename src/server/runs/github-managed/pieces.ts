@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PiecePatch } from '../../persistence/run-store.js';
-import { copilotReviewSubject, copilotReviewWaitMs, proceed, RunStopping } from '../effects-runner.js';
+import { copilotReviewSubject, copilotReviewWaitMs, danglingReviewWaitMs, proceed, RunStopping } from '../effects-runner.js';
 import { danglingFixMention, decisionComment, fixMention, implementMention, marker, reviewMention, verdictProblemNote } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { gates, readChecks, type Checks } from '../pull-checks.js';
@@ -34,7 +34,6 @@ const planPiece = ({ pieceId: id, title, scope, acceptanceChecks, dependsOn }: P
   ({ id, title, scope, acceptanceChecks, dependsOn });
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
 const maxCommentBytes = 65_536;
-const danglingWaitMs = 1_800_000;
 const reviewVerdict = (feedback: CopilotReviewFeedback[]): Verdict =>
   ({ verdict: feedback.length === 0 ? 'approve' : 'changes_requested', findings: [] });
 export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
@@ -538,8 +537,9 @@ async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<bo
     const rounds = store.rounds(run.id, piece.pieceId);
     for (const round of rounds.filter(({ state }) => state === 'concluded' || state === 'followed_up')) {
       if (round.danglingFixState === 'finished') continue;
-      const finish = (outcome: 'no_op' | 'completed' | 'failed', problem: string | null = null) => {
+      const finish = (outcome: 'no_op' | 'completed' | 'failed', problem: string | null = null, row?: SessionRecord) => {
         store.atomic(() => {
+          if (row) retire(ctx, row);
           store.updateRound(run.id, piece.pieceId, round.attempt, {
             danglingFixState: 'finished', danglingFixOutcome: outcome, danglingFixProblemCode: problem,
           });
@@ -573,27 +573,31 @@ async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<bo
       const subject = `mention:dangling:${piece.pieceId}:${round.attempt}`;
       const row = store.activeSession(run.id, 'implementer', piece.pieceId);
       const effect = effects.find(ctx, 'post_comment', subject);
+      const startedAt = round.danglingFixStartedAt ?? effect?.reservedAt ??
+        (round.danglingFixState === 'running' ? round.updatedAt : ctx.now());
+      if (round.danglingFixStartedAt === null) {
+        store.updateRound(run.id, piece.pieceId, round.attempt, { danglingFixState: 'running', danglingFixStartedAt: startedAt });
+      }
       if (effect && (effect.state === 'in_flight' || effect.state === 'uncertain') &&
-        ctx.now() - effect.reservedAt >= danglingWaitMs) {
+        ctx.now() - effect.reservedAt >= danglingReviewWaitMs) {
         effects.abandon(effect);
-        if (row?.pendingTurnId === subject) retire(ctx, row);
-        finish('failed', 'MENTION_UNCONFIRMED');
+        finish('failed', 'MENTION_UNCONFIRMED', row?.pendingTurnId === subject ? row : undefined);
         continue;
       }
-      if (round.danglingFixState === 'running' && row?.pendingTurnId === subject &&
-        !effects.attempted(ctx, 'post_comment', subject)) {
-        retire(ctx, row);
-        finish('failed', 'MENTION_UNCONFIRMED');
+      if (effect?.state === 'failed' || (effect?.state === 'reserved' && effect.attempts > 0)) {
+        finish('failed', 'MENTION_UNCONFIRMED', row?.pendingTurnId === subject ? row : undefined);
         continue;
       }
-      if (effects.confirmedAt(ctx, 'post_comment', subject) !== null) {
+      const confirmedAt = effects.confirmedAt(ctx, 'post_comment', subject);
+      if (confirmedAt !== null) {
+        if (round.danglingFixSubmittedAt === null) {
+          store.atomic(() => {
+            store.updateRound(run.id, piece.pieceId, round.attempt, { danglingFixSubmittedAt: confirmedAt });
+            store.addActivity(run.id, 'note', 'Dangling review fix: submitted', piece.pieceId);
+          });
+        }
         if (!row || row.pendingTurnId !== subject) {
           finish('failed', 'SESSION_MISSING');
-          continue;
-        }
-        if (ctx.now() - effects.confirmedAt(ctx, 'post_comment', subject)! >= danglingWaitMs) {
-          retire(ctx, row);
-          finish('failed', 'SESSION_TIMEOUT');
           continue;
         }
         let progress: Progress;
@@ -601,18 +605,23 @@ async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<bo
           progress = await progressOf(ctx, row, pull);
         } catch (error) {
           if (ctx.signal?.aborted || error instanceof RunStopping || error instanceof RunAccessLost) throw error;
-          retire(ctx, row);
-          finish('failed', 'SESSION_OBSERVATION_FAILED');
+          finish('failed', 'SESSION_OBSERVATION_FAILED', row);
           continue;
         }
         if (progress.kind === 'failed' || progress.kind === 'ended') {
-          retire(ctx, row);
-          finish(progress.kind === 'ended' ? 'completed' : 'failed', progress.kind === 'failed' ? 'SESSION_FAILED' : null);
+          finish(progress.kind === 'ended' ? 'completed' : 'failed', progress.kind === 'failed' ? 'SESSION_FAILED' : null, row);
+          continue;
+        }
+        if (ctx.now() - confirmedAt >= danglingReviewWaitMs) {
+          finish('failed', 'SESSION_TIMEOUT', row);
           continue;
         }
         return false;
       }
-      store.updateRound(run.id, piece.pieceId, round.attempt, { danglingFixState: 'running' });
+      if ((!effect || effect.state === 'reserved') && ctx.now() - startedAt >= danglingReviewWaitMs) {
+        finish('failed', 'MENTION_TIMEOUT', row?.pendingTurnId === subject ? row : undefined);
+        continue;
+      }
       const body = danglingFixMention({ pieceId: piece.pieceId, pass: round.attempt, findings: eligible });
       if (Buffer.byteLength(`${body}\n\n${marker(run.id, subject)}`, 'utf8') > maxCommentBytes) {
         finish('failed', 'MENTION_TOO_LARGE');
@@ -622,19 +631,26 @@ async function fixDanglingReviews(ctx: PhaseContext, pull: PullInfo): Promise<bo
       try {
         posted = await mention(ctx, pull, {
           role: 'implementer', pieceId: piece.pieceId, subject, body,
+          canWrite: () => ctx.now() < startedAt + danglingReviewWaitMs || effects.attempted(ctx, 'post_comment', subject),
         });
       } catch (error) {
         if (ctx.signal?.aborted || error instanceof RunStopping || error instanceof RunAccessLost) throw error;
         const reserved = store.activeSession(run.id, 'implementer', piece.pieceId);
-        if (reserved?.pendingTurnId === subject) retire(ctx, reserved);
-        finish('failed', 'MENTION_FAILED');
+        finish('failed', 'MENTION_FAILED', reserved?.pendingTurnId === subject ? reserved : undefined);
         continue;
       }
       if (posted.status === 'failed') {
         finish('failed', 'MENTION_FAILED');
         continue;
       }
-      if (posted.status === 'sent') store.addActivity(run.id, 'note', 'Dangling review fix: submitted', piece.pieceId);
+      if (posted.status === 'sent') store.atomic(() => {
+        store.updateRound(run.id, piece.pieceId, round.attempt, { danglingFixSubmittedAt: effects.confirmedAt(ctx, 'post_comment', subject) });
+        store.addActivity(run.id, 'note', 'Dangling review fix: submitted', piece.pieceId);
+      });
+      if (posted.status === 'pending') {
+        const nextPollAt = (store.run(run.id) as RunRecord).nextPollAt;
+        if (nextPollAt > startedAt + danglingReviewWaitMs) store.schedule(run.id, startedAt + danglingReviewWaitMs);
+      }
       return false;
     }
   }

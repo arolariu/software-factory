@@ -41,6 +41,9 @@ export const reconcileDelayMs = 10_000;
 // An effect proven absent after this many attempts whose outcome went uncertain fails instead of being retried.
 export const maxUncertainAttempts = 3;
 export const copilotReviewWaitMs = 1_800_000;
+export const danglingReviewWaitMs = 1_800_000;
+const isDanglingComment = (effect: EffectRecord) =>
+  effect.kind === 'post_comment' && effect.subject.startsWith('mention:dangling:');
 const haltedStates = new Set<RunState>([...terminalRunStates, 'stopping']);
 // A marker search reaches this far back before the effect's reservation, for clock skew between the factory and GitHub.
 const markerWindowMs = 300_000;
@@ -206,6 +209,13 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
   // An effect proven absent is released for another attempt, until its uncertain attempts reach the cap: it then fails, as
   // an abandoned effect does, and its phase takes the refused path.
   async function reconcile(ctx: PhaseContext, effect: EffectRecord): Promise<'confirmed' | 'absent' | 'unknown'> {
+    if (isDanglingComment(effect) && now() - effect.reservedAt >= danglingReviewWaitMs) {
+      store.atomic(() => {
+        effects.abandon(effect.id, 'PROVIDER_ERROR');
+        if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
+      });
+      return 'absent';
+    }
     if (effect.kind === 'request_copilot_review' && now() - effect.reservedAt >= copilotReviewWaitMs) {
       store.atomic(() => {
         effects.abandon(effect.id, 'PROVIDER_ERROR');
@@ -222,9 +232,9 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       const lost = lostAccess(error);
       if (lost) throw new RunAccessLost(lost);
       if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {
-        if (effect.kind !== 'request_copilot_review') throw error;
+        if (effect.kind !== 'request_copilot_review' && !isDanglingComment(effect)) throw error;
         const remaining = Math.max(0, Math.ceil(
-          (effect.reservedAt + copilotReviewWaitMs - now()) / 1_000,
+          (effect.reservedAt + (isDanglingComment(effect) ? danglingReviewWaitMs : copilotReviewWaitMs) - now()) / 1_000,
         ));
         throw new ApiFailure('RATE_LIMITED', Math.min(retryAfterSeconds(error), remaining));
       }
@@ -232,7 +242,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     }
     store.atomic(() => {
       if (ref !== null) confirmed(ctx, effect, ref);
-      else if (effect.attempts >= maxUncertainAttempts) effects.abandon(effect.id, 'PROVIDER_ERROR');
+      else if (isDanglingComment(effect) || effect.attempts >= maxUncertainAttempts) effects.abandon(effect.id, 'PROVIDER_ERROR');
       else effects.release(effect.id);
       if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
     });
