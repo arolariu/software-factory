@@ -110,12 +110,12 @@
   }
 
   function checksSummary(run: ControlRoomRun): { text: string; failed: boolean } {
-    const withCounts = run.pieces.filter((p) => p.checkCounts !== null);
-    if (withCounts.length === 0) {
+    const counts = run.pieces.map((p) => p.checkCounts).filter((c) => c !== null);
+    if (counts.length === 0) {
       return { text: run.hasFailedChecks ? 'Failed' : '—', failed: run.hasFailedChecks };
     }
-    const passed = withCounts.reduce((sum, p) => sum + (p.checkCounts?.passed ?? 0), 0);
-    const total = withCounts.reduce((sum, p) => sum + (p.checkCounts?.total ?? 0), 0);
+    const passed = counts.reduce((sum, c) => sum + c.passed, 0);
+    const total = counts.reduce((sum, c) => sum + c.total, 0);
     return { text: `${passed}/${total}`, failed: run.hasFailedChecks };
   }
 
@@ -194,9 +194,9 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if loader.loading && !loader.data}
+  {:else if !loader.data}
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading runs…</p></div>
-  {:else if loader.data}
+  {:else}
     {@const overview = loader.data}
     {@const scoped = scopeOverview(overview, shell.scope)}
     {@const unchecked = overview.unchecked}

@@ -394,20 +394,28 @@ it('saves the team runs mode without a repository list', async () => {
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
 });
 
-it("lists the default Copilot account's enabled models in the run defaults and saves a planner", async () => {
-  let defaults: object = { workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'retired-model', reviewerModel: null };
+it("lists enabled models in run defaults and saves each role independently", async () => {
+  let defaults: object = {
+    workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'retired-model', reviewerModel: null,
+    mergerModel: 'retired-merger',
+  };
   const catalog = Promise.withResolvers<Response>();
   const wire = signedInOwner((init) => {
     if (init?.method === 'PUT') defaults = JSON.parse(String(init.body)) as object;
     return json(defaults);
-  }, { accounts: { items: [copilotAccount('personal'), copilotAccount('work')], defaultAccountId: 'work' }, catalog: () => catalog.promise });
-  const root = mountSetup();
+  }, {
+    accounts: { items: [copilotAccount('personal'), copilotAccount('work')], defaultAccountId: 'work' },
+    catalog: () => catalog.promise.then((response) => response.clone()),
+  });
+  let root = mountSetup();
   const mode = page.getByRole('combobox', { name: 'Work mode' });
   const planner = page.getByLabelText('Planner model');
   const implementer = page.getByLabelText('Implementer model');
   const reviewer = page.getByLabelText('Reviewer model');
+  const merger = page.getByLabelText('Merger model');
   // The models load in the background, so the rest of Settings stays usable meanwhile.
   await expect.element(planner).toHaveAccessibleDescription('Loading models...');
+  await expect.element(merger).toHaveAccessibleDescription('Loading models...');
   await expect.element(page.getByRole('heading', { level: 2, name: 'Account', exact: true })).toBeVisible();
   await expect.element(page.getByRole('heading', { level: 3, name: 'Run defaults' })).toBeVisible();
   await expect.element(mode).toHaveValue('github_managed');
@@ -423,10 +431,12 @@ it("lists the default Copilot account's enabled models in the run defaults and s
   const listed = ['No default', 'GPT-5', 'Claude Sonnet 4.5'];
   await vi.waitFor(() => expect(optionNames(planner.element())).toEqual(listed));
   expect(optionNames(reviewer.element())).toEqual(listed);
+  expect(optionNames(merger.element())).toEqual([...listed, 'retired-merger (not available)']);
   expect(optionNames(implementer.element())).toEqual([...listed, 'retired-model (not available)']);
   await expect.element(planner).toHaveValue('gpt-5');
   await expect.element(implementer).toHaveValue('retired-model');
   await expect.element(reviewer).toHaveValue('');
+  await expect.element(merger).toHaveValue('retired-merger');
   expect(page.getByText('Loading models...').query()).toBeNull();
   expect(wire.mock.calls.filter(([path]) => String(path).endsWith('/catalog'))).toEqual([
     ['/api/copilot/accounts/work/catalog', expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'fixture' } })],
@@ -435,11 +445,18 @@ it("lists the default Copilot account's enabled models in the run defaults and s
   await mode.selectOptions('Factory-managed');
   await planner.selectOptions('Claude Sonnet 4.5');
   await reviewer.selectOptions('GPT-5');
+  await merger.selectOptions('Claude Sonnet 4.5');
   await click(root, 'Save');
   await vi.waitFor(() => expect(saves()).toHaveLength(1));
   await expect.element(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
-  for (const select of [mode, planner, implementer, reviewer]) await select.selectOptions('No default');
+  await cleanup?.();
+  cleanup = undefined;
+  root = mountSetup();
+  const reloadedMerger = page.getByLabelText('Merger model');
+  await expect.element(reloadedMerger).toHaveValue('claude-sonnet-4.5');
+  for (const select of [page.getByRole('combobox', { name: 'Work mode' }), page.getByLabelText('Planner model'),
+    page.getByLabelText('Implementer model'), page.getByLabelText('Reviewer model'), reloadedMerger]) await select.selectOptions('No default');
   await click(root, 'Save');
   await vi.waitFor(() => expect(saves()).toHaveLength(2));
   expect(saves().map(([, init]) => init?.headers)).toEqual([
@@ -447,11 +464,14 @@ it("lists the default Copilot account's enabled models in the run defaults and s
     { 'X-CSRF-Token': 'fixture', 'Content-Type': 'application/json' },
   ]);
   expect(saves().map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
-    { workMode: 'factory_managed', plannerModel: 'claude-sonnet-4.5', implementerModel: 'retired-model', reviewerModel: 'gpt-5' },
-    { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null },
+    {
+      workMode: 'factory_managed', plannerModel: 'claude-sonnet-4.5', implementerModel: 'retired-model', reviewerModel: 'gpt-5',
+      mergerModel: 'claude-sonnet-4.5',
+    },
+    { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null },
   ]);
-  await expect.element(planner).toHaveValue('');
-  expect(optionNames(implementer.element())).toEqual(listed);
+  await expect.element(page.getByLabelText('Planner model')).toHaveValue('');
+  await vi.waitFor(() => expect(optionNames(page.getByLabelText('Implementer model').element())).toEqual(listed));
 });
 
 it('reports a team-runs error response without showing save success', async () => {
@@ -545,6 +565,7 @@ it.each([
   const root = mountSetup();
   const planner = page.getByLabelText('Planner model');
   await expect.element(planner).toHaveAccessibleDescription("Models couldn't be loaded. Reload this page to try again.");
+  await expect.element(page.getByLabelText('Merger model')).toHaveAccessibleDescription("Models couldn't be loaded. Reload this page to try again.");
   expect(optionNames(planner.element())).toEqual(['No default', 'gpt-5']);
   await expect.element(planner).toHaveValue('gpt-5');
   await expect.element(page.getByLabelText('Reviewer model')).toHaveValue('claude-sonnet-4.5');
@@ -552,7 +573,7 @@ it.each([
   await click(root, 'Save');
   const saves = () => wire.mock.calls.filter(([path, init]) => path === '/api/copilot/run-defaults' && init?.method === 'PUT');
   await vi.waitFor(() => expect(saves()).toHaveLength(1));
-  expect(JSON.parse(String(saves()[0]?.[1]?.body))).toEqual(saved);
+  expect(JSON.parse(String(saves()[0]?.[1]?.body))).toEqual({ ...saved, mergerModel: null });
 });
 
 it("lists the first usable account's models without a default, and reloads them when the default changes", async () => {
@@ -637,4 +658,83 @@ it('shows the Keyboard shortcuts group while signed out', async () => {
   mountSetup();
   await expect.element(page.getByRole('group', { name: 'Keyboard shortcuts' })).toBeVisible();
   await expect.element(page.getByRole('radio', { name: /On: press \/, R, G and \?/ })).toBeChecked();
+});
+
+it('signs out, reconnects a Copilot account needing auth, and renders unmeasured token pricing', async () => {
+  let signedOut = false;
+  const wire = signedInOwner(undefined, {
+    accounts: { items: [copilotAccount('work', 'connected'), copilotAccount('old', 'needs_auth')], defaultAccountId: 'work' },
+    catalog: () => json({
+      models: [
+        {
+          id: 'gpt-5', name: 'GPT-5', policy: 'enabled', reasoning: ['low'], defaultReasoning: null,
+          tokenPricing: { inputPrice: null, outputPrice: null, unit: 'nano_aiu', batchSize: 1000 },
+        },
+        {
+          id: 'claude-sonnet-4', name: 'Claude Sonnet 4', policy: 'enabled', reasoning: [], defaultReasoning: null,
+        },
+      ],
+      quota: null,
+    }),
+  });
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path === '/api/settings/instance' && !init?.method) {
+      return json({ version: 3, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: true });
+    }
+    if (path === '/api/copilot/run-defaults') return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
+    if (path === '/api/me' && signedOut) return new Response(null, { status: 401 });
+    if (path === '/api/auth/logout' && init?.method === 'POST') { signedOut = true; return noContent(); }
+    if (path === '/api/authorization/flows' && init?.method === 'POST') {
+      return json({ flowId: 'reauth-1', browserInstructions: { userCode: 'REAU-1234' } });
+    }
+    return base(url, init);
+  });
+  const root = mountSetup();
+  await click(root, 'Check Copilot catalog for work');
+  await expect.element(page.getByText('Input not reported, output not reported nano-AI units per 1000 tokens')).toBeVisible();
+  await expect.element(page.getByText('Claude Sonnet 4')).toBeVisible();
+
+  await click(root, 'Reconnect Copilot for old');
+  await expect.element(page.getByText('REAU-1234')).toBeVisible();
+  expect(wire.mock.calls.some(([url, init]) =>
+    url === '/api/authorization/flows' && init?.method === 'POST'
+    && String(init.body).includes('"intent":"reconnect_copilot"'))).toBe(true);
+  await click(root, 'Cancel authorization');
+
+  const settingsSection = root.querySelector('section.settings') as HTMLElement;
+  await click(settingsSection, 'Sign out');
+  await expect.element(page.getByRole('button', { name: 'Sign in with GitHub' })).toBeVisible();
+});
+
+it('reports non-401 identity errors and ignores aborts after unmount', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+    const path = String(url);
+    if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: false });
+    if (path === '/api/me') return new Response(null, { status: 500 });
+    return json({ revision: null, builtAt: null, runUrl: null });
+  }));
+  mountSetup();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
+  await cleanup?.();
+  cleanup = undefined;
+
+  const pendingSetup = Promise.withResolvers<Response>();
+  const setupCalled = Promise.withResolvers<void>();
+  vi.stubGlobal('fetch', vi.fn((url: RequestInfo | URL) => {
+    if (String(url) === '/api/setup/status') {
+      setupCalled.resolve();
+      return pendingSetup.promise;
+    }
+    return Promise.resolve(json({ revision: null, builtAt: null, runUrl: null }));
+  }));
+  mountSetup();
+  await setupCalled.promise;
+  const unmountSetup = cleanup as (() => Promise<void>) | undefined;
+  await unmountSetup?.();
+  cleanup = undefined;
+  pendingSetup.reject(new Error('aborted'));
+  await pendingSetup.promise.catch(() => {});
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
 });

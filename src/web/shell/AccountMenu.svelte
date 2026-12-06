@@ -31,9 +31,9 @@
     if (open) panel?.querySelector<HTMLElement>('a')?.focus();
   });
 
-  function close(focusTrigger = true) {
+  function close() {
     open = false;
-    if (focusTrigger) trigger?.focus();
+    trigger?.focus();
   }
 
   function onKeydown(event: KeyboardEvent) {

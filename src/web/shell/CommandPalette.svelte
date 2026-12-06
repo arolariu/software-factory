@@ -18,17 +18,14 @@
 
   const matched = $derived(matchCommands(commands, query));
   const grouped = $derived.by(() => {
-    const buckets = new Map<Command['group'], { command: Command; index: number }[]>();
-    for (const group of groupOrder) buckets.set(group, []);
     let index = 0;
-    for (const group of groupOrder) {
-      const entries = matched.filter((command) => command.group === group);
-      if (entries.length) {
-        buckets.set(group, entries.map((command) => ({ command, index: index++ })));
-      }
-    }
     return groupOrder
-      .map((name) => ({ name, items: buckets.get(name) ?? [] }))
+      .map((name) => ({
+        name,
+        items: matched
+          .filter((command) => command.group === name)
+          .map((command) => ({ command, index: index++ })),
+      }))
       .filter(({ items }) => items.length > 0);
   });
   const ordered = $derived(grouped.flatMap(({ items }) => items.map(({ command }) => command)));

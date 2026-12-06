@@ -20,6 +20,7 @@ src/shared/api/**
 !src/shared/api/capability-schemas.ts
 !src/shared/api/capability-schemas.test.ts
 !src/shared/api/schemas.test.ts
+!src/shared/work-item-draft.ts
 !src/server/
 src/server/**
 !src/server/build-app.ts
@@ -56,16 +57,16 @@ src/server/persistence/**
 !src/server/persistence/012-capability-stores.sql
 !src/server/persistence/013-run-merge-effect.sql
 !src/server/persistence/014-piece-retry-guidance-and-skip.sql
-<<<<<<< HEAD
 !src/server/persistence/20261204192000-runs-stop-disposition.sql
 !src/server/persistence/20261205221500-runs-stop-cleanup-effects.sql
-=======
 !src/server/persistence/20261204184200-runs-custom-instructions.sql
 !src/server/persistence/20261204204000-runs-conflict-stage.sql
 !src/server/persistence/20261205183600-runs-pull-draft.sql
 !src/server/persistence/20261205210000-runs-conflict-check-evidence.sql
 !src/server/persistence/20261205220000-runs-copilot-api-review.sql
->>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
+!src/server/persistence/20261205230000-runs-merger-model.sql
+!src/server/persistence/20261206010000-runs-model-source.sql
+!src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -170,6 +171,7 @@ src/server/identity/**
 !src/server/identity/store.ts
 !src/server/identity/portal.ts
 !src/server/identity/portal.test.ts
+!src/server/identity/portal-hydration.test.ts
 !src/server/persistence/migrations.ts
 !src/server/persistence/migrations.test.ts
 !src/server/persistence/open.ts
@@ -198,6 +200,9 @@ src/server/runs/**
 !src/server/runs/models.test.ts
 !src/server/runs/usage.ts
 !src/server/runs/usage.test.ts
+!src/server/runs/costs.ts
+!src/server/runs/hydrate-costs.ts
+!src/server/runs/hydrate-costs.test.ts
 !src/server/runs/phase.ts
 !src/server/runs/effects-runner.ts
 !src/server/runs/effects-runner.test.ts
@@ -254,6 +259,7 @@ src/server/runs/github-managed/**
 src/server/runs/copilot/**
 !src/server/runs/copilot/sessions.ts
 !src/server/runs/copilot/sessions.test.ts
+!src/server/runs/copilot/usage-read.test.ts
 !src/server/runs/phases/
 src/server/runs/phases/**
 !src/server/runs/phases/planning.ts

@@ -9,11 +9,8 @@ import { githubPieces } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
-<<<<<<< HEAD
 import { progressOf } from './github-managed/copilot-sessions.js';
-=======
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
->>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -26,6 +23,9 @@ import {
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
 import { cleanupStoppedRun } from './stop-cleanup.js';
+import { captureCost, costObservationMarker } from './costs.js';
+import { costTaskTakenUp } from './github-managed/copilot-sessions.js';
+import { pickUsage } from './usage.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -249,6 +249,7 @@ export function createRunEngine(deps: {
     const sessions = store.sessions(run.id).filter(({ active }) => active);
     const observed: { session: (typeof sessions)[number]; busy: boolean; unverified: boolean }[] = [];
     for (const session of sessions) {
+      const observationMarker = costObservationMarker(store, run.id, ctx.now());
       let task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
       let busy = task !== null && busyTasks.has(task.state);
       let unverified = task === null;
@@ -266,6 +267,10 @@ export function createRunEngine(deps: {
             ['failed', 'timed_out', 'cancelled'].includes(task.state);
           unverified = !busy && (current?.readMarker == null || (progress.kind !== 'ended' && !failedTrackedTask));
         }
+      }
+      const measured = task && pickUsage(task.usage, null);
+      if (task && measured && (session.workMode !== 'github_managed' || costTaskTakenUp(store, session, task))) {
+        captureCost(store, session, measured.source, task.id, measured.usage, observationMarker);
       }
       observed.push({ session, busy, unverified });
     }
@@ -347,16 +352,12 @@ export function createRunEngine(deps: {
   }
 
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
-<<<<<<< HEAD
     if (due.state === 'stopped' && due.stopCleanupState === 'pending') {
       await cleanupStoppedRun({ run: due, store, effects, access, now, signal });
       return;
     }
-    store.schedule(due.id, now() + cadence(due));
-=======
     if (expireConflict(due.id)) return;
     schedule(due.id, now() + cadence(due));
->>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
     try {
       const opened = await open(due, signal);
       if (!opened) return;

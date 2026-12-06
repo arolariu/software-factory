@@ -12,6 +12,7 @@ sequenceDiagram
   participant G as GitHub
   participant E as Microsoft Entra
   participant A as Azure DevOps
+  participant R as Repository platform
 
   O->>P: Connect a repository, from the scope picker or Settings › Connections
   alt GitHub repository
@@ -55,6 +56,27 @@ sequenceDiagram
   F->>F: One transaction: snapshots, poll cursors and change notices
   F--)P: connection.changed, connection.synced, work_items.changed, pull_requests.changed
   P->>F: Read the lists again, from the snapshots
+  alt A source is unavailable
+    F-->>P: unavailable, returned immediately
+    F->>F: Check auto-recovery enabled and per-connection cooldown
+    alt Eligible and no queued/running Sync
+      F->>F: Queue the existing durable Sync operation
+      P->>F: Read the snapshot again
+      F-->>P: syncing while the operation is queued or running
+      F->>R: Existing single-flight Sync worker reads GitHub or Azure DevOps
+      alt Sync succeeds
+        R-->>F: Validated source data
+        F->>F: Store snapshot and clear source failure
+        P->>F: Read the snapshot again
+        F-->>P: current
+      else Sync fails
+        R-->>F: Stable failure code
+        F->>F: Log identifiers and reason; keep the original report unchanged
+      end
+    else Disabled, cooling down, or already in flight
+      F->>F: Do not queue another Sync
+    end
+  end
   loop Every 5 minutes, one poll in flight per connection
     F->>G: Conditional read, newest updates first, with the stored ETag
     alt 304 Not Modified
@@ -81,10 +103,11 @@ sequenceDiagram
 
 ## Notes
 
-- On `main` (d690a20) a GitHub repository connects through a grant of its own (purpose `repository`) and the App's installation, and its lists change only when the owner selects **Sync**; Azure DevOps connects only in the legacy identity mode. Everything else drawn is planned.
+- On `main` (d690a20) a GitHub repository connects through a grant of its own (purpose `repository`) and the App's installation, and its lists change only when the owner selects **Sync**; Azure DevOps connects only in the legacy identity mode. Everything else drawn is planned. The unavailable-report recovery path is built by [the issue #39 ADR](../../plans/issue-39/adr.md): it reuses the durable `repository_sync` queue, not a second provider reader.
 - Grants: [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) makes the owner grant from sign-in serve connections, so connecting on GitHub needs no device flow; one runs here only when that grant needs renewal, and the owner renews it in Settings › Account › GitHub access with **Sign in again**. With `main`'s separate grants it runs on the first connection. Azure DevOps uses one organization grant per organization ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md), proposed).
 - The routes are the [connectors design](../../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md)'s: `POST /api/authorization/flows` with `connect`, its `complete`, and `GET /api/azure-devops/organizations/{organization}/repositories`. The first sync is `main`'s durable Sync job.
 - Polls run every 5 minutes with jitter, one in flight per connection, within one rate budget per host and account (an Azure DevOps organization has its own), and at once after the factory writes to the connection. Every successful read records access as verified; after 15 minutes without one, lists read as `ACCESS_UNVERIFIED` (`main`'s rule).
+- Automatic recovery is enabled by default. `FACTORY_REPOSITORY_AUTO_SYNC=0` or `false` disables only the unavailable-report trigger, and `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` defaults to 60 seconds. The first report remains unavailable and non-blocking; a queued/running operation is single-flight; queue and provider failures are logged and do not crash the process. Manual **Sync** still uses the same operation and worker.
 - Notice kinds, cadences and budgets are proposed in the [events and live updates design](../../superpowers/specs/2026-11-29-events-and-live-updates-design.md). Conditional reads (A1) and Azure DevOps change reads (A2) are assumptions until spikes EV1 and EV2. [S3](s3-poll-event-log-live-update.md) shows the path from the commit to the tab.
 
 ## Sources

@@ -2,6 +2,7 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import MarkdownPreview from './MarkdownPreview.svelte';
+import MermaidDiagram from './MermaidDiagram.svelte';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -14,6 +15,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
+  vi.useRealTimers();
   target.remove();
   vi.restoreAllMocks();
 });
@@ -66,4 +68,43 @@ it('renders Mermaid diagrams as SVG with view toggle, zoom controls, copy, and s
 
   // Invalid Mermaid falls back gracefully to source without crashing
   await expect.element(page.getByText('Diagram could not be rendered — showing source.')).toBeVisible();
+});
+
+it('resets Copied label after timeout and ignores stale render results after unmount', async () => {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  instance = mount(MermaidDiagram, { target, props: { source: 'flowchart LR\n  A --> B' } });
+  await expect.element(page.getByRole('img', { name: 'Rendered Mermaid diagram' })).toBeVisible();
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await page.getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+  await vi.advanceTimersByTimeAsync(1600);
+  await expect.element(page.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
+  vi.useRealTimers();
+  await unmount(instance);
+  instance = undefined;
+
+  // Unmount immediately while valid and invalid renders are still in flight so cancelled guards run.
+  const mermaid = (await import('mermaid')).default;
+  const deferredOk = Promise.withResolvers<{ svg: string }>();
+  const deferredErr = Promise.withResolvers<{ svg: string }>();
+  const renderSpy = vi.spyOn(mermaid, 'render')
+    .mockImplementationOnce(() => deferredOk.promise as never)
+    .mockImplementationOnce(() => deferredErr.promise as never);
+  try {
+    const valid = mount(MermaidDiagram, { target, props: { source: 'flowchart LR\n  X --> Y' } });
+    await vi.waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(1));
+    await unmount(valid);
+    deferredOk.resolve({ svg: '<svg><g></g></svg>' });
+
+    const invalid = mount(MermaidDiagram, { target, props: { source: 'flowchart LR\n  X --> --> Y' } });
+    await vi.waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(2));
+    await unmount(invalid);
+    deferredErr.reject(new Error('syntax error'));
+    await Promise.resolve();
+    await Promise.resolve();
+  } finally {
+    renderSpy.mockRestore();
+  }
 });

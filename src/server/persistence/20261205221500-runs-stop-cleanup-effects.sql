@@ -4,7 +4,7 @@ CREATE TABLE run_effects_next (
   piece_id TEXT,
   kind TEXT NOT NULL CHECK (kind IN ('create_session', 'resume_session', 'create_issue', 'link_sub_issue',
     'add_dependency', 'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready',
-    'merge_pull', 'close_pull', 'draft_pull', 'delete_branch')),
+    'request_copilot_review', 'merge_pull', 'close_pull', 'draft_pull', 'delete_branch')),
   subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 200),
   state TEXT NOT NULL CHECK (state IN ('reserved', 'in_flight', 'confirmed', 'uncertain', 'failed')),
   provider_ref TEXT CHECK (provider_ref IS NULL OR length(provider_ref) BETWEEN 1 AND 200),

@@ -70,6 +70,10 @@ function plannerFor(implementer: string, enabled: readonly string[], saved: RunD
   return enabled.find((id) => id === saved?.plannerModel) ?? implementer;
 }
 
+function mergerFor(implementer: string, enabled: readonly string[], saved: RunDefaults | undefined): string {
+  return enabled.find((id) => id === saved?.mergerModel) ?? implementer;
+}
+
 function supports(items: readonly Model[], model: string): boolean {
   return items.some(({ id }) => id === model);
 }
@@ -171,6 +175,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       defaults: implementer === undefined ? null : {
         workMode, planner: { model: plannerFor(implementer, enabled, saved) }, implementer: { model: implementer },
         reviewer: { model: reviewerFor(implementer, enabled, saved) },
+        merger: { model: mergerFor(workMode === 'github_managed' ? 'auto' : implementer, enabled, saved) },
       },
       limits: { ...runLimits },
     };
@@ -186,10 +191,11 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       if ('reason' in offer) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const options = present(offer);
       const workMode = workModes.find((mode) => mode === input.workMode && options.workModes[mode].available);
-      // Factory-managed work is never available, so a run is admitted as GitHub-managed work. Only its planner's assignment takes
-      // a model: Copilot's work in the pull request runs on GitHub's Auto model, so the planner's effort and the request's other
-      // model choices are left out.
+      // Factory-managed work is never available, so a run is admitted as GitHub-managed work. The merger is pinned for a later
+      // conflict stage. Copilot's immediate pull-request work uses Auto, so its implementer/reviewer choices are left out.
       if (workMode !== 'github_managed' || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const merger = input.merger?.model ?? options.defaults?.merger?.model;
+      if (merger === undefined || (merger !== 'auto' && !supports(options.models.items, merger))) throw new ApiFailure('INVALID_REQUEST');
       const planner = input.planner?.model ?? options.defaults?.planner.model;
       if (planner === undefined || !supports(options.models.items, planner)) throw new ApiFailure('INVALID_REQUEST');
       const parentIssueNumber = Number(input.workItemKey);
@@ -213,7 +219,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         title: issue.title, issueUrl: issue.url, workMode,
         customInstructions: input.customInstructions?.trim() || null,
         planner: { model: planner, reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
-        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: merger, reasoningEffort: null },
       };
     },
     // Runs are offered on a connection to a GitHub.com repository while team runs are on; a work mode, only while the owner

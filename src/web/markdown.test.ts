@@ -31,6 +31,8 @@ it('preserves headings and splits tagged or untagged Mermaid fences from markdow
     'const x = 1;',
     '```',
     '',
+    '    const indented = 2;',
+    '',
     '```mermaid',
     '   ',
     '```',
@@ -41,6 +43,7 @@ it('preserves headings and splits tagged or untagged Mermaid fences from markdow
   expect(segments[1]).toEqual({ kind: 'mermaid', source: 'flowchart LR\n  A[Owner] --> B[Factory]' });
   expect(segments[2]).toEqual({ kind: 'mermaid', source: 'sequenceDiagram\n  Owner->>Factory: Approve' });
   expect(segments[3]?.kind).toBe('html');
+  expect(segments[3]?.kind === 'html' && segments[3].html).toContain('const indented = 2;');
   expect(splitMarkdownSegments('   ')).toEqual([]);
 });
 

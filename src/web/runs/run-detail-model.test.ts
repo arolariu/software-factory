@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { RunDetail } from './control-room-client.js';
 import {
-  activePieceProgress, buildStations, pendingCopy, pieceChecksText, pieceCreditsText,
+  activePieceProgress, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, pendingCopy, pieceChecksText, pieceCreditsText,
   revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type Piece, type Revision,
 } from './run-detail-model.js';
 
@@ -13,6 +13,37 @@ const basePiece = (patch: Partial<Piece> = {}): Piece => ({
   review: null, blockerNote: null, note: null, previousPrs: [],
   actions: { retryPiece: off, retryReview: off },
   ...patch,
+});
+
+it('uses durable pass costs for the cost table, role cards and pieces', () => {
+  const sessions: RunDetail['sessions'] = [
+    { id: 'p', sessionId: 'shared', role: 'planner', pieceId: null, model: 'm', state: 'completed', observedAt: null, url: null,
+      usage: { source: 'tasks_api', aiCredits: 2, premiumRequests: 1 } },
+    { id: 'i', sessionId: 'shared', role: 'implementer', pieceId: 'p1', model: 'm', state: 'completed', observedAt: null, url: null,
+      usage: { source: 'tasks_api', aiCredits: 5, premiumRequests: 2 } },
+    { id: 'r', sessionId: 'review', role: 'reviewer', pieceId: 'p1', model: 'm', state: 'completed', observedAt: null, url: null, usage: null },
+    { id: 'c', sessionId: 'resolve', role: 'resolver', pieceId: null, model: 'm', state: 'completed', observedAt: null, url: null, usage: null },
+  ];
+  const costs: NonNullable<RunDetail['costs']> = [
+    { sessionId: 'p', role: 'planner', pieceId: null, aiCredits: 2, premiumRequests: 1, source: 'tasks_api' },
+    { sessionId: 'i', role: 'implementer', pieceId: 'p1', aiCredits: 3, premiumRequests: 1, source: 'tasks_api' },
+    { sessionId: 'r', role: 'reviewer', pieceId: 'p1', aiCredits: null, premiumRequests: null, source: null },
+    { sessionId: 'c', role: 'resolver', pieceId: null, aiCredits: 1, premiumRequests: null, source: 'sdk' },
+  ];
+  expect(roleCostBreakdown(sessions, costs)).toMatchObject({
+    premiumTotal: 2, rows: [
+      { role: 'planner', credits: 2 }, { role: 'implementer', credits: 3 },
+      { role: 'reviewer', credits: null }, { role: 'resolver', credits: 1 },
+    ],
+  });
+  expect(roleCostBreakdown(sessions, costs, { aiCredits: 6, premiumRequests: 3, unmeasuredSessions: 1 }))
+    .toMatchObject({ premiumTotal: 3 });
+  expect(roleCostBreakdown(sessions, costs, { aiCredits: 6, premiumRequests: null, unmeasuredSessions: 1 }))
+    .toMatchObject({ premiumTotal: null });
+  expect(pieceCreditsText(sessions, 'p1', costs)).toBe('≥ 3');
+  expect(costTableRows(sessions, costs).map(({ aiCredits }) => aiCredits)).toEqual([2, 3, null, 1]);
+  expect(costTableRows(sessions, []).map(({ aiCredits }) => aiCredits)).toEqual([null, null, null, null]);
+  expect(costTableRows(sessions).map(({ aiCredits }) => aiCredits)).toEqual([2, 5, null, null]);
 });
 
 const baseDetail = (patch: Partial<RunDetail> = {}): RunDetail => ({
@@ -91,6 +122,14 @@ it('builds stations across planning, planner waiting, awaiting approval, buildin
   const completedStations = buildStations(d6, [approved], []);
   expect(completedStations.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'future', 'done']);
   expect(completedStations.find(({ id }) => id === 'resolve_conflicts')?.fact).toBe('Not recorded for this historical run');
+  const d6UndefinedConflict = baseDetail({ ...d6, conflictStage: undefined as never });
+  expect(buildStations(d6UndefinedConflict, [approved], []).find(({ id }) => id === 'resolve_conflicts')).toMatchObject({
+    state: 'future', fact: 'Not recorded for this historical run',
+  });
+  const dResolvingNoStage = baseDetail({ ...d3, run: { ...d3.run, state: 'resolving_conflicts' }, conflictStage: null });
+  expect(buildStations(dResolvingNoStage, [approved], []).find(({ id }) => id === 'resolve_conflicts')).toMatchObject({
+    state: 'active', fact: 'Checking mergeability',
+  });
 });
 
 it('formats checks, piece credits, role cost breakdown, pending copies, diffs, progress, and session sort order', () => {
@@ -100,7 +139,15 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
   expect(pieceChecksText(basePiece({ checks: null, checkCounts: { passed: 4, total: 4 } }))).toEqual({ text: '4/4', failed: false });
   expect(pieceChecksText(basePiece({ checks: 'none' }))).toEqual({ text: 'No checks', failed: false });
   expect(pieceChecksText(basePiece({ checks: 'failed' }))).toEqual({ text: 'Checks failed', failed: true });
+  expect(pieceChecksText(basePiece({ checks: 'unknown_state' as never }))).toEqual({ text: '—', failed: false });
   expect(pieceChecksText(basePiece({ checks: null }))).toEqual({ text: '—', failed: false });
+
+  expect(groupPullChecks([
+    { name: 'ci', status: 'completed', conclusion: 'success', url: 'https://example.com/1' },
+    { name: 'ci', status: 'completed', conclusion: 'success', url: null },
+  ])).toEqual([{ name: 'ci', status: 'completed', conclusion: 'success', url: 'https://example.com/1', count: 2 }]);
+  expect(checkBadgeFamily('pending', null)).toBe('working');
+  expect(checkBadgeFamily('completed', null)).toBe('waiting');
 
   const sessions: RunDetail['sessions'] = [
     { id: 's1', role: 'planner', pieceId: null, model: 'm1', state: 'completed', observedAt: '2026-12-03T09:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 1.5, premiumRequests: 1 } },
@@ -114,18 +161,27 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
   const sharedTaskSessions: RunDetail['sessions'] = [
     { id: 'r1', sessionId: 'task-shared', role: 'planner', pieceId: null, model: 'm1', state: 'completed', observedAt: '2026-12-03T09:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 2.0, premiumRequests: 1 } },
     { id: 'r2', sessionId: 'task-shared', role: 'implementer', pieceId: 'p1', model: 'm1', state: 'completed', observedAt: '2026-12-03T10:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 5.0, premiumRequests: 2 } },
+    { id: 'r0', sessionId: 'task-shared', role: 'planner', pieceId: null, model: 'm1', state: 'completed', observedAt: '2026-12-03T08:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 1.0, premiumRequests: 1 } },
+    { id: 'n1', sessionId: 'task-null', role: 'reviewer', pieceId: null, model: 'm1', state: 'completed', observedAt: null, url: null, usage: { source: 'tasks_api', aiCredits: 1.0, premiumRequests: null } },
+    { id: 'n2', sessionId: 'task-null', role: 'reviewer', pieceId: null, model: 'm1', state: 'completed', observedAt: null, url: null, usage: { source: 'tasks_api', aiCredits: 1.5, premiumRequests: null } },
   ];
   expect(roleCostBreakdown(sharedTaskSessions)).toMatchObject({
     premiumTotal: 2,
     rows: [
-      { role: 'planner', sessions: 1, credits: null },
+      { role: 'planner', sessions: 2, credits: null },
       { role: 'implementer', sessions: 1, credits: 5 },
-      { role: 'reviewer', sessions: 0, credits: null },
+      { role: 'reviewer', sessions: 2, credits: 1.5 },
       { role: 'resolver', sessions: 0, credits: null },
     ],
   });
   expect(pieceCreditsText(sharedTaskSessions, 'p1')).toBe('5');
   expect(sortSessionsForRun(sessions).map((s) => s.id)).toEqual(['s2', 's3', 's1']);
+  expect(sortSessionsForRun([
+    { ...sessions[0]!, id: 'c-null', state: 'completed', observedAt: null },
+    { ...sessions[0]!, id: 'c-old', state: 'completed', observedAt: '2026-12-03T08:00:00.000Z' },
+    { ...sessions[0]!, id: 'c-new', state: 'completed', observedAt: '2026-12-03T11:00:00.000Z' },
+    { ...sessions[0]!, id: 'c-null2', state: 'completed', observedAt: null },
+  ]).map((s) => s.id)).toEqual(['c-new', 'c-old', 'c-null', 'c-null2']);
 
   expect(pendingCopy({
     id: 'a', kind: 'decision', type: 'checks_approval', label: 'Checks', detail: 'Fallback',
@@ -187,6 +243,8 @@ it('shows skipped, running, resolved, and failed conflict-stage outcomes', () =>
   expect(station('resolved')).toMatchObject({ state: 'done', fact: 'Resolved' });
   expect(station('failed', 'CONFLICT_CHECKS_FAILED'))
     .toMatchObject({ state: 'decision', fact: 'Failed · CONFLICT_CHECKS_FAILED' });
+  expect(station('failed', null))
+    .toMatchObject({ state: 'decision', fact: 'Failed · resolution failed' });
 });
 
 it('includes resolver usage in the role breakdown', () => {

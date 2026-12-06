@@ -455,3 +455,47 @@ it('rejects a save that still names team run repositories with 400', async () =>
     await owner.close();
   }
 });
+
+it('handles anonymous flow queries, missing capability stores, and unresolved requesters on completion', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-mgmt-edge-'));
+  const db = openDatabase(join(root, 'factory.sqlite'));
+  migrate(db);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
+  const origin = 'https://factory.example';
+  const syncConnection = vi.fn();
+  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' });
+  if (!management.portal || !management.authorization) throw new Error('Expected configured management runtime');
+  const completeSpy = vi.spyOn(management.authorization, 'complete').mockReturnValueOnce({ redirectTo: '/', connectionId: 'conn-1' });
+  const resolveSpy = vi.spyOn(management.portal.modules.identity, 'resolveRequester').mockReturnValueOnce(null);
+  const app = await buildApp({
+    db,
+    management: { ...management, stores: undefined, syncConnection },
+    portal: management.portal,
+    staticRoot: root,
+    build: { revision: null, builtAt: null, runUrl: null },
+  });
+  try {
+    // GET /api/authorization/flows without a session cookie returns { flow: null }
+    expect((await app.inject('/api/authorization/flows')).json()).toEqual({ flow: null });
+    // Capability routes are absent when management.stores is omitted
+    expect((await app.inject('/api/settings/skills')).statusCode).toBe(404);
+    // Complete with connectionId when resolveRequester returns null skips syncConnection
+    const pre = await app.inject('/api/auth/csrf');
+    const cookie = String(pre.headers['set-cookie']).split(';')[0] ?? '';
+    const csrf = pre.json().csrfToken as string;
+    const completed = await app.inject({
+      method: 'POST', url: '/api/authorization/flows/00000000-0000-4000-8000-000000000001/complete',
+      headers: { cookie, origin, 'x-csrf-token': csrf },
+    });
+    expect(completed.statusCode).toBe(204);
+    expect(syncConnection).not.toHaveBeenCalled();
+  } finally {
+    completeSpy.mockRestore();
+    resolveSpy.mockRestore();
+    await app.close();
+    await management.close();
+    db.close();
+    rmSync(root, { recursive: true });
+  }
+});

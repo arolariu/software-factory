@@ -469,6 +469,14 @@ it("links a GitHub-managed run's pull request, plan documents, outside-file warn
   await expect.element(page.getByText('This pull request also changes 2 files outside the plan documents.')).toBeVisible();
 });
 
+it('uses singular wording when a plan PR changes 1 file outside the plan documents', async () => {
+  show([runDetail({
+    pull: { number: 44, url: 'https://github.com/org/repo/pull/44' },
+    plan: { ...planRevision(1), outsideFiles: 1 },
+  }, { state: 'awaiting_plan_approval', workMode: 'github_managed' })]);
+  await expect.element(page.getByText('This pull request also changes 1 file outside the plan documents.')).toBeVisible();
+});
+
 it('shows plan documents above pieces, piece notes, and links a waiting GitHub-managed reviewer session', async () => {
   const documents = {
     headSha: 'abc123',

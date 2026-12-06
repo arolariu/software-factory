@@ -86,7 +86,6 @@ it('keeps a single Copilot assignee with the assignment it was given last', asyn
   expect(state.issues[0]).toMatchObject({ assigneeLogins: ['bob'], assignment: null });
 });
 
-<<<<<<< HEAD
 it('simulates stop cleanup and its lost-response faults', async () => {
   const { github, state, copilot, fault, calls } = createFakePorts();
   const { pullNumber } = copilot.openPull({ closes: 42, files: {} });
@@ -106,7 +105,8 @@ it('simulates stop cleanup and its lost-response faults', async () => {
   await expect(github.draftPull(999)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect(state.branches.has('main')).toBe(true);
   expect(calls).toContain('github.deleteBranch');
-=======
+});
+
 it('schedules one native Copilot review per pull head and observes its completion', async () => {
   const { github, copilot, state, calls } = createFakePorts();
   state.pulls.push(pull);
@@ -127,7 +127,6 @@ it('schedules one native Copilot review per pull head and observes its completio
   expect(calls.filter((call) => call.includes('CopilotReview'))).toEqual([
     'github.requestCopilotReview', 'github.requestCopilotReview', 'github.observeCopilotReview', 'github.observeCopilotReview',
   ]);
->>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 });
 
 it("holds a hung call until the call's signal, or else the state's signal, aborts", async () => {

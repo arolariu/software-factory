@@ -17,13 +17,8 @@ export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_f
 export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
-<<<<<<< HEAD
-  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready', 'merge_pull',
+  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'request_copilot_review', 'mark_ready', 'merge_pull',
   'close_pull', 'draft_pull', 'delete_branch'] as const;
-=======
-  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'request_copilot_review',
-  'mark_ready', 'merge_pull'] as const;
->>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
 export type StopDisposition = 'abandon' | 'draft' | 'close';
@@ -38,11 +33,22 @@ export interface Finding { severity: 'high' | 'medium' | 'low'; path: string; li
 export interface Verdict { verdict: 'approve' | 'changes_requested'; findings: Finding[] }
 export interface ModelChoice { model: string; reasoningEffort: string | null }
 export interface SessionUsage { aiCredits: number | null; premiumRequests: number | null }
-<<<<<<< HEAD
-export interface PullRef { number: number; url: string; headSha: string; headRef?: string }
-=======
-export interface PullRef { number: number; url: string; headSha: string; draft?: boolean }
->>>>>>> f25e0160ee0449c8a58b7549066e629a589ad372
+export type RunCostStage = 'planning' | 'implementation' | 'review' | 'merge_conflict_solving';
+export type RunCostSource = 'tasks_api' | 'sdk';
+export interface RunCostCheckpoint {
+  runId: string;
+  stage: RunCostStage;
+  runSessionId: string;
+  source: RunCostSource;
+  sourceId: string;
+  usage: SessionUsage;
+  sourceCoverage: SessionUsage | null;
+  observationMarker: number;
+  createdAt: number;
+  updatedAt: number;
+}
+export type NewRunCostCheckpoint = Omit<RunCostCheckpoint, 'createdAt' | 'updatedAt'>;
+export interface PullRef { number: number; url: string; headSha: string; headRef?: string; draft?: boolean }
 
 // pull is a GitHub-managed run's one pull request, at the head last recorded for it; null until the planner's is found.
 export interface RunRecord {
@@ -50,7 +56,7 @@ export interface RunRecord {
   copilotAccountId: string; repoOwner: string; repoName: string; providerRepoId: string; defaultBranch: string;
   requesterLogin: string; requesterGithubId: string; workItemKey: string; parentIssueNumber: number; title: string;
   issueUrl: string; workMode: WorkMode; customInstructions: string | null;
-  planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean };
+  planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean }; merger: ModelChoice;
   conflictLimits: { maxAttempts: number; timeoutMs: number };
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;
   pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null;
@@ -76,9 +82,10 @@ export interface PieceRecord {
 // first saw that turn end. Both belong to the pending turn and are cleared when the session is sent a new one.
 export interface SessionRecord {
   id: string; runId: string; pieceId: string | null; role: SessionRole; workMode: WorkMode; model: string;
+  modelSource?: 'configured' | 'provider';
   reasoningEffort: string | null; sessionId: string | null; sessionUrl: string | null; headSha: string | null;
   pendingTurnId: string | null; providerState: AgentTaskState | null; observedAt: number | null; readMarker: number | null;
-  turnEndedAt: number | null; active: boolean; usageSource: 'tasks_api' | 'sdk' | null; usage: SessionUsage | null;
+  turnEndedAt: number | null; active: boolean; usageSource: RunCostSource | null; usage: SessionUsage | null;
   createdAt: number; updatedAt: number;
 }
 export interface RoundRecord {
@@ -201,6 +208,7 @@ export interface SessionPort {
     signal?: AbortSignal): Promise<{ sessionUrl: string | null }>;
   send(input: { sessionId: string; prompt: string; turnId: string }, signal?: AbortSignal): Promise<void>;
   readTurn(input: { sessionId: string; turnId: string }, signal?: AbortSignal): Promise<TurnRead>;
+  readUsage?(sessionId: string, signal?: AbortSignal): Promise<SessionUsage | null>;
 }
 export interface RunPorts { github: GitHubPort; tasks: AgentTasksPort; sessions: SessionPort }
 export type AccessLostCode = 'ACCESS_LOST' | 'ACCOUNT_CHANGED' | 'REAUTH_REQUIRED' | 'GENERATION_ADVANCED' | 'TARGET_GONE'

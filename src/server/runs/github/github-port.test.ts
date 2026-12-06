@@ -767,3 +767,132 @@ it('parses live PR metadata and merges a pull request via PUT with sha and merge
     method: 'PUT', url: `${repo}/pulls/15/merge`, body: { merge_method: 'squash', sha: 'abc123' },
   });
 });
+
+it('normalizes 422 and 403 Copilot code review request failures', async () => {
+  const { port } = github(
+    Response.json({ failure_reason: 'ACTOR_FLAGGED' }, { status: 422 }),
+    Response.json({ failure_reason: 'NOT_ELIGIBLE' }, { status: 422 }),
+    Response.json({ failure_reason: 'OTHER_REASON' }, { status: 422 }),
+    Response.json({ failure_reason: 123 }, { status: 422 }),
+    Response.json({ message: 'Unprocessable' }, { status: 422 }),
+    Response.json({ message: 'Forbidden' }, { status: 403 }),
+    new Response('null', { status: 403, headers: { 'content-type': 'application/json' } }),
+  );
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'ACTOR_FLAGGED' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'NOT_ELIGIBLE' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'UNAVAILABLE' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'UNAVAILABLE' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'UNAVAILABLE' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'ACCESS_DENIED' });
+  await expect(port.requestCopilotReview({ pullNumber: 15 })).resolves.toEqual({ status: 'skipped', reason: 'ACCESS_DENIED' });
+});
+
+it('handles Copilot review observation errors, pagination caps, pending/null refs, and comment fallbacks', async () => {
+  // Provider error on reviews -> skipped; non-provider error -> rethrows.
+  const reviewProviderErr = github();
+  reviewProviderErr.fetcher.mockImplementation(async () => new Response('', { status: 500 }));
+  await expect(reviewProviderErr.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+  const reviewAccessErr = github(new Response('', { status: 403 }));
+  await expect(reviewAccessErr.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
+    .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+
+  // Truncated reviews listing (>3 pages) -> skipped PROVIDER_ERROR.
+  const cappedReviews = github();
+  cappedReviews.fetcher.mockImplementation(async () =>
+    Response.json([], linked('/repositories/81/pulls/15/reviews?per_page=100&page=next')));
+  await expect(cappedReviews.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+
+  // Pending ref with no matching review stays pending; matching by headSha when providerRef is pending or null.
+  const matching = github(
+    Response.json([]),
+    Response.json([
+      { id: 70, node_id: 'RR_pend', state: 'PENDING', is_copilot_code_review: true, commit_id: 'abc' },
+    ]),
+    Response.json([
+      { id: 71, node_id: 'RR_null_ref', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc' },
+    ]),
+    Response.json([
+      {
+        id: 81, pull_request_review_id: 71, path: 'src/a.ts', line: null, original_line: 14, commit_id: 'abc',
+        body: '   ', is_copilot_code_review: true, copilot_code_review_severity: null,
+      },
+      {
+        id: 82, pull_request_review_id: 71, path: 'src/b.ts', line: null, original_line: null, commit_id: 'abc',
+        body: 'Check null handling.', is_copilot_code_review: true,
+      },
+    ]),
+  );
+  await expect(matching.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'pending' }))
+    .resolves.toEqual({ status: 'pending', headSha: 'abc', providerRef: 'pending' });
+  await expect(matching.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'pending' }))
+    .resolves.toEqual({ status: 'pending', headSha: 'abc', providerRef: 'RR_pend' });
+  await expect(matching.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: null }))
+    .resolves.toEqual({
+      status: 'completed', headSha: 'abc', providerRef: 'RR_null_ref',
+      findings: [
+        {
+          severity: 'medium', path: 'src/a.ts', line: 14,
+          summary: 'Copilot reported a review finding.', suggestion: 'Address the Copilot code review finding.',
+        },
+        {
+          severity: 'medium', path: 'src/b.ts',
+          summary: 'Check null handling.', suggestion: 'Address the Copilot code review finding.',
+        },
+      ],
+    });
+
+  // Comments endpoint: provider error, non-provider error, malformed payload, and truncated pagination.
+  const doneReview = [{ id: 72, node_id: 'RR_done', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc' }];
+  const commentProviderErr = github(Response.json(doneReview));
+  commentProviderErr.fetcher.mockImplementation(async () => new Response('', { status: 500 }));
+  await expect(commentProviderErr.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+  const commentErrors = github(
+    Response.json(doneReview), new Response('', { status: 403 }),
+    Response.json(doneReview), Response.json([{ id: 'bad' }]),
+    Response.json(doneReview),
+    Response.json([], linked('/repositories/81/pulls/15/comments?per_page=100&page=2')),
+    Response.json([], linked('/repositories/81/pulls/15/comments?per_page=100&page=3')),
+    Response.json([], linked('/repositories/81/pulls/15/comments?per_page=100&page=4')),
+  );
+  await expect(commentErrors.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(commentErrors.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
+  await expect(commentErrors.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+});
+
+it('handles missing branches, truncated rulesets, optional app IDs, and check runs without an app', async () => {
+  const { port } = github(
+    new Response('', { status: 404 }),
+    Response.json({ commit: { sha: 'base-1' }, protection: null }),
+    Response.json([], linked('/repositories/81/rules/branches/main?page=2')),
+    Response.json([], linked('/repositories/81/rules/branches/main?page=3')),
+    Response.json([], linked('/repositories/81/rules/branches/main?page=4')),
+    Response.json([], linked('/repositories/81/rules/branches/main?page=5')),
+    Response.json([], linked('/repositories/81/rules/branches/main?page=6')),
+    Response.json({
+      commit: { sha: 'base-2' },
+      protection: { required_status_checks: { checks: [{ context: 'classic-no-app' }] } },
+    }),
+    Response.json([
+      { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'rule-no-app' }] } },
+    ]),
+    Response.json({ commit: { sha: 'base-3' }, protection: null }),
+    Response.json([]),
+    Response.json({ check_runs: [{ name: 'ext', status: 'completed', conclusion: 'success', html_url: null, app: null }] }),
+  );
+  await expect(port.branch('missing')).resolves.toBeNull();
+  await expect(port.branch('main')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.branch('main')).resolves.toEqual({
+    sha: 'base-2',
+    requiredChecks: [{ context: 'classic-no-app', appId: null }, { context: 'rule-no-app', appId: null }],
+  });
+  await expect(port.branch('plain')).resolves.toEqual({ sha: 'base-3', requiredChecks: [] });
+  await expect(port.checkRuns('abc123')).resolves.toEqual([
+    { name: 'ext', status: 'completed', conclusion: 'success', url: null, appId: null },
+  ]);
+});

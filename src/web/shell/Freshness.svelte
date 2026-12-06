@@ -3,10 +3,10 @@
   import { freshnessLabel, type Freshness } from './freshness.js';
 
   const { freshness }: { freshness: Freshness | null } = $props();
-  const shown = $derived(freshness ? freshnessLabel(freshness, Date.now()) : null);
 </script>
 
-{#if freshness && shown}
+{#if freshness}
+  {@const shown = freshnessLabel(freshness, Date.now())}
   <p class="freshness">
     <span class="mark" class:stale={freshness.kind === 'stale'} class:unavailable={freshness.kind === 'unavailable'} aria-hidden="true"></span>
     <span>{shown.lead}</span>

@@ -1,6 +1,12 @@
+import * as fs from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { authorizeCopilotCheck, inspectCopilotAccess, inspectWithSdk, runCopilotAccessCheck } from './copilot-access.js';
-import { withCopilotRuntime } from './copilot-runtime.js';
+import { createSdk, withCopilotRuntime } from './copilot-runtime.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, mkdtempDisposableSync: vi.fn((...args: Parameters<typeof actual.mkdtempDisposableSync>) => actual.mkdtempDisposableSync(...args)) };
+});
 
 const runtime = {
   start: vi.fn(async () => {}),
@@ -158,6 +164,51 @@ it('does not invoke the reader after late startup, and cannot discard a successf
   } finally { warn.mockRestore(); }
 });
 
+it('force-stops a runtime factory that resolves after the absolute deadline', async () => {
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<typeof runtime>();
+  const delayedCreate = vi.fn(async () => pending.promise);
+  const read = vi.fn(async () => 'not-read');
+  const running = withCopilotRuntime('ghu_fixture', delayedCreate, read, 10, 10, true);
+  const failure = expect(running).rejects.toThrow('timed out');
+  await vi.advanceTimersByTimeAsync(10);
+  await failure;
+  pending.resolve(runtime);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runtime.forceStop).toHaveBeenCalledOnce();
+  expect(runtime.start).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('does not start a runtime factory that wins the timer race at the absolute deadline', async () => {
+  vi.useFakeTimers();
+  const delayedCreate = vi.fn(async () => {
+    await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+    return runtime;
+  });
+  const read = vi.fn(async () => 'not-read');
+  const running = withCopilotRuntime('ghu_fixture', delayedCreate, read, 10, 10, true);
+  const failure = expect(running).rejects.toThrow('timed out');
+  await vi.advanceTimersByTimeAsync(10);
+  await failure;
+  expect(runtime.forceStop).toHaveBeenCalledOnce();
+  expect(runtime.start).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('rejects a final reader that resolves at the absolute deadline', async () => {
+  vi.useFakeTimers();
+  const read = vi.fn(async () => {
+    await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+    return 'too-late';
+  });
+  const running = withCopilotRuntime('ghu_fixture', create, read, 10, 10, true);
+  const failure = expect(running).rejects.toThrow('timed out');
+  await vi.advanceTimersByTimeAsync(10);
+  await failure;
+  expect(runtime.forceStop).toHaveBeenCalledOnce();
+});
+
 it('does not charge startup time against the dispatch budget', async () => {
   vi.useFakeTimers();
   runtime.start.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 9)));
@@ -165,4 +216,35 @@ it('does not charge startup time against the dispatch budget', async () => {
     () => new Promise<string>((resolve) => setTimeout(() => resolve('confirmed'), 9)), 10)).resolves.toBe('confirmed');
   await vi.advanceTimersByTimeAsync(18);
   await result;
+});
+
+it('warns without failing when temporary directory removal throws', async () => {
+  const actualMk = (await vi.importActual<typeof import('node:fs')>('node:fs')).mkdtempDisposableSync;
+  vi.mocked(fs.mkdtempDisposableSync).mockImplementationOnce((prefix) => {
+    const real = actualMk(prefix);
+    return {
+      path: real.path,
+      remove() {
+        real.remove();
+        throw new Error('EBUSY');
+      },
+      [Symbol.dispose]() { real.remove(); },
+    };
+  });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await expect(withCopilotRuntime('ghu_fixture', create, async () => 'done')).resolves.toBe('done');
+    expect(warn).toHaveBeenCalledWith('Copilot runtime temporary directory could not be removed.');
+  } finally { warn.mockRestore(); }
+});
+
+it('creates a Copilot SDK client with isolated empty-mode options', async () => {
+  const client = await createSdk({
+    gitHubToken: 'ghu_fixture', useLoggedInUser: false, mode: 'empty',
+    workingDirectory: process.cwd(), baseDirectory: process.cwd(), env: {}, logLevel: 'none',
+  });
+  expect(typeof client.start).toBe('function');
+  expect(typeof client.forceStop).toBe('function');
+  expect(typeof client.getAuthStatus).toBe('function');
+  expect(typeof client.listModels).toBe('function');
 });

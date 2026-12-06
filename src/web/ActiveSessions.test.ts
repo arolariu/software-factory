@@ -650,3 +650,54 @@ it('cannot restore a late summary after a detail read reports unverified access'
     await tick();
     expect(target.textContent).not.toContain('Private session');
   });
+
+it('resolves scope labels from repositories, unchecked entries, or raw scope id and refreshes on access check', async () => {
+  const payload = {
+    repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+    unchecked: [{ id: 'r2', connectionId: 'c2', name: 'HiddenRepo', provider: 'github' }],
+    sessions: [],
+  };
+  let fetches = 0;
+  const checkAccess = vi.fn(async () => {});
+
+  browse('/active-sessions', () => { fetches += 1; return Response.json(payload); }, { scope: 'r1', scopeName: null });
+  await expect.element(page.getByText('Factory only', { exact: true })).toBeVisible();
+  await unmount(app!);
+
+  browse('/active-sessions', () => { fetches += 1; return Response.json(payload); }, { scope: 'r2', scopeName: null, checkAccess });
+  await expect.element(page.getByText('HiddenRepo only', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Check access' }).click();
+  await vi.waitFor(() => expect(fetches).toBe(3));
+  await unmount(app!);
+
+  browse('/active-sessions', () => Response.json(payload), { scope: 'r-unknown', scopeName: null });
+  await expect.element(page.getByText('r-unknown only', { exact: true })).toBeVisible();
+});
+
+it('ignores a stale record-outcome completion when the task panel closes in flight', async () => {
+  const pendingRecord = Promise.withResolvers<Response>();
+  const postStarted = Promise.withResolvers<void>();
+  browse('/active-sessions', (url, init) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/tasks/a/record-cloud-outcome' && init?.method === 'POST') {
+      postStarted.resolve();
+      return pendingRecord.promise;
+    }
+    if (url === '/api/tasks/a/cloud-status') return Response.json({ state: 'completed', recordableOutcome: 'completed' });
+    if (url === '/api/tasks/a') return Response.json({ task: { state: 'running' }, pendingQuestion: null, cloudStatusAvailable: true });
+    return Response.json({
+      repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+      sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Review', state: 'running', issueUrl: null }],
+    });
+  });
+  await press('View task');
+  await press('Check GitHub status');
+  await press('Record outcome');
+  await postStarted.promise;
+  // Close the task detail panel while POST /record-cloud-outcome is still pending.
+  await press('View task');
+  pendingRecord.resolve(Response.json({ recorded: true }));
+  await pendingRecord.promise;
+  await tick();
+  expect(target.querySelector('.inset')).toBeNull();
+});
