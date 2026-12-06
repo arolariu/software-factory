@@ -640,6 +640,12 @@ grep -Fq '<Property Id="MSIINSTALLPERUSER" Value="1" Secure="yes" />' \
 grep -Fq 'InstallPrivileges="limited"' \
   src-tauri/app/windows/msi-per-user.wxs ||
   fail 'WiX template requests elevated MSI privileges'
+grep -Fq "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'" \
+  scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke ignores the MSI ARP registration hive used by elevated test tokens'
+grep -Fq "HKCU:\\Software\\arolariu\\Software Factory" \
+  scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke does not verify the redirected per-user product registration'
 grep -Fq 'msi-product-code --revision' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not derive the MSI product code'
 grep -Fq 'msi-upgrade-code --mode' scripts/package-desktop-sidecar.sh ||

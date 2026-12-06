@@ -206,9 +206,30 @@ POWERSHELL
 
 registration_probe="$smoke/product-registration.ps1"
 cat > "$registration_probe" <<'POWERSHELL'
-param([Parameter(Mandatory = $true)][string]$ProductCode)
-$key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$ProductCode"
-if (Test-Path -LiteralPath $key) { Write-Output 'present' }
+param(
+  [Parameter(Mandatory = $true)][string]$ProductCode,
+  [Parameter(Mandatory = $true)][ValidateSet('arp', 'per-user')][string]$Mode
+)
+if ($Mode -eq 'arp') {
+  $roots = @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+  )
+  foreach ($root in $roots) {
+    if (Test-Path -LiteralPath "$root\$ProductCode") {
+      Write-Output 'present'
+      break
+    }
+  }
+} else {
+  $key = 'HKCU:\Software\arolariu\Software Factory'
+  if (
+    (Test-Path -LiteralPath $key) -and
+    (Get-ItemProperty -LiteralPath $key -Name InstallDir -ErrorAction SilentlyContinue)
+  ) {
+    Write-Output 'present'
+  }
+}
 POWERSHELL
 
 decrypt_key="$smoke/decrypt-key.ps1"
@@ -433,7 +454,15 @@ product_registration_present() {
   local product_code=$1
   [[ $(MSYS2_ARG_CONV_EXCL='*' \
     powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-    -File "$(cygpath -w "$registration_probe")" "$product_code" |
+    -File "$(cygpath -w "$registration_probe")" "$product_code" arp |
+    tr -d '\r') == present ]]
+}
+
+per_user_product_registration_present() {
+  local product_code=$1
+  [[ $(MSYS2_ARG_CONV_EXCL='*' \
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+    -File "$(cygpath -w "$registration_probe")" "$product_code" per-user |
     tr -d '\r') == present ]]
 }
 
@@ -459,7 +488,8 @@ install_msi() {
     app=$(find "$install" -type f -iname software-factory.exe -print -quit)
     runtime=$(find "$install" -type f -iname node.exe -printf '%h\n' -quit)
     if [[ -n $app && -n $runtime ]] &&
-      product_registration_present "$product_code"; then
+      product_registration_present "$product_code" &&
+      per_user_product_registration_present "$product_code"; then
       break
     fi
     sleep 0.5
@@ -467,7 +497,9 @@ install_msi() {
   [[ -n $app && -n $runtime ]] ||
     fail 'MSI installation is incomplete'
   product_registration_present "$product_code" ||
-    fail 'Installed MSI ProductCode is not registered for the current user'
+    fail 'Installed MSI ProductCode is not registered'
+  per_user_product_registration_present "$product_code" ||
+    fail 'Installed MSI did not create its per-user registration'
   if [[ -n $previous_installed_product_code ]]; then
     product_registration_present "$previous_installed_product_code" &&
       fail 'MSI upgrade left the prior ProductCode registered'
@@ -490,7 +522,8 @@ uninstall_msi() {
   local deadline=$((SECONDS + 900))
   while (( SECONDS < deadline )); do
     if [[ ! -e $app && ! -e $runtime ]] &&
-      ! product_registration_present "$uninstall_product_code"; then
+      ! product_registration_present "$uninstall_product_code" &&
+      ! per_user_product_registration_present "$uninstall_product_code"; then
       break
     fi
     sleep 0.5
@@ -503,7 +536,8 @@ uninstall_msi() {
   else
     installed_files_absent=false
   fi
-  if product_registration_present "$uninstall_product_code"; then
+  if product_registration_present "$uninstall_product_code" ||
+    per_user_product_registration_present "$uninstall_product_code"; then
     uninstall_product_registration_absent=false
   else
     uninstall_product_registration_absent=true
@@ -511,7 +545,7 @@ uninstall_msi() {
   [[ $installed_files_absent == true ]] ||
     fail 'MSI uninstall left installed files'
   [[ $uninstall_product_registration_absent == true ]] ||
-    fail 'MSI uninstall left per-user ProductCode registration'
+    fail 'MSI uninstall left ProductCode or per-user registration'
 }
 
 verify_installed_resources() {
