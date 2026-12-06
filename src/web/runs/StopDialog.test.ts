@@ -52,6 +52,17 @@ it.each(['abandon', 'draft', 'close'] as const)('submits %s explicitly with Ente
   expect(onconfirm).toHaveBeenCalledExactlyOnceWith(choice);
 });
 
+it('cancels a selected disposition without confirming and restores focus', async () => {
+  const onconfirm = vi.fn();
+  instance = mount(StopDialog, { target, props: { open: true, onconfirm } });
+  const dialog = page.getByRole('dialog', { name: 'Stop this run?' });
+  await dialog.getByRole('radio', { name: /Abandon/ }).click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(onconfirm).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(trigger);
+});
+
 it.each(['abandon', 'draft', 'close'] as const)('wraps focus around the selected %s radio', async (choice) => {
   const onconfirm = vi.fn();
   instance = mount(StopDialog, { target, props: { open: true, onconfirm } });

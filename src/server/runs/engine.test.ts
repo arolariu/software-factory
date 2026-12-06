@@ -133,6 +133,9 @@ it.each(['abandon', 'draft', 'close'] as const)('performs %s cleanup only after 
   expect(ports.calls).not.toContain('github.deleteBranch');
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+  expect(ports.calls.filter((call) => ['github.closePull', 'github.draftPull', 'github.deleteBranch'].includes(call)))
+    .toEqual(disposition === 'abandon' ? ['github.closePull', 'github.deleteBranch']
+      : disposition === 'draft' ? ['github.draftPull'] : ['github.closePull']);
   expect(pull.state).toBe(disposition === 'draft' ? 'open' : 'closed');
   expect(pull.draft).toBe(disposition === 'draft');
   expect(ports.state.branches.has(pull.headRef)).toBe(disposition !== 'abandon');
@@ -152,6 +155,40 @@ it('reconciles an interrupted close without sending it again before deleting the
   expect(ports.calls.filter((call) => call === 'github.closePull')).toHaveLength(1);
   expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
   expect(ports.state.branches.has(pull.headRef)).toBe(false);
+});
+
+it.each([
+  ['draft', 'github.draftPull', 'draft_pull', 'draft'],
+  ['abandon', 'github.deleteBranch', 'delete_branch', 'branch'],
+] as const)('reconciles a lost %s %s response after restart without repeating the write', async (disposition, write, kind, part) => {
+  const { engine, store, effects, ports, run, pull, clock } = stopWithPull(disposition);
+  pull.draft = false;
+  await engine.runNext();
+  ports.fault(write, 'lose');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'pending' });
+  expect(effects.find(run.id, kind, `stop:${kind}`)?.state).toBe('uncertain');
+  expect(part === 'draft' ? pull.draft : ports.state.branches.has(pull.headRef)).toBe(part === 'draft');
+  engine.recoverInterrupted();
+  clock.now += reconcileDelayMs;
+  await engine.runNext();
+  expect(ports.calls.filter((call) => call === write)).toHaveLength(1);
+  expect(effects.find(run.id, kind, `stop:${kind}`)?.state).toBe('confirmed');
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'succeeded' });
+});
+
+it('keeps the run stopped and the branch intact when draft conversion is refused', async () => {
+  const { engine, store, ports, run, pull } = stopWithPull('draft');
+  pull.draft = false;
+  await engine.runNext();
+  ports.fault('github.draftPull', 'refuse');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', stopCleanupState: 'failed',
+    stopCleanupMessage: expect.stringContaining('draft') });
+  expect(pull).toMatchObject({ state: 'open', draft: false });
+  expect(ports.state.branches.has(pull.headRef)).toBe(true);
+  expect(ports.calls.filter((call) => ['github.closePull', 'github.draftPull', 'github.deleteBranch'].includes(call)))
+    .toEqual(['github.draftPull']);
 });
 
 it('preserves stopped state and the branch when closing is refused', async () => {

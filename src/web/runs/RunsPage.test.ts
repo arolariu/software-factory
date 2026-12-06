@@ -114,7 +114,11 @@ it('groups runs, filters by search/facets/stages, toggles recently finished, and
   await vi.waitFor(() => expect(refreshSummary).toHaveBeenCalled());
 });
 
-it('applies one chosen disposition to runs with a pull and null to runs without one', async () => {
+it.each([
+  ['abandon', /Abandon/],
+  ['draft', /Mark as draft/],
+  ['close', /Close only/],
+] as const)('applies %s to runs with a pull and null to runs without one', async (disposition, label) => {
   const posts: { url: string; body: unknown }[] = [];
   const mixed: RunsOverview = {
     ...overview,
@@ -132,10 +136,10 @@ it('applies one chosen disposition to runs with a pull and null to runs without 
   await page.getByRole('checkbox', { name: 'Select run #42' }).click();
   await page.getByRole('checkbox', { name: 'Select run #43' }).click();
   await page.getByRole('button', { name: 'Stop runs' }).click();
-  await page.getByRole('radio', { name: /Abandon/ }).click();
+  await page.getByRole('radio', { name: label }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Stop runs' }).click();
   await vi.waitFor(() => expect(posts).toEqual([
-    { url: '/api/runs/run-1/stop', body: { requestId: expect.any(String), confirmed: true, disposition: 'abandon' } },
+    { url: '/api/runs/run-1/stop', body: { requestId: expect.any(String), confirmed: true, disposition } },
     { url: '/api/runs/run-no-pull/stop', body: { requestId: expect.any(String), confirmed: true, disposition: null } },
   ]));
 });
