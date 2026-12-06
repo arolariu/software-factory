@@ -332,6 +332,9 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
 it('generates and enhances work items with AI, supports Preview and Undo, and handles AI errors', async () => {
   const draftCalls: unknown[] = [];
   let draftError: Response | null = null;
+  let holdDraftResponse = false;
+  let resolveDraftResponse: ((response: Response) => void) | undefined;
+  let draftRequestSignal: AbortSignal | undefined;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
@@ -343,6 +346,10 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
         const res = draftError;
         draftError = null;
         return res;
+      }
+      if (holdDraftResponse) {
+        draftRequestSignal = init?.signal as AbortSignal;
+        return await new Promise<Response>((resolve) => { resolveDraftResponse = resolve; });
       }
       return Response.json(
         (body as { mode?: string }).mode === 'generate'
@@ -373,7 +380,9 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add webhook retry backoff');
   draftError = new Response(null, { status: 500 });
   await page.getByRole('button', { name: '✨ Generate with AI' }).click();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate a work item with AI. Your draft was left unchanged.');
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'AI could not generate a work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.',
+  );
 
   // Generate from an idea prompt
   await page.getByRole('button', { name: '✨ Generate with AI' }).click();
@@ -392,25 +401,69 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   await expect.element(page.getByRole('status')).toHaveTextContent('✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.');
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
   expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
+
+  const beforeFailure = {
+    idea: (page.getByLabelText(/Idea or enhancement prompt/).element() as HTMLTextAreaElement).value,
+    title: (page.getByLabelText('Title').element() as HTMLInputElement).value,
+    body: (page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value,
+    labels: (page.getByLabelText('Labels (optional, comma-separated)').element() as HTMLInputElement).value,
+  };
+  const failures = [
+    { code: 'DRAFT_INVALID_RESPONSE', status: 502, guidance: 'valid response' },
+    { code: 'DRAFT_TIMEOUT', status: 504, guidance: 'too long' },
+    { code: 'DRAFT_NETWORK', status: 502, guidance: 'connection to AI failed' },
+    { code: 'DRAFT_AUTH', status: 409, guidance: 'Copilot access is unavailable' },
+    { code: 'DRAFT_RATE_LIMIT', status: 429, guidance: 'Too many AI draft requests' },
+    { code: 'DRAFT_QUOTA', status: 429, guidance: 'quota is unavailable or exhausted' },
+    { code: 'DRAFT_CANCELLED', status: 409, guidance: 'request was cancelled' },
+    { code: 'DRAFT_INVALID_INPUT', status: 400, guidance: 'input is too large or invalid' },
+    { code: 'DRAFT_UNKNOWN', status: 502, guidance: 'unexpected error' },
+  ];
+  const messages = new Set<string>();
+  for (const { code, status, guidance } of failures) {
+    draftError = Response.json({ code }, { status });
+    await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+    const alert = page.getByRole('alert');
+    await vi.waitFor(() => {
+      const content = alert.element().textContent ?? '';
+      expect(content).toContain(guidance);
+      expect(content).toContain('Your draft was left unchanged.');
+    });
+    const message = alert.element().textContent ?? '';
+    expect(message).toBe(message.trim());
+    expect(message).not.toMatch(/[\r\n]/);
+    messages.add(message);
+    await expect.element(page.getByLabelText(/Idea or enhancement prompt/)).toHaveValue(beforeFailure.idea);
+    await expect.element(page.getByLabelText('Title')).toHaveValue(beforeFailure.title);
+    await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue(beforeFailure.body);
+    await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue(beforeFailure.labels);
+    await expect.element(page.getByRole('button', { name: '✨ Enhance with AI' })).toBeEnabled();
+  }
+  expect(messages).toHaveLength(failures.length);
+
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
 
-  // Error states preserve the current draft cleanly (including INVALID_REQUEST limits)
-  draftError = Response.json({ code: 'COPILOT_REAUTH_REQUIRED' }, { status: 409 });
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Connect or re-authorize a Copilot account in Settings to use AI drafting. You can still write and create the work item manually.');
-
-  draftError = Response.json({ code: 'RATE_LIMITED' }, { status: 429 });
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Too many AI draft requests are running right now. Try again in a few seconds.');
-
-  draftError = Response.json({ code: 'INVALID_REQUEST' }, { status: 400 });
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('AI drafting accepts up to 20,000 description characters and 10 labels (50 characters each). Trim your draft to use AI, or create the work item manually.');
-
-  draftError = new Response(null, { status: 500 });
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not enhance the work item with AI. Your draft was left unchanged.');
+  // Two activations during one in-flight request produce one request; destroying the page aborts it.
+  holdDraftResponse = true;
+  const callCountBeforePending = draftCalls.length;
+  const enhanceButton = page.getByRole('button', { name: '✨ Enhance with AI' }).element();
+  enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await vi.waitFor(() => expect(draftCalls).toHaveLength(callCountBeforePending + 1));
+  await expect.element(page.getByRole('button', { name: 'Enhancing with AI…' })).toBeDisabled();
+  expect(draftRequestSignal?.aborted).toBe(false);
+  await unmount(instance!);
+  instance = undefined;
+  expect(draftRequestSignal?.aborted).toBe(true);
+  resolveDraftResponse?.(Response.json({
+    title: 'Stale response',
+    body: 'Must not be applied.',
+    labels: ['stale'],
+  }));
+  await Promise.resolve();
+  expect(target.textContent).toBe('');
 });
 
 it('aggregates pull requests across repositories, filters, and expands individual checks in place', async () => {
