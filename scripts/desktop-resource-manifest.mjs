@@ -2210,7 +2210,19 @@ function scanSecrets(root, tree) {
           && /^[a-z]+(?: [a-z]+)+$/i.test(value)
         )
       ) {
-        fail(`credential-like content in ${relative} (field ${candidate.fieldName})`);
+        const shape = candidate.quoted
+          ? 'quoted'
+          : /\s/.test(value)
+            ? 'phrase'
+            : /^[A-Za-z_$]/.test(value)
+              ? 'identifier'
+              : 'literal';
+        fail(
+          `credential-like content in ${relative} `
+          + `(field ${candidate.fieldName}, ${shape}, `
+          + `${Buffer.byteLength(value)} bytes, `
+          + `${candidate.separator ?? 'unknown separator'})`,
+        );
       }
     }
   };
