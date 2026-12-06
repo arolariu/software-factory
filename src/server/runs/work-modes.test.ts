@@ -408,7 +408,7 @@ it('fails an implementer whose turn stops unfinished 10 minutes after it was sen
 });
 
 it('prefers the tasks API usage over the SDK sample', async () => {
-  const { start, observe, rows, ports } = fixture();
+  const { start, observe, rows, ports, store, run } = fixture();
   await start();
   const task = ports.state.tasks[0]!;
   const usage = () => rows().map(({ usageSource, usage: measured }) => [usageSource, measured]);
@@ -423,6 +423,10 @@ it('prefers the tasks API usage over the SDK sample', async () => {
   task.usage = null;
   await observe();
   expect(usage()).toEqual([['tasks_api', { aiCredits: 2, premiumRequests: 1 }]]);
+  expect(store.costCheckpoints(run.id)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ stage: 'implementation', source: 'sdk', usage: sample }),
+    expect.objectContaining({ stage: 'implementation', source: 'tasks_api', usage: { aiCredits: 2, premiumRequests: 1 } }),
+  ]));
 });
 
 it('resumes a factory-managed implementer for a follow-up turn', async () => {

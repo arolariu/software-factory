@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import type { Plan, Verdict, WorkMode } from '../runs/types.js';
+import { captureCost, costObservationMarker } from '../runs/costs.js';
 import { migrate } from './migrations.js';
 import { createRunStore, type NewRun, type NewSession } from './run-store.js';
 
@@ -75,11 +76,18 @@ it('persists idempotent cost checkpoints and rejects stale or mismatched observa
     observationMarker: 101,
   })).toBe(true);
   expect(store.costCheckpoints(runId)).toEqual([{
-    ...checkpoint, usage: { aiCredits: 1.75, premiumRequests: null },
+    ...checkpoint, usage: { aiCredits: 1.75, premiumRequests: 2 },
     sourceCoverage: { aiCredits: 5, premiumRequests: 3 }, observationMarker: 101, createdAt: 1_000, updatedAt: 2_000,
   }]);
+  expect(store.upsertCostCheckpoint({
+    ...checkpoint, usage: { aiCredits: 1, premiumRequests: null },
+    sourceCoverage: { aiCredits: 4, premiumRequests: null }, observationMarker: 102,
+  })).toBe(true);
+  expect(store.costCheckpoints(runId)[0]).toMatchObject({
+    usage: { aiCredits: 1.75, premiumRequests: 2 }, sourceCoverage: { aiCredits: 5, premiumRequests: 3 },
+  });
   const otherRun = store.createRun(newRun(43));
-  expect(() => store.upsertCostCheckpoint({ ...checkpoint, runId: otherRun, observationMarker: 102 }))
+  expect(() => store.upsertCostCheckpoint({ ...checkpoint, runId: otherRun, observationMarker: 103 }))
     .toThrow('COST_CHECKPOINT_SESSION_MISMATCH');
 });
 
@@ -137,6 +145,73 @@ it('reconstructs cost checkpoints from the same SQLite database', () => {
     db.close();
     for (const suffix of ['', '-shm', '-wal']) rmSync(`${filename}${suffix}`, { force: true });
   }
+});
+
+it('retains cumulative task boundaries and known values across partial and stale observations', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  const planner = store.addSession({ ...implementer(runId, 'unused', 'task'), workMode: 'github_managed', pieceId: null, role: 'planner' });
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 1, premiumRequests: 2 }, 100);
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 1.5, premiumRequests: null }, 101);
+  store.updateSession(planner.id, { active: false });
+  store.createPieces(runId, plan);
+  clock.now += 1;
+  const implementation = store.addSession({ ...implementer(runId, 'p1', 'task'), workMode: 'github_managed' });
+  captureCost(store, implementation, 'tasks_api', 'task', { aiCredits: 4, premiumRequests: 3 }, 102);
+  store.updateSession(implementation.id, { active: false });
+  clock.now += 1;
+  const reviewer = store.addSession({ ...implementer(runId, 'p1', 'task'), workMode: 'github_managed', role: 'reviewer' });
+  captureCost(store, reviewer, 'tasks_api', 'task', { aiCredits: 5, premiumRequests: 4 }, 103);
+  captureCost(store, implementation, 'tasks_api', 'task', { aiCredits: 9, premiumRequests: 9 }, 104);
+  captureCost(store, reviewer, 'tasks_api', 'task', { aiCredits: 4, premiumRequests: 3 }, 102);
+  expect(store.costCheckpoints(runId).map(({ stage, usage, sourceCoverage }) => ({ stage, usage, sourceCoverage }))).toEqual([
+    { stage: 'planning', usage: { aiCredits: 1.5, premiumRequests: 2 }, sourceCoverage: { aiCredits: 1.5, premiumRequests: 2 } },
+    { stage: 'implementation', usage: { aiCredits: 2.5, premiumRequests: 1 }, sourceCoverage: { aiCredits: 4, premiumRequests: 3 } },
+    { stage: 'review', usage: { aiCredits: 1, premiumRequests: 1 }, sourceCoverage: { aiCredits: 5, premiumRequests: 4 } },
+  ]);
+});
+
+it('leaves a reused task delta unknown when its earlier boundary was not observed', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  const planner = store.addSession({ ...implementer(runId, 'unused', 'task'), workMode: 'github_managed', pieceId: null, role: 'planner' });
+  store.updateSession(planner.id, { active: false });
+  store.createPieces(runId, plan);
+  clock.now += 1;
+  const implementation = store.addSession({ ...implementer(runId, 'p1', 'task'), workMode: 'github_managed' });
+  captureCost(store, implementation, 'tasks_api', 'task', { aiCredits: 4, premiumRequests: null }, 2_000);
+  expect(store.costCheckpoints(runId)[0]).toMatchObject({
+    usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: { aiCredits: 4, premiumRequests: null },
+  });
+});
+
+it('attributes a resolver sample to merge conflict solving', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  const resolver = store.addSession({
+    ...implementer(runId, 'unused', 'resolver-task'), pieceId: null, role: 'resolver',
+  });
+  captureCost(store, resolver, 'sdk', 'resolver-task', { aiCredits: 0.5, premiumRequests: null }, 1_000);
+  expect(store.costCheckpoints(runId)[0]).toMatchObject({
+    stage: 'merge_conflict_solving', source: 'sdk', usage: { aiCredits: 0.5, premiumRequests: null },
+  });
+});
+
+it('orders concurrent observations and advances beyond persisted markers after reconstruction', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun());
+  const planner = store.addSession({ ...implementer(runId, 'unused', 'task'), pieceId: null, role: 'planner' });
+  const first = costObservationMarker(store, runId, 1_000);
+  const second = costObservationMarker(store, runId, 1_000);
+  expect(second).toBeGreaterThan(first);
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 2, premiumRequests: null }, second);
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 1, premiumRequests: null }, first);
+  const restarted = createRunStore(db, () => 1_000);
+  expect(costObservationMarker(restarted, runId, 1_000)).toBeGreaterThan(second);
+  expect(restarted.costCheckpoints(runId)[0]?.usage.aiCredits).toBe(2);
+  store.updateSession(planner.id, { sessionId: 'replacement' });
+  captureCost(store, planner, 'tasks_api', 'task', { aiCredits: 9, premiumRequests: 2 }, second + 1);
+  expect(store.costCheckpoints(runId)[0]?.usage.aiCredits).toBe(2);
 });
 
 it('creates a run and replays its receipt', () => {

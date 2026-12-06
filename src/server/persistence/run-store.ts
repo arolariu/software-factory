@@ -216,6 +216,18 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     head_sha=?,head_ref=?,rounds_used=?,open_findings=?,checks=?,checks_passed=?,checks_total=?,checks_wait_started_at=?,
     assigned_at=?,attempts=?,retry_guidance=?,updated_at=? WHERE run_id=? AND piece_id=?`);
   const sessionRows = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,rowid');
+  const hydrationBounds = db.prepare<[], { minimum: number | null; maximum: number | null }>(
+    'SELECT min(rowid) AS minimum,max(rowid) AS maximum FROM run_sessions WHERE session_id IS NOT NULL AND session_id<>\'\'');
+  const missingCost = `NOT EXISTS (SELECT 1 FROM run_cost_checkpoints c WHERE c.run_id=s.run_id
+    AND c.run_session_id=s.id AND c.source_id=s.session_id AND (c.ai_credits IS NOT NULL OR c.premium_requests IS NOT NULL))`;
+  const hydrationQuery = (condition: string) => db.prepare<[number, number, number], SessionRow>(`SELECT s.* FROM run_sessions s
+    WHERE s.rowid>=? AND s.rowid<? AND s.session_id IS NOT NULL AND s.session_id<>'' AND (${condition})
+      AND NOT EXISTS (SELECT 1 FROM run_sessions later WHERE later.run_id=s.run_id AND later.session_id=s.session_id
+        AND (later.created_at>s.created_at OR (later.created_at=s.created_at AND later.rowid>s.rowid)))
+    ORDER BY s.rowid LIMIT ?`);
+  const hydrationMissing = hydrationQuery(missingCost);
+  const hydrationActive = hydrationQuery(`NOT (${missingCost}) AND s.active=1`);
+  const hydrationRest = hydrationQuery(`NOT (${missingCost}) AND s.active=0`);
   const sessionRow = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE id=?');
   const activeSessionRow = db.prepare<[string, SessionRole, string | null], SessionRow>(`SELECT * FROM run_sessions
     WHERE run_id=? AND role=? AND piece_id IS ? AND active=1 ORDER BY created_at DESC,rowid DESC LIMIT 1`);
@@ -276,10 +288,13 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     observation_marker,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(run_id,stage,run_session_id,source,source_id) DO UPDATE SET
-    ai_credits=excluded.ai_credits,
-    premium_requests=excluded.premium_requests,
-    source_ai_credits=excluded.source_ai_credits,
-    source_premium_requests=excluded.source_premium_requests,
+    ai_credits=max(coalesce(excluded.ai_credits,run_cost_checkpoints.ai_credits),coalesce(run_cost_checkpoints.ai_credits,excluded.ai_credits)),
+    premium_requests=max(coalesce(excluded.premium_requests,run_cost_checkpoints.premium_requests),
+      coalesce(run_cost_checkpoints.premium_requests,excluded.premium_requests)),
+    source_ai_credits=max(coalesce(excluded.source_ai_credits,run_cost_checkpoints.source_ai_credits),
+      coalesce(run_cost_checkpoints.source_ai_credits,excluded.source_ai_credits)),
+    source_premium_requests=max(coalesce(excluded.source_premium_requests,run_cost_checkpoints.source_premium_requests),
+      coalesce(run_cost_checkpoints.source_premium_requests,excluded.source_premium_requests)),
     observation_marker=excluded.observation_marker,
     updated_at=excluded.updated_at
     WHERE excluded.observation_marker>run_cost_checkpoints.observation_marker`);
@@ -405,6 +420,19 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       return id;
     },
     run: load,
+    costHydrationCandidates(limit: number, random: () => number = Math.random): SessionRecord[] {
+      if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+      const { minimum, maximum } = hydrationBounds.get()!;
+      if (minimum === null || maximum === null) return [];
+      const pivot = minimum + Math.floor(random() * (maximum - minimum + 1));
+      const rows: SessionRow[] = [];
+      for (const query of [hydrationMissing, hydrationActive, hydrationRest]) {
+        if (rows.length >= limit) break;
+        rows.push(...query.all(pivot, maximum + 1, limit - rows.length));
+        if (rows.length < limit) rows.push(...query.all(minimum, pivot, limit - rows.length));
+      }
+      return rows.map(toSession);
+    },
     conflictStage(runId: string): ConflictStageRecord | undefined {
       const row = conflictStageRow.get(runId);
       return row && toConflictStage(row);

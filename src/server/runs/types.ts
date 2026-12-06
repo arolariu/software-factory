@@ -199,6 +199,7 @@ export interface SessionPort {
     signal?: AbortSignal): Promise<{ sessionUrl: string | null }>;
   send(input: { sessionId: string; prompt: string; turnId: string }, signal?: AbortSignal): Promise<void>;
   readTurn(input: { sessionId: string; turnId: string }, signal?: AbortSignal): Promise<TurnRead>;
+  readUsage?(sessionId: string, signal?: AbortSignal): Promise<SessionUsage | null>;
 }
 export interface RunPorts { github: GitHubPort; tasks: AgentTasksPort; sessions: SessionPort }
 export type AccessLostCode = 'ACCESS_LOST' | 'ACCOUNT_CHANGED' | 'REAUTH_REQUIRED' | 'GENERATION_ADVANCED' | 'TARGET_GONE'

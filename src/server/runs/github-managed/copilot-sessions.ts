@@ -3,6 +3,7 @@ import type { PhaseContext } from '../phase.js';
 import { verifiedSessionUrl } from '../session-url.js';
 import type { AgentTask, AgentTaskState, PullInfo, SessionRecord } from '../types.js';
 import { pickUsage } from '../usage.js';
+import { captureCost, costObservationMarker } from '../costs.js';
 
 export type Progress = { kind: 'waiting' } | { kind: 'working' } | { kind: 'agent_waiting'; url: string | null }
   | { kind: 'ended' } | { kind: 'failed'; note: string };
@@ -76,6 +77,7 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const request = requestEffect(row.pendingTurnId as string);
   const requestedAt = ctx.effects.confirmedAt(ctx, request.kind, request.subject) ?? since;
   const lapsed = ctx.now() - requestedAt >= takeUpMs;
+  const observationMarker = costObservationMarker(ctx.store, row.runId, ctx.now());
   const selected = takenUp(await candidates(ctx, since, pull), row);
   if (selected === null) return lapsed ? { kind: 'failed', note: notTakenUp } : { kind: 'waiting' };
   const task = selected.hasSessionDetail === false ? (await ctx.ports.tasks.task(selected.id)) ?? selected : selected;
@@ -89,11 +91,14 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const usagePatch = measured
     ? { usageSource: measured.source, usage: measured.usage }
     : (switchedTask ? { usageSource: null, usage: null } : {});
-  const record = (patch: SessionPatch) => ctx.store.updateSession(row.id, {
-    sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
-    ...(resolvedModel !== undefined && { model: resolvedModel }),
-    ...usagePatch, ...patch,
-  });
+  const record = (patch: SessionPatch) => {
+    ctx.store.updateSession(row.id, {
+      sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
+      ...(resolvedModel !== undefined && { model: resolvedModel }),
+      ...usagePatch, ...patch,
+    });
+    if (measured) captureCost(ctx.store, row, measured.source, task.id, measured.usage, observationMarker);
+  };
   if (busy.has(task.state)) {
     record({ readMarker: task.updatedAt });
     return { kind: 'working' };
