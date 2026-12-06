@@ -1,4 +1,4 @@
-import type { SessionRecord, SessionUsage } from './types.js';
+import type { RunCostCheckpoint, SessionRecord, SessionUsage } from './types.js';
 
 const measured = (usage: SessionUsage) => usage.aiCredits !== null || usage.premiumRequests !== null;
 const sum = (values: readonly (number | null)[]) =>
@@ -29,4 +29,23 @@ export function totalUsage(sessions: readonly { usage: SessionUsage | null }[]):
     premiumRequests: sum(sessions.map(({ usage }) => usage?.premiumRequests ?? null)),
     unmeasuredSessions: sessions.filter(({ usage }) => usage === null || !measured(usage)).length,
   };
+}
+
+export function durableUsage(sessions: readonly SessionRecord[], checkpoints: readonly RunCostCheckpoint[]):
+  { session: SessionRecord; usage: SessionUsage | null; source: RunCostCheckpoint['source'] | null }[] {
+  const grouped = new Map<string, RunCostCheckpoint>();
+  for (const checkpoint of checkpoints) {
+    const key = JSON.stringify([checkpoint.runSessionId, checkpoint.sourceId]);
+    const previous = grouped.get(key);
+    const hasMeasurement = (entry: RunCostCheckpoint) => measured(entry.sourceCoverage ?? entry.usage);
+    if (!previous || (!hasMeasurement(previous) && hasMeasurement(checkpoint)) ||
+      (hasMeasurement(previous) === hasMeasurement(checkpoint) && previous.source === 'sdk' && checkpoint.source === 'tasks_api')) {
+      grouped.set(key, checkpoint);
+    }
+  }
+  return sessions.flatMap<{ session: SessionRecord; usage: SessionUsage | null; source: RunCostCheckpoint['source'] | null }>((session) => {
+    const entries = [...grouped.values()].filter((checkpoint) => checkpoint.runSessionId === session.id);
+    if (entries.length === 0) return session.sessionId === null ? [] : [{ session, usage: null, source: null }];
+    return entries.map((checkpoint) => ({ session, usage: checkpoint.usage, source: checkpoint.source }));
+  });
 }

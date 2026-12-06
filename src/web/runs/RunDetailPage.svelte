@@ -14,7 +14,7 @@
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
   import {
-    activePieceProgress, availableDocs, buildStations, checkBadgeFamily, groupPullChecks, livePullDocText,
+    activePieceProgress, availableDocs, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, livePullDocText,
     mergeabilityText, mergeHeadSha, mergeSummaryText, pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats,
     revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type LivePull, type Piece,
   } from './run-detail-model.js';
@@ -227,7 +227,7 @@
     {@const headerChip = runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })}
     {@const prState = pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? detail.pull?.draft)}
     {@const stations = buildStations(detail, revisions, pendingItems, livePull)}
-    {@const roleCosts = roleCostBreakdown(detail.sessions)}
+    {@const roleCosts = roleCostBreakdown(detail.sessions, detail.costs)}
     {@const sortedSessions = sortSessionsForRun(detail.sessions)}
     {@const activePieceSummary = activePieceProgress(detail.pieces)}
     {@const filteredActivity = detail.activity.filter((entry) =>
@@ -575,7 +575,7 @@
                             <span class="muted">—</span>
                           {/if}
                         </td>
-                        <td class="nowrap">{pieceCreditsText(detail.sessions, piece.id)}</td>
+                        <td class="nowrap">{pieceCreditsText(detail.sessions, piece.id, detail.costs)}</td>
                         <td class="nowrap">
                           {#if piece.actions.retryPiece.available}
                             <div class="inline-actions">
@@ -887,16 +887,17 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {#each detail.sessions as s (s.id)}
+                  {#each costTableRows(detail.sessions, detail.costs) as row}
                     <tr>
-                      <td class="cap">{s.role}</td>
-                      <td class="mono">{s.pieceId ?? '—'}</td>
-                      <td>{s.model}</td>
-                      <td>{s.usage?.aiCredits !== undefined && s.usage.aiCredits !== null ? fmt.format(s.usage.aiCredits) : '—'}</td>
-                      <td>{s.usage?.premiumRequests !== undefined && s.usage.premiumRequests !== null ? fmt.format(s.usage.premiumRequests) : '—'}</td>
-                      <td class="muted">{s.usage ? (s.usage.source === 'tasks_api' ? "GitHub's report" : 'Copilot SDK') : 'Not reported'}</td>
+                      <td class="cap">{row.session.role}</td>
+                      <td class="mono">{row.session.pieceId ?? '—'}</td>
+                      <td>{row.session.model}</td>
+                      <td>{row.aiCredits !== null ? fmt.format(row.aiCredits) : '—'}</td>
+                      <td>{row.premiumRequests !== null ? fmt.format(row.premiumRequests) : '—'}</td>
+                      <td class="muted">{row.source ? (row.source === 'tasks_api' ? "GitHub's report" : 'Copilot SDK') : 'Not reported'}</td>
                     </tr>
                   {/each}
+                  <tr><td>Merge</td><td>—</td><td>—</td><td>—</td><td>—</td><td class="muted">Not reported</td></tr>
                 </tbody>
               </table>
             </div>

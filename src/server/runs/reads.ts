@@ -15,7 +15,7 @@ import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
   type RunRecord, type RunState, type SessionRecord, type SessionRole,
 } from './types.js';
-import { countedSessions, totalUsage } from './usage.js';
+import { durableUsage, totalUsage } from './usage.js';
 
 type Detail = ApiDto<'runDetail'>;
 type Row = ApiDto<'runs'>['items'][number];
@@ -91,7 +91,7 @@ function blockerNote(piece: PieceRecord, sessions: readonly SessionRecord[], rou
 
 // A run's measured AI credits and how many of its sessions have none, by the rule task usage follows: a session without a
 // credit measurement is counted, never added as zero.
-function creditUsage(sessions: readonly SessionRecord[]): Row['usage'] {
+function creditUsage(sessions: readonly { usage: SessionRecord['usage'] }[]): Row['usage'] {
   const usage: Row['usage'] = { measured: null, unmeasuredSessions: 0 };
   for (const session of sessions) {
     const credits = session.usage?.aiCredits ?? null;
@@ -158,7 +158,7 @@ export function createRunReads(deps: {
       pieceCounts,
       liveSessions: sessions.filter(({ active, providerState }) => active && providerState !== null && liveStates.has(providerState))
         .length,
-      usage: creditUsage(countedSessions(sessions)), updatedAt: iso(run.updatedAt),
+      usage: creditUsage(durableUsage(sessions, store.costCheckpoints(run.id))), updatedAt: iso(run.updatedAt),
     };
   }
 
@@ -249,6 +249,10 @@ export function createRunReads(deps: {
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
         pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs)),
         sessions: sessions.map((session) => sessionView(run, session)),
+        costs: durableUsage(sessions, store.costCheckpoints(runId)).map(({ session, usage, source }) => ({
+          sessionId: session.id, role: session.role, pieceId: session.pieceId,
+          aiCredits: usage?.aiCredits ?? null, premiumRequests: usage?.premiumRequests ?? null, source,
+        })),
         actions: runActions({ run, revisions, pieces }),
         activity: store.activity(runId, activityLimit)
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
@@ -278,6 +282,7 @@ export function createRunReads(deps: {
           revisions: store.revisions(run.id),
           pieces,
           sessions: store.sessions(run.id),
+          costs: store.costCheckpoints(run.id),
           rounds: needsDetail ? pieces.flatMap((piece) => store.rounds(run.id, piece.pieceId)) : [],
           activity: needsDetail ? store.activity(run.id, 100) : [],
           ...(store.conflictStage(run.id) && { conflictStage: store.conflictStage(run.id) as NonNullable<RunMaterial['conflictStage']> }),
@@ -366,7 +371,7 @@ export function createRunReads(deps: {
         active: runs.filter(({ state }) => !isTerminal(state)).length,
         completed: runs.filter(({ state }) => state === 'completed').length,
         deliveredPrs: runs.flatMap((run) => store.pieces(run.id)).filter(({ state }) => state === 'merged').length + deliveredGithub,
-        usage: totalUsage(countedSessions(runs.flatMap((run) => store.sessions(run.id)))),
+        usage: totalUsage(runs.flatMap((run) => durableUsage(store.sessions(run.id), store.costCheckpoints(run.id)))),
       };
     },
   };

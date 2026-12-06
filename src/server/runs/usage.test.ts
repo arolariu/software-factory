@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { countedSessions, pickUsage, totalUsage } from './usage.js';
+import { countedSessions, durableUsage, pickUsage, totalUsage } from './usage.js';
+import type { RunCostCheckpoint, SessionRecord } from './types.js';
 
 it('prefers tasks API usage and never adds the SDK sample', () => {
   expect(pickUsage({ aiCredits: 2, premiumRequests: null }, { aiCredits: 5, premiumRequests: 3 }))
@@ -45,4 +46,23 @@ it('counts each Copilot task once by the row observed last, and skips rows witho
   ];
   expect(countedSessions(rows).map(({ id }) => id)).toEqual(['r2', 'r6']);
   expect(totalUsage(countedSessions(rows))).toEqual({ aiCredits: 3, premiumRequests: 1, unmeasuredSessions: 0 });
+});
+
+it('projects distinct sources per pass with Tasks API precedence and unknown values', () => {
+  const session = { id: 'pass', sessionId: 'task' } as SessionRecord;
+  const checkpoint = (patch: Partial<RunCostCheckpoint>): RunCostCheckpoint => ({
+    runId: 'run', runSessionId: 'pass', stage: 'planning', source: 'tasks_api', sourceId: 'task',
+    usage: { aiCredits: 2, premiumRequests: null }, sourceCoverage: { aiCredits: 2, premiumRequests: null },
+    observationMarker: 1, createdAt: 1, updatedAt: 1, ...patch,
+  });
+  const sdk = checkpoint({ source: 'sdk', usage: { aiCredits: 5, premiumRequests: 1 } });
+  const tasks = checkpoint({});
+  const second = checkpoint({ sourceId: 'other', usage: { aiCredits: null, premiumRequests: 2 } });
+  expect(durableUsage([session], [sdk, tasks, second]).map(({ usage }) => usage)).toEqual([
+    { aiCredits: 2, premiumRequests: null }, { aiCredits: null, premiumRequests: 2 },
+  ]);
+  const unknown = checkpoint({ usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null });
+  expect(durableUsage([session], [sdk, unknown])[0]?.usage).toEqual(sdk.usage);
+  expect(durableUsage([session], [unknown, sdk])[0]?.usage).toEqual(sdk.usage);
+  expect(durableUsage([session], [unknown])[0]?.usage).toEqual(unknown.usage);
 });

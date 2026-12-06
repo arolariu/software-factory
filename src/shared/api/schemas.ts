@@ -428,6 +428,10 @@ export const ApiSchemas = {
       state: nullable(agentState), observedAt: nullable(at), url: nullable(url),
       usage: nullable(object({ source: names('tasks_api', 'sdk'), aiCredits: nullable(credits), premiumRequests: nullable(credits) })),
     })),
+    costs: Type.Optional(Type.Array(object({
+      sessionId: id, role: sessionRole, pieceId: nullable(id), aiCredits: nullable(credits), premiumRequests: nullable(credits),
+      source: Type.Optional(nullable(names('tasks_api', 'sdk'))),
+    }))),
     actions: object({ approve: availability, requestChanges: availability, reject: availability,
       retryPlanning: availability, recheck: availability, merge: Type.Optional(availability), stop: availability }),
     activity: Type.Array(object({ at, kind: id, label: text, pieceId: nullable(id) })),

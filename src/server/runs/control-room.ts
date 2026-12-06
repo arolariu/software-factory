@@ -4,9 +4,9 @@ import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal } from './states.js';
 import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceRecord, type RevisionRecord, type RoundRecord,
-  type ConflictStageRecord, type RunRecord, type SessionRecord,
+  type ConflictStageRecord, type RunRecord, type SessionRecord, type RunCostCheckpoint,
 } from './types.js';
-import { countedSessions } from './usage.js';
+import { durableUsage } from './usage.js';
 
 export type ControlRoomRun = ApiDto<'runsOverview'>['runs'][number];
 export type PendingItem = ControlRoomRun['pendingItems'][number];
@@ -19,6 +19,7 @@ export interface RunMaterial {
   revisions: readonly RevisionRecord[];
   pieces: readonly PieceRecord[];
   sessions: readonly SessionRecord[];
+  costs: readonly RunCostCheckpoint[];
   rounds: readonly RoundRecord[];
   activity: readonly ActivityRecord[];
   conflictStage?: ConflictStageRecord;
@@ -363,15 +364,15 @@ export function runPendingItems(
   });
 }
 
-function summarizeRunUsage(sessions: readonly SessionRecord[]): ControlRoomRun['usage'] {
+function summarizeRunUsage(sessions: readonly SessionRecord[], costs: readonly RunCostCheckpoint[]): ControlRoomRun['usage'] {
   let measured: number | null = null;
   let premiumRequests: number | null = null;
   let unmeasuredSessions = 0;
-  for (const session of countedSessions(sessions)) {
-    const credits = session.usage?.aiCredits ?? null;
+  for (const { usage } of durableUsage(sessions, costs)) {
+    const credits = usage?.aiCredits ?? null;
     if (credits === null) unmeasuredSessions += 1;
     else measured = (measured ?? 0) + credits;
-    const premium = session.usage?.premiumRequests ?? null;
+    const premium = usage?.premiumRequests ?? null;
     if (premium !== null) premiumRequests = (premiumRequests ?? 0) + premium;
   }
   return { measured, unmeasuredSessions, premiumRequests };
@@ -424,7 +425,7 @@ export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
     pieces: pieceViews,
     liveSessions,
     plannerModel: run.planner.model,
-    usage: summarizeRunUsage(sessions),
+    usage: summarizeRunUsage(sessions, material.costs),
     hasFailedChecks,
     usedAllReviewRounds,
     planRevisions: revisions.length,
@@ -478,7 +479,7 @@ export function summarizeControlRoom(
   let retries = 0;
 
   for (let index = 0; index < materials.length; index += 1) {
-    const { run, revisions, pieces, sessions, activity } = materials[index]!;
+    const { run, revisions, pieces, sessions, costs, activity } = materials[index]!;
     const row = built[index]!;
     const inPeriod = run.updatedAt >= cutoff || run.createdAt >= cutoff;
 
@@ -503,11 +504,11 @@ export function summarizeControlRoom(
     }
 
     // Aggregate session credits, chart buckets, and model usage strictly by each session's own timestamp.
-    for (const session of countedSessions(sessions)) {
+    for (const { session, usage } of durableUsage(sessions, costs)) {
       const at = session.observedAt ?? session.updatedAt;
       if (at < cutoff || at > now) continue;
-      const credits = session.usage?.aiCredits ?? null;
-      const premium = session.usage?.premiumRequests ?? null;
+      const credits = usage?.aiCredits ?? null;
+      const premium = usage?.premiumRequests ?? null;
       if (credits === null) unmeasuredSessions += 1;
       else measuredCredits = (measuredCredits ?? 0) + credits;
       if (premium !== null) premiumRequests = (premiumRequests ?? 0) + premium;
