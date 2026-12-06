@@ -111,8 +111,7 @@ descriptive Before and After capture placeholders in work items but requires
 real image references in the PR at completion. For new UI, Before shows the
 previous or absent state. Planner, implementer and reviewer guidance covers
 capture, attachment and review; no screenshot bytes are stored in the run.
-Known gaps in the current implementation, including the already-merged owner
-merge path and classification limits, are tracked in the
+Known classification limits in the current implementation are tracked in the
 [piece review](../../plans/issue-77/reviews/piece-agent-and-pr-evidence-round-4.md);
 the intended contract above should not be read as proof that every path enforces it.
 The factory-managed planner receives the live issue labels as untrusted context.
