@@ -1,9 +1,10 @@
 import {
   chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRepositoryDocumentationCache, type RepositoryDocumentationSource } from './documentation-cache.js';
 
 let root: string;
@@ -27,6 +28,8 @@ function write(path: string, value: string | Uint8Array) {
 it('discovers and fingerprints only supported text in docs, adrs, and docs/adr', async () => {
   write('docs/guide.md', '# Guide\n\nRepository guidance.');
   write('docs/nested/runbook.rst', 'Runbook\n=======\n\nSteps.');
+  write('docs/nested/reference.rst', 'Reference\n*********\n\nDetails.');
+  write('docs/reference.adoc', '= Reference\n\nContent.');
   write('docs/adr/0001.md', '# Use two runtimes\n\nDecision.');
   write('adrs/0002.txt', 'ADR heading\n\nAnother decision.');
   write('docs/.hidden.md', '# Hidden');
@@ -41,15 +44,20 @@ it('discovers and fingerprints only supported text in docs, adrs, and docs/adr',
     'adrs/0002.txt',
     'docs/adr/0001.md',
     'docs/guide.md',
+    'docs/nested/reference.rst',
     'docs/nested/runbook.rst',
+    'docs/reference.adoc',
   ]);
-  expect(result.entries.map(({ kind }) => kind)).toEqual(['adr', 'adr', 'docs', 'docs']);
+  expect(result.entries.map(({ kind }) => kind)).toEqual(['adr', 'adr', 'docs', 'docs', 'docs', 'docs']);
   expect(result.entries[2]).toMatchObject({
     path: 'docs/guide.md',
     title: 'Guide',
     excerpt: '# Guide\n\nRepository guidance.',
     depth: 1,
   });
+  expect(result.entries.find(({ path }) => path === 'docs/nested/runbook.rst')?.title).toBe('Runbook');
+  expect(result.entries.find(({ path }) => path === 'docs/nested/reference.rst')?.title).toBe('Reference');
+  expect(result.entries.find(({ path }) => path === 'docs/reference.adoc')?.title).toBe('Reference');
   expect(result.entries.every(({ fingerprint }) => /^[a-f0-9]{64}$/.test(fingerprint))).toBe(true);
 });
 
@@ -186,4 +194,67 @@ it('falls back cleanly on cancellation and the retrieval deadline', async () => 
   for (let index = 0; index < 500; index++) write(`docs/file-${index}.md`, `# File ${index}`);
   const timed = await createRepositoryDocumentationCache({ maxFiles: 600, deadlineMs: 1 }).index(source);
   expect(timed).toMatchObject({ entries: [], cache: 'unavailable' });
+});
+
+it('cancels an active file read, closes its handle, and rebuilds on the next request', async () => {
+  write('docs/guide.md', '# Guide');
+  write('docs/other.md', '# Other');
+  const abort = new AbortController();
+  let activeReadsStarted!: () => void;
+  const readsStarted = new Promise<void>((resolve) => { activeReadsStarted = resolve; });
+  let closesStarted!: () => void;
+  const allClosesStarted = new Promise<void>((resolve) => { closesStarted = resolve; });
+  let releaseCloses!: () => void;
+  const closeRelease = new Promise<void>((resolve) => { releaseCloses = resolve; });
+  let blockRead = true;
+  let readCount = 0;
+  let closeCount = 0;
+  const closes: ReturnType<typeof vi.fn>[] = [];
+  const cache = createRepositoryDocumentationCache({
+    readConcurrency: 2,
+    openFile: async (path) => {
+      const handle = await open(path);
+      if (!blockRead) return handle;
+      const close = vi.fn(async () => {
+        closeCount++;
+        if (closeCount === 2) closesStarted();
+        await closeRelease;
+        await handle.close();
+      });
+      closes.push(close);
+      return {
+        stat: (input) => handle.stat(input),
+        read: async (buffer) => {
+          readCount++;
+          if (readCount === 2) activeReadsStarted();
+          await new Promise(() => {});
+          return { bytesRead: 0, buffer };
+        },
+        close,
+      };
+    },
+  });
+
+  const pending = cache.index(source, abort.signal);
+  await readsStarted;
+  abort.abort();
+  await allClosesStarted;
+  let settled = false;
+  void pending.then(() => { settled = true; });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  releaseCloses();
+
+  await expect(pending).resolves.toMatchObject({ entries: [], cache: 'unavailable' });
+  expect(closes).toHaveLength(2);
+  for (const close of closes) expect(close).toHaveBeenCalledTimes(1);
+
+  blockRead = false;
+  await expect(cache.index(source)).resolves.toMatchObject({
+    cache: 'miss',
+    entries: [
+      expect.objectContaining({ path: 'docs/guide.md', title: 'Guide' }),
+      expect.objectContaining({ path: 'docs/other.md', title: 'Other' }),
+    ],
+  });
 });

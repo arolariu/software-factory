@@ -25,6 +25,13 @@ export interface RepositoryDocumentationIndex {
   durationMs: number;
 }
 
+interface DocumentationFileHandle {
+  stat(options: { bigint: true }): Promise<BigIntStats>;
+  read(buffer: Buffer, offset: number, length: number, position: number):
+  Promise<{ bytesRead: number; buffer: Buffer }>;
+  close(): Promise<void>;
+}
+
 export interface RepositoryDocumentationCacheOptions {
   maxFiles?: number;
   maxFileBytes?: number;
@@ -34,6 +41,7 @@ export interface RepositoryDocumentationCacheOptions {
   readConcurrency?: number;
   maxDirectoryEntries?: number;
   deadlineMs?: number;
+  openFile?: (path: string, signal: AbortSignal) => Promise<DocumentationFileHandle>;
 }
 
 interface Limits {
@@ -89,10 +97,26 @@ function normalizeText(value: string): string {
   return value.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
 }
 
-function titleOf(text: string): string | null {
-  for (const line of text.split('\n', 40)) {
+function titleOf(path: string, text: string): string | null {
+  const lines = text.split('\n', 40);
+  const isMarkdown = /\.(?:md|mdx)$/i.test(path);
+  const isAsciiDoc = /\.adoc$/i.test(path);
+  const isRst = /\.rst$/i.test(path);
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
     const heading = /^ {0,3}#{1,6}[ \t]+(.+?)\s*#*\s*$/.exec(line)?.[1]?.trim();
     if (heading) return heading.slice(0, 500);
+    if (isAsciiDoc) {
+      const asciidoc = /^=[ \t]+(.+?)\s*$/.exec(line)?.[1]?.trim();
+      if (asciidoc) return asciidoc.slice(0, 500);
+    }
+    const underline = lines[index + 1]?.trim() ?? '';
+    const setext = isMarkdown && /^(?:=+|-+)[ \t]*$/.test(underline);
+    const rst = isRst && underline.length >= 3 && !/[\p{L}\p{N}\s]/u.test(underline);
+    if (index + 1 < lines.length && (setext || rst)) {
+      const setext = line.trim();
+      if (setext) return setext.slice(0, 500);
+    }
   }
   return null;
 }
@@ -142,13 +166,8 @@ async function boundedOpenDirectory(path: string, signal: AbortSignal) {
   }
 }
 
-async function boundedClose(handle: Awaited<ReturnType<typeof open>>, signal: AbortSignal) {
-  const closing = handle.close();
-  try {
-    await raceWithSignal(closing, signal);
-  } catch {
-    void closing.catch(() => {});
-  }
+async function boundedClose(handle: DocumentationFileHandle) {
+  await handle.close().catch(() => {});
 }
 
 async function readDirectoryNames(path: string, remaining: number, signal: AbortSignal): Promise<string[]> {
@@ -203,7 +222,9 @@ async function mapBounded<T, U>(
       if (value !== null) results.push(value);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
+  const workers = await Promise.allSettled(Array.from({ length: Math.min(limit, values.length) }, worker));
+  const rejected = workers.find((result) => result.status === 'rejected');
+  if (rejected?.status === 'rejected') throw rejected.reason;
   return results;
 }
 
@@ -223,6 +244,7 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
   const now = Date.now;
   const generation = (source: RepositoryDocumentationSource) =>
     (generations.connections.get(source.connectionId) ?? 0) + (generations.repositories.get(cacheKey(source)) ?? 0);
+  const openFile = options.openFile ?? boundedOpen;
 
   async function discover(
     root: string,
@@ -304,9 +326,9 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
   async function readCandidate(candidate: Candidate, signal: AbortSignal):
   Promise<RepositoryDocumentationEntry | null> {
     signal.throwIfAborted();
-    let handle: Awaited<ReturnType<typeof open>> | undefined;
+    let handle: DocumentationFileHandle | undefined;
     try {
-      handle = await boundedOpen(candidate.absolutePath, signal);
+      handle = await openFile(candidate.absolutePath, signal);
       const openedPath = await raceWithSignal(realpath(candidate.absolutePath), signal);
       if (!within(candidate.root, openedPath)) return null;
       const stats = await raceWithSignal(handle.stat({ bigint: true }), signal);
@@ -332,7 +354,7 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
       return {
         path: candidate.path,
         kind: candidate.kind,
-        title: titleOf(text),
+        title: titleOf(candidate.path, text),
         excerpt: text.slice(0, limits.maxExcerptCharacters),
         fingerprint: createHash('sha256').update(raw).digest('hex'),
         depth: candidate.depth,
@@ -342,7 +364,7 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
       if (missing(error) || (error as NodeJS.ErrnoException | undefined)?.code === 'ELOOP') return null;
       throw error;
     } finally {
-      if (handle) await boundedClose(handle, signal);
+      if (handle) await boundedClose(handle);
     }
   }
 
