@@ -1,0 +1,131 @@
+import SQLite from 'better-sqlite3';
+import { afterEach, expect, it } from 'vitest';
+import { ATTACHMENT_BRANCH } from '../../shared/attachments.js';
+import { migrate } from '../persistence/migrations.js';
+import { createAttachmentEffectStore, type AttachmentEvidence, type NewAttachmentEffect } from './attachment-effects.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+function fixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice'),('bob');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES
+      ('identity','alice','github','github.com','1'),('identity-bob','bob','github','github.com','2');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','org','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
+      VALUES ('conn','repo','alice','identity',1),('conn-bob','repo','bob','identity-bob',1);
+  `);
+  const clock = { now: 1_000 };
+  const store = createAttachmentEffectStore(db, () => clock.now);
+  const input: NewAttachmentEffect = {
+    userId: 'alice', connectionId: 'conn', uploadBatchId: 'batch', requestId: 'request',
+    displayName: 'screen.png', mimeType: 'image/png', sizeBytes: 100, host: 'github.com', issueUrl: null,
+  };
+  return { db, clock, store, input };
+}
+
+const unavailable: AttachmentEvidence = {
+  kind: 'provider_unavailable', providerRef: 'contents:org/repo', path: null, blobSha: null, commitSha: null, observedAt: 2_000,
+};
+
+it('reserves idempotently under the owner-command key and rejects reuse with different metadata', () => {
+  const { store, input } = fixture();
+  const first = store.reserve(input);
+  expect(first).toMatchObject({
+    ...input, id: expect.stringMatching(/^[0-9a-f-]{36}$/), kind: 'upload_attachment', state: 'reserved',
+    attempts: 0, evidence: null, blobSha: null, commitSha: null, reservedAt: 1_000, updatedAt: 1_000,
+  });
+  expect(first.branch).toBe(ATTACHMENT_BRANCH);
+  expect(first.repositoryPath).toBe(`.software-factory/attachments/${first.id}.png`);
+  expect(store.reserve(input)).toEqual(first);
+  expect(() => store.reserve({ ...input, sizeBytes: 101 })).toThrow('reused');
+  expect(store.reserve({ ...input, requestId: 'other' }).id).not.toBe(first.id);
+  expect(store.reserve({ ...input, uploadBatchId: 'other-batch' }).id).not.toBe(first.id);
+});
+
+it('begins at most three times, and only releases uncertain work after proved absence', () => {
+  const { store, input } = fixture();
+  const effect = store.reserve(input);
+  const id = effect.id;
+  expect(store.begin(id)).toMatchObject({ state: 'in_flight', attempts: 1 });
+  expect(store.begin(id)).toBeUndefined();
+  expect(store.uncertain(id, unavailable)).toMatchObject({ state: 'uncertain', evidence: unavailable, attempts: 1 });
+  expect(store.begin(id)).toBeUndefined();
+  expect(store.releaseAfterAbsence(id, { ...unavailable, kind: 'path_absent', path: effect.repositoryPath }))
+    .toMatchObject({ state: 'reserved', evidence: { kind: 'path_absent' }, attempts: 1 });
+  expect(store.begin(id)?.attempts).toBe(2);
+  store.uncertain(id, unavailable);
+  store.releaseAfterAbsence(id, { ...unavailable, kind: 'path_absent', path: effect.repositoryPath });
+  expect(store.begin(id)?.attempts).toBe(3);
+  store.uncertain(id, unavailable);
+  expect(store.releaseAfterAbsence(id, { ...unavailable, kind: 'path_absent', path: effect.repositoryPath })).toBeUndefined();
+  expect(store.begin(id)).toBeUndefined();
+  expect(store.get(id)).toMatchObject({ state: 'uncertain', attempts: 3 });
+});
+
+it('confirms only with matching path/blob/commit evidence and then leaves the receipt immutable', () => {
+  const { store, input } = fixture();
+  const effect = store.reserve(input);
+  const id = effect.id;
+  store.begin(id);
+  expect(store.confirm(id, {
+    kind: 'path_confirmed', providerRef: 'main/commit', path: 'wrong', blobSha: 'b'.repeat(40),
+    commitSha: 'c'.repeat(40), observedAt: 2_000,
+  })).toBeUndefined();
+  const evidence: AttachmentEvidence = {
+    kind: 'path_confirmed', providerRef: 'main/commit', path: effect.repositoryPath,
+    blobSha: 'b'.repeat(40), commitSha: 'c'.repeat(40), observedAt: 2_000,
+  };
+  expect(store.confirm(id, evidence)).toMatchObject({
+    state: 'confirmed', blobSha: evidence.blobSha, commitSha: evidence.commitSha, evidence,
+  });
+  expect(store.confirm(id, evidence)).toBeUndefined();
+  expect(store.begin(id)).toBeUndefined();
+  expect(store.uncertain(id, unavailable)).toBeUndefined();
+  expect(store.fail(id, unavailable)).toBeUndefined();
+  expect(store.abandon(id)).toBe(0);
+  expect(store.confirmedCount('alice', 'conn', 'batch')).toBe(1);
+});
+
+it('guards failure, abandonment and recovery transitions', () => {
+  const { db, store, input, clock } = fixture();
+  const inFlight = store.reserve(input).id;
+  store.begin(inFlight);
+  const uncertain = store.reserve({ ...input, requestId: 'uncertain' }).id;
+  store.begin(uncertain);
+  store.uncertain(uncertain, unavailable);
+  const failed = store.reserve({ ...input, requestId: 'failed' }).id;
+  store.begin(failed);
+  expect(store.fail(failed, unavailable)).toMatchObject({ state: 'failed' });
+  const reserved = store.reserve({ ...input, requestId: 'reserved' }).id;
+  clock.now = 3_000;
+
+  expect(store.recoverInterrupted()).toBe(1);
+  expect(store.get(inFlight)).toMatchObject({
+    state: 'uncertain', evidence: { kind: 'provider_unavailable', observedAt: 3_000 }, updatedAt: 3_000,
+  });
+  for (const id of [inFlight, uncertain, failed, reserved]) expect(store.abandon(id)).toBe(1);
+  expect(store.abandon(reserved)).toBe(0);
+  expect(store.begin(uncertain)).toBeUndefined();
+  expect(db.prepare("SELECT count(*) AS count FROM attachment_effects WHERE state='abandoned'").get()).toEqual({ count: 4 });
+});
+
+it('enforces required database bounds and the owner-command uniqueness key', () => {
+  const { db, store, input } = fixture();
+  const reserved = store.reserve(input);
+  const id = reserved.id;
+  expect(() => db.prepare('INSERT INTO attachment_effects SELECT * FROM attachment_effects WHERE id=?').run(id)).toThrow();
+  expect(() => store.reserve({ ...input, userId: 'bob', connectionId: 'conn' })).toThrow();
+  expect(() => db.prepare("UPDATE attachment_effects SET attempts=4 WHERE id=?").run(id)).toThrow();
+  expect(() => db.prepare("UPDATE attachment_effects SET state='confirmed' WHERE id=?").run(id)).toThrow();
+  const effect = store.get(id);
+  expect(effect?.repositoryPath).toBe(reserved.repositoryPath);
+  expect(store.reserve({ ...input, requestId: 'unsafe-name', displayName: '../../unsafe\\name.png' }).displayName).not.toContain('/');
+  expect(() => store.reserve({ ...input, requestId: 'bad-host', host: 'https://example.com/path' })).toThrow('host');
+});

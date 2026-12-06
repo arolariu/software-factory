@@ -67,6 +67,7 @@ Every table the factory has or plans, by owner module, with its key columns, sou
 | `repository_sources` | Sync state per source: generation, revision, failure | PK `(connection_id, source)` | 003 | built; `metadata` source proposed (ADR 0015) | Replaced by each sync |
 | `repository_rows` | Synced rows per source and view; gains a stable `item_key` (events spec) so a poll updates one row | PK `(connection_id, source, view_state, ordinal)`; UK `(connection_id, source, item_key)` proposed | 003 | built; key proposed | Updated by each sync and poll |
 | `repository_sync` | Sync operations and their receipts | `id` PK, `connection_id`, `generation`, `state` | 003 | built | 30 days after it ends (proposed) |
+| `attachment_effects` | Idempotent receipt and bounded reconciliation evidence for work-item image commits; image bytes remain in the target repository | `id` PK, UK `(user_id, connection_id, upload_batch_id, kind, request_id)`, `state`, `attempts`, `repository_path`, `blob_sha`, `commit_sha` | `20261206205700-attachment-effects`, issue #91 | built | Kept as receipt history |
 
 ### `events`
 
@@ -166,6 +167,7 @@ A foreign key into another module's table never cascades (ADR 0021 rule 13). Ref
 | `connection_access` (`connectors`) | `(grant_id, user_id, identity_id, purpose)` | `delegated_grants` (`identity`) | FK, to be dropped |
 | `repo_connections` (`connectors`) | `azure_devops_grant_id` | `azure_devops_grants` (`identity`) | FK, proposed |
 | `runs`, `drafts`, `poll_cursors`, `credential_issuances`, `tasks` | `connection_id` | `repo_connections` (`connectors`) | FK |
+| `attachment_effects` (`connectors`) | `connection_id`; `user_id` | `repo_connections`; `users` (`identity`) | FK |
 | Runtime tables, `run_loadouts`, `run_loadout_items`, `run_loadout_files`, `credential_issuances` | `run_id` | `runs` (`runs`) | FK |
 | `mcp_tool_listings`; `github_managed_passes` | `found_in_run_id`; `effect_id`, `session_id` | `runs`; `run_effects`, `run_sessions` | FK, proposed |
 | `drafts` | `publish_effect_id` | `run_effects` (`runs`) | FK |
@@ -200,6 +202,7 @@ Cross-module writes go through ports: Needs you items through `runs`, audit rows
 | One live lease per run session; one default runner | Partial UKs (proposed here) | `runner_leases`, `runners` | proposed |
 | Blobs named by their hash; one plugin version per tree; one loadout per run and role | `hash` PK; UK `(plugin_id, tree_hash)`; PK `(run_id, role)` | customizations | proposed |
 | One ledger row per migration | `name` PK | `schema_migrations` | proposed |
+| One attachment effect per owner command, with at most three attempts | UK `(user_id, connection_id, upload_batch_id, kind, request_id)`; `CHECK (attempts BETWEEN 0 AND 3)` | `attachment_effects` | built |
 
 ## Migration and backup procedure
 

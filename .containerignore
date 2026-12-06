@@ -21,6 +21,8 @@ src/shared/api/**
 !src/shared/api/capability-schemas.test.ts
 !src/shared/api/schemas.test.ts
 !src/shared/work-item-draft.ts
+!src/shared/attachments.ts
+!src/shared/attachments.test.ts
 !src/server/
 src/server/**
 !src/server/build-app.ts
@@ -66,6 +68,7 @@ src/server/persistence/**
 !src/server/persistence/20261206010000-runs-model-source.sql
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/20261206085000-runs-conflict-attempts.sql
+!src/server/persistence/20261206205700-attachment-effects.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -149,6 +152,8 @@ src/server/repositories/**
 !src/server/repositories/github.ts
 !src/server/repositories/sync.ts
 !src/server/repositories/sync.test.ts
+!src/server/repositories/attachment-effects.ts
+!src/server/repositories/attachment-effects.test.ts
 !src/server/identity/
 src/server/identity/**
 !src/server/identity/credentials.ts
