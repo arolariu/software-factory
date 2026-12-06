@@ -1875,13 +1875,15 @@ function scanSecrets(root, tree) {
     index,
     separator,
     assignment,
-  ) => (
-    separator === ':'
-    && !assignment.quoted
-    && (index === 0 || text[index - 1] === '\0')
-    && text[assignment.end] === '\0'
-    && /^[a-z]+(?: [a-z]+){1,5}$/i.test(assignment.value)
-  );
+  ) => {
+    const stringStart = text.lastIndexOf('\0', index - 1) + 1;
+    const prefix = text.slice(stringStart, index);
+    return separator === ':'
+      && !assignment.quoted
+      && /^(?:[a-z]+ )*$/i.test(prefix)
+      && text[assignment.end] === '\0'
+      && /^[a-z]+(?: [a-z]+){1,5}$/i.test(assignment.value);
+  };
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
     const candidates = [];
