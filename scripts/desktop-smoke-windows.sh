@@ -228,7 +228,7 @@ cleanup() {
       powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
       -File "$(cygpath -w "$msi_operation")" \
       /x \
-      "$(cygpath -w "$installed_package")" \
+      "$msi_product_code" \
       > /dev/null 2>&1 || true
     if [[ -n $app ]]; then
       local deadline=$((SECONDS + 900))
@@ -273,14 +273,18 @@ package_metadata=$(
   node --input-type=module - "$package_directory/build-evidence.json" <<'NODE'
 import { readFileSync } from 'node:fs';
 const value = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-process.stdout.write(`${value.mode}|${value.target}`);
+process.stdout.write(
+  `${value.mode}|${value.target}|${value.runtime?.msiProductCode ?? ''}`,
+);
 NODE
 )
-IFS='|' read -r package_mode package_target <<< "$package_metadata"
+IFS='|' read -r package_mode package_target msi_product_code <<< "$package_metadata"
 [[ $package_mode == production ]] ||
   fail 'Production smoke received a non-production package'
 [[ $package_target == "$target" ]] ||
   fail 'Package build evidence names another target'
+[[ $msi_product_code =~ ^\{[0-9A-F-]+\}$ ]] ||
+  fail 'Package build evidence is missing the MSI ProductCode'
 
 prior_sha256=
 if [[ -n $prior ]]; then
@@ -317,13 +321,12 @@ install_msi() {
 }
 
 uninstall_msi() {
-  local source=$installed_package
-  [[ $installed == true && -n $source ]] || return 0
+  [[ $installed == true && -n $installed_package ]] || return 0
   MSYS2_ARG_CONV_EXCL='*' \
     powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(cygpath -w "$msi_operation")" \
     /x \
-    "$(cygpath -w "$source")" >/dev/null 2>&1 ||
+    "$msi_product_code" >/dev/null 2>&1 ||
     fail 'MSI uninstall failed'
   local deadline=$((SECONDS + 900))
   while [[ -e $app || -e $runtime ]] && (( SECONDS < deadline )); do
