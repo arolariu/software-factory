@@ -1940,6 +1940,26 @@ function scanSecrets(root, tree) {
         }
       }
       if (
+        match[2] === ':'
+        && assignment.quoted
+        && normalizeCredentialField(match[1]) === 'secret_value'
+        && stripCredentialQuotes(assignment.value) === 'BufferSource'
+      ) {
+        const enclosingObject = text.slice(
+          Math.max(0, match.index - 512),
+          match.index,
+        );
+        if (
+          /(?:^|[,{])\s*[A-Za-z_$][A-Za-z0-9_$]*Params\s*:\s*\{[^{}]*$/
+            .test(enclosingObject)
+        ) {
+          assignment = {
+            ...assignment,
+            expression: true,
+          };
+        }
+      }
+      if (
         !assignment.quoted
         && !assignment.expression
         && match.index > 0

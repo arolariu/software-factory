@@ -1538,6 +1538,7 @@ credential-type-alias~dynamic.ts~export type Token = Item | Other;
 credential-reference-type-declaration~dynamic.ts~interface Credential { token: Token | null | undefined; }
 credential-parameter-type~dynamic.ts~declare function render(token: Tokens.Text | Tokens.Escape): string;
 credential-enum-member~dynamic.js~const AUTHENTICATION = { NONE: 0, USERNAME_PASSWORD: 2, NO_ACCEPTABLE: 255 };
+generated-argon2-converter~dynamic.js~const converters = { Argon2Params: { associatedData: 'BufferSource', secretValue: 'BufferSource' } };
 buffer-dynamic-expression~dynamic.js~const private_key = Buffer.from(privateKey);
 secret-metadata-name~dynamic.js~const selectSecret = 'SELECT secret FROM records';
 token-metadata-name~dynamic.js~const selectToken = 'SELECT token FROM records';
