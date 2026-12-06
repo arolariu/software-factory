@@ -1,4 +1,5 @@
 import SQLite from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../http/problems.js';
 import { migrate } from '../../persistence/migrations.js';
@@ -411,6 +412,71 @@ it('re-reads all feedback after a deferred launch and posts the same review only
   expect(JSON.parse(data![1]!)).toEqual(feedback);
   await tick();
   expect(posted(subject)).toHaveLength(1);
+});
+
+it('preserves known feedback when a deferred launch cannot reread the review', async () => {
+  const { clock, ports, tick, piece, rounds, row, posted, head, retry, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: head(), providerRef: 'RR_read_failure', state: 'completed', findings,
+    });
+    return { status: 'pending', providerRef: 'RR_read_failure' };
+  });
+  ports.fault('github.createComment', 'rate_limit');
+  await tick();
+  const subject = row('implementer')!.pendingTurnId as string;
+  vi.spyOn(ports.github, 'observeCopilotReview').mockResolvedValueOnce({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+  clock.now += 5_000;
+  await tick();
+  expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+  expect(rounds()[0]).toMatchObject({
+    apiReviewStatus: 'completed', apiReviewFindingCount: findings.length, verdict: changes,
+  });
+  expect(row('implementer')).toBeUndefined();
+  expect(posted(subject)).toEqual([]);
+  retry('retry_review');
+  await tick();
+  expect(posted(subject)).toHaveLength(1);
+  expect(piece().state).toBe('revising');
+});
+
+it('bounds the complete remediation comment without dropping oversized feedback', async () => {
+  for (const over of [false, true]) {
+    const { run, ports, tick, piece, rounds, head, posted, subjects, notes, implemented, reviewed } = fixture();
+    await implemented();
+    await reviewed(approved);
+    const providerRef = 'RR_large';
+    const subject = `mention:fix:a:1:${createHash('sha256')
+      .update(JSON.stringify([43, providerRef, head()])).digest('hex')}`;
+    const feedback = Array.from({ length: 15 }, () => ({ source: 'pull_comment' as const, body: 'x'.repeat(4_000) }));
+    const message = () => `${fixMention({
+      issueNumber: 42, piece: pieceA, path: reviewPath(42, 'a', 1), findings: [], failingChecks: [], reviewFeedback: feedback,
+    })}\n\n${marker(run.id, subject)}`;
+    const remaining = 65_536 - Buffer.byteLength(message(), 'utf8');
+    expect(remaining).toBeGreaterThan(0);
+    feedback.push({ source: 'pull_comment', body: 'x' });
+    const overhead = Buffer.byteLength(message(), 'utf8') - (65_536 - remaining) - 1;
+    feedback[15]!.body = 'x'.repeat(remaining - overhead + Number(over));
+    expect(Buffer.byteLength(message(), 'utf8')).toBe(65_536 + Number(over));
+    vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
+      ports.state.copilotReviews.push({
+        pullNumber, headSha: head(), providerRef, state: 'completed', findings: [], feedback,
+      });
+      return { status: 'pending', providerRef };
+    });
+    await tick();
+    expect(rounds()[0]).toMatchObject({ apiReviewStatus: 'completed', apiReviewFindingCount: feedback.length });
+    if (over) {
+      expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+      expect(subjects().filter((value) => value?.startsWith('mention:fix:'))).toEqual([]);
+      expect(notes().flat()).toContain('Copilot API review: feedback exceeds the comment limit; retry review.');
+    } else {
+      expect(piece().state).toBe('revising');
+      expect(posted(subject)).toEqual([message()]);
+    }
+  }
 });
 
 it('follows a previously posted legacy API fix after an upgrade', async () => {

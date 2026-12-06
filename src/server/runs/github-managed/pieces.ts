@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PiecePatch } from '../../persistence/run-store.js';
 import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../effects-runner.js';
-import { decisionComment, fixMention, implementMention, reviewMention, verdictProblemNote } from '../instructions.js';
+import { decisionComment, fixMention, implementMention, marker, reviewMention, verdictProblemNote } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { gates, readChecks, type Checks } from '../pull-checks.js';
 import { nextReviewStep } from '../review-policy.js';
@@ -33,6 +33,7 @@ const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attenti
 const planPiece = ({ pieceId: id, title, scope, acceptanceChecks, dependsOn }: PieceRecord): PlanPiece =>
   ({ id, title, scope, acceptanceChecks, dependsOn });
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
+const maxCommentBytes = 65_536;
 const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
   const key = JSON.stringify([pullNumber, round.apiReviewProviderRef, round.apiReviewHeadSha]);
   return `mention:fix:${piece.pieceId}:${round.attempt}:${createHash('sha256').update(key).digest('hex')}`;
@@ -254,15 +255,22 @@ async function actOnVerdict(ctx: PhaseContext, piece: PieceRecord, round: Review
 
 const apiReviewWarning = (reason: string) => `Copilot API review: skipped (${reason}); continuing to merge readiness.`;
 
-function skipApiReview(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, reason: string): void {
+function skipApiReview(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, reason: string): boolean {
   const { run, store } = ctx;
+  if (round.apiReviewStatus === 'completed' && (round.apiReviewFindingCount ?? 0) > 0) {
+    const row = store.activeSession(run.id, 'implementer', piece.pieceId);
+    block(ctx, piece, { blocker: 'reviewer_failed' }, {
+      ...(row && { row }), note: `Copilot API review: feedback unavailable (${reason}); retry review.`,
+    });
+    return true;
+  }
   store.atomic(() => {
     store.updateRound(run.id, piece.pieceId, round.attempt, {
       apiReviewStatus: 'skipped', apiReviewReason: reason, apiReviewCompletedAt: ctx.now(),
-      ...(round.apiReviewStatus === 'completed' && { verdict: { verdict: 'approve', findings: [] }, apiReviewFindingCount: 0 }),
     });
     store.addActivity(run.id, 'note', apiReviewWarning(reason), piece.pieceId);
   });
+  return false;
 }
 
 async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Reviewed, pull: PullInfo,
@@ -271,14 +279,21 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
   const subject = apiFixSubject(piece, round, pull.number);
   const attempted = effects.attempted(ctx, 'post_comment', subject);
   const failingChecks = attempted ? [] : (await readChecks(ctx, piece, pull)).failing;
+  const body = fixMention({
+    issueNumber: run.parentIssueNumber, piece: planPiece(piece),
+    path: reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt),
+    findings: [], failingChecks, reviewFeedback: feedback,
+  });
+  if (!attempted && Buffer.byteLength(`${body}\n\n${marker(run.id, subject)}`, 'utf8') > maxCommentBytes) {
+    const row = store.activeSession(run.id, 'implementer', piece.pieceId);
+    return block(ctx, piece, { blocker: 'reviewer_failed' }, {
+      ...(row && { row }), note: 'Copilot API review: feedback exceeds the comment limit; retry review.',
+    });
+  }
   let stalePull: PullInfo | null = null;
   const posted = await mention(ctx, pull, {
     role: 'implementer', pieceId: piece.pieceId, subject,
-    body: fixMention({
-      issueNumber: run.parentIssueNumber, piece: planPiece(piece),
-      path: reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt),
-      findings: [], failingChecks, reviewFeedback: feedback,
-    }),
+    body,
     canWrite: async () => {
       if (attempted) return true;
       const current = await ctx.ports.github.pull(pull.number);
@@ -328,8 +343,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
     (stored.apiReviewStatus === 'completed' && stored.apiReviewFindingCount === 0)) return false;
   const startedAt = stored.apiReviewRequestedAt ?? ctx.now();
   if (stored.apiReviewStatus !== 'completed' && ctx.now() - startedAt >= copilotReviewWaitMs) {
-    skipApiReview(ctx, piece, stored, 'TIMEOUT');
-    return false;
+    return skipApiReview(ctx, piece, stored, 'TIMEOUT');
   }
   const subject = copilotReviewSubject(pull.number, headSha);
   const requested = await effects.perform(ctx, {
@@ -347,12 +361,10 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
   }
   if (requested.status === 'uncertain') return true;
   if (requested.status === 'failed') {
-    skipApiReview(ctx, piece, stored, requested.code);
-    return false;
+    return skipApiReview(ctx, piece, stored, requested.code);
   }
   if (requested.ref.startsWith('skipped:')) {
-    skipApiReview(ctx, piece, stored, requested.ref.slice('skipped:'.length));
-    return false;
+    return skipApiReview(ctx, piece, stored, requested.ref.slice('skipped:'.length));
   }
   if (stored.apiReviewStatus !== 'completed' && stored.apiReviewProviderRef !== requested.ref) {
     store.updateRound(run.id, piece.pieceId, stored.attempt, { apiReviewProviderRef: requested.ref });
@@ -367,8 +379,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
   } catch (error) {
     if (!(error instanceof ApiFailure) || error.code !== 'RATE_LIMITED') throw error;
     if (ctx.now() - startedAt >= copilotReviewWaitMs) {
-      skipApiReview(ctx, piece, stored, 'TIMEOUT');
-      return false;
+      return skipApiReview(ctx, piece, stored, 'TIMEOUT');
     }
     const deadline = startedAt + copilotReviewWaitMs;
     store.schedule(run.id, Math.min(ctx.now() + (error.retryAfter ?? 60) * 1_000, deadline));
@@ -376,8 +387,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
   }
   if ((observed.status === 'pending' || observed.status === 'absent' || observed.status === 'retry') &&
     ctx.now() - startedAt >= copilotReviewWaitMs) {
-    skipApiReview(ctx, piece, stored, 'TIMEOUT');
-    return false;
+    return skipApiReview(ctx, piece, stored, 'TIMEOUT');
   }
   if (observed.status === 'pending' || observed.status === 'absent') return true;
   if (observed.status === 'retry') {
@@ -386,8 +396,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
     return true;
   }
   if (observed.status === 'skipped') {
-    skipApiReview(ctx, piece, stored, observed.reason);
-    return false;
+    return skipApiReview(ctx, piece, stored, observed.reason);
   }
   if (observed.status !== 'completed') return true;
   if (observed.headSha !== headSha ||
@@ -413,7 +422,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
   }
   if (observed.feedback.length === 0) {
     if (stored.apiReviewStatus === 'completed' && (stored.apiReviewFindingCount ?? 0) > 0) {
-      skipApiReview(ctx, piece, stored, 'UNAVAILABLE');
+      return skipApiReview(ctx, piece, stored, 'UNAVAILABLE');
     }
     return false;
   }
