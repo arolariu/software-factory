@@ -192,6 +192,21 @@ This is factory-managed's input to the runtime contract design's mapping. The ad
 
 ## Design, part 2: drafting
 
+The current Issues AI draft endpoint is distinct from the versioned flow proposed below. For GitHub.com,
+the factory reads the default branch through bounded REST requests and sparsely indexes regular text under
+root `docs/`, `adr/`, and `adrs/`, including `docs/adr/`. It caches the index in memory by connection,
+repository and revision, invalidates it on repository refresh, and rebuilds it when the revision changes.
+There is no local checkout. The factory ranks excerpts against the owner's input and sends a bounded selection
+in a `repository-documents` untrusted-data fence; the offline session has no repository tools. Missing,
+unsupported, failed or slow retrieval leaves the idea-only prompt intact if the request remains live. The
+response contract and available-label filtering remain unchanged. See the [grounding decision](../../plans/issue-78/adr.md).
+
+The Issues composer overlays title, description and labels with loading placeholders without replacing the
+saved draft. Extracting, ranking and building stages are advisory client timers, not server phase events;
+progress stays below completion. A polite status and reduced-motion styling accompany them. Success applies
+the validated response together; failure, cancellation, connection changes and destruction clear the cues
+without losing the prior draft.
+
 ### The draft and its prompt
 
 The owner opens **New work item** on the Workbench for a connection, writes a goal, and can pick existing work items and an issue template. The factory creates an `open` draft and runs the first turn; each later turn starts from an owner message. Each valid proposal from the session, and each save by the owner, is a new version. **Create** publishes the version the owner sees. [M3](../../architecture/diagrams/m3-draft-states.md) draws the states.

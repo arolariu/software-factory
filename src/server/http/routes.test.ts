@@ -693,7 +693,7 @@ it('serves draft enhancements with stable classified failures, without creating 
   const success = await app.inject({ method: 'POST', url, headers, payload: input });
   expect(success.statusCode).toBe(200);
   expect(success.json()).toEqual(result);
-  expect(draftIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', input);
+  expect(draftIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', input, expect.any(AbortSignal));
   expect(createIssue).not.toHaveBeenCalled();
 
   const categories = [
@@ -736,7 +736,7 @@ it('keeps draft unavailable when the repository port does not provide enhancemen
   expect(result.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
 });
 
-it('logs bounded draft diagnostics without owner text, credentials, or full responses', () => {
+it('logs only bounded draft failure metadata without provider or response text', () => {
   const prompt = 'PRIVATE_PROMPT_DETAILS';
   const title = 'PRIVATE_TITLE_DETAILS';
   const body = 'PRIVATE_BODY_DETAILS';
@@ -749,7 +749,7 @@ it('logs bounded draft diagnostics without owner text, credentials, or full resp
   });
   const warn = vi.fn();
 
-  expect(logDraftFailure({ warn }, error, { prompt, title, body, labels: ['bug'] })).toBe('invalid_response');
+  expect(logDraftFailure({ warn }, error)).toBe('invalid_response');
 
   const [record, message] = warn.mock.calls[0]!;
   const serialized = JSON.stringify(record);
@@ -757,8 +757,8 @@ it('logs bounded draft diagnostics without owner text, credentials, or full resp
   expect(record).toMatchObject({
     draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
   });
-  expect(record.draftFailure.responseExcerpt.length).toBeLessThanOrEqual(161);
-  for (const privateText of [prompt, title, body, 'sample-secret', response]) {
+  expect(record.draftFailure).toEqual({ category: 'invalid_response', phase: 'validate', attempts: 2 });
+  for (const privateText of [prompt, title, body, 'sample-secret', response, 'provider output']) {
     expect(serialized).not.toContain(privateText);
   }
   expect(serialized).not.toMatch(/prompt|currentTitle|currentDescription|authorization:\s*Bearer/i);
@@ -766,54 +766,31 @@ it('logs bounded draft diagnostics without owner text, credentials, or full resp
   const invalidResponseLog = vi.fn();
   logDraftFailure({ warn: invalidResponseLog }, new DraftResponseError('INVALID_JSON', {
     phase: 'validate', attempts: 2, response,
-  }), { prompt, title, body, labels: ['bug'] });
+  }));
   expect(invalidResponseLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'DraftResponseError', sourceMessage: 'INVALID_JSON' },
+    draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
   });
 
   const fallbackLog = vi.fn();
   logDraftFailure({ warn: fallbackLog }, new DraftExecutionError('network', {
     phase: '!!!', attempts: -1, source: { message: 'token=sample-secret\nprovider error' }, response: 'short',
-  }), {});
+  }));
   expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'object', sourceMessage: 'token=[redacted] provider error', phase: 'service', attempts: 0 },
+    draftFailure: { category: 'network', phase: 'service', attempts: 0 },
   });
-  expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { responseExcerpt: 'short' },
-  });
-
-  const emptyResponseLog = vi.fn();
-  logDraftFailure({ warn: emptyResponseLog }, new DraftExecutionError('invalid_response', {
-    response: '',
-  }), {});
-  expect(emptyResponseLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { responseExcerpt: '' },
-  });
+  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('short');
+  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('sample-secret');
 
   const stringLog = vi.fn();
-  logDraftFailure({ warn: stringLog }, 'opaque failure', {});
+  logDraftFailure({ warn: stringLog }, 'opaque failure');
   expect(stringLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'string', sourceMessage: '', phase: 'service', attempts: 0 },
+    draftFailure: { category: 'unknown', phase: 'service', attempts: 0 },
   });
 
   const codeLog = vi.fn();
-  logDraftFailure({ warn: codeLog }, { code: 'ETIMEDOUT' }, {});
+  logDraftFailure({ warn: codeLog }, { code: 'ETIMEDOUT' });
   expect(codeLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'object', sourceMessage: 'ETIMEDOUT', phase: 'service', attempts: 0 },
-  });
-
-  // Error source with non-string name and transient non-string message falls back to Error constructor.name and Error.message
-  const oddError = new Error('fallback');
-  Object.defineProperty(oddError, 'name', { value: 123, configurable: true });
-  let messageReads = 0;
-  Object.defineProperty(oddError, 'message', {
-    get: () => (messageReads++ === 0 ? undefined : 'fallback'),
-    configurable: true,
-  });
-  const oddLog = vi.fn();
-  logDraftFailure({ warn: oddLog }, new DraftExecutionError('unknown', { source: oddError }), {});
-  expect(oddLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'Error', sourceMessage: 'fallback' },
+    draftFailure: { category: 'timeout', phase: 'service', attempts: 0 },
   });
 });
 

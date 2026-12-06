@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onMount } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { classifyDraftFailure, draftFailureMessage, type DraftFailureCategory } from '../../shared/work-item-draft.js';
   import MarkdownPreview from '../format/MarkdownPreview.svelte';
@@ -51,8 +51,10 @@
   let newLabels = $state('');
   let bodyPreview = $state(false);
   let aiBusy = $state(false);
-  let aiRequestId = 0;
-  let aiRequestController: AbortController | null = null;
+  let aiStage = $state(0);
+  let aiRequest = 0;
+  let aiController: AbortController | undefined;
+  let aiTimers: ReturnType<typeof setTimeout>[] = [];
   let aiNote = $state('');
   let previousDraft = $state<{ title: string; body: string; labels: string } | null>(null);
   let createBusy = $state(false);
@@ -143,6 +145,26 @@
 
   const hasDraftInput = $derived(Boolean(aiPrompt.trim() || newTitle.trim() || newBody.trim()));
   const aiMode = $derived<'generate' | 'enhance'>(newTitle.trim() || newBody.trim() ? 'enhance' : 'generate');
+  const aiStages = ['Extracting repository context…', 'Ranking relevant guidance…', 'Building your draft…'];
+  const aiProgress = [20, 55, 85];
+
+  function clearAiRequest() {
+    aiRequest++;
+    aiController?.abort();
+    aiController = undefined;
+    for (const timer of aiTimers) clearTimeout(timer);
+    aiTimers = [];
+    aiBusy = false;
+    aiStage = 0;
+  }
+
+  let activeConnection: string | undefined;
+  $effect(() => {
+    const current = creating ? selectedCreateConn?.id : undefined;
+    if (aiBusy && current !== activeConnection) clearAiRequest();
+  });
+
+  onMount(() => () => { clearAiRequest(); });
 
   const draftProblemCategories: Record<string, DraftFailureCategory> = {
     DRAFT_INVALID_RESPONSE: 'invalid_response',
@@ -156,25 +178,21 @@
     DRAFT_UNKNOWN: 'unknown',
   };
 
-  onDestroy(() => {
-    aiRequestId += 1;
-    aiRequestController?.abort();
-    aiRequestController = null;
-  });
-
   async function enhanceWithAi() {
     const conn = selectedCreateConn;
     if (!conn || aiBusy || createBusy || !hasDraftInput) return;
     const mode = aiMode;
-    const requestId = ++aiRequestId;
-    const requestController = new AbortController();
-    aiRequestController = requestController;
-    const signal = AbortSignal.any([loader.signal, requestController.signal]);
-    const isCurrentRequest = () => aiRequestId === requestId
-      && !signal.aborted
-      && creating
-      && selectedCreateConn?.id === conn.id;
+    const ticket = ++aiRequest;
+    activeConnection = conn.id;
+    aiController = new AbortController();
+    const signal = AbortSignal.any([loader.signal, aiController.signal]);
+    const isCurrentRequest = () => ticket === aiRequest
+      && !signal.aborted && creating && selectedCreateConn?.id === conn.id;
     aiBusy = true;
+    aiStage = 0;
+    aiTimers = [2_000, 5_000].map((delay, index) => setTimeout(() => {
+      if (aiRequest === ticket) aiStage = index + 1;
+    }, delay));
     createError = '';
     aiNote = '';
     const before = { title: newTitle, body: newBody, labels: newLabels };
@@ -199,6 +217,12 @@
         },
       );
       if (!isCurrentRequest()) return;
+      if (!drafted || typeof drafted.title !== 'string' || drafted.title.length < 1 || drafted.title.length > 256 ||
+          typeof drafted.body !== 'string' || drafted.body.length < 1 || drafted.body.length > 20_000 ||
+          !Array.isArray(drafted.labels) || drafted.labels.length > 10 ||
+          drafted.labels.some((label) => typeof label !== 'string' || label.length < 1 || label.length > 50)) {
+        throw Object.assign(new Error('Invalid draft response'), { code: 'DRAFT_INVALID_RESPONSE' });
+      }
       previousDraft = before;
       newTitle = drafted.title;
       newBody = drafted.body;
@@ -212,10 +236,7 @@
       const category = (code && draftProblemCategories[code]) || classifyDraftFailure(error);
       createError = draftFailureMessage(category, mode);
     } finally {
-      if (aiRequestId === requestId) {
-        aiBusy = false;
-        aiRequestController = null;
-      }
+      if (ticket === aiRequest) clearAiRequest();
     }
   }
 
@@ -377,7 +398,7 @@
         {#if githubTargets.length > 0}
           <button type="button" class="primary" aria-expanded={creating}
             disabled={createBusy || runStartBusy || !!pendingRun}
-            onclick={() => { creating = !creating; createError = ''; }}>
+            onclick={() => { if (creating) clearAiRequest(); creating = !creating; createError = ''; }}>
             {creating ? 'Close' : '✨ New work item'}
           </button>
         {/if}
@@ -471,7 +492,10 @@
           </div>
           <label>
             Title
-            <input type="text" bind:value={newTitle} required maxlength="256" placeholder="Short imperative summary of the change or bug…" disabled={aiBusy || createBusy} />
+            <span class="draft-field">
+              <input type="text" bind:value={newTitle} required maxlength="256" placeholder="Short imperative summary of the change or bug…" disabled={aiBusy || createBusy} />
+              {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-title" aria-hidden="true"></span>{/if}
+            </span>
           </label>
           <div class="field">
             <div class="field-head">
@@ -481,21 +505,33 @@
                 <button type="button" aria-pressed={bodyPreview} disabled={aiBusy || createBusy || runStartBusy} onclick={() => { bodyPreview = true; }}>Preview</button>
               </div>
             </div>
-            {#if bodyPreview}
-              <div class="composer-preview">
-                {#if newBody.trim()}
-                  <MarkdownPreview markdown={newBody} />
-                {:else}
-                  <p class="muted">Nothing to preview yet. Write Markdown or use Generate with AI.</p>
-                {/if}
-              </div>
-            {:else}
-              <textarea id={`${uid}-body`} rows="8" bind:value={newBody} placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || createBusy}></textarea>
-            {/if}
+            <div class="draft-field">
+              {#if bodyPreview}
+                <div class="composer-preview" inert={aiBusy}>
+                  {#if newBody.trim()}
+                    <MarkdownPreview markdown={newBody} />
+                  {:else}
+                    <p class="muted">Nothing to preview yet. Write Markdown or use Generate with AI.</p>
+                  {/if}
+                </div>
+              {:else}
+                <textarea id={`${uid}-body`} rows="8" bind:value={newBody} placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || createBusy}></textarea>
+              {/if}
+              {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-description" aria-hidden="true"></span>{/if}
+            </div>
+            <div class="draft-progress">
+              <span role="status" aria-live="polite">{aiBusy ? `Estimated progress: ${aiStages[aiStage]}` : ''}</span>
+              {#if aiBusy}
+                <progress aria-label="Estimated AI draft progress" value={aiProgress[aiStage]} max="100"></progress>
+              {/if}
+            </div>
           </div>
           <label>
             Labels (optional, comma-separated)
-            <input type="text" bind:value={newLabels} placeholder="enhancement, frontend" disabled={aiBusy || createBusy} />
+            <span class="draft-field">
+              <input type="text" bind:value={newLabels} placeholder="enhancement, frontend" disabled={aiBusy || createBusy} />
+              {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-labels" aria-hidden="true"></span>{/if}
+            </span>
           </label>
         </div>
         <div class="composer-actions">
@@ -737,6 +773,21 @@
   .composer-fields { display: grid; gap: var(--space-3); }
   .composer-fields :where(label, .field) { display: grid; gap: var(--space-1); font-size: var(--text-label); font-weight: 600; color: var(--muted); }
   .composer-fields textarea { inline-size: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke); border-radius: var(--radius); font: inherit; color: var(--ink); font-weight: 400; }
+  .draft-field { position: relative; display: block; min-inline-size: 0; }
+  .draft-field input { inline-size: 100%; }
+  .draft-shimmer {
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius);
+    background: linear-gradient(100deg, var(--quiet) 25%, var(--selection) 50%, var(--quiet) 75%);
+    background-size: 200% 100%;
+    animation: draft-shimmer 1.5s ease-in-out infinite;
+    pointer-events: none;
+  }
+  @keyframes draft-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+  @media (prefers-reduced-motion: reduce) { .draft-shimmer { animation: none; } }
+  .draft-progress { display: grid; gap: var(--space-1); font-weight: 400; }
+  .draft-progress progress { inline-size: 100%; accent-color: var(--action); }
   .ai-assist {
     display: grid;
     gap: var(--space-2);

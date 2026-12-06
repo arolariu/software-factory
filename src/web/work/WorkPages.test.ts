@@ -1,6 +1,7 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
+import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { cdp, page, userEvent } from 'vitest/browser';
 import { shellContext } from '../shell/context.js';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
@@ -624,7 +625,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
 
   // Generate from an idea prompt
   await page.getByRole('button', { name: '✨ Generate with AI' }).click();
-  await expect.element(page.getByRole('status')).toHaveTextContent('✨ Generated a structured title, description, and labels — review before creating.');
+  await expect.element(page.getByText('✨ Generated a structured title, description, and labels — review before creating.')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
   await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
   expect(draftCalls[1]).toMatchObject({ mode: 'generate', prompt: 'Add webhook retry backoff' });
@@ -636,7 +637,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
 
   // Enhance existing draft + Undo restores prior draft
   await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
-  await expect.element(page.getByRole('status')).toHaveTextContent('✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.');
+  await expect.element(page.getByText('✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
   expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
 
@@ -702,6 +703,335 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   }));
   await Promise.resolve();
   expect(target.textContent).toBe('');
+});
+
+it('shows staged optimistic placeholders until a generated draft replaces them together', async () => {
+  let resolveDraft!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') return pending;
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
+  const status = target.querySelector('[role="status"][aria-live="polite"]');
+  expect(status).not.toBeNull();
+  expect(status?.textContent).toBe('');
+  await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
+    await tick();
+    for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
+      expect(target.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+    }
+    const progress = target.querySelector('progress');
+    expect(progress).not.toBeNull();
+    expect(progress?.getAttribute('aria-label')).toBe('Estimated AI draft progress');
+    expect(progress?.value).toBe(20);
+    expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+    expect(getComputedStyle(target.querySelector('[data-testid="draft-loading-title"]')!).animationName).not.toBe('none');
+    await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
+    for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
+      expect(getComputedStyle(target.querySelector(`[data-testid="${id}"]`)!).animationName).toBe('none');
+    }
+    expect(target.querySelector('button[type="submit"]:not([disabled])')).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    await tick();
+    expect(progress?.value).toBe(20);
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(progress?.value).toBe(55);
+    expect(status?.textContent).toBe('Estimated progress: Ranking relevant guidance…');
+    await vi.advanceTimersByTimeAsync(2_999);
+    await tick();
+    expect(progress?.value).toBe(55);
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(progress?.value).toBe(85);
+    expect(status?.textContent).toBe('Estimated progress: Building your draft…');
+    resolveDraft(Response.json({ title: 'Retry deliveries', body: '## Requirements\n\nRetry safely.', labels: ['backend', 'reliability'] }));
+  } finally {
+    vi.useRealTimers();
+    await cdp().send('Emulation.setEmulatedMedia', { features: [] });
+  }
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Retry deliveries');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('## Requirements\n\nRetry safely.');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('backend, reliability');
+  for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
+    expect(target.querySelector(`[data-testid="${id}"]`)).toBeNull();
+  }
+  expect(target.querySelector('progress')).toBeNull();
+  expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+  expect(status?.textContent).toBe('');
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('');
+});
+
+it('clears loading when the scoped connection changes and ignores its late response', async () => {
+  let updateScope = () => {};
+  const subscribe = createSubscriber((update) => { updateScope = update; });
+  let scope: string | null = 'r1';
+  const context = shellContext({});
+  const shell = [...context.values()][0] as object;
+  Object.defineProperty(shell, 'scope', { get() { subscribe(); return scope; } });
+  let resolveDraft!: (response: Response) => void;
+  let draftSignal: AbortSignal | undefined;
+  const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
+  const twoGitHub = [connections[0]!, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' }];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: twoGitHub });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      draftSignal = init.signal ?? undefined;
+      return pending;
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Keep this draft');
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await vi.waitFor(() => expect(draftSignal).toBeDefined());
+  await expect.element(page.getByTestId('draft-loading-title')).toBeVisible();
+  scope = 'r2';
+  updateScope();
+  await vi.waitFor(() => expect(draftSignal?.aborted).toBe(true));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this draft');
+  expect(target.querySelector('[data-testid="draft-loading-title"]')).toBeNull();
+  expect(target.querySelector('progress')).toBeNull();
+  let staleRead = false;
+  const staleResponse = Response.json({ title: 'Stale response', body: 'Stale body', labels: ['stale'] });
+  const staleJson = staleResponse.json.bind(staleResponse);
+  staleResponse.json = async () => { const result: unknown = await staleJson(); staleRead = true; return result; };
+  resolveDraft(staleResponse);
+  await vi.waitFor(() => expect(staleRead).toBe(true));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this draft');
+});
+
+it('cancels a pending draft on close and ignores its stale response and timers after re-entry', async () => {
+  const pending: Array<(response: Response) => void> = [];
+  const signals: AbortSignal[] = [];
+  const startedResolvers: Array<() => void> = [];
+  const started = [0, 1].map(() => new Promise<void>((resolve) => { startedResolvers.push(resolve); }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      signals.push(init.signal!);
+      return new Promise<Response>((resolve) => { pending.push(resolve); startedResolvers[pending.length - 1]!(); });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
+  const realTimeout = window.setTimeout.bind(window);
+  const waitFor = async (condition: () => boolean) => {
+    for (let attempt = 0; attempt < 100 && !condition(); attempt++) {
+      await new Promise<void>((resolve) => realTimeout(resolve, 10));
+      await tick();
+    }
+    expect(condition()).toBe(true);
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
+    await started[0];
+    await vi.advanceTimersByTimeAsync(1_000);
+    (page.getByRole('button', { name: 'Close', exact: true }).element() as HTMLButtonElement).click();
+    await tick();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(target.querySelector('progress')).toBeNull();
+    (page.getByRole('button', { name: '✨ New work item' }).element() as HTMLButtonElement).click();
+    await tick();
+    (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
+    await started[1];
+    let staleRead = false;
+    const staleResponse = Response.json({ title: 'Stale title', body: 'Stale body', labels: ['stale'] });
+    const staleJson = staleResponse.json.bind(staleResponse);
+    staleResponse.json = async () => { const result: unknown = await staleJson(); staleRead = true; return result; };
+    pending[0]!(staleResponse);
+    await waitFor(() => staleRead);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(20);
+    expect((page.getByLabelText('Title').element() as HTMLInputElement).value).toBe('');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(20);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(55);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(55);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(85);
+    pending[1]!(Response.json({ title: 'Fresh title', body: 'Fresh body', labels: ['fresh'] }));
+    await waitFor(() => !target.querySelector('progress'));
+  } finally {
+    vi.useRealTimers();
+  }
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Fresh title');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Fresh body');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('fresh');
+});
+
+it('rejects malformed successful draft responses without partially replacing the draft', async () => {
+  let resolveDraft!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { resolveDraft = resolve; });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original title');
+  await page.getByLabelText('Description (Markdown)').fill('Original description');
+  await page.getByLabelText('Labels (optional, comma-separated)').fill('original');
+  for (const malformed of [
+    { title: 'Partial title', body: null, labels: ['changed'] },
+    { title: 'Partial title', body: 'Partial description', labels: [42] },
+  ]) {
+    resolveDraft = undefined!;
+    await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+    await vi.waitFor(() => expect(resolveDraft).toBeDefined());
+    await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
+    resolveDraft(Response.json(malformed));
+    await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item with a valid response. Shorten the draft and try again. Your draft was left unchanged.');
+    await expect.element(page.getByLabelText('Title')).toHaveValue('Original title');
+    await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Original description');
+    await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('original');
+    expect(target.querySelector('progress')).toBeNull();
+    expect(target.querySelector('[data-testid="draft-loading-title"]')).toBeNull();
+  }
+});
+
+it('prevents activating obscured Preview links while drafting and restores them on failure', async () => {
+  let resolveDraft!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { resolveDraft = resolve; });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByLabelText('Description (Markdown)').fill('[Reference](https://example.com/)');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const link = page.getByRole('link', { name: 'Reference' }).element() as HTMLAnchorElement;
+  let activations = 0;
+  link.addEventListener('click', (event) => { event.preventDefault(); activations++; });
+  const clickLinkPosition = async () => {
+    link.scrollIntoView();
+    const rect = link.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    await cdp().send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await cdp().send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  };
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await vi.waitFor(() => expect(resolveDraft).toBeDefined());
+  expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(true);
+  await clickLinkPosition();
+  link.focus();
+  expect(document.activeElement).not.toBe(link);
+  (page.getByRole('button', { name: 'Preview', exact: true }).element() as HTMLButtonElement).focus();
+  await userEvent.tab();
+  await userEvent.keyboard('{Enter}');
+  expect(activations).toBe(0);
+
+  resolveDraft(new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.');
+  expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(false);
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  await clickLinkPosition();
+  expect(activations).toBe(1);
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('[Reference](https://example.com/)');
+});
+
+it('preserves an enhanced draft and undo on failure, and resets loading stages on retry and unmount', async () => {
+  const pending: Array<(response: Response) => void> = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { pending.push(resolve); });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByLabelText('Description (Markdown)').fill('Original description');
+  await page.getByLabelText('Labels (optional, comma-separated)').fill('original');
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  pending[0]!(Response.json({ title: 'Enhanced', body: 'Enhanced description', labels: ['enhanced'] }));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const status = target.querySelector('[role="status"][aria-live="polite"]');
+  expect(status?.textContent).toBe('');
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
+  expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+  expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+  await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
+  expect(target.querySelector('[data-testid="draft-loading-title"]')).not.toBeNull();
+  expect(target.querySelector('[data-testid="draft-loading-labels"]')).not.toBeNull();
+  pending[1]!(new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.');
+  expect(status?.textContent).toBe('');
+  expect(target.querySelector('[data-testid="draft-loading-description"]')).toBeNull();
+  await expect.element(page.getByText('Enhanced description')).toBeVisible();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhanced');
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await expect.element(page.getByText('Original description')).toBeVisible();
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('original');
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    (page.getByRole('button', { name: '✨ Enhance with AI' }).element() as HTMLButtonElement).click();
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(20);
+    expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+    expect(target.textContent).toContain('Extracting repository context…');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(55);
+    await unmount(instance!);
+    instance = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('aggregates pull requests across repositories, filters, and expands individual checks in place', async () => {

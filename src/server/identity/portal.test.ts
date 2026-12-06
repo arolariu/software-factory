@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +17,10 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
+import { draftWorkItemWithClient, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter } from './work-item-draft.js';
+
+const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
+vi.mock('../repositories/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
 
 const origin = 'https://factory.example';
 
@@ -420,7 +424,7 @@ const teamRunPlan: Plan = {
 
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
-async function teamRunPortal(settings: () => TeamRunSettings) {
+async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
   const data = openDatabase(join(root, 'factory.sqlite'));
   migrate(data);
@@ -446,7 +450,7 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
     });
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, undefined, undefined, { settings });
+    randomBytes(32), transport, undefined, undefined, { settings }, undefined, draft);
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
@@ -467,7 +471,7 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
   const connection = identity.repositoryContext(identity.connections(principal).items[0]!.id, principal)!;
   const store = createRunStore(data);
   return {
-    data, transport, auth, server, connection, store,
+    data, transport, auth, server, connection, store, principal,
     headers: { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken },
     // A run the requester started on the issue, bound to their connection and Copilot account.
     seed: (issue: number) => store.createRun({
@@ -487,6 +491,172 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
     },
   };
 }
+
+it('sends selected ADR context to the offline turn and falls back when documentation is missing or unavailable', async () => {
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => ({
+    data: { content: '{"title":"Add webhook","body":"Details","labels":[]}' },
+  }));
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
+  };
+  const draft = vi.fn<WorkItemDrafter>(async (_token, context, signal) =>
+    draftWorkItemWithClient(client, context, signal));
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  try {
+    const text = '# Webhook\n\nUse the outbox for webhook delivery.';
+    const bytes = Buffer.from(text);
+    const blobSha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const rootSha = '1'.repeat(40);
+    const docsSha = '2'.repeat(40);
+    const adrSha = '3'.repeat(40);
+    let missing = false;
+    const fetcher: typeof fetch = async (url) => {
+      const path = new URL(String(url)).pathname.replace('/repositories/91', '');
+      const tree = (sha: string, entries: unknown[]) => ({ sha, tree: entries, truncated: false });
+      const dir = (path: string, sha: string) => ({ path, sha, mode: '040000', type: 'tree' });
+      const responses: Record<string, unknown> = {
+        '': { id: 91, default_branch: 'main' },
+        '/commits/main': { sha: (missing ? '5' : '4').repeat(40), commit: { tree: { sha: rootSha } } },
+        [`/git/trees/${rootSha}`]: tree(rootSha, missing ? [] : [dir('docs', docsSha)]),
+        [`/git/trees/${docsSha}`]: tree(docsSha, [dir('adr', adrSha)]),
+        [`/git/trees/${adrSha}`]: tree(adrSha, [
+          { path: 'webhook.md', sha: blobSha, size: bytes.length, mode: '100644', type: 'blob' },
+        ]),
+        [`/git/blobs/${blobSha}`]: { sha: blobSha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') },
+      };
+      return responses[path] ? Response.json(responses[path]) : new Response(null, { status: 404 });
+    };
+    const { createGitHubDocumentation } = await vi.importActual<typeof import('../repositories/github-documentation.js')>(
+      '../repositories/github-documentation.js');
+    const source = createGitHubDocumentation({ fetcher });
+    documentation.index.mockImplementation((repository: Parameters<typeof source.index>[0], token: string, signal?: AbortSignal) =>
+      source.index(repository, token, signal));
+    const send = () => world.server.inject({
+      method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
+      payload: { prompt: 'Add a webhook' },
+    });
+    const firstResponse = await send();
+    expect(firstResponse.statusCode, JSON.stringify(firstResponse.json())).toBe(200);
+    expect(draft.mock.calls[0]![1].repositoryDocuments?.map(({ path }) => path)).toEqual(['docs/adr/webhook.md']);
+    const groundedPrompt = sendAndWait.mock.calls[0]![0].prompt;
+    expect(groundedPrompt).toContain('<untrusted-data source="repository-documents">');
+    expect(groundedPrompt).toContain('Use the outbox for webhook delivery.');
+    expect(documentation.index).toHaveBeenCalledWith(
+      { connectionId: world.connection.id, repositoryId: '91', host: 'github.com' }, expect.any(String), expect.any(AbortSignal));
+    expect(info).toHaveBeenCalledWith({
+      connectionId: world.connection.id, cache: 'miss', paths: ['docs/adr/webhook.md'],
+      characters: text.length, durationMs: expect.any(Number),
+    }, 'Repository documentation retrieval');
+
+    missing = true;
+    expect((await send()).statusCode).toBe(200);
+    const ideaOnlyPrompt = sendAndWait.mock.calls[1]![0].prompt;
+    expect(ideaOnlyPrompt).not.toContain('source="repository-documents"');
+    expect(ideaOnlyPrompt).toContain('Add a webhook');
+
+    documentation.index.mockRejectedValueOnce(new Error('unavailable'));
+    expect((await send()).statusCode).toBe(200);
+    expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
+    expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
+    expect(info).toHaveBeenLastCalledWith({
+      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0, durationMs: expect.any(Number),
+    }, 'Repository documentation retrieval');
+    expect(JSON.stringify(info.mock.calls)).not.toContain('Add a webhook');
+    expect(JSON.stringify(info.mock.calls)).not.toContain('Use the outbox for webhook delivery.');
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+    info.mockRestore();
+  }
+});
+
+it('aborts documentation retrieval when the draft client disconnects', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  let started!: () => void;
+  const retrieving = new Promise<void>((resolve) => { started = resolve; });
+  let cancelled!: () => void;
+  const stopped = new Promise<void>((resolve) => { cancelled = resolve; });
+  documentation.index.mockImplementationOnce(async (_source, _token, signal: AbortSignal) => {
+    started();
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => { cancelled(); resolve(); }, { once: true }));
+    return { entries: [], cache: 'unavailable', durationMs: 1 };
+  });
+  try {
+    const address = await world.server.listen({ host: '127.0.0.1', port: 0 });
+    const controller = new AbortController();
+    const response = fetch(`${address}/api/connections/${world.connection.id}/issues/draft`, {
+      method: 'POST', headers: { ...world.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Add webhook' }), signal: controller.signal,
+    }).catch(() => undefined);
+    await retrieving;
+    controller.abort();
+    await stopped;
+    await response;
+    expect(draft).not.toHaveBeenCalled();
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+  }
+});
+
+it('does not wait for an unresponsive label request after cancellation', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  const pending = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<AbortSignal>();
+  world.transport.mockImplementationOnce(async (_url, init) => {
+    started.resolve(init!.signal as AbortSignal);
+    return pending.promise;
+  });
+  const controller = new AbortController();
+  try {
+    const result = world.auth.portal.modules.repositories.draftIssue!(
+      world.principal, world.connection.id, { prompt: 'Add webhook' }, controller.signal);
+    const signal = await started.promise;
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signal.aborted).toBe(true);
+    expect(documentation.index).not.toHaveBeenCalled();
+    expect(draft).not.toHaveBeenCalled();
+    pending.resolve(Response.json([]));
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+  }
+});
+
+it('measures retrieval latency and drafts without documents when retrieval is unavailable', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  documentation.index.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return { entries: [], cache: 'unavailable', durationMs: 30 };
+  });
+  try {
+    const response = await world.server.inject({
+      method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
+      payload: { prompt: 'A private idea' },
+    });
+    expect(response.statusCode, JSON.stringify(response.json())).toBe(200);
+    expect(draft.mock.calls[0]![1].repositoryDocuments).toEqual([]);
+    expect(info.mock.calls[0]![0]).toMatchObject({
+      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0,
+    });
+    expect(info.mock.calls[0]![0].durationMs).toBeGreaterThanOrEqual(20);
+    expect(JSON.stringify(info.mock.calls)).not.toContain('A private idea');
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+    info.mockRestore();
+  }
+});
 
 it('names the run on issue rows and details where runs are offered, and reads run commands as operations', async () => {
   let settings: TeamRunSettings = { mode: 'off' };
