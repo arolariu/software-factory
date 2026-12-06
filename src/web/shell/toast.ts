@@ -25,7 +25,7 @@ export class ToastController {
     this.active = toast;
     this.update(toast);
     this.timer = setTimeout(() => {
-      if (this.active?.id === toast.id) this.dismiss(toast.id);
+      this.dismiss(toast.id);
     }, notification.kind === 'success' ? 5_000 : 10_000);
   }
 

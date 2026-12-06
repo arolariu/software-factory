@@ -501,3 +501,51 @@ it('migration 18 persists Copilot API review state and permits review request ef
     db.close();
   }
 });
+
+it('handles foreign_keys disabled, already-applied version jumps, and rejects foreign key violations', () => {
+  // 1. Running migrate with foreign_keys OFF leaves it OFF
+  const noFk = new SQLite(':memory:');
+  try {
+    noFk.pragma('foreign_keys = OFF');
+    migrate(noFk, [{ version: 1, sql: 'CREATE TABLE t (id INTEGER PRIMARY KEY)' }]);
+    expect(noFk.pragma('foreign_keys', { simple: true })).toBe(0);
+    expect(noFk.pragma('user_version', { simple: true })).toBe(1);
+  } finally {
+    noFk.close();
+  }
+
+  // 2. Concurrent migration advancing user_version before BEGIN IMMEDIATE causes apply() to skip cleanly
+  const skipped = new SQLite(':memory:');
+  try {
+    let reads = 0;
+    const racingStep = {
+      get version() {
+        reads += 1;
+        if (reads > 1) skipped.pragma('user_version = 1');
+        return 1;
+      },
+      sql: 'CREATE TABLE should_not_exist (id INTEGER PRIMARY KEY);',
+    };
+    migrate(skipped, [racingStep]);
+    expect(skipped.pragma('user_version', { simple: true })).toBe(1);
+    expect(skipped.prepare("SELECT name FROM sqlite_schema WHERE name='should_not_exist'").get()).toBeUndefined();
+  } finally {
+    skipped.close();
+  }
+
+  // 3. A migration introducing dangling foreign keys fails the foreign_key_check
+  const brokenFk = new SQLite(':memory:');
+  try {
+    brokenFk.pragma('foreign_keys = ON');
+    expect(() => migrate(brokenFk, [
+      {
+        version: 1,
+        sql: `CREATE TABLE parent (id INTEGER PRIMARY KEY);
+              CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parent(id));
+              INSERT INTO child VALUES (1, 999);`,
+      },
+    ])).toThrow('Migration violated foreign key constraints.');
+  } finally {
+    brokenFk.close();
+  }
+});

@@ -477,3 +477,41 @@ it('continues a factory-managed piece on its PR, and blocks it when the session 
   expect(rows().map(({ active }) => active)).toEqual([false]);
   expect(notes()).toEqual([['p1', 'Refused: resume session for piece p1 (NOT_FOUND)']]);
 });
+
+it('discounts a prior task failure during revision until the follow-up window expires, and retires refused revision follow-ups', async () => {
+  const { start, observe, followUp, patch, piece, rows, notes, store, run, ports, clock } = fixture();
+  await start();
+  const reviewer = store.addSession({
+    runId: run.id, pieceId: 'p1', role: 'reviewer', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: null,
+    sessionId: 'rev-1', headSha: 'head-50', pendingTurnId: null,
+  });
+  store.addRound({ runId: run.id, pieceId: 'p1', headSha: 'head-50', reviewerSession: reviewer.id });
+  clock.now += 5_000;
+  store.updateRound(run.id, 'p1', 1, { state: 'followed_up', counted: true });
+  patch({ state: 'revising', prNumber: 50, prUrl: 'https://github.com/org/repo/pull/50', headSha: 'head-50', headRef: 'copilot/pull-50' });
+
+  const task = ports.state.tasks[0]!;
+  task.state = 'failed';
+  task.error = 'Prior turn failed.';
+  task.updatedAt = startedAt + 1_000;
+  expect(await observe()).toEqual(working);
+
+  clock.now += 600_000;
+  expect(await observe()).toEqual({ kind: 'failed', error: 'Prior turn failed.' });
+
+  ports.fault('sessions.send', 'refuse', 'NOT_FOUND');
+  expect(await followUp('mention:p1:2')).toBe('failed');
+  expect(piece()).toMatchObject({ state: 'revising', attempts: 1, blocker: null });
+  expect(rows().map(({ active }) => active)).toEqual([false]);
+  expect(notes()).toEqual([['p1', 'Refused: resume session for piece p1 (NOT_FOUND)']]);
+});
+
+it('captures task API usage before retrying an unlinked pull request', async () => {
+  const f = fixture();
+  await unlinkedPull(f);
+  f.ports.state.tasks[0]!.usage = { aiCredits: 1.5, premiumRequests: 1 };
+  await f.retry();
+  expect(f.store.costCheckpoints(f.run.id)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ stage: 'implementation', source: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: 1 } }),
+  ]));
+});

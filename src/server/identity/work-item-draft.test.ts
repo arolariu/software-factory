@@ -34,6 +34,13 @@ it('builds a structured prompt that fences repository context, available labels,
   expect(enh).toContain('<\\/untrusted-data >');
   expect(enh).toContain('<\\/untrusted-data>');
   expect(enh).toContain('do not invent new label names');
+
+  const noIssues = buildDraftPrompt({
+    repoName: 'arolariu/software-factory',
+    recentIssues: [],
+    input: { prompt: 'quick task' },
+  });
+  expect(noIssues).not.toContain('Recent open issues');
 });
 
 it('parses fenced JSON containing code blocks, preserves exact allowed labels, and keeps neutralization idempotent', () => {
@@ -83,12 +90,17 @@ it('parses fenced JSON containing code blocks, preserves exact allowed labels, a
 it.each([
   ['', 'EMPTY_RESPONSE'],
   ['not json', 'INVALID_JSON'],
+  ['```json\n{"title":"Unclosed","body":"Body","labels":[]}', 'INVALID_JSON'],
+  ['[]', 'INVALID_TYPE'],
+  ['null', 'INVALID_TYPE'],
+  ['"plain-string"', 'INVALID_TYPE'],
   ['{"title":"Missing labels","body":"Body"}', 'MISSING_FIELD'],
   ['{"title":"Extra","body":"Body","labels":[],"extra":true}', 'EXTRA_FIELD'],
   ['{"title":42,"body":"Body","labels":[]}', 'INVALID_TYPE'],
   [JSON.stringify({ title: 'x'.repeat(257), body: 'Body', labels: [] }), 'TITLE_TOO_LONG'],
   [JSON.stringify({ title: '@'.repeat(200), body: 'Body', labels: [] }), 'TITLE_TOO_LONG'],
   [JSON.stringify({ title: 'Title', body: 'x'.repeat(20_001), labels: [] }), 'BODY_TOO_LONG'],
+  [JSON.stringify({ title: 'Title', body: '<!--'.repeat(5_000), labels: [] }), 'BODY_TOO_LONG'],
   [JSON.stringify({ title: 'Title', body: 'Body', labels: Array.from({ length: 11 }, () => 'enhancement') }), 'TOO_MANY_LABELS'],
   [JSON.stringify({ title: 'Title', body: 'Body', labels: ['x'.repeat(51)] }), 'LABEL_TOO_LONG'],
   ['{"title":"","body":"Body","labels":[]}', 'EMPTY_TITLE'],
@@ -341,4 +353,76 @@ it('validates input, picks a connected GitHub.com account when default is unset,
   const [r1] = await Promise.all([p1, p2, p3]);
   expect(r1.title).toContain('add dark mode toggle');
   expect(readCopilotToken).toHaveBeenCalledWith('acc-2', requester);
+});
+
+it('handles unrestricted labels, Unicode length expansion, exhausted deadlines, default backoff, and disconnect errors', async () => {
+  const tenLabels = Array.from({ length: 10 }, (_, idx) => `label-${idx + 1}`);
+  expect(parseDraftResponse(JSON.stringify({ title: 'Ten labels', body: 'Body', labels: tenLabels }))).toEqual({
+    ok: true, draft: { title: 'Ten labels', body: 'Body', labels: tenLabels },
+  });
+
+  // Unicode case-folding maps 50-char label to a 51-char canonical entry, caught by final schema validation.
+  const expanded = `${'a'.repeat(49)}i\u0307`;
+  expect(parseDraftResponse(
+    JSON.stringify({ title: 'Title', body: 'Body', labels: [`${'a'.repeat(49)}\u0130`] }),
+    [expanded],
+  )).toEqual({ ok: false, problem: 'INVALID_TYPE' });
+
+  const disconnect = vi.fn(async () => { throw new Error('disconnect failed'); });
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce({ code: 'RATE_LIMITED' });
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect }),
+  };
+
+  // Already-expired deadline rejects before auth call.
+  await expect(draftWorkItemWithClient(client, baseContext, { deadlineAt: 100, now: () => 100 }))
+    .rejects.toMatchObject({ category: 'timeout' });
+
+  // Undefined availableLabels, empty reply content, non-retryable error after response, and disconnect failure.
+  const noAvailableLabels: DraftContext = {
+    repoName: 'arolariu/software-factory',
+    recentIssues: [],
+    input: { prompt: 'test', labels: ['ui'] },
+  };
+  await expect(draftWorkItemWithClient(client, noAvailableLabels)).rejects.toMatchObject({
+    category: 'rate_limit', diagnostics: { phase: 'send', attempts: 2, response: '' },
+  });
+  expect(disconnect).toHaveBeenCalledOnce();
+
+  // Transient retry when remaining budget leaves no room for backoff fails with timeout.
+  let clock = 0;
+  const tightSend = vi.fn<OfflineDraftSession['sendAndWait']>(async () => {
+    clock = 99;
+    throw { code: 'PROVIDER_ERROR' };
+  });
+  const tightClient: OfflineDraftClient = {
+    ...client,
+    createSession: async () => ({ sendAndWait: tightSend, disconnect: async () => undefined }),
+  };
+  await expect(draftWorkItemWithClient(tightClient, baseContext, { deadlineAt: 100, now: () => clock }))
+    .rejects.toMatchObject({ category: 'timeout' });
+
+  // Default setTimeout backoff recovers without custom sleep, and createSdkWorkItemDrafter works with default limits.
+  vi.useFakeTimers();
+  try {
+    const valid = { data: { content: '{"title":"Recovered","body":"## Summary\\nOk","labels":[]}' } };
+    const retrySend = vi.fn<OfflineDraftSession['sendAndWait']>()
+      .mockRejectedValueOnce({ code: 'PROVIDER_ERROR' })
+      .mockResolvedValueOnce(valid);
+    const retryClient: OfflineDraftClient = {
+      ...client,
+      createSession: async () => ({ sendAndWait: retrySend, disconnect: async () => undefined }),
+    };
+    const running = createSdkWorkItemDrafter(async () => retryClient)('token', baseContext);
+    await vi.advanceTimersByTimeAsync(300);
+    await expect(running).resolves.toEqual({ title: 'Recovered', body: '## Summary\nOk', labels: [] });
+  } finally {
+    vi.useRealTimers();
+  }
 });

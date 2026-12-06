@@ -152,9 +152,19 @@ export type CopilotReviewRequestResult =
   | { status: 'already_pending'; providerRef: 'pending' }
   | { status: 'retry'; reason: 'RATE_LIMITED' | 'PROVIDER_ERROR'; retryAfter?: number }
   | { status: 'skipped'; reason: Exclude<CopilotReviewProblem, 'RATE_LIMITED' | 'PROVIDER_ERROR'> | 'PROVIDER_ERROR' };
+export interface CopilotReviewFeedback {
+  source: 'review_body' | 'inline_comment' | 'pull_comment';
+  body: string;
+  path?: string;
+  line?: number;
+}
 export type CopilotReviewObservation =
   | { status: 'absent' | 'pending'; headSha: string; providerRef: string | null }
-  | { status: 'completed'; headSha: string; providerRef: string; findings: Finding[] }
+  | {
+    status: 'completed'; headSha: string; providerRef: string; findings: Finding[];
+    feedback: CopilotReviewFeedback[];
+  }
+  | { status: 'retry'; reason: 'RATE_LIMITED' | 'PROVIDER_ERROR'; retryAfter?: number }
   | { status: 'skipped'; reason: CopilotReviewProblem };
 
 // Adapters throw ApiFailure (src/server/http/problems.ts); lookups return null on 404/410.

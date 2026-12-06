@@ -4,7 +4,7 @@
   import { problemCode, requestVersion } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
   import { reasonText, workModeLabel } from './labels.js';
-  import { confirmedRunId, defaultRunLaunch, readRunOptions, startRun } from './run-api.js';
+  import { defaultRunLaunch, readRunOptions, safeRunId, startRun } from './run-api.js';
 
   type Options = ApiDto<'runOptions'>;
   type WorkMode = keyof Options['workModes'];
@@ -54,7 +54,6 @@
   const mergerModels = $derived(models.filter((model) => model.workModes.includes(workMode)));
   const merger = $derived(mergerModels.find((model) => model.id === mergerId));
   const sameFamily = $derived(!!implementer && implementer.family === reviewer?.family);
-  const defaultLaunch = $derived<Launch | undefined>(options ? defaultRunLaunch(options) : undefined);
   const configuredLaunch = $derived<Launch | undefined>(!account || !planner || !options?.workModes[workMode].available
     ? undefined
     : workMode === 'github_managed'
@@ -121,11 +120,12 @@
     problem = '';
     try {
       const receipt = await startRun(connectionId, input, lifetime);
-      const runId = confirmedRunId(receipt);
+      if (receipt.state !== 'planning') throw new Error('Unconfirmed receipt');
       if (!starts.current(ticket)) return;
+      const runId = safeRunId(receipt.runId);
       const message = `Run started · #${issue.key} ${issue.title}`;
-      shell.showToast(message, () => shell.navigate(`/runs/${encodeURIComponent(runId)}`));
-      onStarted(runId);
+      shell.showToast(message, runId ? () => shell.navigate(`/runs/${encodeURIComponent(runId)}`) : undefined);
+      if (runId) onStarted(runId);
     } catch (error) {
       if (lifetime.aborted || onAccessLost(error) || !starts.current(ticket)) return;
       const code = problemCode(error);
@@ -159,6 +159,7 @@
     <p role="status">Start wasn't confirmed. Retrying uses the same request.</p>
     <button class="primary" type="button" onclick={() => void send(input)}>Retry start</button>
   {:else}
+    {@const defaultLaunch = defaultRunLaunch(options)}
     {@const startNote = !options.start.available ? reasonText(options.start.reasonCode)
       : options.defaults ? '' : 'Choose models in Configure run.'}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}

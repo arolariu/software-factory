@@ -8,15 +8,17 @@
   const report = readReport<'statistics'>('/api/statistics', 'Statistics are unavailable. Try again later.');
   const stats = $derived(report.data);
   const unchecked = $derived(stats?.unchecked ?? []);
-  const checkedCount = $derived(stats?.repositories.length ?? 0);
-  const scopedRepo = $derived(shell.scope === null ? null : stats?.repositories.find((repo) => repo.repoId === shell.scope) ?? null);
+  const scopedRepo = $derived(stats?.repositories.find((repo) => repo.repoId === shell.scope) ?? null);
   const scopedUnchecked = $derived(shell.scope !== null && unchecked.some((repo) => repo.id === shell.scope));
   const context = $derived(shell.scope !== null ? `${shell.scopeName ?? shell.scope} only`
-    : unchecked.length > 0 ? `${checkedCount} of ${checkedCount + unchecked.length} repositories` : 'All repositories');
+    : stats && unchecked.length > 0
+      ? `${stats.repositories.length} of ${stats.repositories.length + unchecked.length} repositories`
+      : 'All repositories');
 </script>
 
 <ReportFrame title="Statistics" {context} {report}>
   {#if stats}
+    {@const checkedCount = stats.repositories.length}
     {#if shell.scope !== null}
       {#if scopedRepo}
         <dl data-numeric>

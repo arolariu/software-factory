@@ -59,3 +59,19 @@ it('runs at 0 and every 600,000 ms, skips while a run is pending, and stops afte
   await vi.advanceTimersByTimeAsync(accessCheckInterval * 3);
   expect(run).toHaveBeenCalledTimes(2);
 });
+
+it('recovers after a rejected run and continues polling on the next interval', async () => {
+  vi.useFakeTimers();
+  let calls = 0;
+  const run = vi.fn(async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('transient');
+  });
+  const stop = startAccessChecks(run);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(run).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(accessCheckInterval);
+  expect(run).toHaveBeenCalledTimes(2);
+  stop();
+});

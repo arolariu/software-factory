@@ -259,3 +259,21 @@ it('propagates confirmed CI credential denial before the sibling scan finishes',
     await rejected;
   }
 });
+
+it('paginates full 100-item Azure Boards pages and handles a null target project', async () => {
+  const pageIds = Array.from({ length: 100 }, (_, index) => ({ id: index + 1 }));
+  const items = pageIds.map(({ id }) => ({
+    ...workItem, id, fields: { ...workItem.fields, 'System.TeamProject': null },
+  }));
+  const { client, fetcher } = adapter([
+    Response.json({ workItems: pageIds }),
+    Response.json({ value: items }),
+    Response.json({ value: [{ name: 'Custom Complete', category: 'Completed' }] }),
+    Response.json({ workItems: [] }),
+  ], { ...ado, target: { ...ado.target, project: null } });
+
+  const issues = await client.issues();
+  expect(issues).toHaveLength(100);
+  expect(issues[0]?.url).toBe('https://dev.azure.com/organization//_workitems/edit/1');
+  expect(fetcher).toHaveBeenCalledTimes(4);
+});

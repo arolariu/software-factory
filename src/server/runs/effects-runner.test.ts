@@ -721,3 +721,43 @@ it('reconciles an uncertain merge_pull effect against pull.merged', async () => 
     { kind: 'effect', label: 'Merged the pull request', pieceId: null },
   ]);
 });
+
+it('handles malformed, pending-without-ref, skipped, and run-wide expired Copilot review reconciliations', async () => {
+  const { ctx, runner, ports, effects, run, clock, find } = fixture('github_managed');
+  const malformed = effects.reserve({
+    runId: run.id, pieceId: null, kind: 'request_copilot_review', subject: 'bad:0:', generation: 1,
+  });
+  effects.begin(malformed.id);
+  effects.uncertain(malformed.id, 'PROVIDER_ERROR');
+
+  const pendingSubject = copilotReviewSubject(50, 'abc');
+  const pendingInput = { pieceId: null, kind: 'request_copilot_review', subject: pendingSubject } as const;
+  ports.fault('github.requestCopilotReview', 'refuse', 'PROVIDER_ERROR');
+  await runner.perform(ctx, pendingInput, async () => {
+    await ports.github.requestCopilotReview({ pullNumber: 50 });
+    return 'unused';
+  });
+
+  const skippedSubject = copilotReviewSubject(50, 'def');
+  const skippedInput = { pieceId: null, kind: 'request_copilot_review', subject: skippedSubject } as const;
+  ports.fault('github.requestCopilotReview', 'refuse', 'PROVIDER_ERROR');
+  await runner.perform(ctx, skippedInput, async () => {
+    await ports.github.requestCopilotReview({ pullNumber: 50 });
+    return 'unused';
+  });
+
+  const observeSpy = vi.spyOn(ports.github, 'observeCopilotReview')
+    .mockResolvedValueOnce({ status: 'pending', headSha: 'abc', providerRef: null })
+    .mockResolvedValueOnce({ status: 'skipped', reason: 'UNAVAILABLE' });
+
+  clock.now += reconcileDelayMs;
+  const remaining = await runner.settle(ctx);
+  expect(observeSpy).toHaveBeenCalledTimes(2);
+  expect(find('request_copilot_review', pendingSubject)).toMatchObject({ state: 'confirmed', providerRef: 'pending' });
+  expect(remaining.map((row) => row.subject)).toEqual(['bad:0:', skippedSubject]);
+
+  clock.now += 1_800_000;
+  await expect(runner.settle(ctx)).resolves.toEqual([]);
+  expect(find('request_copilot_review', 'bad:0:')).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+  expect(find('request_copilot_review', skippedSubject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+});

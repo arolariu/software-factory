@@ -1147,3 +1147,79 @@ it('renders the last snapshot as stale and reports unavailable issue details wit
   expect(target.textContent).toContain('Stale snapshot');
   expect(target.textContent).toContain('Document startup');
 });
+
+it('renders assignees, reports SNAPSHOT_CHANGED, and clears state on AUTH_REQUIRED during Sync', async () => {
+  const assignedIssue = {
+    ...issue,
+    assignees: [{ displayName: 'Ada' }, { displayName: 'Grace' }],
+  };
+  let phase: 'ok' | 'snapshot_changed' | 'auth_required' = 'ok';
+  browse('/', (path, init) => {
+    if (path === '/api/connections') return Response.json({ items: [repo] });
+    if (path === '/api/connections/r.1/issues?state=open') {
+      if (phase === 'snapshot_changed') return Response.json({ code: 'SNAPSHOT_CHANGED' }, { status: 409 });
+      return Response.json(snapshot([assignedIssue]));
+    }
+    if (path === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (path === '/api/connections/r.1/sync' && init?.method === 'POST') {
+      return Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await expect.element(page.getByText(/Ada, Grace/)).toBeVisible();
+  phase = 'snapshot_changed';
+  await press('Refresh list');
+  await expect.element(page.getByRole('alert')).toHaveTextContent('The snapshot changed. Refresh the list to continue.');
+  phase = 'auth_required';
+  await press('Sync');
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Signed out. Use Settings to sign in.');
+  expect(target.textContent).not.toContain('Sync requested.');
+  expect(target.querySelector('nav[aria-label="Repositories"]')).toBeNull();
+});
+
+it('handles network errors, connection-level access denials, cross-repo attempt retention, and stale sync poll timers', async () => {
+  // 1) Connection-level ACCESS_DENIED (repo is undefined in clearAccess)
+  browse('/', () => Response.json({ code: 'ACCESS_DENIED' }, { status: 403 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Repository access was denied. Reconnect it in Settings.');
+  await unmount(app!);
+  app = undefined;
+
+  // 2) Plain network error (neither accessProblem nor problemCode)
+  browse('/', () => Promise.reject(new Error('offline')));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load repository data. Try again.');
+  await unmount(app!);
+  app = undefined;
+
+  // 3) Keep other repo's startAttempt when current repo loses access, and ignore stale syncing poll timer after switching repos
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const other = { ...repo, id: 'r2', name: 'Other repo' };
+  let denyOther = false;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo, other] });
+    if (url === '/api/connections/r.1/issues?state=open') return Response.json(snapshot([issue]));
+    if (url === '/api/connections/r.1/issues/42') return Response.json(issueDetail(true));
+    if (url === '/api/connections/r.1/task-options') return Response.json(launchOptions);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/r.1/tasks' && init?.method === 'POST') return new Response(null, { status: 503 });
+    if (url === '/api/connections/r2/issues?state=open') {
+      if (denyOther) return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+      return Response.json({ freshness: 'syncing', items: null, nextCursor: null, fetchedAt: null });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press('Document startup');
+  await press('Start task');
+  await expect.element(page.getByRole('button', { name: 'Retry start' })).toBeVisible();
+  // Switch to r2 (schedules syncing poll timer), then immediately switch back to r.1 before timer fires
+  await page.getByRole('link', { name: 'Other repo' }).click();
+  await expect.element(page.getByText('This source is syncing in the background…')).toBeVisible();
+  await page.getByRole('link', { name: 'Factory' }).click();
+  await vi.advanceTimersByTimeAsync(1_100);
+  // Switch back to r2 with ACCESS_DENIED -> clears only r2 attempts, keeping r.1 attempt intact
+  denyOther = true;
+  await page.getByRole('link', { name: 'Other repo' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Repository access was denied. Reconnect it in Settings.');
+  await page.getByRole('link', { name: 'Factory' }).click();
+  await press('Document startup');
+  await expect.element(page.getByRole('button', { name: 'Retry start' })).toBeVisible();
+});

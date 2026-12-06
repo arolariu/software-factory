@@ -187,15 +187,15 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if loader.loading && !loader.data}
+  {:else if !loader.data}
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading pull requests…</p></div>
-  {:else if loader.data && loader.data.connections.length === 0}
+  {:else if loader.data.connections.length === 0}
     <div class="sheet state-panel">
       <p class="state-heading">No repositories connected</p>
       <p class="muted">Connect a repository in Settings to inspect its pull requests and check statuses.</p>
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
-  {:else if loader.data}
+  {:else}
     {@const rows = rowsOverride ?? loader.data.rows}
     {@const notSyncedRepos = loader.data.unsynced}
     {@const syncingRepos = loader.data.syncing}
