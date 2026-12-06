@@ -130,6 +130,8 @@ src/server/capabilities/**
 !src/server/capabilities/network-guard.test.ts
 !src/server/capabilities/skill-format.ts
 !src/server/capabilities/skill-format.test.ts
+!src/server/capabilities/skill-generation.ts
+!src/server/capabilities/skill-generation.test.ts
 !src/server/capabilities/skill-store.ts
 !src/server/capabilities/skill-store.test.ts
 !src/server/capabilities/tool-definitions.ts

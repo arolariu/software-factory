@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +31,9 @@ export const createSdk: RuntimeFactory<CopilotRuntime> = async (options) => {
 
 export async function withCopilotRuntime<R extends Runtime, Result>(token: string,
   create: RuntimeFactory<R>, read: (runtime: R) => Promise<Result>, timeoutMs = 20_000, startTimeoutMs = 20_000,
-  absoluteTimeout = false) {
+  cancellationOrAbsoluteTimeout: AbortSignal | boolean = false) {
+  const absoluteTimeout = cancellationOrAbsoluteTimeout === true;
+  const signal = typeof cancellationOrAbsoluteTimeout === 'boolean' ? undefined : cancellationOrAbsoluteTimeout;
   const directory = mkdtempDisposableSync(join(tmpdir(), 'factory-copilot-'));
   const deadlineAt = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadlineAt - Date.now());
@@ -48,6 +51,7 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
   };
   try {
     const { PATH, SystemRoot, TEMP, TMP } = process.env;
+    signal?.throwIfAborted();
     const created = create({
       gitHubToken: token, useLoggedInUser: false, mode: 'empty',
       workingDirectory: directory.path, baseDirectory: directory.path,
@@ -57,13 +61,17 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
       else client = runtime;
       return runtime;
     });
-    const createdClient = await (absoluteTimeout ? deadline(created, remaining()) : created);
+    const createdClient = await (absoluteTimeout || signal
+      ? deadline(created, absoluteTimeout ? remaining() : timeoutMs, signal) : created);
     client = createdClient;
     checkDeadline();
-    await deadline(client.start(), Math.min(startTimeoutMs, absoluteTimeout ? remaining() : timeoutMs));
+    signal?.throwIfAborted();
+    await deadline(client.start(), Math.min(startTimeoutMs, absoluteTimeout ? remaining() : timeoutMs), signal);
     checkDeadline();
-    const result = await deadline(read(client), absoluteTimeout ? remaining() : timeoutMs);
+    signal?.throwIfAborted();
+    const result = await deadline(read(client), absoluteTimeout ? remaining() : timeoutMs, signal);
     checkDeadline();
+    signal?.throwIfAborted();
     return result;
   } finally {
     abandoned = true;
@@ -73,15 +81,18 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
   }
 }
 
-async function deadline<T>(pending: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+async function deadline<T>(pending: Promise<T>, timeoutMs: number, parent?: AbortSignal): Promise<T> {
+  if (parent?.aborted) {
+    void pending.catch(() => {});
+    throw parent.reason;
+  }
+  const cancelled = Promise.withResolvers<never>();
+  const timer = setTimeout(() => cancelled.reject(new DOMException('Copilot operation timed out.', 'TimeoutError')), timeoutMs);
+  const listener = parent ? addAbortListener(parent, () => cancelled.reject(parent.reason)) : undefined;
   try {
-    return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        const error = new Error('Copilot operation timed out.');
-        error.name = 'TimeoutError';
-        reject(error);
-      }, timeoutMs);
-    })]);
-  } finally { clearTimeout(timer); }
+    return await Promise.race([pending, cancelled.promise]);
+  } finally {
+    clearTimeout(timer);
+    listener?.[Symbol.dispose]();
+  }
 }

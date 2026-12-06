@@ -138,6 +138,7 @@ A **skill** has a stable ID, a unique name and an ordered list of versions.
 
 **Editing.**
 
+- New skills can be authored manually or from an AI-assisted `SKILL.md` proposal. The server validates the proposal with the skill parser before returning it to the editor; the owner can review and edit it. Generation does not persist the proposal or create a skill or version: only the existing Save action does so.
 - The editor shows the frontmatter fields, the body with a rendered preview, and the file list.
 - The preview renders Markdown through the portal's existing sanitizer. Skill text is never trusted as HTML.
 
