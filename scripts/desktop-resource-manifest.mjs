@@ -1877,12 +1877,13 @@ function scanSecrets(root, tree) {
     assignment,
   ) => {
     const stringStart = text.lastIndexOf('\0', index - 1) + 1;
-    const prefix = text.slice(stringStart, index);
+    const stringEnd = text.indexOf('\0', index);
+    if (stringEnd < 0) return false;
+    const diagnostic = text.slice(stringStart, stringEnd);
     return separator === ':'
       && !assignment.quoted
-      && /^(?:[a-z]+ )*$/i.test(prefix)
-      && text[assignment.end] === '\0'
-      && /^[a-z]+(?: [a-z]+){1,5}$/i.test(assignment.value);
+      && /^[a-z ,.:-]+$/i.test(diagnostic)
+      && (diagnostic.match(/\b[a-z]+\b/gi)?.length ?? 0) >= 6;
   };
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
