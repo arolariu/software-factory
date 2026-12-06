@@ -510,12 +510,12 @@
               {/if}
               {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-description" aria-hidden="true"></span>{/if}
             </div>
-            {#if aiBusy}
-              <div class="draft-progress">
-                <span role="status" aria-live="polite">Estimated progress: {aiStages[aiStage]}</span>
+            <div class="draft-progress">
+              <span role="status" aria-live="polite">{aiBusy ? `Estimated progress: ${aiStages[aiStage]}` : ''}</span>
+              {#if aiBusy}
                 <progress aria-label="Estimated AI draft progress" value={aiProgress[aiStage]} max="100"></progress>
-              </div>
-            {/if}
+              {/if}
+            </div>
           </div>
           <label>
             Labels (optional, comma-separated)

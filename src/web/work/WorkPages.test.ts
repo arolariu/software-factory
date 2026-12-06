@@ -573,7 +573,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
 
   // Generate from an idea prompt
   await page.getByRole('button', { name: '✨ Generate with AI' }).click();
-  await expect.element(page.getByRole('status')).toHaveTextContent('✨ Generated a structured title, description, and labels — review before creating.');
+  await expect.element(page.getByText('✨ Generated a structured title, description, and labels — review before creating.')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
   await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
   expect(draftCalls[1]).toMatchObject({ mode: 'generate', prompt: 'Add webhook retry backoff' });
@@ -585,7 +585,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
 
   // Enhance existing draft + Undo restores prior draft
   await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
-  await expect.element(page.getByRole('status')).toHaveTextContent('✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.');
+  await expect.element(page.getByText('✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
   expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
@@ -622,6 +622,9 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   await page.getByRole('button', { name: '✨ New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
+  const status = target.querySelector('[role="status"][aria-live="polite"]');
+  expect(status).not.toBeNull();
+  expect(status?.textContent).toBe('');
   await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
@@ -634,7 +637,8 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
     expect(progress).not.toBeNull();
     expect(progress?.getAttribute('aria-label')).toBe('Estimated AI draft progress');
     expect(progress?.value).toBe(20);
-    expect(target.querySelector('[role="status"][aria-live="polite"]')?.textContent).toContain('Estimated progress: Extracting repository context…');
+    expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
     expect(getComputedStyle(target.querySelector('[data-testid="draft-loading-title"]')!).animationName).not.toBe('none');
     await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
@@ -649,14 +653,14 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
     await vi.advanceTimersByTimeAsync(1);
     await tick();
     expect(progress?.value).toBe(55);
-    expect(target.textContent).toContain('Ranking relevant guidance…');
+    expect(status?.textContent).toBe('Estimated progress: Ranking relevant guidance…');
     await vi.advanceTimersByTimeAsync(2_999);
     await tick();
     expect(progress?.value).toBe(55);
     await vi.advanceTimersByTimeAsync(1);
     await tick();
     expect(progress?.value).toBe(85);
-    expect(target.textContent).toContain('Building your draft…');
+    expect(status?.textContent).toBe('Estimated progress: Building your draft…');
     resolveDraft(Response.json({ title: 'Retry deliveries', body: '## Requirements\n\nRetry safely.', labels: ['backend', 'reliability'] }));
   } finally {
     vi.useRealTimers();
@@ -669,6 +673,8 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
     expect(target.querySelector(`[data-testid="${id}"]`)).toBeNull();
   }
   expect(target.querySelector('progress')).toBeNull();
+  expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+  expect(status?.textContent).toBe('');
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('');
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
@@ -891,13 +897,18 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
   pending[0]!(Response.json({ title: 'Enhanced', body: 'Enhanced description', labels: ['enhanced'] }));
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const status = target.querySelector('[role="status"][aria-live="polite"]');
+  expect(status?.textContent).toBe('');
   await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
   await vi.waitFor(() => expect(pending).toHaveLength(2));
+  expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+  expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
   await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
   expect(target.querySelector('[data-testid="draft-loading-title"]')).not.toBeNull();
   expect(target.querySelector('[data-testid="draft-loading-labels"]')).not.toBeNull();
   pending[1]!(new Response(null, { status: 500 }));
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not enhance the work item with AI. Your draft was left unchanged.');
+  expect(status?.textContent).toBe('');
   expect(target.querySelector('[data-testid="draft-loading-description"]')).toBeNull();
   await expect.element(page.getByText('Enhanced description')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
@@ -912,6 +923,8 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
     (page.getByRole('button', { name: '✨ Enhance with AI' }).element() as HTMLButtonElement).click();
     await tick();
     expect(target.querySelector('progress')?.value).toBe(20);
+    expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
     expect(target.textContent).toContain('Extracting repository context…');
     await vi.advanceTimersByTimeAsync(2_000);
     await tick();
