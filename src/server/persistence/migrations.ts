@@ -4,6 +4,7 @@ import type SQLite from 'better-sqlite3';
 interface Migration {
   version: number;
   sql: string;
+  after?: (db: SQLite.Database) => void;
 }
 
 const readMigration = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -28,8 +29,18 @@ const migrations: readonly Migration[] = [
   { version: 17, sql: readMigration('./20261205210000-runs-conflict-check-evidence.sql') },
   { version: 18, sql: readMigration('./20261205220000-runs-copilot-api-review.sql') },
   { version: 19, sql: readMigration('./20261204184200-runs-custom-instructions.sql') },
-  { version: 20, sql: readMigration('./20261204193500-repositories-issue-effects.sql') },
-  { version: 21, sql: readMigration('./20261204203500-repositories-issue-effect-stage.sql') },
+  { version: 20, sql: readMigration('./20261205230000-runs-merger-model.sql') },
+  { version: 21, sql: readMigration('./20261206010000-runs-model-source.sql') },
+  {
+    version: 22, sql: readMigration('./20261206020000-repositories-issue-effects-compat.sql'),
+    after(db) {
+      const columns = db.pragma('table_info(repository_issue_effects)') as { name: string }[];
+      if (!columns.some(({ name }) => name === 'stage')) {
+        db.exec(`ALTER TABLE repository_issue_effects ADD COLUMN stage TEXT NOT NULL DEFAULT 'none'
+          CHECK (stage IN ('none', 'duplicate_comment_confirmed'))`);
+      }
+    },
+  },
 ];
 
 const requiredTables = [
@@ -71,9 +82,10 @@ export function migrate(db: SQLite.Database, steps = migrations): void {
   const version = () => db.pragma('user_version', { simple: true }) as number;
   if (version() > steps.length) throw new Error('The database requires a newer image.');
 
-  const apply = db.transaction(({ version: next, sql }: Migration) => {
+  const apply = db.transaction(({ version: next, sql, after }: Migration) => {
     if (version() >= next) return;
     db.exec(sql);
+    after?.(db);
     const fkErrors = db.pragma('foreign_key_check') as unknown[];
     if (fkErrors.length > 0) throw new Error('Migration violated foreign key constraints.');
     db.pragma(`user_version = ${next}`);

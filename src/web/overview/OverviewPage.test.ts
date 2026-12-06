@@ -188,6 +188,24 @@ it('renders the full control room Overview, stage filtering, CreditsChart table 
   await expect.element(page.getByRole('alert')).toBeVisible();
 });
 
+it('distinguishes configured and unknown resolver models from provider reports', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...sampleOverview,
+    summary: {
+      ...sampleOverview.summary,
+      models: [
+        { model: 'configured-model', role: 'resolver', source: 'configured', credits: 1, sessions: 1, unmeasuredSessions: 0 },
+        { model: 'unknown-model', role: 'resolver', source: 'unknown', credits: null, sessions: 1, unmeasuredSessions: 1 },
+        { model: 'actual-model', role: 'resolver', source: 'provider', credits: 1, sessions: 1, unmeasuredSessions: 0 },
+      ],
+    },
+  })));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('· resolver · configured')).toBeVisible();
+  await expect.element(page.getByText('· resolver · source unknown')).toBeVisible();
+  await expect.element(page.getByText('· resolver · picked by GitHub')).toBeVisible();
+});
+
 it('keeps run decisions primary and appends settled conflict outcomes only to merge readiness', async () => {
   const resolved = {
     outcome: 'resolved' as const, attempts: 1, maxAttempts: 3,

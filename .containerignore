@@ -60,11 +60,14 @@ src/server/persistence/**
 !src/server/persistence/014-piece-retry-guidance-and-skip.sql
 !src/server/persistence/20261204193500-repositories-issue-effects.sql
 !src/server/persistence/20261204203500-repositories-issue-effect-stage.sql
+!src/server/persistence/20261206020000-repositories-issue-effects-compat.sql
 !src/server/persistence/20261204184200-runs-custom-instructions.sql
 !src/server/persistence/20261204204000-runs-conflict-stage.sql
 !src/server/persistence/20261205183600-runs-pull-draft.sql
 !src/server/persistence/20261205210000-runs-conflict-check-evidence.sql
 !src/server/persistence/20261205220000-runs-copilot-api-review.sql
+!src/server/persistence/20261205230000-runs-merger-model.sql
+!src/server/persistence/20261206010000-runs-model-source.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/

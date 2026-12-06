@@ -89,7 +89,7 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 | `run_messages` | Questions, answers, steer, plan feedback; bounded | `id`, `run_id`, `kind`, `question_id`, `text` | Run engine spec | proposed | Run |
 | `run_events` | The run's event stream; append-only | `id`, UK `(run_id, seq)`, `kind`, `phase`, `session_id`, `source`, `data_json` | Contract spec, ADR 0020 | proposed | Run; `session.progress` compacted 30 days after it ends |
 | `run_effects` | The effect ledger, for runs and drafts | `id` PK, `run_id` or `draft_id`; UK `(run_id, kind, subject)`, `(draft_id, kind, subject)`; `state` (six, `abandoned` among them), `platform_ref` (PR #22's `provider_ref`) | PR #22, run engine spec | PR #22; re-cut | Run, or draft |
-| `run_sessions` | Sessions per role and piece, with cumulative usage | `id` PK, `run_id`, `piece_id`, `role`, `upstream_ref`, `state`, `usage_source` | PR #22, run engine spec | PR #22; re-cut | Run |
+| `run_sessions` | Sessions per role and piece, with cumulative usage and nullable resolver model provenance (`configured` or `provider`) | `id` PK, `run_id`, `piece_id`, `role`, `upstream_ref`, `state`, `usage_source` | PR #22, run engine spec | PR #22; re-cut | Run |
 | `run_plan_revisions` | Plan revisions and the owner's decisions | PK `(run_id, revision)` | PR #22 | PR #22 | Run |
 | `run_review_rounds` | Review rounds per piece or head | PK `(run_id, piece_id, attempt)` | PR #22 | PR #22 | Run |
 | `run_pieces` | BYOC pieces: scope, state, work item, branch, pull request | PK `(run_id, piece_id)`, UK `(run_id, ordinal)` | PR #22, BYOC spec | PR #22; change proposed | Run |

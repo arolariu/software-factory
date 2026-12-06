@@ -236,6 +236,7 @@ export function createRunReads(deps: {
         planner: run.planner,
         implementer: run.implementer,
         reviewer: run.reviewer,
+        merger: run.merger,
         attention: needsRequester.has(run.state) && run.attentionCode !== null
           ? { code: run.attentionCode, note: run.attentionNote } : null,
         pendingItems: runPendingItems(run, revisions, pieces, sessions),

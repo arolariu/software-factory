@@ -55,7 +55,7 @@ function runOptions(patch: Partial<Options> = {}): Options {
     models: { availability: available, items: models },
     defaults: {
       workMode: 'factory_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
-      reviewer: { model: 'claude-sonnet-4.5' },
+      reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'claude-sonnet-4.5' },
     },
     limits: {
       maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
@@ -104,6 +104,7 @@ it('starts a run with the defaults, planner included', async () => {
     startRequestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
     workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed', planner: { model: 'gpt-5-mini' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
+    merger: { model: 'claude-sonnet-4.5' },
   });
 });
 
@@ -178,6 +179,7 @@ it('starts a configured factory-managed run with the chosen models and efforts',
   const { onStarted } = launch(runOptions({
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'assign-only' }, reviewer: { model: 'gpt-5' },
+      merger: { model: 'claude-sonnet-4.5' },
     },
   }), (init) => {
     bodies.push(JSON.parse(String(init.body)));
@@ -197,12 +199,13 @@ it('starts a configured factory-managed run with the chosen models and efforts',
   await vi.waitFor(() => expect(optionNames(effort.element())).toEqual(['Default', 'low', 'high']));
   await effort.selectOptions('low');
   await page.getByLabelText('Reviewer model').selectOptions('claude-sonnet-4.5');
+  await page.getByLabelText('Merger model').selectOptions('gpt-5-mini');
   await startButton().click();
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-2'));
   expect(bodies).toEqual([{
     startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
     planner: { model: 'gpt-5', reasoningEffort: 'high' }, implementer: { model: 'gpt-5', reasoningEffort: 'low' },
-    reviewer: { model: 'claude-sonnet-4.5' },
+    reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'gpt-5-mini' },
   }]);
 });
 
@@ -365,12 +368,13 @@ it('does not report a start that finishes after the launcher closes', async () =
   expect(onStarted).not.toHaveBeenCalled();
 });
 
-it('offers only the planner model for GitHub-managed work and sends no implementer or reviewer', async () => {
+it('offers planner and merger models for GitHub-managed work without implementer or reviewer controls', async () => {
   const bodies: unknown[] = [];
   const { onStarted } = launch(runOptions({
     workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+      merger: { model: 'gpt-5-mini' },
     },
   }), (init) => {
     bodies.push(JSON.parse(String(init.body)));
@@ -386,13 +390,34 @@ it('offers only the planner model for GitHub-managed work and sends no implement
   expect(page.getByLabelText('Planner effort').query()).toBeNull();
   expect(page.getByLabelText('Implementer model').query()).toBeNull();
   expect(page.getByLabelText('Reviewer model').query()).toBeNull();
+  await expect.element(page.getByLabelText('Merger model')).toHaveValue('gpt-5-mini');
   await page.getByLabelText('Planner model').selectOptions('gpt-5');
+  await page.getByLabelText('Merger model').selectOptions('claude-sonnet-4.5');
   await startButton().click();
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-5'));
   expect(bodies).toEqual([{
     startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
-    workMode: 'github_managed', planner: { model: 'gpt-5' },
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'claude-sonnet-4.5' },
   }]);
+});
+
+it('sends the implementer fallback when configuring a GitHub-managed run', async () => {
+  const bodies: unknown[] = [];
+  const { onStarted } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
+      reviewer: { model: 'gpt-5' }, merger: { model: 'auto' },
+    },
+  }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'run-auto', state: 'planning' }, { status: 202 });
+  });
+  await configureButton().click();
+  await expect.element(page.getByLabelText('Merger model')).toHaveValue('auto');
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-auto'));
+  expect(bodies).toMatchObject([{ merger: { model: 'auto' } }]);
 });
 
 it('defaults to the first available work mode when defaults are absent or unavailable', async () => {
@@ -401,6 +426,7 @@ it('defaults to the first available work mode when defaults are absent or unavai
     workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+      merger: { model: 'gpt-5-mini' },
     },
   }), (init) => {
     bodies.push(JSON.parse(String(init.body)));
@@ -410,6 +436,6 @@ it('defaults to the first available work mode when defaults are absent or unavai
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-6'));
   expect(bodies).toEqual([{
     startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
-    workMode: 'github_managed', planner: { model: 'gpt-5' },
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'gpt-5-mini' },
   }]);
 });

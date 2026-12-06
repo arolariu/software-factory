@@ -477,6 +477,7 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
       parentIssueNumber: issue, title: 'Update docs', issueUrl: `${repositoryUrl}/issues/${issue}`, workMode: 'factory_managed',
       planner: { model: 'm1', reasoningEffort: null }, implementer: { model: 'm1', reasoningEffort: null },
       reviewer: { model: 'm2', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'm1', reasoningEffort: null },
     }),
     async close() {
       await server.close();

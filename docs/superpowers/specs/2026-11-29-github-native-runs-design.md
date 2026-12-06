@@ -39,7 +39,7 @@ Both work modes started the planner (and later the reviewer) as an SDK cloud ses
 - SDK cloud sessions in GitHub-managed runs. The factory-managed mode keeps its code and shows as unavailable until GitHub allows them.
 - Sub-issues per piece, and a pull request per piece.
 - Running pieces in parallel: one pull request means one Copilot session at a time.
-- Choosing models for the `@copilot` mentions: GitHub doesn't take a model there, so mention sessions run on GitHub's Auto model (recorded as `auto`, as are the run's implementer and reviewer models). Only the assignment that writes the plan takes the run's planner model.
+- Choosing models for the `@copilot` mentions: GitHub doesn't take a model there, so mention sessions run on GitHub's Auto model. The run's implementer and reviewer are recorded as `auto`; the resolver initially records the pinned merger, falling back to the implementer when the saved merger is absent or unavailable. A provider-reported actual model replaces that attribution. Only the assignment that writes the plan takes the run's planner model; final merge remains an owner action.
 - Admitting new factory-managed runs while cloud sessions are unavailable: `admit` accepts only GitHub-managed runs while keeping the factory-managed runtime code.
 - Rendering diagrams in Factory. GitHub renders the Mermaid diagrams in the documents.
 

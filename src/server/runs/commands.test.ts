@@ -28,6 +28,7 @@ const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   title: 'Fix pagination on large imports', issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'factory_managed',
   planner: { model: 'gpt-5', reasoningEffort: 'high' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
   reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+  merger: { model: 'gpt-5', reasoningEffort: null },
   ...patch,
 });
 const bob = { requesterId: 'bob', connectionId: 'bob-conn', identityId: 'bob-identity', requesterLogin: 'bob', requesterGithubId: '15' };

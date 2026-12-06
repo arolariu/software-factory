@@ -35,6 +35,7 @@
   let implementerId = $state('');
   let implementerEffort = $state('');
   let reviewerId = $state('');
+  let mergerId = $state('');
   let attempt = $state<{ input: StartRun; state: 'starting' | 'retry' }>();
   let problem = $state('');
 
@@ -50,18 +51,24 @@
     ...factoryModels.filter((model) => model.family === implementer?.family),
   ]);
   const reviewer = $derived(reviewers.find((model) => model.id === reviewerId));
+  const mergerModels = $derived(models.filter((model) => model.workModes.includes(workMode)));
+  const merger = $derived(mergerModels.find((model) => model.id === mergerId));
   const sameFamily = $derived(!!implementer && implementer.family === reviewer?.family);
   const defaultLaunch = $derived<Launch | undefined>(options ? defaultRunLaunch(options) : undefined);
   const configuredLaunch = $derived<Launch | undefined>(!account || !planner || !options?.workModes[workMode].available
     ? undefined
     : workMode === 'github_managed'
-      ? { copilotAccountId: account, workMode: 'github_managed', planner: { model: planner.id } }
+      ? {
+        copilotAccountId: account, workMode: 'github_managed', planner: { model: planner.id },
+        ...(mergerId === 'auto' ? { merger: { model: 'auto' } } : merger && { merger: { model: merger.id } }),
+      }
       : implementer && reviewer
         ? {
           copilotAccountId: account, workMode,
           planner: { model: planner.id, ...(plannerEffort && { reasoningEffort: plannerEffort }) },
           implementer: { model: implementer.id, ...(implementerEffort && { reasoningEffort: implementerEffort }) },
           reviewer: { model: reviewer.id },
+          ...(merger && { merger: { model: merger.id } }),
         }
         : undefined);
 
@@ -96,6 +103,7 @@
     implementerId = defaults?.implementer.model ?? '';
     implementerEffort = defaults?.implementer.reasoningEffort ?? '';
     reviewerId = defaults?.reviewer.model ?? '';
+    mergerId = defaults?.merger?.model ?? '';
   }
 
   function cancel() {
@@ -187,6 +195,13 @@
             <label for={`${fieldId}-planner`}>Planner model</label>
             <select id={`${fieldId}-planner`} bind:value={plannerId} onchange={() => { plannerEffort = ''; }}>
               {@render modelOptions(plannerModels)}
+            </select>
+          </div>
+          <div class="field">
+            <label for={`${fieldId}-merger`}>Merger model</label>
+            <select id={`${fieldId}-merger`} bind:value={mergerId}>
+              {#if workMode === 'github_managed'}<option value="auto">Auto (implementer fallback)</option>{/if}
+              {@render modelOptions(mergerModels)}
             </select>
           </div>
           {#if workMode === 'github_managed'}
