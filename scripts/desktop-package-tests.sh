@@ -1532,6 +1532,7 @@ ternary-nullish-expression~dynamic.js~const refresh_token = refreshed === undefi
 token-comparison-expression~dynamic.js~if (context.token === "function") consume();
 token-arrow-expression~dynamic.js~const predicate = token => Boolean(token);
 parser-token-label~dynamic.js~const parserLabel = `got '${value}'`; throw Error(`token: ` + terminal);
+proxy-authorization-diagnostic-label~dynamic.txt~Proxy-Authorization: :
 token-format-placeholder~dynamic.txt~token=%s
 token-format-type-placeholder~dynamic.txt~token="%T"
 hex-token-format-placeholder~dynamic.txt~token=0x%08lX
