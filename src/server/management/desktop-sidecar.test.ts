@@ -2,9 +2,10 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runDesktopSidecar } from './desktop-sidecar.js';
+import * as main from '../main.js';
 import { lockDataDirectory } from '../persistence/instance-lock.js';
 import { openDatabase } from '../persistence/open.js';
 import { migrate } from '../persistence/migrations.js';
@@ -87,6 +88,20 @@ it('reports a sanitized startup reason over the private readiness pipe', async (
   expect(String((await pending)[0])).toBe('error assets\n');
 });
 
+it('rejects invalid automatic repository Sync policy before desktop startup opens Factory data', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const pending = once(readiness, 'data');
+  const child = expect(runDesktopSidecar(control, readiness, {
+    dataDir, artifactDir,
+    env: { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '0' },
+  })).rejects.toThrow('FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS');
+  control.write(Buffer.alloc(64, 5));
+  await child;
+  expect(String((await pending)[0])).toBe('error startup\n');
+  expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
+});
+
 it.each(['locked', 'owner', 'vault', 'startup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
   let release: (() => void) | undefined;
   let path = dataDir;
@@ -126,4 +141,59 @@ it('drains instead of accepting any commands sent on the lifetime pipe', async (
   control.write(Buffer.from([1]));
   await result;
   await expect(fetch(url)).rejects.toThrow();
+});
+
+it('omits readiness frames when the parent closes during startup and rejects readiness write failures', async () => {
+  // Parent closes before a failing startup finishes -> does not write error frame
+  {
+    const control = new PassThrough();
+    const readiness = new PassThrough();
+    const spy = vi.spyOn(main, 'startServer').mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      throw new Error('late startup failure');
+    });
+    try {
+      const child = expect(runDesktopSidecar(control, readiness, { dataDir, artifactDir }))
+        .rejects.toThrow('late startup failure');
+      control.end(Buffer.alloc(64, 5));
+      await child;
+      expect(readiness.read()).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  // Parent closes while server is starting -> succeeds cleanly without writing ready frame
+  {
+    const control = new PassThrough();
+    const readiness = new PassThrough();
+    const original = main.startServer;
+    const spy = vi.spyOn(main, 'startServer').mockImplementationOnce(async (options) => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return original(options);
+    });
+    try {
+      const child = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+      control.end(Buffer.alloc(64, 5));
+      await child;
+      expect(readiness.read()).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  // Readiness pipe write failure rejects and closes the server
+  {
+    const control = new PassThrough();
+    const failingReadiness = new Writable({
+      write(_chunk, _encoding, callback) {
+        callback(new Error('broken readiness pipe'));
+      },
+    });
+    failingReadiness.on('error', () => {});
+    const child = expect(runDesktopSidecar(control, failingReadiness, { dataDir, artifactDir }))
+      .rejects.toThrow('broken readiness pipe');
+    control.write(Buffer.alloc(64, 5));
+    await child;
+  }
 });

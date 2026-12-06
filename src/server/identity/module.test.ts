@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sha256Hex } from '../digest.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { ApiFailure } from '../http/problems.js';
@@ -391,4 +392,73 @@ it('preserves v1 connection ownership after exact portal proof without adopting 
   } finally {
     legacyDb.close();
   }
+});
+
+it('rejects device-flow authorization redirects, unbound persistence, missing vault entries, and concurrent refresh races', async () => {
+  const deviceIdentity = createIdentity({
+    db, vault, origin,
+    registry: createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'device-app', copilotEnabled: true }]),
+    redeem, refresh, now: () => now,
+  });
+  const anon = deviceIdentity.csrf(undefined);
+  expect(() => deviceIdentity.beginAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, anon.sessionId!, null))
+    .toThrow('CAPABILITY_UNAVAILABLE');
+
+  const azureIdentity = createIdentity({
+    db, vault, origin,
+    registry: createRegistry([github], { tenantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', registration: reg('entra') }),
+    redeem, refresh, now: () => now,
+  });
+  const signed = await signIn(azureIdentity);
+  expect(azureIdentity.isRequesterSession(sha256Hex(signed.session), signed.requester)).toBe(true);
+  expect(azureIdentity.isRequesterSession(sha256Hex(signed.session), { id: 'other' })).toBe(false);
+  expect(azureIdentity.isRequesterSession('missing-hash', signed.requester)).toBe(false);
+
+  const adoStart = azureIdentity.beginAuthorization(
+    'azure-devops', { intent: 'connect', repositoryUrl: 'https://dev.azure.com/org/proj/_git/repo' }, signed.session, signed.requester,
+  );
+  expect(new URL(adoStart.authorizationUrl).hostname).toBe('login.microsoftonline.com');
+
+  const selected = azureIdentity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed.session, signed.requester);
+  const rotatedRegistry = service([{ ...github, registrations: { ...github.registrations, copilot: reg('other-copilot') } }]);
+  expect(() => rotatedRegistry.persistAuthorization(signed.session, selected.pending, selected.registration, authorization))
+    .toThrow('ACCESS_DENIED');
+
+  redeem.mockResolvedValueOnce({ ...authorization, repo });
+  await start(azureIdentity, signed, { intent: 'connect', repositoryUrl: repo.url })();
+  const connection = azureIdentity.connections(signed.requester).items[0]!;
+  const reboundRepo = service([{ ...github, registrations: { ...github.registrations, repository: reg('other-repo') } }]);
+  expect(() => reboundRepo.repositoryContext(connection.id, signed.requester)).toThrow('ACCESS_DENIED');
+
+  await start(azureIdentity, signed, { intent: 'link_copilot', hostId: 'github.com' })();
+  const account = azureIdentity.copilotAccounts(signed.requester).items[0]!;
+  await expect(azureIdentity.readCopilotToken('missing', signed.requester)).rejects.toThrow('NOT_FOUND');
+
+  // Concurrent refresh where grant is revoked before update commits
+  now = 10_000_001;
+  refresh.mockImplementationOnce(async () => {
+    db.prepare('UPDATE delegated_grants SET revoked_at=? WHERE id=?').run(now, account.id);
+    return { accessToken: 'ghu_new', refreshToken: 'r2', expiresAt: now + 60_000 };
+  });
+  await expect(azureIdentity.readTokens(account.id, signed.requester)).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+
+  // Concurrent refresh failure where credential_ref changed before error handler runs
+  db.prepare('UPDATE delegated_grants SET revoked_at=NULL WHERE id=?').run(account.id);
+  refresh.mockImplementationOnce(async () => {
+    db.prepare('UPDATE delegated_grants SET credential_ref=? WHERE id=?').run('replaced-ref', account.id);
+    throw new ApiFailure('ACCESS_DENIED');
+  });
+  await expect(azureIdentity.readTokens(account.id, signed.requester)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  // Since credential_ref no longer matched, revoked_at stayed NULL and the missing vault ref triggers ACCESS_UNVERIFIED
+  await expect(azureIdentity.readTokens(account.id, signed.requester)).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+});
+
+it('ignores connect denials without a connection and fails unknown disconnects', async () => {
+  const identity = service();
+  const signed = await signIn(identity);
+  redeem.mockRejectedValueOnce(new RepositoryAuthorizationDenied('42'));
+  await expect(start(identity, signed, { intent: 'connect', repositoryUrl: repo.url })())
+    .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+
+  expect(() => identity.disconnectRepository('missing-connection', signed.requester)).toThrow('NOT_FOUND');
 });

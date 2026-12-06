@@ -1,15 +1,18 @@
 import { randomBytes } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ListingFailure, supportedProtocolVersions, type HttpTransport } from '../capabilities/mcp-listing.js';
 import { createCapabilityStores } from '../capabilities/module.js';
+import { createSkillGenerator, type SkillGenerator } from '../capabilities/skill-generation.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
+import type { CloudEvent } from '../tasks/cloud-launch.js';
 import { registerCapabilityRoutes, type CapabilityGuard } from './capability-routes.js';
 import { ApiFailure } from './problems.js';
 
@@ -63,6 +66,7 @@ let app: FastifyInstance;
 let transport: HttpTransport;
 // The body of every response, so a test can check everything that was ever sent.
 let received: string[];
+let generate: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-capability-routes-'));
@@ -78,9 +82,10 @@ beforeEach(() => {
     throw new Error('No MCP server is scripted.');
   };
   received = [];
+  generate = vi.fn(async () => '---\nname: generated-skill\ndescription: Generated\n---\nBody');
   app = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
   const stores = createCapabilityStores({ db, vault, release: 'rev-1', transport: (request) => transport(request) });
-  registerCapabilityRoutes(app, stores, guard);
+  registerCapabilityRoutes(app, stores, guard, generate as SkillGenerator);
 });
 
 afterEach(async () => {
@@ -107,6 +112,116 @@ const put = (url: string, payload: object, options?: SendOptions) => send('PUT',
 const plannerOf = (page: { items: { id: string; name: string }[] }) => page.items.find((skill) => skill.name === 'factory-planner')!.id;
 const factoryOf = (page: { items: { id: string; name: string }[] }) =>
   page.items.find((server) => server.name === 'software-factory')!.id;
+
+it('generates a validated proposal without writing a skill', async () => {
+  const before = (await get(skills, 'owner')).json().items.length;
+  const response = await post(`${skills}/generate`, { description: 'Help review TypeScript pull requests.' });
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).toEqual({
+    skillMd: '---\nname: generated-skill\ndescription: Generated\n---\nBody',
+  });
+  expect(generate).toHaveBeenCalledExactlyOnceWith(
+    { id: 'owner' }, 'Help review TypeScript pull requests.', expect.any(AbortSignal),
+  );
+  expect((await get(skills, 'owner')).json().items).toHaveLength(before);
+});
+
+it('validates model output through the route and persists only the explicitly saved edit', async () => {
+  let output = '```markdown\n---\nname: generated-skill\ndescription: Generated\n---\nBody\n```';
+  const stop = vi.fn(async () => {});
+  const generator = createSkillGenerator({
+    token: async () => 'fixture',
+    create: async () => ({
+      start: async () => {},
+      forceStop: stop,
+      getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+      listModels: async () => [],
+      createSession: async () => {
+        let emit: (event: CloudEvent) => void;
+        return {
+          on(handler) { emit = handler; return () => {}; },
+          async send() {
+            queueMicrotask(() => {
+              emit({ type: 'assistant.message', data: { originatingMessageId: 'message', content: output, toolRequests: [] } });
+              emit({ type: 'session.idle', data: {} });
+            });
+            return 'message';
+          },
+        };
+      },
+    }),
+  });
+  generate.mockImplementation(generator);
+  const before = (await get(skills, 'owner')).json().items;
+  const proposal = await post(`${skills}/generate`, { description: 'Make a useful skill' });
+  expect(proposal.statusCode).toBe(200);
+  expect((await get(skills, 'owner')).json().items).toEqual(before);
+  const edited = `${proposal.json().skillMd}\nReviewed by the owner.`;
+  const saved = await post(skills, { files: [{ path: 'SKILL.md', text: edited }] });
+  expect(saved.statusCode).toBe(201);
+  const id = saved.json().detail.skill.id as string;
+  const version = await get(`${skills}/${id}/versions/1`, 'owner');
+  expect(version.json().files).toEqual([{ path: 'SKILL.md', text: edited }]);
+
+  output = '---\nname: Bad Name\ndescription: Invalid\n---\nBody';
+  const invalid = await post(`${skills}/generate`, { description: 'Make another skill' });
+  expect(invalid.statusCode).toBe(422);
+  expect(invalid.json()).toMatchObject({ code: 'INVALID_SKILL', fields: [{ field: 'name', code: 'NAME_INVALID' }] });
+  expect((await get(skills, 'owner')).json().items).toHaveLength(before.length + 1);
+  expect(stop).toHaveBeenCalledTimes(2);
+});
+
+it('requires owner authentication and CSRF before generating, and validates the description shape', async () => {
+  expect((await post(`${skills}/generate`, { description: 'Useful skill' }, { user: 'owner', csrf: false })).json().code)
+    .toBe('CSRF_INVALID');
+  expect((await inject({ method: 'POST', url: `${skills}/generate`, payload: { description: 'Useful skill' } })).json().code)
+    .toBe('AUTH_REQUIRED');
+  expect((await post(`${skills}/generate`, { description: 'Useful skill' }, { user: 'guest' })).json().code)
+    .toBe('ACCESS_DENIED');
+  for (const description of ['', ' \n\t ', 'x'.repeat(8_001)]) {
+    expect((await post(`${skills}/generate`, { description })).json().code).toBe('INVALID_REQUEST');
+  }
+  expect(generate).not.toHaveBeenCalled();
+});
+
+it('aborts generation when the client closes the response connection', async () => {
+  const entered = Promise.withResolvers<AbortSignal>();
+  generate.mockImplementationOnce((_requester, _description, signal: AbortSignal) => {
+    entered.resolve(signal);
+    return new Promise<string>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+  const request = httpRequest(`${origin}${skills}/generate`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-test-user': 'owner',
+      'x-test-csrf': 'ok',
+    },
+  });
+  request.on('error', () => {});
+  request.end(JSON.stringify({ description: 'Useful skill' }));
+  const signal = await entered.promise;
+  request.destroy();
+  await vi.waitFor(() => expect(signal.aborted).toBe(true));
+});
+
+it('returns generation problems without persisting or leaking provider text', async () => {
+  generate.mockRejectedValueOnce(new ApiFailure('INVALID_SKILL', undefined, [
+    { field: 'name', code: 'NAME_INVALID' },
+  ]));
+  const invalid = await post(`${skills}/generate`, { description: 'Useful skill' });
+  expect(invalid.statusCode).toBe(422);
+  expect(invalid.json()).toMatchObject({ code: 'INVALID_SKILL', fields: [{ field: 'name', code: 'NAME_INVALID' }] });
+  generate.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  const provider = await post(`${skills}/generate`, { description: 'Useful skill' });
+  expect(provider.statusCode).toBe(502);
+  expect(provider.json().code).toBe('PROVIDER_ERROR');
+  expect(received.join('')).not.toContain('private provider detail');
+  expect((await get(skills, 'owner')).json().items.every(({ name }: { name: string }) => name !== 'generated-skill')).toBe(true);
+});
 
 it('serves the skill and MCP server stores to the owner only, with no-store on every response', async () => {
   const list = await get(skills, 'owner');

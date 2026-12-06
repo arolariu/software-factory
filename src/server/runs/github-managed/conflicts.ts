@@ -43,8 +43,24 @@ function stageOf(ctx: PhaseContext): ConflictStageRecord {
   return ctx.store.conflictStage(ctx.run.id) as ConflictStageRecord;
 }
 
+function currentAttempt(ctx: PhaseContext) {
+  return ctx.store.conflictAttempts(ctx.run.id).findLast(({ state }) => state !== 'completed');
+}
+
+function concludeAttempt(ctx: PhaseContext, outcome: 'resolved' | 'failed', problemCode: string | null = null,
+  problemNote: string | null = null): void {
+  const attempt = currentAttempt(ctx);
+  if (!attempt) return;
+  ctx.store.updateConflictAttempt(ctx.run.id, attempt.attempt, {
+    state: 'completed', outcome, problemCode, problemNote,
+  });
+}
+
 function fail(ctx: PhaseContext, pull: PullInfo, code: string, note: string): void {
   ctx.store.atomic(() => {
+    concludeAttempt(ctx, 'failed', code, note);
+    const resolver = ctx.store.activeSession(ctx.run.id, 'resolver', null);
+    if (resolver) retire(ctx, resolver);
     const stage = ctx.store.startConflictStage(ctx.run.id, pull.headSha);
     ctx.store.updateConflictStage(ctx.run.id, {
       outcome: 'failed', problemCode: code, expectedHeadSha: stage.attempts > 0 ? stage.expectedHeadSha : pull.headSha,
@@ -59,8 +75,10 @@ function resolverSession(ctx: PhaseContext): SessionRecord | undefined {
   return ctx.store.activeSession(ctx.run.id, 'resolver', null);
 }
 
-function subject(pull: PullInfo, stage: ConflictStageRecord): string {
-  return `${resolverPrefix}${pull.number}:${stage.attempts}:${stage.expectedBaseSha as string}:${stage.expectedHeadSha}`;
+function subject(ctx: PhaseContext, pull: PullInfo, stage: ConflictStageRecord): string {
+  const attempt = currentAttempt(ctx);
+  const relaunch = attempt?.trigger === 'owner' ? `:relaunch-${attempt.attempt}` : '';
+  return `${resolverPrefix}${pull.number}:${stage.attempts}${relaunch}:${stage.expectedBaseSha as string}:${stage.expectedHeadSha}`;
 }
 
 function supportedTarget(ctx: PhaseContext, pull: PullInfo): boolean {
@@ -88,6 +106,20 @@ function providerEnded(row: SessionRecord): boolean {
 
 function prepareAttempt(ctx: PhaseContext, pull: PullInfo, stage: ConflictStageRecord, baseSha: string): void {
   ctx.store.atomic(() => {
+    const requested = ctx.store.conflictAttempts(ctx.run.id).findLast(({ state, trigger }) =>
+      state === 'requested' && trigger === 'owner');
+    if (requested) {
+      ctx.store.updateConflictAttempt(ctx.run.id, requested.attempt, {
+        state: 'running', expectedBaseSha: baseSha,
+        expectedHeadSha: stage.attempts === 0 ? pull.headSha : stage.expectedHeadSha,
+      });
+    } else {
+      const attempt = ctx.store.addConflictAttempt({
+        runId: ctx.run.id, trigger: 'automatic', guidance: null, mergerModel: ctx.run.merger.model,
+        expectedBaseSha: baseSha, expectedHeadSha: stage.attempts === 0 ? pull.headSha : stage.expectedHeadSha,
+      });
+      ctx.store.updateConflictAttempt(ctx.run.id, attempt.attempt, { state: 'running' });
+    }
     ctx.store.updateConflictStage(ctx.run.id, {
       attempts: stage.attempts + 1, expectedBaseSha: baseSha,
       expectedHeadSha: stage.attempts === 0 ? pull.headSha : stage.expectedHeadSha,
@@ -105,10 +137,15 @@ function prepareAttempt(ctx: PhaseContext, pull: PullInfo, stage: ConflictStageR
 
 function retryOrFail(ctx: PhaseContext, pull: PullInfo, code: string, note: string, preserveBase = false): Validation {
   const stage = stageOf(ctx);
+  if (currentAttempt(ctx)?.trigger === 'owner') {
+    fail(ctx, pull, code, note);
+    return 'settled';
+  }
   if (stage.attempts >= stage.maxAttempts) {
     fail(ctx, pull, code, note);
     return 'settled';
   }
+  concludeAttempt(ctx, 'failed', code, note);
   if (stage.attempts === 0 && stage.manualRecheck) {
     ctx.store.updateConflictStage(ctx.run.id, {
       attempts: 1, expectedHeadSha: pull.headSha, testMergeBaseSha: null, testMergeSha: null,
@@ -330,6 +367,7 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
   }
   if (!(await visualReady(ctx, fresh))) return 'settled';
   store.atomic(() => {
+    concludeAttempt(ctx, 'resolved');
     recordHead(ctx, fresh);
     store.updateConflictStage(run.id, {
       outcome: stage.attempts === 0 ? 'skipped' : 'resolved',
@@ -422,6 +460,7 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
   }
   if (!(await visualReady(ctx, fresh))) return 'settled';
   store.atomic(() => {
+    concludeAttempt(ctx, 'resolved');
     recordHead(ctx, fresh);
     store.updateConflictStage(run.id, {
       outcome: 'resolved', expectedHeadSha: fresh.headSha,
@@ -448,13 +487,15 @@ async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: str
   if (ctx.now() >= stage.deadlineAt) {
     return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
   }
-  const oldSubject = subject(pull, stage);
+  const oldSubject = subject(ctx, pull, stage);
   const reserved = ctx.store.activeSession(ctx.run.id, 'resolver', null)?.pendingTurnId === oldSubject;
   if (!reserved && !ctx.effects.attempted(ctx, 'post_comment', oldSubject) &&
     await runningSession(ctx, pull) === null) {
     const live = await ctx.ports.github.pull(pull.number);
     const liveBase = await readBaseSha(ctx);
-    if (live?.state !== 'open') return;
+    if (live?.state !== 'open') {
+      return fail(ctx, pull, 'PULL_CLOSED', 'The pull request is no longer open.');
+    }
     if (!supportedTarget(ctx, live)) {
       return fail(ctx, live, codes.targetUnsupported, unsupportedTargetNote(ctx, live));
     }
@@ -464,6 +505,12 @@ async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: str
     ctx.store.updateConflictStage(run.id, {
       expectedBaseSha: liveBase, expectedHeadSha: live.headSha,
     });
+    const attempt = currentAttempt(ctx);
+    if (attempt) {
+      ctx.store.updateConflictAttempt(run.id, attempt.attempt, {
+        expectedBaseSha: liveBase, expectedHeadSha: live.headSha,
+      });
+    }
     pull = live;
     stage = stageOf(ctx);
   }
@@ -471,11 +518,13 @@ async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: str
     return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
   }
   const attemptPull = { ...pull, headSha: stage.expectedHeadSha };
+  const guidance = currentAttempt(ctx)?.guidance;
   const posted = await mention(ctx, attemptPull, {
-    role: 'resolver', pieceId: null, subject: subject(pull, stage),
+    role: 'resolver', pieceId: null, subject: subject(ctx, pull, stage),
     body: conflictResolutionMention({
       baseRef: run.defaultBranch, baseSha: stage.expectedBaseSha as string, headSha: stage.expectedHeadSha,
       planDirectory: documentPaths(run.parentIssueNumber).directory,
+      ...(guidance != null && { guidance }),
     }),
     canWrite: () => ctx.now() < stage.deadlineAt,
   });
@@ -490,14 +539,19 @@ async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: str
 
 async function followResolution(ctx: PhaseContext, pull: PullInfo, row: SessionRecord): Promise<void> {
   const progress = await progressOf(ctx, row, pull);
+  const current = ctx.store.sessions(ctx.run.id).find(({ id }) => id === row.id) ?? row;
+  const attempt = currentAttempt(ctx);
+  if (attempt && current.modelSource === 'provider' && attempt.observedModel !== current.model) {
+    ctx.store.updateConflictAttempt(ctx.run.id, attempt.attempt, { observedModel: current.model });
+  }
   if (progress.kind === 'working' || progress.kind === 'waiting') return;
   if (progress.kind === 'agent_waiting') {
     if (stageOf(ctx).outcome === 'running') {
+      retire(ctx, current);
       fail(ctx, pull, codes.waiting, 'Copilot is waiting for input while resolving merge conflicts. Continue on GitHub.');
     }
     return;
   }
-  const current = ctx.store.sessions(ctx.run.id).find(({ id }) => id === row.id) ?? row;
   if (progress.kind === 'failed') {
     if (current.sessionId !== null && !providerEnded(current)) {
       fail(ctx, pull, codes.failed, `${progress.note}`);
@@ -526,6 +580,7 @@ async function enterClean(ctx: PhaseContext, pull: PullInfo): Promise<void> {
   }
   if (!(await visualReady(ctx, pull))) return;
   ctx.store.atomic(() => {
+    concludeAttempt(ctx, 'resolved');
     ctx.store.updateConflictStage(ctx.run.id, {
       outcome: 'skipped', expectedHeadSha: pull.headSha, problemCode: null, manualRecheck: false,
     });
@@ -612,5 +667,9 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
 
 export const githubConflicts: Phase = async (ctx) => {
   const watched = await watchPull(ctx);
-  if (watched.status === 'open') await enterConflictStage(ctx, watched.pull);
+  if (watched.status === 'open') return enterConflictStage(ctx, watched.pull);
+  if (watched.status === 'settled' && currentAttempt(ctx)) {
+    if (watched.merged) concludeAttempt(ctx, 'resolved');
+    else concludeAttempt(ctx, 'failed', 'PULL_CLOSED', 'The pull request is no longer open.');
+  }
 };

@@ -772,3 +772,28 @@ it('says when there is nothing to choose and nothing to resolve', async () => {
     expect(['Skills', 'Tools', 'Secrets'].map((name) => term(resolved, name)?.textContent?.trim())).toEqual(['None', 'None', 'None']);
   }
 });
+
+it('surfaces a failed preview without a save toast and ignores rejections after unmount', async () => {
+  let previewReads = 0;
+  const pendingPreview = Promise.withResolvers<Response>();
+  serve({
+    ...stores(),
+    [`GET ${previewUrl}`]: () => {
+      previewReads += 1;
+      if (previewReads === 1) return json(initialPreview);
+      if (previewReads === 2) return problem(503, 'TEMPORARILY_UNAVAILABLE');
+      return pendingPreview.promise;
+    },
+  });
+  const root = mountSetup();
+  await page.getByRole('button', { name: 'Preview resolved loadouts' }).click();
+  await expect.element(region().getByRole('alert')).toHaveTextContent(fallback);
+  expect(root.querySelector('.toast')).toBeNull();
+
+  await page.getByRole('button', { name: 'Preview resolved loadouts' }).click();
+  await vi.waitFor(() => expect(previewReads).toBe(3));
+  await cleanup?.();
+  cleanup = undefined;
+  pendingPreview.reject(new DOMException('aborted', 'AbortError'));
+  await pendingPreview.promise.catch(() => {});
+});

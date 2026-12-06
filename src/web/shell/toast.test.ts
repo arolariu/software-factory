@@ -93,3 +93,15 @@ it('auto-dismisses an error after ten seconds', async () => {
   await vi.advanceTimersByTimeAsync(1);
   expect(state.active).toBeNull();
 });
+
+it('dismisses the active toast with default id and ignores dismiss when idle', () => {
+  vi.useFakeTimers();
+  const state: { active: ActiveToast | null } = { active: null };
+  const controller = new ToastController((next) => { state.active = next; });
+  controller.dismiss();
+  expect(state.active).toBeNull();
+  controller.show({ kind: 'success', message: 'Done' });
+  controller.dismiss();
+  expect(state.active).toBeNull();
+  controller.dispose();
+});

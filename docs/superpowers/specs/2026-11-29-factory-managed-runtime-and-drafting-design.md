@@ -186,6 +186,8 @@ A refusal moves the run to `needs_attention` with the reason and the paths; noth
 
 ### Events and usage
 
+For current runs, the observer records normalized SDK usage and available Tasks API usage in runs-owned cost checkpoints. The Tasks API sample wins when measured; SDK usage is the fallback, not an additional charge. A bounded startup hydrator may read an available original source through run access and upsert missing samples without blocking readiness. If the local session or source is unavailable, retained checkpoints remain and missing measurements stay unmeasured. This cost recovery does not resume a lost session or alter run recovery. See [run usage and restart](2026-11-29-run-engine-design.md#run-messages-and-usage).
+
 This is factory-managed's input to the runtime contract design's mapping. The adapter emits `run.queued` when a start finds the slot taken; `run.started` and `run.phase_changed` (`implement`) when it takes the slot; `run.state_changed` on every change; `session.started`, and `session.ended` with its cause (idle, cap, abort, error, lost); throttled `session.progress` for turns and for allowed or denied file tools (kind and counts only); `question.asked`, `question.answered` and `question.closed`; `steer.sent`; `session.usage` per sample; `pr.opened` once `open_pull_request` is confirmed; and `pr.checks_changed` and `pr.state_changed` from the connector. Events carry no prompts, file contents or paths; the summary and the changed paths stay on the run, bounded, for the Run page. Usage converts to AI credits as PR #22 does (nano-AIU divided by 10^9); a missing or all-zero sample is unmeasured, never zero.
 
 ## Design, part 2: drafting

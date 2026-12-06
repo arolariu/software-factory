@@ -3,12 +3,15 @@ import Value from 'typebox/value';
 import { ApiFailure } from '../../http/problems.js';
 import { publicHttpsUrl } from '../../provider-http.js';
 import { numeric } from '../../repositories/client.js';
-import type { CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile } from '../types.js';
+import type { CopilotReviewFeedback, CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile } from '../types.js';
 import { lookup, payload, type GitHubRest, type Query } from './rest.js';
 
 const copilotLogin = 'copilot-swe-agent';
 const copilotAssignee = `${copilotLogin}[bot]`;
 const maxRequesterComments = 20;
+const maxReviewFindings = 20;
+const maxReviewComments = 300;
+const maxReviewText = 4_000;
 const maxListedFiles = 3_000;
 const maxComparedFiles = 300;
 
@@ -107,6 +110,9 @@ const pullReview = Type.Object({
   state: Type.Enum(['PENDING', 'APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']),
   is_copilot_code_review: Type.Optional(Type.Boolean()),
   commit_id: Type.Union([text, Type.Null()]),
+  body: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  submitted_at: Type.Optional(Type.Union([text, Type.Null()])),
+  user: Type.Optional(Type.Union([account, Type.Null()])),
 });
 const reviewComment = Type.Object({
   id: databaseId,
@@ -120,6 +126,30 @@ const reviewComment = Type.Object({
   copilot_code_review_severity: Type.Optional(Type.Union([
     Type.Enum(['low', 'medium', 'high']), Type.Null(),
   ])),
+});
+const pullIssueComment = Type.Object({
+  id: databaseId,
+  body: Type.Union([Type.String(), Type.Null()]),
+  user: Type.Optional(Type.Union([account, Type.Null()])),
+  created_at: text,
+});
+const pageInfo = Type.Object({ hasNextPage: Type.Boolean() });
+const reviewThreadState = Type.Object({
+  repository: Type.Object({
+    pullRequest: Type.Object({
+      reviewThreads: Type.Object({
+        nodes: Type.Array(Type.Object({
+          isResolved: Type.Boolean(),
+          isOutdated: Type.Boolean(),
+          comments: Type.Object({
+            nodes: Type.Array(Type.Object({ databaseId: Type.Union([databaseId, Type.Null()]) })),
+            pageInfo,
+          }),
+        })),
+        pageInfo,
+      }),
+    }),
+  }),
 });
 const installation = Type.Object({ id: databaseId, permissions: Type.Record(Type.String(), Type.String()) });
 const assignable = Type.Object({ repository: Type.Object({ suggestedActors: Type.Object({
@@ -138,6 +168,23 @@ const closingQuery = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       closingIssuesReferences(first: 50) { nodes { number repository { databaseId } } }
+    }
+  }
+}`;
+const reviewThreadsQuery = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) {
+        nodes {
+          isResolved
+          isOutdated
+          comments(first: 100) {
+            nodes { databaseId }
+            pageInfo { hasNextPage }
+          }
+        }
+        pageInfo { hasNextPage }
+      }
     }
   }
 }`;
@@ -168,6 +215,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     return payload(schema, (await rest.request('POST', path, { body })).data);
   }
 
+  const boundedText = (value: string) => Array.from(value.trim()).slice(0, maxReviewText).join('');
   const failureReason = (data: unknown): string | null => {
     if (typeof data !== 'object' || data === null || !('failure_reason' in data)) return null;
     return typeof data.failure_reason === 'string' ? data.failure_reason : null;
@@ -286,56 +334,118 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       }
     },
     async observeCopilotReview({ pullNumber, headSha, providerRef }) {
-      let reviewPage: Awaited<ReturnType<GitHubRest['paginate']>>;
       try {
-        reviewPage = await rest.paginate(`${base}/pulls/${pullNumber}/reviews`, { apiVersion: '2026-03-10', maxPages: 3 });
-      } catch (error) {
-        if (error instanceof ApiFailure && error.code === 'PROVIDER_ERROR') {
+        const reviewPage = await rest.paginate(`${base}/pulls/${pullNumber}/reviews`, {
+          apiVersion: '2026-03-10', maxPages: 3,
+        });
+        if (!Value.Check(Type.Array(pullReview), reviewPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
+        if (!reviewPage.complete) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        const reviews = reviewPage.items;
+        const matching = reviews.filter((review) => review.is_copilot_code_review === true &&
+          (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) &&
+            (review.commit_id === null || review.commit_id === headSha))))
+          .findLast((review) => review.state === 'PENDING') ?? reviews.findLast((review) =>
+            review.is_copilot_code_review === true &&
+            (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) && review.commit_id === headSha)));
+        if (!matching) {
+          return { status: providerRef === 'pending' ? 'pending' : 'absent', headSha, providerRef };
+        }
+        if (matching.state === 'PENDING') {
+          return { status: 'pending', headSha, providerRef: matching.node_id };
+        }
+        if (matching.state === 'DISMISSED') return { status: 'skipped', reason: 'UNAVAILABLE' };
+        if (matching.commit_id !== headSha) return { status: 'absent', headSha, providerRef: null };
+        if (!matching.submitted_at || !matching.user) return { status: 'skipped', reason: 'MALFORMED' };
+        const submittedAt = Date.parse(matching.submitted_at);
+        if (!Number.isFinite(submittedAt)) return { status: 'skipped', reason: 'MALFORMED' };
+        let nextReviewAt = Number.POSITIVE_INFINITY;
+        const matchingIndex = reviews.indexOf(matching);
+        for (const review of reviews.slice(matchingIndex + 1)) {
+          if (review.is_copilot_code_review !== true || review.state === 'PENDING') continue;
+          if (!review.submitted_at) return { status: 'skipped', reason: 'MALFORMED' };
+          const reviewAt = Date.parse(review.submitted_at);
+          if (!Number.isFinite(reviewAt)) return { status: 'skipped', reason: 'MALFORMED' };
+          if (reviewAt > submittedAt && reviewAt < nextReviewAt) nextReviewAt = reviewAt;
+        }
+
+        const commentPage = await rest.paginate(`${base}/pulls/${pullNumber}/comments`, {
+          apiVersion: '2026-03-10', maxPages: 3,
+        });
+        if (!Value.Check(Type.Array(reviewComment), commentPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
+        if (!commentPage.complete || commentPage.items.length > maxReviewComments) {
           return { status: 'skipped', reason: 'PROVIDER_ERROR' };
         }
-        throw error;
-      }
-      if (!Value.Check(Type.Array(pullReview), reviewPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
-      if (!reviewPage.complete) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
-      const reviews = reviewPage.items;
-      const matching = reviews.filter((review) => review.is_copilot_code_review === true &&
-        (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) &&
-          (review.commit_id === null || review.commit_id === headSha))))
-        .findLast((review) => review.state === 'PENDING') ?? reviews.findLast((review) =>
-          review.is_copilot_code_review === true &&
-          (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) && review.commit_id === headSha)));
-      if (!matching) {
-        return { status: providerRef === 'pending' ? 'pending' : 'absent', headSha, providerRef };
-      }
-      if (matching.state === 'PENDING') {
-        return { status: 'pending', headSha, providerRef: matching.node_id };
-      }
-      if (matching.state === 'DISMISSED') return { status: 'skipped', reason: 'UNAVAILABLE' };
-      if (matching.commit_id !== headSha) return { status: 'absent', headSha, providerRef: null };
-      let commentPage: Awaited<ReturnType<GitHubRest['paginate']>>;
-      try {
-        commentPage = await rest.paginate(`${base}/pulls/${pullNumber}/comments`, { apiVersion: '2026-03-10', maxPages: 3 });
-      } catch (error) {
-        if (error instanceof ApiFailure && error.code === 'PROVIDER_ERROR') {
-          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        const inline = commentPage.items.filter((comment) =>
+          comment.is_copilot_code_review === true && comment.pull_request_review_id === matching.id &&
+          comment.commit_id === headSha && comment.body.trim().length > 0 &&
+          !(comment.line === null && typeof comment.original_line === 'number'));
+        const hiddenThreads = new Set<number>();
+        if (inline.length > 0) {
+          const threads = payload(reviewThreadState, await rest.graphql(reviewThreadsQuery, {
+            owner, name, number: pullNumber,
+          })).repository.pullRequest.reviewThreads;
+          if (threads.pageInfo.hasNextPage || threads.nodes.some((thread) => thread.comments.pageInfo.hasNextPage)) {
+            return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+          }
+          for (const thread of threads.nodes) {
+            if (!thread.isResolved && !thread.isOutdated) continue;
+            for (const comment of thread.comments.nodes) {
+              if (comment.databaseId !== null) hiddenThreads.add(comment.databaseId);
+            }
+          }
         }
-        throw error;
-      }
-      if (!Value.Check(Type.Array(reviewComment), commentPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
-      if (!commentPage.complete) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
-      const findings = commentPage.items.filter((comment) =>
-        comment.is_copilot_code_review === true && comment.pull_request_review_id === matching.id &&
-        comment.commit_id === headSha)
-        .map((comment) => ({
+        const activeInline = inline.filter((comment) => !hiddenThreads.has(comment.id));
+        if (activeInline.length > maxReviewFindings) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        const findings = activeInline.map((comment) => ({
           severity: comment.copilot_code_review_severity ?? 'medium',
           path: comment.path,
-          ...(typeof comment.line === 'number'
-            ? { line: comment.line }
-            : typeof comment.original_line === 'number' ? { line: comment.original_line } : {}),
-          summary: comment.body.trim() || 'Copilot reported a review finding.',
+          ...(typeof comment.line === 'number' ? { line: comment.line } : {}),
+          summary: boundedText(comment.body),
           suggestion: 'Address the Copilot code review finding.',
         }));
-      return { status: 'completed', headSha, providerRef: matching.node_id, findings };
+        const feedback: CopilotReviewFeedback[] = [
+          ...(matching.body && boundedText(matching.body)
+            ? [{ source: 'review_body' as const, body: boundedText(matching.body) }] : []),
+          ...activeInline.map((comment) => ({
+            source: 'inline_comment' as const, body: boundedText(comment.body), path: comment.path,
+            ...(typeof comment.line === 'number' ? { line: comment.line } : {}),
+          })),
+        ];
+
+        const pullComments = await rest.paginate(`${base}/issues/${pullNumber}/comments`, {
+          apiVersion: '2026-03-10', maxPages: 3,
+        });
+        if (!Value.Check(Type.Array(pullIssueComment), pullComments.items)) {
+          return { status: 'skipped', reason: 'MALFORMED' };
+        }
+        if (!pullComments.complete || pullComments.items.length > maxReviewComments) {
+          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        }
+        for (const comment of pullComments.items) {
+          if (!comment.body || !comment.user ||
+            comment.user.login.toLowerCase() !== matching.user.login.toLowerCase()) continue;
+          const createdAt = Date.parse(comment.created_at);
+          if (!Number.isFinite(createdAt)) return { status: 'skipped', reason: 'MALFORMED' };
+          if (createdAt < submittedAt || createdAt >= nextReviewAt) continue;
+          const body = boundedText(comment.body);
+          if (!body) continue;
+          if (feedback.length >= maxReviewFindings + 1) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+          feedback.push({ source: 'pull_comment', body });
+        }
+        return { status: 'completed', headSha, providerRef: matching.node_id, findings, feedback };
+      } catch (error) {
+        if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {
+          return {
+            status: 'retry', reason: 'RATE_LIMITED',
+            ...(error.retryAfter !== undefined && { retryAfter: error.retryAfter }),
+          };
+        }
+        if (error instanceof ApiFailure &&
+          (error.code === 'PROVIDER_ERROR' || error.code === 'NOT_FOUND' || error.code === 'INVALID_REQUEST')) {
+          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        }
+        throw error;
+      }
     },
     async pull(pullNumber) {
       const data = await lookup(read(pullDetail, `${base}/pulls/${pullNumber}`));

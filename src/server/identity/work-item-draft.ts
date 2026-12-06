@@ -1,10 +1,13 @@
 import Type from 'typebox';
 import Value from 'typebox/value';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import {
+  classifyDraftFailure, shouldRetryDraftFailure, type DraftFailureCategory,
+} from '../../shared/work-item-draft.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../runs/instructions.js';
-import { createSdk, withCopilotRuntime, type Runtime } from './copilot-runtime.js';
+import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from './copilot-runtime.js';
 import {
   classifyFrontendWorkItem, validateVisualEvidence, type VisualEvidenceProblem,
 } from './visual-evidence-policy.js';
@@ -29,17 +32,19 @@ export interface OfflineDraftClient extends Runtime {
 }
 
 const rawDraftSchema = Type.Object({
-  title: Type.String({ minLength: 1, maxLength: 256 }),
-  body: Type.String({ minLength: 1, maxLength: 20_000 }),
-  labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 })),
-});
+  title: Type.String({ maxLength: 256 }),
+  body: Type.String({ maxLength: 20_000 }),
+  labels: Type.Array(Type.String({ maxLength: 50 }), { maxItems: 10 }),
+}, { additionalProperties: false });
 
 const fence = '```';
 const maxConcurrentDrafts = 3;
 const firstTurnTimeoutMs = 40_000;
 const correctionTimeoutMs = 20_000;
-// Covers runtime startup/auth (up to 20s) + first turn (40s) + correction turn (20s) + headroom.
 const draftTimeoutMs = 85_000;
+const maxDraftAttempts = 3;
+const maxTransientRetries = 1;
+const retryBackoffMs = 250;
 const jsonFenceOpen = /^[ \t]*```json[ \t]*$/gim;
 const plainFenceOpen = /^[ \t]*```[ \t]*$/gm;
 const closingFence = /^[ \t]*`{3,}[ \t]*$/m;
@@ -107,7 +112,9 @@ const visualCorrectionPrompt = [
 ].join(' ');
 
 function extractJsonCandidate(reply: string): string {
-  const opening = [...reply.matchAll(jsonFenceOpen)].at(-1) ?? [...reply.matchAll(plainFenceOpen)].at(-1);
+  const jsonOpening = [...reply.matchAll(jsonFenceOpen)].at(-1);
+  const plainFences = [...reply.matchAll(plainFenceOpen)];
+  const opening = jsonOpening ?? (plainFences.length > 1 ? plainFences.at(-2) : plainFences.at(0));
   if (!opening) return reply.trim();
   const rest = reply.slice(opening.index + opening[0].length).replace(/^\r?\n/, '');
   const closing = closingFence.exec(rest);
@@ -115,46 +122,152 @@ function extractJsonCandidate(reply: string): string {
   return rest.slice(0, closing.index).replace(/\r?\n$/, '').trim();
 }
 
+export type DraftResponseProblem =
+  | 'EMPTY_RESPONSE'
+  | 'INVALID_JSON'
+  | 'MISSING_FIELD'
+  | 'EXTRA_FIELD'
+  | 'INVALID_TYPE'
+  | 'TITLE_TOO_LONG'
+  | 'BODY_TOO_LONG'
+  | 'TOO_MANY_LABELS'
+  | 'LABEL_TOO_LONG'
+  | 'EMPTY_TITLE'
+  | 'EMPTY_BODY'
+  | 'EMPTY_LABEL'
+  | 'UNKNOWN_LABEL';
+export type DraftResponseResult =
+  | { ok: true; draft: ApiDto<'draftedIssue'> }
+  | { ok: false; problem: DraftResponseProblem }
+  | { ok: false; problem: 'VISUAL_EVIDENCE_INVALID'; problems: VisualEvidenceProblem[] };
+
+export interface DraftFailureDiagnostics {
+  phase?: string;
+  attempts?: number;
+  source?: unknown;
+  response?: string;
+}
+
+export class DraftResponseError extends ApiFailure {
+  readonly category = 'invalid_response' as const;
+  readonly problem: DraftResponseProblem;
+  readonly diagnostics: DraftFailureDiagnostics;
+  constructor(problem: DraftResponseProblem, diagnostics: DraftFailureDiagnostics = {}) {
+    super('PROVIDER_ERROR');
+    this.problem = problem;
+    this.diagnostics = diagnostics;
+  }
+}
+
+export class DraftExecutionError extends ApiFailure {
+  readonly category: DraftFailureCategory;
+  readonly diagnostics: DraftFailureDiagnostics;
+  constructor(category: DraftFailureCategory, diagnostics: DraftFailureDiagnostics = {}) {
+    super(
+      category === 'auth' ? 'COPILOT_REAUTH_REQUIRED'
+        : category === 'invalid_input' ? 'INVALID_REQUEST'
+          : category === 'rate_limit' || category === 'quota' ? 'RATE_LIMITED'
+            : 'PROVIDER_ERROR',
+    );
+    this.category = category;
+    this.diagnostics = diagnostics;
+  }
+}
+
+const draftExecutionError = (error: unknown) => {
+  if (error instanceof DraftExecutionError || error instanceof DraftResponseError || error instanceof ApiFailure) return error;
+  return new DraftExecutionError(classifyDraftFailure(error), { source: error });
+};
+
+interface DraftAttemptOptions {
+  deadlineAt?: number;
+  now?: () => number;
+  sleep?: (milliseconds: number) => Promise<void>;
+}
+
+function attemptTimeout(options: DraftAttemptOptions, preferred: number): number {
+  const now = options.now ?? Date.now;
+  const remaining = (options.deadlineAt ?? now() + draftTimeoutMs) - now();
+  if (remaining <= 0) throw new DraftExecutionError('timeout');
+  return Math.min(preferred, remaining);
+}
+
+function checkDraftDeadline(deadlineAt: number, now: () => number) {
+  if (now() >= deadlineAt) throw new DraftExecutionError('timeout');
+}
+
+async function deadline<T>(pending: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new DOMException('Draft attempt timed out', 'TimeoutError')),
+        timeoutMs,
+      );
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function parseDraftResponse(
   reply: string,
   allowedLabels?: readonly string[],
   requireVisualEvidence = false,
-): ApiDto<'draftedIssue'> | null {
+): DraftResponseResult {
+  if (!reply.trim()) return { ok: false, problem: 'EMPTY_RESPONSE' };
   const candidate = extractJsonCandidate(reply);
   let parsed: unknown;
   try {
     parsed = JSON.parse(candidate);
   } catch {
-    return null;
+    return { ok: false, problem: 'INVALID_JSON' };
   }
-  if (!Value.Check(rawDraftSchema, parsed)) return null;
-  const rawTitle = parsed.title.trim().slice(0, 256).trim();
-  const rawBody = parsed.body.trim().slice(0, 20_000).trim();
-  const title = rawTitle;
-  const body = rawBody;
-  if (!title || !body) return null;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, problem: 'INVALID_TYPE' };
+  }
+  const keys = Object.keys(parsed);
+  const required = ['title', 'body', 'labels'];
+  if (required.some((key) => !keys.includes(key))) return { ok: false, problem: 'MISSING_FIELD' };
+  if (keys.some((key) => !required.includes(key))) return { ok: false, problem: 'EXTRA_FIELD' };
+  const value = parsed as { title: unknown; body: unknown; labels: unknown };
+  if (typeof value.title !== 'string' || typeof value.body !== 'string'
+    || !Array.isArray(value.labels) || value.labels.some((label) => typeof label !== 'string')) {
+    return { ok: false, problem: 'INVALID_TYPE' };
+  }
+  if (value.title.length > 256) return { ok: false, problem: 'TITLE_TOO_LONG' };
+  if (value.body.length > 20_000) return { ok: false, problem: 'BODY_TOO_LONG' };
+  if (value.labels.length > 10) return { ok: false, problem: 'TOO_MANY_LABELS' };
+  if (value.labels.some((label) => label.length > 50)) return { ok: false, problem: 'LABEL_TOO_LONG' };
+  const typed = value as { title: string; body: string; labels: string[] };
+  const rawTitle = typed.title.trim();
+  const rawBody = typed.body.trim();
+  if (!rawTitle) return { ok: false, problem: 'EMPTY_TITLE' };
+  if (!rawBody) return { ok: false, problem: 'EMPTY_BODY' };
+  const title = neutralizeGitHubText(rawTitle).trim();
+  const body = neutralizeGitHubText(rawBody).trim();
+  if (title.length > 256) return { ok: false, problem: 'TITLE_TOO_LONG' };
+  if (body.length > 20_000) return { ok: false, problem: 'BODY_TOO_LONG' };
   const canonicalByLower = allowedLabels
     ? new Map(allowedLabels.map((name) => [name.trim().toLowerCase(), name.trim()] as const).filter(([k]) => k.length > 0))
     : null;
   const seen = new Set<string>();
   const labels: string[] = [];
-  for (const raw of parsed.labels ?? []) {
-    const trimmed = raw.trim().slice(0, 50).trim();
+  for (const raw of typed.labels) {
+    const trimmed = raw.trim();
     const key = trimmed.toLowerCase();
-    if (!trimmed) continue;
+    if (!trimmed) return { ok: false, problem: 'EMPTY_LABEL' };
     const resolved = canonicalByLower ? canonicalByLower.get(key) : trimmed;
-    if (!resolved || seen.has(key)) continue;
+    if (!resolved) return { ok: false, problem: 'UNKNOWN_LABEL' };
+    if (seen.has(key)) continue;
     seen.add(key);
     labels.push(resolved);
     if (labels.length >= 10) break;
   }
-  const draft = { title, body, labels };
-  if (visualEvidenceProblems(draft, requireVisualEvidence).length > 0) return null;
-  return {
-    title: neutralizeGitHubText(title),
-    body: neutralizeGitHubText(body),
-    labels,
-  };
+  if (!Value.Check(rawDraftSchema, { title, body, labels })) return { ok: false, problem: 'INVALID_TYPE' };
+  const problems = visualEvidenceProblems({ title: rawTitle, body: rawBody, labels }, requireVisualEvidence);
+  if (problems.length > 0) return { ok: false, problem: 'VISUAL_EVIDENCE_INVALID', problems };
+  return { ok: true, draft: { title, body, labels } };
 }
 
 export function visualEvidenceProblems(
@@ -174,9 +287,10 @@ function visualFailure(problems: readonly VisualEvidenceProblem[]): ApiFailure {
   );
 }
 
-export async function draftWorkItemWithClient(client: OfflineDraftClient, context: DraftContext): Promise<ApiDto<'draftedIssue'>> {
-  const status = await client.getAuthStatus();
-  if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+export async function draftWorkItemWithClient(client: OfflineDraftClient, context: DraftContext,
+  options: DraftAttemptOptions = {}): Promise<ApiDto<'draftedIssue'>> {
+  const now = options.now ?? Date.now;
+  const deadlineAt = options.deadlineAt ?? now() + draftTimeoutMs;
   const allowedLabels = [...(context.availableLabels ?? []), ...(context.input.labels ?? [])];
   const frontendInput = classifyFrontendWorkItem({
     labels: context.input.labels ?? [],
@@ -184,53 +298,113 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
     body: context.input.body,
     prompt: context.input.prompt,
   }).isFrontendRelated;
-  const session = await client.createSession({
-    availableTools: [],
-    onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
-  });
+  let session: OfflineDraftSession | undefined;
+  let phase = 'auth';
+  let attempts = 0;
+  let response: string | undefined;
   try {
-    const first = await session.sendAndWait({ prompt: buildDraftPrompt(context) }, firstTurnTimeoutMs);
-    const parsedFirst = parseDraftResponse(first?.data?.content ?? '', allowedLabels, frontendInput);
-    if (parsedFirst) return parsedFirst;
-    const correction = `${baseCorrectionPrompt}\n\n${visualCorrectionPrompt}`;
-    const second = await session.sendAndWait({ prompt: correction }, correctionTimeoutMs);
-    const parsedSecond = parseDraftResponse(second?.data?.content ?? '', allowedLabels, frontendInput);
-    if (parsedSecond) return parsedSecond;
-    const secondProblems = parseVisualProblems(second?.data?.content ?? '', frontendInput);
-    if (secondProblems.length > 0) throw visualFailure(secondProblems);
-    throw new ApiFailure('PROVIDER_ERROR');
+    const status = await deadline(client.getAuthStatus(), attemptTimeout({ ...options, deadlineAt }, 20_000));
+    if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+    phase = 'start';
+    session = await deadline(client.createSession({
+      availableTools: [],
+      onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
+    }), attemptTimeout({ ...options, deadlineAt }, 20_000));
+
+    const initialPrompt = buildDraftPrompt(context);
+    let prompt = initialPrompt;
+    let correctionUsed = false;
+    let transientRetries = 0;
+    for (let attempt = 0; attempt < maxDraftAttempts; attempt += 1) {
+      attempts = attempt + 1;
+      const preferredTimeout = correctionUsed ? correctionTimeoutMs : firstTurnTimeoutMs;
+      const timeout = attemptTimeout({ ...options, deadlineAt }, preferredTimeout);
+      try {
+        phase = 'send';
+        const reply = await deadline(session.sendAndWait({ prompt }, timeout), timeout);
+        checkDraftDeadline(deadlineAt, now);
+        response = reply?.data?.content ?? '';
+        phase = 'validate';
+        const parsed = parseDraftResponse(response, allowedLabels, frontendInput);
+        if (parsed.ok) return parsed.draft;
+        if (correctionUsed) {
+          if (parsed.problem === 'VISUAL_EVIDENCE_INVALID') throw visualFailure(parsed.problems);
+          throw new DraftResponseError(parsed.problem, { phase, attempts, response });
+        }
+        correctionUsed = true;
+        prompt = `${baseCorrectionPrompt}\n\n${visualCorrectionPrompt}`;
+      } catch (error) {
+        if (error instanceof ApiFailure && error.code === 'VISUAL_EVIDENCE_INVALID') throw error;
+        if (error instanceof DraftResponseError || error instanceof DraftExecutionError) throw error;
+        const category = classifyDraftFailure(error);
+        if (shouldRetryDraftFailure(category) && category === 'network'
+          && transientRetries < maxTransientRetries && attempt + 1 < maxDraftAttempts) {
+          transientRetries += 1;
+          const sleep = options.sleep ?? ((milliseconds: number) => new Promise<void>((resolve) => {
+            setTimeout(resolve, milliseconds);
+          }));
+          const remaining = deadlineAt - now();
+          const delay = Math.min(retryBackoffMs, Math.max(0, remaining - 1));
+          if (delay <= 0) throw new DraftExecutionError('timeout');
+          await sleep(delay);
+          continue;
+        }
+        throw new DraftExecutionError(category, {
+          phase, attempts, source: error, ...(response !== undefined && { response }),
+        });
+      }
+    }
+    throw new DraftExecutionError('unknown');
+  } catch (error) {
+    if (error instanceof ApiFailure && error.code === 'VISUAL_EVIDENCE_INVALID') throw error;
+    if (error instanceof DraftResponseError) throw error;
+    if (error instanceof DraftExecutionError) {
+      const failedResponse = error.diagnostics.response ?? response;
+      throw new DraftExecutionError(error.category, {
+        ...error.diagnostics,
+        phase: error.diagnostics.phase ?? phase,
+        attempts: error.diagnostics.attempts ?? attempts,
+        source: error.diagnostics.source ?? error,
+        ...(failedResponse !== undefined && { response: failedResponse }),
+      });
+    }
+    throw new DraftExecutionError(classifyDraftFailure(error), {
+      phase, attempts, source: error, ...(response !== undefined && { response }),
+    });
   } finally {
-    await session.disconnect().catch(() => {});
+    await session?.disconnect().catch(() => {});
   }
 }
 
 export type WorkItemDrafter = (token: string, context: DraftContext) => Promise<ApiDto<'draftedIssue'>>;
 
-export const draftWorkItemWithSdk: WorkItemDrafter = (token, context) =>
-  withCopilotRuntime(
-    token,
-    createSdk as unknown as (options: Parameters<typeof createSdk>[0]) => Promise<OfflineDraftClient>,
-    (client) => draftWorkItemWithClient(client, context),
-    draftTimeoutMs,
-  );
+const sdkFactory = createSdk as unknown as RuntimeFactory<OfflineDraftClient>;
 
-function parseVisualProblems(reply: string, requireVisualEvidence: boolean):
-  VisualEvidenceProblem[] {
-  const candidate = extractJsonCandidate(reply);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(candidate);
-  } catch {
-    return [];
-  }
-  if (!Value.Check(rawDraftSchema, parsed)) return [];
-  const draft = {
-    title: parsed.title,
-    body: parsed.body,
-    labels: (parsed.labels ?? []).filter((label): label is string => typeof label === 'string'),
+export function createSdkWorkItemDrafter(
+  create: RuntimeFactory<OfflineDraftClient> = sdkFactory,
+  limits: { timeoutMs?: number; startTimeoutMs?: number } = {},
+): WorkItemDrafter {
+  return async (token, context) => {
+    const timeoutMs = limits.timeoutMs ?? draftTimeoutMs;
+    const cleanupReserveMs = Math.min(5_000, Math.max(1, Math.floor(timeoutMs / 10)));
+    const deadlineAt = Date.now() + timeoutMs - cleanupReserveMs;
+    try {
+      return await withCopilotRuntime(
+        token,
+        create,
+        (client) => draftWorkItemWithClient(client, context, { deadlineAt }),
+        timeoutMs,
+        limits.startTimeoutMs ?? 20_000,
+        true,
+      );
+    } catch (error) {
+      if (error instanceof DraftExecutionError || error instanceof DraftResponseError || error instanceof ApiFailure) throw error;
+      throw new DraftExecutionError(classifyDraftFailure(error), { phase: 'start', attempts: 0, source: error });
+    }
   };
-  return visualEvidenceProblems(draft, requireVisualEvidence);
 }
+
+export const draftWorkItemWithSdk = createSdkWorkItemDrafter();
 
 export function createWorkItemDrafter(deps: {
   copilotAccounts(requester: Requester): ApiDto<'copilotAccounts'>;
@@ -248,10 +422,10 @@ export function createWorkItemDrafter(deps: {
       ?? accounts.items.find((item) => item.state === 'connected' && item.host === 'github.com')?.id
       ?? null;
     if (!accountId) throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
-    const token = await deps.readCopilotToken(accountId, requester);
     if (active >= maxConcurrentDrafts) throw new ApiFailure('RATE_LIMITED', 5);
     active += 1;
     try {
+      const token = await deps.readCopilotToken(accountId, requester);
       const draft = await runDraft(token, context);
       const frontendInput = classifyFrontendWorkItem({
         labels: context.input.labels ?? [],
@@ -263,7 +437,7 @@ export function createWorkItemDrafter(deps: {
       if (problems.length > 0) throw visualFailure(problems);
       return draft;
     } catch (error) {
-      throw error instanceof ApiFailure ? error : new ApiFailure('PROVIDER_ERROR');
+      throw draftExecutionError(error);
     } finally {
       active -= 1;
     }

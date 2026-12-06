@@ -88,6 +88,32 @@ export function createRunCommands(deps: {
     if (run.state === 'needs_recovery' || parked(run)) store.resume(run.id);
   }
 
+  function retryConflicts(run: RunRecord, guidance?: string): void {
+    const stage = store.conflictStage(run.id);
+    const pull = run.pull;
+    if (!stage || !pull) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const resolver = store.activeSession(run.id, 'resolver', null);
+    if (resolver) throw new ApiFailure('PIECE_BUSY');
+    const unresolved = effects.unsettled(run.id).some(({ subject, state }) =>
+      subject.startsWith('mention:resolve-conflicts:') && (state === 'in_flight' || state === 'uncertain'));
+    if (unresolved) throw new ApiFailure('ACTION_UNAVAILABLE');
+    for (const effect of effects.unsettled(run.id)) {
+      if (effect.subject.startsWith('mention:resolve-conflicts:') && effect.state === 'failed') {
+        effects.release(effect.id);
+      }
+    }
+    const trimmed = guidance?.trim() || null;
+    const attempt = store.addConflictAttempt({
+      runId: run.id, trigger: 'owner', guidance: trimmed, mergerModel: run.merger.model,
+      expectedBaseSha: stage.expectedBaseSha, expectedHeadSha: stage.expectedHeadSha,
+    });
+    store.resetConflictStage(run.id, stage.expectedHeadSha, false);
+    store.updateConflictStage(run.id, { attempts: 0 });
+    store.transition(run.id, ['needs_attention'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
+    store.addActivity(run.id, 'note',
+      `Conflict resolution retry ${attempt.attempt} requested${trimmed ? ' with owner guidance' : ''}`);
+  }
+
   function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], guidance?: string): void {
     const trimmed = guidance?.trim();
     const retryGuidance = trimmed ? trimmed : null;
@@ -165,7 +191,15 @@ export function createRunCommands(deps: {
       return command(requester, runId, 'action', input, (run) => {
         const pieces = store.pieces(runId);
         if (!('pieceId' in input)) {
-          const actions = runActions({ run, revisions: store.revisions(runId), pieces });
+          const actions = runActions({
+            run, revisions: store.revisions(runId), pieces,
+            resolverActive: store.activeSession(runId, 'resolver', null) !== undefined,
+          });
+          if (input.action === 'retry_conflicts') {
+            ensure(actions.retryConflicts);
+            retryConflicts(run, 'guidance' in input ? input.guidance : undefined);
+            return;
+          }
           if (input.action === 'recheck') {
             ensure(actions.recheck);
             recheck(run, pieces);
