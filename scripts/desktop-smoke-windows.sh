@@ -389,12 +389,31 @@ probe_webview() {
   local debug_port=$1 mode=$2
   node - "$debug_port" "$mode" <<'NODE'
 const WebSocket = require('ws');
+const { execFileSync } = require('node:child_process');
 const [debugPort, mode] = process.argv.slice(2);
 const deadline = setTimeout(() => {
   process.exitCode = 1;
 }, 12000);
 (async () => {
-  const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
+  let targets;
+  for (const host of ['127.0.0.1', 'localhost']) {
+    try {
+      targets = JSON.parse(execFileSync(
+        'curl.exe',
+        ['--noproxy', '*', '--fail', '--silent', '--show-error',
+          `http://${host}:${debugPort}/json/list`],
+        { encoding: 'utf8' },
+      ));
+      break;
+    } catch {
+      targets = undefined;
+    }
+  }
+  if (!Array.isArray(targets)) {
+    console.error('WebView target discovery failed.');
+    process.exitCode = 1;
+    return;
+  }
   const target = targets.find((item) => (
     item?.type === 'page'
     && /^http:\/\/127\.0\.0\.1:[1-9][0-9]*\//.test(item?.url ?? '')
