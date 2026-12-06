@@ -174,6 +174,29 @@ it('force-stops a runtime factory that resolves after the absolute deadline', as
   expect(read).not.toHaveBeenCalled();
 });
 
+it('force-stops a runtime factory that resolves after cancellation', async () => {
+  const pending = Promise.withResolvers<typeof runtime>();
+  const delayedCreate = vi.fn(async () => pending.promise);
+  const read = vi.fn(async () => 'not-read');
+  const controller = new AbortController();
+  const running = withCopilotRuntime('ghu_fixture', delayedCreate, read, 10_000, 10_000, controller.signal);
+  const failure = expect(running).rejects.toMatchObject({ name: 'AbortError' });
+  controller.abort();
+  await failure;
+  pending.resolve(runtime);
+  await vi.waitFor(() => expect(runtime.forceStop).toHaveBeenCalledOnce());
+  expect(runtime.start).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('does not create a runtime for an already cancelled request', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await expect(withCopilotRuntime('ghu_fixture', create, vi.fn(), 10_000, 10_000, controller.signal))
+    .rejects.toMatchObject({ name: 'AbortError' });
+  expect(create).not.toHaveBeenCalled();
+});
+
 it('does not start a runtime factory that wins the timer race at the absolute deadline', async () => {
   vi.useFakeTimers();
   const delayedCreate = vi.fn(async () => {
