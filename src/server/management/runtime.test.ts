@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openCredentialVault } from '../identity/credentials.js';
+import { createRegistry } from '../identity/github-hosts.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { ManagementVaultError, openManagementRuntime } from './runtime.js';
@@ -43,6 +44,44 @@ it('propagates hosted key/vault errors directly and wraps native loadVaultKey fa
   writeFileSync(join(root, 'management-vault.key'), Buffer.alloc(32, 1));
   openCredentialVault(join(root, 'credentials.sqlite'), Buffer.alloc(32, 2)).close();
   expect(() => openManagementRuntime(db, root, { publicOrigin })).toThrow();
+
+  // Native loadVaultKey mismatch against existing vault wraps in ManagementVaultError
+  expect(() => openManagementRuntime(db, root, {
+    publicOrigin,
+    loadVaultKey: () => Buffer.alloc(32, 1),
+  })).toThrow(ManagementVaultError);
+});
+
+it('resolves Copilot tokens for skill generation through the configured identity service', async () => {
+  const { root, db } = workspace();
+  const runtime = openManagementRuntime(db, root, {
+    publicOrigin: 'https://factory.example',
+    githubClientId: 'client-1',
+    inspectCopilot: async () => ({ models: [], quota: null, credits: null }),
+  });
+  try {
+    db.exec(`
+      INSERT INTO users VALUES ('owner');
+      INSERT INTO identities (id,user_id,provider,issuer,subject)
+        VALUES ('owner-id','owner','github','github.com','42');
+    `);
+    await expect(runtime.generateSkill!({ id: 'owner' }, 'Help review PRs.'))
+      .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+
+    const binding = createRegistry([{
+      hostname: 'github.com', label: 'GitHub', deviceClientId: 'client-1', copilotEnabled: true,
+    }]).registration('github.com', 'copilot').binding;
+    db.prepare(`
+      INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+      VALUES ('copilot-grant','owner','owner-id','github.com','copilot',?,'missing-vault-ref')
+    `).run(binding);
+    db.exec("INSERT INTO copilot_defaults (user_id,account_id) VALUES ('owner','copilot-grant')");
+
+    await expect(runtime.generateSkill!({ id: 'owner' }, 'Help review PRs.'))
+      .rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+  } finally {
+    await runtime.close();
+  }
 });
 
 it('forwards fetch calls without an explicit signal and handles syncConnection errors safely', async () => {

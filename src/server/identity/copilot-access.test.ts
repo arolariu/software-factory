@@ -203,6 +203,19 @@ it('does not create a runtime for an already cancelled request', async () => {
   expect(create).not.toHaveBeenCalled();
 });
 
+it('handles a signal aborted synchronously during runtime startup without unhandled rejections', async () => {
+  const controller = new AbortController();
+  const read = vi.fn(async () => 'unused');
+  runtime.start.mockImplementationOnce(() => {
+    controller.abort(new DOMException('Aborted during start', 'AbortError'));
+    return Promise.reject(new Error('late startup failure'));
+  });
+  await expect(withCopilotRuntime('ghu_fixture', create, read, 10_000, 10_000, controller.signal))
+    .rejects.toMatchObject({ name: 'AbortError' });
+  expect(read).not.toHaveBeenCalled();
+  expect(runtime.forceStop).toHaveBeenCalledOnce();
+});
+
 it('does not start a runtime factory that wins the timer race at the absolute deadline', async () => {
   vi.useFakeTimers();
   const delayedCreate = vi.fn(async () => {

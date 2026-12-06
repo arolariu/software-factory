@@ -1269,6 +1269,321 @@ it('leaves the draft for the owner once every piece is ready', async () => {
   expect(other.current().state).toBe('ready_for_review');
 });
 
+it('handles API remediation follow-up edge cases: missing row, closed pull, unchanged head, and empty compare', async () => {
+  // 1. Missing active implementer row fails remediation cleanly
+  const missingRow = fixture();
+  await missingRow.implemented();
+  await missingRow.reviewed(approved);
+  const reviewHead = missingRow.head();
+  missingRow.store.updateRound(missingRow.run.id, 'a', 1, {
+    state: 'followed_up', apiReviewStatus: 'completed', apiReviewHeadSha: reviewHead,
+    apiReviewProviderRef: 'RR_missing', apiReviewFindingCount: 1, verdict: changes,
+  });
+  missingRow.store.updatePiece(missingRow.run.id, 'a', { state: 'revising' });
+  await missingRow.tick();
+  expect(missingRow.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+  expect(missingRow.rounds()[0]?.state).toBe('failed');
+  expect(missingRow.notes()[0]?.[0]).toBe('Copilot remediation: failed; retry review.');
+
+  // 2. Pull closes mid-remediation after watchPull read it open
+  const closedMid = fixture();
+  await closedMid.implemented();
+  await closedMid.reviewed(approved);
+  const head2 = closedMid.head();
+  const subject2 = 'mention:fix:a:1';
+  closedMid.store.updateRound(closedMid.run.id, 'a', 1, {
+    state: 'followed_up', apiReviewStatus: 'completed', apiReviewHeadSha: head2,
+    apiReviewProviderRef: 'RR_closed', apiReviewFindingCount: 1, verdict: changes,
+  });
+  closedMid.store.updatePiece(closedMid.run.id, 'a', { state: 'revising' });
+  closedMid.store.addSession({
+    runId: closedMid.run.id, pieceId: 'a', role: 'implementer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: head2, pendingTurnId: subject2,
+  });
+  closedMid.clock.now += 1_000;
+  const taskClosed = closedMid.ports.copilot.newTask(43, 'in_progress');
+  await closedMid.tick();
+  closedMid.clock.now += 1_000;
+  closedMid.ports.copilot.task(taskClosed, 'completed');
+  const readPull2 = closedMid.ports.github.pull;
+  let pullCalls2 = 0;
+  vi.spyOn(closedMid.ports.github, 'pull').mockImplementation(async (num) => {
+    const result = await readPull2(num);
+    return ++pullCalls2 === 1 ? result : result && { ...result, state: 'closed' };
+  });
+  await closedMid.tick();
+  expect(closedMid.piece()).toMatchObject({ state: 'revising', blocker: null });
+
+  // 3. Remediation ends with unchanged headSha -> fails remediation
+  const unchanged = fixture();
+  await unchanged.implemented();
+  await unchanged.reviewed(approved);
+  const head3 = unchanged.head();
+  unchanged.store.updateRound(unchanged.run.id, 'a', 1, {
+    state: 'followed_up', apiReviewStatus: 'completed', apiReviewHeadSha: head3,
+    apiReviewProviderRef: 'RR_same', apiReviewFindingCount: 1, verdict: changes,
+  });
+  unchanged.store.updatePiece(unchanged.run.id, 'a', { state: 'revising' });
+  unchanged.store.addSession({
+    runId: unchanged.run.id, pieceId: 'a', role: 'implementer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: head3, pendingTurnId: 'mention:fix:a:1',
+  });
+  unchanged.clock.now += 1_000;
+  const taskSame = unchanged.ports.copilot.newTask(43, 'in_progress');
+  await unchanged.tick();
+  unchanged.clock.now += 1_000;
+  unchanged.ports.copilot.task(taskSame, 'completed');
+  await unchanged.tick();
+  expect(unchanged.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+  expect(unchanged.rounds()[0]?.state).toBe('failed');
+
+  // 4. Remediation ends with moved headSha but empty complete compare -> fails remediation
+  const emptyDiff = fixture();
+  await emptyDiff.implemented();
+  await emptyDiff.reviewed(approved);
+  const head4 = emptyDiff.head();
+  emptyDiff.store.updateRound(emptyDiff.run.id, 'a', 1, {
+    state: 'followed_up', apiReviewStatus: 'completed', apiReviewHeadSha: head4,
+    apiReviewProviderRef: 'RR_empty', apiReviewFindingCount: 1, verdict: changes,
+  });
+  emptyDiff.store.updatePiece(emptyDiff.run.id, 'a', { state: 'revising' });
+  emptyDiff.store.addSession({
+    runId: emptyDiff.run.id, pieceId: 'a', role: 'implementer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: head4, pendingTurnId: 'mention:fix:a:1',
+  });
+  emptyDiff.clock.now += 1_000;
+  const taskEmpty = emptyDiff.ports.copilot.newTask(43, 'in_progress');
+  await emptyDiff.tick();
+  emptyDiff.clock.now += 1_000;
+  emptyDiff.ports.copilot.commit(43, { 'src/a.ts': 'export const a = 9;' });
+  emptyDiff.ports.copilot.task(taskEmpty, 'completed');
+  vi.spyOn(emptyDiff.ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: true });
+  await emptyDiff.tick();
+  expect(emptyDiff.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+  expect(emptyDiff.rounds()[0]?.state).toBe('failed');
+});
+
+it('handles API fix comment-limit retirement, stale head during write, and refused comment', async () => {
+  // 1. Oversized feedback with an active implementer row retires the row and blocks
+  const oversized = fixture();
+  await oversized.implemented();
+  await oversized.reviewed(approved);
+  oversized.store.addSession({
+    runId: oversized.run.id, pieceId: 'a', role: 'implementer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: oversized.head(), pendingTurnId: 'old-turn',
+  });
+  vi.mocked(oversized.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+    oversized.ports.state.copilotReviews.push({
+      pullNumber, headSha: oversized.head(), providerRef: 'RR_huge', state: 'completed', findings: [],
+      feedback: Array.from({ length: 40 }, (_, i) => ({ source: 'pull_comment' as const, body: `item-${i}-${'x'.repeat(2_000)}` })),
+    });
+    return { status: 'pending', providerRef: 'RR_huge' };
+  });
+  await oversized.tick();
+  expect(oversized.row('implementer')).toBeUndefined();
+  expect(oversized.piece()).toMatchObject({ blocker: 'reviewer_failed' });
+  expect(oversized.notes()[0]?.[0]).toBe('Copilot API review: feedback exceeds the comment limit; retry review.');
+
+  // 2. Pull head changes right before mention canWrite check -> discards round
+  const stale = fixture();
+  await stale.implemented();
+  await stale.reviewed(approved);
+  vi.mocked(stale.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+    stale.ports.state.copilotReviews.push({
+      pullNumber, headSha: stale.head(), providerRef: 'RR_stale_write', state: 'completed', findings: [],
+      feedback: [{ source: 'review_body', body: 'Fix this.' }],
+    });
+    return { status: 'pending', providerRef: 'RR_stale_write' };
+  });
+  const readPull = stale.ports.github.pull;
+  let pullReads = 0;
+  vi.spyOn(stale.ports.github, 'pull').mockImplementation(async (num) => {
+    const result = await readPull(num);
+    if (++pullReads === 3) {
+      stale.ports.copilot.commit(43, { 'src/a.ts': 'export const a = 11;' });
+      return readPull(num);
+    }
+    return result;
+  });
+  await stale.tick();
+  expect(stale.rounds()[0]?.state).toBe('discarded');
+
+  // 3. Refused createComment during requestApiFix blocks with remediation failed
+  const refusedFix = fixture();
+  await refusedFix.implemented();
+  await refusedFix.reviewed(approved);
+  vi.mocked(refusedFix.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+    refusedFix.ports.state.copilotReviews.push({
+      pullNumber, headSha: refusedFix.head(), providerRef: 'RR_refused', state: 'completed', findings: [],
+      feedback: [{ source: 'review_body', body: 'Fix this.' }],
+    });
+    return { status: 'pending', providerRef: 'RR_refused' };
+  });
+  refusedFix.ports.fault('github.createComment', 'refuse', 'ACCESS_DENIED');
+  await refusedFix.tick();
+  expect(refusedFix.piece()).toMatchObject({ blocker: 'reviewer_failed', checksWaitStartedAt: null });
+  expect(refusedFix.rounds()[0]?.state).toBe('failed');
+  expect(refusedFix.notes()[0]?.[0]).toBe('Copilot remediation: failed; retry review.');
+});
+
+it('handles API review observation timeouts, retry responses, stale refs, closed pulls, disappeared feedback, and round-limit races', async () => {
+  // 1. RATE_LIMITED thrown by observeCopilotReview after clock crosses timeout -> TIMEOUT skip
+  const rateTimeout = fixture();
+  await rateTimeout.implemented();
+  await rateTimeout.reviewed(approved);
+  vi.spyOn(rateTimeout.ports.github, 'observeCopilotReview').mockImplementationOnce(async () => {
+    rateTimeout.clock.now += copilotReviewWaitMs;
+    throw new ApiFailure('RATE_LIMITED', 30);
+  });
+  await rateTimeout.tick();
+  expect(rateTimeout.rounds()[0]).toMatchObject({ apiReviewStatus: 'skipped', apiReviewReason: 'TIMEOUT' });
+
+  // 2. observeCopilotReview returns pending after clock crosses timeout -> TIMEOUT skip
+  const pendingTimeout = fixture();
+  await pendingTimeout.implemented();
+  await pendingTimeout.reviewed(approved);
+  vi.spyOn(pendingTimeout.ports.github, 'observeCopilotReview').mockImplementationOnce(async ({ headSha }) => {
+    pendingTimeout.clock.now += copilotReviewWaitMs;
+    return { status: 'pending', headSha, providerRef: 'RR_late' };
+  });
+  await pendingTimeout.tick();
+  expect(pendingTimeout.rounds()[0]).toMatchObject({ apiReviewStatus: 'skipped', apiReviewReason: 'TIMEOUT' });
+
+  // 3. observeCopilotReview returns status: 'retry' with explicit and default retryAfter
+  const retryObs = fixture();
+  await retryObs.implemented();
+  await retryObs.reviewed(approved);
+  vi.spyOn(retryObs.ports.github, 'observeCopilotReview')
+    .mockResolvedValueOnce({ status: 'retry', reason: 'RATE_LIMITED', retryAfter: 25 })
+    .mockResolvedValueOnce({ status: 'retry', reason: 'RATE_LIMITED' });
+  await retryObs.tick();
+  expect(retryObs.current().nextPollAt).toBe(retryObs.clock.now + 25_000);
+  retryObs.clock.now += 25_000;
+  await retryObs.tick();
+  expect(retryObs.current().nextPollAt).toBe(retryObs.clock.now + 60_000);
+
+  // 4. Completed observation with mismatched headSha or closed livePull is ignored
+  const mismatch = fixture();
+  await mismatch.implemented();
+  await mismatch.reviewed(approved);
+  vi.spyOn(mismatch.ports.github, 'observeCopilotReview').mockResolvedValueOnce({
+    status: 'completed', headSha: 'other-head', providerRef: 'RR_other', findings: [], feedback: [],
+  });
+  await mismatch.tick();
+  expect(mismatch.rounds()[0]?.apiReviewStatus).toBe('pending');
+
+  const closedLive = fixture();
+  await closedLive.implemented();
+  await closedLive.reviewed(approved);
+  const readPullClosed = closedLive.ports.github.pull;
+  let closedReads = 0;
+  vi.spyOn(closedLive.ports.github, 'pull').mockImplementation(async (num) => {
+    const result = await readPullClosed(num);
+    return ++closedReads === 1 ? result : result && { ...result, state: 'closed' };
+  });
+  await closedLive.tick();
+  expect(closedLive.rounds()[0]?.apiReviewStatus).toBe('pending');
+
+  // 5. Previously completed API review whose feedback disappears -> UNAVAILABLE blocker
+  const disappeared = fixture();
+  await disappeared.implemented();
+  await disappeared.reviewed(approved);
+  const dHead = disappeared.head();
+  disappeared.store.updateRound(disappeared.run.id, 'a', 1, {
+    apiReviewStatus: 'completed', apiReviewHeadSha: dHead, apiReviewProviderRef: 'RR_gone',
+    apiReviewFindingCount: 2, apiReviewRequestedAt: disappeared.clock.now,
+  });
+  vi.mocked(disappeared.ports.github.requestCopilotReview).mockResolvedValueOnce({
+    status: 'already_pending', providerRef: 'pending',
+  });
+  vi.spyOn(disappeared.ports.github, 'observeCopilotReview').mockResolvedValueOnce({
+    status: 'completed', headSha: dHead, providerRef: 'RR_gone', findings: [], feedback: [],
+  });
+  await disappeared.tick();
+  expect(disappeared.piece()).toMatchObject({ blocker: 'reviewer_failed' });
+  expect(disappeared.notes()[0]?.[0]).toBe('Copilot API review: feedback unavailable (UNAVAILABLE); retry review.');
+
+  // 6. Round limit exhausted: live pull closed or head moved after readChecks
+  for (const mode of ['closed', 'moved'] as const) {
+    const limitCase = fixture();
+    await limitCase.implemented();
+    await limitCase.reviewed(approved);
+    limitCase.store.updatePiece(limitCase.run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
+    vi.mocked(limitCase.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+      limitCase.ports.state.copilotReviews.push({
+        pullNumber, headSha: limitCase.head(), providerRef: `RR_lim_${mode}`, state: 'completed', findings,
+      });
+      return { status: 'pending', providerRef: `RR_lim_${mode}` };
+    });
+    const origPull = limitCase.ports.github.pull;
+    let reads = 0;
+    vi.spyOn(limitCase.ports.github, 'pull').mockImplementation(async (num) => {
+      const result = await origPull(num);
+      if (++reads === 3) {
+        if (mode === 'closed') return result && { ...result, state: 'closed' };
+        limitCase.ports.copilot.commit(43, { 'src/a.ts': 'export const a = 12;' });
+        return origPull(num);
+      }
+      return result;
+    });
+    await limitCase.tick();
+    expect(limitCase.rounds()[0]?.state).toBe(mode === 'closed' ? 'posted' : 'discarded');
+  }
+});
+
+it('handles legacy completed API review rounds with null apiReviewFindingCount safely', async () => {
+  // 1. In followImplementer: followed_up round with completed + null finding count is not treated as remediation
+  const follow = fixture();
+  await follow.implemented();
+  await follow.reviewed(approved);
+  const fHead = follow.head();
+  follow.store.updateRound(follow.run.id, 'a', 1, {
+    state: 'followed_up', apiReviewStatus: 'completed', apiReviewHeadSha: fHead,
+    apiReviewProviderRef: 'RR_null_1', apiReviewFindingCount: null,
+  });
+  follow.store.updatePiece(follow.run.id, 'a', { state: 'revising' });
+  follow.store.addSession({
+    runId: follow.run.id, pieceId: 'a', role: 'implementer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: fHead, pendingTurnId: 'mention:fix:a:1',
+  });
+  follow.clock.now += 1_000;
+  const taskId = follow.ports.copilot.newTask(43, 'in_progress');
+  await follow.tick();
+  follow.clock.now += 1_000;
+  follow.ports.copilot.commit(43, { 'src/a.ts': 'export const a = 15;' });
+  follow.ports.copilot.task(taskId, 'completed');
+  await follow.tick();
+  expect(follow.piece()).toMatchObject({ state: 'in_review', blocker: null });
+
+  // 2. In review + fallbackApiReview: completed + null finding count with skipped/empty/round-limit observations
+  for (const mode of ['skipped', 'empty', 'limit'] as const) {
+    const f = fixture();
+    await f.implemented();
+    await f.reviewed(approved);
+    const h = f.head();
+    if (mode === 'limit') f.store.updatePiece(f.run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
+    f.store.updateRound(f.run.id, 'a', 1, {
+      apiReviewStatus: 'completed', apiReviewHeadSha: h, apiReviewProviderRef: `RR_null_${mode}`,
+      apiReviewFindingCount: null, apiReviewRequestedAt: f.clock.now,
+    });
+    vi.mocked(f.ports.github.requestCopilotReview).mockResolvedValueOnce({
+      status: 'already_pending', providerRef: 'pending',
+    });
+    vi.spyOn(f.ports.github, 'observeCopilotReview').mockResolvedValueOnce(
+      mode === 'skipped'
+        ? { status: 'skipped', reason: 'PROVIDER_ERROR' }
+        : mode === 'empty'
+          ? { status: 'completed', headSha: h, providerRef: `RR_null_${mode}`, findings: [], feedback: [] }
+          : {
+              status: 'completed', headSha: h, providerRef: `RR_null_${mode}`, findings: [],
+              feedback: [{ source: 'review_body', body: 'One item.' }],
+            },
+    );
+    await f.tick();
+    expect(f.piece()).toMatchObject({ state: 'ready', openFindings: 0 });
+  }
+});
+
 it('records the conflict-stage skip when the pieces are ready', async () => {
   const { ports, store, run, tick, current, notes } = fixture();
   for (const id of ['a', 'b']) store.updatePiece(run.id, id, { state: 'ready', openFindings: 0 });

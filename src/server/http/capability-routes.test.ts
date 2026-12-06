@@ -223,6 +223,24 @@ it('returns generation problems without persisting or leaking provider text', as
   expect((await get(skills, 'owner')).json().items.every(({ name }: { name: string }) => name !== 'generated-skill')).toBe(true);
 });
 
+it('returns CAPABILITY_UNAVAILABLE when skill generation is not configured', async () => {
+  const unconfigured = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
+  const stores = createCapabilityStores({ db, vault, release: 'rev-1', transport: (request) => transport(request) });
+  registerCapabilityRoutes(unconfigured, stores, guard);
+  try {
+    const response = await unconfigured.inject({
+      method: 'POST',
+      url: `${skills}/generate`,
+      payload: { description: 'Help review TypeScript pull requests.' },
+      headers: { 'x-test-user': 'owner', 'x-test-csrf': 'ok' },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().code).toBe('CAPABILITY_UNAVAILABLE');
+  } finally {
+    await unconfigured.close();
+  }
+});
+
 it('serves the skill and MCP server stores to the owner only, with no-store on every response', async () => {
   const list = await get(skills, 'owner');
   expect(list.statusCode).toBe(200);

@@ -97,6 +97,18 @@ it('stores the effective implementer fallback for historical conflict attempts',
   expect(attempt.mergerModel).toBe('historical-implementer');
 });
 
+it('rejects conflict attempts for missing runs and ignores updates to missing attempts', () => {
+  const { store } = fixture();
+  expect(() => store.addConflictAttempt({
+    runId: 'missing-run', trigger: 'owner', guidance: null, mergerModel: 'gpt-5',
+    expectedBaseSha: null, expectedHeadSha: 'head-1',
+  })).toThrow('CONFLICT_ATTEMPT_RUN_MISSING');
+
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  store.updateConflictAttempt(runId, 99, { state: 'running', observedModel: 'provider-model' });
+  expect(store.conflictAttempts(runId)).toEqual([]);
+});
+
 it('persists idempotent cost checkpoints and rejects stale or mismatched observations', () => {
   const { store, clock } = fixture();
   const runId = store.createRun(newRun());
