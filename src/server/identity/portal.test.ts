@@ -710,6 +710,26 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     });
     expect(issuePosts).toBe(1);
 
+    const emptyFrontend = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Add settings toggle', labels: ['ui'], body: '## Before and after\nEvidence' },
+    });
+    expect(emptyFrontend.statusCode).toBe(422);
+    expect(emptyFrontend.json()).toMatchObject({
+      code: 'VISUAL_EVIDENCE_INVALID', fields: [{ field: 'body', code: 'TOO_FEW_IMAGES' }],
+    });
+    expect(issuePosts).toBe(1);
+    const validFrontend = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: {
+        title: 'Add settings toggle', labels: ['ui'],
+        body: '## Before and after\n![Before: previous settings](BEFORE_SCREENSHOT_URL)\nCapture the prior screen.\n' +
+          '![After: updated settings](AFTER_SCREENSHOT_URL)\nCapture the new screen.',
+      },
+    });
+    expect(validFrontend.statusCode).toBe(201);
+    expect(issuePosts).toBe(2);
+
     // Rate-limited GitHub response maps to 429 RATE_LIMITED with Retry-After.
     transport.mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '12' } }));
     const limited = await server.inject({

@@ -236,7 +236,7 @@ The same validation owns the visual-evidence format for work that is classified 
 ![After: describe the expected implemented UI state](AFTER_SCREENSHOT_URL)
 ```
 
-The placeholders include descriptive alt text and capture instructions. For wholly new UI, Before captures the prior empty state or absence of the control, not an imagined old implementation. At draft and manual **Create** time the placeholders are valid; implementation must replace them with real attached images before the later pull-request readiness gate. A label or behavior change is classified again when the owner publishes. Non-frontend work does not need the section.
+The placeholders include descriptive alt text and capture instructions. Generate and Enhance both use this format; an invalid response gets a correction turn. For wholly new UI, Before captures the prior empty state or absence of the control, not an imagined old implementation. At draft and manual **Create** time the placeholders are valid; implementation must replace them with real attached images before the later pull-request readiness gate. A label or behavior change is classified again when the owner publishes. Non-frontend work does not need the section. The [proposed visual-evidence decision](../../plans/issue-77/adr.md) specifies the section boundaries and validation modes.
 
 A valid proposal becomes a version authored by `session` after neutralization: every `@` is broken, and `<!--` and `&` references are escaped, as PR #22 does. The owner's saves become versions authored by `owner`, kept as typed.
 

@@ -141,6 +141,25 @@ it('rejects an uncorrected frontend draft with the precise visual evidence probl
   expect(sendAndWait.mock.calls[1]?.[0].prompt).toContain('BEFORE_SCREENSHOT_URL for Before');
 });
 
+it('corrects an enhanced frontend draft before returning it', async () => {
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
+    .mockResolvedValueOnce({ data: { content: JSON.stringify({ title: 'Improve settings', body: '## Summary\nUpdate settings.', labels: [] }) } })
+    .mockResolvedValueOnce({ data: { content: JSON.stringify({ title: 'Improve settings', body: validFrontendBody, labels: ['frontend'] }) } });
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token', login: 'owner' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
+  };
+  const result = await draftWorkItemWithClient(client, {
+    ...baseContext, input: { title: 'Improve settings', body: 'Add a toggle.', labels: ['frontend'] },
+  });
+  expect(result.body).toBe(validFrontendBody);
+  expect(sendAndWait).toHaveBeenCalledTimes(2);
+  expect(sendAndWait.mock.calls[1]?.[0].prompt).toContain('BEFORE_SCREENSHOT_URL for Before');
+});
+
 it('validates entity-only visual text before neutralization', () => {
   const invalid = JSON.stringify({
     title: 'Add dark mode',

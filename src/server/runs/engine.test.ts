@@ -942,6 +942,25 @@ it('rechecks a ready piece when a frontend label is added and removed', async ()
   expect(store.run(run.id)?.state).toBe('ready_for_review');
 });
 
+it('rechecks a ready piece when a UI file is added and removed', async () => {
+  const { store, ports, engine, run } = fixture();
+  work(store, run.id, ['ready', 'ready']);
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043',
+    url: 'https://github.com/org/repo/issues/43', labels: [] });
+  const { pullNumber } = ports.copilot.openPull({ closes: 43, files: { 'src/server/example.ts': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43',
+    prNumber: pullNumber, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+  pull.files.push({ path: 'src/web/View.svelte', previousPath: null });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.files = pull.files.filter(({ path }) => path !== 'src/web/View.svelte');
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+});
+
 it('blocks merge on a newly added frontend label and automatically rechecks corrected evidence', async () => {
   const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
   store.transition(factory.id, ['planning'], 'stopped');

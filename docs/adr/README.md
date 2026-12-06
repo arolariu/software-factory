@@ -35,6 +35,9 @@ How decisions are recorded: [ADR 0000](0000-record-decisions-as-adrs-and-diagram
 | [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Exact SDK, Copilot runtime and protocol versions, each moved by one tested pull request | proposed, 2026-11-29 | Details 0010 rule 9; changes 0017's MCP handshake | Spikes F1 and G-2 |
 | [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Owner-initiated in-portal pull request merge | accepted, 2026-12-03 | Amends 0011 rule 7 and 0012 rules 17 & 22 | — |
 
+The [issue 77 visual-evidence decision](../plans/issue-77/adr.md) is proposed:
+it amends 0014, 0018 and 0023 with draft placeholders and real PR completion evidence.
+
 ## Reserved numbers
 
 Each row holds the decision already settled by the owner or the default the owner accepted on 29 November 2026. The ADR records it and fills in the rest. Numbers 0012–0024 were written in Waves 2 and 3 and are listed under Records.

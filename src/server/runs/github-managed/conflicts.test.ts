@@ -79,6 +79,23 @@ it('skips a clean pull request and reaches merge without changing its head', asy
     .toContain('Conflict resolution skipped: no merge conflicts');
 });
 
+it.each([false, true])('applies the screenshot count at readiness (frontend: %s)', async (frontend) => {
+  const entries = [
+    '![Before: previous screen](https://example.test/before.png)',
+    '![After: updated screen](https://example.test/after.png)',
+    '![After: narrow viewport](https://example.test/narrow.png)',
+  ];
+  for (const count of [0, 1, 2, 3]) {
+    const { ports, pull, store, run, ctx } = fixture(true);
+    ports.state.issues[0]!.labels = frontend ? ['frontend'] : [];
+    pull.body = ['## Before and after', ...entries.slice(0, count)].join('\n');
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe(frontend && count < 2 ? 'needs_attention' : 'ready_for_review');
+    expect(JSON.stringify(store.activity(run.id, 100))).not.toContain('example.test');
+    expect(JSON.stringify(store.run(run.id))).not.toContain('example.test');
+  }
+});
+
   it('reclassifies live labels and UI files and validates real before and after images', async () => {
     const { ports, pull, ctx } = fixture(true);
     const issue = ports.state.issues[0]!;
