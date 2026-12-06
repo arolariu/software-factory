@@ -1532,6 +1532,7 @@ token-arrow-expression~dynamic.js~const predicate = token => Boolean(token);
 parser-token-label~dynamic.js~const parserLabel = `got '${value}'`; throw Error(`token: ` + terminal);
 token-format-placeholder~dynamic.txt~token=%s
 token-format-type-placeholder~dynamic.txt~token="%T"
+hex-token-format-placeholder~dynamic.txt~token=0x%08lX
 minified-parser-token-label~dynamic.js~throw new Error("token: "+H);switch(state){case 1:break}
 parser-token-metadata~dynamic.js~throw Object.assign(new Error(), { token: '->>-', line: 1, loc: {}, expected: [] });
 credential-type-declaration~dynamic.ts~interface Credential { token: string; }

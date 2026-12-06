@@ -1143,6 +1143,7 @@ function scanSecrets(root, tree) {
     /^import\.meta\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?$/i,
     /^(?:\*+|x+|\?+)$/i,
     /^%(?:[-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[A-Za-z%]$/,
+    /^0[xX]%(?:[-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[A-Za-z%]$/,
   ];
   const stripCredentialQuotes = (candidate) => {
     const value = candidate.trim();
