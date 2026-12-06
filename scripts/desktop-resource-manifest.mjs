@@ -1892,6 +1892,27 @@ function scanSecrets(root, tree) {
       && /^[a-z ,.:-]+$/i.test(diagnostic)
       && (diagnostic.match(/\b[a-z]+\b/gi)?.length ?? 0) >= 6;
   };
+  const isBlockCommentDescription = (
+    text,
+    index,
+    separator,
+    valueStart,
+  ) => {
+    if (
+      separator !== ':'
+      || /^["'`]/.test(text.slice(valueStart).trimStart())
+      || text.lastIndexOf('/*', index)
+        <= text.lastIndexOf('*/', index)
+    ) {
+      return false;
+    }
+    const newline = text.indexOf('\n', valueStart);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const phrase = text.slice(valueStart, lineEnd)
+      .replace(/\*\/.*$/, '')
+      .trim();
+    return (phrase.match(/[a-z]+/gi)?.length ?? 0) >= 5;
+  };
   const extractCredentialAssignments = (text, depth = 0) => {
     if (depth >= 4) return { found: false, candidates: [] };
     const candidates = [];
@@ -2166,6 +2187,16 @@ function scanSecrets(root, tree) {
         if ((descriptionPhrase.match(/[a-z]+/gi)?.length ?? 0) >= 6) {
           continue;
         }
+      }
+      if (
+        isBlockCommentDescription(
+          text,
+          match.index,
+          match[2],
+          pattern.lastIndex,
+        )
+      ) {
+        continue;
       }
       if (
         match[2] === ':'
