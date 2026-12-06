@@ -102,6 +102,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B6.9 | I | A leaked Azure DevOps token works for about an hour | One token per push; push guard; issuances recorded; Azure DevOps may reject it early | [ADR 0015][a0015] rule 16 | Accepted risk (AR5) |
 | B6.10 | R | The owner can't tell what was written in their name | Ledger rows with markers; request ids; issuance records | [ADR 0018][a0018] | Proposed |
 | B6.11 | S | Device-code phishing: the owner approves a code someone else started | Only codes the portal shows; GitHub and Entra name the App | [ADR 0022][a0022] | Proposed |
+| B6.12 | T, I, D | A screenshot upload targets another repository, carries malformed image data, or is repeated after an unknown write | Owner connection and CSRF checks; bounded decoded images and batch; generated path; effect receipt and evidence-based reconciliation, never a blind retry | [Issue #91 decision](../plans/issue-91/adr.md) | Proposed |
 | B7.1 | S | A stranger's runner pairs | A single-use ticket valid 10 minutes; both keys verified | [ADR 0008][a0008] | Proposed |
 | B7.2 | S, E | A stolen runner key asks for tokens | Only for a lease held at its epoch in a live run; unpairing refuses the key and rotates its grant | [ADR 0009][a0009] | Proposed |
 | B7.3 | E | A runner asks for a push token for another branch | The push names branch and head; the broker checks the lease and reserves `push_branch` | [ADR 0015][a0015] rule 15 | Proposed |

@@ -1,4 +1,5 @@
 import type { ApiDto, ApiSchemas, AuthorizationIntent } from '../../shared/api/schemas.js';
+import type { AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
 
 export interface Requester { id: string }
 type Result<T> = T | Promise<T>;
@@ -33,6 +34,9 @@ export interface PortalModules {
     issue: Read<'issue', [string, string, ApiDto<'issueDetailQuery'>]>;
     createIssue?: Read<'issueCreated', [string, ApiDto<'createIssue'>]>;
     draftIssue?: Read<'draftedIssue', [string, ApiDto<'draftIssue'>]>;
+    uploadAttachment?: (requester: Requester, connectionId: string, input: AttachmentUploadRequest) => Result<AttachmentUploadResponse>;
+    recheckAttachment?: (requester: Requester, connectionId: string, attachmentId: string) => Result<AttachmentUploadResponse>;
+    cancelAttachment?: (requester: Requester, connectionId: string, attachmentId: string) => Result<void>;
     pullRequests: Read<'pullRequests', [string, ApiDto<'prQuery'>]>;
     checks: Read<'checks', [string, string, ApiDto<'checkQuery'>]>;
     closeIssue: Read<'issueClosed', [string, string, ApiDto<'closeIssue'>]>;

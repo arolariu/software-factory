@@ -154,6 +154,8 @@ src/server/repositories/**
 !src/server/repositories/sync.test.ts
 !src/server/repositories/attachment-effects.ts
 !src/server/repositories/attachment-effects.test.ts
+!src/server/repositories/attachment-github.ts
+!src/server/repositories/attachment-github.test.ts
 !src/server/repositories/attachment-image-validation.ts
 !src/server/repositories/attachment-image-validation.test.ts
 !src/server/identity/

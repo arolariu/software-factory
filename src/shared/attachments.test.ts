@@ -108,6 +108,12 @@ describe('TypeBox contracts', () => {
     expect(Value.Check(AttachmentUploadRequest, { ...request, mimeType: 'image/svg+xml' })).toBe(false);
   });
 
+  it('prechecks a maximum-size encoded request without overflowing the regex stack', () => {
+    const contentBase64 = Buffer.alloc(ATTACHMENT_MAX_BYTES).toString('base64');
+    expect(Value.Check(AttachmentUploadRequest, { ...request, contentBase64 })).toBe(true);
+    expect(Value.Check(AttachmentUploadRequest, { ...request, contentBase64: `${contentBase64}AAAA` })).toBe(false);
+  });
+
   it('bounds response metadata and paths', () => {
     const response = {
       id: 'attachment-1', url: `https://github.com/org/repo/raw/${'a'.repeat(40)}/${ATTACHMENT_DIRECTORY}/file.png`,

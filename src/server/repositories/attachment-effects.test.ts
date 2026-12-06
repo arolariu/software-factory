@@ -51,7 +51,7 @@ it('reserves idempotently under the owner-command key and rejects reuse with dif
   expect(store.reserve({ ...input, uploadBatchId: 'other-batch' }).id).not.toBe(first.id);
 });
 
-it('begins at most three times, and only releases uncertain work after proved absence', () => {
+it('begins at most three times, and never releases uncertain work based on absence', () => {
   const { store, input } = fixture();
   const effect = store.reserve(input);
   const id = effect.id;
@@ -60,15 +60,60 @@ it('begins at most three times, and only releases uncertain work after proved ab
   expect(store.uncertain(id, unavailable)).toMatchObject({ state: 'uncertain', evidence: unavailable, attempts: 1 });
   expect(store.begin(id)).toBeUndefined();
   expect(store.releaseAfterAbsence(id, { ...unavailable, kind: 'path_absent', path: effect.repositoryPath }))
-    .toMatchObject({ state: 'reserved', evidence: { kind: 'path_absent' }, attempts: 1 });
-  expect(store.begin(id)?.attempts).toBe(2);
-  store.uncertain(id, unavailable);
-  store.releaseAfterAbsence(id, { ...unavailable, kind: 'path_absent', path: effect.repositoryPath });
-  expect(store.begin(id)?.attempts).toBe(3);
-  store.uncertain(id, unavailable);
-  expect(store.releaseAfterAbsence(id, { ...unavailable, kind: 'path_absent', path: effect.repositoryPath })).toBeUndefined();
+    .toBeUndefined();
+  expect(store.fail(id, unavailable)).toBeUndefined();
   expect(store.begin(id)).toBeUndefined();
-  expect(store.get(id)).toMatchObject({ state: 'uncertain', attempts: 3 });
+  expect(store.get(id)).toMatchObject({ state: 'uncertain', attempts: 1 });
+  const retry = store.reserve({ ...input, requestId: 'retry' });
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    expect(store.begin(retry.id)?.attempts).toBe(attempt);
+    store.fail(retry.id, unavailable);
+    const released = store.releaseAfterAbsence(retry.id, { ...unavailable, kind: 'path_absent', path: retry.repositoryPath });
+    expect(released?.state).toBe(attempt < 3 ? 'reserved' : undefined);
+  }
+});
+
+it('reserves batch capacity atomically, including uncertain uploads', () => {
+  const { store, input } = fixture();
+  const first = store.reserve(input);
+  store.begin(first.id);
+  store.uncertain(first.id, unavailable);
+  for (let n = 1; n < 10; n++) store.reserve({ ...input, requestId: `request-${n}` });
+  expect(store.reserve(input).id).toBe(first.id);
+  expect(() => store.reserve({ ...input, requestId: 'over' })).toThrow('ATTACHMENT_COUNT_EXCEEDED');
+  store.abandon(first.id);
+  expect(store.reserve({ ...input, requestId: 'over' }).state).toBe('reserved');
+});
+
+it('persists write phases and only releases uncertain branch creation with a verified branch', () => {
+  const { store, input } = fixture();
+  const branch = store.reserve(input);
+  expect(store.begin(branch.id, 'branch_create')?.evidence?.providerRef).toBe('phase:branch_create');
+  expect(store.recoverInterrupted()).toBe(1);
+  const ready: AttachmentEvidence = { kind: 'path_absent', providerRef: `branch-ready@${'a'.repeat(40)}`,
+    path: branch.repositoryPath, blobSha: null, commitSha: null, observedAt: 2_000 };
+  expect(store.releaseAfterBranchReady(branch.id, { ...ready, path: 'wrong' })).toBeUndefined();
+  expect(store.releaseAfterBranchReady(branch.id, ready)).toMatchObject({ state: 'reserved', evidence: ready });
+
+  const image = store.reserve({ ...input, requestId: 'image' });
+  store.begin(image.id, 'branch_create');
+  expect(store.markImageWrite(image.id)?.evidence?.providerRef).toBe('phase:image_write');
+  store.recoverInterrupted();
+  expect(store.releaseAfterBranchReady(image.id, { ...ready, path: image.repositoryPath })).toBeUndefined();
+  expect(store.get(image.id)?.state).toBe('uncertain');
+});
+
+it('releases only a definitively rejected branch creation and retains the attempt limit', () => {
+  const { store, input } = fixture();
+  const effect = store.reserve(input);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    expect(store.begin(effect.id, 'branch_create')?.attempts).toBe(attempt);
+    expect(store.rejectBranch(effect.id)?.state).toBe('failed');
+    expect(store.releaseRejectedBranch(effect.id)?.state).toBe(attempt < 3 ? 'reserved' : undefined);
+  }
+  const image = store.reserve({ ...input, requestId: 'image' });
+  store.begin(image.id, 'image_write');
+  expect(store.rejectBranch(image.id)).toBeUndefined();
 });
 
 it('confirms only with matching path/blob/commit evidence and then leaves the receipt immutable', () => {

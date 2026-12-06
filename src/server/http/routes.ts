@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 
 import type { TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiSchemas as s, type ApiDto } from '../../shared/api/schemas.js';
+import { ATTACHMENT_MAX_BYTES, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
 import { classifyDraftFailure, type DraftFailureCategory } from '../../shared/work-item-draft.js';
 import { isPortalPath } from './navigation.js';
 import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
@@ -328,6 +329,31 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const connectionId = request.params.id;
     const { principal, ports } = await command(request, { kind: 'remove', connectionId });
     return accepted(reply, 'operations', await ports.operations.remove(principal, connectionId));
+  });
+  app.route<{ Params: ApiDto<'byId'>; Body: AttachmentUploadRequest }>({
+    method: 'POST', url: '/api/connections/:id/attachments',
+    bodyLimit: Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4 + 8192,
+    schema: { params: s.byId, querystring: s.empty, body: AttachmentUploadRequest },
+    errorHandler: sendProblem,
+    async handler(request, reply) {
+      noStore(reply);
+      const { principal, ports } = await command(request);
+      if (!ports.repositories.uploadAttachment) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return reply.code(201).send(validated(AttachmentUploadResponse,
+        await ports.repositories.uploadAttachment(principal, request.params.id, request.body)));
+    },
+  });
+  route('POST', '/api/connections/:id/attachments/:key/recheck', { params: 'byKey', body: 'empty' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    if (!ports.repositories.recheckAttachment) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return json(reply, AttachmentUploadResponse,
+      await ports.repositories.recheckAttachment(principal, request.params.id, request.params.key));
+  });
+  route('POST', '/api/connections/:id/attachments/:key/cancel', { params: 'byKey', body: 'empty' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    if (!ports.repositories.cancelAttachment) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    await ports.repositories.cancelAttachment(principal, request.params.id, request.params.key);
+    return reply.code(204).send();
   });
   route('POST', '/api/connections/:id/issues', { params: 'byId', body: 'createIssue' }, async (request, reply) => {
     const { principal, ports } = await command(request);

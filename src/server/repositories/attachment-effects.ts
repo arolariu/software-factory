@@ -1,11 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import {
-  ATTACHMENT_BRANCH, createAttachmentPath, sanitizeAttachmentDisplayName, type AttachmentMimeType,
+  ATTACHMENT_BRANCH, createAttachmentPath, sanitizeAttachmentDisplayName, validateAttachmentCount, type AttachmentMimeType,
 } from '../../shared/attachments.js';
 
 export type AttachmentEffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed' | 'abandoned';
 export type AttachmentEvidenceKind = 'path_confirmed' | 'path_absent' | 'provider_unavailable';
+export type AttachmentWritePhase = 'branch_create' | 'image_write';
+export const ATTACHMENT_BRANCH_CREATE_PHASE = 'phase:branch_create';
+const IMAGE_WRITE_PHASE = 'phase:image_write';
+const REJECTED_BRANCH = 'rejected:branch_create';
+export const ATTACHMENT_BRANCH_READY = 'branch-ready@';
+
+export class AttachmentRequestIdReuseError extends Error {
+  readonly effectId: string;
+  constructor(effectId: string) {
+    super('Attachment request id was reused for different content.');
+    this.name = 'AttachmentRequestIdReuseError';
+    this.effectId = effectId;
+  }
+}
 
 export type AttachmentEvidence = {
   kind: AttachmentEvidenceKind;
@@ -46,11 +60,15 @@ export type AttachmentEffect = NewAttachmentEffect & {
 export interface AttachmentEffectStore {
   reserve(input: NewAttachmentEffect): AttachmentEffect;
   get(id: string): AttachmentEffect | undefined;
-  begin(id: string): AttachmentEffect | undefined;
+  begin(id: string, phase?: AttachmentWritePhase): AttachmentEffect | undefined;
+  markImageWrite(id: string): AttachmentEffect | undefined;
   confirm(id: string, evidence: AttachmentEvidence): AttachmentEffect | undefined;
   uncertain(id: string, evidence: AttachmentEvidence): AttachmentEffect | undefined;
   fail(id: string, evidence: AttachmentEvidence): AttachmentEffect | undefined;
+  rejectBranch(id: string): AttachmentEffect | undefined;
   releaseAfterAbsence(id: string, evidence: AttachmentEvidence): AttachmentEffect | undefined;
+  releaseAfterBranchReady(id: string, evidence: AttachmentEvidence): AttachmentEffect | undefined;
+  releaseRejectedBranch(id: string): AttachmentEffect | undefined;
   abandon(id: string): number;
   confirmedCount(userId: string, connectionId: string, uploadBatchId: string): number;
   recoverInterrupted(): number;
@@ -92,13 +110,20 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
     WHERE user_id=? AND connection_id=? AND upload_batch_id=? AND kind='upload_attachment' AND request_id=?`);
   const activeConnection = db.prepare<[string, string], { id: string }>(`SELECT id FROM repo_connections
     WHERE id=? AND user_id=? AND retired_at IS NULL AND removal_requested_at IS NULL`);
+  const occupied = db.prepare<[string, string, string], { count: number }>(`SELECT count(*) AS count FROM attachment_effects
+    WHERE user_id=? AND connection_id=? AND upload_batch_id=?
+      AND state IN ('reserved','in_flight','uncertain','confirmed')`);
   const insert = db.prepare(`INSERT INTO attachment_effects
     (id,user_id,connection_id,upload_batch_id,kind,request_id,display_name,mime_type,size_bytes,content_digest,host,issue_url,branch,
       repository_path,state,reserved_at,updated_at)
     VALUES (?,?,?,?,'upload_attachment',?,?,?,?,?,?,?,?,?,'reserved',?,?)`);
-  const begin = db.prepare<[number, string], Row>(`UPDATE attachment_effects
-    SET state='in_flight',attempts=attempts+1,updated_at=?
+  const begin = db.prepare<[string, number, number, string], Row>(`UPDATE attachment_effects
+    SET state='in_flight',attempts=attempts+1,evidence_kind='provider_unavailable',evidence_provider_ref=?,
+      evidence_path=NULL,evidence_blob_sha=NULL,evidence_commit_sha=NULL,evidence_observed_at=?,updated_at=?
     WHERE id=? AND state='reserved' AND attempts<3 RETURNING *`);
+  const markImage = db.prepare<[number, number, string], Row>(`UPDATE attachment_effects
+    SET evidence_provider_ref='phase:image_write',evidence_observed_at=?,updated_at=?
+    WHERE id=? AND state='in_flight' AND evidence_provider_ref='phase:branch_create' RETURNING *`);
   const setUncertain = db.prepare<[AttachmentEvidenceKind, string | null, string | null, string | null, string | null, number, number, string], Row>(
     `UPDATE attachment_effects SET state='uncertain',
       evidence_kind=?,evidence_provider_ref=?,evidence_path=?,evidence_blob_sha=?,evidence_commit_sha=?,
@@ -106,7 +131,11 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
   const setFailed = db.prepare<[AttachmentEvidenceKind, string | null, string | null, string | null, string | null, number, number, string], Row>(
     `UPDATE attachment_effects SET state='failed',
       evidence_kind=?,evidence_provider_ref=?,evidence_path=?,evidence_blob_sha=?,evidence_commit_sha=?,
-      evidence_observed_at=?,updated_at=? WHERE id=? AND state IN ('in_flight','uncertain') RETURNING *`);
+      evidence_observed_at=?,updated_at=? WHERE id=? AND state='in_flight' RETURNING *`);
+  const rejectBranch = db.prepare<[number, number, string], Row>(`UPDATE attachment_effects SET state='failed',
+    evidence_kind='provider_unavailable',evidence_provider_ref='rejected:branch_create',evidence_path=NULL,
+    evidence_blob_sha=NULL,evidence_commit_sha=NULL,evidence_observed_at=?,updated_at=?
+    WHERE id=? AND state='in_flight' AND evidence_provider_ref='phase:branch_create' RETURNING *`);
   const setConfirmed = db.prepare<[string, string, string | null, string, string, number, number, string], Row>(
     `UPDATE attachment_effects SET state='confirmed',blob_sha=?,commit_sha=?,evidence_kind='path_confirmed',
       evidence_provider_ref=?,evidence_path=repository_path,evidence_blob_sha=?,evidence_commit_sha=?,
@@ -116,7 +145,13 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
     `UPDATE attachment_effects SET state='reserved',evidence_kind='path_absent',
       evidence_provider_ref=?,evidence_path=?,evidence_blob_sha=NULL,evidence_commit_sha=NULL,
       evidence_observed_at=?,updated_at=?
-      WHERE id=? AND state IN ('uncertain','failed') AND attempts<3 RETURNING *`);
+      WHERE id=? AND state='failed' AND attempts<3 RETURNING *`);
+  const branchReady = db.prepare<[string, string, number, number, string], Row>(`UPDATE attachment_effects
+    SET state='reserved',evidence_kind='path_absent',evidence_provider_ref=?,evidence_path=?,
+      evidence_blob_sha=NULL,evidence_commit_sha=NULL,evidence_observed_at=?,updated_at=?
+    WHERE id=? AND state='uncertain' AND evidence_provider_ref='phase:branch_create' AND attempts<3 RETURNING *`);
+  const branchRejected = db.prepare<[number, string], Row>(`UPDATE attachment_effects SET state='reserved',updated_at=?
+    WHERE id=? AND state='failed' AND evidence_provider_ref='rejected:branch_create' AND attempts<3 RETURNING *`);
 
   function get(id: string): AttachmentEffect | undefined {
     const row = byId.get(id);
@@ -130,9 +165,10 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
     const previous = byKey.get(input.userId, input.connectionId, input.uploadBatchId, input.requestId);
     if (previous) {
       const result = toEffect(previous);
-      if (!equivalent(result, input)) throw new Error('Attachment request id was reused for different content.');
+      if (!equivalent(result, input)) throw new AttachmentRequestIdReuseError(result.id);
       return result;
     }
+    validateAttachmentCount(occupied.get(input.userId, input.connectionId, input.uploadBatchId)?.count ?? 0);
     const at = now();
     const id = randomUUID();
     const displayName = sanitizeAttachmentDisplayName(input.displayName);
@@ -146,8 +182,14 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
   return {
     reserve,
     get,
-    begin(idValue) {
-      const row = begin.get(now(), idValue);
+    begin(idValue, phase = 'image_write') {
+      const at = now();
+      const row = begin.get(phase === 'branch_create' ? ATTACHMENT_BRANCH_CREATE_PHASE : IMAGE_WRITE_PHASE, at, at, idValue);
+      return row && toEffect(row);
+    },
+    markImageWrite(idValue) {
+      const at = now();
+      const row = markImage.get(at, at, idValue);
       return row && toEffect(row);
     },
     confirm(idValue, evidence) {
@@ -162,7 +204,10 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
     },
     uncertain(idValue, evidence) {
       if (evidence.kind === 'path_confirmed') return undefined;
-      const row = setUncertain.get(evidence.kind, evidence.providerRef, evidence.path, evidence.blobSha, evidence.commitSha,
+      const current = get(idValue);
+      const ref = current?.evidence?.providerRef === ATTACHMENT_BRANCH_CREATE_PHASE
+        ? ATTACHMENT_BRANCH_CREATE_PHASE : evidence.providerRef;
+      const row = setUncertain.get(evidence.kind, ref, evidence.path, evidence.blobSha, evidence.commitSha,
         evidence.observedAt, now(), idValue);
       return row && toEffect(row);
     },
@@ -172,13 +217,38 @@ export function createAttachmentEffectStore(db: SQLite.Database, now: () => numb
         evidence.observedAt, now(), idValue);
       return row && toEffect(row);
     },
-    releaseAfterAbsence(idValue, evidence) {
-      const current = get(idValue);
-      if (evidence.kind !== 'path_absent' || evidence.blobSha !== null || evidence.commitSha !== null ||
-        !current || evidence.path !== current.repositoryPath) return undefined;
-      const row = proveAbsent.get(evidence.providerRef, evidence.path, evidence.observedAt, now(), idValue);
+    rejectBranch(idValue) {
+      const at = now();
+      const row = rejectBranch.get(at, at, idValue);
       return row && toEffect(row);
     },
+    releaseAfterAbsence: db.transaction((idValue: string, evidence: AttachmentEvidence) => {
+      const current = get(idValue);
+      if (evidence.kind !== 'path_absent' || evidence.blobSha !== null || evidence.commitSha !== null ||
+        !current || current.state !== 'failed' || evidence.path !== current.repositoryPath ||
+        !activeConnection.get(current.connectionId, current.userId)) return undefined;
+      validateAttachmentCount(occupied.get(current.userId, current.connectionId, current.uploadBatchId)?.count ?? 0);
+      const row = proveAbsent.get(evidence.providerRef, evidence.path, evidence.observedAt, now(), idValue);
+      return row && toEffect(row);
+    }).immediate,
+    releaseAfterBranchReady(idValue, evidence) {
+      const current = get(idValue);
+      if (!current || current.state !== 'uncertain' || current.evidence?.providerRef !== ATTACHMENT_BRANCH_CREATE_PHASE ||
+        evidence.kind !== 'path_absent' || evidence.path !== current.repositoryPath ||
+        evidence.blobSha !== null || evidence.commitSha !== null ||
+        !evidence.providerRef || !/^branch-ready@[0-9a-f]{40}$/.test(evidence.providerRef) ||
+        !activeConnection.get(current.connectionId, current.userId)) return undefined;
+      const row = branchReady.get(evidence.providerRef, evidence.path, evidence.observedAt, now(), idValue);
+      return row && toEffect(row);
+    },
+    releaseRejectedBranch: db.transaction((idValue: string) => {
+      const current = get(idValue);
+      if (!current || current.state !== 'failed' || current.evidence?.providerRef !== REJECTED_BRANCH ||
+        !activeConnection.get(current.connectionId, current.userId)) return undefined;
+      validateAttachmentCount(occupied.get(current.userId, current.connectionId, current.uploadBatchId)?.count ?? 0);
+      const row = branchRejected.get(now(), idValue);
+      return row && toEffect(row);
+    }).immediate,
     abandon(idValue) {
       return db.prepare(`UPDATE attachment_effects SET state='abandoned',updated_at=?
         WHERE id=? AND state IN ('reserved','in_flight','uncertain','failed') AND state<>'confirmed'`).run(now(), idValue).changes;

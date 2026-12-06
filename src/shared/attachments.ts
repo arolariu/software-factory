@@ -24,7 +24,7 @@ const mime = Type.Enum(attachmentMimeTypes);
 const boundedBase64 = Type.String({
   minLength: 4,
   maxLength: Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4,
-  pattern: '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$',
+  pattern: '^[A-Za-z0-9+/]+={0,2}$',
 });
 
 export const AttachmentUploadRequest = strictObject({

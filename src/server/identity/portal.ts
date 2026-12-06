@@ -12,6 +12,8 @@ import { createIdentity } from './module.js';
 import { createOAuthTransport } from './oauth.js';
 import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
+import { createAttachmentEffectStore } from '../repositories/attachment-effects.js';
+import { createAttachmentGitHubService } from '../repositories/attachment-github.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
@@ -88,6 +90,22 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     async provider(connection, requester) {
       const tokens = await identity.readTokens(connection.grantId, requester);
       return createRepositoryProvider(connection, tokens.accessToken, request);
+    },
+  });
+  const attachmentEffects = createAttachmentEffectStore(db);
+  attachmentEffects.recoverInterrupted();
+  const attachments = createAttachmentGitHubService({
+    store: attachmentEffects,
+    fetcher: request,
+    async resolve(requester, connectionId) {
+      const connection = identity.repositoryContext(connectionId, requester);
+      if (!connection) throw new ApiFailure('NOT_FOUND');
+      if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const access = identity.readGrant(connectionId, requester);
+      if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+      if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+      const { accessToken } = await identity.readTokens(connection.grantId, requester);
+      return { connection, token: accessToken };
     },
   });
   const checkAccess = createAccessChecks({
@@ -320,6 +338,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         },
         createIssue,
         draftIssue,
+        uploadAttachment: attachments.upload,
+        recheckAttachment: attachments.recheck,
+        cancelAttachment: attachments.cancel,
         pullRequests: repositories.pullRequests, checks: repositories.checks, closeIssue: disabled,
       },
       tasks: {

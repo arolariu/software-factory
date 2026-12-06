@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { FastifyInstance, InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { ATTACHMENT_MAX_BYTES } from '../../shared/attachments.js';
 import { buildApp } from '../build-app.js';
 import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
 import { openDatabase } from '../persistence/open.js';
@@ -671,6 +672,38 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
   expect(ok.statusCode).toBe(201);
   expect(ok.json()).toEqual(created);
   expect(createIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', { title: 'Test issue', body: 'Details', labels: ['bug'] });
+});
+
+it('guards attachment owner commands and validates their wire contracts', async () => {
+  const f = fixtures();
+  const input = { requestId: 'request', batchId: 'batch', displayName: 'screen.png',
+    mimeType: 'image/png', contentBase64: 'aGVsbG8=' };
+  const result = { id: 'attachment', url: `https://github.com/org/repo/raw/${'a'.repeat(40)}/.software-factory/attachments/image.png`,
+    previewUrl: '/api/connections/c/attachments/attachment/preview',
+    mimeType: 'image/png' as const, sizeBytes: 5, displayName: 'screen.png' };
+  const uploadAttachment = vi.fn(() => result);
+  const recheckAttachment = vi.fn(() => result);
+  const cancelAttachment = vi.fn(() => undefined);
+  const app = await server({ ...f, repositories: { ...f.repositories, uploadAttachment, recheckAttachment, cancelAttachment } });
+  const url = '/api/connections/c/attachments';
+  expect((await app.inject({ method: 'POST', url, payload: input })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url, headers, payload: { ...input, contentBase64: '%' } })).statusCode).toBe(400);
+  expect(uploadAttachment).not.toHaveBeenCalled();
+  const uploaded = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(uploaded.statusCode).toBe(201);
+  expect(uploaded.json()).toEqual(result);
+  expect(uploaded.headers['cache-control']).toBe('no-store');
+  expect(uploadAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', input);
+  const maxInput = { ...input, contentBase64: Buffer.alloc(ATTACHMENT_MAX_BYTES).toString('base64') };
+  expect((await app.inject({ method: 'POST', url, headers, payload: maxInput })).statusCode).toBe(201);
+  expect((await app.inject({ method: 'POST', url, headers,
+    payload: { ...input, contentBase64: `${maxInput.contentBase64}AAAA` } })).statusCode).toBe(400);
+  expect((await app.inject({ method: 'POST', url: `${url}/attachment/recheck`, headers })).json()).toEqual(result);
+  expect(recheckAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'attachment');
+  expect((await app.inject({ method: 'POST', url: `${url}/attachment/cancel`, headers: { cookie } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: `${url}/attachment/cancel`, headers })).statusCode).toBe(204);
+  expect(cancelAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'attachment');
 });
 
 it('serves draft enhancements with stable classified failures, without creating issues', async () => {

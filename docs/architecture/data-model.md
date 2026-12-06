@@ -204,6 +204,11 @@ Cross-module writes go through ports: Needs you items through `runs`, audit rows
 | One ledger row per migration | `name` PK | `schema_migrations` | proposed |
 | One attachment effect per owner command, with at most three attempts | UK `(user_id, connection_id, upload_batch_id, kind, request_id)`; `CHECK (attempts BETWEEN 0 AND 3)` | `attachment_effects` | built |
 
+Attachment reservations count unsettled and confirmed uploads against the
+batch limit. Unknown image writes stay uncertain until provider evidence
+confirms the recorded content; a missing path alone does not rule out a late
+write.
+
 ## Migration and backup procedure
 
 At start-up, before the server reports ready (ADR 0021 rules 2 to 10):
