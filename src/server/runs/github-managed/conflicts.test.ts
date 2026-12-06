@@ -1527,6 +1527,49 @@ it('binds a deferred resolver row to the refreshed attempt head', async () => {
   expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({ headSha: refreshedHead });
 });
 
+it('preserves stage expectedHeadSha when preparing an owner-requested attempt after prior attempts', async () => {
+  const { store, run, ports, pull, ctx } = fixture(true);
+  const originalHead = pull.headSha;
+  store.startConflictStage(run.id, originalHead);
+  store.updateConflictStage(run.id, { outcome: 'running', attempts: 1, expectedBaseSha: null, expectedHeadSha: originalHead });
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: 'Keep the newer API.', mergerModel: run.merger.model,
+    expectedBaseSha: null, expectedHeadSha: originalHead,
+  });
+  const laterHead = ports.copilot.commit(pull.number, { 'src/a.ts': 'later\n' });
+  ports.copilot.newTask(pull.number, 'in_progress');
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+
+  await githubConflicts(ctx());
+
+  expect(laterHead).not.toBe(originalHead);
+  expect(store.conflictAttempts(run.id)[0]).toMatchObject({
+    attempt: 1, trigger: 'owner', state: 'running', expectedBaseSha: 'base-main', expectedHeadSha: originalHead,
+  });
+});
+
+it('fails validation if the pull target becomes unsupported while following a completed resolver', async () => {
+  const world = fixture(true);
+  const { store, run, ports, pull, ctx } = world;
+  const { taskId } = await beginResolver(world);
+  finishResolver(world, taskId, { 'src/a.ts': 'merged\n' });
+  const livePull = { ...pull };
+  const readTask = ports.tasks.task;
+  ports.tasks.task = async (id: string) => {
+    livePull.baseRef = 'release';
+    return readTask(id);
+  };
+
+  await enterConflictStage(ctx(), livePull);
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_TARGET_UNSUPPORTED',
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'failed', problemCode: 'CONFLICT_TARGET_UNSUPPORTED',
+  });
+});
+
 it.each(['scan', 'refresh'] as const)(
   'fails when the copied deadline expires during the final %s validation step',
   async (step) => {
@@ -2165,7 +2208,8 @@ it('covers followResolution and enterConflictStage guards for non-running stages
     world.clock.now += 700_000;
     await githubConflicts(world.ctx());
     expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
-    expect(world.store.activeSession(world.run.id, 'resolver', null)).toBeDefined();
+    expect(world.store.activeSession(world.run.id, 'resolver', null)).toBeUndefined();
+    expect(world.store.conflictStage(world.run.id)?.outcome).toBe('failed');
   }
 
   // Active resolver session with unsupported target.

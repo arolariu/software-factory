@@ -432,6 +432,11 @@ it('re-launches only a failed GitHub conflict stage and records one immutable ow
   });
   effects.begin(failedEffect.id);
   effects.fail(failedEffect.id, 'PROVIDER_ERROR');
+  const unrelatedEffect = effects.reserve({
+    runId, pieceId: null, kind: 'post_comment', subject: 'comment:decision:1', generation: 1,
+  });
+  effects.begin(unrelatedEffect.id);
+  effects.fail(unrelatedEffect.id, 'PROVIDER_ERROR');
   const request = {
     requestId: 'retry-conflicts-1', action: 'retry_conflicts',
     guidance: '  Prefer preserving the asynchronous implementation.  ',
@@ -439,6 +444,8 @@ it('re-launches only a failed GitHub conflict stage and records one immutable ow
 
   const accepted = commands.act(alice, runId, request);
   expect(commands.act(alice, runId, request)).toEqual(accepted);
+  expect(effects.find(runId, 'post_comment', 'mention:resolve-conflicts:43:3:base-1:head-1')?.state).toBe('reserved');
+  expect(effects.find(runId, 'post_comment', 'comment:decision:1')?.state).toBe('failed');
   expect(store.run(runId)).toMatchObject({
     state: 'resolving_conflicts', attentionCode: null, attentionNote: null,
     nextPollAt: clock.now,

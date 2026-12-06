@@ -204,6 +204,27 @@ it('holds conflict re-launch through delayed and failed refreshes and hides conf
   await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeEnabled();
 });
 
+it('rewrites generic conflict recheck copy when conflict recovery replaces recheck', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...sampleDetail.actions, retryConflicts: ok, recheck: ok },
+    pendingItems: [{
+      id: 'conflict-recheck', kind: 'action', type: 'recheck', label: 'Conflict resolution needs attention',
+      detail: 'Check the pull request on GitHub, then recheck.', pieceId: null, pieceOrdinal: null,
+      since: '2026-12-03T12:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Check the pull request on GitHub. ·')).toBeVisible();
+  expect(target.textContent).not.toContain('then recheck');
+});
+
 it('replays an unconfirmed conflict request with the same guidance and request id', async () => {
   const detail: RunDetail = {
     ...sampleDetail,

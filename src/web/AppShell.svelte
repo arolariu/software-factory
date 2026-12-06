@@ -493,8 +493,7 @@
       {#if runsSummary && runsSummary.needsYouRuns > 0}
         <button type="button" class="needs-pill" data-decision={runsSummary.needsYouHasDecision ? 'true' : 'false'}
           data-numeric onclick={openNeedsYou}>
-          {runsUnchecked > 0 ? `≥ ${runsSummary.needsYouRuns}` : runsSummary.needsYouRuns}
-          {runsSummary.needsYouRuns === 1 ? 'needs you' : 'need you'}
+          {`${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns} ${runsSummary.needsYouRuns === 1 ? 'needs you' : 'need you'}`}
         </button>
       {/if}
       {#if weeklyCreditsLabel}

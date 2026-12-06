@@ -1095,6 +1095,49 @@ it.each(['github.pull', 'github.compare'] as const)('preserves terminal usage if
   expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
 });
 
+it.each(['closed_pull', 'unchanged_head', 'empty_compare'] as const)(
+  'classifies a completed remediation during stop when %s',
+  async (scenario) => {
+    const { run, store, ports, commands, tick, clock, pullNumber } = remediationFixture();
+    await tick();
+    clock.now += 1;
+    const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+    await tick();
+    commands.stop({ id: 'alice' }, run.id);
+    if (scenario === 'closed_pull') {
+      ports.state.pulls[0]!.state = 'closed';
+    } else if (scenario === 'empty_compare') {
+      ports.copilot.commit(pullNumber, { 'src/a.ts': 'export const a = 1;' });
+      vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: true });
+    }
+    ports.copilot.task(taskId, 'completed');
+    await tick();
+    expect(store.run(run.id)?.state).toBe('stopped');
+    const expectedRound = scenario === 'closed_pull' ? 'discarded' : 'failed';
+    const expectedNote = scenario === 'closed_pull' ? 'Copilot remediation: detached' : 'Copilot remediation: failed';
+    expect(store.rounds(run.id, 'p1')[0]?.state).toBe(expectedRound);
+    expect(store.activity(run.id, 100).map(({ label }) => label)).toContain(expectedNote);
+  },
+);
+
+it('stops cleanly when an active implementer session has no pendingTurnId or legacy null finding count', async () => {
+  const { run, store, ports, commands, tick, pullNumber } = remediationFixture();
+  const pull = ports.state.pulls[0]!;
+  store.updateRound(run.id, 'p1', 1, {
+    state: 'followed_up', apiReviewStatus: 'completed', apiReviewHeadSha: pull.headSha,
+    apiReviewProviderRef: 'RR_legacy_null', apiReviewFindingCount: null,
+  });
+  const session = store.addSession({
+    runId: run.id, pieceId: 'p1', role: 'implementer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: ports.copilot.newTask(pullNumber, 'completed'), headSha: pull.headSha, pendingTurnId: null,
+  });
+  commands.stop({ id: 'alice' }, run.id);
+  await tick();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.sessions(run.id).find(({ id }) => id === session.id)?.active).toBe(false);
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('followed_up');
+});
+
 it('advances the generation past an unknown piece effect, blocking only that piece', async () => {
   const implementing = vi.fn<Phase>(async () => {});
   const { engine, store, effects, ports, open, clock, run } = fixture({ implementing });

@@ -38,6 +38,8 @@ How decisions are recorded: [ADR 0000](0000-record-decisions-as-adrs-and-diagram
 The [issue 77 visual-evidence decision](../plans/issue-77/adr.md) is proposed:
 it amends 0014, 0018 and 0023 with draft placeholders and real PR completion evidence.
 
+Issue #78's [proposed drafting-context decision](../plans/issue-78/adr.md) records bounded GitHub documentation reads outside the offline session.
+
 The [issue #76 decision](../plans/issue-76/adr.md) proposes guided conflict re-launch alongside ADRs 0010, 0018 and 0023; the final merge remains governed by ADR 0026. PR #81 is still under review.
 
 ## Reserved numbers
