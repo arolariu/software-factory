@@ -127,7 +127,10 @@ fn start_shell<R: tauri::Runtime>(
     let stage_dir = std::env::var_os("FACTORY_DESKTOP_STAGE")
         .map(PathBuf::from)
         .unwrap_or(app.path().resource_dir()?.join("runtime"));
-    let data_dir = app.path().app_data_dir()?;
+    let data_dir = desktop_data_dir(
+        app.path().app_data_dir()?,
+        std::env::var_os("FACTORY_DESKTOP_SMOKE_DATA_DIR"),
+    );
     let github_client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
     let binding = app.state::<Arc<adapter::DesktopAdapter>>().start(
         &stage_dir,
@@ -179,6 +182,15 @@ fn start_shell<R: tauri::Runtime>(
     window.navigate(origin.as_url().clone())?;
     window.show()?;
     Ok(())
+}
+
+fn desktop_data_dir(
+    default: std::path::PathBuf,
+    smoke_override: Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
+    smoke_override
+        .map(std::path::PathBuf::from)
+        .unwrap_or(default)
 }
 
 fn show_startup_error() {

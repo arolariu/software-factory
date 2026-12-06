@@ -451,6 +451,7 @@ launch_app() {
   mkdir -p -- \
     "$selected_profile/roaming" \
     "$selected_profile/local" \
+    "$selected_profile/data" \
     "$selected_profile/home" \
     "$selected_profile/temp"
   APPDATA="$(cygpath -w "$selected_profile/roaming")" \
@@ -459,6 +460,7 @@ launch_app() {
     HOME="$selected_profile/home" \
     TMP="$(cygpath -w "$selected_profile/temp")" \
     TEMP="$(cygpath -w "$selected_profile/temp")" \
+    FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$selected_profile/data")" \
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$debug_port --remote-allow-origins=*" \
     "$app" >"$smoke/$label-app.log" 2>&1 &
   app_pid=$!
@@ -588,6 +590,7 @@ APPDATA="$(cygpath -w "$profile/roaming")" \
   LOCALAPPDATA="$(cygpath -w "$profile/local")" \
   USERPROFILE="$(cygpath -w "$profile/home")" \
   HOME="$profile/home" \
+  FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$profile/data")" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$second_marker")" \
   "$app" >"$smoke/second-app.log" 2>&1 &
 second_pid=$!
@@ -635,6 +638,7 @@ APPDATA="$(cygpath -w "$profile/roaming")" \
   LOCALAPPDATA="$(cygpath -w "$profile/local")" \
   USERPROFILE="$(cygpath -w "$profile/home")" \
   HOME="$profile/home" \
+  FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$profile/data")" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$missing_marker")" \
   "$app" >"$smoke/missing-key-app.log" 2>&1 &
 failed_pid=$!

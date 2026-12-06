@@ -277,9 +277,10 @@ wait_ready() {
 launch_app() {
   local label=$1 selected_profile=$2 marker
   marker="$smoke/$label-ready"
-  mkdir -p -- "$smoke/$label-temp"
+  mkdir -p -- "$selected_profile/data" "$smoke/$label-temp"
   HOME="$selected_profile/home" \
     TMPDIR="$smoke/$label-temp" \
+    FACTORY_DESKTOP_SMOKE_DATA_DIR="$selected_profile/data" \
     FACTORY_DESKTOP_SMOKE_READY_FILE="$marker" \
     "$app" >"$smoke/$label-app.log" 2>&1 &
   app_pid=$!
@@ -414,6 +415,7 @@ direct_status=$(curl -sS -o /dev/null -w '%{http_code}' \
 
 second_marker="$smoke/second-ready"
 HOME="$profile/home" \
+  FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$second_marker" \
   "$app" >"$smoke/second-app.log" 2>&1 &
 second_pid=$!
@@ -451,6 +453,7 @@ key_store_entry "$profile" || fail 'Keychain did not retain the vault key'
 clear_key_store_entry "$profile"
 missing_marker="$smoke/missing-key-ready"
 HOME="$profile/home" \
+  FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$missing_marker" \
   "$app" >"$smoke/missing-key-app.log" 2>&1 &
 failed_pid=$!

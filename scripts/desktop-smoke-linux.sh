@@ -277,6 +277,7 @@ wait_ready() {
 launch_app() {
   local label=$1 selected_profile=$2 marker
   marker="$smoke/$label-ready"
+  mkdir -p -- "$selected_profile/data"
   if [[ $selected_profile == "$upgrade_profile" ]]; then
     mkdir -p -- "$upgrade_profile/xdg/runtime" "$upgrade_profile/xdg/config" \
       "$upgrade_profile/xdg/cache" "$upgrade_profile/xdg/data" \
@@ -289,6 +290,7 @@ launch_app() {
     XDG_DATA_HOME="$selected_profile/xdg/data" \
     XDG_STATE_HOME="$selected_profile/xdg/state" \
     XDG_RUNTIME_DIR="$selected_profile/xdg/runtime" \
+    FACTORY_DESKTOP_SMOKE_DATA_DIR="$selected_profile/data" \
     FACTORY_DESKTOP_SMOKE_READY_FILE="$marker" \
     "$app" >"$smoke/$label-app.log" 2>&1 &
   app_pid=$!
@@ -417,6 +419,7 @@ HOME="$profile/home" \
   XDG_DATA_HOME="$profile/xdg/data" \
   XDG_STATE_HOME="$profile/xdg/state" \
   XDG_RUNTIME_DIR="$profile/xdg/runtime" \
+  FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$second_marker" \
   "$app" >"$smoke/second-app.log" 2>&1 &
 second_pid=$!
@@ -459,6 +462,7 @@ HOME="$profile/home" \
   XDG_DATA_HOME="$profile/xdg/data" \
   XDG_STATE_HOME="$profile/xdg/state" \
   XDG_RUNTIME_DIR="$profile/xdg/runtime" \
+  FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$missing_marker" \
   "$app" >"$smoke/missing-key-app.log" 2>&1 &
 failed_pid=$!

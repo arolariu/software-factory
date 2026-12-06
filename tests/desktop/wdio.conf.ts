@@ -21,6 +21,7 @@ const profile = resolve(
 );
 const appEnvironment: Record<string, string> = {
   APPDATA: resolve(profile, 'roaming'),
+  FACTORY_DESKTOP_SMOKE_DATA_DIR: resolve(profile, 'data'),
   HOME: resolve(profile, 'home'),
   LOCALAPPDATA: resolve(profile, 'local'),
   TEMP: resolve(profile, 'temp'),

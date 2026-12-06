@@ -26,6 +26,17 @@ fn production_capability_has_no_native_permissions() {
 }
 
 #[test]
+fn smoke_profile_selects_only_the_explicit_data_directory_override() {
+    let default = std::path::PathBuf::from("default-data");
+    let selected = crate::desktop_data_dir(
+        default.clone(),
+        Some(std::ffi::OsString::from("isolated-data")),
+    );
+    assert_eq!(selected, std::path::PathBuf::from("isolated-data"));
+    assert_eq!(crate::desktop_data_dir(default.clone(), None), default);
+}
+
+#[test]
 fn declares_exact_cross_platform_bundle_targets() {
     let linux: serde_json::Value =
         serde_json::from_str(include_str!("../tauri.linux.conf.json")).unwrap();
