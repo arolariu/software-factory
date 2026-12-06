@@ -2167,6 +2167,18 @@ function scanSecrets(root, tree) {
           continue;
         }
       }
+      if (
+        match[2] === ':'
+        && assignment.quoted
+        && /^Authentication (?:from|provided|resolved|delegated)/.test(
+          stripCredentialQuotes(assignment.value),
+        )
+        && /["']x-enumDescriptions["']\s*:\s*\{[^{}]*$/i.test(
+          text.slice(Math.max(0, match.index - 4096), match.index),
+        )
+      ) {
+        continue;
+      }
       found = true;
       pattern.lastIndex = Math.max(pattern.lastIndex, assignment.end);
       if (
