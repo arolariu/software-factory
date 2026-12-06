@@ -263,3 +263,22 @@ it('startCloudSession returns the verified session URL without sampling usage', 
   expect(session.rpc.usage.getMetrics).not.toHaveBeenCalled();
   expect(listeners.size).toBe(0);
 });
+
+it('ignores unrelated history events, tolerates post-confirmation cancellation, and skips usage metrics if already aborted on turn end', async () => {
+  const { client, emit, session, listeners } = fixture();
+  const stop = new AbortController();
+  session.getEvents.mockResolvedValueOnce([
+    { type: 'assistant.message', data: { content: 'ignored history entry' } },
+    { type: 'session.start', data: { producer: 'copilot-agent' } },
+  ]);
+  const pending = probeCloudTask(client, request, stop.signal);
+  await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+  // Trigger cancel rejection and confirm delivery in the same synchronous turn, with turn_end already resolved before sampling.
+  stop.abort();
+  emit({ type: 'user.message', data: { clientTurnId: request.turnId, interactionId: 'interaction' } });
+  emit({ type: 'assistant.turn_start', data: { interactionId: 'interaction', turnId: 'main' } });
+  emit({ type: 'assistant.turn_end', data: { turnId: 'main' } });
+  await expect(pending).resolves.toEqual({ sessionId: request.requestedSessionId, usage: null });
+  expect(session.rpc.usage.getMetrics).not.toHaveBeenCalled();
+  expect(listeners.size).toBe(0);
+});

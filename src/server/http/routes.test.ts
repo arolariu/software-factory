@@ -801,4 +801,91 @@ it('logs bounded draft diagnostics without owner text, credentials, or full resp
   expect(codeLog.mock.calls[0]?.[0]).toMatchObject({
     draftFailure: { sourceClass: 'object', sourceMessage: 'ETIMEDOUT', phase: 'service', attempts: 0 },
   });
+
+  // Error source with non-string name and transient non-string message falls back to Error constructor.name and Error.message
+  const oddError = new Error('fallback');
+  Object.defineProperty(oddError, 'name', { value: 123, configurable: true });
+  let messageReads = 0;
+  Object.defineProperty(oddError, 'message', {
+    get: () => (messageReads++ === 0 ? undefined : 'fallback'),
+    configurable: true,
+  });
+  const oddLog = vi.fn();
+  logDraftFailure({ warn: oddLog }, new DraftExecutionError('unknown', { source: oddError }), {});
+  expect(oddLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { sourceClass: 'Error', sourceMessage: 'fallback' },
+  });
+});
+
+it('serves optional task cloud-status, record-cloud-outcome, runs overview, and guards unavailable optional ports', async () => {
+  const f = fixtures();
+  const baseRuns = runFixtures();
+  const appWithoutOptionals = await server({ ...f, runs: baseRuns });
+
+  // Unavailable optional ports return 409 CAPABILITY_UNAVAILABLE
+  for (const request of [
+    { method: 'GET', url: '/api/tasks/t1/cloud-status', headers: { cookie } },
+    { method: 'GET', url: '/api/runs', headers: { cookie } },
+    { method: 'GET', url: '/api/runs/run%3A1/pull', headers: { cookie } },
+    { method: 'POST', url: '/api/tasks/t1/record-cloud-outcome', headers, payload: { expectedState: 'completed' } },
+    { method: 'POST', url: '/api/connections/c/issues', headers, payload: { title: 'Test' } },
+    { method: 'POST', url: '/api/runs/run%3A1/refresh', headers },
+    { method: 'POST', url: '/api/runs/run%3A1/merge', headers, payload: { requestId: 'm1', method: 'squash', expectedHeadSha: 'abc' } },
+  ] satisfies InjectOptions[]) {
+    const response = await appWithoutOptionals.inject(request);
+    expect(response.statusCode, request.url).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  }
+
+  // Azure DevOps rejects reconnect_copilot and accepts connect (without hostId)
+  expect((await appWithoutOptionals.inject({
+    method: 'POST', url: '/api/auth/azure-devops/start', headers,
+    payload: { intent: 'reconnect_copilot', accountId: 'acc-1' },
+  })).statusCode).toBe(400);
+  expect((await appWithoutOptionals.inject({
+    method: 'POST', url: '/api/auth/azure-devops/start', headers,
+    payload: { intent: 'connect', repositoryUrl: 'https://dev.azure.com/org/proj/_git/repo' },
+  })).statusCode).toBe(200);
+  await appWithoutOptionals.close();
+  app = undefined;
+
+  // Enabled optional ports return validated payloads
+  const cloudStatus = vi.fn(() => ({ state: 'completed' as const, recordableOutcome: 'completed' as const }));
+  const recordCloudOutcome = vi.fn(() => ({ state: 'completed' as const }));
+  const overview = vi.fn(() => ({
+    days: 7,
+    repositories: [],
+    unchecked: [],
+    runs: [],
+    summary: {
+      runsInFlight: 0, activeSessions: 0, needsYouRuns: 0, needsYouHasDecision: false,
+      oldestWaitAt: null, prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
+      credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+      medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+      dailyCredits: [], dailyRunsInFlight: [], models: [],
+      friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+    },
+  }));
+  const appWithOptionals = await server({
+    ...f,
+    tasks: { ...f.tasks, cloudStatus, recordCloudOutcome },
+    runs: { ...baseRuns, overview },
+  });
+
+  const statusRes = await appWithOptionals.inject({ url: '/api/tasks/t1/cloud-status', headers: { cookie } });
+  expect(statusRes.statusCode).toBe(200);
+  expect(statusRes.json()).toEqual({ state: 'completed', recordableOutcome: 'completed' });
+  expect(cloudStatus).toHaveBeenCalledExactlyOnceWith(requester, 't1');
+
+  const outcomeRes = await appWithOptionals.inject({
+    method: 'POST', url: '/api/tasks/t1/record-cloud-outcome', headers, payload: { expectedState: 'completed' },
+  });
+  expect(outcomeRes.statusCode).toBe(200);
+  expect(outcomeRes.json()).toEqual({ state: 'completed' });
+  expect(recordCloudOutcome).toHaveBeenCalledExactlyOnceWith(requester, 't1', { expectedState: 'completed' });
+
+  const overviewRes = await appWithOptionals.inject({ url: '/api/runs?days=7', headers: { cookie } });
+  expect(overviewRes.statusCode).toBe(200);
+  expect(overviewRes.json().days).toBe(7);
+  expect(overview).toHaveBeenCalledExactlyOnceWith(requester, { days: '7' });
 });

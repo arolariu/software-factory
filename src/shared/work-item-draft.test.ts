@@ -22,6 +22,15 @@ describe('draft failure classification', () => {
     [{ code: 'COPILOT_QUOTA_EXCEEDED' }, 'quota'],
     [{ category: 'invalid_response', code: 'PROVIDER_ERROR' }, 'invalid_response'],
     [{ code: 'INVALID_REQUEST' }, 'invalid_input'],
+    [{ code: 'quota' }, 'quota'],
+    [{ code: 'TIMEOUT' }, 'timeout'],
+    [{ category: 'bogus', code: 'RATE_LIMITED' }, 'rate_limit'],
+    [{ category: 123, name: 456, message: 789, statusCode: '504' }, 'unknown'],
+    [{ statusCode: 408 }, 'timeout'],
+    [{ statusCode: 429 }, 'rate_limit'],
+    [{ statusCode: 401 }, 'auth'],
+    [null, 'unknown'],
+    ['network failure', 'unknown'],
     [new Error('mystery failure'), 'unknown'],
   ] as const)('classifies %# as %s', (error, category) => {
     expect(classifyDraftFailure(error)).toBe(category);

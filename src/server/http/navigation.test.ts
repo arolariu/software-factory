@@ -1,0 +1,17 @@
+import type { FastifyRequest } from 'fastify';
+import { expect, it } from 'vitest';
+import { isApiPath, isPageNavigation } from './navigation.js';
+
+it('handles malformed percent-encoding and root paths safely', () => {
+  const malformed = {
+    method: 'GET',
+    url: '/%E0%A4%A',
+    headers: { accept: 'text/html' },
+  } as unknown as FastifyRequest;
+  expect(isPageNavigation(malformed)).toBe(false);
+
+  expect(isApiPath('/')).toBe(false);
+  expect(isApiPath('/api/%E0%A4%A')).toBe(true);
+  expect(isApiPath('/auth/%E0%A4%A')).toBe(true);
+  expect(isApiPath('/overview/%E0%A4%A')).toBe(false);
+});
