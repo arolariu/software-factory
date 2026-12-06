@@ -173,7 +173,7 @@ export const ApiSchemas = {
   byKey: object({ id, key: id }),
   providerPath: object({ provider: names('github', 'azure-devops') }),
   paging: object(pagination),
-  issueQuery: object({ state: names('open', 'closed'), ...pagination }),
+  issueQuery: object({ state: names('open', 'closed', 'archived'), ...pagination }),
   issueDetailQuery: object({ commentCursor: Type.Optional(cursor), limit }),
   prQuery: object({ state: names('active', 'closed'), ...pagination }),
   checkQuery: object({ headRevision: id, ...pagination }),
