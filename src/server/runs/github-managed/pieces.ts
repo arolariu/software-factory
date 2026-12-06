@@ -118,13 +118,24 @@ async function requestImplementation(ctx: PhaseContext, piece: PieceRecord, pull
 async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
   const { run, store } = ctx;
   const row = store.activeSession(run.id, 'implementer', piece.pieceId);
+  const remediation = store.rounds(run.id, piece.pieceId).findLast((round) =>
+    round.state === 'followed_up' && round.apiReviewStatus === 'completed' &&
+    (round.apiReviewFindingCount ?? 0) > 0 &&
+    (row === undefined || row.pendingTurnId === apiFixSubject(piece, round, pull.number)));
+  const failRemediation = () => block(ctx, piece, { state: 'in_review', blocker: 'reviewer_failed' }, {
+    ...(row && { row }), round: remediation!.attempt, note: 'Copilot remediation: failed; retry review.',
+  });
+  if (remediation && !row) return failRemediation();
   // The piece's request always has an active row here. Without one, nothing is left to follow, so Retry piece asks again.
   if (row === undefined) return block(ctx, piece, { blocker: 'implementer_failed' }, {});
   const progress = await observe(ctx, piece, row, pull);
-  if (progress.kind === 'failed') return block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: progress.note });
+  if (progress.kind === 'failed') return remediation ? failRemediation()
+    : block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: progress.note });
   if (progress.kind !== 'ended') return;
+  if (remediation && pull.headSha === row.headSha) return failRemediation();
   const { files, complete } = await ctx.ports.github.compare(row.headSha as string, pull.headSha);
   if (complete && files.length === 0) {
+    if (remediation) return failRemediation();
     return block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: pieceNotes.noChanges });
   }
   const planChanged = classifyChanges(files, run.parentIssueNumber).planDocuments.length > 0;
@@ -132,6 +143,10 @@ async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: Pu
     retire(ctx, row);
     recordHead(ctx, pull);
     store.updatePiece(run.id, piece.pieceId, { state: 'in_review', blocker: null, checksWaitStartedAt: null });
+    if (remediation) {
+      store.updateRound(run.id, piece.pieceId, remediation.attempt, { state: 'concluded' });
+      store.addActivity(run.id, 'note', 'Copilot remediation: succeeded', piece.pieceId);
+    }
     if (planChanged) store.addActivity(run.id, 'note', pieceNotes.planChanged, piece.pieceId);
   });
 }
@@ -285,6 +300,7 @@ function skipApiReview(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord
     store.updateRound(run.id, piece.pieceId, round.attempt, {
       apiReviewStatus: 'skipped', apiReviewReason: reason, apiReviewCompletedAt: ctx.now(),
     });
+    store.addActivity(run.id, 'note', 'Copilot remediation: skipped', piece.pieceId);
     store.addActivity(run.id, 'note', apiReviewWarning(reason), piece.pieceId);
   });
   return false;
@@ -321,8 +337,8 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
   });
   if (stalePull !== null) return discard(ctx, piece, round, stalePull);
   if (posted.status === 'failed') {
-    return block(ctx, piece, { blocker: 'implementer_failed', checksWaitStartedAt: null },
-      { round: round.attempt, note: posted.note });
+    return block(ctx, piece, { blocker: 'reviewer_failed', checksWaitStartedAt: null },
+      { round: round.attempt, note: 'Copilot remediation: failed; retry review.' });
   }
   if (posted.status !== 'sent') return;
   store.atomic(() => {
@@ -330,6 +346,7 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
     store.updatePiece(run.id, piece.pieceId, {
       state: 'revising', roundsUsed: piece.roundsUsed + 1, checksWaitStartedAt: null, blocker: null,
     });
+    store.addActivity(run.id, 'note', 'Copilot remediation: started', piece.pieceId);
   });
 }
 
@@ -435,6 +452,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
         ? 'Copilot API review: nothing to address'
         : `Copilot API review: completed, ${observed.feedback.length} finding${observed.feedback.length === 1 ? '' : 's'}`,
       piece.pieceId);
+      if (observed.feedback.length === 0) store.addActivity(run.id, 'note', 'Copilot remediation: skipped', piece.pieceId);
     });
   }
   if (observed.feedback.length === 0) {

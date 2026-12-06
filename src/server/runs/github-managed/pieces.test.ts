@@ -13,6 +13,7 @@ import { decisionComment, fixMention, implementMention, marker, reviewMention, v
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import { gateNotes } from '../pull-checks.js';
 import { checksWaitMs } from '../review-policy.js';
+import { totalUsage } from '../usage.js';
 import {
   runLimits, type CheckRun, type Finding, type PieceRecord, type Plan, type PlanPiece, type Verdict, type WorkflowRunInfo,
 } from '../types.js';
@@ -357,11 +358,78 @@ it('records a no-feedback skip without a remediation mention', async () => {
   expect(piece().state).toBe('ready');
   expect(rounds()[0]).toMatchObject({ apiReviewStatus: 'completed', apiReviewFindingCount: 0 });
   expect(notes().flat()).toContain('Copilot API review: nothing to address');
+  expect(notes().flat()).toContain('Copilot remediation: skipped');
   expect(subjects().filter((subject) => subject?.startsWith('mention:fix:'))).toEqual([]);
 });
 
+it.each([true, false])('records remediation success and task usage (measured: %s)', async (measured) => {
+  const { clock, ports, store, run, tick, piece, rounds, row, notes, head, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: head(), providerRef: 'RR_outcome', state: 'completed', findings,
+    });
+    return { status: 'pending', providerRef: 'RR_outcome' };
+  });
+  await tick();
+  expect(notes().flat()).toContain('Copilot remediation: started');
+  const id = row('implementer')!.id;
+  clock.now += 30_000;
+  const taskId = ports.copilot.newTask(43, 'in_progress');
+  const task = ports.state.tasks.find(({ id: taskId_ }) => taskId_ === taskId)!;
+  task.model = 'provider-model';
+  task.usage = measured ? { aiCredits: 1.5, premiumRequests: null } : null;
+  await tick();
+  const recorded = store.sessions(run.id).find((session) => session.id === id)!;
+  expect(recorded).toMatchObject({ model: 'provider-model', usageSource: measured ? 'tasks_api' : null,
+    usage: measured ? { aiCredits: 1.5, premiumRequests: null } : null });
+  expect(totalUsage([recorded])).toEqual({
+    aiCredits: measured ? 1.5 : null, premiumRequests: null, unmeasuredSessions: measured ? 0 : 1,
+  });
+  ports.copilot.commit(43, { 'src/a.ts': 'export const a = 3;' });
+  clock.now += 30_000;
+  ports.copilot.task(taskId, 'completed');
+  await tick();
+  expect(piece().state).toBe('in_review');
+  expect(rounds()[0]).toMatchObject({ state: 'concluded', counted: true });
+  expect(notes().flat()).toContain('Copilot remediation: succeeded');
+  await tick();
+  expect(notes().flat().filter((note) => note === 'Copilot remediation: succeeded')).toHaveLength(1);
+});
+
+it.each(['failed', 'timeout'] as const)('blocks failed remediation for review retry: %s', async (failure) => {
+  const { clock, ports, tick, piece, rounds, row, notes, head, retry, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
+    ports.state.copilotReviews.push({
+      pullNumber, headSha: head(), providerRef: 'RR_failure', state: 'completed', findings,
+    });
+    return { status: 'pending', providerRef: 'RR_failure' };
+  });
+  await tick();
+  if (failure === 'failed') {
+    clock.now += 30_000;
+    const taskId = ports.copilot.newTask(43, 'in_progress');
+    await tick();
+    clock.now += 30_000;
+    ports.copilot.task(taskId, 'failed');
+  } else {
+    clock.now += takeUpMs + 1;
+  }
+  await tick();
+  expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+  expect(rounds()[0]).toMatchObject({ state: 'failed' });
+  expect(row('implementer')).toBeUndefined();
+  expect(notes().flat()).toContain('Copilot remediation: failed; retry review.');
+  retry('retry_review');
+  await tick();
+  expect(rounds()[1]).toMatchObject({ state: 'reviewing', attempt: 2 });
+});
+
 it('reconciles an uncertain API remediation exactly once even when its session moves the head', async () => {
-  const { clock, ports, runner, ctx, tick, piece, rounds, row, posted, head, implemented, reviewed } = fixture();
+  const { clock, ports, effects, store, ctx, tick, piece, rounds, row, posted, head, implemented, reviewed } = fixture();
   await implemented();
   await reviewed(approved);
   vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
@@ -379,7 +447,8 @@ it('reconciles an uncertain API remediation exactly once even when its session m
   expect(posted(subject)).toHaveLength(1);
   ports.copilot.commit(43, { 'src/a.ts': 'export const a = 2;' });
   clock.now += reconcileDelayMs;
-  await runner.settle(ctx());
+  const restarted = createEffectsRunner({ effects, store, now: () => clock.now });
+  await restarted.settle({ ...ctx(), effects: restarted });
   await tick();
   expect(posted(subject)).toHaveLength(1);
   expect(rounds()[0]).toMatchObject({ state: 'followed_up', counted: true });
