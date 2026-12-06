@@ -1938,7 +1938,15 @@ function scanSecrets(root, tree) {
           )
           && /^(?:0|[1-9][0-9]*|0x[0-9A-F]+)$/.test(expression.trim())
         );
-        if (dynamicReference || numericEnumMember) {
+        const minifiedBooleanExpression = (
+          objectLiteral
+          && /^!(?:0|1)$/.test(expression.trim())
+        );
+        if (
+          dynamicReference
+          || numericEnumMember
+          || minifiedBooleanExpression
+        ) {
           assignment = {
             ...assignment,
             value: expression,
