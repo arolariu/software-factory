@@ -446,7 +446,11 @@ wait_ready() {
     guardian_pid=$(maybe_one_process "$pid" 'factory-desktop-guardian.exe')
     node_pid=$(maybe_one_process "$pid" 'node.exe')
     if [[ -n $guardian_pid && -n $node_pid ]]; then
-      raw=$(probe_webview "$debug_port" origin 2>/dev/null || true)
+      if [[ -s $ready_marker ]]; then
+        raw=$(tr -d '\r\n' < "$ready_marker")
+      else
+        raw=$(probe_webview "$debug_port" origin 2>/dev/null || true)
+      fi
       if [[ $raw =~ ^http://127\.0\.0\.1:[0-9]+$ ]]; then
         origin=$raw
         proxy_port=${origin##*:}
@@ -473,6 +477,7 @@ launch_app() {
   local label=$1 selected_profile=$2
   local known_app_pids
   known_app_pids=$(process_ids_for_app)
+  ready_marker="$smoke/$label-ready"
   debug_port=$(free_port)
   mkdir -p -- \
     "$selected_profile/roaming" \
@@ -487,6 +492,7 @@ launch_app() {
     TMP="$(cygpath -w "$selected_profile/temp")" \
     TEMP="$(cygpath -w "$selected_profile/temp")" \
     FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$selected_profile/data")" \
+    FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$ready_marker")" \
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=$debug_port --remote-allow-origins=*" \
     "$app" >"$smoke/$label-app.log" 2>&1 &
   local shell_job=$!
