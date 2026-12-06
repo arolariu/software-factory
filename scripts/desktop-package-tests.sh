@@ -1471,7 +1471,6 @@ sqlite-token-description-literal~metadata.c~Token: A token from the input.
 parser-token-description-literal~metadata.ts~test the lexed token: return FALSE when not a match
 prose-password-literal~metadata.txt~Reports where the sandbox proxy password: the credential store directory
 full-prose-password-literal~metadata.md~Reports where the sandbox proxy password: the credential store directory and the entry identifier within it. Both are derived from configuration.
-native-format-literal~metadata.txt~token=%s
 short-literal-dynamic-shape~dynamic.txt~token=a1
 shell-default-literal~fallback.txt~token="${TOKEN:-abc}"
 parenthesized-nullish-literal~fallback.txt~token = (primary ?? "abc")
@@ -1530,6 +1529,8 @@ ternary-nullish-expression~dynamic.js~const refresh_token = refreshed === undefi
 token-comparison-expression~dynamic.js~if (context.token === "function") consume();
 token-arrow-expression~dynamic.js~const predicate = token => Boolean(token);
 parser-token-label~dynamic.js~const parserLabel = `got '${value}'`; throw Error(`token: ` + terminal);
+token-format-placeholder~dynamic.txt~token=%s
+token-format-type-placeholder~dynamic.txt~token="%T"
 minified-parser-token-label~dynamic.js~throw new Error("token: "+H);switch(state){case 1:break}
 parser-token-metadata~dynamic.js~throw Object.assign(new Error(), { token: '->>-', line: 1, loc: {}, expected: [] });
 credential-type-declaration~dynamic.ts~interface Credential { token: string; }
