@@ -9,7 +9,7 @@
   import { runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
   import {
-    formatCreditsCompact, isRunTerminal, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runPendingHref,
+    conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runPendingHref,
     runProgressRank, scopeOverview, type ControlRoomRun, type RunStage, type RunsOverview,
   } from './control-room-client.js';
   import { createPageLoader } from './page-loader.svelte.js';
@@ -79,7 +79,8 @@
       if (isRunTerminal(run.state)) finished.push(run);
       else if (run.pendingItems.length > 0) needs.push(run);
       else if (run.state === 'ready_for_review' || run.state === 'waiting_for_merge') ready.push(run);
-      else if (run.state === 'planning' || run.state === 'filing' || run.state === 'working') working.push(run);
+      else if (run.state === 'planning' || run.state === 'filing' || run.state === 'working' ||
+        run.state === 'resolving_conflicts') working.push(run);
       else waiting.push(run);
     }
     const active = [
@@ -106,21 +107,32 @@
   }
 
   function checksSummary(run: ControlRoomRun): { text: string; failed: boolean } {
-    const withCounts = run.pieces.filter((p) => p.checkCounts !== null);
-    if (withCounts.length === 0) {
+    const counts = run.pieces.map((p) => p.checkCounts).filter((c) => c !== null);
+    if (counts.length === 0) {
       return { text: run.hasFailedChecks ? 'Failed' : '—', failed: run.hasFailedChecks };
     }
-    const passed = withCounts.reduce((sum, p) => sum + (p.checkCounts?.passed ?? 0), 0);
-    const total = withCounts.reduce((sum, p) => sum + (p.checkCounts?.total ?? 0), 0);
+    const passed = counts.reduce((sum, c) => sum + c.passed, 0);
+    const total = counts.reduce((sum, c) => sum + c.total, 0);
     return { text: `${passed}/${total}`, failed: run.hasFailedChecks };
+  }
+
+  function settledConflict(run: ControlRoomRun): string | null {
+    const outcome = run.conflictStage?.outcome;
+    return outcome === 'skipped' || outcome === 'resolved' ? conflictStageLabel(run.conflictStage) : null;
   }
 
   function statusFor(run: ControlRoomRun) {
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
-      return { family: pendingFamily(first.kind), label: first.label };
+      const conflict = first.type === 'merge_ready' ? settledConflict(run) : null;
+      return {
+        family: pendingFamily(first.kind),
+        label: conflict === null ? first.label : `${first.label} · ${conflict}`,
+      };
     }
-    return runStatus(run.state);
+    const base = runStatus(run.state);
+    const conflict = run.state === 'ready_for_review' || run.state === 'waiting_for_merge' ? settledConflict(run) : null;
+    return conflict === null ? base : { family: base.family, label: `${base.label} · ${conflict}` };
   }
 
   async function stopSelected() {
@@ -168,9 +180,9 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if loader.loading && !loader.data}
+  {:else if !loader.data}
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading runs…</p></div>
-  {:else if loader.data}
+  {:else}
     {@const overview = loader.data}
     {@const scoped = scopeOverview(overview, shell.scope)}
     {@const unchecked = overview.unchecked}
@@ -392,7 +404,7 @@
                         </a>
                       </td>
                       {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
-                      <td><StatusChip status={runStatus(run.state)} /></td>
+                      <td><StatusChip status={statusFor(run)} /></td>
                       <td><PiecesBar pieces={run.pieces} /></td>
                       <td>
                         {#if run.pull}

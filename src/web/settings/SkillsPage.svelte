@@ -172,7 +172,7 @@
     {#if creating}
       <div class="group">
         <h3>New skill</h3>
-        <SkillEditor files={[{ path: 'SKILL.md', text: template }]} saving={busy}
+        <SkillEditor files={[{ path: 'SKILL.md', text: template }]} saving={busy} allowGeneration
           onsave={(files, note) => void perform(() => create(files, note))} oncancel={() => (creating = false)} />
       </div>
     {:else}

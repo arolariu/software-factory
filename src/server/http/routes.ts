@@ -3,9 +3,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 
 import type { TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiSchemas as s, type ApiDto } from '../../shared/api/schemas.js';
+import { classifyDraftFailure, type DraftFailureCategory } from '../../shared/work-item-draft.js';
 import { isPortalPath } from './navigation.js';
 import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
+import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
 
 const cookieName = 'factory_session';
 const cookieOptionsFor = (secure: boolean) => ({ httpOnly: true, secure, sameSite: 'lax', path: '/' }) as const;
@@ -39,6 +41,36 @@ function acceptedRun(reply: FastifyReply, runId: string, body: ApiDto<'runAccept
 }
 
 const operation = (result: unknown) => validated<ApiDto<'operationAccepted'>>(s.operationAccepted, result);
+
+const draftProblemCodes: Record<DraftFailureCategory, ApiFailure['code']> = {
+  invalid_response: 'DRAFT_INVALID_RESPONSE',
+  timeout: 'DRAFT_TIMEOUT',
+  network: 'DRAFT_NETWORK',
+  auth: 'DRAFT_AUTH',
+  rate_limit: 'DRAFT_RATE_LIMIT',
+  quota: 'DRAFT_QUOTA',
+  cancelled: 'DRAFT_CANCELLED',
+  invalid_input: 'DRAFT_INVALID_INPUT',
+  unknown: 'DRAFT_UNKNOWN',
+};
+
+export function logDraftFailure(
+  logger: Pick<FastifyRequest['log'], 'warn'>,
+  error: unknown,
+): DraftFailureCategory {
+  const category = classifyDraftFailure(error);
+  const diagnostics = error instanceof DraftExecutionError || error instanceof DraftResponseError
+    ? error.diagnostics
+    : undefined;
+  const phase = diagnostics?.phase && ['auth', 'start', 'send', 'validate'].includes(diagnostics.phase)
+    ? diagnostics.phase : 'service';
+  const attempts = Number.isSafeInteger(diagnostics?.attempts) && (diagnostics?.attempts ?? -1) >= 0 && (diagnostics?.attempts ?? 0) <= 3
+    ? diagnostics!.attempts! : 0;
+  logger.warn({
+    draftFailure: { category, phase, attempts },
+  }, 'Work item draft failed');
+  return category;
+}
 
 export function sessionId(request: FastifyRequest): string | undefined {
   const cookie = request.cookies[cookieName];
@@ -262,6 +294,34 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const create = ports.repositories.createIssue;
     if (!create) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return reply.code(201).send(validated(s.issueCreated, await create(principal, request.params.id, request.body)));
+  });
+  route('POST', '/api/connections/:id/issues/draft', { params: 'byId', body: 'draftIssue' }, async (request, reply) => {
+    const controller = new AbortController();
+    const aborted = () => controller.abort();
+    const closed = () => { if (!reply.raw.writableEnded) controller.abort(); };
+    request.raw.once('aborted', aborted);
+    reply.raw.once('close', closed);
+    if (request.raw.aborted || reply.raw.destroyed) controller.abort();
+    try {
+      const { principal, ports } = await command(request);
+      controller.signal.throwIfAborted();
+      const draft = ports.repositories.draftIssue;
+      if (!draft) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      let result: ApiDto<'draftedIssue'>;
+      try {
+        result = await draft(principal, request.params.id, request.body, controller.signal);
+      } catch (error) {
+        const category = classifyDraftFailure(error);
+        if (error instanceof ApiFailure && category === 'unknown'
+          && !(error instanceof DraftExecutionError) && !(error instanceof DraftResponseError)) throw error;
+        logDraftFailure(request.log, error);
+        throw new ApiFailure(draftProblemCodes[category]);
+      }
+      return json(reply, s.draftedIssue, result);
+    } finally {
+      request.raw.off('aborted', aborted);
+      reply.raw.off('close', closed);
+    }
   });
   route('POST', '/api/connections/:id/issues/:key/close', { params: 'byKey', body: 'closeIssue' }, async (request, reply) => {
     const { id: connectionId, key: workItemKey } = request.params;

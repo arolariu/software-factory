@@ -1,5 +1,6 @@
 import { getContext, setContext } from 'svelte';
 import type { Freshness } from './freshness.js';
+import type { ToastNotification } from './toast.js';
 
 export interface ShellPorts {
   locationChanged(): void;
@@ -9,6 +10,9 @@ export interface ShellPorts {
   readonly accessVersion: number;       // increases whenever a check changes any connection's access
   checkAccess(connectionId: string): Promise<void>;
   reportFreshness(freshness: Freshness | null): void;
+  notifyToast(notification: ToastNotification): void;
+  showToast(message: string, activate?: () => void): void;
+  navigate(href: string): void;
   refreshSummary?(): void;
   refreshSession?(): void;
 }
@@ -16,7 +20,8 @@ export interface ShellPorts {
 const key = Symbol('shell');
 const standalone: ShellPorts = {
   locationChanged() {}, scope: null, scopeName: null, setScope() {},
-  accessVersion: 0, checkAccess: () => Promise.resolve(), reportFreshness() {}, refreshSummary() {}, refreshSession() {},
+  accessVersion: 0, checkAccess: () => Promise.resolve(), reportFreshness() {}, notifyToast() {}, showToast() {}, navigate() {},
+  refreshSummary() {}, refreshSession() {},
 };
 
 export function provideShell(ports: ShellPorts): void {

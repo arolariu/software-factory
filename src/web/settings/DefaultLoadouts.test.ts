@@ -12,6 +12,7 @@ let unexpected: string[] = [];
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   const seen = unexpected;
   unexpected = [];
@@ -33,7 +34,7 @@ function mountSetup() {
 }
 
 type Role = keyof DefaultLoadouts['roles'];
-type Routes = Record<string, (body: unknown) => Response>;
+type Routes = Record<string, (body: unknown) => Response | Promise<Response>>;
 
 const json = (value: unknown, status = 200) => Response.json(value, { status });
 const problem = (status: number, code: string, extra: object = {}) => Response.json(
@@ -278,11 +279,12 @@ it('saves the chosen skills and tools with the current version', async () => {
       return json(loadouts);
     },
   });
-  mountSetup();
+  const root = mountSetup();
   await toolChoice('Implementer', 'sentry', 'get_issue').click();
   await expect.element(roleGroup('Implementer').getByText('2 tools', { exact: true })).toBeVisible();
   await save();
   await expect.element(region().getByRole('status')).toHaveTextContent('Saved your default loadouts.');
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
   expect(puts).toEqual([withRole(initial, 'implementer', { tools: [factoryTool('get_run_context'), sentryTool('get_issue')] })]);
   // The saved defaults become the base of the next save.
   await choice('Planner', 'repo-conventions').click();
@@ -297,6 +299,48 @@ it('saves the chosen skills and tools with the current version', async () => {
   await expect.element(choice('Planner', 'repo-conventions')).toBeChecked();
   // Each save reads the preview again, since what the defaults resolve to changed.
   expect(wire.mock.calls.filter(([url]) => url === previewUrl)).toHaveLength(3);
+});
+
+it('reports one pending loadout save and keeps success when the preview refresh fails', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  let previewReads = 0;
+  const wire = serve({
+    ...stores(),
+    [`PUT ${loadoutsUrl}`]: () => pending.promise,
+    [`GET ${previewUrl}`]: () => {
+      previewReads++;
+      return previewReads === 1 ? json(initialPreview) : new Response(null, { status: 503 });
+    },
+  });
+  const root = mountSetup();
+  await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
+  const button = page.getByRole('button', { name: 'Save default loadouts' }).element() as HTMLButtonElement;
+  button.click();
+  button.click();
+  await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeDisabled();
+  await vi.waitFor(() => expect(wire.mock.calls.filter(([url, init]) =>
+    url === loadoutsUrl && init?.method === 'PUT')).toHaveLength(1));
+  pending.resolve(json({ ...initial, version: 4 }));
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
+  expect(root.querySelector('.toast[role="alert"]')).toBeNull();
+  expect(error).toHaveBeenCalledWith('Could not refresh saved default loadouts preview', expect.any(Error));
+  await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
+});
+
+it('reports a rejected loadout save and logs the persistence error', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  serve({
+    ...stores(),
+    [`PUT ${loadoutsUrl}`]: () => Promise.reject(new Error('offline')),
+  });
+  const root = mountSetup();
+  await save();
+  await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
+    .toContain('That action could not be completed. Check your session or try again.'));
+  expect(root.querySelector('.toast[role="status"]')).toBeNull();
+  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
 });
 
 it('warns above 25 tools and reloads after a conflicting save', async () => {
@@ -634,6 +678,7 @@ it('offers the listed and declared tools of every active server, reading every p
 });
 
 it('explains a refused save with a sentence for each field', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
   const replies = [
     () => problem(422, 'INVALID_LOADOUT', { fields: [
       { field: 'roles.implementer.skills[1]', code: 'SKILL_ARCHIVED' },
@@ -651,24 +696,35 @@ it('explains a refused save with a sentence for each field', async () => {
       return replies.shift()!();
     },
   });
-  mountSetup();
+  const root = mountSetup();
   await choice('Implementer', 'repo-conventions').click();
   await toolChoice('Implementer', 'sentry', 'get_issue').click();
   const alert = region().getByRole('alert');
+  const failedSave = async (attempt: number, text: string) => {
+    await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent).toContain(text));
+    expect(root.querySelector('.toast[role="status"]')).toBeNull();
+    expect(error).toHaveBeenCalledTimes(attempt);
+    expect(error).toHaveBeenLastCalledWith('Settings save failed', expect.any(Error));
+    await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
+  };
   await save();
   await expect.element(alert).toMatchTextContent(refused);
   expect(texts(alert.element(), 'li')).toEqual([
     'Implementer · repo-conventions: This skill is archived. Restore it in Skills, or untick it.',
     'Implementer · sentry.get_issue: This tool changed. Accept its server\'s new listing first.',
   ]);
+  await failedSave(1, refused);
   await save();
   await vi.waitFor(() => expect(texts(alert.element(), 'li')).toEqual(['submit_plan is required for planner.']));
   await expect.element(alert).toMatchTextContent(refused);
+  await failedSave(2, refused);
   await save();
   await expect.element(alert).toHaveTextContent(fallback);
+  await failedSave(3, fallback);
   await save();
   await vi.waitFor(() => expect(puts).toHaveLength(4));
   await expect.element(alert).toHaveTextContent(fallback);
+  await failedSave(4, fallback);
   expect(alert.element().querySelector('li')).toBeNull();
   // A refused save keeps the choices on the page.
   await expect.element(choice('Implementer', 'repo-conventions')).toBeChecked();
@@ -715,4 +771,29 @@ it('says when there is nothing to choose and nothing to resolve', async () => {
     expect(texts(resolved, '.chip')).toEqual(['Ready']);
     expect(['Skills', 'Tools', 'Secrets'].map((name) => term(resolved, name)?.textContent?.trim())).toEqual(['None', 'None', 'None']);
   }
+});
+
+it('surfaces a failed preview without a save toast and ignores rejections after unmount', async () => {
+  let previewReads = 0;
+  const pendingPreview = Promise.withResolvers<Response>();
+  serve({
+    ...stores(),
+    [`GET ${previewUrl}`]: () => {
+      previewReads += 1;
+      if (previewReads === 1) return json(initialPreview);
+      if (previewReads === 2) return problem(503, 'TEMPORARILY_UNAVAILABLE');
+      return pendingPreview.promise;
+    },
+  });
+  const root = mountSetup();
+  await page.getByRole('button', { name: 'Preview resolved loadouts' }).click();
+  await expect.element(region().getByRole('alert')).toHaveTextContent(fallback);
+  expect(root.querySelector('.toast')).toBeNull();
+
+  await page.getByRole('button', { name: 'Preview resolved loadouts' }).click();
+  await vi.waitFor(() => expect(previewReads).toBe(3));
+  await cleanup?.();
+  cleanup = undefined;
+  pendingPreview.reject(new DOMException('aborted', 'AbortError'));
+  await pendingPreview.promise.catch(() => {});
 });

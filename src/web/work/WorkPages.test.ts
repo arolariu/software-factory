@@ -1,6 +1,7 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
+import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { cdp, page, userEvent } from 'vitest/browser';
 import { shellContext } from '../shell/context.js';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
@@ -41,6 +42,66 @@ const samplePull = {
   author: { id: 'u1', displayName: 'Alice' }, origin: 'factory',
   checks: { headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4 },
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
+};
+
+it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
+  let snapshotReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) {
+      snapshotReads += 1;
+      if (snapshotReads === 1) {
+        return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+      }
+      if (snapshotReads === 2) {
+        return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
+      }
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(1), { timeout: 6_000 });
+  await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
+  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(2), { timeout: 6_000 });
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+});
+
+it('keeps aggregate freshness at syncing while another repository has cached rows', async () => {
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' };
+  const reportFreshness = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url.includes('/c1/issues?')) return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+    });
+    if (url.includes('/c2/issues?')) return Response.json({
+      freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({ reportFreshness }) });
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'syncing' }));
+});
+const runOptions = {
+  copilotAccountId: 'copilot-1', start: { available: true },
+  workModes: { github_managed: { available: true }, factory_managed: { available: false, reasonCode: 'MODE_DISABLED' } },
+  models: {
+    availability: { available: true },
+    items: [
+      { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low'], workModes: ['github_managed'] },
+      { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed'] },
+    ],
+  },
+  defaults: {
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
+    reviewer: { model: 'claude-sonnet-4' },
+  },
+  limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
 };
 
 it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
@@ -291,6 +352,37 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
   await expect.element(page.getByText('Issue details could not be loaded.')).toBeVisible();
 });
 
+it('keeps a frontend work item draft and explains missing visual evidence', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url === '/api/connections/c1/issues' && init?.method === 'POST') {
+      return Response.json({
+        type: 'about:blank', title: 'Frontend visual evidence is invalid', status: 422,
+        code: 'VISUAL_EVIDENCE_INVALID', requestId: 'req',
+        fields: [{ field: 'body', code: 'MISSING_AFTER' }],
+      }, { status: 422 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Add a settings panel');
+  const body = '## Before and after\n![Before: previous settings page](BEFORE_SCREENSHOT_URL)';
+  await page.getByLabelText('Description (Markdown)').fill(body);
+  await page.getByLabelText('Labels (optional, comma-separated)').fill('ui');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'The Before and after section needs a labeled After screenshot capture.',
+  );
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add a settings panel');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue(body);
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('ui');
+});
+
 it('creates a new GitHub work item inline and surfaces creation errors', async () => {
   let failCreate = true;
   const secondRepo = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/payments' };
@@ -327,6 +419,650 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
   await page.getByRole('button', { name: '✨ New work item' }).click();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect.element(page.getByRole('heading', { name: '✨ Create work item' })).not.toBeInTheDocument();
+});
+
+it('creates and starts a run with defaults while disabling every create action', async () => {
+  let issueRequests = 0;
+  const starts: unknown[] = [];
+  let releaseIssue: (() => void) | undefined;
+  const issueGate = new Promise<void>((resolve) => { releaseIssue = resolve; });
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issueRequests++;
+      await issueGate;
+      return Response.json({
+        issue: { ...sampleIssue, key: '90', title: 'Create and start', run: null, launch: { available: true } },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return Response.json({ runId: 'run-90', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Create work item and start agentic run', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+  await page.getByLabelText('Title').fill('Create and start');
+  const button = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).element() as HTMLButtonElement;
+  button.click();
+  button.click();
+  await vi.waitFor(() => expect(issueRequests).toBe(1));
+  await vi.waitFor(() => expect([...target.querySelectorAll<HTMLButtonElement>('form button')].every((control) => control.disabled))
+    .toBe(true));
+  releaseIssue?.();
+  await vi.waitFor(() => expect(starts).toHaveLength(1));
+  expect(starts[0]).toEqual({
+    startRequestId: expect.stringMatching(/^[0-9a-f-]{36}$/), workItemKey: '90',
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'gpt-5' },
+  });
+  await expect.element(page.getByText(/created work item #90.*started a run/i)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-90');
+});
+
+it('validates custom starts, preserves input on cancel, and starts with chosen options', async () => {
+  const starts: unknown[] = [];
+  let issueRequests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issueRequests++;
+      return Response.json({
+        issue: { ...sampleIssue, key: '91', title: 'Custom start', run: null, launch: { available: true } },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return Response.json({ runId: 'run-91', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  const custom = page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true });
+  (custom.element() as HTMLButtonElement).click();
+  expect(issueRequests).toBe(0);
+  await page.getByLabelText('Title').fill('Custom start');
+  await custom.click();
+  const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
+  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
+  await dialog.getByLabelText('Custom instructions (optional)').fill('Do not rewrite the API.');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Custom start');
+  expect(issueRequests).toBe(0);
+
+  await custom.click();
+  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
+  await dialog.getByLabelText('Model').selectOptions('claude-sonnet-4');
+  await dialog.getByLabelText('Custom instructions (optional)').fill('Do not rewrite the API.');
+  await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
+  await vi.waitFor(() => expect(starts).toHaveLength(1));
+  expect(issueRequests).toBe(1);
+  expect(starts[0]).toMatchObject({
+    startRequestId: expect.stringMatching(/^[0-9a-f-]{36}$/), workItemKey: '91',
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'claude-sonnet-4' },
+    customInstructions: 'Do not rewrite the API.',
+  });
+});
+
+it('does not start after creation failure and retries only the run start after it fails', async () => {
+  let createAttempts = 0;
+  let startAttempts = 0;
+  const startBodies: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      createAttempts++;
+      if (createAttempts === 1) return new Response(null, { status: 403 });
+      return Response.json({
+        issue: { ...sampleIssue, key: '92', title: 'Retry start', run: null, launch: { available: true } },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      startAttempts++;
+      startBodies.push(JSON.parse(String(init.body)));
+      return startAttempts === 1
+        ? new Response(null, { status: 503 })
+        : Response.json({ runId: 'run-92', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Retry start');
+  const start = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true });
+  await start.click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.',
+  );
+  expect(startAttempts).toBe(0);
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Retry start');
+
+  await start.click();
+  await vi.waitFor(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+    'Work item #92 was created, but its run could not be started. The work item will not be created again.',
+  ));
+  expect(createAttempts).toBe(2);
+  expect(startAttempts).toBe(1);
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await vi.waitFor(() => expect(startAttempts).toBe(2));
+  expect(createAttempts).toBe(2);
+  expect(startBodies[1]).toEqual(startBodies[0]);
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-92');
+});
+
+it('keeps an unconfirmed start receipt retryable without changing its request', async () => {
+  const starts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
+      issue: { ...sampleIssue, key: '93', title: 'Retry receipt', run: null, launch: { available: true } },
+    }, { status: 201 });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return starts.length === 1
+        ? Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })
+        : Response.json({ runId: 'run-93', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Retry receipt');
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Retry starting run' }).element()).not.toBeNull());
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  expect(starts[1]).toEqual(starts[0]);
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-93');
+});
+
+it('generates and enhances work items with AI, supports Preview and Undo, and handles AI errors', async () => {
+  const draftCalls: unknown[] = [];
+  let draftError: Response | null = null;
+  let holdDraftResponse = false;
+  let resolveDraftResponse: ((response: Response) => void) | undefined;
+  let draftRequestSignal: AbortSignal | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
+    if (url === '/api/connections/c1/issues/draft' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      draftCalls.push(body);
+      if (draftError) {
+        const res = draftError;
+        draftError = null;
+        return res;
+      }
+      if (holdDraftResponse) {
+        draftRequestSignal = init?.signal as AbortSignal;
+        return await new Promise<Response>((resolve) => { resolveDraftResponse = resolve; });
+      }
+      return Response.json(
+        (body as { mode?: string }).mode === 'generate'
+          ? {
+            title: 'Add webhook retry backoff with dead-letter visibility',
+            body: '## Summary\n\nRetry failed webhooks with exponential backoff.\n\n## Acceptance criteria\n- [ ] Retries back off cleanly',
+            labels: ['enhancement', 'backend'],
+          }
+          : {
+            title: 'Add configurable webhook retry backoff and dead-letter queue',
+            body: '## Summary\n\nEnhanced specification for webhook retries.',
+            labels: ['enhancement', 'reliability'],
+          },
+      );
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+
+  // Empty preview state
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByText(/Nothing to preview yet/)).toBeVisible();
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+
+  // Generate mode error uses the Generate verb and preserves the prompt
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Add webhook retry backoff');
+  draftError = new Response(null, { status: 500 });
+  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'AI could not generate a work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.',
+  );
+
+  // Generate from an idea prompt
+  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  await expect.element(page.getByText('✨ Generated a structured title, description, and labels — review before creating.')).toBeVisible();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
+  expect(draftCalls[1]).toMatchObject({ mode: 'generate', prompt: 'Add webhook retry backoff' });
+
+  // Preview renders the structured Markdown
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByRole('heading', { name: 'Summary' })).toBeVisible();
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+
+  // Enhance existing draft + Undo restores prior draft
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByText('✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.')).toBeVisible();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
+  expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
+
+  const beforeFailure = {
+    idea: (page.getByLabelText(/Idea or enhancement prompt/).element() as HTMLTextAreaElement).value,
+    title: (page.getByLabelText('Title').element() as HTMLInputElement).value,
+    body: (page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value,
+    labels: (page.getByLabelText('Labels (optional, comma-separated)').element() as HTMLInputElement).value,
+  };
+  const failures = [
+    { code: 'DRAFT_INVALID_RESPONSE', status: 502, guidance: 'valid response' },
+    { code: 'DRAFT_TIMEOUT', status: 504, guidance: 'too long' },
+    { code: 'DRAFT_NETWORK', status: 502, guidance: 'connection to AI failed' },
+    { code: 'DRAFT_AUTH', status: 409, guidance: 'Copilot access is unavailable' },
+    { code: 'DRAFT_RATE_LIMIT', status: 429, guidance: 'Too many AI draft requests' },
+    { code: 'DRAFT_QUOTA', status: 429, guidance: 'quota is unavailable or exhausted' },
+    { code: 'DRAFT_CANCELLED', status: 409, guidance: 'request was cancelled' },
+    { code: 'DRAFT_INVALID_INPUT', status: 400, guidance: 'input is too large or invalid' },
+    { code: 'DRAFT_UNKNOWN', status: 502, guidance: 'unexpected error' },
+  ];
+  const messages = new Set<string>();
+  for (const { code, status, guidance } of failures) {
+    draftError = Response.json({ code }, { status });
+    await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+    const alert = page.getByRole('alert');
+    await vi.waitFor(() => {
+      const content = alert.element().textContent ?? '';
+      expect(content).toContain(guidance);
+      expect(content).toContain('Your draft was left unchanged.');
+    });
+    const message = alert.element().textContent ?? '';
+    expect(message).toBe(message.trim());
+    expect(message).not.toMatch(/[\r\n]/);
+    messages.add(message);
+    await expect.element(page.getByLabelText(/Idea or enhancement prompt/)).toHaveValue(beforeFailure.idea);
+    await expect.element(page.getByLabelText('Title')).toHaveValue(beforeFailure.title);
+    await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue(beforeFailure.body);
+    await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue(beforeFailure.labels);
+    await expect.element(page.getByRole('button', { name: '✨ Enhance with AI' })).toBeEnabled();
+  }
+  expect(messages).toHaveLength(failures.length);
+
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
+
+  // Two activations during one in-flight request produce one request; destroying the page aborts it.
+  holdDraftResponse = true;
+  const callCountBeforePending = draftCalls.length;
+  const enhanceButton = page.getByRole('button', { name: '✨ Enhance with AI' }).element();
+  enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await vi.waitFor(() => expect(draftCalls).toHaveLength(callCountBeforePending + 1));
+  await expect.element(page.getByRole('button', { name: 'Enhancing with AI…' })).toBeDisabled();
+  expect(draftRequestSignal?.aborted).toBe(false);
+  await unmount(instance!);
+  instance = undefined;
+  expect(draftRequestSignal?.aborted).toBe(true);
+  resolveDraftResponse?.(Response.json({
+    title: 'Stale response',
+    body: 'Must not be applied.',
+    labels: ['stale'],
+  }));
+  await Promise.resolve();
+  expect(target.textContent).toBe('');
+});
+
+it('shows staged optimistic placeholders until a generated draft replaces them together', async () => {
+  let resolveDraft!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') return pending;
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
+  const status = target.querySelector('[role="status"][aria-live="polite"]');
+  expect(status).not.toBeNull();
+  expect(status?.textContent).toBe('');
+  await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
+    await tick();
+    for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
+      expect(target.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+    }
+    const progress = target.querySelector('progress');
+    expect(progress).not.toBeNull();
+    expect(progress?.getAttribute('aria-label')).toBe('Estimated AI draft progress');
+    expect(progress?.value).toBe(20);
+    expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+    expect(getComputedStyle(target.querySelector('[data-testid="draft-loading-title"]')!).animationName).not.toBe('none');
+    await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
+    for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
+      expect(getComputedStyle(target.querySelector(`[data-testid="${id}"]`)!).animationName).toBe('none');
+    }
+    expect(target.querySelector('button[type="submit"]:not([disabled])')).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    await tick();
+    expect(progress?.value).toBe(20);
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(progress?.value).toBe(55);
+    expect(status?.textContent).toBe('Estimated progress: Ranking relevant guidance…');
+    await vi.advanceTimersByTimeAsync(2_999);
+    await tick();
+    expect(progress?.value).toBe(55);
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(progress?.value).toBe(85);
+    expect(status?.textContent).toBe('Estimated progress: Building your draft…');
+    resolveDraft(Response.json({ title: 'Retry deliveries', body: '## Requirements\n\nRetry safely.', labels: ['backend', 'reliability'] }));
+  } finally {
+    vi.useRealTimers();
+    await cdp().send('Emulation.setEmulatedMedia', { features: [] });
+  }
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Retry deliveries');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('## Requirements\n\nRetry safely.');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('backend, reliability');
+  for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
+    expect(target.querySelector(`[data-testid="${id}"]`)).toBeNull();
+  }
+  expect(target.querySelector('progress')).toBeNull();
+  expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+  expect(status?.textContent).toBe('');
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('');
+});
+
+it('clears loading when the scoped connection changes and ignores its late response', async () => {
+  let updateScope = () => {};
+  const subscribe = createSubscriber((update) => { updateScope = update; });
+  let scope: string | null = 'r1';
+  const context = shellContext({});
+  const shell = [...context.values()][0] as object;
+  Object.defineProperty(shell, 'scope', { get() { subscribe(); return scope; } });
+  let resolveDraft!: (response: Response) => void;
+  let draftSignal: AbortSignal | undefined;
+  const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
+  const twoGitHub = [connections[0]!, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' }];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: twoGitHub });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      draftSignal = init.signal ?? undefined;
+      return pending;
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Keep this draft');
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await vi.waitFor(() => expect(draftSignal).toBeDefined());
+  await expect.element(page.getByTestId('draft-loading-title')).toBeVisible();
+  scope = 'r2';
+  updateScope();
+  await vi.waitFor(() => expect(draftSignal?.aborted).toBe(true));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this draft');
+  expect(target.querySelector('[data-testid="draft-loading-title"]')).toBeNull();
+  expect(target.querySelector('progress')).toBeNull();
+  let staleRead = false;
+  const staleResponse = Response.json({ title: 'Stale response', body: 'Stale body', labels: ['stale'] });
+  const staleJson = staleResponse.json.bind(staleResponse);
+  staleResponse.json = async () => { const result: unknown = await staleJson(); staleRead = true; return result; };
+  resolveDraft(staleResponse);
+  await vi.waitFor(() => expect(staleRead).toBe(true));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this draft');
+});
+
+it('cancels a pending draft on close and ignores its stale response and timers after re-entry', async () => {
+  const pending: Array<(response: Response) => void> = [];
+  const signals: AbortSignal[] = [];
+  const startedResolvers: Array<() => void> = [];
+  const started = [0, 1].map(() => new Promise<void>((resolve) => { startedResolvers.push(resolve); }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      signals.push(init.signal!);
+      return new Promise<Response>((resolve) => { pending.push(resolve); startedResolvers[pending.length - 1]!(); });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
+  const realTimeout = window.setTimeout.bind(window);
+  const waitFor = async (condition: () => boolean) => {
+    for (let attempt = 0; attempt < 100 && !condition(); attempt++) {
+      await new Promise<void>((resolve) => realTimeout(resolve, 10));
+      await tick();
+    }
+    expect(condition()).toBe(true);
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
+    await started[0];
+    await vi.advanceTimersByTimeAsync(1_000);
+    (page.getByRole('button', { name: 'Close', exact: true }).element() as HTMLButtonElement).click();
+    await tick();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(target.querySelector('progress')).toBeNull();
+    (page.getByRole('button', { name: '✨ New work item' }).element() as HTMLButtonElement).click();
+    await tick();
+    (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
+    await started[1];
+    let staleRead = false;
+    const staleResponse = Response.json({ title: 'Stale title', body: 'Stale body', labels: ['stale'] });
+    const staleJson = staleResponse.json.bind(staleResponse);
+    staleResponse.json = async () => { const result: unknown = await staleJson(); staleRead = true; return result; };
+    pending[0]!(staleResponse);
+    await waitFor(() => staleRead);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(20);
+    expect((page.getByLabelText('Title').element() as HTMLInputElement).value).toBe('');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(20);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(55);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(55);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(85);
+    pending[1]!(Response.json({ title: 'Fresh title', body: 'Fresh body', labels: ['fresh'] }));
+    await waitFor(() => !target.querySelector('progress'));
+  } finally {
+    vi.useRealTimers();
+  }
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Fresh title');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Fresh body');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('fresh');
+});
+
+it('rejects malformed successful draft responses without partially replacing the draft', async () => {
+  let resolveDraft!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { resolveDraft = resolve; });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original title');
+  await page.getByLabelText('Description (Markdown)').fill('Original description');
+  await page.getByLabelText('Labels (optional, comma-separated)').fill('original');
+  for (const malformed of [
+    { title: 'Partial title', body: null, labels: ['changed'] },
+    { title: 'Partial title', body: 'Partial description', labels: [42] },
+  ]) {
+    resolveDraft = undefined!;
+    await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+    await vi.waitFor(() => expect(resolveDraft).toBeDefined());
+    await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
+    resolveDraft(Response.json(malformed));
+    await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item with a valid response. Shorten the draft and try again. Your draft was left unchanged.');
+    await expect.element(page.getByLabelText('Title')).toHaveValue('Original title');
+    await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Original description');
+    await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('original');
+    expect(target.querySelector('progress')).toBeNull();
+    expect(target.querySelector('[data-testid="draft-loading-title"]')).toBeNull();
+  }
+});
+
+it('prevents activating obscured Preview links while drafting and restores them on failure', async () => {
+  let resolveDraft!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { resolveDraft = resolve; });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByLabelText('Description (Markdown)').fill('[Reference](https://example.com/)');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const link = page.getByRole('link', { name: 'Reference' }).element() as HTMLAnchorElement;
+  let activations = 0;
+  link.addEventListener('click', (event) => { event.preventDefault(); activations++; });
+  const clickLinkPosition = async () => {
+    link.scrollIntoView();
+    const rect = link.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    await cdp().send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await cdp().send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  };
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await vi.waitFor(() => expect(resolveDraft).toBeDefined());
+  expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(true);
+  await clickLinkPosition();
+  link.focus();
+  expect(document.activeElement).not.toBe(link);
+  (page.getByRole('button', { name: 'Preview', exact: true }).element() as HTMLButtonElement).focus();
+  await userEvent.tab();
+  await userEvent.keyboard('{Enter}');
+  expect(activations).toBe(0);
+
+  resolveDraft(new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.');
+  expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(false);
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  await clickLinkPosition();
+  expect(activations).toBe(1);
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('[Reference](https://example.com/)');
+});
+
+it('preserves an enhanced draft and undo on failure, and resets loading stages on retry and unmount', async () => {
+  const pending: Array<(response: Response) => void> = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { pending.push(resolve); });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByLabelText('Description (Markdown)').fill('Original description');
+  await page.getByLabelText('Labels (optional, comma-separated)').fill('original');
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  pending[0]!(Response.json({ title: 'Enhanced', body: 'Enhanced description', labels: ['enhanced'] }));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const status = target.querySelector('[role="status"][aria-live="polite"]');
+  expect(status?.textContent).toBe('');
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
+  expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+  expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+  await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
+  expect(target.querySelector('[data-testid="draft-loading-title"]')).not.toBeNull();
+  expect(target.querySelector('[data-testid="draft-loading-labels"]')).not.toBeNull();
+  pending[1]!(new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.');
+  expect(status?.textContent).toBe('');
+  expect(target.querySelector('[data-testid="draft-loading-description"]')).toBeNull();
+  await expect.element(page.getByText('Enhanced description')).toBeVisible();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhanced');
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await expect.element(page.getByText('Original description')).toBeVisible();
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('original');
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    (page.getByRole('button', { name: '✨ Enhance with AI' }).element() as HTMLButtonElement).click();
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(20);
+    expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+    expect(target.textContent).toContain('Extracting repository context…');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(55);
+    await unmount(instance!);
+    instance = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('aggregates pull requests across repositories, filters, and expands individual checks in place', async () => {
@@ -537,4 +1273,394 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
 
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to track pull requests and checks')).toBeVisible();
+});
+
+it('filters failing checks, collapses PR details, shows syncing and multi-unsynced banners, and checks coverage on PullRequestsPage', async () => {
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' };
+  const uncheckedConn = { ...connections[0]!, id: 'c3', repoId: 'r3', name: 'contoso/hidden', access: 'unchecked' };
+  const passingPull = {
+    ...samplePull, key: '85', title: 'Passing PR',
+    checks: { headRevision: 'def5678', availability: { available: true }, passed: 4, total: 4 },
+  };
+  let phase: 'list' | 'syncing' | 'unsynced' = 'list';
+  const currentPhase = (): 'list' | 'syncing' | 'unsynced' => phase;
+  let connectionReads = 0;
+  const checkAccess = vi.fn(async () => {});
+  const pendingSync = Promise.withResolvers<Response>();
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') {
+      connectionReads += 1;
+      if (currentPhase() === 'unsynced') return Response.json({ items: [connections[0]!, second] });
+      return Response.json({ items: [connections[0]!, uncheckedConn] });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') return pendingSync.promise;
+    if (url.includes('/checks?')) {
+      return Response.json({
+        headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4,
+        items: { items: [], nextCursor: null },
+      });
+    }
+    if (url.includes('/pull-requests?')) {
+      if (currentPhase() === 'syncing') return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
+      if (currentPhase() === 'unsynced') return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull, passingPull], nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(PullRequestsPage, { target, context: shellContext({ checkAccess }) });
+  await expect.element(page.getByText('Passing PR')).toBeVisible();
+  await page.getByRole('button', { name: /Failing checks/ }).click();
+  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  expect(target.textContent).not.toContain('Passing PR');
+
+  // Expand then collapse the PR detail row
+  const toggle = page.getByRole('button', { name: 'Implement cursor pagination' });
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  // Coverage Check access reloads PullRequestsPage
+  const beforeCheck = connectionReads;
+  await page.getByRole('button', { name: 'Check access to contoso/hidden' }).click();
+  await vi.waitFor(() => expect(connectionReads).toBeGreaterThan(beforeCheck));
+  expect(checkAccess).toHaveBeenCalledWith('c3');
+
+  // Re-entrant syncScope guard while syncing
+  const syncBtn = page.getByRole('button', { name: 'Sync', exact: true }).element() as HTMLButtonElement;
+  syncBtn.click();
+  await vi.waitFor(() => expect(syncBtn.disabled).toBe(true));
+  syncBtn.disabled = false;
+  syncBtn.click();
+  pendingSync.resolve(Response.json({}));
+  await pendingSync.promise;
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Sync', exact: true }).element()).not.toBeDisabled());
+  await unmount(instance);
+
+  // Syncing banner and auto-poll on PullRequestsPage for syncing and failed repos, plus stale check reads
+  const pr2 = { ...samplePull, key: '86', title: 'Second PR', checks: { headRevision: 'xyz9999', availability: { available: true }, passed: 1, total: 2 } };
+  const checks1Ok = Promise.withResolvers<Response>();
+  const checks1Err = Promise.withResolvers<Response>();
+  let checks1Calls = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.includes('/pull-requests/84/checks')) {
+      checks1Calls += 1;
+      return checks1Calls === 1 ? checks1Ok.promise : checks1Err.promise;
+    }
+    if (url.includes('/pull-requests/86/checks')) {
+      return Response.json({ headRevision: 'xyz9999', availability: { available: true }, passed: 1, total: 2, items: { items: [], nextCursor: null } });
+    }
+    if (url.includes('/pull-requests?')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull, pr2], nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
+  await page.getByRole('button', { name: 'Second PR' }).click();
+  await expect.element(page.getByText('No individual check runs reported.')).toBeVisible();
+  checks1Ok.resolve(Response.json({ headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4, items: { items: [], nextCursor: null } }));
+  await checks1Ok.promise;
+  // Repeat with stale rejection
+  await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
+  await page.getByRole('button', { name: 'Second PR' }).click();
+  checks1Err.reject(new Error('network fail'));
+  await checks1Err.promise.catch(() => {});
+  await unmount(instance);
+
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    let pollPhase: 'syncing' | 'unavailable' | 'done' = 'syncing';
+    let pollReads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+      pollReads += 1;
+      if (pollPhase === 'syncing') return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
+      if (pollPhase === 'unavailable') return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
+    }));
+    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
+    pollPhase = 'unavailable';
+    await vi.advanceTimersByTimeAsync(4_500);
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load pull requests for contoso/catalog-api.');
+    pollPhase = 'done';
+    await vi.advanceTimersByTimeAsync(4_500);
+    await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+    expect(pollReads).toBeGreaterThanOrEqual(3);
+  } finally {
+    vi.useRealTimers();
+    await unmount(instance!);
+    instance = undefined;
+  }
+
+  // Multiple unsynced repos banner ("have not synced yet")
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+  }));
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/contoso\/catalog-api, contoso\/web have not synced yet\./)).toBeVisible();
+});
+
+it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage refresh, and scope-sync boundaries', async () => {
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' };
+  const uncheckedConn = { ...connections[0]!, id: 'c3', repoId: 'r3', name: 'contoso/hidden', access: 'unchecked' };
+  const openLaunchIssue = {
+    ...sampleIssue, key: '77', title: 'Launchable issue', author: null,
+    launch: { available: true }, run: null,
+  };
+  const refreshSummary = vi.fn();
+  const checkAccess = vi.fn(async () => {});
+  let connectionReads = 0;
+  let runOptionsMode: 'unavailable' | 'ok' = 'ok';
+  let createdCount = 0;
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') {
+      connectionReads += 1;
+      return Response.json({ items: [connections[0]!, second, uncheckedConn] });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/c1/issues?')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [openLaunchIssue], nextCursor: null });
+    }
+    if (url.includes('/c2/issues?')) {
+      return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+    }
+    if (url === '/api/connections/c1/issues/77') {
+      return Response.json({
+        issue: openLaunchIssue, description: { format: 'text', content: 'Body text' },
+        comments: { items: [], nextCursor: null },
+      });
+    }
+    if (url.endsWith('/run-options')) {
+      return Response.json(runOptionsMode === 'unavailable'
+        ? { ...runOptions, start: { available: false, reasonCode: 'MODE_DISABLED' } }
+        : runOptions);
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      return Response.json({ runId: `run-${++createdCount}`, state: 'planning' }, { status: 202 });
+    }
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      const n = ++createdCount;
+      return Response.json({
+        issue: { ...openLaunchIssue, key: String(500 + n), title: `Created ${n}` },
+      }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({ refreshSummary, checkAccess }) });
+  await expect.element(page.getByText('Launchable issue')).toBeVisible();
+
+  // Clicking already-active Open button is a no-op
+  const readsBeforeNoop = connectionReads;
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  expect(connectionReads).toBe(readsBeforeNoop);
+
+  // Search filters out non-matching issues (including author: null)
+  const search = page.getByLabelText('Search issues');
+  await search.fill('no-such-issue');
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  await search.fill('');
+  await expect.element(page.getByText('Launchable issue')).toBeVisible();
+
+  // Coverage Check access reloads IssuesPage
+  await page.getByRole('button', { name: 'Check access to contoso/hidden' }).click();
+  await vi.waitFor(() => expect(connectionReads).toBeGreaterThan(readsBeforeNoop));
+  expect(checkAccess).toHaveBeenCalledWith('c3');
+
+  // Expand launchable issue and start a run via RunLaunch onStarted callback
+  await page.getByRole('button', { name: 'Launchable issue' }).click();
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toBeVisible();
+  expect(refreshSummary).toHaveBeenCalled();
+
+  // Create one work item first (selecting second repo), then create a second work item with start failing on unavailable run options and retrying
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Repository').selectOptions('c2');
+  // Whitespace-only title submit guard
+  await page.getByLabelText('Title').fill('   ');
+  target.querySelector('form.composer')?.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+  await page.getByLabelText('Title').fill('First created');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByText(/Created work item #502 in contoso\/web/)).toBeVisible();
+
+  runOptionsMode = 'unavailable';
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Second created');
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Retry starting run' })).toBeVisible();
+
+  runOptionsMode = 'ok';
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await expect.element(page.getByText(/and started a run\./)).toBeVisible();
+  await unmount(instance);
+
+  // Stale issue detail responses (resolve & reject) + re-entrant syncScope and startPendingRun guards
+  const issue2 = { ...sampleIssue, key: '78', title: 'Second issue', run: null, launch: { available: true } };
+  const detail1Ok = Promise.withResolvers<Response>();
+  const detail1Err = Promise.withResolvers<Response>();
+  const pendingRetry = Promise.withResolvers<Response>();
+  const pendingSync = Promise.withResolvers<Response>();
+  let detail1Calls = 0;
+  let runStarts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') return pendingSync.promise;
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      return Response.json({ issue: { ...openLaunchIssue, key: '599', title: 'Guarded run' } }, { status: 201 });
+    }
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      runStarts += 1;
+      return runStarts === 1 ? new Response(null, { status: 500 }) : pendingRetry.promise;
+    }
+    if (url.includes('/issues/77')) {
+      detail1Calls += 1;
+      return detail1Calls === 1 ? detail1Ok.promise : detail1Err.promise;
+    }
+    if (url.includes('/issues/78')) {
+      return Response.json({ issue: issue2, description: { format: 'text', content: 'Issue two body' }, comments: { items: [], nextCursor: null } });
+    }
+    if (url.includes('/issues?')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [openLaunchIssue, issue2], nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Launchable issue' }).click();
+  await page.getByRole('button', { name: 'Second issue' }).click();
+  await expect.element(page.getByText('Issue two body')).toBeVisible();
+  detail1Ok.resolve(Response.json({ issue: openLaunchIssue, description: { format: 'text', content: 'Stale ok' }, comments: { items: [], nextCursor: null } }));
+  await detail1Ok.promise;
+  await page.getByRole('button', { name: 'Launchable issue' }).click();
+  await page.getByRole('button', { name: 'Second issue' }).click();
+  detail1Err.reject(new Error('stale err'));
+  await detail1Err.promise.catch(() => {});
+
+  // Re-entrant syncScope guard on IssuesPage
+  const syncBtn = page.getByRole('button', { name: 'Sync', exact: true }).element() as HTMLButtonElement;
+  syncBtn.click();
+  await vi.waitFor(() => expect(syncBtn.disabled).toBe(true));
+  syncBtn.disabled = false;
+  syncBtn.click();
+  pendingSync.resolve(Response.json({}));
+  await pendingSync.promise;
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Sync', exact: true }).element()).not.toBeDisabled());
+
+  // Re-entrant startPendingRun guard on IssuesPage
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Guarded run');
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Retry starting run' })).toBeVisible();
+  const retryBtn = page.getByRole('button', { name: 'Retry starting run' }).element() as HTMLButtonElement;
+  retryBtn.click();
+  await vi.waitFor(() => expect(retryBtn.disabled).toBe(true));
+  retryBtn.disabled = false;
+  retryBtn.click();
+  pendingRetry.resolve(Response.json({ runId: 'run-guarded', state: 'planning' }, { status: 202 }));
+  await pendingRetry.promise;
+  await expect.element(page.getByText(/and started a run\./)).toBeVisible();
+  await unmount(instance);
+
+  // Two unsynced repos + scopeName null fallback + stale AI draft CSRF & error after closing composer
+  const csrfDeferred = Promise.withResolvers<Response>();
+  const draftDeferred = Promise.withResolvers<Response>();
+  let holdCsrf = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url === '/api/auth/csrf') return holdCsrf ? csrfDeferred.promise : Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') return draftDeferred.promise;
+    return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/contoso\/catalog-api, contoso\/web have not synced yet\./)).toBeVisible();
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Draft idea');
+  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  // Close composer while /api/auth/csrf is in flight
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  csrfDeferred.resolve(Response.json({ csrfToken: 'tok' }));
+  await csrfDeferred.promise;
+
+  // Now hold /issues/draft, close composer, then reject it
+  holdCsrf = false;
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  draftDeferred.reject(new Error('network fail'));
+  await draftDeferred.promise.catch(() => {});
+  await unmount(instance);
+
+  // scope-sync edge cases: null scopeName, null items across pages, non-SNAPSHOT_CHANGED loadMore error, multi-batch truncation, and aborted sync op wait
+  let loadMoreFail = false;
+  const pageOf = (url: string) => {
+    const match = /cursor=cur-(\d+)/.exec(url);
+    return match ? Number(match[1]) : 1;
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') return Response.json({ operationId: 'op-slow' }, { status: 202 });
+    if (url === '/api/operations/op-slow') return Response.json({ id: 'op-slow', kind: 'sync', state: 'running', problemCode: null });
+    if (url.includes('cursor=cur-11') && loadMoreFail) return new Response(null, { status: 500 });
+    const n = pageOf(url);
+    if (n === 1 || n === 2) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: null, nextCursor: `cur-${n + 1}`,
+      });
+    }
+    return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: [{ ...sampleIssue, key: String(600 + n), title: `Batch issue ${n}` }],
+      nextCursor: n >= 25 ? null : `cur-${n + 1}`,
+    });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({ scope: 'r1', scopeName: null }) });
+  await expect.element(page.getByText('r1 only', { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
+  // Load more stays truncated because 25 pages > 20; then a null-items unavailable batch clears truncation cleanly
+  let loadMoreNullItems = false;
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Batch issue 20')).toBeVisible();
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
+  loadMoreNullItems = true;
+  const originalFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (loadMoreNullItems && url.includes('cursor=cur-21')) {
+      return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    }
+    return originalFetch(url, init);
+  }));
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).not.toBeInTheDocument();
+  loadMoreNullItems = false;
+  vi.stubGlobal('fetch', originalFetch);
+
+  // Trigger Sync with perpetually-running operation, then unmount to abort waitForSyncOperation
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Syncing…' }).element()).toBeDisabled());
+  await unmount(instance);
+
+  // Non-SNAPSHOT_CHANGED error during Load more rethrows and resets loadingMore
+  loadMoreFail = true;
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
+  const unhandled = vi.fn();
+  const onRejection = (event: PromiseRejectionEvent) => { event.preventDefault(); unhandled(event.reason); };
+  window.addEventListener('unhandledrejection', onRejection);
+  try {
+    await page.getByRole('button', { name: 'Load more', exact: true }).click();
+    await vi.waitFor(() => expect(unhandled).toHaveBeenCalled());
+  } finally {
+    window.removeEventListener('unhandledrejection', onRejection);
+  }
 });

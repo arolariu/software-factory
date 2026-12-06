@@ -8,7 +8,7 @@ import { runningSession } from './copilot-sessions.js';
 export type Posted = { status: 'sent'; row: SessionRecord } | { status: 'pending' }
   | { status: 'failed'; row: SessionRecord; note: string };
 
-// A mention takes no model: Copilot's sessions on the pull request run on the model GitHub picks, its Auto model.
+// A mention takes no model: Copilot's sessions on the pull request run on the model GitHub picks.
 export const autoModel = 'auto';
 
 // What the run's activity says while a request waits for a Copilot session on the pull request.
@@ -44,6 +44,7 @@ export function reserve(ctx: PhaseContext,
     if (active) retire(ctx, active);
     return store.addSession({
       runId: run.id, workMode: 'github_managed', sessionId: null, reasoningEffort: null, pendingTurnId: subject, ...session,
+      ...(session.role === 'resolver' && { modelSource: 'configured' as const }),
     });
   });
 }
@@ -64,7 +65,9 @@ export async function postComment(ctx: PhaseContext, pullNumber: number,
 // reads as an answer; the run's activity says so. Its row, if reserved, is retired, so the request is reserved afresh, and its
 // session followed from then, once that session ends.
 export async function mention(ctx: PhaseContext, pull: PullInfo,
-  request: { role: SessionRole; pieceId: string | null; subject: string; body: string }): Promise<Posted> {
+  request: {
+    role: SessionRole; pieceId: string | null; subject: string; body: string; canWrite?: () => boolean | Promise<boolean>;
+  }): Promise<Posted> {
   const { role, pieceId, subject, body } = request;
   const session = ctx.effects.attempted(ctx, 'post_comment', subject) ? null : await runningSession(ctx, pull);
   if (session !== null) {
@@ -75,7 +78,9 @@ export async function mention(ctx: PhaseContext, pull: PullInfo,
     });
     return { status: 'pending' };
   }
-  const row = reserve(ctx, { role, pieceId, subject, model: autoModel, headSha: pull.headSha });
+  if (request.canWrite && !await request.canWrite()) return { status: 'pending' };
+  const model = role === 'resolver' ? ctx.run.merger.model : autoModel;
+  const row = reserve(ctx, { role, pieceId, subject, model, headSha: pull.headSha });
   const result = await postComment(ctx, pull.number, { pieceId, subject, body });
   if (result.status === 'failed') {
     retire(ctx, row);

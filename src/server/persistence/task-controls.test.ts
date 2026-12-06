@@ -172,3 +172,25 @@ it('releases a not-yet-dispatched control when authorization is withdrawn before
   allowed = true;
   expect(controls.reserve(requester, 'task', stop).operationId).not.toBe(operationId);
 });
+
+it('rejects ineligible connections, terminal stops, and tampered recovery bindings, and allows stops without observations', () => {
+  const { db, controls } = fixture();
+  db.exec("DELETE FROM task_observations WHERE task_id='task'");
+  const { operationId } = controls.reserve(requester, 'task', stop);
+  expect(controls.cancel(requester, operationId)).toBe(true);
+
+  const { operationId: tampered } = controls.reserve(requester, 'task', { ...stop, requestId: 'stop-2' });
+  const claimed = controls.claim(tampered, { ...stop, requestId: 'stop-2' });
+  expect(claimed).toBeDefined();
+  controls.recoverInterrupted();
+  const saved = db.prepare<[string], { binding_hash: string }>('SELECT binding_hash FROM task_controls WHERE id=?').get(tampered)!;
+  db.prepare('UPDATE task_controls SET binding_hash=? WHERE id=?')
+    .run(`${saved.binding_hash.slice(0, 65)}${JSON.stringify({ ...claimed, sessionId: 'tampered' })}`, tampered);
+  expect(controls.recovery(requester, tampered)).toBeUndefined();
+
+  db.exec("UPDATE tasks SET state='completed' WHERE id='task'");
+  expect(() => controls.reserve(requester, 'task', { ...stop, requestId: 'stop-3' })).toThrow('CAPABILITY_UNAVAILABLE');
+
+  db.exec("UPDATE repo_connections SET retired_at=30 WHERE id='conn'");
+  expect(() => controls.reserve(requester, 'task', { ...stop, requestId: 'stop-4' })).toThrow('ACCESS_UNVERIFIED');
+});

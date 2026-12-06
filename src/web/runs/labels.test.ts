@@ -56,9 +56,11 @@ it('describes a pull request status from the run state and attention code', () =
     pullStatus('planning', null),
     pullStatus('awaiting_approval', null),
     pullStatus('working', null),
-    pullStatus('ready_for_review', null),
+    pullStatus('ready_for_review', null, false),
     pullStatus('completed', null),
     pullStatus('needs_attention', 'PULL_CLOSED'),
     pullStatus('needs_attention', 'PLAN_UNCHANGED'),
   ]).toEqual(['Draft', 'Draft', 'Draft', 'Ready for review', 'Merged', 'Closed', 'Draft']);
+  expect(pullStatus('ready_for_review', null, true)).toBe('Draft');
+  expect(pullStatus('ready_for_review', null, undefined)).toBe('Draft');
 });

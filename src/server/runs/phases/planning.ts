@@ -6,6 +6,7 @@ import { parsePlan, type PlanProblem } from '../plan.js';
 import { readSessionTurn, turnStopped } from '../turns.js';
 import type { AgentTaskState, EffectKind, Plan, RevisionRecord, RunState, SessionRecord } from '../types.js';
 import { pickUsage } from '../usage.js';
+import { captureCost, costObservationMarker } from '../costs.js';
 
 const maxNoteLength = 4_000;
 const failedTasks = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
@@ -49,13 +50,15 @@ async function initialPrompt(ctx: PhaseContext): Promise<string> {
   const issue = await github.issue(run.parentIssueNumber);
   if (!issue) throw new ApiFailure('NOT_FOUND');
   const prompt = plannerPrompt({
-    repository: `${run.repoOwner}/${run.repoName}`, issue: { number: issue.number, title: issue.title, body: issue.body },
+    repository: `${run.repoOwner}/${run.repoName}`,
+    issue: { number: issue.number, title: issue.title, body: issue.body, ...(issue.labels && { labels: issue.labels }) },
     requesterComments: await github.requesterComments(run.parentIssueNumber, run.requesterLogin),
+    customInstructions: run.customInstructions,
   });
   if (run.pendingFeedback === null) return prompt;
   // Feedback is always on the latest stored revision.
   const previous = (store.revisions(run.id).at(-1) as RevisionRecord).plan;
-  return `${prompt}\n\n${plannerRevisionPrompt({ feedback: run.pendingFeedback, previous })}`;
+  return `${prompt}\n\n${plannerRevisionPrompt({ feedback: run.pendingFeedback, previous, customInstructions: run.customInstructions })}`;
 }
 
 // Starts the planner's session, or confirms that it started. Its first turn is sent with the session.
@@ -97,14 +100,15 @@ const nextRevision = (ctx: PhaseContext) => ctx.store.revisions(ctx.run.id).leng
 // A planner that can't take the feedback, refused or never confirmed, gives way to a new one with the last plan.
 async function revise(ctx: PhaseContext, planner: SessionRecord, feedback: string): Promise<void> {
   const turnId = `revision-${nextRevision(ctx)}`;
-  if (await sendTurn(ctx, planner, turnId, plannerRevisionPrompt({ feedback, previous: null }), 'replace')) {
+  if (await sendTurn(ctx, planner, turnId,
+    plannerRevisionPrompt({ feedback, previous: null, customInstructions: ctx.run.customInstructions }), 'replace')) {
     ctx.store.updateSession(planner.id, { pendingTurnId: turnId, readMarker: null });
   }
 }
 
 async function correct(ctx: PhaseContext, planner: SessionRecord, problem: PlanProblem): Promise<void> {
   const turnId = `revision-${nextRevision(ctx)}-correction`;
-  if (!(await sendTurn(ctx, planner, turnId, plannerCorrectionPrompt(problem), 'fail'))) return;
+  if (!(await sendTurn(ctx, planner, turnId, plannerCorrectionPrompt(problem, ctx.run.customInstructions), 'fail'))) return;
   ctx.store.atomic(() => {
     ctx.store.updateSession(planner.id, { pendingTurnId: turnId, readMarker: null });
     ctx.store.transition(ctx.run.id, planningStates, 'planning', { planCorrectionUsed: true, ...cleared });
@@ -131,9 +135,11 @@ function conclude(ctx: PhaseContext, planner: SessionRecord, text: string): Prom
 // still reads waiting. A turn that stops unfinished ends the planner like a refused effect.
 async function readTurn(ctx: PhaseContext, planner: SessionRecord, turnId: string): Promise<void> {
   const { run, store, ports } = ctx;
+  const observationMarker = costObservationMarker(store, planner.runId, ctx.now());
   const task = await ports.tasks.task(planner.sessionId as string);
   if (task) {
     const measured = pickUsage(task.usage, null);
+    if (measured) captureCost(store, planner, measured.source, task.id, measured.usage, observationMarker);
     store.updateSession(planner.id, {
       providerState: task.state, observedAt: ctx.now(), ...(measured && { usageSource: measured.source, usage: measured.usage }),
     });

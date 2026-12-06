@@ -25,7 +25,7 @@ export const pagination = { cursor: Type.Optional(cursor), limit };
 export const page = <T extends TSchema>(item: T) => object({ items: Type.Array(item), nextCursor: nullable(cursor) });
 const list = <T extends TSchema>(item: T) => object({ items: Type.Array(item) });
 const snapshot = <T extends TSchema>(item: T) => Type.Union([
-  object({ freshness: names('not_synced', 'unavailable'), items: Type.Null(), nextCursor: Type.Null(), fetchedAt: Type.Null() }),
+  object({ freshness: names('not_synced', 'unavailable', 'syncing'), items: Type.Null(), nextCursor: Type.Null(), fetchedAt: Type.Null() }),
   object({ freshness: names('current', 'stale'), items: Type.Array(item), nextCursor: nullable(cursor), fetchedAt: at }),
 ]);
 
@@ -71,7 +71,8 @@ const usage = object({ measured: nullable(credits), unmeasuredTasks: count });
 const outcomes = { activeTasks: count, completed: count, stopped: count, failed: count, draftPrs: count, credits: usage };
 const terminalTaskState = names('completed', 'stopped', 'failed');
 const workMode = names('github_managed', 'factory_managed');
-const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review',
+const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
+  'ready_for_review',
   'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed');
 const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged', 'closed', 'failed',
   'needs_recovery', 'skipped'] as const;
@@ -108,7 +109,19 @@ const pendingItem = object({
   actionLabel: nonempty,
   externalUrl: nullable(url),
 });
-const runStage = names('plan', 'approve', 'build', 'review', 'merge', 'held', 'done');
+const runStage = names('plan', 'approve', 'build', 'review', 'resolve_conflicts', 'merge', 'held', 'done');
+const conflictStage = object({
+  outcome: names('skipped', 'running', 'resolved', 'failed'),
+  attempts: count, maxAttempts: count, expectedBaseSha: nullable(nonempty), expectedHeadSha: nonempty,
+  startedAt: at, deadlineAt: at, problemCode: nullable(reasonCode),
+});
+const conflictAttempt = object({
+  attempt: Type.Integer({ minimum: 1 }), trigger: names('automatic', 'owner'),
+  guidance: nullable(Type.String({ maxLength: 4_000 })),
+  mergerModel: modelName, observedModel: nullable(modelName), expectedBaseSha: nullable(nonempty), expectedHeadSha: nonempty,
+  state: names('requested', 'running', 'completed'), outcome: nullable(names('resolved', 'failed')),
+  problemCode: nullable(reasonCode), problemNote: nullable(Type.String({ maxLength: 4_000 })), createdAt: at, updatedAt: at,
+});
 const checkState = names('awaiting_approval', 'none', 'pending', 'passed', 'failed');
 const pullState = names('draft', 'ready', 'merged', 'closed');
 const runUsage = object({ aiCredits: nullable(credits), premiumRequests: nullable(credits), unmeasuredSessions: count });
@@ -123,7 +136,7 @@ const runRow = object({
 });
 const controlRoomRun = object({
   runId: id, connectionId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
-  state: runState, workMode, stage: runStage,
+  state: runState, workMode, stage: runStage, conflictStage: Type.Optional(nullable(conflictStage)),
   attention: nullable(object({ code: reasonCode, note: nullable(text) })),
   pendingItems: Type.Array(pendingItem),
   pull: nullable(object({ number: count, url, status: pullState })),
@@ -141,13 +154,14 @@ const controlRoomRun = object({
   createdAt: at,
   updatedAt: at,
 });
-const sessionRole = names('planner', 'implementer', 'reviewer');
+const sessionRole = names('planner', 'implementer', 'reviewer', 'resolver');
 const sessionOwner = Type.Union([
   object({ kind: Type.Literal('task'), taskId: id }),
   object({ kind: Type.Literal('run'), runId: id, pieceId: nullable(id), role: sessionRole }),
 ]);
 const runDefaultsBody = object({
   workMode: nullable(workMode), plannerModel: nullable(modelName), implementerModel: nullable(modelName), reviewerModel: nullable(modelName),
+  mergerModel: Type.Optional(nullable(modelName)),
 });
 // A repository a cross-repository read leaves out because its access is unchecked.
 const withheld = object({ id, connectionId: id, name: nonempty, provider });
@@ -204,6 +218,16 @@ export const ApiSchemas = {
       kind: names('chat', 'completions', 'premium_interactions'), unit: Type.Literal('requests'),
       used: credits, limit: nullable(credits), unlimited: Type.Boolean(), resetsAt: nullable(at),
     }))),
+    credits: nullable(Type.Union([
+      object({
+        unit: Type.Literal('ai_credits'), used: credits, limit: nullable(credits),
+        unlimited: Type.Literal(false), resetsAt: nullable(at),
+      }),
+      object({
+        unit: Type.Literal('ai_credits'), used: credits, limit: Type.Null(),
+        unlimited: Type.Literal(true), resetsAt: nullable(at),
+      }),
+    ])),
   }),
   copilotDefault: object({ accountId: nullable(id) }),
   connections: list(object({
@@ -302,6 +326,18 @@ export const ApiSchemas = {
     body: Type.Optional(Type.String({ maxLength: 65536 })),
     labels: Type.Optional(Type.Array(nonempty, { maxItems: 20 })),
   }),
+  draftIssue: object({
+    prompt: Type.Optional(Type.String({ maxLength: 4000 })),
+    title: Type.Optional(Type.String({ maxLength: 256 })),
+    body: Type.Optional(Type.String({ maxLength: 20_000 })),
+    labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 })),
+    mode: Type.Optional(names('generate', 'enhance')),
+  }),
+  draftedIssue: object({
+    title: Type.String({ minLength: 1, maxLength: 256 }),
+    body: Type.String({ minLength: 1, maxLength: 20_000 }),
+    labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 }),
+  }),
   issueCreated: object({ issue: issueRow }),
   taskAccepted: object({ taskId: id, state: Type.Literal('queued') }),
   operationAccepted: object({ operationId: id }),
@@ -313,11 +349,18 @@ export const ApiSchemas = {
     models: object({ availability, items: Type.Array(object({
       id: modelName, name: text, family: nonempty, supportedEfforts: Type.Array(nonempty), workModes: Type.Array(workMode),
     })) }),
-    defaults: nullable(object({ workMode, planner: modelChoice, implementer: modelChoice, reviewer: modelChoice })),
-    limits: object({ maxPieces: count, maxParallel: count, maxPlanRevisions: count, maxReviewRounds: count }),
+    defaults: nullable(object({
+      workMode, planner: modelChoice, implementer: modelChoice, reviewer: modelChoice, merger: Type.Optional(modelChoice),
+    })),
+    limits: object({
+      maxPieces: count, maxParallel: count, maxPlanRevisions: count, maxReviewRounds: count,
+      maxConflictAttempts: count, conflictStageMs: count,
+    }),
   }),
   startRun: object({ startRequestId: id, workItemKey: id, copilotAccountId: id, workMode,
-    planner: Type.Optional(modelChoice), implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice) }),
+    planner: Type.Optional(modelChoice), implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice),
+    merger: Type.Optional(modelChoice),
+    customInstructions: Type.Optional(Type.String({ maxLength: 4_000, pattern: '^[^\\u0000]*$' })) }),
   runAccepted: object({ runId: id, state: Type.Literal('planning') }),
   runQuery: object({ state: Type.Literal('active'), ...pagination }),
   runsOverviewQuery: object({
@@ -348,7 +391,7 @@ export const ApiSchemas = {
       })),
       dailyRunsInFlight: Type.Array(object({ date: Type.String({ format: 'date' }), count })),
       models: Type.Array(object({
-        model: modelName, role: sessionRole, source: names('chosen', 'provider'),
+        model: modelName, role: sessionRole, source: names('chosen', 'provider', 'configured', 'unknown'),
         credits: nullable(credits), sessions: count, unmeasuredSessions: count,
       })),
       friction: object({
@@ -358,12 +401,14 @@ export const ApiSchemas = {
     }),
   }),
   runDetail: object({
-    run: runRow,
-    pull: nullable(object({ number: count, url })),
+    run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
+    conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: 100 })),
+    pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
     meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
     planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     implementer: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     reviewer: object({ model: modelName, reasoningEffort: nullable(nonempty), sameFamily: Type.Boolean() }),
+    merger: Type.Optional(object({ model: modelName, reasoningEffort: nullable(nonempty) })),
     attention: nullable(object({ code: reasonCode, note: nullable(text) })),
     pendingItems: Type.Optional(Type.Array(pendingItem)),
     plan: nullable(planRevision), previousPlan: nullable(planRevision),
@@ -396,8 +441,14 @@ export const ApiSchemas = {
       state: nullable(agentState), observedAt: nullable(at), url: nullable(url),
       usage: nullable(object({ source: names('tasks_api', 'sdk'), aiCredits: nullable(credits), premiumRequests: nullable(credits) })),
     })),
+    costs: Type.Optional(Type.Array(object({
+      sessionId: id, role: sessionRole, pieceId: nullable(id), aiCredits: nullable(credits), premiumRequests: nullable(credits),
+      source: Type.Optional(nullable(names('tasks_api', 'sdk'))),
+    }))),
+    costTotals: Type.Optional(runUsage),
     actions: object({ approve: availability, requestChanges: availability, reject: availability,
-      retryPlanning: availability, recheck: availability, merge: Type.Optional(availability), stop: availability }),
+      retryPlanning: availability, retryConflicts: Type.Optional(availability), recheck: availability,
+      merge: Type.Optional(availability), stop: availability }),
     activity: Type.Array(object({ at, kind: id, label: text, pieceId: nullable(id) })),
     observedAt: nullable(at),
   }),
@@ -409,6 +460,10 @@ export const ApiSchemas = {
   ]),
   runAction: Type.Union([
     object({ requestId: id, action: names('retry_planning', 'recheck') }),
+    object({
+      requestId: id, action: Type.Literal('retry_conflicts'),
+      guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
+    }),
     object({ requestId: id, action: Type.Literal('retry_review'), pieceId: id }),
     object({
       requestId: id, action: Type.Literal('retry_piece'), pieceId: id,

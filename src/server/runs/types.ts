@@ -1,8 +1,12 @@
-export const runLimits = { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 } as const;
+export const runLimits = {
+  maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+  maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+} as const;
 export const workModes = ['github_managed', 'factory_managed'] as const;
 export type WorkMode = (typeof workModes)[number];
-export const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review',
-  'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed'] as const;
+export const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
+  'ready_for_review', 'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped',
+  'failed'] as const;
 export type RunState = (typeof runStates)[number];
 export const terminalRunStates = ['completed', 'rejected', 'stopped', 'failed'] as const satisfies readonly RunState[];
 export const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged',
@@ -11,9 +15,10 @@ export type PieceState = (typeof pieceStates)[number];
 export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
   'prerequisite_closed', 'workflow_approval', 'deployment_approval'] as const;
 export type PieceBlocker = (typeof pieceBlockers)[number];
-export type SessionRole = 'planner' | 'implementer' | 'reviewer';
+export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
-  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'mark_ready', 'merge_pull'] as const;
+  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'request_copilot_review',
+  'mark_ready', 'merge_pull'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
 export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
@@ -26,14 +31,31 @@ export interface Finding { severity: 'high' | 'medium' | 'low'; path: string; li
 export interface Verdict { verdict: 'approve' | 'changes_requested'; findings: Finding[] }
 export interface ModelChoice { model: string; reasoningEffort: string | null }
 export interface SessionUsage { aiCredits: number | null; premiumRequests: number | null }
-export interface PullRef { number: number; url: string; headSha: string }
+export type RunCostStage = 'planning' | 'implementation' | 'review' | 'merge_conflict_solving';
+export type RunCostSource = 'tasks_api' | 'sdk';
+export interface RunCostCheckpoint {
+  runId: string;
+  stage: RunCostStage;
+  runSessionId: string;
+  source: RunCostSource;
+  sourceId: string;
+  usage: SessionUsage;
+  sourceCoverage: SessionUsage | null;
+  observationMarker: number;
+  createdAt: number;
+  updatedAt: number;
+}
+export type NewRunCostCheckpoint = Omit<RunCostCheckpoint, 'createdAt' | 'updatedAt'>;
+export interface PullRef { number: number; url: string; headSha: string; draft?: boolean }
 
 // pull is a GitHub-managed run's one pull request, at the head last recorded for it; null until the planner's is found.
 export interface RunRecord {
   id: string; requesterId: string; connectionId: string; repoId: string; identityId: string; connectionGeneration: number;
   copilotAccountId: string; repoOwner: string; repoName: string; providerRepoId: string; defaultBranch: string;
   requesterLogin: string; requesterGithubId: string; workItemKey: string; parentIssueNumber: number; title: string;
-  issueUrl: string; workMode: WorkMode; planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean };
+  issueUrl: string; workMode: WorkMode; customInstructions: string | null;
+  planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean }; merger: ModelChoice;
+  conflictLimits: { maxAttempts: number; timeoutMs: number };
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;
   pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null; nextPollAt: number; createdAt: number;
   updatedAt: number;
@@ -56,15 +78,19 @@ export interface PieceRecord {
 // first saw that turn end. Both belong to the pending turn and are cleared when the session is sent a new one.
 export interface SessionRecord {
   id: string; runId: string; pieceId: string | null; role: SessionRole; workMode: WorkMode; model: string;
+  modelSource?: 'configured' | 'provider';
   reasoningEffort: string | null; sessionId: string | null; sessionUrl: string | null; headSha: string | null;
   pendingTurnId: string | null; providerState: AgentTaskState | null; observedAt: number | null; readMarker: number | null;
-  turnEndedAt: number | null; active: boolean; usageSource: 'tasks_api' | 'sdk' | null; usage: SessionUsage | null;
+  turnEndedAt: number | null; active: boolean; usageSource: RunCostSource | null; usage: SessionUsage | null;
   createdAt: number; updatedAt: number;
 }
 export interface RoundRecord {
   runId: string; pieceId: string; attempt: number; headSha: string; reviewerSession: string;
   state: 'reviewing' | 'posted' | 'followed_up' | 'concluded' | 'discarded' | 'failed'; counted: boolean;
   verdict: Verdict | null; commentId: string | null; followUpRef: string | null; createdAt: number; updatedAt: number;
+  apiReviewStatus: 'pending' | 'completed' | 'skipped' | null; apiReviewHeadSha: string | null;
+  apiReviewProviderRef: string | null; apiReviewRequestedAt: number | null; apiReviewCompletedAt: number | null;
+  apiReviewReason: string | null; apiReviewFindingCount: number | null;
 }
 export interface EffectRecord {
   id: string; runId: string; pieceId: string | null; kind: EffectKind; subject: string; state: EffectState;
@@ -72,18 +98,38 @@ export interface EffectRecord {
   reservedAt: number; updatedAt: number;
 }
 export interface ActivityRecord { id: number; runId: string; pieceId: string | null; kind: ActivityKind; label: string; occurredAt: number }
+export type ConflictStageOutcome = 'skipped' | 'running' | 'resolved' | 'failed';
+export interface ConflictStageRecord {
+  runId: string; outcome: ConflictStageOutcome; attempts: number; maxAttempts: number; expectedBaseSha: string | null;
+  expectedHeadSha: string; testMergeBaseSha: string | null; testMergeSha: string | null; startedAt: number;
+  deadlineAt: number; problemCode: string | null; updatedAt: number; manualRecheck: boolean;
+}
+export interface ConflictAttemptRecord {
+  runId: string; attempt: number; trigger: 'automatic' | 'owner'; guidance: string | null; mergerModel: string;
+  observedModel: string | null; expectedBaseSha: string | null; expectedHeadSha: string; state: 'requested' | 'running' | 'completed';
+  outcome: 'resolved' | 'failed' | null; problemCode: string | null; problemNote: string | null;
+  createdAt: number; updatedAt: number;
+}
 
 export interface IssueRef { number: number; id: string; url: string }
-export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[] }
+export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[]; labels?: string[] }
 export type MergeMethod = 'squash' | 'merge' | 'rebase';
 export interface PullInfo {
   number: number; url: string; headSha: string; headRef: string; headRepoId: string; baseRef: string;
   state: 'open' | 'closed'; merged: boolean; draft: boolean; authorLogin: string | null;
-  title?: string; mergeable?: boolean | null; mergeableState?: string | null;
+  baseSha?: string; mergeCommitSha?: string | null;
+  title?: string; body?: string; labels?: string[]; mergeable?: boolean | null; mergeableState?: string | null;
   additions?: number | null; deletions?: number | null; changedFiles?: number | null;
 }
 export interface PullFile { path: string; previousPath: string | null }
-export interface CheckRun { name: string; status: string; conclusion: string | null; url: string | null }
+export type FileScan =
+  | { status: 'text'; text: string }
+  | { status: 'missing' }
+  | { status: 'unavailable' };
+export interface RequiredCheck { context: string; appId: number | null }
+export interface CheckRun {
+  name: string; status: string; conclusion: string | null; url: string | null; appId?: number | null;
+}
 export interface CommitStatus { context: string; state: 'error' | 'failure' | 'pending' | 'success'; url: string | null }
 export interface WorkflowRunInfo {
   id: string; status: string; conclusion: string | null; event: string; headSha: string; pullNumbers: number[]; url: string | null;
@@ -98,6 +144,28 @@ export type TurnRead =
   | { status: 'missing' }
   | { status: 'pending'; activity: ActivityEvent[] }
   | { status: 'ended'; text: string; activity: ActivityEvent[]; usage: SessionUsage | null };
+
+export type CopilotReviewProblem = 'ACTOR_FLAGGED' | 'ACCESS_DENIED' | 'RATE_LIMITED' | 'NOT_ELIGIBLE'
+  | 'NO_QUOTA' | 'UNAVAILABLE' | 'PROVIDER_ERROR' | 'MALFORMED';
+export type CopilotReviewRequestResult =
+  | { status: 'pending'; providerRef: string }
+  | { status: 'already_pending'; providerRef: 'pending' }
+  | { status: 'retry'; reason: 'RATE_LIMITED' | 'PROVIDER_ERROR'; retryAfter?: number }
+  | { status: 'skipped'; reason: Exclude<CopilotReviewProblem, 'RATE_LIMITED' | 'PROVIDER_ERROR'> | 'PROVIDER_ERROR' };
+export interface CopilotReviewFeedback {
+  source: 'review_body' | 'inline_comment' | 'pull_comment';
+  body: string;
+  path?: string;
+  line?: number;
+}
+export type CopilotReviewObservation =
+  | { status: 'absent' | 'pending'; headSha: string; providerRef: string | null }
+  | {
+    status: 'completed'; headSha: string; providerRef: string; findings: Finding[];
+    feedback: CopilotReviewFeedback[];
+  }
+  | { status: 'retry'; reason: 'RATE_LIMITED' | 'PROVIDER_ERROR'; retryAfter?: number }
+  | { status: 'skipped'; reason: CopilotReviewProblem };
 
 // Adapters throw ApiFailure (src/server/http/problems.ts); lookups return null on 404/410.
 export interface GitHubPort {
@@ -116,6 +184,9 @@ export interface GitHubPort {
   assignCopilot(issueNumber: number, assignment: { baseBranch: string; instructions: string; model: string }): Promise<void>;
   unassignCopilot(issueNumber: number): Promise<void>;
   copilotAssignable(): Promise<boolean>;
+  requestCopilotReview(input: { pullNumber: number }): Promise<CopilotReviewRequestResult>;
+  observeCopilotReview(input: { pullNumber: number; headSha: string; providerRef: string | null }):
+    Promise<CopilotReviewObservation>;
   pull(pullNumber: number): Promise<PullInfo | null>;
   pullFiles(pullNumber: number): Promise<{ files: PullFile[]; complete: boolean }>;
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
@@ -124,9 +195,12 @@ export interface GitHubPort {
   mergePull(pullNumber: number, input: { method: MergeMethod; sha: string }): Promise<{ sha: string }>;
   // A file's text at a commit; null when the commit has no file at the path, and '' when GitHub doesn't inline its content.
   fileAt(path: string, ref: string): Promise<string | null>;
+  fileForScan(path: string, ref: string): Promise<FileScan>;
+  branch(ref: string): Promise<{ sha: string; requiredChecks?: readonly RequiredCheck[] } | null>;
   // The files changed from base to head. A listing that reaches GitHub's limit of 300 files is incomplete, and so is the empty
   // one given when GitHub can't compare the commits or leaves the file list out.
   compare(base: string, head: string): Promise<{ files: PullFile[]; complete: boolean }>;
+  compareAncestry(base: string, head: string): Promise<'identical' | 'ahead' | 'behind' | 'diverged' | null>;
   checkRuns(sha: string): Promise<CheckRun[]>;
   statuses(sha: string): Promise<CommitStatus[]>;
   workflowRuns(sha: string): Promise<WorkflowRunInfo[]>;
@@ -142,6 +216,7 @@ export interface SessionPort {
     signal?: AbortSignal): Promise<{ sessionUrl: string | null }>;
   send(input: { sessionId: string; prompt: string; turnId: string }, signal?: AbortSignal): Promise<void>;
   readTurn(input: { sessionId: string; turnId: string }, signal?: AbortSignal): Promise<TurnRead>;
+  readUsage?(sessionId: string, signal?: AbortSignal): Promise<SessionUsage | null>;
 }
 export interface RunPorts { github: GitHubPort; tasks: AgentTasksPort; sessions: SessionPort }
 export type AccessLostCode = 'ACCESS_LOST' | 'ACCOUNT_CHANGED' | 'REAUTH_REQUIRED' | 'GENERATION_ADVANCED' | 'TARGET_GONE'

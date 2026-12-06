@@ -47,7 +47,9 @@ The store is SQLite in WAL mode with one writer (ADR 0004); PR #22's migration a
 | `filing` | `working` | Filing confirmed | — | `piece.filed` | — |
 | `working` | `waiting_for_merge` | Every movable piece waits for a merge | — | — | Opens `merge_needed` |
 | `waiting_for_merge` | `working`, `ready_for_review` | A blocking pull request merged; nothing left to start | — | `pr.state_changed` | Resolves or closes `merge_needed` |
-| `working` | `ready_for_review` | Work ready: last round or review skipped; pull request opened; every piece ready, merged or closed | — | — | — |
+| `working` | `resolving_conflicts` | Work ready: last round or review skipped; inspect the pull request before merge readiness | A supported pull request target and a runtime-declared conflict capability | `conflict_resolution.started` | — |
+| `resolving_conflicts` | `ready_for_review` | No conflicts (`skipped`) or conflicts resolved and revalidated | Mergeability is no longer conflicted; required checks pass | `conflict_resolution.settled` | — |
+| `needs_attention` | `resolving_conflicts` | Owner requests `retry_conflicts` | Retryable conflict failure, PR present, no active resolver or uncertain resolver write | Attempt recorded | Resolves the item |
 | `ready_for_review` | `working` | A piece starts; a retry | — | — | — |
 | `working`, `waiting_for_merge`, `ready_for_review` | `completed` | Every pull request merged, or closed where the runtime counts that as done | GitHub-managed: from any phase on a merge (ADR 0012) | `pr.state_changed` | Closes all |
 | Unblocked, not `stopping` | A `needs_*` state | A blocker opens | [Precedence](#blockers-and-the-resume-state) | — | Opens `grant_renewal`, `recovery` or `attention` |
@@ -59,6 +61,18 @@ The store is SQLite in WAL mode with one writer (ADR 0004); PR #22's migration a
 | Non-terminal, not `stopping` | `failed` | Work item, repository or account gone, verified (`ISSUE_GONE`, `REPOSITORY_GONE`) | — | — | Closes all run-scoped |
 
 Phases change only by `run.phase_changed`: `plan` to `implement` on approval, `implement` to `review` when a round starts, back when work returns for fixes (ADR 0019 says how several pieces report it). Each row is one transaction: the run row (`state`, `resume_state`, `state_reason`, `last_event_seq`), its events, its Needs you items and the notices `run.listed` and `needs_you.changed` (ADR 0020). The event hub hears of it after the commit.
+
+`resolving_conflicts` is an optional pre-merge stage, not a new run phase. Its durable row copies the three-attempt and 30-minute limits, binds the expected pull-request head, and records `skipped`, `running`, `resolved` or `failed`. If a required check passes only on GitHub's test merge, the row also binds that exact base and test-merge pair; a later change to either value reopens validation. Indeterminate mergeability waits only until the copied deadline. A missing resolver capability or a terminal stage failure moves to `needs_attention`; neither path exposes merge readiness.
+
+For a retryable conflict failure, the owner can submit `retry_conflicts` with optional trimmed guidance (at most 4,000 characters). A request receipt makes the action idempotent; admission requires a PR, a retryable state and no active resolver or uncertain resolver write. It records an ordered owner attempt, resets transient stage evidence and returns the same run to conflict resolution, without restarting planning, implementation or review. Automatic and owner attempts have separate history from the mutable stage: each retains its trigger, guidance, pinned merger and expected heads, with state, safe outcome and optional observed model updated as evidence arrives. The portal displays guidance in run detail, not activity.
+
+The intended re-launch reads live PR/base evidence, uses a fresh resolver request and attempt-bound effect subject, fences guidance after fixed rules and preserves published commits. A failure returns to `needs_attention`; successful validation returns to `ready_for_review`, not an automatic merge. The [issue #76 plan](../../plans/issue-76/plan.md) and [decision](../../plans/issue-76/adr.md) specify this contract alongside ADRs 0010, 0018, 0023 and 0026. PR #81 remains in review: clean-head retry validation, resolver liveness on Stop, and portal pending-request recovery have open findings, so these guarantees are not yet fully verified.
+
+The resolver session initially records the run's pinned merger model, the conflict-stage default; an absent or unavailable saved merger falls back to the pinned implementer (Auto for GitHub-managed runs), and historical runs use their pinned implementer. GitHub-managed mentions do not send a model, and a provider-reported actual model replaces the initial attribution. The session persists whether its model is configured or provider-reported; historical rows without provenance remain unknown. This stage does not merge the pull request: the final merge is an owner action.
+
+`ready_for_review` describes the run's lifecycle readiness, not GitHub's PR state. A run still stores the last observed pull-request `draft` value separately; until an explicit owner **Mark ready** effect is observed, Control Room and Run detail continue to show **Draft** even when the conflict stage is settled.
+
+Run detail and Control Room projections include the durable conflict-stage outcome, attempt count, limits, expected head/base evidence, deadline and safe problem code. Portal stage reporting uses `resolve_conflicts` between `review` and `merge`; a merge-ready decision exists only after the stage is `skipped` or `resolved`.
 
 ### Blockers and the resume state
 
@@ -89,6 +103,35 @@ Every owner operation is a `POST` with a `requestId`, one per click, under the [
 
 ### Retries
 
+Frontend pull-request readiness uses the shared visual-evidence policy on live
+issue labels, PR description and changed files. If evidence is missing or the
+file listing cannot be verified and the PR lacks complete evidence, the run
+waits in `needs_attention` with an
+actionable reason; no image text is copied into run activity. The owner can
+correct the PR or labels on GitHub and use Recheck. The worker also polls and
+revalidates automatically, resuming the existing review or conflict-validation
+path when the evidence is valid. Merge checks the evidence again; a completed
+check is not cached across label, description or file changes.
+
+The [proposed visual-evidence decision](../../plans/issue-77/adr.md) permits
+descriptive Before and After capture placeholders in work items but requires
+real image references in the PR at completion. For new UI, Before shows the
+previous or absent state. Planner, implementer and reviewer guidance covers
+capture, attachment and review; no screenshot bytes are stored in the run.
+Known classification limits in the current implementation are tracked in the
+[piece review](../../plans/issue-77/reviews/piece-agent-and-pr-evidence-round-4.md);
+the intended contract above should not be read as proof that every path enforces it.
+The factory-managed planner receives the live issue labels as untrusted context.
+File classification includes client-side JavaScript and TypeScript and rendered
+view paths while excluding backend-only templates and fixture paths. A piece's
+own labels and changed files are checked, and the live parent labels also apply
+when the piece's title or scope identifies UI work. An unrelated backend piece
+does not inherit the parent label. A merged PR is rechecked before the run is
+completed, including when the owner merged it outside the factory.
+At GitHub's 3,000-file limit, the listing is complete only if the live PR count
+confirms exactly 3,000 distinct paths. A larger or otherwise unverifiable listing
+requires complete evidence or a smaller PR before the run can proceed.
+
 A retry restarts work that failed or stalled, and never repeats what a confirmed effect did; each attempt takes new subjects from its attempt counter (R46). On BYOC, `session` with `runnerId` moves the run to another paired runner (ADR 0019).
 
 | Target | Allowed when | GitHub-managed | Factory-managed | BYOC | Given up |
@@ -97,7 +140,7 @@ A retry restarts work that failed or stalled, and never repeats what a confirmed
 | `session` | `needs_attention` in phase `implement` or `review`; on BYOC, the runner lost, offline or unpaired | The failed implement or fix pass again | Nothing pushed: a new session on a fresh clone, through `queued`. Pushed: the failed git step again, never a second pull request (as R79) | The lost sessions restart from their pushed heads, on the same runner or, with `runnerId`, another: a move | The old workspace, kept 24 hours; on a move, the old leases (`RUN_MOVED`) |
 | `review` | A review reason (GitHub-managed); a piece blocked on its reviewer (BYOC) | Request Copilot code review again on the head | Not offered | A new reviewer on the piece's head; the round count holds | The failed round's verdict |
 | `piece` | A piece `failed`, `closed` or blocked on the owner; the run `working`, `waiting_for_merge`, `ready_for_review` or `needs_attention` | Not offered | Not offered | Resume the implementer that has a pull request (R79), else a new one from the last pushed head; a closed pull request gets a replacement, never a reopen | The piece's unsettled effects on its closed pull request, `abandoned` (R91) |
-| `recheck` | The run or a piece in `needs_recovery` | Recheck its uncertain effects | Same | Same, plus the runner's leases | Nothing |
+| `recheck` | The run or a piece in `needs_recovery`, or the run waiting for visual evidence | Recheck uncertain effects or visual evidence | Same | Same, plus the runner's leases | Nothing |
 
 Elsewhere a retry answers `409 STATE_CONFLICT`; where "Not offered", `409 ACTION_UNAVAILABLE` (`NOT_SUPPORTED`).
 
@@ -120,6 +163,8 @@ After 5 minutes in `stopping`, the run page says what the run still waits for. [
 5. Requests stored before or during the restart and not yet applied wait for their run's reconcile; subjects derive from the request id, so applying one again writes nothing twice.
 6. Each non-terminal run is reconciled, oldest first. GitHub-managed re-reads assignees, agent tasks, the pull request and its commits, marked comments, reviews and held workflow runs (ADR 0012 rule 23). Factory-managed: a live session ended with the process (E1), so `session.ended` with `failed` and `needs_attention` (`SESSION_LOST`), workspace kept; a run in its git steps continues from its workspace record (ADR 0013). BYOC waits for `hello`: reported leases are readopted at a new epoch, or revoked if unneeded; a lease without `hello` lapses 3 minutes after the restart, then follows ADR 0019 (`RUNNER_LOST`).
 7. A run's mark clears when its reconcile ends; only then do its stored requests apply, in request order (ADR 0018 rule 17); `advance` resumes; queued runs start.
+
+Separately, the current portal worker schedules one cost hydration pass after its startup recovery and module construction, after migrations. It runs asynchronously and does not gate API readiness or run reconciliation. The pass selects at most 50 sessions with source identities: those without a measured checkpoint first, then active and inactive sessions with a measured checkpoint, in that order. The pass has a 30-second deadline and 5-second source deadlines. It first attempts to recover provable persisted boundaries, then uses the normal run access and provider ports. A missing grant, unavailable source, timeout or per-run failure leaves existing checkpoints intact and does not stop other candidates; logs contain counts and stable codes, not provider payloads. A later startup can try again.
 
 ### The effect ledger
 
@@ -197,7 +242,8 @@ A run copies its limits into `limits_json` at start, and nothing changes them af
 - **Size:** the owner's text at most 4,000 characters (`422 MESSAGE_TOO_LONG`); an agent's question as its runtime allows (BYOC's `ask_owner`: 1,000 characters), longer text cut with a visible "(cut)"; request changes needs a note (PR #20).
 - **Once:** a question takes one answer; another is `409 QUESTION_CLOSED`.
 - **Custody:** stored as written, neutralized only when a connector posts it (ADR 0023), never logged or in events, deleted with its run.
-- **Usage:** one source per session (`agent-tasks`, `sdk` or `runner`, never two, PR #17) and its latest cumulative sample; none, or an all-zero SDK sample (R31), is unmeasured. A run's total sums measured sessions and counts the rest, as PR #20's "≥ 46.2 · 3 not reporting".
+- **Usage:** The current GitHub-managed and factory-managed observers checkpoint normalized Tasks API and SDK observations under `runs`; Tasks API wins when measured, SDK is the fallback, never both for the same pass and source. `run_sessions` retains the latest sample; `run_cost_checkpoints` retains stage attribution and source coverage across restarts. A reused cumulative task uses the prior coverage as its baseline; where a boundary cannot be proved, its stage remains unmeasured rather than guessed. Null is unmeasured, not zero; an all-zero SDK sample is unmeasured (R31). Merge has no measured Copilot session cost. Run detail, list and overview project measured checkpoint usage, retaining known aggregate-only coverage when its stage split is unknown.
+- **Checkpoint writes:** the run, stage, run-session pass, source kind and source identity form the key. Observation markers order upserts, so repeated or stale observations cannot add a second count or overwrite a newer checkpoint; recovery can fill provable missing values. Checkpoints contain no prompts, transcripts, credentials or provider payloads and remain with their run.
 
 ### Engine tests
 
@@ -252,6 +298,7 @@ Proposed: one migration named as ADR 0021 says re-cuts PR #22's tables, with `ma
 | `run_messages` | `id`, `run_id`, `kind`, `author`, `session_id`, `question_id`, `text`, `choices_json`; one answer per question |
 | `run_effects` | `id`, `run_id` or `draft_id` (exactly one), `piece_id`, `kind`, `subject`, `state`, `performer` (`factory`, `runner`), `attempts`, `platform_ref` (PR #22's `provider_ref`), `problem_code`, `request_id`, `connection_generation`, `reserved_at`, `settled_at`; unique `(run_id, kind, subject)` and `(draft_id, kind, subject)`; `platform_ref` set exactly when `confirmed` |
 | `run_sessions` | `run_id`, `piece_id`, `role`, `model`, `upstream_ref`, `url`, `state`, `outcome`, `usage_source`, `ai_credits`, `premium_requests` (null: unmeasured), `started_at`, `ended_at`; PR #22's one-active-session indexes |
+| `run_cost_checkpoints` | Current PR #70: key `(run_id, stage, run_session_id, source, source_id)`; normalized usage, cumulative source coverage and monotonic observation marker; retained with the run |
 | `run_events`; `run_plan_revisions`, `run_review_rounds` | The envelope, unique `(run_id, seq)`, append-only (ADR 0020); PR #22's, plus ADR 0012's fields |
 | `needs_you_items` | `id`, `kind`, `scope` (`run`, `factory`), `run_id`, `piece_id`, `subject`, `action`, `reason`, `decision`, `state` (`open`, `resolved`, `closed`), `opened_seq`, `closed_seq`, `opened_at`, `closed_at`; one open item per run or scope, kind and subject |
 

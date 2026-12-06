@@ -153,3 +153,35 @@ it('does not overwrite a successful concurrent owner rebind', async () => {
     expect(f.readBinding()).toBe(binding('winner'));
   } finally { f.close(); }
 });
+
+it('rejects rebinding an unmigrated database', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'factory-rebind-unmigrated-'));
+  const db = openDatabase(join(directory, 'factory.sqlite'));
+  db.close();
+  try {
+    await expect(rebindManagedOwner(directory, origin, 'old-app', 'new-app', true, vi.fn(), vi.fn()))
+      .rejects.toThrow('Migrate the Factory database before rebinding.');
+  } finally { rmSync(directory, { recursive: true }); }
+});
+
+it('stops polling when the device code expires while waiting for the next poll interval', async () => {
+  const f = fixture();
+  const wire = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+    device_code: 'fixture-device', user_code: 'ABCD-EFGH', verification_uri: 'https://github.com/login/device', expires_in: 30, interval: 1,
+  }));
+  vi.stubGlobal('fetch', wire);
+  const nowSpy = vi.spyOn(Date, 'now')
+    .mockReturnValueOnce(1_000)
+    .mockReturnValueOnce(1_000)
+    .mockReturnValueOnce(31_000);
+  try {
+    await expect(rebindManagedOwner(f.directory, origin, 'old-app', 'new-app', true, vi.fn()))
+      .rejects.toThrow('Replacement approval expired.');
+    expect(wire).toHaveBeenCalledTimes(1);
+    expect(f.readBinding()).toBe(binding('old-app'));
+  } finally {
+    nowSpy.mockRestore();
+    vi.unstubAllGlobals();
+    f.close();
+  }
+});

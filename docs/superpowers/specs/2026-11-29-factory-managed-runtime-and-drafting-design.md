@@ -186,9 +186,26 @@ A refusal moves the run to `needs_attention` with the reason and the paths; noth
 
 ### Events and usage
 
+For current runs, the observer records normalized SDK usage and available Tasks API usage in runs-owned cost checkpoints. The Tasks API sample wins when measured; SDK usage is the fallback, not an additional charge. A bounded startup hydrator may read an available original source through run access and upsert missing samples without blocking readiness. If the local session or source is unavailable, retained checkpoints remain and missing measurements stay unmeasured. This cost recovery does not resume a lost session or alter run recovery. See [run usage and restart](2026-11-29-run-engine-design.md#run-messages-and-usage).
+
 This is factory-managed's input to the runtime contract design's mapping. The adapter emits `run.queued` when a start finds the slot taken; `run.started` and `run.phase_changed` (`implement`) when it takes the slot; `run.state_changed` on every change; `session.started`, and `session.ended` with its cause (idle, cap, abort, error, lost); throttled `session.progress` for turns and for allowed or denied file tools (kind and counts only); `question.asked`, `question.answered` and `question.closed`; `steer.sent`; `session.usage` per sample; `pr.opened` once `open_pull_request` is confirmed; and `pr.checks_changed` and `pr.state_changed` from the connector. Events carry no prompts, file contents or paths; the summary and the changed paths stay on the run, bounded, for the Run page. Usage converts to AI credits as PR #22 does (nano-AIU divided by 10^9); a missing or all-zero sample is unmeasured, never zero.
 
 ## Design, part 2: drafting
+
+The current Issues AI draft endpoint is distinct from the versioned flow proposed below. For GitHub.com,
+the factory reads the default branch through bounded REST requests and sparsely indexes regular text under
+root `docs/`, `adr/`, and `adrs/`, including `docs/adr/`. It caches the index in memory by connection,
+repository and revision, invalidates it on repository refresh, and rebuilds it when the revision changes.
+There is no local checkout. The factory ranks excerpts against the owner's input and sends a bounded selection
+in a `repository-documents` untrusted-data fence; the offline session has no repository tools. Missing,
+unsupported, failed or slow retrieval leaves the idea-only prompt intact if the request remains live. The
+response contract and available-label filtering remain unchanged. See the [grounding decision](../../plans/issue-78/adr.md).
+
+The Issues composer overlays title, description and labels with loading placeholders without replacing the
+saved draft. Extracting, ranking and building stages are advisory client timers, not server phase events;
+progress stays below completion. A polite status and reduced-motion styling accompany them. Success applies
+the validated response together; failure, cancellation, connection changes and destruction clear the cues
+without losing the prior draft.
 
 ### The draft and its prompt
 
@@ -228,6 +245,15 @@ interface DraftProposal {
 ```
 
 The factory parses the block, checks the schema, then the vocabulary: the type, GitHub labels, areas and iterations must exist in the snapshot; Azure DevOps tags may be new, an assumption the connectors design confirms. An invalid block gets one correction turn listing the errors; if that block is invalid too, the reply is kept, no version is made, and the editor shows the errors.
+
+The same validation owns the visual-evidence format for work that is classified as frontend-related by the `frontend`, `ui`, `ux`, or `accessibility` label, or by UI/UX behavior in the owner input. A frontend draft's body has a `## Before and after` section with two labeled Markdown image placeholders:
+
+```markdown
+![Before: describe the previous or absent UI state](BEFORE_SCREENSHOT_URL)
+![After: describe the expected implemented UI state](AFTER_SCREENSHOT_URL)
+```
+
+The placeholders include descriptive alt text and capture instructions. Generate and Enhance both use this format; an invalid response gets a correction turn. For wholly new UI, Before captures the prior empty state or absence of the control, not an imagined old implementation. At draft and manual **Create** time the placeholders are valid; implementation must replace them with real attached images before the later pull-request readiness gate. A label or behavior change is classified again when the owner publishes. Non-frontend work does not need the section. The [proposed visual-evidence decision](../../plans/issue-77/adr.md) specifies the section boundaries and validation modes.
 
 A valid proposal becomes a version authored by `session` after neutralization: every `@` is broken, and `<!--` and `&` references are escaped, as PR #22 does. The owner's saves become versions authored by `owner`, kept as typed.
 

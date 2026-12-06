@@ -70,7 +70,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
     settings,
     entitlement: 'verified' as ApiDto<'copilotAccounts'>['items'][number]['entitlement'],
     catalog: { models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('claude-sonnet-4', 'enabled'),
-      catalogModel('gemini-2.5-pro', 'disabled')] } as ApiDto<'copilotCatalog'>,
+      catalogModel('gemini-2.5-pro', 'disabled')], quota: null, credits: null } as ApiDto<'copilotCatalog'>,
   };
   const identity = {
     repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
@@ -270,11 +270,14 @@ it('offers a reviewer of the same family when the account enables no other, but 
   state.catalog = {
     models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('gpt-5-mini', 'enabled'),
       catalogModel('claude-sonnet-4', 'disabled')],
+    quota: null,
+    credits: null,
   } as ApiDto<'copilotCatalog'>;
   const options = await runs.port.options(alice, 'conn', {});
   expect(options.models.items.map(({ id, family }) => [id, family])).toEqual([['gpt-5', 'openai'], ['gpt-5-mini', 'openai']]);
   expect(options.defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+    merger: { model: 'auto' },
   });
   // Only factory-managed work takes a reviewer, and GitHub refuses the cloud sessions it needs.
   const reviewed = startRun({ workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5-mini' } });
@@ -346,15 +349,28 @@ it('offers only the enabled catalog models, and saves run defaults', async () =>
   expect(catalog).toHaveBeenCalledWith(alice, 'copilot');
   expect(options.defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+    merger: { model: 'auto' },
   });
-  expect(await runs.port.defaults(alice)).toEqual({ workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null });
-  const saved = { workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'claude-sonnet-4', reviewerModel: 'gpt-5' } as const;
+  expect(await runs.port.defaults(alice)).toEqual({
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
+  });
+  const saved = {
+    workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'claude-sonnet-4',
+    reviewerModel: 'gpt-5', mergerModel: 'claude-sonnet-4',
+  } as const;
   expect(await runs.port.saveDefaults(alice, saved)).toEqual(saved);
+  expect(await runs.port.defaults(alice)).toEqual(saved);
+  const legacy = {
+    workMode: saved.workMode, plannerModel: saved.plannerModel, implementerModel: saved.implementerModel,
+    reviewerModel: saved.reviewerModel,
+  };
+  expect(await runs.port.saveDefaults(alice, legacy)).toEqual(saved);
   expect(await runs.port.defaults(alice)).toEqual(saved);
   expect((await runs.port.options(alice, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'claude-sonnet-4' }, reviewer: { model: 'gpt-5' },
+    merger: { model: 'claude-sonnet-4' },
   });
-  state.catalog = { models: null, quota: null };
+  state.catalog = { models: null, quota: null, credits: null };
   expect((await runs.port.options(alice, 'conn', {})).models).toEqual({
     availability: { available: false, reasonCode: 'MODELS_UNAVAILABLE' }, items: [],
   });
@@ -376,6 +392,7 @@ it('opens runs with the requester grants when no access is given', async () => {
     requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42, title: 'Fix pagination on large imports',
     issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null },
     implementer: { model: 'gpt-5', reasoningEffort: null }, reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
   });
   const effects = createRunEffects(db, () => clock.now);
   const effect = effects.reserve({ runId, pieceId: null, kind: 'create_issue', subject: 'issue:p1', generation: 1 });
@@ -399,6 +416,7 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
     issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
     planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
     reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
   });
 
   // No PR yet -> live pull returns { pull: null }
@@ -419,6 +437,8 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   ]);
   store.setPull(runId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(runId, ['planning'], 'ready_for_review');
+  store.startConflictStage(runId, pull.headSha);
+  store.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: pull.headSha });
 
   const live = await runs.port.pull!(alice, runId);
   expect(live.pull).toMatchObject({
@@ -452,4 +472,153 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   openSpy.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2))
     .mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
   await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'GRANT_REAUTH_REQUIRED' });
+});
+
+it('covers live pull caching, eviction, statuses, access failures, refresh on terminal runs, uncertain merge, connections, and cost hydration', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  let grantState: 'valid' | 'denied' = 'valid';
+  const openRepository = vi.fn(async () => ports.github);
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(3),
+    identity: {
+      repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+      readGrant: () => grantState,
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: () => undefined,
+      copilotAccounts: () => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+      connections: () => ({
+        items: [{
+          id: 'conn', repoId: 'repo', name: 'org/repo', provider: 'github', host: 'github.com',
+          repositoryUrl: 'https://github.com/org/repo', accountLabel: 'alice', state: 'connected', access: 'checked',
+        }],
+      }),
+    },
+    access: { open: async () => ports, openRepository, forRequester: async () => ports },
+    now: () => clock.now,
+  });
+
+  // identity.connections is wired into overview.
+  expect((await runs.port.overview!(alice, { days: '7' })).repositories).toMatchObject([{ connectionId: 'conn', name: 'org/repo' }]);
+
+  const store = createRunStore(db, () => clock.now);
+  const makeRun = (issue: number) => store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issue), parentIssueNumber: issue,
+    title: `Run ${issue}`, issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+
+  const runA = makeRun(42);
+  const runB = makeRun(43);
+
+  // visibleRun rejects missing runs, wrong requester, and denied grants.
+  await expect(runs.port.pull!(alice, 'missing')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(runs.port.pull!({ id: 'bob' }, runA)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grantState = 'denied';
+  await expect(runs.port.pull!(alice, runA)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grantState = 'valid';
+
+  // PR deleted on GitHub returns { pull: null }.
+  store.setPull(runA, { number: 999, url: 'https://github.com/org/repo/pull/999', headSha: 'deadbeef' });
+  expect(await runs.port.pull!(alice, runA)).toEqual({ pull: null });
+  expect(openRepository).toHaveBeenCalledOnce();
+
+  // Open a PR with no plan/adr files, optional metadata omitted, and pending/success/failure commit statuses.
+  const { pullNumber: prA } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '1' } });
+  const pullA = ports.state.pulls.find((p) => p.number === prA)!;
+  delete pullA.title;
+  delete pullA.mergeable;
+  delete pullA.mergeableState;
+  delete pullA.additions;
+  delete pullA.deletions;
+  delete pullA.changedFiles;
+  ports.state.statuses.set(pullA.headSha, [
+    { context: 'ci/pending', state: 'pending', url: null },
+    { context: 'ci/ok', state: 'success', url: 'https://ci.example/1' },
+    { context: 'ci/fail', state: 'failure', url: 'https://ci.example/2' },
+  ]);
+  store.setPull(runA, { number: prA, url: pullA.url, headSha: pullA.headSha });
+  store.transition(runA, ['planning'], 'ready_for_review');
+  store.startConflictStage(runA, pullA.headSha);
+  store.updateConflictStage(runA, { outcome: 'skipped', expectedHeadSha: pullA.headSha });
+
+  const liveA = await runs.port.pull!(alice, runA);
+  expect(liveA.pull).toMatchObject({
+    title: `Pull request #${prA}`,
+    mergeable: null, mergeableState: null, additions: null, deletions: null, changedFiles: 1,
+    checks: { passed: 1, failed: 1, pending: 1, total: 3 },
+    documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
+  });
+
+  // After TTL expires (without clearing run caches), filesBySha and docsBySha serve cached entries.
+  clock.now += 20_000;
+  const pullFilesBefore = ports.calls.filter((c) => c === 'github.pullFiles').length;
+  await runs.port.pull!(alice, runA);
+  expect(ports.calls.filter((c) => c === 'github.pullFiles').length).toBe(pullFilesBefore);
+
+  // Cache a second run so clearRunCaches skips unrelated run keys when refreshing runA.
+  const { pullNumber: prB } = ports.copilot.openPull({ closes: 43, files: { 'src/b.ts': '2' } });
+  const pullB = ports.state.pulls.find((p) => p.number === prB)!;
+  store.setPull(runB, { number: prB, url: pullB.url, headSha: pullB.headSha });
+  await runs.port.pull!(alice, runB);
+
+  // Exceed maxCacheEntries (64) to exercise oldest-entry eviction in cacheSet.
+  for (let i = 0; i < 65; i += 1) {
+    ports.copilot.commit(prB, { 'src/b.ts': `v${i}` });
+    clock.now += 20_000;
+    await runs.port.pull!(alice, runB);
+  }
+
+  // openForLivePull rethrows non-GENERATION_ADVANCED RunAccessLost mapped via pullAccessProblem, and rethrows unknown errors raw.
+  clock.now += 20_000;
+  openRepository.mockRejectedValueOnce(new RunAccessLost('ACCESS_LOST'));
+  await expect(runs.port.pull!(alice, runA)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  const rawError = new ApiFailure('PROVIDER_ERROR');
+  openRepository.mockRejectedValueOnce(rawError);
+  await expect(runs.port.pull!(alice, runA)).rejects.toBe(rawError);
+
+  // Uncertain merge returns 202.
+  pullA.draft = false;
+  pullA.mergeable = true;
+  pullA.mergeableState = 'clean';
+  ports.fault('github.mergePull', 'lose');
+  const uncertain = await runs.port.merge!(alice, runA, {
+    requestId: 'merge-uncertain', method: 'squash', expectedHeadSha: pullA.headSha,
+  });
+  expect(uncertain.statusCode).toBe(202);
+
+  // Refreshing a terminal run returns its detail without advancing the engine.
+  store.transition(runB, ['planning'], 'stopped');
+  const callsBeforeTerminalRefresh = ports.calls.length;
+  const terminalDetail = await runs.port.refresh!(alice, runB);
+  expect(terminalDetail.run.state).toBe('stopped');
+  expect(ports.calls.length).toBe(callsBeforeTerminalRefresh);
+
+  // hydrateCosts runs with the provided signalScope.
+  await runs.hydrateCosts(new AbortController().signal, (_sig, work) => work());
+  vi.restoreAllMocks();
 });

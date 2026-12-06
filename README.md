@@ -23,6 +23,13 @@ npm start
 
 Open `http://127.0.0.1:3000`. Software Factory always runs in live mode with the public `arolariu-software-factory` GitHub App Client ID (`Iv23liltv4OpmsNxSuQU`) baked in (overrideable via `FACTORY_GITHUB_CLIENT_ID`). Locally, `npm start` listens on loopback (`http://127.0.0.1:3000`) and creates the ignored `data` directory beside `dist` on first run. Set `FACTORY_DATA_DIR` to use a different existing private, writable directory, or set `PORT` to change the port. Container deployments (`--container`) retain `/data` and require a canonical HTTPS `FACTORY_PUBLIC_ORIGIN`. `/healthz` checks schema readiness; `/api/build` returns artifact metadata.
 
+For GitHub.com AI work-item drafting, repository guidance may live under root `docs/`, `adr/`, or `adrs/`;
+`docs/adr/` is also recognized for ADRs. Factory makes bounded, best-effort reads from the default branch.
+For private repositories, the repository connection's GitHub App needs Contents read permission to read
+documentation; missing, inaccessible or slow documentation falls back to the idea-only prompt. While Generate or Enhance is
+pending, the composer shows estimated stages and placeholders without changing the saved fields. The stages
+are not live server progress; errors or cancellation leave the draft intact.
+
 ### Configure delegated identity
 
 #### Interactive hosted setup (preview)
@@ -30,6 +37,10 @@ Open `http://127.0.0.1:3000`. Software Factory always runs in live mode with the
 Set `FACTORY_MANAGEMENT_MODE=1` and `FACTORY_PUBLIC_ORIGIN` to the instance's canonical HTTPS origin behind trusted ingress. Start with a fresh private `/data` directory and leave `FACTORY_IDENTITY_CONFIG_FILE` unset. Factory generates and retains its vault key in `/data/management-vault.key`. Protect that file separately from the stopped database backup pair; an existing vault cannot be opened without its matching key.
 
 Set `FACTORY_GITHUB_CLIENT_ID` to the public Client ID of one GitHub App with device flow enabled. Factory uses this app for sign-in and explicit repository connection, but keeps their sessions and grants separate. Install the app on selected repositories with Issues and Pull requests read permissions. From a trusted interactive host terminal, run `podman exec -it <container> node dist/server/main.js setup-code`. Enter the resulting ten-minute code at `/setup`, then complete GitHub approval in the external browser. No pre-created account, OAuth client secret, or access token is needed.
+
+For documentation grounding on a private GitHub.com repository, also grant the app Contents read permission
+on that repository and accept the updated installation permissions. Without it, drafting remains available
+but falls back to idea-only.
 
 Existing hosted previews can keep `FACTORY_GITHUB_PORTAL_CLIENT_ID` as a fallback. Keep the same sign-in Client ID to preserve the owner binding. `FACTORY_GITHUB_REPOSITORY_CLIENT_ID` is no longer used; reconnect repositories that were authorized with a different app.
 
@@ -44,6 +55,9 @@ Leave `FACTORY_IDENTITY_CONFIG_FILE` unset for the sign-in-disabled foundation. 
 Stop the application before backing up `factory.sqlite` and `credentials.sqlite` as one consistent pair. Credential rotation crosses both databases, so two independent online snapshots can produce a grant that points to a missing vault entry. Restore both files from the same stopped backup before starting the application, and escrow the matching key separately.
 
 The configuration has `publicOrigin`, a `github` array, and an optional `azureDevOps` object. Each GitHub entry has `hostname` (`github.com` or one explicit `<tenant>.ghe.com`), `label`, and `registrations` (`portal` required, `repository` and `copilot` optional). Each registration has `id`, `clientId`, `secret`, and an optional `scope` for GitHub. Use distinct applications per purpose; the repository GitHub App must be installed with Issues and Pull requests read permissions. Azure DevOps takes a single-tenant Entra `tenantId` and a delegated `registration`. Register `<publicOrigin>/auth/github/callback` and, when enabled, `<publicOrigin>/auth/azure-devops/callback` as exact callbacks. Verify entitlement and provider/org consent in staging before enabling real accounts. The signed-out browser shell does not initiate sign-in yet.
+
+For documentation grounding on a private GitHub.com repository, the repository GitHub App also needs
+Contents read permission accepted on the installation; otherwise drafting falls back to idea-only.
 
 ### Skill and MCP server stores
 
@@ -70,6 +84,10 @@ Nothing consumes the stores yet. Only BYOC runs will use them, and BYOC needs th
 ### Repository reads and Sync
 
 `POST /api/connections/{id}/sync` queues read-only work and returns a `Location` receipt. Sync publishes a snapshot only after its entire source succeeds; a partial fetch never replaces existing rows. Reads page indexed SQLite rows and do not contact providers. Each source needs its own successful Sync within the 15-minute access window; reading Git data does not extend cached Azure Boards access. Restart retries interrupted read-only work only while its connection generation still matches.
+
+Automatic recovery is enabled by default (`FACTORY_REPOSITORY_AUTO_SYNC=1`) for repositories that report an unavailable source. The original read returns `unavailable` immediately; Factory detaches one recovery through the same durable Sync queue and worker, so the request does not wait for provider calls. Later reads report `syncing` while that operation is queued or running, then report `current` after a successful Sync. Queue and provider failures are logged with identifiers and stable reason codes and do not crash the process or change the original unavailable response.
+
+The existing queued/running database invariant keeps recovery single-flight for each connection generation. `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` sets the per-connection interval between automatic attempts and defaults to `60000`; it must be a positive integer. Set `FACTORY_REPOSITORY_AUTO_SYNC=0` or `false` before startup to disable only automatic recovery. Factory rejects invalid values at startup. Manual **Sync** remains available and uses the same queue unchanged. The architecture decision is the [issue #39 automatic-recovery ADR](docs/plans/issue-39/adr.md).
 
 Upstream scans are bounded to 20 pages per source. If a source exceeds the bound, it stays unavailable or retains its last complete authorized snapshot rather than publishing truncated data. Azure Boards work items are project scoped. GitHub CI uses the listed head revision; Azure DevOps CI and Copilot session discovery are reported as unavailable in this milestone. Provider behavior has been tested with offline fixtures, not a live tenant. Azure DevOps needs delegated Boards and Git read access.
 
@@ -127,6 +145,18 @@ The portal's Active Sessions and Statistics screens distinguish an unavailable b
 
 ## Team runs
 
+A frontend work item (the `frontend`, `ui`, `ux`, or `accessibility` label, or a UI/UX behavior change) needs a `## Before and after` section. For a new issue, use labeled image placeholders with descriptive capture instructions:
+
+```markdown
+## Before and after
+![Before: settings without the new control](BEFORE_SCREENSHOT_URL)
+Capture the existing screen, including the absent control.
+![After: settings with the new control](AFTER_SCREENSHOT_URL)
+Capture the implemented screen in the same viewport.
+```
+
+For new UI, the before image shows the previous or empty state, not an invented implementation. Replace the placeholders with real attached images in the pull request; additional labeled images are welcome. Backend-only work needs no section. See the [drafting design](docs/superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) and [proposed visual-evidence decision](docs/plans/issue-77/adr.md).
+
 A GitHub-managed team run delivers one open GitHub issue as **one pull request**, driven through GitHub's REST and GraphQL APIs:
 
 1. **Plan:** Factory assigns Copilot to the issue with the planner model you choose. Copilot opens a draft pull request with the plan documents under `docs/plans/issue-<N>/` (`plan.md`, `adr.md`, and later `reviews/piece-<id>-round-<r>.md`).
@@ -142,7 +172,9 @@ Team runs default to **GitHub-managed and factory-managed** for connected GitHub
 
 ### Choose models
 
-For GitHub-managed runs, only the **planner model** is chosen (it sets the model on Copilot's initial issue assignment). Follow-up `@copilot` mentions in the pull request run on GitHub's **Auto** model (recorded as `auto`). In Settings, under Copilot access, **Run defaults** sets your default work mode and models; **Configure run**, the gear next to **Start run**, overrides the planner model for one run.
+In Settings, under Copilot access, **Run defaults** sets your default work mode and models; **Configure run**, the gear next to **Start run**, overrides them for one run. The **merger** is the conflict-stage default; an absent or unavailable saved merger falls back to the run's pinned implementer (Auto for GitHub-managed runs). Historical runs without a merger use their pinned implementer.
+
+For GitHub-managed runs, only the **planner model** is sent to GitHub (on Copilot's initial issue assignment). Follow-up `@copilot` mentions do not accept a model and run on GitHub's **Auto** model. The resolver session initially records the pinned merger for attribution, not provider selection; a model reported by GitHub replaces that attribution. Model usage distinguishes configured from provider-reported models; historical attribution without provenance is unknown. Conflict resolution prepares the pull request; the final merge remains an explicit owner action.
 
 ### GitHub App permissions
 
