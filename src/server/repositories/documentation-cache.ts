@@ -338,7 +338,7 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
   }
 
   async function readCandidate(candidate: Candidate, signal: AbortSignal):
-  Promise<RepositoryDocumentationEntry | null> {
+  Promise<{ entry: RepositoryDocumentationEntry; signature: string } | null> {
     signal.throwIfAborted();
     let handle: DocumentationFileHandle | undefined;
     try {
@@ -366,12 +366,15 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
       }
       if (!text || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) return null;
       return {
-        path: candidate.path,
-        kind: candidate.kind,
-        title: titleOf(candidate.path, text),
-        excerpt: text.slice(0, limits.maxExcerptCharacters),
-        fingerprint: createHash('sha256').update(raw).digest('hex'),
-        depth: candidate.depth,
+        signature: metadata({ ...candidate, ...statMetadata(stats) }),
+        entry: {
+          path: candidate.path,
+          kind: candidate.kind,
+          title: titleOf(candidate.path, text),
+          excerpt: text.slice(0, limits.maxExcerptCharacters),
+          fingerprint: createHash('sha256').update(raw).digest('hex'),
+          depth: candidate.depth,
+        },
       };
     } catch (error) {
       signal.throwIfAborted();
@@ -414,12 +417,14 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
         previous.candidates.every((value, index) => value === signatures[index])) {
         return { entries: previous.entries, cache: 'hit', durationMs: Math.max(0, now() - started) };
       }
-      const entries = await mapBounded(candidates, limits.readConcurrency, signal, (candidate) =>
+      const loaded = await mapBounded(candidates, limits.readConcurrency, signal, (candidate) =>
         readCandidate(candidate, signal));
       signal.throwIfAborted();
       if (generation(source) !== activeGeneration) return unavailable(started, now);
-      entries.sort((a, b) => compareText(a.path, b.path));
-      cache.set(key, { root, revision: source.revision, candidates: signatures, entries });
+      const updatedSignatures = new Map(loaded.map(({ entry, signature }) => [entry.path, signature]));
+      const cachedSignatures = candidates.map((candidate, index) => updatedSignatures.get(candidate.path) ?? signatures[index]!);
+      const entries = loaded.map(({ entry }) => entry).sort((a, b) => compareText(a.path, b.path));
+      cache.set(key, { root, revision: source.revision, candidates: cachedSignatures, entries });
       return { entries, cache: 'miss', durationMs: Math.max(0, now() - started) };
     } catch {
       return unavailable(started, now);

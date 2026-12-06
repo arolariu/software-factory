@@ -25,7 +25,7 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
     const problem = await visualEvidenceProblem(ctx, pull);
     if (problem !== null) {
       holdVisualEvidence(ctx, problem);
-      return { status: 'settled' };
+      return { status: 'settled', merged: true };
     }
   }
   store.atomic(() => {
