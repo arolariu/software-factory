@@ -267,6 +267,50 @@ it('isolates unavailable sources, uses read-only SDK fallback, and logs only saf
   expect(JSON.stringify(log.mock.calls)).not.toContain('private');
 });
 
+it('rejects mismatched task identities and continues hydrating other sources', async () => {
+  const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const { store, runId, add } = fixture();
+  add('wrong-id');
+  add('wrong-owner');
+  add('valid');
+  const provider = access(async (id) => {
+    if (id === 'wrong-id') return task('different');
+    if (id === 'wrong-owner') return { ...task(id), creatorId: 'other' };
+    return { ...task(id), creatorId: null };
+  });
+  await hydrateCosts({ store, access: provider, signal: signal(), random: () => 0, now: () => 250 });
+  expect(store.costCheckpoints(runId)).toMatchObject([{ sourceId: 'valid', usage: { aiCredits: 2 } }]);
+  expect(log).toHaveBeenCalledWith('Cost hydration completed.',
+    { selected: 3, captured: 1, unavailable: 2, failed: 0, timedOut: false });
+});
+
+it('does not checkpoint invalid SDK measurements and leaves prior measurements intact', async () => {
+  const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const { store, runId, add } = fixture();
+  const row = add('sdk', 'factory_managed');
+  captureCost(store, row, 'sdk', 'sdk', { aiCredits: 2, premiumRequests: 1 }, 100);
+  const before = store.costCheckpoints(runId);
+  const provider = access(async () => null, async () => ({ aiCredits: -1, premiumRequests: Number.NaN }));
+  await hydrateCosts({ store, access: provider, signal: signal(), random: () => 0, now: () => 250 });
+  expect(store.costCheckpoints(runId)).toEqual(before);
+  expect(log).toHaveBeenCalledWith('Cost hydration completed.',
+    { selected: 1, captured: 0, unavailable: 1, failed: 0, timedOut: false });
+});
+
+it('discards an SDK response when the pass switches sources', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const { store, runId, add } = fixture();
+  const row = add('shared', 'factory_managed');
+  const pending = Promise.withResolvers<SessionUsage | null>();
+  const read = vi.fn(() => pending.promise);
+  const hydration = hydrateCosts({ store, access: access(async () => null, read), signal: signal(), random: () => 0 });
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  store.updateSession(row.id, { sessionId: 'replacement' });
+  pending.resolve({ aiCredits: 2, premiumRequests: null });
+  await hydration;
+  expect(store.costCheckpoints(runId)).toEqual([]);
+});
+
 it('bounds selection, rotates its starting point, and cancels an outstanding provider call', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {});
   const { store, runId, add } = fixture();
