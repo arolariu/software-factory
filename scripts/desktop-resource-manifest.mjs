@@ -2215,14 +2215,23 @@ function scanSecrets(root, tree) {
         && !(
           native
           && candidate.separator === ':'
-          && !candidate.quoted
           && (
-            /^[\u00c0-\u00ff]$/.test(value)
-            ||
-            /^[a-z]+(?: [a-z]+)+$/i.test(value)
+            (
+              /^[\u00c0-\u00ff]$/.test(value)
+              && (
+                !candidate.quoted
+                || isAuthorizationField(candidate.fieldName)
+              )
+            )
             || (
-              /^[a-z ,.'()-]+$/i.test(value)
-              && (value.match(/[a-z]+/gi)?.length ?? 0) >= 6
+              !candidate.quoted
+              && (
+                /^[a-z]+(?: [a-z]+)+$/i.test(value)
+                || (
+                  /^[a-z ,.'()-]+$/i.test(value)
+                  && (value.match(/[a-z]+/gi)?.length ?? 0) >= 6
+                )
+              )
             )
           )
         )
