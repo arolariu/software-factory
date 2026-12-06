@@ -1,6 +1,6 @@
 import { addAbortListener } from 'node:events';
 import type { createRunStore } from '../persistence/run-store.js';
-import { captureCost, costObservationMarker } from './costs.js';
+import { captureCost, costObservationMarker, recoverPersistedCosts } from './costs.js';
 import type { AgentTask, RunAccess, SessionRecord, SessionUsage } from './types.js';
 
 const maxCandidates = 50;
@@ -48,6 +48,7 @@ export async function hydrateCosts(deps: {
     const run = store.run(row.runId);
     if (!run || !sourceId || sourceId.length > 200) { unavailable++; continue; }
     try {
+      recoverPersistedCosts(store, row.runId, sourceId);
       const ports = await bounded(signal, signalScope, (s) => access.open(run, s));
       let task: AgentTask | null = null;
       const taskMarker = costObservationMarker(store, row.runId, now());

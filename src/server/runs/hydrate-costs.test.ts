@@ -45,8 +45,12 @@ function fixture() {
   const makeStore = () => createRunStore(open(), () => clock.value);
   const store = createRunStore(db, () => clock.value);
   const runId = store.createRun(newRun);
-  const add = (sourceId: string, workMode: SessionRecord['workMode'] = 'github_managed') => {
-    const row = store.addSession({ runId, pieceId: null, role: 'planner', workMode, model: 'model',
+  db.prepare(`INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at)
+    VALUES (?, 'piece', 1, 'Piece', 'Scope', '[]', '[]', 'pending', 100)`).run(runId);
+  const add = (sourceId: string, workMode: SessionRecord['workMode'] = 'github_managed',
+    role: SessionRecord['role'] = 'planner') => {
+    const row = store.addSession({ runId, pieceId: role === 'implementer' || role === 'reviewer' ? 'piece' : null,
+      role, workMode, model: 'model',
       reasoningEffort: null, sessionId: sourceId, headSha: null, pendingTurnId: null });
     store.updateSession(row.id, { active: false });
     clock.value++;
@@ -127,6 +131,73 @@ it('hydrates a reused current pass only with a prior boundary and evidence that 
     { runSessionId: earlier.id, usage: { aiCredits: 1, premiumRequests: null } },
     { runSessionId: later.id, usage: { aiCredits: 1, premiumRequests: null }, observationMarker: 201 },
   ]);
+});
+
+it('recovers measured historical boundaries across restarts without provider access', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const { store, makeStore, runId, add, clock } = fixture();
+  const planner = add('shared');
+  store.updateSession(planner.id, {
+    observedAt: clock.value, usageSource: 'tasks_api', usage: { aiCredits: 1, premiumRequests: null },
+  });
+  clock.value = 110;
+  const implementer = add('shared', 'github_managed', 'implementer');
+  store.updateSession(implementer.id, {
+    readMarker: 111, observedAt: clock.value, usageSource: 'tasks_api', usage: { aiCredits: 2, premiumRequests: 2 },
+  });
+  const unavailable: RunAccess = { open: async () => { throw new Error('private access details'); } };
+  await hydrateCosts({ store, access: unavailable, signal: signal(), random: () => 0 });
+  const expected = [
+    { runSessionId: planner.id, stage: 'planning', usage: { aiCredits: 1, premiumRequests: null } },
+    { runSessionId: implementer.id, stage: 'implementation', usage: { aiCredits: 1, premiumRequests: null } },
+  ];
+  expect(store.costCheckpoints(runId)).toMatchObject(expected);
+  for (let i = 0; i < 2; i++) {
+    const reopened = makeStore();
+    await hydrateCosts({ store: reopened, access: unavailable, signal: signal(), random: () => 0 });
+    expect(reopened.costCheckpoints(runId)).toMatchObject(expected);
+    expect(reopened.costCheckpoints(runId)).toHaveLength(2);
+  }
+});
+
+it('leaves ambiguous historical boundaries unmeasured', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const { store, runId, add, clock } = fixture();
+  const planner = add('shared');
+  clock.value = 110;
+  const implementer = add('shared', 'github_managed', 'implementer');
+  store.updateSession(planner.id, {
+    observedAt: 101, usageSource: 'tasks_api', usage: { aiCredits: 1, premiumRequests: 1 },
+  });
+  store.updateSession(implementer.id, {
+    readMarker: 111, observedAt: clock.value, usageSource: 'tasks_api', usage: { aiCredits: 2, premiumRequests: 2 },
+  });
+  await hydrateCosts({ store, access: access(async (id) => task(id)), signal: signal(), now: () => 200 });
+  expect(store.costCheckpoints(runId)).toMatchObject([
+    { runSessionId: implementer.id, usage: { aiCredits: null, premiumRequests: null },
+      sourceCoverage: { aiCredits: 2, premiumRequests: 2 } },
+  ]);
+});
+
+it('does not replace a later live checkpoint while recovering an earlier boundary', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const { store, runId, add, clock } = fixture();
+  const planner = add('shared');
+  store.updateSession(planner.id, {
+    observedAt: clock.value, usageSource: 'tasks_api', usage: { aiCredits: 1, premiumRequests: null },
+  });
+  clock.value = 110;
+  const implementer = add('shared', 'github_managed', 'implementer');
+  store.updateSession(implementer.id, {
+    readMarker: 111, observedAt: clock.value, usageSource: 'tasks_api', usage: { aiCredits: 2, premiumRequests: null },
+  });
+  captureCost(store, implementer, 'tasks_api', 'shared', { aiCredits: 3, premiumRequests: 1 }, 200);
+  const live = store.costCheckpoints(runId)[0];
+  await hydrateCosts({ store, access: { open: async () => { throw new Error('unavailable'); } },
+    signal: signal(), random: () => 0 });
+  expect(store.costCheckpoints(runId)).toHaveLength(2);
+  expect(store.costCheckpoints(runId).find((row) => row.runSessionId === implementer.id)).toEqual(live);
+  expect(store.costCheckpoints(runId).find((row) => row.runSessionId === planner.id)?.usage.aiCredits).toBe(1);
 });
 
 it('accepts newer usage even when the provider task update timestamp stays the same', async () => {

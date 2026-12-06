@@ -88,16 +88,20 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const providerPicked = (ctx.run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
   const resolvedModel = providerPicked && task.model ? task.model : undefined;
   const switchedTask = row.sessionId !== null && row.sessionId !== task.id;
-  const usagePatch = measured
+  const reusedTask = ctx.store.sessions(row.runId).some((other) => other.id !== row.id && other.sessionId === task.id);
+  const tookUpRequest = busy.has(task.state) || (row.sessionId === task.id && row.readMarker !== null);
+  const usagePatch = measured && (!reusedTask || tookUpRequest)
     ? { usageSource: measured.source, usage: measured.usage }
-    : (switchedTask ? { usageSource: null, usage: null } : {});
+    : (switchedTask || (reusedTask && !tookUpRequest) ? { usageSource: null, usage: null } : {});
   const record = (patch: SessionPatch) => {
     ctx.store.updateSession(row.id, {
       sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
       ...(resolvedModel !== undefined && { model: resolvedModel }),
       ...usagePatch, ...patch,
     });
-    if (measured) captureCost(ctx.store, row, measured.source, task.id, measured.usage, observationMarker);
+    if (measured && (!reusedTask || tookUpRequest)) {
+      captureCost(ctx.store, row, measured.source, task.id, measured.usage, observationMarker);
+    }
   };
   if (busy.has(task.state)) {
     record({ readMarker: task.updatedAt });
