@@ -8,6 +8,8 @@ sequenceDiagram
   actor Owner as Owner
   participant Portal as Portal
   participant Engine as Run engine
+  participant Costs as Cost hydrator
+  participant Store as Runs-owned checkpoints
   participant Ledger as Effect ledger and runner
   participant Adapter as Runtime adapter
   participant Upstream as Platform or runner
@@ -47,6 +49,13 @@ sequenceDiagram
     Upstream-->>Ledger: the answer is lost
   end
   Note over Engine,Ledger: Restart. Migrations after a backup (ADR 0021). Runs marked pending, owner requests stored but not applied.
+  opt Background cost hydration, independent of readiness
+    Costs->>Store: select bounded candidates with incomplete checkpoints
+    Costs->>Store: recover provable persisted boundaries
+    Costs->>Adapter: open run access and read available usage
+    Adapter-->>Costs: normalized source sample, or unavailable
+    Costs->>Store: idempotent upsert, reject stale observation
+  end
   Engine->>Ledger: every in_flight effect becomes uncertain
   Ledger->>Upstream: recheck: the marker among the owner's comments since the reservation
   alt Found
@@ -91,6 +100,7 @@ Every step is planned: PR #13 built reserve, claim and confirm for `main`'s task
 - **Bounds.** A GitHub-managed run stays `stopping` while GitHub reports a live task; without a cancel API (ADR 0012's spike) the run page links the task, and GitHub's own task limit ends it. A BYOC lease that lapses (3 minutes without a heartbeat) counts as ended, because it gets no token and can't push. After 5 minutes the run page says what it still waits for.
 - **Abandoned.** An effect still unknown after the last recheck keeps an unknown outcome as `abandoned`; the stopped run lists it as "may have been posted" ([M6](m6-effect-ledger-entry.md)).
 - **Restart order.** Migrations, then in-flight effects to uncertain and rechecks, then each run's reconcile, oldest first. Owner requests stored before or during the restart apply only after their run's reconcile, in request order, under their subjects; meanwhile the API keeps storing requests and answering `202`. The [run engine spec](../../superpowers/specs/2026-11-29-run-engine-design.md#restart) lists the seven steps.
+- **Cost hydration is separate.** After worker recovery, one bounded asynchronous pass reads available Tasks API or SDK sources through run access. It never waits on readiness or changes run states; individual access or provider failures leave checkpoints intact and do not stop the remaining candidates. Repeated upserts do not duplicate costs, and missing measurements or unprovable stage boundaries remain unmeasured.
 - **Per runtime.** GitHub-managed work went on during the outage and is read back. A factory-managed local session ended with the factory process (ADR 0013's spike confirms), so its run needs attention and Retry starts a new session. BYOC sessions went on, with events kept in the runner's outbox; a lease without `hello` lapses 3 minutes after the restart and then follows ADR 0019's lapse window.
 - The comment in part (2) stands for any effect kind; its evidence differs by kind ([run engine spec](../../superpowers/specs/2026-11-29-run-engine-design.md#the-effect-ledger)).
 
