@@ -23,7 +23,7 @@ export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'modelSource' |
 export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId' | 'modelSource'>;
 export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'
   | 'apiReviewStatus' | 'apiReviewHeadSha' | 'apiReviewProviderRef' | 'apiReviewRequestedAt' | 'apiReviewCompletedAt'
-  | 'apiReviewReason' | 'apiReviewFindingCount'>>;
+  | 'apiReviewReason' | 'apiReviewFindingCount' | 'danglingFixState' | 'danglingFixOutcome' | 'danglingFixProblemCode'>>;
 export type NewConflictAttempt = Pick<ConflictAttemptRecord, 'runId' | 'trigger' | 'guidance' | 'mergerModel'
   | 'expectedBaseSha' | 'expectedHeadSha'>;
 export type ConflictAttemptPatch = Partial<Pick<ConflictAttemptRecord, 'observedModel' | 'state' | 'outcome'
@@ -71,6 +71,8 @@ type RoundRow = {
   api_review_status: RoundRecord['apiReviewStatus']; api_review_head_sha: string | null;
   api_review_provider_ref: string | null; api_review_requested_at: number | null; api_review_completed_at: number | null;
   api_review_reason: string | null; api_review_finding_count: number | null;
+  dangling_fix_state: RoundRecord['danglingFixState']; dangling_fix_outcome: RoundRecord['danglingFixOutcome'];
+  dangling_fix_problem_code: string | null;
   created_at: number; updated_at: number;
 };
 type ActivityRow = { id: number; run_id: string; piece_id: string | null; kind: ActivityKind; label: string; occurred_at: number };
@@ -149,6 +151,8 @@ const toRound = (row: RoundRow): RoundRecord => ({
   apiReviewHeadSha: row.api_review_head_sha, apiReviewProviderRef: row.api_review_provider_ref,
   apiReviewRequestedAt: row.api_review_requested_at, apiReviewCompletedAt: row.api_review_completed_at,
   apiReviewReason: row.api_review_reason, apiReviewFindingCount: row.api_review_finding_count,
+  danglingFixState: row.dangling_fix_state, danglingFixOutcome: row.dangling_fix_outcome,
+  danglingFixProblemCode: row.dangling_fix_problem_code,
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const toActivity = (row: ActivityRow): ActivityRecord => ({
@@ -266,7 +270,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     RETURNING *`);
   const writeRound = db.prepare(`UPDATE run_review_rounds SET state=?,counted=?,verdict_json=?,comment_id=?,follow_up_ref=?,
     api_review_status=?,api_review_head_sha=?,api_review_provider_ref=?,api_review_requested_at=?,api_review_completed_at=?,
-    api_review_reason=?,api_review_finding_count=?,updated_at=?
+    api_review_reason=?,api_review_finding_count=?,dangling_fix_state=?,dangling_fix_outcome=?,
+    dangling_fix_problem_code=?,updated_at=?
     WHERE run_id=? AND piece_id=? AND attempt=?`);
   const insertActivity = db.prepare('INSERT INTO run_activity (run_id,piece_id,kind,label,occurred_at) VALUES (?,?,?,?,?)');
   const activityRows = db.prepare<[string, number], ActivityRow>('SELECT * FROM run_activity WHERE run_id=? ORDER BY id DESC LIMIT ?');
@@ -409,7 +414,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const next = { ...toRound(row), ...patch };
     writeRound.run(next.state, Number(next.counted), next.verdict === null ? null : JSON.stringify(next.verdict), next.commentId,
       next.followUpRef, next.apiReviewStatus, next.apiReviewHeadSha, next.apiReviewProviderRef, next.apiReviewRequestedAt,
-      next.apiReviewCompletedAt, next.apiReviewReason, next.apiReviewFindingCount, now(), runId, pieceId, attempt);
+      next.apiReviewCompletedAt, next.apiReviewReason, next.apiReviewFindingCount, next.danglingFixState,
+      next.danglingFixOutcome, next.danglingFixProblemCode, now(), runId, pieceId, attempt);
   });
   const updateConflictStage = db.transaction((runId: string, patch: Partial<Omit<ConflictStageRecord, 'runId' | 'updatedAt'>>) => {
     const row = conflictStageRow.get(runId);

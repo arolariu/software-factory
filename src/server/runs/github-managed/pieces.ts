@@ -152,7 +152,10 @@ async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullIn
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, attempt);
   const posted = await mention(ctx, pull, {
     role: 'reviewer', pieceId: piece.pieceId, subject: `mention:review:${piece.pieceId}:${attempt}`,
-    body: reviewMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece), path }),
+    body: reviewMention({
+      issueNumber: run.parentIssueNumber, piece: planPiece(piece), path, pass: attempt,
+      passLimitReached: piece.roundsUsed >= runLimits.maxReviewRounds,
+    }),
   });
   if (posted.status === 'pending') return;
   store.atomic(() => {

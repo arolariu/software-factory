@@ -193,7 +193,9 @@ it('asks for a review once the implement session changed files', async () => {
   await tick();
   const subject = 'mention:review:a:1';
   const path = 'docs/plans/issue-42/reviews/piece-a-round-1.md';
-  expect(posted(subject)).toEqual([`${reviewMention({ issueNumber: 42, piece: pieceA, path })}\n\n${marker(run.id, subject)}`]);
+  expect(posted(subject)).toEqual([
+    `${reviewMention({ issueNumber: 42, piece: pieceA, path, pass: 1, passLimitReached: false })}\n\n${marker(run.id, subject)}`,
+  ]);
   expect(posted(subject)[0]).toContain(path);
   const reviewer = row('reviewer')!;
   expect(reviewer).toMatchObject({ pendingTurnId: subject, model: 'auto', headSha: head() });
@@ -820,10 +822,16 @@ it('asks Copilot to fix the findings with a round left, then reviews again', asy
   await tick();
   const subject = 'mention:fix:a:1';
   expect(posted(subject)).toEqual([
-    `${fixMention({ issueNumber: 42, piece: pieceA, path: reviewPath(42, 'a', 1), findings, failingChecks: [] })}\n\n${marker(run.id, subject)}`,
+    `${fixMention({
+      issueNumber: 42, piece: pieceA, path: reviewPath(42, 'a', 1),
+      findings: findings.map((finding) => ({ ...finding, status: 'unknown' })), failingChecks: [],
+    })}\n\n${marker(run.id, subject)}`,
   ]);
   expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checksWaitStartedAt: null, blocker: null });
-  expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'followed_up', counted: true, verdict: changes })]);
+  expect(rounds()).toEqual([expect.objectContaining({
+    attempt: 1, state: 'followed_up', counted: true,
+    verdict: { ...changes, findings: findings.map((finding) => ({ ...finding, status: 'unknown' })) },
+  })]);
   expect(row('implementer')).toMatchObject({ pendingTurnId: subject, headSha: head() });
 
   // The fix's session commits, and the piece is reviewed again under round 2.
@@ -832,7 +840,7 @@ it('asks Copilot to fix the findings with a round left, then reviews again', asy
   await tick();
   const path = reviewPath(42, 'a', 2);
   expect(posted('mention:review:a:2')).toEqual([
-    `${reviewMention({ issueNumber: 42, piece: pieceA, path })}\n\n${marker(run.id, 'mention:review:a:2')}`,
+    `${reviewMention({ issueNumber: 42, piece: pieceA, path, pass: 2, passLimitReached: false })}\n\n${marker(run.id, 'mention:review:a:2')}`,
   ]);
   expect(rounds().map(({ attempt, state }) => [attempt, state])).toEqual([[1, 'followed_up'], [2, 'reviewing']]);
 });

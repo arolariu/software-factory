@@ -61,9 +61,14 @@ const exampleSummary =
   'Large imports time out because every row is loaded before paging. Stream the rows first, then page the results.';
 const exampleVerdict = {
   verdict: 'changes_requested',
+  pieceId: 'stream-rows',
+  pass: 1,
+  passLimitReached: false,
   findings: [{
     severity: 'high', path: 'src/imports/parser.ts', line: 42,
     summary: 'The parser still collects every row into an array.', suggestion: 'Yield each row as soon as it is parsed.',
+    id: 'parser-buffers-rows', description: 'The parser still collects every row into an array.',
+    location: 'src/imports/parser.ts:42', status: 'unaddressed',
   }],
 } satisfies Verdict;
 
@@ -97,11 +102,15 @@ const planProblems: Record<PlanProblem, string> = {
   SUMMARY_TOO_LONG: 'Your summary was over 4,000 characters.',
 };
 const verdictRules = (ending: string) => [
-  `End ${ending} with your verdict as the last ${fence}json block (at most 32,768 bytes), with exactly these keys:`,
+  `End ${ending} with your verdict as the last ${fence}json block (at most 32,768 bytes), with these keys:`,
   '- "verdict": "approve" when the pull request meets every acceptance check, otherwise "changes_requested".',
-  '- "findings": up to 20 problems, or [] for none. Each has "severity" ("high", "medium" or "low"), ' +
+  '- "pieceId": the reviewed piece id, "pass": the one-based review pass, and "passLimitReached": true only when ' +
+    'the ordinary fix limit has been exhausted for this review.',
+  '- "findings": up to 20 problems, or [] for none. Each has "id" (a stable 1 to 128 character identifier), ' +
+    '"severity" ("high", "medium" or "low"), ' +
     '"path" (1 to 300 characters), "line" when one applies (a whole number from 1), "summary" (1 to 500 characters) ' +
-    'and "suggestion" (1 to 1,000 characters), and no other keys.',
+    'and "suggestion" (1 to 1,000 characters). Include "description" (1 to 500 characters), "location" when available ' +
+    '(1 to 300 characters), and "status" ("addressed", "unaddressed" or "unknown"), and no other keys.',
 ].join('\n');
 const verdictExample = `For example:\n\n${jsonBlock(exampleVerdict)}`;
 const pieceBrief = (piece: PlanPiece) => [`Scope:\n${piece.scope}`, `Acceptance checks:\n${list(piece.acceptanceChecks)}`];
@@ -433,8 +442,10 @@ export function implementMention(input: { issueNumber: number; piece: PlanPiece;
   );
 }
 
-export function reviewMention(input: { issueNumber: number; piece: PlanPiece; path: string }): string {
-  const { issueNumber, piece, path } = input;
+export function reviewMention(input: {
+  issueNumber: number; piece: PlanPiece; path: string; pass: number; passLimitReached: boolean;
+}): string {
+  const { issueNumber, piece, path, pass, passLimitReached } = input;
   const { plan } = documentPaths(issueNumber);
   return mention(
     `Review how this pull request implements piece ${pieceName(piece)} of the plan in \`${plan}\`, ` +
@@ -444,6 +455,8 @@ export function reviewMention(input: { issueNumber: number; piece: PlanPiece; pa
       'Rules:',
       `- Write your review to ${code(inert(path))}: a short review that ends with your verdict. Change no other file, and ` +
         "don't fix the code yourself: a later session fixes what you find.",
+      `- Use pieceId ${code(inert(piece.id))}, pass ${pass} and passLimitReached ${passLimitReached} in the verdict. ` +
+        'Reuse a prior finding id only for the same finding; use "unknown" when the evidence cannot establish its status.',
       `- ${keepDraft}`,
     ].join('\n'),
     verdictRules('the review file'),
