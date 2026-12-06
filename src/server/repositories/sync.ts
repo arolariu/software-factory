@@ -6,7 +6,9 @@ import { sha256Hex } from '../digest.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createCursorCodec } from './cursors.js';
+import { createRepositoryIssueEffects } from './issue-effects.js';
 import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
+import { planIssueAction, type IssueActionId } from '../../shared/api/issue-actions.js';
 
 interface Access {
   resolve(id: string, requester: Requester): RepositoryAccess | undefined;
@@ -40,6 +42,8 @@ const errorCode = (error: unknown) => error instanceof ApiFailure ? error.code :
 const pageLimit = (input: { limit?: string }) => Number(input.limit ?? '50');
 
 export function createRepositoryService({ db, cursorKey, access, provider, now = Date.now }: Options) {
+  const issueEffects = createRepositoryIssueEffects(db, now);
+  const connectionLocks = new Map<string, Promise<void>>();
   const byJob = db.prepare<[string], Job>('SELECT * FROM repository_sync WHERE id=?');
   const source = db.prepare<[string, Source, number], {
     revision: string | null; fetched_at: number | null; failed: number;
@@ -48,6 +52,21 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
     SELECT ordinal,payload FROM repository_rows WHERE connection_id=? AND source=? AND view_state=? AND ordinal>?
     ORDER BY ordinal LIMIT ?`);
   const { encode: cursor, decode: position } = createCursorCodec(cursorKey);
+
+  async function serializeConnection<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    const previous = connectionLocks.get(id) ?? Promise.resolve();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const queued = previous.catch(() => undefined).then(() => gate);
+    connectionLocks.set(id, queued);
+    await previous.catch(() => undefined);
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (connectionLocks.get(id) === queued) connectionLocks.delete(id);
+    }
+  }
 
   function connection(id: string, requester: Requester, cached = false) {
     const found = access.resolve(id, requester);
@@ -77,7 +96,14 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
     const last = rows.length > limit ? rows[limit - 1] : undefined;
     return {
       freshness: meta.failed ? 'stale' : 'current',
-      items: rows.slice(0, limit).map((row) => JSON.parse(row.payload) as Row),
+      items: rows.slice(0, limit).map(({ payload }) => {
+        const row = JSON.parse(payload) as Row;
+        return kind === 'work_items' ? {
+          workflowStatus: null,
+          triage: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+          ...(row as object),
+        } as Row : row;
+      }),
       fetchedAt: new Date(meta.fetched_at).toISOString(),
       nextCursor: last ? cursor(scope, meta.revision, last.ordinal) : null,
     };
@@ -95,6 +121,23 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
     rows.forEach((row, index) => insert.run(connection.id, kind, row.state === 'merged' ? 'closed' : row.state, index,
       JSON.stringify(factoryKeys.has(row.key) ? { ...row, origin: 'factory' } : row)));
   }
+
+  const patchIssueSnapshot = db.transaction((active: RepositoryAccess, issue: IssueRow) => {
+    const meta = source.get(active.id, 'work_items', active.generation);
+    if (!meta?.revision) return;
+    db.prepare(`DELETE FROM repository_rows
+      WHERE connection_id=? AND source='work_items' AND json_extract(payload,'$.key')=?`)
+      .run(active.id, issue.key);
+    const state = issue.state;
+    const last = db.prepare<[string, string], { ordinal: number | null }>(`
+      SELECT max(ordinal) AS ordinal FROM repository_rows
+      WHERE connection_id=? AND source='work_items' AND view_state=?`).get(active.id, state);
+    db.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)')
+      .run(active.id, 'work_items', state, (last?.ordinal ?? -1) + 1, JSON.stringify(issue));
+    db.prepare(`UPDATE repository_sources SET revision=?
+      WHERE connection_id=? AND source='work_items' AND generation=?`)
+      .run(randomUUID(), active.id, active.generation);
+  }).immediate;
 
   function failSource(original: RepositoryAccess, kind: Source): SourceResults[number] {
     const retained = source.get(original.id, kind, original.generation)?.revision;
@@ -216,6 +259,40 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
         } } as ApiDto<'checks'>;
       });
     },
+    async issueAction(requester: Requester, id: string, issueKey: string, input: ApiDto<'issueAction'>):
+      Promise<ApiDto<'issueActionResult'>> {
+      return serializeConnection(id, () => live(requester, id, async (client, found) => {
+        const planned = planIssueAction(input.action as IssueActionId, issueKey,
+          'duplicateOf' in input ? input.duplicateOf : undefined);
+        if (!planned.valid) {
+          throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'duplicateOf', code: planned.error }]);
+        }
+        const capability = await client.issueActionCapability();
+        if (!capability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        const effect = await issueEffects.perform(client, {
+          connectionId: found.id, connectionGeneration: found.generation, requestId: input.requestId,
+          issueKey, expectedRevision: input.expectedRevision, plan: planned.plan,
+        }, { capabilityChecked: true });
+        if (effect.state !== 'confirmed') {
+          if (effect.problemCode === 'RATE_LIMITED') {
+            throw new ApiFailure('RATE_LIMITED', (effect as typeof effect & { retryAfter?: number }).retryAfter);
+          }
+          if (effect.problemCode === 'ACCESS_DENIED' || effect.problemCode === 'AUTH_REQUIRED' ||
+            effect.problemCode === 'NOT_FOUND' || effect.problemCode === 'INVALID_REQUEST' ||
+            effect.problemCode === 'ISSUE_CHANGED') {
+            throw new ApiFailure(effect.problemCode);
+          }
+          throw new ApiFailure('PROVIDER_ERROR');
+        }
+        const remembered = (effect as typeof effect & { issue?: IssueRow }).issue;
+        const issue: IssueRow = {
+          ...(remembered ?? (await client.issue(issueKey, 1, null)).issue),
+          triage: capability,
+        };
+        patchIssueSnapshot(found, issue);
+        return { issue };
+      }));
+    },
     sync(requester: Requester, id: string) {
       const { found } = connection(id, requester);
       const job = db.transaction(() => {
@@ -242,28 +319,34 @@ export function createRepositoryService({ db, cursorKey, access, provider, now =
         ...(job.sources && { sources: JSON.parse(job.sources) as SourceResults }) };
     },
     recoverInterrupted() {
-      db.prepare("UPDATE repository_sync SET state='queued' WHERE state='running'").run();
+      db.transaction(() => {
+        db.prepare("UPDATE repository_sync SET state='queued' WHERE state='running'").run();
+        issueEffects.recoverInterrupted();
+      }).immediate();
     },
     async runNextOperation(signal?: AbortSignal): Promise<boolean> {
       if (signal?.aborted) return false;
       const job = claimJob();
       if (!job) return false;
-      const requester = { id: job.user_id };
-      let original: RepositoryAccess | undefined;
-      try {
-        original = access.resolve(job.connection_id, requester);
-        assertRunnable(original, job, requester);
-        const results = await fetchSources(original, requester);
-        if (signal?.aborted) return true;
-        if (results.some((item) => item.status === 'rejected' && errorCode(item.reason) === 'ACCESS_DENIED')) {
-          throw new ApiFailure('ACCESS_DENIED');
+      await serializeConnection(job.connection_id, async () => {
+        if (signal?.aborted) return;
+        const requester = { id: job.user_id };
+        let original: RepositoryAccess | undefined;
+        try {
+          original = access.resolve(job.connection_id, requester);
+          assertRunnable(original, job, requester);
+          const results = await fetchSources(original, requester);
+          if (signal?.aborted) return;
+          if (results.some((item) => item.status === 'rejected' && errorCode(item.reason) === 'ACCESS_DENIED')) {
+            throw new ApiFailure('ACCESS_DENIED');
+          }
+          if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
+          storeResults(job, original, requester, results);
+        } catch (error) {
+          if (signal?.aborted) return;
+          failJob(job, requester, original, errorCode(error));
         }
-        if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
-        storeResults(job, original, requester, results);
-      } catch (error) {
-        if (signal?.aborted) return true;
-        failJob(job, requester, original, errorCode(error));
-      }
+      });
       return true;
     },
   };

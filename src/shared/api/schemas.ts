@@ -1,4 +1,5 @@
 import Type, { type Static, type TSchema } from 'typebox';
+import { directIssueActionIds, issueWorkflowStatuses } from './issue-actions.js';
 import { opaqueIdSegment } from './opaque-id.js';
 
 export { opaqueIdSegment } from './opaque-id.js';
@@ -51,7 +52,9 @@ const issueRun = object({ runId: id, relation: names('parent', 'piece') });
 const issueRow = object({
   key: id, title: text, url, state: names('open', 'closed'), author: nullable(person), createdAt: at,
   assignees: Type.Array(person), revision: nullable(id), taskId: nullable(id),
-  linkedPr: nullable(object({ key: id, url })), launch: availability, run: Type.Optional(nullable(issueRun)),
+  linkedPr: nullable(object({ key: id, url })), launch: availability,
+  workflowStatus: nullable(names(...issueWorkflowStatuses, 'conflicting')), triage: availability,
+  run: Type.Optional(nullable(issueRun)),
 });
 const bodyText = object({ format: names('text', 'markdown', 'html'), content: text });
 const checkCounts = {
@@ -312,6 +315,14 @@ export const ApiSchemas = {
     object({ requestId: id, kind: Type.Literal('answer'), questionId: id, text: nonempty }),
   ]),
   confirmed: object({ confirmed: Type.Literal(true) }),
+  issueAction: Type.Union([
+    object({ requestId: id, expectedRevision: id, action: names(...directIssueActionIds) }),
+    object({
+      requestId: id, expectedRevision: id, action: Type.Literal('duplicate-of'),
+      duplicateOf: Type.String({ minLength: 1, maxLength: 64 }),
+    }),
+  ]),
+  issueActionResult: object({ issue: issueRow }),
   closeIssue: object({ confirmed: Type.Literal(true), expectedRevision: Type.Optional(id) }),
   createIssue: object({
     title: Type.String({ minLength: 1, maxLength: 256 }),

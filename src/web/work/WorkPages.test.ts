@@ -817,3 +817,418 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to track pull requests and checks')).toBeVisible();
 });
+
+it('does not let a discarded issue loader replace an action overlay', async () => {
+  const available = { ...sampleIssue, workflowStatus: 'backlog', triage: { available: true } };
+  let releaseObsolete: ((response: Response) => void) | undefined;
+  const actionRevisions: Array<string | null | undefined> = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?state=closed')) {
+      return await new Promise<Response>((resolve) => { releaseObsolete = resolve; });
+    }
+    if (url.includes('/issues?state=open')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [available], nextCursor: null,
+      });
+    }
+    if (url.endsWith('/actions') && init?.method === 'POST') {
+      const payload = JSON.parse(String(init.body)) as { expectedRevision?: string; action: string };
+      actionRevisions.push(payload.expectedRevision);
+      if (payload.action === 'todo') {
+        return Response.json({ issue: { ...available, workflowStatus: 'todo', revision: 'rev-2' } });
+      }
+      return Response.json({ issue: { ...available, workflowStatus: 'in-review', revision: 'rev-3' } });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Triage issue #42: Add cursor pagination' }).click();
+  await page.getByRole('menuitem', { name: 'Todo', exact: true }).click();
+  const row = page.getByRole('row').filter({ hasText: 'Add cursor pagination' });
+  await vi.waitFor(() => expect(row.element().textContent).toContain('Todo'));
+  await expect.element(page.getByText('Set #42 to Todo.')).toBeVisible();
+
+  const trigger = page.getByRole('button', { name: 'Triage issue #42: Add cursor pagination' });
+  await trigger.click();
+  await page.getByRole('menuitem', { name: 'In review', exact: true }).click();
+  await vi.waitFor(() => expect(row.element().textContent).toContain('In review'));
+  await expect.element(page.getByText('Set #42 to In review.')).toBeVisible();
+  expect(actionRevisions).toEqual(['rev-1', 'rev-2']);
+
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await vi.waitFor(() => expect(releaseObsolete).toBeTypeOf('function'));
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await vi.waitFor(() => expect(row.element().textContent).toContain('In review'));
+
+  releaseObsolete!(Response.json({
+    freshness: 'current', fetchedAt: '2026-12-03T11:00:00.000Z',
+    items: [{ ...available, workflowStatus: 'in-review', revision: 'rev-3' }], nextCursor: null,
+  }));
+  await vi.waitFor(() => expect(row.element().textContent).toContain('In review'));
+});
+
+it('focuses the active issue-state control after closing the only visible issue', async () => {
+  const available = { ...sampleIssue, workflowStatus: 'backlog', triage: { available: true } };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?state=')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [available], nextCursor: null,
+      });
+    }
+    if (url.endsWith('/actions') && init?.method === 'POST') {
+      return Response.json({ issue: { ...available, state: 'closed', revision: 'rev-2' } });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Triage issue #42: Add cursor pagination' }).click();
+  await page.getByRole('menuitem', { name: 'Done', exact: true }).click();
+  await page.getByRole('button', { name: 'Close issue', exact: true }).click();
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  await vi.waitFor(() => expect(document.activeElement).toBe(
+    page.getByRole('button', { name: 'Open', exact: true }).element(),
+  ));
+});
+
+it('preserves action status when the same issue revision loses triage capability', async () => {
+  const available = { ...sampleIssue, workflowStatus: 'backlog', triage: { available: true } };
+  let revoked = false;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?state=closed')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null,
+      });
+    }
+    if (url.includes('/issues?state=open')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [{
+          ...available,
+          triage: revoked
+            ? { available: false, reasonCode: 'ISSUES_NOT_PERMITTED' }
+            : { available: true },
+        }],
+      });
+    }
+    if (url.endsWith('/actions') && init?.method === 'POST') {
+      return Response.json({ issue: { ...available, workflowStatus: 'todo', revision: 'rev-2' } });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  const trigger = page.getByRole('button', { name: 'Triage issue #42: Add cursor pagination' });
+  await trigger.click();
+  await page.getByRole('menuitem', { name: 'Todo', exact: true }).click();
+  const row = page.getByRole('row').filter({ hasText: 'Add cursor pagination' });
+  await vi.waitFor(() => expect(row.element().textContent).toContain('Todo'));
+
+  revoked = true;
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+
+  await vi.waitFor(() => expect(row.element().textContent).toContain('Todo'));
+  await expect.element(trigger).toBeDisabled();
+  await expect.element(page.getByText('You need write access to this repository.')).toBeVisible();
+});
+
+it('explains the GitHub provider reason for missing Issues write permission', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?state=open')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [{
+          ...sampleIssue,
+          workflowStatus: 'backlog',
+          triage: { available: false, reasonCode: 'ISSUES_NOT_PERMITTED' },
+        }],
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', {
+    name: 'Triage issue #42: Add cursor pagination',
+  })).toBeDisabled();
+  await expect.element(page.getByText('You need write access to this repository.')).toBeVisible();
+});
+
+it('keeps a single-row issue action menu inside the viewport outside its scrolling table', async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  const available = { ...sampleIssue, workflowStatus: 'backlog', triage: { available: true } };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?state=open')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [available],
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  try {
+    await page.viewport(420, 360);
+    instance = mount(IssuesPage, { target, context: shellContext({}) });
+    const trigger = page.getByRole('button', { name: 'Triage issue #42: Add cursor pagination' });
+    await expect.element(trigger).toBeVisible();
+    await trigger.click();
+
+    const menu = page.getByRole('menu', { name: 'Actions for issue #42' });
+    await expect.element(menu).toBeVisible();
+    const box = menu.element().getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(window.innerWidth);
+    expect(box.bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(menu.element().contains(document.elementFromPoint(box.left + 10, box.top + 10))).toBe(true);
+
+    await page.viewport(320, 480);
+    await vi.waitFor(() => {
+      const resized = menu.element().getBoundingClientRect();
+      expect(resized.left).toBeGreaterThanOrEqual(0);
+      expect(resized.right).toBeLessThanOrEqual(window.innerWidth);
+      expect(resized.top).toBeGreaterThanOrEqual(0);
+      expect(resized.bottom).toBeLessThanOrEqual(window.innerHeight);
+    });
+  } finally {
+    await page.viewport(viewport.width, viewport.height);
+  }
+});
+
+it('triages GitHub issue rows with grouped, keyboard, pending, confirmation, validation, and rollback behavior', async () => {
+  const available = (overrides: Record<string, unknown> = {}) => ({
+    ...sampleIssue, workflowStatus: 'backlog', triage: { available: true }, ...overrides,
+  });
+  const repositories = [
+    connections[0]!,
+    { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/azure', provider: 'azure_devops' },
+    { ...connections[0]!, id: 'c3', repoId: 'r3', name: 'contoso/read-only' },
+  ];
+  const actionCalls: Array<Record<string, unknown>> = [];
+  let releaseTodo: ((response: Response) => void) | undefined;
+  let releaseDone: ((response: Response) => void) | undefined;
+  let authoritativeFirst = false;
+  const backlogErrors = ['ACCESS_DENIED', 'CAPABILITY_UNAVAILABLE', 'RATE_LIMITED', 'INVALID_REQUEST', 'PROVIDER_ERROR'];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: repositories });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/c1/issues?')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [
+          available(authoritativeFirst ? { workflowStatus: 'in-review', revision: 'rev-3' } : {}),
+          available({ key: '43', title: 'Close this issue', revision: 'rev-43' }),
+          available({ key: '44', title: 'Find original issue', revision: 'rev-44' }),
+          available({ key: '45', title: 'Conflicting status', workflowStatus: 'conflicting' }),
+          available({ key: '46', title: 'Unset status', workflowStatus: null }),
+          available({ key: '47', title: 'Unknown revision', revision: null }),
+          available({ key: '48', title: 'Unverified issue', triage: { available: false, reasonCode: 'ACCESS_UNVERIFIED' } }),
+          available({ key: '49', title: 'Unavailable issue', triage: { available: false, reasonCode: 'UNKNOWN_REASON' } }),
+          available({ key: '51', title: 'Already closed', state: 'closed' }),
+          available({ key: '52', title: 'Unsupported triage', triage: { available: false, reasonCode: 'PLATFORM_UNSUPPORTED' } }),
+        ],
+      });
+    }
+    if (url.includes('/c2/issues?')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [{ ...available(), key: '50', title: 'Azure issue', triage: { available: false, reasonCode: 'PLATFORM_UNSUPPORTED' } }],
+      });
+    }
+    if (url.includes('/c3/issues?')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
+        items: [{ ...available(), key: '60', title: 'Read-only issue', triage: { available: false, reasonCode: 'WRITE_ACCESS_REQUIRED' } }],
+      });
+    }
+    if (url.includes('/actions') && init?.method === 'POST') {
+      const payload = JSON.parse(String(init.body)) as Record<string, unknown>;
+      actionCalls.push(payload);
+      if (payload['action'] === 'todo') {
+        return await new Promise<Response>((resolve) => { releaseTodo = resolve; });
+      }
+      if (payload['action'] === 'in-review') {
+        return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+      }
+      if (payload['action'] === 'backlog') {
+        const code = backlogErrors.shift();
+        return Response.json({ code }, { status: 409 });
+      }
+      if (payload['action'] === 'duplicate-of' && payload['duplicateOf'] === '#98') {
+        return Response.json({
+          code: 'INVALID_REQUEST',
+          fields: [{ field: 'duplicateOf', code: 'DUPLICATE_REFERENCE_TOO_LARGE' }],
+        }, { status: 422 });
+      }
+      if (payload['action'] === 'duplicate-of' && payload['duplicateOf'] === '#99') {
+        return Response.json({ code: 'NOT_FOUND' }, { status: 404 });
+      }
+      if (payload['action'] === 'not-planned') {
+        return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+      }
+      if (payload['action'] === 'done') {
+        return await new Promise<Response>((resolve) => { releaseDone = resolve; });
+      }
+      const key = /issues\/([^/]+)\/actions$/.exec(url)?.[1] ?? '';
+      return Response.json({
+        issue: {
+          ...available({
+            key, title: key === '43' ? 'Close this issue' : 'Find original issue',
+            revision: `rev-${key}-done`,
+          }),
+          state: 'closed',
+        },
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  const firstTrigger = page.getByRole('button', { name: 'Triage issue #42: Add cursor pagination' });
+  await expect.element(firstTrigger).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: 'Triage issue #50: Azure issue' })).toBeDisabled();
+  await expect.element(page.getByText('Issue triage is supported for GitHub repositories only.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Triage issue #60: Read-only issue' })).toBeDisabled();
+  await expect.element(page.getByText('You need write access to this repository.')).toBeVisible();
+  await expect.element(page.getByText('Conflicting', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('No status', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Refresh this list to confirm the latest issue revision before triaging.')).toBeVisible();
+  await expect.element(page.getByText('Repository access must be verified before triage is available.')).toBeVisible();
+  await expect.element(page.getByText('Unavailable · reason not recognized')).toBeVisible();
+  await expect.element(page.getByText('Closed issues cannot be triaged.')).toBeVisible();
+  await expect.element(page.getByText('This provider does not support issue triage.')).toBeVisible();
+
+  await firstTrigger.click();
+  await expect.element(page.getByRole('group', { name: 'Status', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('group', { name: 'Close', exact: true })).toBeVisible();
+  for (const name of ['Backlog', 'Todo', 'In review', 'Done', 'Not planned', 'Duplicate', 'Duplicate of #']) {
+    await expect.element(page.getByRole('menuitem', { name, exact: true })).toBeVisible();
+  }
+  const backlog = page.getByRole('menuitem', { name: 'Backlog', exact: true });
+  expect(document.activeElement).toBe(backlog.element());
+  backlog.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  expect(document.activeElement).toBe(page.getByRole('menuitem', { name: 'Duplicate of #', exact: true }).element());
+  document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+  expect(document.activeElement).toBe(backlog.element());
+  backlog.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+  document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await expect.element(firstTrigger).toHaveAttribute('aria-expanded', 'false');
+  await firstTrigger.click();
+  await firstTrigger.click();
+  await firstTrigger.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(backlog.element()));
+  backlog.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  expect(document.activeElement).toBe(page.getByRole('menuitem', { name: 'Todo', exact: true }).element());
+  await page.getByRole('menuitem', { name: 'Todo', exact: true }).click();
+  await vi.waitFor(() => expect(releaseTodo).toBeTypeOf('function'));
+  await expect.element(firstTrigger).toBeDisabled();
+  const firstRow = page.getByRole('row').filter({ hasText: 'Add cursor pagination' });
+  expect(firstRow.element().textContent).toContain('Todo');
+  releaseTodo!(Response.json({
+    issue: available({ workflowStatus: 'todo', revision: 'rev-2' }),
+  }));
+  await expect.element(page.getByText('Set #42 to Todo.')).toBeVisible();
+  await vi.waitFor(() => expect(document.activeElement).toBe(firstTrigger.element()));
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await vi.waitFor(() => expect(firstRow.element().textContent).toContain('Todo'));
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await vi.waitFor(() => expect(firstRow.element().textContent).toContain('Todo'));
+  authoritativeFirst = true;
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await vi.waitFor(() => expect(firstRow.element().textContent).toContain('In review'));
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+
+  await firstTrigger.click();
+  await page.getByRole('menuitem', { name: 'In review', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('This issue changed on GitHub. Refresh the list before trying again.');
+  expect(firstRow.element().textContent).toContain('Todo');
+  for (const message of [
+    'You no longer have permission to triage this issue. Check repository access and try again.',
+    'You no longer have permission to triage this issue. Check repository access and try again.',
+    'GitHub is rate limited. Wait a moment, then try again.',
+    'GitHub could not apply that action. Check the issue and duplicate target.',
+    'The action was not confirmed. The issue was restored; refresh and try again.',
+  ]) {
+    await firstTrigger.click();
+    await page.getByRole('menuitem', { name: 'Backlog', exact: true }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent(message);
+  }
+
+  const closeTrigger = page.getByRole('button', { name: 'Triage issue #43: Close this issue' });
+  await page.getByRole('button', { name: 'Close this issue', exact: true }).click();
+  await closeTrigger.click();
+  await page.getByRole('menuitem', { name: 'Not planned', exact: true }).click();
+  await page.getByRole('button', { name: 'Close issue', exact: true }).click();
+  await expect.element(
+    page.getByRole('row').filter({ hasText: 'Close this issue' }).getByRole('alert'),
+  ).toHaveTextContent('You no longer have permission to triage this issue. Check repository access and try again.');
+  await vi.waitFor(() => expect(document.activeElement).toBe(closeTrigger.element()));
+  await closeTrigger.click();
+  await page.getByRole('menuitem', { name: 'Done', exact: true }).click();
+  await expect.element(page.getByRole('dialog', { name: 'Close issue #43' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Close this issue', exact: true })).toBeVisible();
+  await closeTrigger.click();
+  await page.getByRole('menuitem', { name: 'Done', exact: true }).click();
+  const closeDialog = page.getByRole('dialog', { name: 'Close issue #43' });
+  await page.getByRole('button', { name: 'Close issue', exact: true }).click();
+  await vi.waitFor(() => expect(releaseDone).toBeTypeOf('function'));
+  closeDialog.element().querySelector('form')!.dispatchEvent(
+    new SubmitEvent('submit', { bubbles: true, cancelable: true }),
+  );
+  expect(actionCalls.filter(({ action }) => action === 'done')).toHaveLength(1);
+  closeDialog.element().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await expect.element(closeDialog).toBeVisible();
+  releaseDone!(Response.json({
+    issue: { ...available({ key: '43', title: 'Close this issue', revision: 'rev-43-done' }), state: 'closed' },
+  }));
+  await expect.element(page.getByRole('button', { name: 'Close this issue', exact: true })).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(document.activeElement).toBe(
+    page.getByRole('button', { name: 'Triage issue #44: Find original issue' }).element(),
+  ));
+
+  const duplicateTrigger = page.getByRole('button', { name: 'Triage issue #44: Find original issue' });
+  await duplicateTrigger.click();
+  await page.getByRole('menuitem', { name: 'Duplicate of #', exact: true }).click();
+  const duplicateDialog = page.getByRole('dialog', { name: 'Mark as duplicate' });
+  const reference = page.getByLabelText('Original issue number');
+  expect(document.activeElement).toBe(reference.element());
+  await page.getByRole('button', { name: 'Mark duplicate and close', exact: true }).click();
+  await expect.element(duplicateDialog.getByRole('alert')).toHaveTextContent('Enter the issue number of the original issue.');
+  await reference.fill('44');
+  await page.getByRole('button', { name: 'Mark duplicate and close', exact: true }).click();
+  await expect.element(duplicateDialog.getByRole('alert')).toHaveTextContent('The duplicate must point to a different issue.');
+  await reference.fill('word');
+  await page.getByRole('button', { name: 'Mark duplicate and close', exact: true }).click();
+  await expect.element(duplicateDialog.getByRole('alert')).toHaveTextContent('Use a positive whole issue number, with or without #.');
+  await reference.fill('9007199254740992');
+  await page.getByRole('button', { name: 'Mark duplicate and close', exact: true }).click();
+  await expect.element(duplicateDialog.getByRole('alert')).toHaveTextContent('That issue number is too large.');
+  await reference.fill('#98');
+  await page.getByRole('button', { name: 'Mark duplicate and close', exact: true }).click();
+  await expect.element(duplicateDialog.getByRole('alert')).toHaveTextContent('That issue number is too large.');
+  await reference.fill('#99');
+  await page.getByRole('button', { name: 'Mark duplicate and close', exact: true }).click();
+  await expect.element(duplicateDialog.getByRole('alert')).toHaveTextContent('The issue or duplicate target was not found. Refresh the list and try again.');
+  await reference.fill('#77');
+  await page.getByRole('button', { name: 'Mark duplicate and close', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Find original issue', exact: true })).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(actionCalls.map(({ action }) => action)).toEqual([
+    'todo', 'in-review', 'backlog', 'backlog', 'backlog', 'backlog', 'backlog',
+    'not-planned', 'done', 'duplicate-of', 'duplicate-of', 'duplicate-of',
+  ]));
+  expect(actionCalls.at(-1)).toMatchObject({ action: 'duplicate-of', duplicateOf: '#77', expectedRevision: 'rev-44' });
+});

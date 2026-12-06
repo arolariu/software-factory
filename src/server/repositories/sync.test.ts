@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ApiFailure } from '../http/problems.js';
+import { ApiFailure, PartialWriteFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { createRepositoryService } from './sync.js';
@@ -13,6 +13,7 @@ const row = (key: string) => ({
   key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const,
   author: null, createdAt: '2026-11-27T00:00:00Z', assignees: [], revision: null, taskId: null, linkedPr: null,
   launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+  workflowStatus: null, triage: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
 });
 const connection: RepositoryAccess = {
   id: 'conn', repoId: 'repo', generation: 1, grantId: 'grant', provider: 'github',
@@ -32,6 +33,11 @@ const issues = vi.fn<RepositoryProvider['issues']>();
 const pullRequests = vi.fn<RepositoryProvider['pullRequests']>();
 const issue = vi.fn<RepositoryProvider['issue']>();
 const checks = vi.fn<RepositoryProvider['checks']>();
+const issueActionCapability = vi.fn<RepositoryProvider['issueActionCapability']>(
+  async () => ({ available: false, reasonCode: 'PLATFORM_UNSUPPORTED' }),
+);
+const applyIssueAction = vi.fn<RepositoryProvider['applyIssueAction']>();
+const reconcileIssueAction = vi.fn<RepositoryProvider['reconcileIssueAction']>();
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'factory-sync-'));
@@ -49,16 +55,273 @@ beforeEach(() => {
   pullRequests.mockReset().mockResolvedValue([]);
   issue.mockReset();
   checks.mockReset();
+  issueActionCapability.mockReset().mockResolvedValue({ available: true });
+  applyIssueAction.mockReset().mockResolvedValue({ providerRef: '999#99', issue: row('99') });
+  reconcileIssueAction.mockReset().mockResolvedValue({ state: 'absent' });
 });
 afterEach(() => { db.close(); rmSync(root, { recursive: true }); });
 
-function service(provider = () => ({ issues, pullRequests, issue, checks })) {
+const readProvider = () => ({
+  issues, pullRequests, issue, checks, issueActionCapability, applyIssueAction, reconcileIssueAction,
+});
+
+function service(provider = readProvider) {
   return createRepositoryService({
     db, cursorKey: Buffer.alloc(32), now: () => clock,
     access: { resolve, readGrant, verify, deny, recordVerification },
     provider,
   });
 }
+
+it('reserves issue actions through the live connection and replays by request id', async () => {
+  const api = service();
+  const input = { requestId: 'request-1', expectedRevision: 'revision-1', action: 'done' as const };
+  applyIssueAction.mockResolvedValue({ providerRef: '999#99', issue: row('99') });
+  issue.mockResolvedValue({
+    issue: row('99'), description: { format: 'text', content: '' }, fields: [], related: [],
+    comments: { items: [], nextCursor: null },
+  });
+  const first = await api.issueAction(requester, 'conn', '99', input);
+  const replay = await api.issueAction(requester, 'conn', '99', input);
+  expect(first).toEqual({ issue: { ...row('99'), triage: { available: true } } });
+  expect(replay).toEqual(first);
+  expect(applyIssueAction).toHaveBeenCalledTimes(1);
+  expect(issueActionCapability).toHaveBeenCalledTimes(2);
+});
+
+it('validates the requester and current connection access before an issue action', async () => {
+  const api = service();
+  const input = { requestId: 'request-2', expectedRevision: 'revision-1', action: 'todo' as const };
+  await expect(api.issueAction({ id: 'other' }, 'conn', '99', input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grant = 'denied';
+  await expect(api.issueAction(requester, 'conn', '99', input)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(applyIssueAction).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT count(*) AS count FROM repository_issue_effects').get()).toEqual({ count: 0 });
+});
+
+it('checks live access and effective capability before reserving an issue action', async () => {
+  const api = service();
+  const input = { requestId: 'request-capability', expectedRevision: 'revision-1', action: 'todo' as const };
+  current = { ...connection, provider: 'azure_devops' };
+  issueActionCapability.mockResolvedValueOnce({ available: false, reasonCode: 'PLATFORM_UNSUPPORTED' });
+  await expect(api.issueAction(requester, 'conn', '99', input))
+    .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  expect(db.prepare('SELECT count(*) AS count FROM repository_issue_effects').get()).toEqual({ count: 0 });
+
+  current = { ...connection };
+  grant = 'unverified';
+  verify.mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+  await expect(api.issueAction(requester, 'conn', '99', { ...input, requestId: 'request-access' }))
+    .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(issueActionCapability).toHaveBeenCalledTimes(1);
+  expect(applyIssueAction).not.toHaveBeenCalled();
+  current = { ...connection, id: 'removed' };
+  await expect(api.issueAction(requester, 'conn', '99', { ...input, requestId: 'request-removed' }))
+    .rejects.toMatchObject({ code: 'NOT_FOUND' });
+});
+
+it('maps all seven issue actions and rejects duplicate syntax before a provider effect', async () => {
+  const api = service();
+  const actions = [
+    ['backlog', undefined], ['todo', undefined], ['in-review', undefined],
+    ['done', undefined], ['not-planned', undefined], ['duplicate', undefined],
+    ['duplicate-of', '#51'],
+  ] as const;
+  for (const [index, [action, duplicateOf]] of actions.entries()) {
+    applyIssueAction.mockResolvedValueOnce({ providerRef: `ref-${index}`, issue: row('99') });
+    await api.issueAction(requester, 'conn', '99', {
+      requestId: `action-${index}`, expectedRevision: 'revision-1', action,
+      ...(duplicateOf === undefined ? {} : { duplicateOf }),
+    } as Parameters<typeof api.issueAction>[3]);
+  }
+  expect(applyIssueAction.mock.calls.map(([effect]) => effect.plan)).toEqual([
+    { kind: 'set_status', status: 'backlog', label: 'status: backlog' },
+    { kind: 'set_status', status: 'todo', label: 'status: todo' },
+    { kind: 'set_status', status: 'in-review', label: 'status: in-review' },
+    { kind: 'close', reason: 'completed', duplicateOf: null },
+    { kind: 'close', reason: 'not_planned', duplicateOf: null },
+    { kind: 'close', reason: 'duplicate', duplicateOf: null },
+    { kind: 'close', reason: 'duplicate', duplicateOf: 51 },
+  ]);
+  const calls = applyIssueAction.mock.calls.length;
+  await expect(api.issueAction(requester, 'conn', '99', {
+    requestId: 'invalid-reference', expectedRevision: 'revision-1', action: 'duplicate-of', duplicateOf: '99',
+  })).rejects.toMatchObject({
+    code: 'INVALID_REQUEST', fields: [{ field: 'duplicateOf', code: 'DUPLICATE_REFERENCE_SELF' }],
+  });
+  expect(applyIssueAction).toHaveBeenCalledTimes(calls);
+});
+
+it('patches status and close results into the affected snapshots and preserves idempotent receipts', async () => {
+  const api = service();
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  const statusRow = { ...row('1'), workflowStatus: 'todo' as const, revision: 'revision-2',
+    triage: { available: true as const } };
+  applyIssueAction.mockResolvedValueOnce({ providerRef: '1#1', issue: statusRow });
+  const statusInput = { requestId: 'status', expectedRevision: 'revision-1', action: 'todo' as const };
+  await api.issueAction(requester, 'conn', '1', statusInput);
+  expect(api.issues(requester, 'conn', { state: 'open' }).items).toContainEqual(statusRow);
+  issue.mockResolvedValueOnce({
+    issue: statusRow, description: { format: 'text', content: '' }, fields: [], related: [],
+    comments: { items: [], nextCursor: null },
+  });
+  expect(await api.issueAction(requester, 'conn', '1', statusInput)).toEqual({
+    issue: statusRow,
+  });
+
+  const closedRow = { ...statusRow, state: 'closed' as const, revision: 'revision-3' };
+  applyIssueAction.mockResolvedValueOnce({ providerRef: '2#1', issue: closedRow });
+  const closeInput = { requestId: 'close', expectedRevision: 'revision-2', action: 'done' as const };
+  await api.issueAction(requester, 'conn', '1', closeInput);
+  expect(api.issues(requester, 'conn', { state: 'open' }).items).not.toContainEqual(closedRow);
+  expect(api.issues(requester, 'conn', { state: 'closed' }).items).toContainEqual(closedRow);
+  issue.mockResolvedValueOnce({
+    issue: closedRow, description: { format: 'text', content: '' }, fields: [], related: [],
+    comments: { items: [], nextCursor: null },
+  });
+  expect(await api.issueAction(requester, 'conn', '1', closeInput)).toEqual({ issue: closedRow });
+  expect(applyIssueAction).toHaveBeenCalledTimes(2);
+});
+
+it('serializes a sync save and issue-action patch for the same connection', async () => {
+  const api = service();
+  let releaseSync = () => {};
+  issues.mockImplementationOnce(() => new Promise((resolve) => {
+    releaseSync = () => resolve([row('1'), row('2')]);
+  }));
+  api.sync(requester, 'conn');
+  const syncing = api.runNextOperation();
+  await vi.waitFor(() => expect(issues).toHaveBeenCalledTimes(1));
+
+  const updated = {
+    ...row('1'), revision: 'revision-2', workflowStatus: 'todo' as const, triage: { available: true as const },
+  };
+  applyIssueAction.mockResolvedValueOnce({ providerRef: '1#1', issue: updated });
+  const acting = api.issueAction(requester, 'conn', '1', {
+    requestId: 'concurrent-sync', expectedRevision: 'revision-1', action: 'todo',
+  });
+  await Promise.resolve();
+  expect(applyIssueAction).not.toHaveBeenCalled();
+
+  releaseSync();
+  await Promise.all([syncing, acting]);
+  expect(api.issues(requester, 'conn', { state: 'open' }).items).toContainEqual(updated);
+  expect(applyIssueAction).toHaveBeenCalledTimes(1);
+});
+
+it('invalidates snapshot cursors without clearing the source fetched time or failed state', async () => {
+  const api = service();
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  db.prepare(`UPDATE repository_sources SET failed=1 WHERE connection_id=? AND source='work_items'`).run('conn');
+  const before = db.prepare(`SELECT revision,fetched_at,failed FROM repository_sources
+    WHERE connection_id=? AND source='work_items'`).get('conn');
+  const updated = { ...row('1'), workflowStatus: 'todo' as const, triage: { available: true as const } };
+  applyIssueAction.mockResolvedValueOnce({ providerRef: '1#1', issue: updated });
+
+  await api.issueAction(requester, 'conn', '1', {
+    requestId: 'preserve-source-state', expectedRevision: 'revision-1', action: 'todo',
+  });
+
+  const after = db.prepare(`SELECT revision,fetched_at,failed FROM repository_sources
+    WHERE connection_id=? AND source='work_items'`).get('conn') as typeof before & {
+      revision: string; fetched_at: number; failed: number;
+    };
+  expect(after.revision).not.toBe((before as { revision: string }).revision);
+  expect(after.fetched_at).toBe((before as { fetched_at: number }).fetched_at);
+  expect(after.failed).toBe(1);
+  expect(api.issues(requester, 'conn', { state: 'open' })).toMatchObject({ freshness: 'stale' });
+});
+
+it('authoritatively reloads a persisted confirmed replay instead of using a stale cached row', async () => {
+  const api = service();
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  db.prepare(`INSERT INTO repository_issue_effects
+    (id,connection_id,request_id,connection_generation,issue_key,expected_revision,plan_json,state,
+      provider_ref,attempts,reserved_at,updated_at)
+    VALUES ('effect-confirmed','conn','confirmed-replay',1,'1','revision-1',
+      '{"kind":"set_status","status":"todo","label":"status: todo"}','confirmed','1#1',1,1,1)`).run();
+  const authoritative = {
+    ...row('1'), revision: 'revision-authoritative', workflowStatus: 'todo' as const,
+    triage: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+  };
+  issue.mockResolvedValueOnce({
+    issue: authoritative, description: { format: 'text', content: '' }, fields: [], related: [],
+    comments: { items: [], nextCursor: null },
+  });
+
+  await expect(api.issueAction(requester, 'conn', '1', {
+    requestId: 'confirmed-replay', expectedRevision: 'revision-1', action: 'todo',
+  })).resolves.toEqual({ issue: { ...authoritative, triage: { available: true } } });
+  expect(issue).toHaveBeenCalledWith('1', 1, null);
+  expect(issueActionCapability).toHaveBeenCalledTimes(1);
+  expect(applyIssueAction).not.toHaveBeenCalled();
+  expect(api.issues(requester, 'conn', { state: 'open' }).items).toContainEqual({
+    ...authoritative, triage: { available: true },
+  });
+});
+
+it('rejects a confirmed replay when its current issue-action capability is unavailable', async () => {
+  const api = service();
+  db.prepare(`INSERT INTO repository_issue_effects
+    (id,connection_id,request_id,connection_generation,issue_key,expected_revision,plan_json,state,
+      provider_ref,attempts,reserved_at,updated_at)
+    VALUES ('effect-unavailable','conn','unavailable-replay',1,'1','revision-1',
+      '{"kind":"set_status","status":"todo","label":"status: todo"}','confirmed','1#1',1,1,1)`).run();
+  issueActionCapability.mockResolvedValueOnce({ available: false, reasonCode: 'PLATFORM_UNSUPPORTED' });
+
+  await expect(api.issueAction(requester, 'conn', '1', {
+    requestId: 'unavailable-replay', expectedRevision: 'revision-1', action: 'todo',
+  })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  expect(issueActionCapability).toHaveBeenCalledTimes(1);
+  expect(issue).not.toHaveBeenCalled();
+  expect(applyIssueAction).not.toHaveBeenCalled();
+  expect(reconcileIssueAction).not.toHaveBeenCalled();
+});
+
+it('returns safe stale and rate-limit failures without patching the snapshot', async () => {
+  const api = service();
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  applyIssueAction.mockRejectedValueOnce(new ApiFailure('ISSUE_CHANGED'));
+  await expect(api.issueAction(requester, 'conn', '1', {
+    requestId: 'stale', expectedRevision: 'old', action: 'todo',
+  })).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+  applyIssueAction.mockRejectedValueOnce(new ApiFailure('RATE_LIMITED', 19));
+  await expect(api.issueAction(requester, 'conn', '1', {
+    requestId: 'limited', expectedRevision: 'revision', action: 'todo',
+  })).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 19 });
+  expect(api.issues(requester, 'conn', { state: 'open' }).items).toEqual([row('1'), row('2')]);
+});
+
+it.each(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'PROVIDER_ERROR'] as const)(
+  'returns the original %s code while retaining a partial write for reconciliation',
+  async (code) => {
+    const api = service();
+    applyIssueAction.mockRejectedValueOnce(new PartialWriteFailure(code));
+    await expect(api.issueAction(requester, 'conn', '99', {
+      requestId: `partial-${code}`, expectedRevision: 'revision', action: 'todo',
+    })).rejects.toMatchObject({ code });
+    expect(db.prepare(`SELECT state,problem_code FROM repository_issue_effects
+      WHERE request_id=?`).get(`partial-${code}`)).toEqual({ state: 'uncertain', problem_code: code });
+    expect(reconcileIssueAction).not.toHaveBeenCalled();
+  },
+);
+
+it('recovers interrupted repository issue effects without touching their provider', () => {
+  const api = service();
+  db.prepare(`INSERT INTO repository_issue_effects
+    (id,connection_id,request_id,connection_generation,issue_key,expected_revision,plan_json,state,
+      attempts,reserved_at,updated_at)
+    VALUES ('effect','conn','request','1','99','revision','{\"kind\":\"close\",\"reason\":\"completed\",\"duplicateOf\":null}',
+      'in_flight',1,1,1)`).run();
+  api.recoverInterrupted();
+  expect(db.prepare(`SELECT state,problem_code FROM repository_issue_effects WHERE id='effect'`).get())
+    .toEqual({ state: 'uncertain', problem_code: 'PROVIDER_ERROR' });
+  expect(applyIssueAction).not.toHaveBeenCalled();
+});
 
   it('immediately hides cached rows when one provider source denies access before its sibling settles', async () => {
     const api = service();
@@ -120,6 +383,23 @@ it('coalesces explicit Sync, reads indexed cached pages without a provider, and 
   expect(() => api.issues(requester, 'conn', { state: 'open', cursor })).toThrow('SNAPSHOT_CHANGED');
 });
 
+it('hydrates issue rows persisted before the workflow-status contract', async () => {
+  const api = service();
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  const legacy = { ...row('1') } as Partial<ReturnType<typeof row>>;
+  delete legacy.workflowStatus;
+  delete legacy.triage;
+  db.prepare('UPDATE repository_rows SET payload=? WHERE connection_id=? AND source=? AND view_state=? AND ordinal=?')
+    .run(JSON.stringify(legacy), 'conn', 'work_items', 'open', 0);
+
+  expect(api.issues(requester, 'conn', { state: 'open', limit: '1' }).items).toEqual([{
+    ...legacy,
+    workflowStatus: null,
+    triage: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+  }]);
+});
+
 it('retains the last complete source on a partial fetch but hides it after a confirmed denial', async () => {
   const api = service();
   api.sync(requester, 'conn');
@@ -139,7 +419,7 @@ it.each([false, true])('marks both sources failed when Sync setup fails (previou
   let failProvider = false;
   const api = service(() => {
     if (failProvider) throw new ApiFailure('PROVIDER_ERROR');
-    return { issues, pullRequests, issue, checks };
+    return readProvider();
   });
   if (previous) {
     api.sync(requester, 'conn');
@@ -278,6 +558,30 @@ it('leaves interrupted work recoverable and does not claim new work during shutd
   api.recoverInterrupted();
   expect(await api.runNextOperation()).toBe(true);
   expect(api.read(requester, op.operationId).state).toBe('completed');
+});
+
+it('does not fetch a claimed sync after shutdown wins the connection lock', async () => {
+  const api = service();
+  let releaseAction = () => {};
+  applyIssueAction.mockImplementationOnce(() => new Promise((resolve) => {
+    releaseAction = () => resolve({ providerRef: '1#1', issue: row('1') });
+  }));
+  const action = api.issueAction(requester, 'conn', '1', {
+    requestId: 'lock-shutdown', expectedRevision: 'revision', action: 'todo',
+  });
+  await vi.waitFor(() => expect(applyIssueAction).toHaveBeenCalledTimes(1));
+
+  const op = api.sync(requester, 'conn');
+  const stop = new AbortController();
+  const syncing = api.runNextOperation(stop.signal);
+  await Promise.resolve();
+  stop.abort();
+  releaseAction();
+  await Promise.all([action, syncing]);
+
+  expect(issues).not.toHaveBeenCalled();
+  expect(pullRequests).not.toHaveBeenCalled();
+  expect(api.read(requester, op.operationId).state).toBe('running');
 });
 
   it('uses the exact task publication key for Factory provenance and indexes merged PRs with closed PRs', async () => {

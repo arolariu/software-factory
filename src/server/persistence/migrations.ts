@@ -28,6 +28,8 @@ const migrations: readonly Migration[] = [
   { version: 17, sql: readMigration('./20261205210000-runs-conflict-check-evidence.sql') },
   { version: 18, sql: readMigration('./20261205220000-runs-copilot-api-review.sql') },
   { version: 19, sql: readMigration('./20261204184200-runs-custom-instructions.sql') },
+  { version: 20, sql: readMigration('./20261204193500-repositories-issue-effects.sql') },
+  { version: 21, sql: readMigration('./20261204203500-repositories-issue-effect-stage.sql') },
 ];
 
 const requiredTables = [
@@ -41,13 +43,14 @@ const requiredTables = [
   'run_review_rounds', 'run_effects', 'run_requests', 'run_activity', 'run_conflict_stages',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
+  'repository_issue_effects',
 ];
 const requiredIndexes = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',
   'one_pending_control_per_task',
   'one_active_run_per_issue', 'runs_due', 'runs_by_connection', 'one_approved_revision', 'run_session_ids',
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
-  'one_active_resolver',
+  'repository_issue_effects_unsettled', 'one_active_resolver',
 ];
 
 export const schemaVersion = migrations.length;

@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
+import { PartialWriteFailure } from '../http/problems.js';
 import { createRepositoryProvider } from './adapters.js';
-import type { RepositoryAccess } from './provider.js';
+import type { RepositoryAccess, RepositoryIssueEffect } from './provider.js';
 
 const date = '2026-11-27T01:00:00Z';
 const github: RepositoryAccess = {
@@ -15,7 +16,7 @@ const user = { id: 42, login: 'me' };
 const other = { id: 43, displayName: 'Other' };
 const ghIssue = {
   number: 99, title: 'Bug report', state: 'open', user, created_at: date, assignees: [user], updated_at: date,
-  body: 'Details',
+  body: 'Details', labels: [{ name: 'bug' }, { name: 'status: todo' }],
 };
 const ghPull = {
   number: 18, title: 'PR', state: 'open', user, head: { ref: 'topic', sha: 'head-1' }, base: { ref: 'main' }, draft: true,
@@ -36,13 +37,37 @@ it('uses exact GitHub tenant paths, ignores link destinations and excludes PRs f
   const { fetcher, client } = adapter([
     Response.json([ghIssue, { ...ghIssue, pull_request: {} }], next),
     Response.json([{ ...ghIssue, number: 100, state: 'closed', user: null, assignees: [] }]),
+    Response.json({ installations: [{ id: 900, account: { id: 16 }, permissions: { issues: 'write' } }] }),
   ]);
-  expect((await client.issues()).map(({ key, state }) => [key, state])).toEqual([['99', 'open'], ['100', 'closed']]);
+  expect((await client.issues()).map(({ key, state, triage }) => [key, state, triage])).toEqual([
+    ['99', 'open', { available: true }], ['100', 'closed', { available: true }],
+  ]);
+  expect((await adapter([
+    Response.json([ghIssue, { ...ghIssue, number: 100, labels: [
+      { name: 'status: backlog' }, { name: 'status: in-review' },
+    ] }]),
+    Response.json({ installations: [{ id: 900, account: { id: 16 }, permissions: { issues: 'read' } }] }),
+  ]).client.issues()).map(({ workflowStatus }) => workflowStatus)).toEqual(['todo', 'conflicting']);
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
     'https://api.tenant.ghe.com/repositories/17/issues?state=all&per_page=100&page=1',
     'https://api.tenant.ghe.com/repositories/17/issues?state=all&per_page=100&page=2',
+    'https://api.tenant.ghe.com/user/installations?per_page=100',
   ]);
   expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe('error');
+});
+
+it.each([
+  new Response('', { status: 403 }),
+  new Response('', { status: 429, headers: { 'retry-after': '5' } }),
+])('keeps issue rows when the optional triage capability probe fails (%#)', async (probe) => {
+  const { client } = adapter([Response.json([ghIssue]), probe]);
+  await expect(client.issues()).resolves.toEqual([
+    expect.objectContaining({
+      key: '99',
+      workflowStatus: 'todo',
+      triage: { available: false, reasonCode: 'ISSUES_NOT_PERMITTED' },
+    }),
+  ]);
 });
 
 it.each([
@@ -107,6 +132,306 @@ it('fetches exact GitHub issue detail and only the requested comments page', asy
   const plain = adapter([Response.json({ ...ghIssue, body: null }), Response.json([])]);
   expect((await plain.client.issue('99', 5, null)).description.content).toBe('');
 });
+
+it('reports effective GitHub issue-write capability and keeps Azure DevOps unavailable', async () => {
+    expect(await adapter([Response.json({ installations: [
+      { id: 900, account: { id: 16 }, permissions: { issues: 'write' } },
+    ] })])
+      .client.issueActionCapability())
+      .toEqual({ available: true });
+    expect(await adapter([Response.json({ installations: [
+      { id: 16, account: { id: 99 }, permissions: { issues: 'read' } },
+    ] })])
+      .client.issueActionCapability())
+      .toEqual({ available: false, reasonCode: 'ISSUES_NOT_PERMITTED' });
+    const azure = adapter([], ado).client;
+    expect(await azure.issueActionCapability()).toEqual({ available: false, reasonCode: 'PLATFORM_UNSUPPORTED' });
+    await expect(azure.applyIssueAction({} as RepositoryIssueEffect)).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  });
+
+it('finds issue-write permission only on the matching installation and treats a truncated scan as unknown', async () => {
+  const matching = adapter([Response.json({ installations: [
+    { id: 16, account: { id: 99 }, permissions: { issues: 'write' } },
+    { id: 900, account: { id: 16 }, permissions: { issues: 'read' } },
+  ] })]);
+  await expect(matching.client.issueActionCapability()).resolves.toEqual({
+    available: false, reasonCode: 'ISSUES_NOT_PERMITTED',
+  });
+  const next = '<https://api.tenant.ghe.com/user/installations?page=2>; rel="next"';
+  const incomplete = adapter(Array.from({ length: 10 }, () => Response.json(
+    { installations: [{ id: 99, account: { id: 99 }, permissions: { issues: 'write' } }] },
+    { headers: { link: next } },
+  )));
+  await expect(incomplete.client.issueActionCapability()).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+});
+
+const actionIssue = {
+    number: 99, id: 999, html_url: 'https://tenant.ghe.com/org/repo/issues/99', state: 'open', state_reason: 'reopened',
+    title: 'Bug report', body: 'Details', user, assignees: [], created_at: date, updated_at: date,
+    labels: [{ name: 'bug' }, { name: 'status: backlog' }, { name: 'status: in-review' }],
+  };
+const issueLabels = () => ['status: backlog', 'status: todo', 'status: in-review'];
+const actionEffect = (plan: RepositoryIssueEffect['plan']): RepositoryIssueEffect => ({
+    id: 'effect-1', connectionId: 'c', requestId: 'request-1', connectionGeneration: 1, issueKey: '99',
+    expectedRevision: date, plan, state: 'in_flight', stage: 'none', providerRef: null, problemCode: null,
+    reservedAt: 1, updatedAt: 1,
+  });
+
+  it('replaces reserved status labels while preserving ordinary labels and keeping the issue open', async () => {
+    const updated = {
+      ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: todo' }], updated_at: '2026-11-27T02:00:00Z',
+    };
+    const { client, fetcher } = adapter([
+      Response.json(actionIssue),
+      ...issueLabels()
+        .map((name) => Response.json({ name })),
+      Response.json(actionIssue),
+      Response.json(updated),
+      Response.json(updated),
+      Response.json(updated),
+      Response.json(updated),
+    ]);
+    const result = await client.applyIssueAction(actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }));
+    expect(result.issue).toMatchObject({ key: '99', state: 'open', workflowStatus: 'todo' });
+    const writes = fetcher.mock.calls.slice(5);
+    expect(writes.map(([url, request]) => [request?.method, String(url)])).toEqual([
+      ['DELETE', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels/status%3A%20backlog'],
+      ['DELETE', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels/status%3A%20in-review'],
+      ['POST', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels'],
+      ['GET', 'https://api.tenant.ghe.com/repos/org/repo/issues/99'],
+    ]);
+    expect(JSON.parse(String(writes[2]?.[1]?.body))).toEqual({ labels: ['status: todo'] });
+    expect(writes.every(([, request]) => request?.method !== 'PATCH')).toBe(true);
+    expect(fetcher.mock.calls.slice(1, 4).every(([url]) => String(url).includes('/labels/'))).toBe(true);
+  });
+
+  it('creates only missing status labels and confirms a raced creation', async () => {
+    const { client, fetcher } = adapter([
+      Response.json({ ...actionIssue, labels: [] }),
+      new Response('', { status: 404 }),
+      Response.json({ name: 'status: backlog' }),
+      Response.json({ name: 'status: todo' }),
+      Response.json({ name: 'status: in-review' }),
+      Response.json({ ...actionIssue, labels: [] }),
+      Response.json({}),
+      Response.json({ ...actionIssue, labels: [{ name: 'status: backlog' }] }),
+    ]);
+    await client.applyIssueAction(actionEffect({ kind: 'set_status', status: 'backlog', label: 'status: backlog' }));
+    expect(fetcher.mock.calls[2]?.[1]?.method).toBe('POST');
+  });
+
+  it('treats a missing reserved label as an already completed scoped deletion', async () => {
+    const final = {
+      ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: todo' }],
+    };
+    const { client, fetcher } = adapter([
+      Response.json({ ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: backlog' }] }),
+      ...issueLabels().map((name) => Response.json({ name })),
+      Response.json({ ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: backlog' }] }),
+      new Response('', { status: 404 }),
+      Response.json({}),
+      Response.json(final),
+    ]);
+    await expect(client.applyIssueAction(
+      actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }),
+    )).resolves.toMatchObject({ issue: { workflowStatus: 'todo' } });
+    expect(fetcher.mock.calls.slice(5).map(([, request]) => request?.method)).toEqual(['DELETE', 'POST', 'GET']);
+  });
+
+  it.each([
+    ['deletion', 403, 'ACCESS_DENIED', [new Response('', { status: 403 })]],
+    ['addition', 404, 'NOT_FOUND', [Response.json({}), new Response('', { status: 404 })]],
+    ['addition', 422, 'INVALID_REQUEST', [Response.json({}), new Response('', { status: 422 })]],
+    ['addition', 500, 'PROVIDER_ERROR', [Response.json({}), new Response('', { status: 500 })]],
+  ] as const)('preserves the %s status-label failure code for reconciliation', async (
+    _write, _status, code, responses,
+  ) => {
+    const scoped = {
+      ...actionIssue, labels: [{ name: 'bug' }, { name: 'status: backlog' }],
+    };
+    const { client } = adapter([
+      Response.json(scoped),
+      ...issueLabels().map((name) => Response.json({ name })),
+      Response.json(scoped),
+      ...responses,
+    ]);
+    const error = await client.applyIssueAction(
+      actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }),
+    ).then(() => null, (reason: unknown) => reason);
+    expect(error).toBeInstanceOf(PartialWriteFailure);
+    expect(error).toMatchObject({ code });
+  });
+
+  it('re-reads the source after label creation and preserves labels added concurrently', async () => {
+    const refreshed = {
+      ...actionIssue, labels: [{ name: 'bug' }, { name: 'priority: high' }, { name: 'status: backlog' }],
+    };
+    const { client, fetcher } = adapter([
+      Response.json({ ...actionIssue, labels: [{ name: 'bug' }] }),
+      ...Object.values(issueLabels()).map((name) => Response.json({ name })),
+      Response.json(refreshed),
+      Response.json(refreshed),
+      Response.json(refreshed),
+      Response.json({ ...refreshed, labels: [
+        { name: 'bug' }, { name: 'priority: high' }, { name: 'status: todo' },
+      ] }),
+    ]);
+    await client.applyIssueAction(actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }));
+    const methods = fetcher.mock.calls.map(([, request]) => request?.method ?? 'GET');
+    expect(methods).toEqual(['GET', 'GET', 'GET', 'GET', 'GET', 'DELETE', 'POST', 'GET']);
+    expect(JSON.parse(String(fetcher.mock.calls[6]?.[1]?.body))).toEqual({ labels: ['status: todo'] });
+    expect(fetcher.mock.calls.some(([, request]) => request?.method === 'PATCH')).toBe(false);
+  });
+
+  it('matches reserved workflow labels case-insensitively and deletes their actual names', async () => {
+    const mixed = {
+      ...actionIssue,
+      labels: [
+        { name: 'bug' }, { name: 'Status: Backlog' }, { name: 'STATUS: IN-REVIEW' },
+      ],
+    };
+    const final = {
+      ...mixed, labels: [{ name: 'bug' }, { name: 'Status: Todo' }],
+    };
+    const { client, fetcher } = adapter([
+      Response.json(actionIssue),
+      ...issueLabels().map((name) => Response.json({ name })),
+      Response.json(mixed),
+      Response.json(mixed),
+      Response.json(mixed),
+      Response.json({}),
+      Response.json(final),
+      Response.json(final),
+    ]);
+    await client.applyIssueAction(actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }));
+    const writes = fetcher.mock.calls.slice(5);
+    expect(writes.map(([url, request]) => [request?.method, String(url)])).toEqual([
+      ['DELETE', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels/Status%3A%20Backlog'],
+      ['DELETE', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels/STATUS%3A%20IN-REVIEW'],
+      ['POST', 'https://api.tenant.ghe.com/repos/org/repo/issues/99/labels'],
+      ['GET', 'https://api.tenant.ghe.com/repos/org/repo/issues/99'],
+    ]);
+    expect(await client.reconcileIssueAction(actionEffect({
+      kind: 'set_status', status: 'todo', label: 'status: todo',
+    }))).toMatchObject({ state: 'confirmed' });
+  });
+
+  it('refuses a revision changed while labels or duplicate validation were in progress', async () => {
+    const changed = { ...actionIssue, updated_at: '2026-11-27T02:00:00Z' };
+    const labels = adapter([
+      Response.json(actionIssue),
+      ...Object.values(issueLabels()).map((name) => Response.json({ name })),
+      Response.json(changed),
+    ]);
+    await expect(labels.client.applyIssueAction(
+      actionEffect({ kind: 'set_status', status: 'todo', label: 'status: todo' }),
+    )).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+
+    const duplicate = adapter([Response.json(actionIssue), Response.json({ ...actionIssue, number: 50 }), Response.json(changed)]);
+    await expect(duplicate.client.applyIssueAction(
+      actionEffect({ kind: 'close', reason: 'duplicate', duplicateOf: 50 }),
+    )).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+    expect(duplicate.fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['completed', null],
+    ['not_planned', null],
+    ['duplicate', null],
+  ] as const)('closes an issue with the exact %s reason', async (reason, duplicateOf) => {
+    const { client, fetcher } = adapter([
+      Response.json(actionIssue),
+      Response.json(actionIssue),
+      Response.json({ ...actionIssue, state: 'closed', state_reason: reason }),
+    ]);
+    await client.applyIssueAction(actionEffect({ kind: 'close', reason, duplicateOf }));
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({ state: 'closed', state_reason: reason });
+  });
+
+  it('validates a duplicate target and writes one neutralized marked comment before closing', async () => {
+    const target = { ...actionIssue, number: 50, id: 500, html_url: 'https://tenant.ghe.com/org/repo/issues/50' };
+    const { client, fetcher } = adapter([
+      Response.json(actionIssue), Response.json(target), Response.json(actionIssue), Response.json({ id: 77 }),
+      Response.json({ ...actionIssue, state: 'closed', state_reason: 'duplicate' }),
+    ]);
+    await client.applyIssueAction(actionEffect({ kind: 'close', reason: 'duplicate', duplicateOf: 50 }));
+    const comment = JSON.parse(String(fetcher.mock.calls[3]?.[1]?.body)).body as string;
+    expect(comment).toContain('Duplicate of #50');
+    expect(comment).toContain('<!-- software-factory issue-action-effect=effect-1 -->');
+    expect(comment).not.toContain('@');
+  });
+
+  it('refuses stale, pull-request, and missing duplicate targets without mutating', async () => {
+    await expect(adapter([Response.json({ ...actionIssue, updated_at: 'new' })]).client.applyIssueAction(
+      actionEffect({ kind: 'close', reason: 'completed', duplicateOf: null }),
+    )).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+    const pullTarget = adapter([
+      Response.json(actionIssue), Response.json({ ...actionIssue, number: 50, pull_request: {} }),
+    ]);
+    await expect(pullTarget.client.applyIssueAction(actionEffect({ kind: 'close', reason: 'duplicate', duplicateOf: 50 })))
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const missing = adapter([Response.json(actionIssue), new Response('', { status: 404 })]);
+    await expect(missing.client.applyIssueAction(actionEffect({ kind: 'close', reason: 'duplicate', duplicateOf: 50 })))
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(adapter([Response.json(actionIssue)]).client.applyIssueAction(
+      actionEffect({ kind: 'close', reason: 'duplicate', duplicateOf: 99 }),
+    )).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(pullTarget.fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [403, 'ACCESS_DENIED'],
+    [404, 'NOT_FOUND'],
+    [422, 'INVALID_REQUEST'],
+  ] as const)('maps GitHub issue-write %s responses to the safe %s error', async (status, code) => {
+    await expect(adapter([
+      Response.json(actionIssue), Response.json(actionIssue), new Response('', { status }),
+    ]).client.applyIssueAction(actionEffect({ kind: 'close', reason: 'completed', duplicateOf: null })))
+      .rejects.toMatchObject({ code });
+  });
+
+  it('reconciles exact closes and duplicate comments, and never proves absence from an incomplete search', async () => {
+    const effect = actionEffect({ kind: 'close', reason: 'duplicate', duplicateOf: 50 });
+    const closed = { ...actionIssue, state: 'closed', state_reason: 'duplicate' };
+    const { client } = adapter([
+      Response.json(closed),
+      Response.json([{
+        id: 1, user: { id: 42 }, body: 'Duplicate of #50\n\n<!-- software-factory issue-action-effect=effect-1 -->',
+      }]),
+    ]);
+    await expect(client.reconcileIssueAction(effect)).resolves.toMatchObject({
+      state: 'confirmed', providerRef: '999#99',
+    });
+    const nextPage = { headers: {
+      link: '<https://api.tenant.ghe.com/repos/org/repo/issues/99/comments?page=2>; rel="next"',
+    } };
+    const incomplete = adapter([
+      Response.json(actionIssue), Response.json([], nextPage), Response.json([], nextPage), Response.json([], nextPage),
+    ]);
+    await expect(incomplete.client.reconcileIssueAction(effect)).resolves.toEqual({ state: 'unknown' });
+  });
+
+  it('recovers a confirmed duplicate comment by closing without posting the comment again', async () => {
+    const effect = actionEffect({ kind: 'close', reason: 'duplicate', duplicateOf: 50 });
+    const marker = { id: 1, user: { id: 42 }, body: '<!-- software-factory issue-action-effect=effect-1 -->' };
+    const recovering = adapter([
+      Response.json(actionIssue), Response.json([marker]),
+    ]);
+    await expect(recovering.client.reconcileIssueAction(effect)).resolves.toEqual({
+      state: 'duplicate_comment_confirmed',
+    });
+
+    const staged = { ...effect, stage: 'duplicate_comment_confirmed' as const };
+    const partial = adapter([
+      Response.json({ ...actionIssue, updated_at: '2026-11-27T02:00:00Z' }),
+      Response.json([marker]),
+      Response.json({ ...actionIssue, state: 'closed', state_reason: 'duplicate' }),
+    ]);
+    await partial.client.applyIssueAction(staged);
+    expect(partial.fetcher).toHaveBeenCalledTimes(3);
+    expect(partial.fetcher.mock.calls.map(([, request]) => request?.method ?? 'GET'))
+      .toEqual(['GET', 'GET', 'PATCH']);
+  });
 
 it('uses project WIQL and state categories instead of localized Azure Boards state names', async () => {
   const { client, fetcher } = adapter([

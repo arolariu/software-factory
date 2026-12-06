@@ -69,6 +69,8 @@ export class ApiFailure extends Error {
   }
 }
 
+export class PartialWriteFailure extends ApiFailure {}
+
 export function sendProblem(error: unknown, request: FastifyRequest, reply: FastifyReply) {
   const failure = error instanceof ApiFailure ? error : undefined;
   const inputError = typeof error === 'object' && error !== null && 'statusCode' in error &&

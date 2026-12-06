@@ -14,6 +14,8 @@ src/shared/**
 !src/shared/api/
 src/shared/api/**
 !src/shared/api/schemas.ts
+!src/shared/api/issue-actions.ts
+!src/shared/api/issue-actions.test.ts
 !src/shared/api/opaque-id.ts
 !src/shared/api/skill-name.ts
 !src/shared/api/management-schemas.ts
@@ -56,6 +58,8 @@ src/server/persistence/**
 !src/server/persistence/012-capability-stores.sql
 !src/server/persistence/013-run-merge-effect.sql
 !src/server/persistence/014-piece-retry-guidance-and-skip.sql
+!src/server/persistence/20261204193500-repositories-issue-effects.sql
+!src/server/persistence/20261204203500-repositories-issue-effect-stage.sql
 !src/server/persistence/20261204184200-runs-custom-instructions.sql
 !src/server/persistence/20261204204000-runs-conflict-stage.sql
 !src/server/persistence/20261205183600-runs-pull-draft.sql
@@ -140,6 +144,8 @@ src/server/repositories/**
 !src/server/repositories/client.ts
 !src/server/repositories/cursors.ts
 !src/server/repositories/github.ts
+!src/server/repositories/issue-effects.ts
+!src/server/repositories/issue-effects.test.ts
 !src/server/repositories/sync.ts
 !src/server/repositories/sync.test.ts
 !src/server/identity/

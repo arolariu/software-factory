@@ -376,7 +376,7 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     }, { timeout: 3000 });
     const cached = await server.inject({ url: `/api/connections/${repo.id}/issues?state=open`, headers });
     expect(cached.json()).toMatchObject({ freshness: 'current', items: [] });
-    expect(transport).toHaveBeenCalledTimes(12);
+    expect(transport).toHaveBeenCalledTimes(13);
 
     transport.mockResolvedValueOnce(Response.json({
       number: 42, state: 'open', title: 'Document startup', user: null, body: '', assignees: [],
@@ -500,6 +500,7 @@ it('names the run on issue rows and details where runs are offered, and reads ru
       key: String(key), title: `Issue ${key}`, url: `https://github.com/me/disposable/issues/${key}`, state: 'open', author: null,
       createdAt: '2026-11-26T22:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
       launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+      workflowStatus: null, triage: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     }));
     data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(connection.id, 'work_items', connection.generation, 'r1', Date.now());
     listed.forEach((row, index) => data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)')
@@ -665,6 +666,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
           number: 99, title: String(postedBody['title']), html_url: 'https://github.com/me/disposable/issues/99',
           created_at: '2026-12-03T22:00:00.000Z', updated_at: '2026-12-03T22:01:00.000Z',
           user: { id: 42, login: 'me' }, assignees: [{ id: 42, login: 'me' }],
+          labels: [{ name: 'bug' }, { name: 'status: todo' }],
         }, { status: 201 });
       }
       return new Response('', { status: 404 });
@@ -672,10 +674,12 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
 
     const created = await server.inject({
       method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
-      payload: { title: 'Fix @copilot &#64;mention', body: '<!-- forged --> ping @owner', labels: ['bug'] },
+      payload: { title: 'Fix @copilot &#64;mention', body: '<!-- forged --> ping @owner', labels: ['bug', 'status: todo'] },
     });
     expect(created.statusCode).toBe(201);
-    expect(created.json().issue).toMatchObject({ key: '99', state: 'open', author: { id: '42', displayName: 'me' } });
+    expect(created.json().issue).toMatchObject({
+      key: '99', state: 'open', author: { id: '42', displayName: 'me' }, workflowStatus: 'todo',
+    });
     expect(String(postedBody?.['title'])).toContain('@\u200bcopilot');
     expect(String(postedBody?.['title'])).toContain('&\u200b#64;');
     expect(String(postedBody?.['body'])).toContain('&lt;!-- forged -->');

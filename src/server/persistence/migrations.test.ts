@@ -73,7 +73,7 @@ it('creates the capability store tables and keeps versions immutable', () => {
   const db = migrated();
   try {
     expect(() => migrate(db)).not.toThrow();
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("INSERT INTO skills VALUES ('s','alpha','owner',NULL,1)");
     db.exec(`INSERT INTO skill_versions VALUES ('s',1,'${'a'.repeat(64)}','d',0,'owner',NULL,NULL,1)`);
@@ -125,7 +125,7 @@ it('migration 11 adds team runs', () => {
   try {
     db.pragma('foreign_keys = ON');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='team_run_repositories'").all()).toEqual([]);
     db.exec(`
@@ -184,7 +184,7 @@ it('migration 11 turns team runs on for an instance that already saved its setti
     migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
     db.exec('INSERT INTO management_settings VALUES (1,4,0)');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
     expect(db.prepare('SELECT version,repository_enabled,team_runs FROM management_settings').get())
       .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all' });
   } finally {
@@ -216,7 +216,7 @@ it('migration 13 allows merge_pull effects while preserving existing run_effects
         VALUES ('eff-1','run-1',NULL,'mark_ready','ready:33','confirmed','ready',1,1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec(`INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
       VALUES ('eff-2','run-1',NULL,'merge_pull','merge:33:abc','confirmed','merged',1,1,2,2)`);
@@ -257,7 +257,7 @@ it('migration 14 adds skipped piece state and retry_guidance while preserving re
         VALUES ('run-1','p1',1,'abc','s1','failed',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("UPDATE run_pieces SET state='skipped', blocker=NULL, retry_guidance='Skip signing' WHERE run_id='run-1' AND piece_id='p1'");
@@ -303,7 +303,7 @@ it('migration 15 adds the conflict stage without changing existing run data or e
         'https://github.com/org/repo/pull/34','def','ready_for_review',1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(18);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
     expect(db.prepare("SELECT state FROM runs WHERE id='run-1'").get()).toEqual({ state: 'resolving_conflicts' });
     expect(db.prepare("SELECT id,kind FROM run_effects WHERE run_id='run-1'").all())
       .toEqual([{ id: 'eff-1', kind: 'merge_pull' }]);
@@ -402,7 +402,7 @@ it('migration 18 persists Copilot API review state and permits review request ef
         VALUES ('run-1','p1',1,'abc','s1','posted',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(18);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
     db.exec(`UPDATE run_review_rounds SET api_review_status='completed',api_review_head_sha='abc',
       api_review_provider_ref='RR_1',api_review_requested_at=2,api_review_completed_at=3,api_review_finding_count=2
       WHERE run_id='run-1' AND piece_id='p1' AND attempt=1;
@@ -413,6 +413,47 @@ it('migration 18 persists Copilot API review state and permits review request ef
       api_review_status: 'completed', api_review_head_sha: 'abc', api_review_provider_ref: 'RR_1',
       api_review_requested_at: 2, api_review_completed_at: 3, api_review_reason: null, api_review_finding_count: 2,
     });
+  } finally {
+    db.close();
+  }
+});
+
+it('migration 21 adds issue effect recovery stage while preserving version 20 rows', () => {
+  const db = new SQLite(':memory:');
+  try {
+    db.pragma('foreign_keys = ON');
+    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
+      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip',
+      '20261204204000-runs-conflict-stage', '20261205183600-runs-pull-draft',
+      '20261205210000-runs-conflict-check-evidence', '20261205220000-runs-copilot-api-review',
+      '20261204184200-runs-custom-instructions',
+      '20261204193500-repositories-issue-effects'];
+    migrate(db, files.map((name, index) => ({
+      version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8'),
+    })));
+    const before = db.pragma('table_info(repository_issue_effects)') as { name: string }[];
+    expect(before.map(({ name }) => name)).not.toContain('stage');
+    db.exec(`
+      INSERT INTO users VALUES ('user');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','user','github','github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('repo','github','github.com','org','17','https://github.com/org/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
+        VALUES ('connection','repo','user','identity',1);
+      INSERT INTO repository_issue_effects
+        (id,connection_id,request_id,connection_generation,issue_key,expected_revision,plan_json,state,
+          provider_ref,attempts,reserved_at,updated_at)
+        VALUES ('effect','connection','request',1,'99','revision',
+          '{"kind":"close","reason":"duplicate","duplicateOf":50}','uncertain',NULL,1,1,1);
+    `);
+
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
+    expect(db.prepare('SELECT id,stage FROM repository_issue_effects').get()).toEqual({
+      id: 'effect', stage: 'none',
+    });
+    expect(() => db.exec("UPDATE repository_issue_effects SET stage='invalid' WHERE id='effect'")).toThrow('CHECK');
   } finally {
     db.close();
   }

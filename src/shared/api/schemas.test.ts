@@ -195,10 +195,24 @@ it('carries the run row, operations, session owners and issue runs in the shapes
     key: '42', title: 'Add search', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
     createdAt: '2026-11-28T10:00:00Z', assignees: [], revision: null, taskId: null, linkedPr: null,
     launch: { available: false, reasonCode: 'PIECE_OF_ACTIVE_RUN' }, run: { runId: 'run-1', relation: 'piece' },
+    workflowStatus: 'todo', triage: { available: true },
   };
   const issues = (item: object) => Value.Check(s.issues, { freshness: 'current', items: [item], nextCursor: null, fetchedAt: issue.createdAt });
   expect(issues(issue)).toBe(true);
   expect(issues({ ...issue, run: null })).toBe(true);
   for (const run of [{ runId: 'run-1', relation: 'child' }, { runId: 'run-1' }, 'run-1']) expect(issues({ ...issue, run })).toBe(false);
   expect(issues({ ...issue, runId: 'run-1' })).toBe(false);
+  expect(issues({ ...issue, workflowStatus: null })).toBe(true);
+  expect(issues({ ...issue, workflowStatus: 'conflicting' })).toBe(true);
+  expect(issues({ ...issue, triage: { available: false, reasonCode: 'WRITE_ACCESS_REQUIRED' } })).toBe(true);
+  expect(issues({ ...issue, workflowStatus: 'ready' })).toBe(false);
+  expect(issues({ ...issue, triage: { available: false } })).toBe(false);
+  const actionBase = { requestId: 'request-1', expectedRevision: 'revision-1' };
+  expect(Value.Check(s.issueAction, { ...actionBase, action: 'todo' })).toBe(true);
+  expect(Value.Check(s.issueAction, { ...actionBase, action: 'done' })).toBe(true);
+  expect(Value.Check(s.issueAction, { ...actionBase, action: 'duplicate-of', duplicateOf: '#51' })).toBe(true);
+  expect(Value.Check(s.issueAction, { action: 'todo' })).toBe(false);
+  expect(Value.Check(s.issueAction, { action: 'duplicate-of' })).toBe(false);
+  expect(Value.Check(s.issueAction, { ...actionBase, action: 'completed' })).toBe(false);
+  expect(Value.Check(s.issueActionResult, { issue })).toBe(true);
 });
