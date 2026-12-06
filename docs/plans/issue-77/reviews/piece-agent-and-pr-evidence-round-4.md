@@ -34,6 +34,13 @@ incomplete-listing findings remain.
       "line": 65,
       "summary": "A backend-only PR exceeding GitHub's 3,000-file listing limit still cannot become ready without screenshots, even though the piece requires non-frontend readiness to remain unchanged. Rechecking cannot recover while the listing stays truncated.",
       "suggestion": "Provide a complete changed-file source or another reliable way to establish backend-only classification without silently bypassing frontend enforcement."
+    },
+    {
+      "severity": "high",
+      "path": "src/server/runs/engine.ts",
+      "line": 451,
+      "summary": "The merge command immediately completes an already-merged PR before checking visual evidence. If a frontend label is added or screenshots are removed and the PR is externally merged before the watcher polls, the owner can invoke merge and complete the run without the required evidence.",
+      "suggestion": "Revalidate the merged PR's current evidence before accepting completion on this path, and retain an actionable recovery path for invalid evidence."
     }
   ]
 }
