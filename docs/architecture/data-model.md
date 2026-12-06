@@ -69,6 +69,12 @@ Every table the factory has or plans, by owner module, with its key columns, sou
 | `repository_sync` | Sync operations and their receipts | `id` PK, `connection_id`, `generation`, `state` | 003 | built | 30 days after it ends (proposed) |
 | `attachment_effects` | Idempotent receipt and bounded reconciliation evidence for work-item image commits; image bytes remain in the target repository | `id` PK, UK `(user_id, connection_id, upload_batch_id, kind, request_id)`, `content_digest`, `state`, `attempts`, `repository_path`, `blob_sha`, `commit_sha` | `20261206205700-attachment-effects`, issue #91 | built | Kept as receipt history |
 
+For attachment effects, bounded evidence distinguishes a rejected image write
+from an unknown outcome and retains a successful response's candidate blob and
+commit before verification. Only a rejected image with an observed absent path
+can be released for retry; unknown writes remain uncertain even on a 404.
+Candidate commits are verified directly, independently of the current branch.
+
 ### `events`
 
 Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-updates-design.md) (ADR 0020).

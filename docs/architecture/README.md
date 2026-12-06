@@ -85,7 +85,7 @@ Server modules on `main`, and the ones planned:
 |---|---|---|
 | `identity` | Sign-in, device flows, grants and the token service, portal sessions, the vault | Built; one owner grant in [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) |
 | `management` | Setup, owner claim, settings, desktop sidecar | Built |
-| `repositories` | GitHub and Azure DevOps reads, sync, unavailable-snapshot recovery and GitHub screenshot attachment effects | Built; unavailable reads use the existing single-flight Sync worker ([issue #39 ADR](../plans/issue-39/adr.md)); screenshot uploads use the owner's grant and an isolated branch ([issue #91 decision](../plans/issue-91/adr.md)). Becomes the read half of `connectors` ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
+| `repositories` | GitHub and Azure DevOps reads, sync, unavailable-snapshot recovery and GitHub screenshot attachment effects | Built; unavailable reads use the existing single-flight Sync worker ([issue #39 ADR](../plans/issue-39/adr.md)); screenshot uploads use the owner's grant and an isolated branch, with rejected writes rechecked for absence and successful candidate commits verified independently of branch changes ([issue #91 decision](../plans/issue-91/adr.md)). Becomes the read half of `connectors` ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
 | `tasks` | Single-session tasks | Built; replaced by runs |
 | `persistence` | Migrations and stores | Built; [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (proposed): timestamped migrations, a ledger, pre-migration backups |
 | `http` | Routes | Built |

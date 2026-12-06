@@ -67,10 +67,65 @@ it('begins at most three times, and never releases uncertain work based on absen
   const retry = store.reserve({ ...input, requestId: 'retry' });
   for (let attempt = 1; attempt <= 3; attempt++) {
     expect(store.begin(retry.id)?.attempts).toBe(attempt);
-    store.fail(retry.id, unavailable);
+    store.rejectImage(retry.id);
     const released = store.releaseAfterAbsence(retry.id, { ...unavailable, kind: 'path_absent', path: retry.repositoryPath });
     expect(released?.state).toBe(attempt < 3 ? 'reserved' : undefined);
   }
+});
+
+it('guards rejected-image release and immutable candidate evidence across restart', () => {
+  const { db, store, input } = fixture();
+  const effect = store.reserve(input);
+  const absent: AttachmentEvidence = { ...unavailable, kind: 'path_absent', path: effect.repositoryPath };
+  store.begin(effect.id);
+  expect(store.recordCandidate(effect.id, 'invalid', 'c'.repeat(40))).toBeUndefined();
+  expect(store.recordCandidate(effect.id, 'b'.repeat(40), 'c'.repeat(40))).toMatchObject({
+    evidence: { providerRef: 'candidate:image_write', blobSha: 'b'.repeat(40), commitSha: 'c'.repeat(40) },
+  });
+  expect(store.recordCandidate(effect.id, 'd'.repeat(40), 'e'.repeat(40))).toBeUndefined();
+  expect(store.rejectImage(effect.id)).toBeUndefined();
+  expect(store.fail(effect.id, unavailable)).toBeUndefined();
+  expect(store.recoverInterrupted()).toBe(1);
+  const recovered = createAttachmentEffectStore(db);
+  expect(recovered.get(effect.id)).toMatchObject({ state: 'uncertain', evidence: {
+    providerRef: 'candidate:image_write', blobSha: 'b'.repeat(40), commitSha: 'c'.repeat(40),
+  } });
+  expect(recovered.releaseAfterAbsence(effect.id, absent)).toBeUndefined();
+  const confirmed: AttachmentEvidence = { ...absent, kind: 'path_confirmed', blobSha: 'b'.repeat(40), commitSha: 'c'.repeat(40) };
+  expect(recovered.confirm(effect.id, { ...confirmed, commitSha: 'd'.repeat(40) })).toBeUndefined();
+  expect(recovered.confirm(effect.id, confirmed)?.state).toBe('confirmed');
+
+  const failed = store.reserve({ ...input, requestId: 'generic-failure' });
+  store.begin(failed.id);
+  expect(store.fail(failed.id, { ...unavailable, providerRef: 'rejected:image_write' })).toBeUndefined();
+  expect(store.fail(failed.id, { ...unavailable, providerRef: 'rejected:branch_create' })).toBeUndefined();
+  store.fail(failed.id, unavailable);
+  expect(store.releaseAfterAbsence(failed.id, { ...absent, path: failed.repositoryPath })).toBeUndefined();
+});
+
+it('retains the complete candidate evidence when marking an image write uncertain', () => {
+  const { db, store, input, clock } = fixture();
+  const effect = store.reserve(input);
+  store.begin(effect.id);
+  const candidate = store.recordCandidate(effect.id, 'b'.repeat(40), 'c'.repeat(40))!;
+  clock.now = 3_000;
+  expect(store.uncertain(effect.id, unavailable)).toMatchObject({
+    state: 'uncertain', evidence: candidate.evidence, updatedAt: 3_000,
+  });
+  const recovered = createAttachmentEffectStore(db);
+  expect(recovered.recoverInterrupted()).toBe(0);
+  expect(recovered.get(effect.id)).toMatchObject({ state: 'uncertain', evidence: candidate.evidence });
+});
+
+it('checks batch capacity when releasing a rejected image', () => {
+  const { store, input } = fixture();
+  const effect = store.reserve(input);
+  store.begin(effect.id);
+  store.rejectImage(effect.id);
+  for (let n = 0; n < 10; n++) store.reserve({ ...input, requestId: `other-${n}` });
+  const absent: AttachmentEvidence = { ...unavailable, kind: 'path_absent', path: effect.repositoryPath };
+  expect(() => store.releaseAfterAbsence(effect.id, absent)).toThrow('ATTACHMENT_COUNT_EXCEEDED');
+  expect(store.get(effect.id)?.state).toBe('failed');
 });
 
 it('reserves batch capacity atomically, including uncertain uploads', () => {

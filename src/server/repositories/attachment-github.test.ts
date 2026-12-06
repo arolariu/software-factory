@@ -260,8 +260,8 @@ it('permits bounded retries only after a definitive rejection', async () => {
   expect(server.calls).toBe(3);
 });
 
-it.each(['conflict-409', 'conflict-422'] as const)('does not release %s writes based on path absence', async (mode) => {
-  const { service, server, store, requests } = fixture();
+it.each(['conflict-409', 'conflict-422'] as const)('rechecks a rejected %s write before retrying', async (mode) => {
+  const { service, server, store, requests, files } = fixture();
   server.mode = mode;
   let id = '';
   try { await service.upload(alice, 'conn', input); } catch (error) {
@@ -269,10 +269,158 @@ it.each(['conflict-409', 'conflict-422'] as const)('does not release %s writes b
     id = (error as ApiFailure).existingId ?? '';
   }
   expect(id).not.toBe('');
-  expect(store.get(id)).toMatchObject({ state: 'failed', attempts: 1, evidence: { kind: 'provider_unavailable' } });
+  expect(store.get(id)).toMatchObject({ state: 'failed', attempts: 1, evidence: { providerRef: 'rejected:image_write' } });
   expect(requests.filter((r) => r.method === 'GET' && r.url.includes('/contents/'))).toHaveLength(1);
-  await expect(service.upload(alice, 'conn', input)).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+  files.set(store.get(id)!.repositoryPath, image);
+  await expect(service.recheck(alice, 'conn', id)).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+  expect(store.get(id)?.state).toBe('failed');
+  files.clear();
+  await expect(service.recheck(alice, 'conn', id)).rejects.toMatchObject({ code: 'ATTACHMENT_RETRYABLE' });
   expect(server.calls).toBe(1);
+  server.mode = 'ok';
+  expect((await service.upload(alice, 'conn', input)).id).toBe(id);
+  expect(server.calls).toBe(2);
+});
+
+it.each([
+  ['rate-limit', 'RATE_LIMITED', 429],
+  ['rejected', 'ACCESS_DENIED', 503],
+] as const)('recovers a %s image write (%s) after an unavailable absence read (%i) and restart', async (mode, code, status) => {
+  const { db, store, server, resolve, fetcher } = fixture();
+  server.mode = mode;
+  let blocked = true;
+  const failingRead: typeof fetch = async (url, init) => {
+    if (blocked && server.calls > 0 && init?.method === 'GET' && String(url).includes('/git/ref/')) {
+      return new Response('{}', { status });
+    }
+    return fetcher(url, init);
+  };
+  const service = createAttachmentGitHubService({ store, resolve, fetcher: failingRead });
+  let id = '';
+  try { await service.upload(alice, 'conn', input); } catch (error) {
+    expect(error).toMatchObject({ code });
+    id = (error as ApiFailure).existingId ?? '';
+  }
+  expect(id).not.toBe('');
+  expect(store.get(id)).toMatchObject({ state: 'failed', evidence: { providerRef: 'rejected:image_write' } });
+  const recoveredStore = createAttachmentEffectStore(db);
+  expect(recoveredStore.recoverInterrupted()).toBe(0);
+  const recovered = createAttachmentGitHubService({ store: recoveredStore, resolve, fetcher: failingRead });
+  await expect(recovered.recheck(alice, 'conn', id)).rejects.toMatchObject({
+    code: status === 429 ? 'RATE_LIMITED' : 'PROVIDER_ERROR', existingId: id,
+  });
+  expect(server.calls).toBe(1);
+  blocked = false;
+  server.mode = 'ok';
+  expect((await recovered.upload(alice, 'conn', input)).id).toBe(id);
+  expect(server.calls).toBe(2);
+});
+
+it('retains a rejected image if the branch disappears or batch capacity is exhausted', async () => {
+  const { service, server, store } = fixture();
+  server.mode = 'conflict-409';
+  let id = '';
+  try { await service.upload(alice, 'conn', input); } catch (error) { id = (error as ApiFailure).existingId ?? ''; }
+  server.branch = false;
+  await expect(service.recheck(alice, 'conn', id)).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+  expect(server.calls).toBe(1);
+  server.branch = true;
+  const original = store.get(id)!;
+  for (let n = 0; n < 10; n++) store.reserve({ ...original, requestId: `other-${n}` });
+  await expect(service.recheck(alice, 'conn', id)).rejects.toMatchObject({ code: 'ATTACHMENT_COUNT_EXCEEDED', existingId: id });
+  expect(store.get(id)?.state).toBe('failed');
+  expect(server.calls).toBe(1);
+});
+
+it('does not release conflicts after the third image write attempt', async () => {
+  const { service, server, store } = fixture();
+  server.mode = 'conflict-422';
+  let id = '';
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try { await service.upload(alice, 'conn', input); } catch (error) {
+      expect(error).toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+      id = (error as ApiFailure).existingId ?? '';
+    }
+    await expect(service.recheck(alice, 'conn', id)).rejects.toMatchObject({
+      code: attempt < 3 ? 'ATTACHMENT_RETRYABLE' : 'ATTACHMENT_CONFLICT',
+    });
+  }
+  await expect(service.upload(alice, 'conn', input)).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+  expect(store.get(id)).toMatchObject({ state: 'failed', attempts: 3 });
+  expect(server.calls).toBe(3);
+});
+
+it('does not fall back to branch head or retry when candidate commit content is missing', async () => {
+  const { service, server, store, files } = fixture();
+  server.mode = 'verification-missing';
+  let id = '';
+  try { await service.upload(alice, 'conn', input); } catch (error) { id = (error as ApiFailure).existingId ?? ''; }
+  expect(store.get(id)?.evidence).toMatchObject({ providerRef: 'candidate:image_write', commitSha: commit });
+  // The branch now has the image, but the original candidate commit remains unavailable.
+  files.set(store.get(id)!.repositoryPath, image);
+  const noCandidate: typeof fetch = async (url, init) => {
+    if (init?.method === 'GET' && String(url).includes('/contents/') && String(url).endsWith(`?ref=${commit}`)) {
+      return new Response('{}', { status: 404 });
+    }
+    throw new Error('unexpected branch read');
+  };
+  const recovered = createAttachmentGitHubService({ store, resolve: async () => ({ connection, token: 'example' }),
+    fetcher: async (url, init) => String(url).endsWith('/repos/org/repo')
+      ? Response.json({ id: 7 }) : noCandidate(url, init) });
+  await expect(recovered.recheck(alice, 'conn', id)).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+  await expect(recovered.upload(alice, 'conn', input)).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+  expect(server.calls).toBe(1);
+});
+
+it('rejects a recheck when the verified blob differs from the persisted candidate SHA', async () => {
+  const { service, store, files, server } = fixture();
+  const effect = store.reserve({ userId: 'alice', connectionId: 'conn', uploadBatchId: input.batchId,
+    requestId: input.requestId, displayName: input.displayName, mimeType: input.mimeType, sizeBytes: image.length,
+    contentDigest: createHash('sha256').update(image).digest('hex'), host: 'github.com', issueUrl: null });
+  store.begin(effect.id);
+  store.recordCandidate(effect.id, 'd'.repeat(40), commit);
+  store.uncertain(effect.id, { kind: 'provider_unavailable', providerRef: null, path: null,
+    blobSha: null, commitSha: null, observedAt: Date.now() });
+  files.set(effect.repositoryPath, image);
+  await expect(service.recheck(alice, 'conn', effect.id)).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+  expect(store.get(effect.id)).toMatchObject({ state: 'uncertain', evidence: {
+    providerRef: 'candidate:image_write', blobSha: 'd'.repeat(40), commitSha: commit,
+  } });
+  expect(server.calls).toBe(0);
+});
+
+it.each(['deleted', 'changed'] as const)('verifies a persisted candidate commit after restart when the branch is %s', async (change) => {
+  const { db, store, server, resolve, fetcher, requests, files } = fixture();
+  let blockVerification = true;
+  const immutable: typeof fetch = async (url, init) => {
+    const address = String(url);
+    if (init?.method === 'GET' && address.includes('/contents/') && address.endsWith(`?ref=${commit}`)) {
+      if (blockVerification) return new Response('{}', { status: 503 });
+      return Response.json({ type: 'file', sha: blob(image) });
+    }
+    if (init?.method === 'GET' && address.endsWith(`/git/blobs/${blob(image)}`)) {
+      return Response.json({ encoding: 'base64', content: image.toString('base64') });
+    }
+    return fetcher(url, init);
+  };
+  // Simulate process loss after candidate persistence and before the uncertainty transition.
+  const interrupted = createAttachmentGitHubService({ store: { ...store, uncertain: () => undefined }, resolve, fetcher: immutable });
+  let id = '';
+  try { await interrupted.upload(alice, 'conn', input); } catch (error) { id = (error as ApiFailure).existingId ?? ''; }
+  expect(id).not.toBe('');
+  expect(store.get(id)).toMatchObject({ state: 'in_flight', evidence: {
+    providerRef: 'candidate:image_write', blobSha: blob(image), commitSha: commit,
+  } });
+  if (change === 'deleted') server.branch = false;
+  else files.set(store.get(id)!.repositoryPath, Buffer.from('different'));
+  const recoveredStore = createAttachmentEffectStore(db);
+  expect(recoveredStore.recoverInterrupted()).toBe(1);
+  const recovered = createAttachmentGitHubService({ store: recoveredStore, resolve, fetcher: immutable });
+  blockVerification = false;
+  expect(await recovered.recheck(alice, 'conn', id)).toMatchObject({ id, url: expect.stringContaining(`/raw/${commit}/`) });
+  expect(recoveredStore.get(id)).toMatchObject({ state: 'confirmed', commitSha: commit, blobSha: blob(image) });
+  expect(server.calls).toBe(1);
+  expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(1);
 });
 
 it('preserves rate-limit errors and their retry time for a rejected write', async () => {
@@ -433,6 +581,8 @@ it('does not release an interrupted image PUT after restart merely because the p
     contentDigest: createHash('sha256').update(image).digest('hex'), host: 'github.com', issueUrl: null });
   store.begin(effect.id, 'image_write');
   store.recoverInterrupted();
+  await expect(service.recheck(alice, 'conn', effect.id)).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+  server.branch = false;
   await expect(service.recheck(alice, 'conn', effect.id)).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
   await expect(service.upload(alice, 'conn', input)).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
   expect(store.get(effect.id)).toMatchObject({ state: 'uncertain', attempts: 1 });

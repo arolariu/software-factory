@@ -9,7 +9,8 @@ import type { Requester } from '../http/portal-modules.js';
 import { isGitHubName } from '../identity/github-hosts.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { validateAttachmentImage } from './attachment-image-validation.js';
-import { ATTACHMENT_BRANCH_CREATE_PHASE, ATTACHMENT_BRANCH_READY, AttachmentRequestIdReuseError, type AttachmentEffect, type AttachmentEffectStore,
+import { ATTACHMENT_BRANCH_CREATE_PHASE, ATTACHMENT_BRANCH_READY, ATTACHMENT_CANDIDATE_IMAGE, ATTACHMENT_REJECTED_IMAGE,
+  AttachmentRequestIdReuseError, type AttachmentEffect, type AttachmentEffectStore,
   type AttachmentEvidence } from './attachment-effects.js';
 import type { RepositoryAccess } from './provider.js';
 
@@ -210,12 +211,27 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
 
   async function reconcile(effect: AttachmentEffect, connection: RepositoryAccess, token: string,
     requester: Requester, connectionId: string): Promise<AttachmentEffect> {
-    if (effect.state !== 'uncertain' && effect.state !== 'in_flight') return effect;
+    const rejectedImage = effect.state === 'failed' && effect.evidence?.providerRef === ATTACHMENT_REJECTED_IMAGE;
+    if (effect.state !== 'uncertain' && effect.state !== 'in_flight' && !rejectedImage) return effect;
     const api = client(connection, token, requester, connectionId);
     try {
       await api.verifyRepository();
+      if (effect.evidence?.providerRef === ATTACHMENT_CANDIDATE_IMAGE) {
+        const candidate = effect.evidence;
+        if (!candidate.commitSha || !candidate.blobSha) return effect;
+        const found = await observe(effect, api, candidate.commitSha);
+        if (!found) return effect;
+        if (found.blobSha !== candidate.blobSha) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+        return store.confirm(effect.id, found) ?? effect;
+      }
       const head = await api.ref(ATTACHMENT_BRANCH);
       if (!head) return effect;
+      if (rejectedImage) {
+        if (await api.pathBlob(effect, head)) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+        return store.releaseAfterAbsence(effect.id, {
+          ...evidence(effect, 'path_absent'), providerRef: `${ATTACHMENT_BRANCH}@${head}`,
+        }) ?? effect;
+      }
       if (effect.evidence?.providerRef === ATTACHMENT_BRANCH_CREATE_PHASE) {
         if (await api.pathBlob(effect, head)) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
         return store.releaseAfterBranchReady(effect.id, {
@@ -226,6 +242,7 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
       return found ? store.confirm(effect.id, found) ?? effect : effect;
     } catch (error) {
       if (isEffectFailure(error)) throw error;
+      if (error instanceof AttachmentValidationError) throw new ApiFailure(error.code, undefined, undefined, effect.id);
       throw providerFailure(error, effect.id);
     }
   }
@@ -251,10 +268,11 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
       effect = retryRejectedBranch(effect);
       if (effect.state === 'confirmed') return receipt(effect, connection);
       if (effect.state === 'abandoned') throw effectFailure('ATTACHMENT_ABANDONED', effect.id);
-      if (effect.state === 'uncertain' || effect.state === 'in_flight') {
+      if (effect.state === 'uncertain' || effect.state === 'in_flight' ||
+        effect.state === 'failed' && effect.evidence?.providerRef === ATTACHMENT_REJECTED_IMAGE) {
         effect = await reconcile(effect, connection, token, requester, connectionId);
         if (effect.state === 'confirmed') return receipt(effect, connection);
-        if (effect.state !== 'reserved') throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
+        if (effect.state !== 'reserved') throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
       }
       if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
       const api = client(connection, token, requester, connectionId);
@@ -313,6 +331,9 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
         const blob = object(result['content'])['sha'];
         const commit = object(result['commit'])['sha'];
         if (!sha(blob) || blob !== gitBlob(bytes) || !sha(commit)) throw new Error('Invalid GitHub write response');
+        const candidate = store.recordCandidate(effect.id, blob, commit);
+        if (!candidate) throw new Error('Unable to record attachment candidate');
+        effect = candidate;
         const found = await observe(effect, api, commit);
         if (!found || found.blobSha !== blob) throw new Error('Attachment write could not be verified');
         const confirmed = store.confirm(effect.id, found);
@@ -328,25 +349,19 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
           if (error instanceof ApiFailure || error instanceof ProviderFailure) throw providerFailure(error, effect.id);
           throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
         }
-        if (pending && effect.evidence?.providerRef === ATTACHMENT_BRANCH_CREATE_PHASE && rejected(error) &&
-          !(error instanceof ProviderFailure && (error.status === 409 || error.status === 422))) {
-          store.rejectBranch(effect.id);
+        if (pending && effect.evidence?.providerRef === ATTACHMENT_BRANCH_CREATE_PHASE && rejected(error)) {
+          if (!store.rejectBranch(effect.id)) throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
           store.releaseRejectedBranch(effect.id);
           throw providerFailure(error, effect.id);
         }
-        if (!pending || rejected(error)) {
-          store.fail(effect.id, evidence(effect, 'provider_unavailable'));
+        if (pending && rejected(error)) {
+          if (!store.rejectImage(effect.id)) throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
           if (error instanceof ProviderFailure && (error.status === 409 || error.status === 422)) {
             throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
           }
           try {
-            const observedHead = await api.ref(ATTACHMENT_BRANCH);
-            if (observedHead) {
-              if (await api.pathBlob(effect, observedHead)) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
-              store.releaseAfterAbsence(effect.id, {
-                ...evidence(effect, 'path_absent'), providerRef: `${ATTACHMENT_BRANCH}@${observedHead}`,
-              });
-            }
+            const failed = store.get(effect.id);
+            if (failed) await reconcile(failed, connection, token, requester, connectionId);
           } catch (releaseError) {
             if (isEffectFailure(releaseError)) throw releaseError;
           }
