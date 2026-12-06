@@ -63,6 +63,27 @@ it('cancels a selected disposition without confirming and restores focus', async
   expect(document.activeElement).toBe(trigger);
 });
 
+it('allows a no-pull stop without a disposition', async () => {
+  const onconfirm = vi.fn();
+  instance = mount(StopDialog, { target, props: { open: true, hasPull: false, onconfirm } });
+  const dialog = page.getByRole('dialog', { name: 'Stop this run?' });
+  await expect.element(dialog.getByText('No associated pull request needs cleanup.')).toBeVisible();
+  await expect.element(dialog.getByRole('radio')).not.toBeInTheDocument();
+  await dialog.getByRole('button', { name: 'Stop run' }).click();
+  expect(onconfirm).toHaveBeenCalledExactlyOnceWith(null);
+  expect(document.activeElement).toBe(trigger);
+});
+
+it('explains how a bulk disposition applies to runs with and without a pull', async () => {
+  const onconfirm = vi.fn();
+  instance = mount(StopDialog, { target, props: { open: true, count: 2, onconfirm } });
+  const dialog = page.getByRole('dialog', { name: 'Stop 2 runs?' });
+  await expect.element(dialog.getByText(/selection applies to every selected run/)).toBeVisible();
+  await dialog.getByRole('radio', { name: /Close only/ }).click();
+  await dialog.getByRole('button', { name: 'Stop runs' }).click();
+  expect(onconfirm).toHaveBeenCalledExactlyOnceWith('close');
+});
+
 it.each(['abandon', 'draft', 'close'] as const)('wraps focus around the selected %s radio', async (choice) => {
   const onconfirm = vi.fn();
   instance = mount(StopDialog, { target, props: { open: true, onconfirm } });
