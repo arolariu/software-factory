@@ -2215,7 +2215,13 @@ function scanSecrets(root, tree) {
           native
           && candidate.separator === ':'
           && !candidate.quoted
-          && /^[a-z]+(?: [a-z]+)+$/i.test(value)
+          && (
+            /^[a-z]+(?: [a-z]+)+$/i.test(value)
+            || (
+              /^[a-z ,.'()-]+$/i.test(value)
+              && (value.match(/[a-z]+/gi)?.length ?? 0) >= 6
+            )
+          )
         )
       ) {
         const shape = candidate.quoted
