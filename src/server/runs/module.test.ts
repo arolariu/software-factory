@@ -277,7 +277,7 @@ it('offers a reviewer of the same family when the account enables no other, but 
   expect(options.models.items.map(({ id, family }) => [id, family])).toEqual([['gpt-5', 'openai'], ['gpt-5-mini', 'openai']]);
   expect(options.defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
-    merger: { model: 'gpt-5' },
+    merger: { model: 'auto' },
   });
   // Only factory-managed work takes a reviewer, and GitHub refuses the cloud sessions it needs.
   const reviewed = startRun({ workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5-mini' } });
@@ -349,7 +349,7 @@ it('offers only the enabled catalog models, and saves run defaults', async () =>
   expect(catalog).toHaveBeenCalledWith(alice, 'copilot');
   expect(options.defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
-    merger: { model: 'gpt-5' },
+    merger: { model: 'auto' },
   });
   expect(await runs.port.defaults(alice)).toEqual({
     workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,

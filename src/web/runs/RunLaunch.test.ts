@@ -400,6 +400,25 @@ it('offers planner and merger models for GitHub-managed work without implementer
   }]);
 });
 
+it('sends the implementer fallback when configuring a GitHub-managed run', async () => {
+  const bodies: unknown[] = [];
+  const { onStarted } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
+      reviewer: { model: 'gpt-5' }, merger: { model: 'auto' },
+    },
+  }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'run-auto', state: 'planning' }, { status: 202 });
+  });
+  await configureButton().click();
+  await expect.element(page.getByLabelText('Merger model')).toHaveValue('auto');
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-auto'));
+  expect(bodies).toMatchObject([{ merger: { model: 'auto' } }]);
+});
+
 it('defaults to the first available work mode when defaults are absent or unavailable', async () => {
   const bodies: unknown[] = [];
   const { onStarted } = launch(runOptions({

@@ -60,7 +60,7 @@
     : workMode === 'github_managed'
       ? {
         copilotAccountId: account, workMode: 'github_managed', planner: { model: planner.id },
-        ...(merger && { merger: { model: merger.id } }),
+        ...(mergerId === 'auto' ? { merger: { model: 'auto' } } : merger && { merger: { model: merger.id } }),
       }
       : implementer && reviewer
         ? {
@@ -200,6 +200,7 @@
           <div class="field">
             <label for={`${fieldId}-merger`}>Merger model</label>
             <select id={`${fieldId}-merger`} bind:value={mergerId}>
+              {#if workMode === 'github_managed'}<option value="auto">Auto (implementer fallback)</option>{/if}
               {@render modelOptions(mergerModels)}
             </select>
           </div>

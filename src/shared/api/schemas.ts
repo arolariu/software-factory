@@ -384,7 +384,7 @@ export const ApiSchemas = {
       })),
       dailyRunsInFlight: Type.Array(object({ date: Type.String({ format: 'date' }), count })),
       models: Type.Array(object({
-        model: modelName, role: sessionRole, source: names('chosen', 'provider'),
+        model: modelName, role: sessionRole, source: names('chosen', 'provider', 'configured', 'unknown'),
         credits: nullable(credits), sessions: count, unmeasuredSessions: count,
       })),
       friction: object({

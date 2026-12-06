@@ -175,7 +175,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       defaults: implementer === undefined ? null : {
         workMode, planner: { model: plannerFor(implementer, enabled, saved) }, implementer: { model: implementer },
         reviewer: { model: reviewerFor(implementer, enabled, saved) },
-        merger: { model: mergerFor(implementer, enabled, saved) },
+        merger: { model: mergerFor(workMode === 'github_managed' ? 'auto' : implementer, enabled, saved) },
       },
       limits: { ...runLimits },
     };
@@ -195,7 +195,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       // conflict stage. Copilot's immediate pull-request work uses Auto, so its implementer/reviewer choices are left out.
       if (workMode !== 'github_managed' || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const merger = input.merger?.model ?? options.defaults?.merger?.model;
-      if (merger === undefined || !supports(options.models.items, merger)) throw new ApiFailure('INVALID_REQUEST');
+      if (merger === undefined || (merger !== 'auto' && !supports(options.models.items, merger))) throw new ApiFailure('INVALID_REQUEST');
       const planner = input.planner?.model ?? options.defaults?.planner.model;
       if (planner === undefined || !supports(options.models.items, planner)) throw new ApiFailure('INVALID_REQUEST');
       const parentIssueNumber = Number(input.workItemKey);

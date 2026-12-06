@@ -17,9 +17,9 @@ export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attention
 };
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
-export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
+export type SessionPatch = Partial<Pick<SessionRecord, 'model' | 'modelSource' | 'sessionId' | 'sessionUrl' | 'pendingTurnId' | 'providerState' | 'observedAt'
   | 'readMarker' | 'turnEndedAt' | 'active' | 'usageSource' | 'usage'>>;
-export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId'>;
+export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId' | 'modelSource'>;
 export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'
   | 'apiReviewStatus' | 'apiReviewHeadSha' | 'apiReviewProviderRef' | 'apiReviewRequestedAt' | 'apiReviewCompletedAt'
   | 'apiReviewReason' | 'apiReviewFindingCount'>>;
@@ -53,6 +53,7 @@ type PieceRow = {
 };
 type SessionRow = {
   id: string; run_id: string; piece_id: string | null; role: SessionRole; work_mode: WorkMode; model: string;
+  model_source: 'configured' | 'provider' | null;
   reasoning_effort: string | null; session_id: string | null; session_url: string | null; head_sha: string | null;
   pending_turn_id: string | null; provider_state: SessionRecord['providerState']; observed_at: number | null;
   read_marker: number | null; turn_ended_at: number | null; active: number;
@@ -117,6 +118,7 @@ const toPiece = (row: PieceRow): PieceRecord => ({
 });
 const toSession = (row: SessionRow): SessionRecord => ({
   id: row.id, runId: row.run_id, pieceId: row.piece_id, role: row.role, workMode: row.work_mode, model: row.model,
+  ...(row.model_source === null ? {} : { modelSource: row.model_source }),
   reasoningEffort: row.reasoning_effort, sessionId: row.session_id, sessionUrl: row.session_url, headSha: row.head_sha,
   pendingTurnId: row.pending_turn_id, providerState: row.provider_state, observedAt: row.observed_at,
   readMarker: row.read_marker, turnEndedAt: row.turn_ended_at, active: row.active === 1, usageSource: row.usage_source,
@@ -208,9 +210,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const activeSessionRow = db.prepare<[string, SessionRole, string | null], SessionRow>(`SELECT * FROM run_sessions
     WHERE run_id=? AND role=? AND piece_id IS ? AND active=1 ORDER BY created_at DESC,rowid DESC LIMIT 1`);
   const insertSession = db.prepare<unknown[], SessionRow>(`INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,
-    reasoning_effort,session_id,head_sha,pending_turn_id,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)
+    reasoning_effort,session_id,head_sha,pending_turn_id,model_source,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?)
     ON CONFLICT DO NOTHING RETURNING *`);
-  const writeSession = db.prepare(`UPDATE run_sessions SET model=?,session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
+  const writeSession = db.prepare(`UPDATE run_sessions SET model=?,model_source=?,session_id=?,session_url=?,pending_turn_id=?,provider_state=?,
     observed_at=?,read_marker=?,turn_ended_at=?,active=?,usage_source=?,ai_credits=?,premium_requests=?,updated_at=? WHERE id=?`);
   const roundRows = db.prepare<[string, string], RoundRow>('SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt');
   const roundRow = db.prepare<[string, string, number], RoundRow>(
@@ -316,7 +318,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (!row) return;
     const next = { ...toSession(row), ...patch };
     const usage = next.usage ?? { aiCredits: null, premiumRequests: null };
-    writeSession.run(next.model, next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
+    writeSession.run(next.model, next.modelSource ?? null, next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
       next.turnEndedAt, Number(next.active), next.usageSource, usage.aiCredits, usage.premiumRequests, now(), id);
   });
   const updateRound = db.transaction((runId: string, pieceId: string, attempt: number, patch: RoundPatch) => {
@@ -434,7 +436,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     addSession(session: NewSession): SessionRecord {
       const at = now();
       const row = insertSession.get(randomUUID(), session.runId, session.pieceId, session.role, session.workMode, session.model,
-        session.reasoningEffort, session.sessionId, session.headSha, session.pendingTurnId, at, at);
+        session.reasoningEffort, session.sessionId, session.headSha, session.pendingTurnId, session.modelSource ?? null, at, at);
       if (!row) throw new ApiFailure('PIECE_BUSY');
       return toSession(row);
     },

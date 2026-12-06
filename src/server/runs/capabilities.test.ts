@@ -123,7 +123,7 @@ it('shows factory-managed work as unavailable while GitHub refuses cloud session
     models: { availability: { available: true }, items: listed },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
-      merger: { model: 'gpt-5' },
+      merger: { model: 'auto' },
     },
     limits,
   });
@@ -277,12 +277,12 @@ it('prefers a reviewer from another family in the defaults', async () => {
   state.catalog = [gpt5Mini, gpt5, sonnet];
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'gpt-5-mini' },
-    reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'gpt-5-mini' },
+    reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'auto' },
   });
   state.catalog = [gpt5, gpt5Mini];
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
-    merger: { model: 'gpt-5' },
+    merger: { model: 'auto' },
   });
 });
 
@@ -312,7 +312,7 @@ it('uses the saved defaults while they are available', async () => {
   };
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
-    merger: { model: 'gpt-5' },
+    merger: { model: 'auto' },
   });
 });
 
@@ -342,17 +342,18 @@ it("falls back from an absent or unavailable merger to the implementer without c
   };
   expect(await defaults()).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'claude-sonnet-4' },
-    reviewer: { model: 'gpt-5-mini' }, merger: { model: 'claude-sonnet-4' },
+    reviewer: { model: 'gpt-5-mini' }, merger: { model: 'auto' },
   });
-  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('claude-sonnet-4');
+  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('auto');
   state.defaults = { ...state.defaults, mergerModel: 'gemini-2.5-pro' };
   expect(await defaults()).toMatchObject({
     planner: { model: 'gpt-5-mini' }, implementer: { model: 'claude-sonnet-4' },
-    reviewer: { model: 'gpt-5-mini' }, merger: { model: 'claude-sonnet-4' },
+    reviewer: { model: 'gpt-5-mini' }, merger: { model: 'auto' },
   });
-  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('claude-sonnet-4');
+  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('auto');
   state.defaults = { ...state.defaults, mergerModel: 'retired-model' };
-  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('claude-sonnet-4');
+  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('auto');
+  expect((await capabilities.admit(requester, 'conn', start({ merger: { model: 'auto' } }))).merger.model).toBe('auto');
 });
 
 it('caches the probe for 60 seconds', async () => {
@@ -381,7 +382,7 @@ it('admits a run bound to the connection, the requester and the issue', async ()
     title: 'Fix pagination on large imports', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
     customInstructions: null,
     planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
-    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'auto', reasoningEffort: null },
   });
   expect(state.calls).toContain('issue:42');
 });

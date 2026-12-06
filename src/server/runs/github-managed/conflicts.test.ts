@@ -15,7 +15,7 @@ const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 const unused = () => Promise.reject(new Error('Unused by the conflict stage.'));
 
-function fixture(conflictResolution: boolean, mergerModel: string | null = 'gpt-5') {
+function fixture(conflictResolution: boolean, mergerModel: string | null = 'gpt-5', implementerModel = 'gpt-5') {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys = ON');
@@ -26,7 +26,8 @@ function fixture(conflictResolution: boolean, mergerModel: string | null = 'gpt-
   const ports = createFakePorts();
   ports.state.now = () => clock.now;
   const run = seedRun(db, store, {
-    workMode: 'github_managed', merger: { model: mergerModel ?? 'gpt-5', reasoningEffort: null },
+    workMode: 'github_managed', implementer: { model: implementerModel, reasoningEffort: null },
+    merger: { model: mergerModel ?? implementerModel, reasoningEffort: null },
   });
   if (mergerModel === null) db.prepare('UPDATE runs SET merger_model = NULL WHERE id = ?').run(run.id);
   const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
@@ -136,14 +137,15 @@ it('automatically enters the resolving stage for a conflicted pull request', asy
 it.each([
   ['configured', 'claude-sonnet-4', 'claude-sonnet-4'],
   ['historical', null, 'gpt-5'],
+  ['auto fallback', 'auto', 'auto'],
 ] as const)('records the %s merger on the resolver request', async (_label, merger, expected) => {
-  const { store, run, ports, pull, ctx } = fixture(true, merger);
+  const { store, run, ports, pull, ctx } = fixture(true, merger, merger === 'auto' ? 'auto' : 'gpt-5');
   Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
 
   await githubConflicts(ctx());
 
   expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({
-    model: expected, headSha: pull.headSha,
+    model: expected, modelSource: 'configured', headSha: pull.headSha,
     pendingTurnId: `mention:resolve-conflicts:${pull.number}:1:base-main:${pull.headSha}`,
   });
   expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
@@ -162,7 +164,21 @@ it('records provider-reported resolver model and usage after reservation', async
   await githubConflicts(ctx());
 
   expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({
-    model: 'gpt-5', usageSource: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: null },
+    model: 'gpt-5', modelSource: 'provider', usageSource: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: null },
+  });
+});
+
+it('keeps the configured merger when the resolver task reports usage but no model', async () => {
+  const world = fixture(true, 'claude-sonnet-4');
+  const { taskId } = await beginResolver(world);
+  const { clock, store, run, ports, ctx } = world;
+  const task = ports.state.tasks.find(({ id }) => id === taskId)!;
+  task.model = null;
+  task.usage = { aiCredits: 1.5, premiumRequests: null };
+  clock.now += 1_000;
+  await githubConflicts(ctx());
+  expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({
+    model: 'claude-sonnet-4', modelSource: 'configured', usage: { aiCredits: 1.5, premiumRequests: null },
   });
 });
 

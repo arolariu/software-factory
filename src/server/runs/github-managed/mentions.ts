@@ -44,6 +44,7 @@ export function reserve(ctx: PhaseContext,
     if (active) retire(ctx, active);
     return store.addSession({
       runId: run.id, workMode: 'github_managed', sessionId: null, reasoningEffort: null, pendingTurnId: subject, ...session,
+      ...(session.role === 'resolver' && { modelSource: 'configured' as const }),
     });
   });
 }

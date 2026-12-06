@@ -63,6 +63,7 @@ export interface PieceRecord {
 // first saw that turn end. Both belong to the pending turn and are cleared when the session is sent a new one.
 export interface SessionRecord {
   id: string; runId: string; pieceId: string | null; role: SessionRole; workMode: WorkMode; model: string;
+  modelSource?: 'configured' | 'provider';
   reasoningEffort: string | null; sessionId: string | null; sessionUrl: string | null; headSha: string | null;
   pendingTurnId: string | null; providerState: AgentTaskState | null; observedAt: number | null; readMarker: number | null;
   turnEndedAt: number | null; active: boolean; usageSource: 'tasks_api' | 'sdk' | null; usage: SessionUsage | null;
