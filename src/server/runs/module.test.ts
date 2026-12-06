@@ -12,6 +12,7 @@ import { pollMs } from './engine.js';
 import { createFakePorts, seedRun } from './fake-ports.js';
 import { marker } from './instructions.js';
 import { createRuns } from './module.js';
+import type { PassPromptEnhancer } from './prompt-enhancement.js';
 import { RunAccessLost, type Plan } from './types.js';
 
 const databases: SQLite.Database[] = [];
@@ -51,7 +52,8 @@ function problem(read: () => unknown): string | undefined {
 
 // The runs module over a real store and the fake GitHub, agent tasks and sessions of alice's org/repo (#42 is open). Without
 // the access seam it opens ports with the identity's grants, of which this one has no Copilot account.
-function fixture(settings: TeamRunSettings = offered, seams: { access?: false; catalog?: false } = {}) {
+function fixture(settings: TeamRunSettings = offered,
+  seams: { access?: false; catalog?: false; enhancePassPrompt?: PassPromptEnhancer } = {}) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -90,6 +92,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
     now: () => clock.now,
     ...(seams.catalog !== false && { catalog }),
     ...(seams.access !== false && { access }),
+    ...(seams.enhancePassPrompt && { enhancePassPrompt: seams.enhancePassPrompt }),
   });
   return { db, clock, ports, state, catalog, access, runs };
 }
@@ -472,6 +475,50 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   openSpy.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2))
     .mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
   await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'GRANT_REAUTH_REQUIRED' });
+});
+
+it('enhances merge-stage instructions transiently for the owner and an open GitHub pull request', async () => {
+  const enhancePassPrompt = vi.fn<PassPromptEnhancer>(async () => ({
+    prompt: '## Goal\nFix stale findings.\n\n## Tasks\n- Inspect the current pull request.',
+  }));
+  const world = fixture(offered, { enhancePassPrompt });
+  const { runs, db, ports, clock } = world;
+  const store = createRunStore(db, () => clock.now);
+  const runId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42, title: 'Enhance prompt',
+    issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: {} });
+  const pull = ports.state.pulls[0]!;
+  store.setPull(runId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  const sessionsBefore = store.sessions(runId).length;
+
+  await expect(runs.port.enhancePassPrompt!(alice, runId, { prompt: 'Fix stale findings' }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(enhancePassPrompt).not.toHaveBeenCalled();
+
+  store.transition(runId, ['planning'], 'ready_for_review');
+  const activityBefore = store.activity(runId, 100).length;
+  const result = await runs.port.enhancePassPrompt!(alice, runId, { prompt: 'Fix stale findings' });
+  expect(result).toEqual({ prompt: expect.stringContaining('## Goal') });
+  expect(enhancePassPrompt).toHaveBeenCalledExactlyOnceWith(
+    alice, 'copilot', { prompt: 'Fix stale findings' }, undefined,
+  );
+  expect(store.sessions(runId)).toHaveLength(sessionsBefore);
+  expect(store.activity(runId, 100)).toHaveLength(activityBefore);
+  expect(store.run(runId)?.state).toBe('ready_for_review');
+  expect(createRunEffects(db).unsettled(runId)).toEqual([]);
+
+  await expect(runs.port.enhancePassPrompt!({ id: 'bob' }, runId, { prompt: 'x' }))
+    .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  pull.state = 'closed';
+  await expect(runs.port.enhancePassPrompt!(alice, runId, { prompt: 'x' }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
 });
 
 it('covers live pull caching, eviction, statuses, access failures, refresh on terminal runs, uncertain merge, connections, and cost hydration', async () => {

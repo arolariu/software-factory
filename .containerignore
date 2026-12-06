@@ -229,6 +229,8 @@ src/server/runs/**
 !src/server/runs/access.test.ts
 !src/server/runs/module.ts
 !src/server/runs/module.test.ts
+!src/server/runs/prompt-enhancement.ts
+!src/server/runs/prompt-enhancement.test.ts
 !src/server/runs/github/
 src/server/runs/github/**
 !src/server/runs/github/rest.ts

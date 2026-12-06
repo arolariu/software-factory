@@ -13,6 +13,7 @@ import { createRunEngine } from './engine.js';
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createRunReads } from './reads.js';
+import { createPassPromptEnhancer, type PassPromptEnhancer } from './prompt-enhancement.js';
 import { isTerminal } from './states.js';
 import { RunAccessLost, type AccessLostCode } from './types.js';
 
@@ -30,6 +31,7 @@ export function createRuns(deps: {
     copilotAccounts(requester: Requester): ApiDto<'copilotAccounts'>;
     connections?(requester: Requester): ApiDto<'connections'>;
   };
+  enhancePassPrompt?: PassPromptEnhancer;
   // Copilot's catalog, whose models are null while it can't list them.
   catalog?: (requester: Requester, accountId: string) => Promise<Pick<ApiDto<'copilotCatalog'>, 'models'>>;
   access?: RunAccessService; now?: () => number;
@@ -61,6 +63,9 @@ export function createRuns(deps: {
   const engine = createRunEngine({
     store, effects, access, requestKey, now,
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
+  });
+  const enhancePassPrompt = deps.enhancePassPrompt ?? createPassPromptEnhancer({
+    readCopilotToken: identity.readCopilotToken,
   });
 
   const maxLiveFiles = 100;
@@ -216,6 +221,16 @@ export function createRuns(deps: {
       };
       cacheSet(livePullCache, cacheKey, { at: now(), value });
       return value;
+    },
+    async enhancePassPrompt(requester, runId, input, signal) {
+      const run = visibleRun(requester, runId);
+      if (run.workMode !== 'github_managed' || run.state !== 'ready_for_review' || run.pull === null) {
+        throw new ApiFailure('ACTION_UNAVAILABLE');
+      }
+      const github = await openForLivePull(run);
+      const pull = await github.pull(run.pull.number);
+      if (pull === null || pull.state !== 'open') throw new ApiFailure('ACTION_UNAVAILABLE');
+      return enhancePassPrompt(requester, run.copilotAccountId, input, signal);
     },
     async refresh(requester, runId) {
       const run = visibleRun(requester, runId);

@@ -471,6 +471,12 @@ export const ApiSchemas = {
     }),
     object({ requestId: id, action: Type.Literal('skip_piece'), pieceId: id }),
   ]),
+  enhancePassPrompt: object({
+    prompt: Type.String({ minLength: 1, maxLength: 4000 }),
+  }),
+  enhancedPassPrompt: object({
+    prompt: Type.String({ minLength: 1, maxLength: 4000 }),
+  }),
   mergeRun: object({ requestId: id, method: Type.Enum(['squash', 'merge', 'rebase']), expectedHeadSha: nonempty }),
   runPull: object({
     pull: nullable(object({

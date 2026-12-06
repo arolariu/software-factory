@@ -651,6 +651,38 @@ it('serves run refresh, live PR details, and merge routes with auth and CSRF', a
   expect(stale.json()).toMatchObject({ code: 'PULL_HEAD_CHANGED' });
 });
 
+it('serves bounded run prompt enhancement with auth, CSRF, and stable failures', async () => {
+  const enhancePassPrompt = vi.fn(async () => ({ prompt: '## Goal\nFix stale findings.' }));
+  const app = await server({ ...fixtures(), runs: { ...runFixtures(), enhancePassPrompt } });
+  const url = '/api/runs/run%3A1/additional-pass/enhance';
+  const input = { prompt: 'Fix stale findings' };
+
+  expect((await app.inject({ method: 'POST', url, payload: input })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url, headers, payload: { prompt: '' } })).statusCode).toBe(400);
+  expect((await app.inject({ method: 'POST', url, headers, payload: { prompt: 'x'.repeat(4_001) } })).statusCode).toBe(400);
+  expect(enhancePassPrompt).not.toHaveBeenCalled();
+
+  const enhanced = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(enhanced.statusCode).toBe(200);
+  expect(enhanced.headers['cache-control']).toBe('no-store');
+  expect(enhanced.json()).toEqual({ prompt: '## Goal\nFix stale findings.' });
+  expect(enhancePassPrompt).toHaveBeenCalledExactlyOnceWith(
+    requester, 'run:1', input, expect.any(AbortSignal),
+  );
+
+  enhancePassPrompt.mockRejectedValueOnce(new ApiFailure('DRAFT_TIMEOUT'));
+  const failed = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(failed.statusCode).toBe(504);
+  expect(failed.json()).toMatchObject({ code: 'DRAFT_TIMEOUT' });
+  expect(failed.json()).not.toHaveProperty('prompt');
+
+  enhancePassPrompt.mockResolvedValueOnce({ prompt: 'x'.repeat(4_001) });
+  const invalidResponse = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(invalidResponse.statusCode).toBe(500);
+  expect(invalidResponse.json()).toMatchObject({ code: 'INTERNAL_ERROR' });
+});
+
 it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201 response', async () => {
   const f = fixtures();
   const created = {

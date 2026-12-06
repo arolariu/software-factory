@@ -65,6 +65,9 @@ export interface PortalModules {
     detail: Read<'runDetail', [string]>;
     pull?: Read<'runPull', [string]>;
     refresh?: Read<'runDetail', [string]>;
+    enhancePassPrompt?: (
+      requester: Requester, runId: string, input: ApiDto<'enhancePassPrompt'>, signal?: AbortSignal,
+    ) => Result<ApiDto<'enhancedPassPrompt'>>;
     merge?: (requester: Requester, runId: string, input: ApiDto<'mergeRun'>) =>
       Result<{ statusCode: 200 | 202; detail: ApiDto<'runDetail'> }>;
     decide: Read<'operationAccepted', [string, ApiDto<'planDecision'>]>;
