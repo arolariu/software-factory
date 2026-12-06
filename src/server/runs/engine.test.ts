@@ -1135,6 +1135,124 @@ it('deduplicates safe worker failure notes and supports immediate refreshRun', a
   expect(log).toHaveBeenCalledTimes(2);
 });
 
+it('ends an evidence-held run if the parent issue is deleted', async () => {
+  const { store, ports, engine, run } = fixture();
+  store.transition(run.id, ['planning'], 'needs_attention', { attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  ports.state.issues = [];
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
+});
+
+it('rechecks a ready piece when a frontend label is added and removed', async () => {
+  const { store, ports, engine, run } = fixture();
+  work(store, run.id, ['ready', 'ready']);
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043',
+    url: 'https://github.com/org/repo/issues/43', labels: ['ux'] });
+  const { pullNumber } = ports.copilot.openPull({ closes: 43, files: { 'src/server/example.ts': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43',
+    prNumber: pullNumber, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  ports.state.issues[1]!.labels = [];
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+});
+
+it('rechecks a ready piece when a UI file is added and removed', async () => {
+  const { store, ports, engine, run } = fixture();
+  work(store, run.id, ['ready', 'ready']);
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043',
+    url: 'https://github.com/org/repo/issues/43', labels: [] });
+  const { pullNumber } = ports.copilot.openPull({ closes: 43, files: { 'src/server/example.ts': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43',
+    prNumber: pullNumber, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+  pull.files.push({ path: 'src/web/View.svelte', previousPath: null });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.files = pull.files.filter(({ path }) => path !== 'src/web/View.svelte');
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+});
+
+it('blocks merge on a newly added frontend label and automatically rechecks corrected evidence', async () => {
+  const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  ports.state.issues[0]!.labels = ['UI'];
+
+  await expect(engine.mergeRun('alice', run.id, { requestId: 'missing', method: 'squash', expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  expect(pull.draft).toBe(true);
+  expect(ports.calls).not.toContain('github.mergePull');
+
+  store.schedule(run.id, clock.now + pollMs.parked);
+  clock.now += pollMs.parked - 1;
+  await engine.runNext();
+  expect(store.run(run.id)?.attentionCode).toBe('VISUAL_EVIDENCE_INVALID');
+  clock.now += 1;
+  await engine.runNext();
+  expect(store.run(run.id)?.attentionCode).toBe('VISUAL_EVIDENCE_INVALID');
+  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + pollMs.parked);
+
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  clock.now += pollMs.parked;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+});
+
+it('rechecks an externally merged frontend pull before completing the run', async () => {
+  const { db, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  ports.state.issues[0]!.labels = ['frontend'];
+  Object.assign(pull, { state: 'closed', merged: true });
+
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('completed');
+});
+
+it('holds an owner merge of an externally merged pull until visual evidence is corrected', async () => {
+  const { db, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  ports.state.issues[0]!.labels = ['frontend'];
+  Object.assign(pull, { state: 'closed', merged: true });
+
+  await expect(engine.mergeRun('alice', run.id, { requestId: 'external', method: 'squash', expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('completed');
+});
+
 it('merges a ready_for_review pull request through the ledger, guards stale sha, retries refusals, and reconciles uncertain merges', async () => {
   const { db, clock, store, effects, ports, engine, run: factory } = fixture({ githubWatch });
   store.transition(factory.id, ['planning'], 'stopped');

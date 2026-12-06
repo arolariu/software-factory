@@ -51,7 +51,7 @@ export function runActions(input: {
   const latestRevision = Math.max(0, ...revisions.map(({ revision }) => revision));
   const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
   const conflictRecheck = run.attentionCode?.startsWith('CONFLICT_') === true ||
-    (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null);
+    (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null) || run.attentionCode === 'VISUAL_EVIDENCE_INVALID';
   const conflictRetry = run.attentionCode?.startsWith('CONFLICT_') === true;
   return {
     approve: availability(ended, awaiting),

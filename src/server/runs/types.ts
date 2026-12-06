@@ -112,13 +112,13 @@ export interface ConflictAttemptRecord {
 }
 
 export interface IssueRef { number: number; id: string; url: string }
-export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[] }
+export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[]; labels?: string[] }
 export type MergeMethod = 'squash' | 'merge' | 'rebase';
 export interface PullInfo {
   number: number; url: string; headSha: string; headRef: string; headRepoId: string; baseRef: string;
   state: 'open' | 'closed'; merged: boolean; draft: boolean; authorLogin: string | null;
   baseSha?: string; mergeCommitSha?: string | null;
-  title?: string; mergeable?: boolean | null; mergeableState?: string | null;
+  title?: string; body?: string; labels?: string[]; mergeable?: boolean | null; mergeableState?: string | null;
   additions?: number | null; deletions?: number | null; changedFiles?: number | null;
 }
 export interface PullFile { path: string; previousPath: string | null }

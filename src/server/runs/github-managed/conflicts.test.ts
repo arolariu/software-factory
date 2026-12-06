@@ -10,6 +10,7 @@ import { runLimits } from '../types.js';
 import { reconcileDelayMs } from '../effects-runner.js';
 import { enterConflictStage, githubConflicts } from './conflicts.js';
 import { githubWatch } from './pull.js';
+import { visualEvidenceProblem } from '../pull-checks.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -41,7 +42,7 @@ function fixture(conflictResolution: boolean, mergerModel: string | null = 'gpt-
     run: store.run(run.id)!, ports, store, effects: runner, workMode, now: () => clock.now,
     newId: () => 'unused', signal: undefined,
   });
-  return { clock, store, effects, runner, run, ports, pull, ctx };
+  return { db, clock, store, effects, runner, run, ports, pull, ctx };
 }
 
 async function beginResolver(world: ReturnType<typeof fixture>): Promise<{ taskId: string; originalHead: string }> {
@@ -80,6 +81,113 @@ it('skips a clean pull request and reaches merge without changing its head', asy
   });
   expect(store.activity(run.id, 10).map(({ label }) => label))
     .toContain('Conflict resolution skipped: no merge conflicts');
+});
+
+it.each([false, true])('applies the screenshot count at readiness (frontend: %s)', async (frontend) => {
+  const entries = [
+    '![Before: previous screen](https://example.test/before.png)',
+    '![After: updated screen](https://example.test/after.png)',
+    '![After: narrow viewport](https://example.test/narrow.png)',
+  ];
+  for (const count of [0, 1, 2, 3]) {
+    const { ports, pull, store, run, ctx } = fixture(true);
+    ports.state.issues[0]!.labels = frontend ? ['frontend'] : [];
+    pull.body = ['## Before and after', ...entries.slice(0, count)].join('\n');
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe(frontend && count < 2 ? 'needs_attention' : 'ready_for_review');
+    expect(JSON.stringify(store.activity(run.id, 100))).not.toContain('example.test');
+    expect(JSON.stringify(store.run(run.id))).not.toContain('example.test');
+  }
+});
+
+  it('reclassifies live labels and UI files and validates real before and after images', async () => {
+    const { ports, pull, ctx } = fixture(true);
+    const issue = ports.state.issues[0]!;
+    const screenshots = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+      '![After: new view](https://example.test/new.png)';
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    issue.labels = [' FRONTEND '];
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.body = '## Before and after\n![Before: old view](BEFORE_SCREENSHOT_URL)\n![After: new view](AFTER_SCREENSHOT_URL)';
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('replaced');
+    pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)';
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('at least 2');
+    pull.body = screenshots;
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    issue.labels = [];
+    pull.body = '';
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.files.push({ path: 'src/web/View.svelte', previousPath: null });
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.body = screenshots;
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.files = [{ path: 'src/App.js', previousPath: null }];
+    pull.body = '';
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.files = [{ path: 'assets/logo.svg', previousPath: null }];
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.files = [{ path: 'src/client/navigation.ts', previousPath: null }];
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.files = [{ path: 'src/server/templates/invoice.html', previousPath: null },
+      { path: 'fixtures/processing.svg', previousPath: null }, { path: 'templates/invoice.html', previousPath: null },
+      { path: 'test-data/diagram.svg', previousPath: null }];
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.files = [{ path: 'src/server/views/dashboard.html', previousPath: null }];
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.complete = false;
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('changed files');
+    pull.body = screenshots;
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.body = '';
+    pull.files = Array.from({ length: 3_000 }, (_, i) => ({ path: `src/server/file-${i}.ts`, previousPath: null }));
+    pull.changedFiles = 3_000;
+    expect(await visualEvidenceProblem(ctx(), pull)).toBeNull();
+    pull.files[0] = { path: 'src/server/views/dashboard.html', previousPath: null };
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('## Before and after');
+    pull.files[0] = pull.files[1]!;
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('changed files');
+    pull.changedFiles = 3_001;
+    expect(await visualEvidenceProblem(ctx(), pull)).toContain('changed files');
+  });
+
+  it('holds a frontend pull at the readiness boundary and allows evidence to be corrected', async () => {
+    const { ports, store, run, pull, ctx } = fixture(true);
+    ports.state.issues[0]!.labels = ['ux'];
+    await githubConflicts(ctx());
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+    expect(pull.draft).toBe(true);
+    pull.body = '## Before and after\n![Before: previous screen](https://example.test/before.png)\n' +
+      '![After: updated screen](https://example.test/after.png)';
+    store.resetConflictStage(run.id, pull.headSha, false);
+    store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+  });
+
+it('keeps provider evidence text out of run records and activity during validation', async () => {
+  const { db, ports, pull, ctx, store, run } = fixture(true);
+  ports.state.issues[0]!.labels = ['frontend'];
+  const markers = ['synthetic-caption-marker', 'synthetic-image-marker', 'synthetic-prompt-marker',
+    'synthetic-transcript-marker'];
+  pull.body = `## Before and after\n![Before: ${markers[0]}](https://example.test/${markers[1]}.png)\n` +
+    `${markers[2]} ${markers[3]}`;
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('needs_attention');
+  pull.body += '\n![After: updated view](https://example.test/after.png)';
+  store.resetConflictStage(run.id, pull.headSha, false);
+  store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+
+  const tables = db.prepare<[], { name: string }>(
+    "SELECT name FROM sqlite_schema WHERE type='table' AND (name='runs' OR name LIKE 'run\\_%' ESCAPE '\\')",
+  ).all();
+  const persisted = JSON.stringify(tables.map(({ name }) => db.prepare(`SELECT * FROM "${name}"`).all()));
+  const activity = JSON.stringify(store.activity(run.id, 100));
+  for (const marker of markers) {
+    expect(persisted).not.toContain(marker);
+    expect(activity).not.toContain(marker);
+  }
 });
 
 it('skips clean pull requests without repair on a different target', async () => {

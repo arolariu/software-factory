@@ -351,6 +351,37 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
   await expect.element(page.getByText('Issue details could not be loaded.')).toBeVisible();
 });
 
+it('keeps a frontend work item draft and explains missing visual evidence', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url === '/api/connections/c1/issues' && init?.method === 'POST') {
+      return Response.json({
+        type: 'about:blank', title: 'Frontend visual evidence is invalid', status: 422,
+        code: 'VISUAL_EVIDENCE_INVALID', requestId: 'req',
+        fields: [{ field: 'body', code: 'MISSING_AFTER' }],
+      }, { status: 422 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Add a settings panel');
+  const body = '## Before and after\n![Before: previous settings page](BEFORE_SCREENSHOT_URL)';
+  await page.getByLabelText('Description (Markdown)').fill(body);
+  await page.getByLabelText('Labels (optional, comma-separated)').fill('ui');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'The Before and after section needs a labeled After screenshot capture.',
+  );
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add a settings panel');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue(body);
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('ui');
+});
+
 it('creates a new GitHub work item inline and surfaces creation errors', async () => {
   let failCreate = true;
   const secondRepo = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/payments' };

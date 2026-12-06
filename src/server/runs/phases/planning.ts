@@ -50,7 +50,8 @@ async function initialPrompt(ctx: PhaseContext): Promise<string> {
   const issue = await github.issue(run.parentIssueNumber);
   if (!issue) throw new ApiFailure('NOT_FOUND');
   const prompt = plannerPrompt({
-    repository: `${run.repoOwner}/${run.repoName}`, issue: { number: issue.number, title: issue.title, body: issue.body },
+    repository: `${run.repoOwner}/${run.repoName}`,
+    issue: { number: issue.number, title: issue.title, body: issue.body, ...(issue.labels && { labels: issue.labels }) },
     requesterComments: await github.requesterComments(run.parentIssueNumber, run.requesterLogin),
     customInstructions: run.customInstructions,
   });

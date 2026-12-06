@@ -8,6 +8,9 @@ import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../runs/instructions.js';
 import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from './copilot-runtime.js';
+import {
+  classifyFrontendWorkItem, validateVisualEvidence, type VisualEvidenceProblem,
+} from './visual-evidence-policy.js';
 
 export interface DraftContext {
   repoName: string;
@@ -68,6 +71,9 @@ export function buildDraftPrompt({ repoName, recentIssues, availableLabels = [],
   const labelRule = availableLabels.length > 0
     ? '- `labels`: 0 to 5 labels chosen ONLY from the repository\'s available labels listed in repository-context (preserving exact spelling), plus any relevant owner-provided `currentLabels`.'
     : '- `labels`: return an empty array `[]` unless `currentLabels` already contains owner-provided labels (keep only those exact owner-provided labels; do not invent new label names).';
+  const frontendInput = classifyFrontendWorkItem({
+    labels: input.labels ?? [], title: input.title, body: input.body, prompt: input.prompt,
+  }).isFrontendRelated;
 
   return [
     actionLine,
@@ -82,6 +88,13 @@ export function buildDraftPrompt({ repoName, recentIssues, availableLabels = [],
     '  - `## Requirements` — concrete, testable bullet points covering behavior, data/API contracts, and edge cases.',
     '  - `## Acceptance criteria` — `- [ ]` verifiable checklist items an implementer and reviewer can validate.',
     '  - `## Notes for Copilot` — concise architectural guardrails, test expectations, or rollout considerations.',
+    frontendInput
+      ? '- This is frontend-related. `body` MUST include `## Before and after` with two labeled Markdown image placeholders: ' +
+        '`![Before: describe the prior or absent UI state](BEFORE_SCREENSHOT_URL)` and ' +
+        '`![After: describe the expected implemented UI state](AFTER_SCREENSHOT_URL)`, plus concrete capture instructions.'
+      : '- If the work affects UI/UX behavior or uses a `frontend`, `ui`, `ux`, or `accessibility` label, `body` MUST include ' +
+        '`## Before and after` with labeled BEFORE_SCREENSHOT_URL and AFTER_SCREENSHOT_URL placeholders and concrete capture instructions. ' +
+        'Otherwise omit that section.',
     '- Preserve every concrete detail, file path, requirement, and constraint from the owner input; expand ambiguity into actionable criteria without inventing unrelated features.',
     labelRule,
     `Reply ONLY with a single ${fence}json code block matching this exact JSON shape (no surrounding prose):`,
@@ -89,10 +102,14 @@ export function buildDraftPrompt({ repoName, recentIssues, availableLabels = [],
   ].join('\n\n');
 }
 
-const correctionPrompt = [
+const baseCorrectionPrompt = [
   'Your previous reply was not valid JSON matching the required schema.',
   `Reply ONLY with one ${fence}json code block containing {"title": string (1..256 chars), "body": string (1..20000 chars), "labels": string[] (0..10 items, each 1..50 chars)}.`,
 ].join('\n');
+const visualCorrectionPrompt = [
+  'Frontend-related work items MUST include `## Before and after` with exactly labeled Before and After image placeholders,',
+  'descriptive alt text, and one capture instruction for each. Use BEFORE_SCREENSHOT_URL for Before and AFTER_SCREENSHOT_URL for After.',
+].join(' ');
 
 function extractJsonCandidate(reply: string): string {
   const jsonOpening = [...reply.matchAll(jsonFenceOpen)].at(-1);
@@ -121,7 +138,8 @@ export type DraftResponseProblem =
   | 'UNKNOWN_LABEL';
 export type DraftResponseResult =
   | { ok: true; draft: ApiDto<'draftedIssue'> }
-  | { ok: false; problem: DraftResponseProblem };
+  | { ok: false; problem: DraftResponseProblem }
+  | { ok: false; problem: 'VISUAL_EVIDENCE_INVALID'; problems: VisualEvidenceProblem[] };
 
 export interface DraftFailureDiagnostics {
   phase?: string;
@@ -195,6 +213,7 @@ async function deadline<T>(pending: Promise<T>, timeoutMs: number): Promise<T> {
 export function parseDraftResponse(
   reply: string,
   allowedLabels?: readonly string[],
+  requireVisualEvidence = false,
 ): DraftResponseResult {
   if (!reply.trim()) return { ok: false, problem: 'EMPTY_RESPONSE' };
   const candidate = extractJsonCandidate(reply);
@@ -246,7 +265,26 @@ export function parseDraftResponse(
     if (labels.length >= 10) break;
   }
   if (!Value.Check(rawDraftSchema, { title, body, labels })) return { ok: false, problem: 'INVALID_TYPE' };
+  const problems = visualEvidenceProblems({ title: rawTitle, body: rawBody, labels }, requireVisualEvidence);
+  if (problems.length > 0) return { ok: false, problem: 'VISUAL_EVIDENCE_INVALID', problems };
   return { ok: true, draft: { title, body, labels } };
+}
+
+export function visualEvidenceProblems(
+  draft: { title: string; body: string; labels: readonly string[] },
+  requireVisualEvidence = false,
+): VisualEvidenceProblem[] {
+  const frontend = requireVisualEvidence || classifyFrontendWorkItem(draft).isFrontendRelated;
+  return frontend ? validateVisualEvidence(draft.body, 'draft').problems : [];
+}
+
+function visualFailure(problems: readonly VisualEvidenceProblem[]): ApiFailure {
+  const first = problems[0];
+  return new ApiFailure(
+    'VISUAL_EVIDENCE_INVALID',
+    undefined,
+    first ? [{ field: 'body', code: first.code }] : [],
+  );
 }
 
 export async function draftWorkItemWithClient(client: OfflineDraftClient, context: DraftContext,
@@ -254,6 +292,12 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
   const now = options.now ?? Date.now;
   const deadlineAt = options.deadlineAt ?? now() + draftTimeoutMs;
   const allowedLabels = [...(context.availableLabels ?? []), ...(context.input.labels ?? [])];
+  const frontendInput = classifyFrontendWorkItem({
+    labels: context.input.labels ?? [],
+    title: context.input.title,
+    body: context.input.body,
+    prompt: context.input.prompt,
+  }).isFrontendRelated;
   let session: OfflineDraftSession | undefined;
   let phase = 'auth';
   let attempts = 0;
@@ -281,14 +325,16 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
         checkDraftDeadline(deadlineAt, now);
         response = reply?.data?.content ?? '';
         phase = 'validate';
-        const parsed = parseDraftResponse(response, allowedLabels);
+        const parsed = parseDraftResponse(response, allowedLabels, frontendInput);
         if (parsed.ok) return parsed.draft;
         if (correctionUsed) {
+          if (parsed.problem === 'VISUAL_EVIDENCE_INVALID') throw visualFailure(parsed.problems);
           throw new DraftResponseError(parsed.problem, { phase, attempts, response });
         }
         correctionUsed = true;
-        prompt = correctionPrompt;
+        prompt = `${baseCorrectionPrompt}\n\n${visualCorrectionPrompt}`;
       } catch (error) {
+        if (error instanceof ApiFailure && error.code === 'VISUAL_EVIDENCE_INVALID') throw error;
         if (error instanceof DraftResponseError || error instanceof DraftExecutionError) throw error;
         const category = classifyDraftFailure(error);
         if (shouldRetryDraftFailure(category) && category === 'network'
@@ -310,6 +356,7 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
     }
     throw new DraftExecutionError('unknown');
   } catch (error) {
+    if (error instanceof ApiFailure && error.code === 'VISUAL_EVIDENCE_INVALID') throw error;
     if (error instanceof DraftResponseError) throw error;
     if (error instanceof DraftExecutionError) {
       const failedResponse = error.diagnostics.response ?? response;
@@ -379,7 +426,16 @@ export function createWorkItemDrafter(deps: {
     active += 1;
     try {
       const token = await deps.readCopilotToken(accountId, requester);
-      return await runDraft(token, context);
+      const draft = await runDraft(token, context);
+      const frontendInput = classifyFrontendWorkItem({
+        labels: context.input.labels ?? [],
+        title: context.input.title,
+        body: context.input.body,
+        prompt: context.input.prompt,
+      });
+      const problems = visualEvidenceProblems(draft, frontendInput.isFrontendRelated);
+      if (problems.length > 0) throw visualFailure(problems);
+      return draft;
     } catch (error) {
       throw draftExecutionError(error);
     } finally {

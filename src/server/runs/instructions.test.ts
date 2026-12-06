@@ -138,6 +138,59 @@ it('revises the plan from fenced feedback, adding the previous plan for a new pl
   expect(parsePlan(fenced('previous-plan', restarted))).toEqual({ ok: true, plan });
 });
 
+it('plans visual evidence only for relevant frontend pieces in both planner modes and retries', () => {
+  const prompts = [
+    planner({}), plannerCorrectionPrompt('PLAN_CYCLE'),
+    plannerRevisionPrompt({ feedback: 'Revise.', previous: plan }),
+    plannerAssignment({ issueNumber: 42 }), replanMention({ issueNumber: 42 }),
+    planFixMention({ issueNumber: 42, problem: 'PLAN_CYCLE' }), reviseMention({ issueNumber: 42, feedback: 'Revise.' }),
+  ];
+  for (const prompt of prompts) {
+    for (const part of ['frontend-related work', 'labels frontend, ui, ux, or accessibility', 'UI/UX behavior changes',
+      'capture, attachment, and pull-request evidence',
+      'relevant UI piece', 'acceptance checks', 'do not copy screenshots', 'backend-only pieces', 'separate piece is not required']) {
+      expect(prompt).toContain(part);
+    }
+  }
+});
+
+it('instructs implementers and piece issues to capture and attach frontend evidence without requiring it for backend pieces', () => {
+  const input = { piece, issueNumber: 57, parentNumber: 42, planSummary: plan.summary };
+  const prompts = [
+    implementerInstructions({ ...input, workMode: 'factory_managed' }),
+    implementerInstructions({ ...input, workMode: 'github_managed' }),
+    implementMention({ issueNumber: 42, piece }),
+    fixMention({ issueNumber: 42, piece, path: reviewPath(42, 'p2', 1), findings: [], failingChecks: [] }),
+    pieceIssueBody({ piece, parentNumber: 42, marker: marker('run-1', 'issue:p2') }),
+  ];
+  for (const prompt of prompts) {
+    for (const part of ['For a frontend-related piece', 'labels frontend, ui, ux, or accessibility',
+      'UI/UX behavior changes', 'prior or absent UI state before editing', 'from the base branch',
+      'existing UI checks', 'same viewport and interaction state', 'Attach real images', 'existing attachment mechanism',
+      'Replace any placeholders', 'pull-request description', '## Before and after', 'Before or After',
+      'descriptive alt text or captions', 'do not mark it ready', 'backend-only pieces']) {
+      expect(prompt.toLowerCase()).toContain(part.toLowerCase());
+    }
+  }
+});
+
+it('asks both reviewers to check real, labeled frontend evidence and request changes for defects', () => {
+  const prompts = [
+    reviewerPrompt({ piece, planSummary: plan.summary, pullNumber: 77, headSha: head }),
+    reviewMention({ issueNumber: 42, piece, path: reviewPath(42, 'p2', 1) }),
+  ];
+  for (const prompt of prompts) {
+    for (const part of ['For a frontend-related piece', 'labels frontend, ui, ux, or accessibility',
+      'UI/UX behavior changes', '## Before and after', 'real, accessible Before and After images',
+      'descriptive alt text or captions', 'prior or absent state', 'changed behavior', 'Request changes',
+      'same viewport and interaction state',
+      'missing, placeholder, mislabeled, inaccessible, or misleading', 'do not invent image data or waive',
+      'Backend-only pieces do not require visual evidence']) {
+      expect(prompt).toContain(part);
+    }
+  }
+});
+
 it('asks factory-managed implementers to close the sub-issue', () => {
   const input = { piece, issueNumber: 57, parentNumber: 42, planSummary: plan.summary };
   const factory = implementerInstructions({ ...input, workMode: 'factory_managed' });
@@ -258,8 +311,10 @@ it('writes the plan comment and piece issues as checklists that end with their m
   expect(planComment({ revision: 1, plan: unfiled, issues: [], marker: planTag })).toContain('\n- [ ] Stream rows\n');
   const issueTag = marker('run-1', 'issue:p2');
   const twoLineCheck = { ...piece, acceptanceChecks: ['Returns at most\n100 rows', 'Includes a next cursor'] };
-  expect(pieceIssueBody({ piece: twoLineCheck, parentNumber: 42, marker: issueTag })).toBe([piece.scope, '### Acceptance checks',
-    '- [ ] Returns at most 100 rows\n- [ ] Includes a next cursor', 'Part of #42', issueTag].join('\n\n'));
+  const body = pieceIssueBody({ piece: twoLineCheck, parentNumber: 42, marker: issueTag });
+  expect(body).toContain([piece.scope, '### Acceptance checks',
+    '- [ ] Returns at most 100 rows\n- [ ] Includes a next cursor'].join('\n\n'));
+  expect(body.endsWith(`Part of #42\n\n${issueTag}`)).toBe(true);
 });
 
 it('posts planner text inert in the plan comment and piece issues', () => {

@@ -160,6 +160,8 @@ src/server/identity/**
 !src/server/identity/copilot-catalog.test.ts
 !src/server/identity/work-item-draft.ts
 !src/server/identity/work-item-draft.test.ts
+!src/server/identity/visual-evidence-policy.ts
+!src/server/identity/visual-evidence-policy.test.ts
 !src/server/identity/copilot-runtime.ts
 !src/server/identity/credentials.test.ts
 !src/server/identity/github-hosts.ts

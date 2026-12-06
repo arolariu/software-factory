@@ -83,6 +83,7 @@ sequenceDiagram
 - A turn runs one at a time per draft; during a turn, saves and **Create** return `409 TURN_IN_PROGRESS`. **Create** with a version that is no longer current returns `409 DRAFT_VERSION_CHANGED`.
 - Up to 3 drafting sessions run at once, apart from the task-session slot ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) rule 4).
 - When a Copilot precondition fails, the owner can still edit and publish by hand; only the messages are unavailable.
+- Frontend drafts and owner-edited creates require labeled Before and After capture placeholders; real images replace them at PR completion. See the [visual-evidence decision](../../plans/issue-77/adr.md) (proposed).
 - The marker's format and the Markdown rendering for Azure DevOps belong to the connector ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)). Sync carrying repository metadata, the vocabulary and templates is also the connectors design's.
 - Draft events are change notices with ids only: `draft.changed`, `draft.published` and `draft.discarded` ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)); the conversation stays in `draft_messages`. Effect kinds are proposed in ADR 0018, notice kinds in ADR 0020; routes and codes are proposed.
 

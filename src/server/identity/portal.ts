@@ -18,7 +18,7 @@ import {
 } from '../repositories/sync.js';
 import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from './copilot-catalog.js';
-import { createWorkItemDrafter, type WorkItemDrafter } from './work-item-draft.js';
+import { createWorkItemDrafter, visualEvidenceProblems, type WorkItemDrafter } from './work-item-draft.js';
 import { createSupervisedLaunch, type LaunchRuntime } from '../tasks/supervised-launch.js';
 import { createGitHubCloudAdmission, type TrialTarget } from '../tasks/github-cloud-admission.js';
 import { probeCloudTaskWithSdk } from '../tasks/cloud-launch.js';
@@ -231,8 +231,15 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const owner = encodeURIComponent(connection.target.scope);
     const repo = encodeURIComponent(connection.target.name);
     const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
-    const title = neutralizeGitHubText(input.title.trim());
-    const body = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
+    const rawTitle = input.title.trim();
+    const rawBody = input.body;
+    const problems = visualEvidenceProblems({ title: rawTitle, body: rawBody ?? '', labels: input.labels ?? [] });
+    const firstProblem = problems[0];
+    if (firstProblem) {
+      throw new ApiFailure('VISUAL_EVIDENCE_INVALID', undefined, [{ field: 'body', code: firstProblem.code }]);
+    }
+    const title = neutralizeGitHubText(rawTitle);
+    const body = rawBody !== undefined ? neutralizeGitHubText(rawBody) : undefined;
     const { data: raw } = await rest.request<{
       number?: number; title?: string; html_url?: string; created_at?: string; updated_at?: string;
       user?: { id?: number | string; login?: string } | null;

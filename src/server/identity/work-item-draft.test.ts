@@ -14,6 +14,16 @@ const baseContext: DraftContext = {
   availableLabels: ['enhancement', 'frontend', '@ops'],
   input: { prompt: 'add dark mode toggle to settings' },
 };
+const validFrontendBody = [
+  '## Summary',
+  'Add an accessible dark mode toggle.',
+  '',
+  '## Before and after',
+  '![Before: settings without a dark mode toggle](BEFORE_SCREENSHOT_URL)',
+  'Capture the current settings screen before editing.',
+  '![After: settings with the new dark mode toggle](AFTER_SCREENSHOT_URL)',
+  'Capture the implemented toggle in the same viewport.',
+].join('\n');
 
 it('builds a structured prompt that fences repository context, available labels, and owner input case-insensitively', () => {
   const gen = buildDraftPrompt(baseContext);
@@ -23,6 +33,9 @@ it('builds a structured prompt that fences repository context, available labels,
   expect(gen).toContain('Add desktop auto-updater');
   expect(gen).toContain('<untrusted-data source="owner-input">');
   expect(gen).toContain('## Acceptance criteria');
+  expect(gen).toContain('This is frontend-related');
+  expect(gen).toContain('BEFORE_SCREENSHOT_URL');
+  expect(gen).toContain('AFTER_SCREENSHOT_URL');
 
   const enh = buildDraftPrompt({
     repoName: 'arolariu/software-factory',
@@ -55,6 +68,12 @@ it('parses fenced JSON containing code blocks, preserves exact allowed labels, a
     '',
     '## Acceptance criteria',
     '- [ ] Toggle persists',
+    '',
+    '## Before and after',
+    '![Before: settings before the toggle](BEFORE_SCREENSHOT_URL)',
+    'Capture the previous settings screen.',
+    '![After: settings with the toggle](AFTER_SCREENSHOT_URL)',
+    'Capture the implemented settings screen.',
   ].join('\n');
   const parsed = parseDraftResponse([
     'Here is the structured work item:',
@@ -114,12 +133,91 @@ it.each([
   expect(parseDraftResponse(reply, ['enhancement'])).toEqual({ ok: false, problem });
 });
 
+it('requires two labeled visual placeholders for frontend drafts and leaves backend drafts unchanged', () => {
+  const draft = (body: string, labels = ['frontend'], title = 'Update the settings screen') =>
+    JSON.stringify({ title, body, labels });
+  expect(parseDraftResponse(draft('## Summary\nUpdate settings'))).toMatchObject({ ok: false, problem: 'VISUAL_EVIDENCE_INVALID' });
+  expect(parseDraftResponse(draft([
+    '## Before and after',
+    '![Before: settings without the panel](BEFORE_SCREENSHOT_URL)',
+    'Capture the prior state.',
+  ].join('\n')))).toMatchObject({ ok: false, problem: 'VISUAL_EVIDENCE_INVALID' });
+  expect(parseDraftResponse(draft(validFrontendBody))).toMatchObject({
+    ok: true, draft: { title: 'Update the settings screen', labels: ['frontend'] },
+  });
+  expect(parseDraftResponse(draft('## Summary\nRepair the import queue', ['backend'], 'Repair the import queue'))).toMatchObject({
+    ok: true, draft: { body: '## Summary\nRepair the import queue' },
+  });
+});
+
+it('rejects an uncorrected frontend draft with the precise visual evidence problem', async () => {
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
+    .mockResolvedValueOnce({
+      data: { content: '```json\n{"title":"Add dark mode","body":"## Summary\\nAdd the toggle.","labels":["frontend"]}\n```' },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        content: '```json\n{"title":"Add dark mode","body":"## Before and after\\n![Before: prior settings](BEFORE_SCREENSHOT_URL)\\nCapture the old state.","labels":["frontend"]}\n```',
+      },
+    });
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token', login: 'arolariu' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
+  };
+
+  await expect(draftWorkItemWithClient(client, baseContext)).rejects.toMatchObject({
+    code: 'VISUAL_EVIDENCE_INVALID',
+    fields: [{ field: 'body', code: 'TOO_FEW_IMAGES' }],
+  });
+  expect(sendAndWait).toHaveBeenCalledTimes(2);
+  expect(sendAndWait.mock.calls[1]?.[0].prompt).toContain('BEFORE_SCREENSHOT_URL for Before');
+});
+
+it('corrects an enhanced frontend draft before returning it', async () => {
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
+    .mockResolvedValueOnce({ data: { content: JSON.stringify({ title: 'Improve settings', body: '## Summary\nUpdate settings.', labels: [] }) } })
+    .mockResolvedValueOnce({ data: { content: JSON.stringify({ title: 'Improve settings', body: validFrontendBody, labels: ['frontend'] }) } });
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token', login: 'owner' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
+  };
+  const result = await draftWorkItemWithClient(client, {
+    ...baseContext, input: { title: 'Improve settings', body: 'Add a toggle.', labels: ['frontend'] },
+  });
+  expect(result.body).toBe(validFrontendBody);
+  expect(sendAndWait).toHaveBeenCalledTimes(2);
+  expect(sendAndWait.mock.calls[1]?.[0].prompt).toContain('BEFORE_SCREENSHOT_URL for Before');
+});
+
+it('validates entity-only visual text before neutralization', () => {
+  const invalid = JSON.stringify({
+    title: 'Add dark mode',
+    body: [
+      '## Before and after',
+      '![Before: &nbsp;](BEFORE_SCREENSHOT_URL)',
+      '&nbsp;',
+      '![After: &#32;](AFTER_SCREENSHOT_URL)',
+      '&#32;',
+    ].join('\n'),
+    labels: ['frontend'],
+  });
+
+  expect(parseDraftResponse(invalid)).toMatchObject({ ok: false, problem: 'VISUAL_EVIDENCE_INVALID' });
+  expect(parseDraftResponse(invalid, undefined, true)).toMatchObject({ ok: false, problem: 'VISUAL_EVIDENCE_INVALID' });
+});
+
 it('runs an offline tool-less Copilot session with one correction retry and disconnects cleanly', async () => {
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
     .mockResolvedValueOnce({ data: { content: 'Sure! Here is a title without JSON.' } })
     .mockResolvedValueOnce({
       data: {
-        content: '```json\n{"title":"Add dark mode toggle","body":"## Summary\\nAdd theme switch.","labels":["enhancement"]}\n```',
+        content: '```json\n{"title":"Add dark mode toggle","body":"## Summary\\nAdd theme switch.\\n\\n## Before and after\\n![Before: settings without a toggle](BEFORE_SCREENSHOT_URL)\\nCapture the old screen.\\n![After: settings with a toggle](AFTER_SCREENSHOT_URL)\\nCapture the new screen.","labels":["enhancement"]}\n```',
       },
     });
   const disconnect = vi.fn(async () => undefined);
@@ -138,7 +236,7 @@ it('runs an offline tool-less Copilot session with one correction retry and disc
   const result = await draftWorkItemWithClient(client, baseContext);
   expect(result).toEqual({
     title: 'Add dark mode toggle',
-    body: '## Summary\nAdd theme switch.',
+    body: '## Summary\nAdd theme switch.\n\n## Before and after\n![Before: settings without a toggle](BEFORE_SCREENSHOT_URL)\nCapture the old screen.\n![After: settings with a toggle](AFTER_SCREENSHOT_URL)\nCapture the new screen.',
     labels: ['enhancement'],
   });
   expect(capturedConfig?.availableTools).toEqual([]);
@@ -293,7 +391,7 @@ it('validates input, picks a connected GitHub.com account when default is unset,
   let releaseAll: (() => void)[] = [];
   const draft = vi.fn(async (_token: string, ctx: DraftContext) => {
     await new Promise<void>((resolve) => { releaseAll.push(resolve); });
-    return { title: `Enhanced: ${ctx.input.prompt ?? ctx.input.title}`, body: '## Summary\nDetails', labels: ['enhancement'] };
+    return { title: `Enhanced: ${ctx.input.prompt ?? ctx.input.title}`, body: validFrontendBody, labels: ['enhancement'] };
   });
 
   const drafter = createWorkItemDrafter({
@@ -313,7 +411,7 @@ it('validates input, picks a connected GitHub.com account when default is unset,
 
   // Without a default, skips disconnected and non-github.com accounts to pick a connected github.com account
   const fallbackRead = vi.fn(async (id: string) => `tok-${id}`);
-  const fallbackDraft = vi.fn(async () => ({ title: 'T', body: 'B', labels: [] }));
+  const fallbackDraft = vi.fn(async () => ({ title: 'T', body: validFrontendBody, labels: [] }));
   const fallbackDrafter = createWorkItemDrafter({
     copilotAccounts: () => ({
       items: [
@@ -326,7 +424,7 @@ it('validates input, picks a connected GitHub.com account when default is unset,
     readCopilotToken: fallbackRead,
     draft: fallbackDraft,
   });
-  await expect(fallbackDrafter(requester, baseContext)).resolves.toEqual({ title: 'T', body: 'B', labels: [] });
+  await expect(fallbackDrafter(requester, baseContext)).resolves.toEqual({ title: 'T', body: validFrontendBody, labels: [] });
   expect(fallbackRead).toHaveBeenCalledWith('acc-ok', requester);
 
   // Maps non-ApiFailure runtime errors to PROVIDER_ERROR while preserving ApiFailure
@@ -342,6 +440,19 @@ it('validates input, picks a connected GitHub.com account when default is unset,
     draft,
   });
   await expect(noAccount(requester, baseContext)).rejects.toThrow(ApiFailure);
+
+  const invalidFrontend = createWorkItemDrafter({
+    copilotAccounts: () => ({
+      items: [{ id: 'acc-ok', accountLabel: 'Personal', host: 'github.com', state: 'connected', entitlement: 'verified' }],
+      defaultAccountId: 'acc-ok',
+    }),
+    readCopilotToken,
+    draft: async () => ({ title: 'T', body: '## Summary\nMissing visual evidence', labels: ['frontend'] }),
+  });
+  await expect(invalidFrontend(requester, baseContext)).rejects.toMatchObject({
+    code: 'VISUAL_EVIDENCE_INVALID',
+    fields: [{ field: 'body', code: 'MISSING_SECTION' }],
+  });
 
   // Allows up to 3 concurrent drafts and rate-limits the 4th
   const p1 = drafter(requester, baseContext);

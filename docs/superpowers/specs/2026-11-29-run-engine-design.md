@@ -103,6 +103,35 @@ Every owner operation is a `POST` with a `requestId`, one per click, under the [
 
 ### Retries
 
+Frontend pull-request readiness uses the shared visual-evidence policy on live
+issue labels, PR description and changed files. If evidence is missing or the
+file listing cannot be verified and the PR lacks complete evidence, the run
+waits in `needs_attention` with an
+actionable reason; no image text is copied into run activity. The owner can
+correct the PR or labels on GitHub and use Recheck. The worker also polls and
+revalidates automatically, resuming the existing review or conflict-validation
+path when the evidence is valid. Merge checks the evidence again; a completed
+check is not cached across label, description or file changes.
+
+The [proposed visual-evidence decision](../../plans/issue-77/adr.md) permits
+descriptive Before and After capture placeholders in work items but requires
+real image references in the PR at completion. For new UI, Before shows the
+previous or absent state. Planner, implementer and reviewer guidance covers
+capture, attachment and review; no screenshot bytes are stored in the run.
+Known classification limits in the current implementation are tracked in the
+[piece review](../../plans/issue-77/reviews/piece-agent-and-pr-evidence-round-4.md);
+the intended contract above should not be read as proof that every path enforces it.
+The factory-managed planner receives the live issue labels as untrusted context.
+File classification includes client-side JavaScript and TypeScript and rendered
+view paths while excluding backend-only templates and fixture paths. A piece's
+own labels and changed files are checked, and the live parent labels also apply
+when the piece's title or scope identifies UI work. An unrelated backend piece
+does not inherit the parent label. A merged PR is rechecked before the run is
+completed, including when the owner merged it outside the factory.
+At GitHub's 3,000-file limit, the listing is complete only if the live PR count
+confirms exactly 3,000 distinct paths. A larger or otherwise unverifiable listing
+requires complete evidence or a smaller PR before the run can proceed.
+
 A retry restarts work that failed or stalled, and never repeats what a confirmed effect did; each attempt takes new subjects from its attempt counter (R46). On BYOC, `session` with `runnerId` moves the run to another paired runner (ADR 0019).
 
 | Target | Allowed when | GitHub-managed | Factory-managed | BYOC | Given up |
@@ -111,7 +140,7 @@ A retry restarts work that failed or stalled, and never repeats what a confirmed
 | `session` | `needs_attention` in phase `implement` or `review`; on BYOC, the runner lost, offline or unpaired | The failed implement or fix pass again | Nothing pushed: a new session on a fresh clone, through `queued`. Pushed: the failed git step again, never a second pull request (as R79) | The lost sessions restart from their pushed heads, on the same runner or, with `runnerId`, another: a move | The old workspace, kept 24 hours; on a move, the old leases (`RUN_MOVED`) |
 | `review` | A review reason (GitHub-managed); a piece blocked on its reviewer (BYOC) | Request Copilot code review again on the head | Not offered | A new reviewer on the piece's head; the round count holds | The failed round's verdict |
 | `piece` | A piece `failed`, `closed` or blocked on the owner; the run `working`, `waiting_for_merge`, `ready_for_review` or `needs_attention` | Not offered | Not offered | Resume the implementer that has a pull request (R79), else a new one from the last pushed head; a closed pull request gets a replacement, never a reopen | The piece's unsettled effects on its closed pull request, `abandoned` (R91) |
-| `recheck` | The run or a piece in `needs_recovery` | Recheck its uncertain effects | Same | Same, plus the runner's leases | Nothing |
+| `recheck` | The run or a piece in `needs_recovery`, or the run waiting for visual evidence | Recheck uncertain effects or visual evidence | Same | Same, plus the runner's leases | Nothing |
 
 Elsewhere a retry answers `409 STATE_CONFLICT`; where "Not offered", `409 ACTION_UNAVAILABLE` (`NOT_SUPPORTED`).
 
