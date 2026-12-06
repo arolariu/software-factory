@@ -488,7 +488,7 @@ it('stores a bounded verdict while sending all large inline feedback', async () 
     summary: `${i}:` + '\\'.repeat(100) + 'x'.repeat(3_898), suggestion: 'Address the Copilot code review finding.',
   }));
   const feedback = largeFindings.map(({ path, line, summary }) => ({
-    source: 'inline_comment' as const, path, line, body: summary,
+    source: 'inline_comment' as const, path, ...(line === undefined ? {} : { line }), body: summary,
   }));
   vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
     ports.state.copilotReviews.push({
