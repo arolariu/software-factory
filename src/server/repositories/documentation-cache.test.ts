@@ -1,0 +1,155 @@
+import {
+  chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { createRepositoryDocumentationCache, type RepositoryDocumentationSource } from './documentation-cache.js';
+
+let root: string;
+let source: RepositoryDocumentationSource;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'factory-documentation-cache-'));
+  source = { connectionId: 'connection-1', repositoryId: 'repository-1', revision: 'rev-1', workingCopyPath: root };
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+function write(path: string, value: string | Uint8Array) {
+  const target = join(root, path);
+  mkdirSync(join(target, '..'), { recursive: true });
+  writeFileSync(target, value);
+}
+
+it('discovers and fingerprints only supported text in docs, adrs, and docs/adr', async () => {
+  write('docs/guide.md', '# Guide\n\nRepository guidance.');
+  write('docs/nested/runbook.rst', 'Runbook\n=======\n\nSteps.');
+  write('docs/adr/0001.md', '# Use two runtimes\n\nDecision.');
+  write('adrs/0002.txt', 'ADR heading\n\nAnother decision.');
+  write('docs/.hidden.md', '# Hidden');
+  write('docs/source.ts', 'export const secret = true;');
+  write('README.md', '# Outside docs');
+  write('src/private.md', '# Outside docs');
+
+  const result = await createRepositoryDocumentationCache().index(source);
+
+  expect(result.cache).toBe('miss');
+  expect(result.entries.map(({ path }) => path)).toEqual([
+    'adrs/0002.txt',
+    'docs/adr/0001.md',
+    'docs/guide.md',
+    'docs/nested/runbook.rst',
+  ]);
+  expect(result.entries.map(({ kind }) => kind)).toEqual(['adr', 'adr', 'docs', 'docs']);
+  expect(result.entries[2]).toMatchObject({
+    path: 'docs/guide.md',
+    title: 'Guide',
+    excerpt: '# Guide\n\nRepository guidance.',
+    depth: 1,
+  });
+  expect(result.entries.every(({ fingerprint }) => /^[a-f0-9]{64}$/.test(fingerprint))).toBe(true);
+});
+
+it('ignores links, non-regular files, binaries, and oversized or malformed files without throwing', async () => {
+  const outside = join(root, 'outside.md');
+  writeFileSync(outside, '# Outside');
+  mkdirSync(join(root, 'docs'));
+  symlinkSync(outside, join(root, 'docs', 'linked.md'));
+  symlinkSync(join(root, 'docs'), join(root, 'adrs'));
+  write('docs/binary.md', new Uint8Array([0x23, 0, 0x41]));
+  write('docs/invalid.md', new Uint8Array([0xc3, 0x28]));
+  write('docs/oversized.md', 'x'.repeat(65));
+  write('docs/valid.txt', 'valid');
+  write('docs/socket.md', '');
+  chmodSync(join(root, 'docs', 'socket.md'), 0);
+
+  const result = await createRepositoryDocumentationCache({ maxFileBytes: 32 }).index(source);
+
+  expect(result.entries.map(({ path }) => path)).toEqual(['docs/valid.txt']);
+  expect(result.cache).toBe('miss');
+});
+
+it('returns an unavailable empty index for missing, non-directory, empty, and over-limit trees', async () => {
+  const cache = createRepositoryDocumentationCache({ maxFiles: 2, maxTotalBytes: 12, maxDepth: 1 });
+  const missing = await cache.index({ ...source, workingCopyPath: join(root, 'missing') });
+  expect(missing).toEqual({ entries: [], cache: 'unavailable', durationMs: expect.any(Number) });
+
+  const empty = await cache.index(source);
+  expect(empty.cache).toBe('miss');
+  expect(empty.entries).toEqual([]);
+
+  write('not-a-directory', 'file');
+  await expect(cache.index({ ...source, workingCopyPath: join(root, 'not-a-directory') }))
+    .resolves.toMatchObject({ entries: [], cache: 'unavailable' });
+
+  write('docs/a.md', '1234567');
+  write('docs/b.md', '1234567');
+  await expect(cache.index({ ...source, revision: 'too-many-bytes' }))
+    .resolves.toMatchObject({ entries: [], cache: 'unavailable' });
+  rmSync(join(root, 'docs', 'b.md'));
+  write('docs/c.md', 'c');
+  write('docs/d.md', 'd');
+  await expect(cache.index({ ...source, revision: 'too-many-files' }))
+    .resolves.toMatchObject({ entries: [], cache: 'unavailable' });
+});
+
+it('caps traversal depth and preserves deterministic normalized paths', async () => {
+  write('docs/top.md', 'top');
+  write('docs/one/two.md', 'two');
+  write('docs/one/two/too-deep.md', 'deep');
+
+  const result = await createRepositoryDocumentationCache({ maxDepth: 1 }).index(source);
+
+  expect(result.entries.map(({ path }) => path)).toEqual(['docs/one/two.md', 'docs/top.md']);
+});
+
+it('reuses the index for unchanged metadata and invalidates on revision, file change, and refresh', async () => {
+  write('docs/guide.md', '# Guide\n\nFirst.');
+  const cache = createRepositoryDocumentationCache();
+  const first = await cache.index(source);
+  const hit = await cache.index(source);
+
+  expect(hit.cache).toBe('hit');
+  expect(hit.entries).toBe(first.entries);
+
+  write('docs/guide.md', '# Changed\n\nSecond.');
+  const changed = await cache.index(source);
+  expect(changed.cache).toBe('miss');
+  expect(changed.entries[0]?.title).toBe('Changed');
+  expect(changed.entries[0]?.fingerprint).not.toBe(first.entries[0]?.fingerprint);
+
+  const revisionChanged = await cache.index({ ...source, revision: 'rev-2' });
+  expect(revisionChanged.cache).toBe('miss');
+  const revisionHit = await cache.index({ ...source, revision: 'rev-2' });
+  expect(revisionHit.cache).toBe('hit');
+
+  cache.invalidate('connection-1', 'repository-1');
+  await expect(cache.index({ ...source, revision: 'rev-2' })).resolves.toMatchObject({ cache: 'miss' });
+  cache.invalidate('connection-1');
+  await expect(cache.index({ ...source, revision: 'rev-2' })).resolves.toMatchObject({ cache: 'miss' });
+});
+
+it('keeps repository caches isolated by connection and repository identity', async () => {
+  write('docs/guide.md', '# Guide');
+  const cache = createRepositoryDocumentationCache();
+
+  await expect(cache.index(source)).resolves.toMatchObject({ cache: 'miss' });
+  await expect(cache.index({ ...source, connectionId: 'connection-2' })).resolves.toMatchObject({ cache: 'miss' });
+  await expect(cache.index({ ...source, repositoryId: 'repository-2' })).resolves.toMatchObject({ cache: 'miss' });
+  await expect(cache.index(source)).resolves.toMatchObject({ cache: 'hit' });
+});
+
+it('falls back cleanly on cancellation and the retrieval deadline', async () => {
+  write('docs/guide.md', '# Guide');
+  const aborted = new AbortController();
+  aborted.abort();
+  await expect(createRepositoryDocumentationCache().index(source, aborted.signal))
+    .resolves.toMatchObject({ entries: [], cache: 'unavailable' });
+
+  for (let index = 0; index < 500; index++) write(`docs/file-${index}.md`, `# File ${index}`);
+  const timed = await createRepositoryDocumentationCache({ maxFiles: 600, deadlineMs: 1 }).index(source);
+  expect(timed).toMatchObject({ entries: [], cache: 'unavailable' });
+});
