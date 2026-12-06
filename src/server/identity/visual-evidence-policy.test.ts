@@ -1,0 +1,183 @@
+import { expect, it } from 'vitest';
+import {
+  classifyFrontendRelated, parseVisualEvidenceSection, validateVisualEvidence,
+} from './visual-evidence-policy.js';
+
+it.each(['frontend', 'ui', 'ux', 'accessibility'])('classifies the %s label case-insensitively', (label) => {
+  expect(classifyFrontendRelated({ labels: [`  ${label.toUpperCase()}  `], changesUiUx: false }))
+    .toEqual({ isFrontendRelated: true, reasons: ['label'] });
+});
+
+it('classifies explicit UI/UX changes without duplicating label predicates', () => {
+  expect(classifyFrontendRelated({ labels: ['backend', 'pipeline'], changesUiUx: false }))
+    .toEqual({ isFrontendRelated: false, reasons: [] });
+  expect(classifyFrontendRelated({ labels: [], changesUiUx: true }))
+    .toEqual({ isFrontendRelated: true, reasons: ['ui-ux-change'] });
+  expect(classifyFrontendRelated({ labels: ['UX'], changesUiUx: true }))
+    .toEqual({ isFrontendRelated: true, reasons: ['label', 'ui-ux-change'] });
+});
+
+it('extracts only the exact Before and after section and counts Markdown and HTML images', () => {
+  const parsed = parseVisualEvidenceSection([
+    '## Summary',
+    '![Outside](outside.png)',
+    '',
+    '## Before and after',
+    'Before: settings without the new toggle.',
+    '![Before settings](BEFORE_SCREENSHOT_URL)',
+    '<figure><img src="after.png" alt="After settings with the new toggle"><figcaption>After: settings with the toggle.</figcaption></figure>',
+    '',
+    '## Requirements',
+    '![Also outside](outside.png)',
+  ].join('\n'));
+
+  expect(parsed.sectionFound).toBe(true);
+  expect(parsed.entries).toHaveLength(2);
+  expect(parsed.entries.map(({ syntax, label, isPlaceholder }) => ({ syntax, label, isPlaceholder }))).toEqual([
+    { syntax: 'markdown', label: 'before', isPlaceholder: true },
+    { syntax: 'html', label: 'after', isPlaceholder: false },
+  ]);
+});
+
+it('does not count headings or images inside code and comments', () => {
+  const parsed = parseVisualEvidenceSection([
+    '```markdown',
+    '## Before and after',
+    '![Before: example](BEFORE_SCREENSHOT_URL)',
+    '```',
+    '',
+    '## Before and after',
+    '`![Before: literal](BEFORE_SCREENSHOT_URL)`',
+    '<!-- ![After: literal](AFTER_SCREENSHOT_URL) -->',
+    '<template><img src="ignored.png" alt="After: template image"></template>',
+    '![Before: actual empty state](BEFORE_SCREENSHOT_URL)',
+    '![After: actual implemented state](after.png)',
+  ].join('\n'));
+
+  expect(parsed.sectionFound).toBe(true);
+  expect(parsed.entries).toHaveLength(2);
+});
+
+it('does not inherit labels from an adjacent image and accepts a following caption', () => {
+  const unlabeled = validateVisualEvidence([
+    '## Before and after',
+    '![Before: previous screen](before.png)',
+    '![Current screen](current.png)',
+  ].join('\n'), 'completion');
+  expect(unlabeled.problems).toContainEqual({
+    code: 'UNLABELED_IMAGE',
+    message: 'Screenshot 2 must be labeled as Before or After.',
+    entryIndex: 1,
+  });
+
+  const captioned = validateVisualEvidence([
+    '## Before and after',
+    '![Screen without the panel](before.png)',
+    'Before: the original empty state before the panel existed.',
+    '',
+    '![After: screen with the new panel](after.png)',
+    'After: the implemented panel in the same viewport.',
+  ].join('\n'), 'completion');
+  expect(captioned.valid).toBe(true);
+});
+
+it('rejects 0 and 1 screenshots with a precise count problem', () => {
+  const missingSection = validateVisualEvidence('## Summary\nFrontend work.', 'draft');
+  expect(missingSection.valid).toBe(false);
+  expect(missingSection.problems).toEqual([{
+    code: 'MISSING_SECTION',
+    message: 'Frontend work must include a "## Before and after" section.',
+  }]);
+
+  const noImages = validateVisualEvidence('## Before and after\nNo captures yet.', 'draft');
+  expect(noImages.problems.map(({ code }) => code)).toEqual([
+    'TOO_FEW_IMAGES', 'MISSING_BEFORE', 'MISSING_AFTER',
+  ]);
+
+  const oneImage = validateVisualEvidence(
+    '## Before and after\n**Before:** Current empty settings screen.\n![Before settings screen](BEFORE_SCREENSHOT_URL)',
+    'draft',
+  );
+  expect(oneImage.problems).toContainEqual({
+    code: 'TOO_FEW_IMAGES',
+    message: 'The "Before and after" section has 1 screenshot; at least 2 are required.',
+  });
+  expect(oneImage.problems).toContainEqual({
+    code: 'MISSING_AFTER',
+    message: 'The "Before and after" section needs a labeled After screenshot.',
+  });
+});
+
+it('distinguishes unlabeled images, missing before, missing after, and missing descriptions', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '![Screenshot](one.png)',
+    'After: ![After](two.png)',
+  ].join('\n'), 'completion');
+
+  expect(result.problems.map(({ code }) => code)).toEqual(expect.arrayContaining([
+    'UNLABELED_IMAGE', 'MISSING_DESCRIPTION', 'MISSING_BEFORE',
+  ]));
+
+  const missingAfter = validateVisualEvidence([
+    '## Before and after',
+    '![Before: old settings page](one.png)',
+    '![Before: alternate old settings page](two.png)',
+  ].join('\n'), 'completion');
+  expect(missingAfter.problems).toContainEqual({
+    code: 'MISSING_AFTER',
+    message: 'The "Before and after" section needs a labeled After screenshot.',
+  });
+
+  const missingTarget = validateVisualEvidence([
+    '## Before and after',
+    '<img alt="Before: prior settings page">',
+    '![After: updated settings page](after.png)',
+  ].join('\n'), 'completion');
+  expect(missingTarget.problems).toContainEqual({
+    code: 'MISSING_TARGET',
+    message: 'Screenshot 1 needs an image target.',
+    entryIndex: 0,
+  });
+});
+
+it('accepts descriptive labeled placeholders in draft mode', () => {
+  const result = validateVisualEvidence([
+    '## Before and after',
+    '![Before: settings page before the new toggle exists](BEFORE_SCREENSHOT_URL)',
+    '![After: settings page with the accessible new toggle](AFTER_SCREENSHOT_URL)',
+  ].join('\n'), 'draft');
+
+  expect(result.valid).toBe(true);
+  expect(result.entries.map(({ isPlaceholder }) => isPlaceholder)).toEqual([true, true]);
+});
+
+it('rejects placeholders in completion mode and accepts two or more real screenshots', () => {
+  const draft = [
+    '## Before and after',
+    '![Before: prior empty state](BEFORE_SCREENSHOT_URL)',
+    '![After: implemented panel](AFTER_SCREENSHOT_URL)',
+  ].join('\n');
+  const incomplete = validateVisualEvidence(draft, 'completion');
+  expect(incomplete.problems.map(({ code }) => code)).toEqual([
+    'PLACEHOLDER_EVIDENCE', 'PLACEHOLDER_EVIDENCE',
+  ]);
+
+  const completed = validateVisualEvidence([
+    '## Before and after',
+    '![Before: prior empty state](https://github.com/user-attachments/assets/before.png)',
+    '![After: implemented panel](https://github.com/user-attachments/assets/after.png)',
+    '<img src="/evidence/detail.png" alt="After: keyboard focus on the new control">',
+  ].join('\n'), 'completion');
+  expect(completed.valid).toBe(true);
+  expect(completed.entries).toHaveLength(3);
+
+  const invalidTarget = validateVisualEvidence([
+    '## Before and after',
+    '![Before: previous state](not-an-image)',
+    '![After: updated state](still-not-an-image)',
+  ].join('\n'), 'completion');
+  expect(invalidTarget.problems.map(({ code }) => code)).toEqual([
+    'INVALID_TARGET', 'INVALID_TARGET',
+  ]);
+});
