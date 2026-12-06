@@ -16,7 +16,11 @@ sequenceDiagram
   Portal->>Drafts: POST /api/connections/{id}/drafts
   Drafts->>Drafts: Store the draft as open, and the goal as message 1
   Drafts-->>Portal: 201, draft id
-  Note over Drafts,Session: No tools and no customizations. The context comes from the sync snapshot, fenced as untrusted data.
+  opt GitHub.com documentation is available
+    Drafts->>Platform: Bounded documentation reads
+    Platform-->>Drafts: Documentation for lexical selection
+  end
+  Note over Drafts,Session: No tools and no customizations. Repository context is fenced as untrusted data.
   Drafts->>Session: Open a session and send the first turn
   Session-->>Drafts: Reply and a draft proposal (JSON)
   alt Proposal valid
@@ -79,7 +83,7 @@ sequenceDiagram
 
 ## Notes
 
-- Everything drawn is planned: `main` has no drafting, no draft tables and no create-issue route.
+- The versioned drafting and publishing flow is planned. The current AI draft endpoint performs the best-effort GitHub.com documentation reads shown here before its offline turn.
 - A turn runs one at a time per draft; during a turn, saves and **Create** return `409 TURN_IN_PROGRESS`. **Create** with a version that is no longer current returns `409 DRAFT_VERSION_CHANGED`.
 - Up to 3 drafting sessions run at once, apart from the task-session slot ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) rule 4).
 - When a Copilot precondition fails, the owner can still edit and publish by hand; only the messages are unavailable.

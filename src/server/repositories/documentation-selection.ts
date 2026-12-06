@@ -24,6 +24,11 @@ const defaults: Limits = {
   maxExcerptCharacters: 2_500,
 };
 
+const stopWords = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'is', 'it', 'of', 'on', 'or',
+  'the', 'to', 'with',
+]);
+
 function positive(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isInteger(value) && value > 0 ? value : fallback;
 }
@@ -79,7 +84,7 @@ export function selectRepositoryDocumentation(
     maxCharacters: positive(options.maxCharacters, defaults.maxCharacters),
     maxExcerptCharacters: positive(options.maxExcerptCharacters, defaults.maxExcerptCharacters),
   };
-  const queryTokens = tokens(query);
+  const queryTokens = new Set([...tokens(query)].filter((token) => !stopWords.has(token)));
   if (queryTokens.size === 0 || entries.length === 0 || limits.maxCharacters < 2) return [];
 
   const ranked: RankedEntry[] = entries

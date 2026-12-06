@@ -14,6 +14,8 @@ import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import { createRepositoryService } from '../repositories/sync.js';
+import { createGitHubDocumentation } from '../repositories/github-documentation.js';
+import { selectRepositoryDocumentation } from '../repositories/documentation-selection.js';
 import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from './copilot-catalog.js';
 import { createWorkItemDrafter, type WorkItemDrafter } from './work-item-draft.js';
@@ -62,6 +64,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   };
   const transport = createOAuthTransport(request);
   const identity = createIdentity({ db, vault, ...setup, ...transport });
+  const documentation = createGitHubDocumentation({ fetcher: request, deadlineMs: 10_000 });
 
   async function verifyConnection(connection: RepositoryAccess, requester: Requester) {
     const host = connection.provider === 'github' ? connection.target.host : 'azure-devops';
@@ -277,26 +280,34 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       recentIssues = [];
     }
     let availableLabels: string[] = [];
+    let repositoryDocuments: ReturnType<typeof selectRepositoryDocumentation> = [];
     if (connection.provider === 'github' && access === 'valid') {
       try {
         const { accessToken } = await identity.readTokens(connection.grantId, requester);
-        const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
-        const owner = encodeURIComponent(connection.target.scope);
-        const repo = encodeURIComponent(connection.target.name);
-        const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
-        const { data } = await rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`);
-        if (Array.isArray(data)) {
-          availableLabels = data
-            .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
-            .filter((name) => name.length > 0 && name.length <= 50)
-            .slice(0, 100);
-        }
-      } catch {
-        availableLabels = [];
-      }
+        try {
+          const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
+          const owner = encodeURIComponent(connection.target.scope);
+          const repo = encodeURIComponent(connection.target.name);
+          const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
+          const { data } = await rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`);
+          if (Array.isArray(data)) {
+            availableLabels = data
+              .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
+              .filter((name) => name.length > 0 && name.length <= 50)
+              .slice(0, 100);
+          }
+        } catch { /* Labels are optional. */ }
+        try {
+          const index = await documentation.index({
+            connectionId, repositoryId: connection.repositoryId, host: connection.target.host,
+          }, accessToken);
+          repositoryDocuments = selectRepositoryDocumentation(index.entries,
+            [input.prompt, input.title, input.body].filter(Boolean).join('\n'));
+        } catch { /* Documentation is optional. */ }
+      } catch { /* The original idea-only prompt remains available. */ }
     }
     const repoName = `${connection.target.scope}/${connection.target.name}`;
-    return workItemDrafter(requester, { repoName, recentIssues, availableLabels, input });
+    return workItemDrafter(requester, { repoName, recentIssues, availableLabels, repositoryDocuments, input });
   }
   const portal = {
     publicOrigin: setup.origin,
@@ -335,7 +346,12 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       operations: {
         // A run command's operation is the runs module's; every other operation is a repository's.
         read: (requester, id) => teamRuns?.operation(requester, id) ?? repositories.read(requester, id),
-        sync: repositories.sync, input: disabled, archive: disabled, remove: disabled,
+        sync(requester, id) {
+          const result = repositories.sync(requester, id);
+          documentation.invalidate(id);
+          return result;
+        },
+        input: disabled, archive: disabled, remove: disabled,
         authorizeEffect(requester, effect) {
           if (!('connectionId' in effect) || !identity.connections(requester).items.some(({ id }) => id === effect.connectionId)) {
             throw new ApiFailure('NOT_FOUND');

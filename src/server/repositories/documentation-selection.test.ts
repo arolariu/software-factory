@@ -35,6 +35,17 @@ it('ranks path and heading matches above body-only matches and stays determinist
   expect(second).toEqual(first);
 });
 
+it('ignores common query words when ranking repository guidance', () => {
+  const entries = [
+    ...Array.from({ length: 5 }, (_, i) => entry(`docs/guide-${i}.md`, { title: 'A guide' })),
+    entry('docs/events.md', { excerpt: 'Configure the webhook.' }),
+  ];
+
+  expect(selectRepositoryDocumentation(entries, 'Add a webhook').map(({ path }) => path))
+    .toEqual(['docs/events.md']);
+  expect(selectRepositoryDocumentation(entries, 'a the')).toEqual([]);
+});
+
 it('uses ADR and shallow-document preferences to break equal relevance ties', () => {
   const entries = [
     entry('docs/nested/guide.md', { title: 'Deploy guide', depth: 3 }),

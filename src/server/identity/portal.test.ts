@@ -17,6 +17,10 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
+import { buildDraftPrompt, type WorkItemDrafter } from './work-item-draft.js';
+
+const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
+vi.mock('../repositories/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
 
 const origin = 'https://factory.example';
 
@@ -420,7 +424,7 @@ const teamRunPlan: Plan = {
 
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
-async function teamRunPortal(settings: () => TeamRunSettings) {
+async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
   const data = openDatabase(join(root, 'factory.sqlite'));
   migrate(data);
@@ -446,7 +450,7 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
     });
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, undefined, undefined, { settings });
+    randomBytes(32), transport, undefined, undefined, { settings }, draft);
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
@@ -486,6 +490,36 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
     },
   };
 }
+
+it('supplies relevant GitHub documentation to drafting and falls back when retrieval fails', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Add webhook', body: 'Details', labels: [] }));
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  try {
+    documentation.index.mockResolvedValueOnce({
+      entries: [
+        { path: 'docs/webhook.md', kind: 'docs', title: 'Webhook', excerpt: 'Configure the webhook.', fingerprint: 'a', depth: 1 },
+        { path: 'docs/other.md', kind: 'docs', title: 'Other', excerpt: 'Unrelated.', fingerprint: 'b', depth: 1 },
+      ], cache: 'miss', durationMs: 1,
+    });
+    const send = () => world.server.inject({
+      method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
+      payload: { prompt: 'Add a webhook' },
+    });
+    expect((await send()).statusCode).toBe(200);
+    expect(draft.mock.calls[0]![1].repositoryDocuments?.map(({ path }) => path)).toEqual(['docs/webhook.md']);
+    expect(buildDraftPrompt(draft.mock.calls[0]![1])).toContain('<untrusted-data source="repository-documents">');
+    expect(buildDraftPrompt(draft.mock.calls[0]![1])).toContain('Configure the webhook.');
+    expect(documentation.index).toHaveBeenCalledWith(
+      { connectionId: world.connection.id, repositoryId: '91', host: 'github.com' }, expect.any(String));
+
+    documentation.index.mockRejectedValueOnce(new Error('unavailable'));
+    expect((await send()).statusCode).toBe(200);
+    expect(draft.mock.calls[1]![1].repositoryDocuments).toEqual([]);
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+  }
+});
 
 it('names the run on issue rows and details where runs are offered, and reads run commands as operations', async () => {
   let settings: TeamRunSettings = { mode: 'off' };

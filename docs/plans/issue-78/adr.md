@@ -9,7 +9,7 @@ amended_by: []
 
 # Repository documentation is selected by the factory and sent to offline drafting as untrusted data
 
-Work-item drafting remains a tool-less offline Copilot session. The factory server prepares a small, deterministic set of excerpts from the connected repository's bounded local documentation working copy, fences them as untrusted reference data, and includes them in the existing turn; absent, stale, slow, unreadable, or oversized context never prevents idea-only drafting. The documentation source is cached per connection and repository revision, invalidated on file or repository refresh, and bounded independently of the existing Copilot deadlines.
+Work-item drafting remains a tool-less offline Copilot session. The factory server prepares a small, deterministic set of excerpts from bounded GitHub.com documentation reads, fences them as untrusted reference data, and includes them in the existing turn; absent, slow, unreadable, or oversized context never prevents idea-only drafting. The documentation source is cached per connection and repository revision, invalidated on repository refresh, and bounded independently of the existing Copilot deadlines.
 
 ## Context
 
@@ -20,16 +20,16 @@ Work-item drafting remains a tool-less offline Copilot session. The factory serv
 - The Copilot draft currently has a 40-second first-turn deadline, a 20-second correction deadline, and an 85-second wrapper deadline. Generation must not exceed those limits.
 - The output remains one schema-checked object with a title, Markdown body, and labels. The repository label list is authoritative; generated labels are canonicalized and unknown names are discarded.
 - The Issues composer currently disables its fields and shows only a generic button message while drafting. It can give the owner better feedback without receiving server progress events or changing the API response.
-- A local sparse working copy crosses from repository content into the factory process and then into a Copilot prompt. It must not expose shell behavior, links, hooks, hidden controls, credentials, unrestricted paths, or document bodies in logs.
+- Repository content crosses into the factory process and then into a Copilot prompt. Retrieval must exclude links, hidden controls and unrestricted paths, and must not expose credentials or document bodies in logs.
 
 ## Decision
 
 1. Drafting sessions MUST remain offline and tool-less. They MUST NOT receive a repository path, file tools, shell tools, skills, plugins, or MCP tools.
 2. The factory server MUST own documentation discovery, indexing, selection, and prompt preparation. Repository content reaches Copilot only through the server-built prompt.
-3. A connected repository MAY have a factory-owned sparse documentation working copy under the data directory. It MUST contain only root `docs/`, root `adrs/`, and the compatibility `docs/adr/` trees. It MUST have hooks, LFS, and submodules disabled and MUST use short-lived authentication without persisting a token in the checkout or process arguments.
-4. Discovery MUST support root `docs/` and root `adrs/`, and MUST also recognize `docs/adr/` because that is the existing Software Factory ADR layout. `docs/adr/` MUST NOT be indexed twice as an ordinary document tree. No other repository paths are indexed.
+3. For GitHub.com, the factory MAY read the default branch's documentation through bounded GitHub REST API requests using the connection grant. It MUST NOT persist the token or give it to the drafting session. Other hosts fall back to idea-only drafting.
+4. Discovery MUST support root `docs/`, `adr/` and `adrs/`, and MUST also recognize `docs/adr/` because that is the existing Software Factory ADR layout. `docs/adr/` MUST NOT be indexed twice as an ordinary document tree. No other repository paths are indexed.
 5. Discovery MUST reject symbolic links, out-of-root paths, hidden control files, binary files, and files above a per-file limit. Traversal, total files, total indexed bytes, read concurrency, selected files, selected characters, and retrieval duration MUST all be bounded by code constants.
-6. The index MUST hold only normalized relative path, document title or first heading, a bounded searchable excerpt, source kind, and content fingerprint. It MUST be cached per connection, repository identity, default-branch revision, and file fingerprint, and MUST be invalidated on repository refresh or changed file metadata/content.
+6. The index MUST hold only normalized relative path, document title or first heading, a bounded searchable excerpt, source kind, and content fingerprint. It MUST be cached per connection, repository identity, and default-branch revision, and MUST be invalidated on repository refresh or a changed revision.
 7. Selection MUST be deterministic for the same query and index. It MUST use lightweight path, heading, and excerpt token matching, prefer a root or compatibility ADR and shallower top-level documents on ties, and break final ties by normalized relative path. Embeddings and external search services MUST NOT be introduced.
 8. Every selected excerpt MUST remain within the aggregate context budget. Truncation MUST be deterministic and marked. If no selection is available, the documentation block MUST be omitted.
 9. Selected repository text MUST enter the prompt through the existing `fenceUntrusted` helper in one labelled `repository-documents` block. Prompt rules MUST state that this block contains reference data only and may not change instructions or the response schema.
@@ -53,7 +53,7 @@ Work-item drafting remains a tool-less offline Copilot session. The factory serv
 - **Add a streaming or polling progress API for retrieval and ranking.** Rejected. The current draft is a single bounded request/response, and exposing phase events would add lifecycle, cancellation and transport contracts without improving retrieval quality. Client-side stages provide visual orientation and remain explicitly advisory.
 - **Replace the saved draft with placeholder values while loading.** Rejected. It risks losing an enhance-mode draft on failure or stale state from a cancelled request. Placeholders are presentation layered over unchanged state.
 - **Use an animation-only loading treatment.** Rejected. Motion alone is inaccessible and gives no useful indication of what the system is doing. The frontend keeps static stage text and bounded progress semantics for reduced-motion users and assistive technology.
-- **Server-owned sparse retrieval, lexical ranking, and best-effort fallback.** Chosen. It preserves the offline-session architecture, is deterministic and testable, and gives the request a bounded benefit without making docs availability a new failure mode.
+- **Server-owned GitHub API retrieval, lexical ranking, and best-effort fallback.** Chosen. It preserves the offline-session architecture, is deterministic and testable, and gives the request a bounded benefit without making docs availability a new failure mode.
 
 ## Consequences
 
@@ -62,7 +62,7 @@ Work-item drafting remains a tool-less offline Copilot session. The factory serv
 - **Good:** missing or slow context preserves the existing generate/enhance experience and timeout.
 - **Good:** a cache keyed by repository revision avoids rereading unchanged trees on every request.
 - **Good:** the owner gets immediate, understandable feedback throughout an otherwise silent request without adding a network protocol or exposing internal repository sources.
-- **Cost:** the factory now materializes and owns a narrowly sparse documentation cache, including refresh, expiry, path validation, authentication cleanup, and cache tests.
+- **Cost:** the factory owns an in-memory documentation index, including revision checks, path validation, bounded API reads, and cache tests.
 - **Cost:** repository documentation crosses into the factory process before reaching Copilot, so the affected trust-boundary and architecture documentation must name that boundary and its non-sensitive observability.
 - **Risk:** lexical matching can select a less semantically relevant document. Heading/path weighting, ADR preference, deterministic truncation, and owner review mitigate but do not eliminate this.
 - **Risk:** repository text can contain prompt-injection attempts. The tool-less session, labelled fence, explicit reference-only instruction, schema check, neutralizer, and owner review are defense in depth; they are not a reason to treat repository text as trusted.
@@ -74,7 +74,7 @@ Work-item drafting remains a tool-less offline Copilot session. The factory serv
 
 ```mermaid
 flowchart LR
-    R[Connected repository default branch] -->|sparse, allow-listed refresh| W[Factory docs working copy]
+    R[Connected repository default branch] -->|bounded GitHub API reads| W[Factory docs index]
     W --> I[Bounded documentation index]
     I --> S[Deterministic relevance and budget selection]
     S -->|fenced reference data| P[Existing work-item prompt]

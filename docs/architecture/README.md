@@ -61,6 +61,10 @@ The owner uses the portal in a browser and, for BYOC, installs and pairs runners
 | Trust | Agents and platform text are untrusted at every boundary | [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) (proposed); [threat model](threat-model.md) |
 | Data and versions | One owner module per table; timestamped migrations after a backup; exact version pins | [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), [ADR 0024](../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) (proposed); [data model](data-model.md) |
 
+For the current GitHub.com AI draft endpoint, the factory makes bounded, best-effort REST reads of
+repository documentation in `docs/`, `adr/`, and `adrs/` before starting the offline session. Selected excerpts are fenced as
+untrusted reference data; unavailable documentation leaves the idea-only prompt unchanged.
+
 ## 6. Building blocks
 
 Diagrams: [C2 Containers](diagrams/c2-containers.md) · [C3a Factory server components](diagrams/c3a-factory-server-components.md) · [E1 Data model](diagrams/e1-data-model.md) · [X1 Portal sitemap](diagrams/x1-portal-sitemap.md). Tables, owners and retention: the [data model](data-model.md).

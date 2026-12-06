@@ -33,6 +33,8 @@ There is also a layout mismatch in the issue's stated assumption. This repositor
 
 ## Current behavior and constraints
 
+**Implementation update:** the current GitHub.com path uses bounded GitHub REST reads, not the sparse working-copy refresh described in the original breakdown below. Other platforms fall back to idea-only drafting. See [the decision](adr.md).
+
 `src/web/work/IssuesPage.svelte` selects generate or enhance mode and posts `POST /api/connections/:connectionId/issues/draft`. It passes an abort signal from the page loader, disables the composer while the request is pending, and preserves the previous title, description, and labels on failure. The current loading feedback is limited to the button copy. The existing response shape remains sufficient; the loading presentation is a client-side concern.
 
 `src/server/identity/portal.ts` verifies the connection, reads up to eight recent issue titles, fetches available GitHub labels, and invokes the drafter. `src/server/identity/work-item-draft.ts` constructs a fenced prompt, runs a tool-less session, enforces 40-second first-turn and 20-second correction deadlines under an 85-second overall deadline, validates one JSON block, neutralizes text, and restricts labels.
