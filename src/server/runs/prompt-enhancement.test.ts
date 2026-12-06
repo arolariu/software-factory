@@ -39,7 +39,7 @@ it('fences owner instructions after fixed enhancement rules without interpreting
 });
 
 it('strictly parses only one bounded prompt result', () => {
-  expect(parseEnhancedPassPrompt(JSON.stringify({ prompt: '  ## Goal\nFix it.  ' })))
+  expect(parseEnhancedPassPrompt('```json\n{"prompt":"  ## Goal\\nFix it.  "}\n```'))
     .toEqual({ ok: true, value: { prompt: '## Goal\nFix it.' } });
   expect(parseEnhancedPassPrompt(successful.data.content)).toEqual({
     ok: true, value: { prompt: '## Goal\nFix the stale review findings.' },
@@ -47,16 +47,20 @@ it('strictly parses only one bounded prompt result', () => {
   for (const [reply, problem] of [
     ['', 'EMPTY_RESPONSE'],
     ['not json', 'INVALID_JSON'],
-    ['[]', 'INVALID_TYPE'],
-    ['{}', 'MISSING_FIELD'],
-    ['{"prompt":"x","extra":true}', 'EXTRA_FIELD'],
-    ['{"prompt":3}', 'INVALID_TYPE'],
-    ['{"prompt":"   "}', 'EMPTY_PROMPT'],
-    [JSON.stringify({ prompt: 'x'.repeat(4_001) }), 'PROMPT_TOO_LONG'],
+    ['{"prompt":"raw JSON is not fenced"}', 'INVALID_JSON'],
+    ['prose\n```json\n{"prompt":"x"}\n```', 'INVALID_JSON'],
+    ['```json\n{"prompt":"x"}\n```\nextra', 'INVALID_JSON'],
+    ['```json\n{"prompt":"x"}\n```\n```json\n{"prompt":"y"}\n```', 'INVALID_JSON'],
+    ['```json\n[]\n```', 'INVALID_TYPE'],
+    ['```json\n{}\n```', 'MISSING_FIELD'],
+    ['```json\n{"prompt":"x","extra":true}\n```', 'EXTRA_FIELD'],
+    ['```json\n{"prompt":3}\n```', 'INVALID_TYPE'],
+    ['```json\n{"prompt":"   "}\n```', 'EMPTY_PROMPT'],
+    [`\`\`\`json\n${JSON.stringify({ prompt: 'x'.repeat(4_001) })}\n\`\`\``, 'PROMPT_TOO_LONG'],
   ] as const) {
     expect(parseEnhancedPassPrompt(reply)).toEqual({ ok: false, problem });
   }
-  expect(parseEnhancedPassPrompt(JSON.stringify({ prompt: 'x'.repeat(4_000) })).ok).toBe(true);
+  expect(parseEnhancedPassPrompt(`\`\`\`json\n${JSON.stringify({ prompt: 'x'.repeat(4_000) })}\n\`\`\``).ok).toBe(true);
 });
 
 it('uses a tool-less session and disconnects after a validated response', async () => {
@@ -75,8 +79,8 @@ it('uses a tool-less session and disconnects after a validated response', async 
 
 it('corrects malformed output once and leaves no successful partial response', async () => {
   const send = vi.fn()
-    .mockResolvedValueOnce({ data: { content: '{"prompt":""}' } })
-    .mockResolvedValueOnce({ data: { content: '{"prompt":"## Goal\\nRepair it."}' } });
+    .mockResolvedValueOnce({ data: { content: '```json\n{"prompt":""}\n```' } })
+    .mockResolvedValueOnce({ data: { content: '```json\n{"prompt":"## Goal\\nRepair it."}\n```' } });
   const fake = client(send);
   await expect(enhancePassPromptWithClient(fake, 'Repair it')).resolves.toEqual({ prompt: '## Goal\nRepair it.' });
   expect(send).toHaveBeenCalledTimes(2);
@@ -86,8 +90,8 @@ it('corrects malformed output once and leaves no successful partial response', a
 
 it('classifies invalid output, timeout, cancellation and auth without leaking a response', async () => {
   const invalid = client(vi.fn()
-    .mockResolvedValueOnce({ data: { content: '{"prompt":""}' } })
-    .mockResolvedValueOnce({ data: { content: '{"prompt":""}' } }));
+    .mockResolvedValueOnce({ data: { content: '```json\n{"prompt":""}\n```' } })
+    .mockResolvedValueOnce({ data: { content: '```json\n{"prompt":""}\n```' } }));
   await expect(enhancePassPromptWithClient(invalid, 'x')).rejects.toMatchObject({
     code: 'DRAFT_INVALID_RESPONSE', category: 'invalid_response', problem: 'EMPTY_PROMPT',
   });

@@ -683,6 +683,35 @@ it('serves bounded run prompt enhancement with auth, CSRF, and stable failures',
   expect(invalidResponse.json()).toMatchObject({ code: 'INTERNAL_ERROR' });
 });
 
+it('aborts run prompt enhancement when the response connection closes', async () => {
+  let startedResolve: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => { startedResolve = resolve; });
+  let enhancementSignal: AbortSignal | undefined;
+  const enhancePassPrompt = vi.fn(async (_requester, _runId, _input, signal?: AbortSignal) => {
+    if (!signal) throw new Error('Enhancement signal is required');
+    enhancementSignal = signal;
+    startedResolve?.();
+    return await new Promise<{ prompt: string }>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const app = await server({ ...fixtures(), runs: { ...runFixtures(), enhancePassPrompt } });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const address = app.server.address();
+  if (typeof address !== 'object' || address === null) throw new Error('Missing test address');
+  const requestController = new AbortController();
+  const pending = fetch(`http://127.0.0.1:${address.port}/api/runs/run%3A1/additional-pass/enhance`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'Fix stale findings' }),
+    signal: requestController.signal,
+  });
+  await started;
+  requestController.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(enhancementSignal?.aborted).toBe(true));
+});
+
 it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201 response', async () => {
   const f = fixtures();
   const created = {

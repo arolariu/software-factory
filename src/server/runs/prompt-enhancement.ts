@@ -58,9 +58,7 @@ const enhancementTimeoutMs = 60_000;
 const firstTurnTimeoutMs = 40_000;
 const correctionTimeoutMs = 15_000;
 const maxAttempts = 2;
-const jsonFenceOpen = /^[ \t]*```json[ \t]*$/gim;
-const plainFenceOpen = /^[ \t]*```[ \t]*$/gm;
-const closingFence = /^[ \t]*`{3,}[ \t]*$/m;
+const responseFence = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/;
 
 export function buildPassPromptEnhancementPrompt(prompt: string): string {
   return [
@@ -77,22 +75,14 @@ export function buildPassPromptEnhancementPrompt(prompt: string): string {
   ].join('\n\n');
 }
 
-function extractJsonCandidate(reply: string): string {
-  const jsonOpening = [...reply.matchAll(jsonFenceOpen)].at(-1);
-  const plainFences = [...reply.matchAll(plainFenceOpen)];
-  const opening = jsonOpening ?? (plainFences.length > 1 ? plainFences.at(-2) : plainFences.at(0));
-  if (!opening) return reply.trim();
-  const rest = reply.slice((opening.index ?? 0) + opening[0].length).replace(/^\r?\n/, '');
-  const closing = closingFence.exec(rest);
-  if (!closing) return reply.trim();
-  return rest.slice(0, closing.index).replace(/\r?\n$/, '').trim();
-}
-
 export function parseEnhancedPassPrompt(reply: string): PromptResponseResult {
-  if (!reply.trim()) return { ok: false, problem: 'EMPTY_RESPONSE' };
+  const trimmed = reply.trim();
+  if (!trimmed) return { ok: false, problem: 'EMPTY_RESPONSE' };
+  const fenced = responseFence.exec(trimmed);
+  if (!fenced) return { ok: false, problem: 'INVALID_JSON' };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(extractJsonCandidate(reply));
+    parsed = JSON.parse(fenced[1]!);
   } catch {
     return { ok: false, problem: 'INVALID_JSON' };
   }
