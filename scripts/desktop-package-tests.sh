@@ -1571,6 +1571,21 @@ logical-placeholder~fallback.txt~token = left ?? example
 dynamic-url-placeholders~url.txt~https://user:${PASSWORD}@example.test/resource?token=$TOKEN&client_secret=change-me
 EOF
 
+case_root=$(reset_case multiline-template-token-diagnostic)
+cat > "$case_root/dist/web/multiline-template.js" <<'EOF'
+const message = `Example diagnostic
+Token: ->${name}<- can never be matched.
+`;
+EOF
+rm -f -- \
+  "$case_root/runtime-manifest.json" \
+  "$case_root/resources.paths" \
+  "$case_root/resources.sha256"
+assert_accepts multiline-template-token-diagnostic-create \
+  create_manifest "$case_root"
+assert_accepts multiline-template-token-diagnostic-check \
+  bash "$checker" "$case_root" "$target" "$revision"
+
 for assignment in password token authorization; do
   case_name="generic-$assignment-secret"
   case_root=$(reset_case "$case_name")

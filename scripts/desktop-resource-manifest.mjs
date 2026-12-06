@@ -1767,18 +1767,34 @@ function scanSecrets(root, tree) {
   );
   const readColonPhrase = (text, start, fallbackEnd) => {
     let end = start;
+    let interpolationDepth = 0;
     while (end < text.length) {
       const character = text[end];
       const code = character.charCodeAt(0);
+      if (character === '$' && text[end + 1] === '{') {
+        interpolationDepth += 1;
+        end += 2;
+        continue;
+      }
+      if (character === '}' && interpolationDepth > 0) {
+        interpolationDepth -= 1;
+        end += 1;
+        continue;
+      }
       if (
         code === 0
         || character === '\r'
         || character === '\n'
-        || character === ','
-        || character === ';'
-        || character === '}'
-        || character === ')'
-        || character === ']'
+        || (
+          interpolationDepth === 0
+          && (
+            character === ','
+            || character === ';'
+            || character === '}'
+            || character === ')'
+            || character === ']'
+          )
+        )
       ) {
         break;
       }
