@@ -119,6 +119,37 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+it('links the current pull request beside the unchanged issue action only when a PR exists', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    return Response.json(sampleDetail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  const issue = page.getByRole('link', { name: 'Open issue' });
+  await expect.element(issue).toHaveAttribute('href', sampleDetail.run.issueUrl);
+  await expect.element(issue).toHaveAttribute('target', '_blank');
+  await expect.element(issue).toHaveAttribute('rel', 'noreferrer');
+  await expect.element(issue).toHaveClass('control-link');
+
+  const pull = page.getByRole('link', { name: 'Open PR' });
+  await expect.element(pull).toHaveAttribute('href', sampleDetail.pull!.url);
+  await expect.element(pull).toHaveAttribute('target', '_blank');
+  await expect.element(pull).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect.element(pull).toHaveClass('control-link');
+  await unmount(instance);
+  instance = undefined;
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    return Response.json({ ...sampleDetail, pull: null });
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText("Waiting for Copilot's pull request")).toBeVisible();
+  expect(page.getByRole('link', { name: 'Open PR' }).query()).toBeNull();
+  await expect.element(page.getByRole('link', { name: 'Open issue' })).toHaveAttribute('href', sampleDetail.run.issueUrl);
+});
+
 it('submits guided conflict re-launches and disables the form while the request is pending', async () => {
   const posts: { url: string; body: unknown }[] = [];
   let release: (() => void) | undefined;
