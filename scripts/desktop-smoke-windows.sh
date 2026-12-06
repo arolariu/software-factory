@@ -354,23 +354,21 @@ free_port() {
   '
 }
 
-one_process() {
+maybe_one_process() {
   local pid=$1 name=$2
   local values count
   values=$(process_ids_named "$pid" "$name")
   count=$(printf '%s\n' "$values" | awk 'NF { count++ } END { print count + 0 }')
-  [[ $count == 1 ]] ||
-    fail "Expected exactly one $name child, found $count"
+  [[ $count == 1 ]] || return 0
   printf '%s\n' "$values" | awk 'NF { print; exit }'
 }
 
-one_port() {
-  local pid=$1 name=$2
+maybe_one_port() {
+  local pid=$1
   local values count
   values=$(process_ports "$pid")
   count=$(printf '%s\n' "$values" | awk 'NF { count++ } END { print count + 0 }')
-  [[ $count == 1 ]] ||
-    fail "Expected exactly one listener owned by $name, found $count"
+  [[ $count == 1 ]] || return 0
   printf '%s\n' "$values" | awk 'NF { print; exit }'
 }
 
@@ -445,15 +443,19 @@ wait_ready() {
   local deadline=$((SECONDS + 35)) raw
   while (( SECONDS < deadline )); do
     process_exists "$pid" || fail "$label exited before readiness"
-    guardian_pid=$(one_process "$pid" 'factory-desktop-guardian.exe' 2>/dev/null || true)
-    node_pid=$(one_process "$pid" 'node.exe' 2>/dev/null || true)
+    guardian_pid=$(maybe_one_process "$pid" 'factory-desktop-guardian.exe')
+    node_pid=$(maybe_one_process "$pid" 'node.exe')
     if [[ -n $guardian_pid && -n $node_pid ]]; then
       raw=$(probe_webview "$debug_port" origin 2>/dev/null || true)
       if [[ $raw =~ ^http://127\.0\.0\.1:[0-9]+$ ]]; then
         origin=$raw
         proxy_port=${origin##*:}
-        sidecar_port=$(one_port "$node_pid" node.exe)
-        app_port=$(one_port "$pid" software-factory.exe)
+        sidecar_port=$(maybe_one_port "$node_pid")
+        app_port=$(maybe_one_port "$pid")
+        [[ -n $sidecar_port && -n $app_port ]] || {
+          sleep 0.2
+          continue
+        }
         [[ $proxy_port == "$app_port" ]] ||
           fail 'WebView origin is not owned by the native app'
         portal_probe=$(probe_webview "$debug_port" portal 2>/dev/null || true)
