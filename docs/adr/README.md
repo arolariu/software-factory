@@ -4,6 +4,9 @@ How decisions are recorded: [ADR 0000](0000-record-decisions-as-adrs-and-diagram
 
 **Which document wins:** an accepted ADR beats any spec, plan, diagram, README or glossary entry; a later accepted ADR beats an earlier one; when two accepted ADRs conflict and neither names the other, stop and open an issue labelled `adr-conflict`.
 
+The [issue #85 ADR](../plans/issue-85/adr.md) proposes deriving the Archived
+issue view from normalized close reasons, amending ADR 0015.
+
 ## Records
 
 | ADR | Decision | Status | Relations | Next step |
