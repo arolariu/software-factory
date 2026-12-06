@@ -54,60 +54,20 @@ const draftProblemCodes: Record<DraftFailureCategory, ApiFailure['code']> = {
   unknown: 'DRAFT_UNKNOWN',
 };
 
-function draftDiagnosticText(text: string, privateValues: readonly string[]): string {
-  let safe = text;
-  for (const value of [...new Set(privateValues)].filter(Boolean).sort((a, b) => b.length - a.length)) {
-    safe = safe.split(value).join('[redacted]');
-  }
-  return safe
-    .replace(/Bearer\s+[^\s,;]+/gi, '******')
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, '[redacted]')
-    .replace(/\b(authorization|token|password|secret|api[_-]?key)\s*[:=]\s*["']?[^"'\s,;]+/gi, '$1=[redacted]')
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .trim();
-}
-
 export function logDraftFailure(
   logger: Pick<FastifyRequest['log'], 'warn'>,
   error: unknown,
-  input: ApiDto<'draftIssue'>,
 ): DraftFailureCategory {
   const category = classifyDraftFailure(error);
   const diagnostics = error instanceof DraftExecutionError || error instanceof DraftResponseError
     ? error.diagnostics
     : undefined;
-  const source = diagnostics?.source ?? error;
-  const sourceRecord = typeof source === 'object' && source !== null ? source : undefined;
-  const sourceName = diagnostics?.source === undefined && error instanceof Error ? error.constructor.name
-    : sourceRecord && 'name' in sourceRecord && typeof sourceRecord.name === 'string'
-      ? sourceRecord.name : source instanceof Error ? source.constructor.name : typeof source;
-  const problem = error && typeof error === 'object' && 'problem' in error && typeof error.problem === 'string'
-    ? error.problem : undefined;
-  const sourceMessage = problem ?? (sourceRecord && 'message' in sourceRecord && typeof sourceRecord.message === 'string'
-    ? sourceRecord.message : source instanceof Error ? source.message
-      : sourceRecord && 'code' in sourceRecord && typeof sourceRecord.code === 'string' ? sourceRecord.code : '');
-  const privateValues = [input.prompt, input.title, input.body, ...(input.labels ?? [])]
-    .filter((value): value is string => typeof value === 'string' && value.length > 0);
-  const safeMessage = draftDiagnosticText(sourceMessage, [...privateValues, diagnostics?.response ?? ''])
-    .slice(0, 240);
-  const response = diagnostics?.response;
-  const safeResponse = response === undefined ? undefined : draftDiagnosticText(response, privateValues);
-  const responseExcerpt = safeResponse === undefined ? undefined
-    : safeResponse.length > 160 ? `${safeResponse.slice(0, 160).trimEnd()}…` : safeResponse;
-  const phase = typeof diagnostics?.phase === 'string'
-    ? diagnostics.phase.replace(/[^a-z0-9_-]/gi, '').slice(0, 40) || 'service'
-    : 'service';
-  const attempts = Number.isSafeInteger(diagnostics?.attempts) && (diagnostics?.attempts ?? -1) >= 0
+  const phase = diagnostics?.phase && ['auth', 'start', 'send', 'validate'].includes(diagnostics.phase)
+    ? diagnostics.phase : 'service';
+  const attempts = Number.isSafeInteger(diagnostics?.attempts) && (diagnostics?.attempts ?? -1) >= 0 && (diagnostics?.attempts ?? 0) <= 3
     ? diagnostics!.attempts! : 0;
   logger.warn({
-    draftFailure: {
-      category,
-      sourceClass: sourceName.replace(/[^a-z0-9_$.-]/gi, '_').slice(0, 80),
-      sourceMessage: safeMessage,
-      phase,
-      attempts,
-      ...(responseExcerpt !== undefined && { responseExcerpt }),
-    },
+    draftFailure: { category, phase, attempts },
   }, 'Work item draft failed');
   return category;
 }
@@ -354,7 +314,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
         const category = classifyDraftFailure(error);
         if (error instanceof ApiFailure && category === 'unknown'
           && !(error instanceof DraftExecutionError) && !(error instanceof DraftResponseError)) throw error;
-        logDraftFailure(request.log, error, request.body);
+        logDraftFailure(request.log, error);
         throw new ApiFailure(draftProblemCodes[category]);
       }
       return json(reply, s.draftedIssue, result);
