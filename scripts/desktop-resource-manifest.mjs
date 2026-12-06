@@ -1741,6 +1741,7 @@ function scanSecrets(root, tree) {
       text.lastIndexOf('\0', index - 1),
     ) + 1;
     let quote = '';
+    let quoteStart = -1;
     let escaped = false;
     for (let position = lineStart; position < index; position += 1) {
       const character = text[position];
@@ -1754,17 +1755,20 @@ function scanSecrets(root, tree) {
         || character === '\u0060'
       ) {
         quote = character;
+        quoteStart = position;
       }
     }
     if (!quote) return null;
     escaped = false;
     for (let end = index; end < text.length; end += 1) {
       const character = text[end];
-      if (!escaped && character === quote) return { quote, end };
+      if (!escaped && character === quote) {
+        return { quote, start: quoteStart, end, lineStart };
+      }
       if (!escaped && character === '\\') escaped = true;
       else escaped = false;
     }
-    return { quote, end: text.length };
+    return { quote, start: quoteStart, end: text.length, lineStart };
   };
   const isDirectLogicalFallback = (value) => (
     /(?:\|\||\?\?)/.test(value)
@@ -1904,9 +1908,12 @@ function scanSecrets(root, tree) {
         continue;
       }
       const stringContext = credentialStringContext(text, match.index);
+      let descriptionString = false;
       if (
         stringContext
       ) {
+        descriptionString = /(?:^|[,{])\s*["']description["']\s*:\s*$/i
+          .test(text.slice(stringContext.lineStart, stringContext.start));
         const keyEnd = match.index + match[1].length;
         const quotedKey = text[match.index - 1] === stringContext.quote
           && text[keyEnd] === stringContext.quote
@@ -2145,6 +2152,23 @@ function scanSecrets(root, tree) {
         )
       ) {
         continue;
+      }
+      if (
+        descriptionString
+        && stringContext
+        && match[2] === ':'
+        && !/^["'`]/.test(text.slice(pattern.lastIndex).trimStart())
+      ) {
+        const descriptionPhrase = text.slice(
+          pattern.lastIndex,
+          stringContext.end,
+        ).trim();
+        if (
+          /^[a-z0-9 ,.'()!-]+$/i.test(descriptionPhrase)
+          && (descriptionPhrase.match(/[a-z]+/gi)?.length ?? 0) >= 6
+        ) {
+          continue;
+        }
       }
       found = true;
       pattern.lastIndex = Math.max(pattern.lastIndex, assignment.end);
