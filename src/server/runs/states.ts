@@ -41,9 +41,10 @@ export function deriveWorkingState(pieces: readonly PieceRecord[]):
   return 'needs_attention';
 }
 
-export function runActions(input: { run: RunRecord; revisions: readonly RevisionRecord[]; pieces: readonly PieceRecord[] }):
-  Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'recheck' | 'merge' | 'stop', Availability> {
-  const { run, revisions, pieces } = input;
+export function runActions(input: {
+  run: RunRecord; revisions: readonly RevisionRecord[]; pieces: readonly PieceRecord[]; resolverActive?: boolean;
+}): Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'retryConflicts' | 'recheck' | 'merge' | 'stop', Availability> {
+  const { run, revisions, pieces, resolverActive = false } = input;
   const ended = terminalReason(run.state);
   const halted = haltReason(run.state);
   const awaiting = check(run.state === 'awaiting_approval', 'NOT_AWAITING_APPROVAL');
@@ -51,11 +52,17 @@ export function runActions(input: { run: RunRecord; revisions: readonly Revision
   const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
   const conflictRecheck = run.attentionCode?.startsWith('CONFLICT_') === true ||
     (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null);
+  const conflictRetry = run.attentionCode?.startsWith('CONFLICT_') === true;
   return {
     approve: availability(ended, awaiting),
     requestChanges: availability(ended, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),
     reject: availability(ended, awaiting),
     retryPlanning: availability(halted, check(run.state === 'needs_attention' && planningAttention.has(run.attentionCode), 'NOT_NEEDED')),
+    retryConflicts: availability(halted, pullClosedReason(run),
+      check(run.workMode === 'github_managed', 'NOT_NEEDED'),
+      check(!resolverActive, 'SESSION_ACTIVE'),
+      check(run.state === 'needs_attention' && conflictRetry, 'NOT_NEEDED'),
+      check(run.pull !== null, 'NO_PULL_REQUEST')),
     recheck: availability(halted, pullClosedReason(run), check(
       run.state === 'needs_recovery' || uncertain || (run.state === 'needs_attention' && conflictRecheck), 'NOTHING_TO_RECHECK')),
     merge: availability(halted, check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'), check(run.pull !== null, 'NO_PULL_REQUEST')),

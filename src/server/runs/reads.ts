@@ -226,6 +226,10 @@ export function createRunReads(deps: {
             startedAt: iso(stage.startedAt), deadlineAt: iso(stage.deadlineAt), problemCode: stage.problemCode,
           };
         })(),
+        conflictAttempts: store.conflictAttempts(runId).slice(-100).map((attempt) => {
+          const { runId: _runId, ...view } = attempt;
+          return { ...view, createdAt: iso(attempt.createdAt), updatedAt: iso(attempt.updatedAt) };
+        }),
         pull: run.pull === null ? null : {
           number: run.pull.number, url: run.pull.url,
           ...(run.pull.draft !== undefined && { draft: run.pull.draft }),
@@ -259,7 +263,10 @@ export function createRunReads(deps: {
           aiCredits: usage?.aiCredits ?? null, premiumRequests: usage?.premiumRequests ?? null, source,
         })),
         costTotals: totalUsage(costs),
-        actions: runActions({ run, revisions, pieces }),
+        actions: runActions({
+          run, revisions, pieces,
+          resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
+        }),
         activity: store.activity(runId, activityLimit)
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),

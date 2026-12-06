@@ -104,6 +104,11 @@ it('run schemas accept the documented shapes', () => {
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
     merger: { model: 'gpt-5-mini', reasoningEffort: null },
     attention: null,
+    conflictAttempts: [{
+      attempt: 1, trigger: 'owner', guidance: 'Preserve the async implementation.', mergerModel: 'gpt-5-mini',
+      observedModel: null, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1', state: 'requested', outcome: null,
+      problemCode: null, problemNote: null, createdAt: '2026-11-28T10:04:00Z', updatedAt: '2026-11-28T10:04:00Z',
+    }],
     plan: { ...plan, decision: 'approve' },
     previousPlan: { ...plan, revision: 1, decision: 'request_changes', feedback: 'Split the UI out.', documents: null, outsideFiles: null },
     revisionsLeft: 1,
@@ -146,6 +151,13 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.runDetail, reviewed([{ ...finding, suggestion: 'Rename it.' }]))).toBe(false);
   expect(Value.Check(s.planDecision, changes)).toBe(true);
   expect(Value.Check(s.runAction, retryPiece)).toBe(true);
+  expect(Value.Check(s.runAction, {
+    requestId: 'action-2', action: 'retry_conflicts', guidance: 'Preserve the asynchronous parser.',
+  })).toBe(true);
+  expect(Value.Check(s.runAction, {
+    requestId: 'action-2', action: 'retry_conflicts', guidance: '🧪'.repeat(4_001),
+  })).toBe(false);
+  expect(Value.Check(s.runAction, { requestId: 'action-2', action: 'retry_conflicts', guidance: '' })).toBe(false);
   const defaults = {
     workMode: null, plannerModel: null, implementerModel: 'gpt-5', reviewerModel: null, mergerModel: null,
   };

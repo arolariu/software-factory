@@ -104,6 +104,12 @@ export interface ConflictStageRecord {
   expectedHeadSha: string; testMergeBaseSha: string | null; testMergeSha: string | null; startedAt: number;
   deadlineAt: number; problemCode: string | null; updatedAt: number; manualRecheck: boolean;
 }
+export interface ConflictAttemptRecord {
+  runId: string; attempt: number; trigger: 'automatic' | 'owner'; guidance: string | null; mergerModel: string;
+  observedModel: string | null; expectedBaseSha: string | null; expectedHeadSha: string; state: 'requested' | 'running' | 'completed';
+  outcome: 'resolved' | 'failed' | null; problemCode: string | null; problemNote: string | null;
+  createdAt: number; updatedAt: number;
+}
 
 export interface IssueRef { number: number; id: string; url: string }
 export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[] }
