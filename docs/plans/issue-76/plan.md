@@ -16,6 +16,13 @@ agent. The current portal has an inline optional-guidance form for a failed
 piece rather than a reusable dialog. This change should reuse that interaction
 and request pattern without changing the planner or reviewer behavior.
 
+The merged merger-model work is already part of the base contract. A run now
+has a start-time-pinned `merger` choice, with the implementer as the fallback
+for unset or historical runs. The internal resolver role maps directly to
+`run.merger.model`, and a later provider-reported task model can replace the
+initial configured attribution. Guided retries must consume that existing pin
+instead of resolving global Settings again or inventing another model path.
+
 ### PR #47 root-cause analysis
 
 PR #47 was not an example of a resolver failing to remove conflict markers.
@@ -55,9 +62,9 @@ eventual fixes. No change here repairs that unrelated baseline test.
 - Accept the same bounded, trimmed, optional guidance behavior used by
   existing retry actions and validate it with the shared wire-schema style.
 - Persist one immutable record for every resolver request, including its
-  guidance, model, expected base/head SHAs, source, outcome, and safe failure
-  reason. Initial automatic requests and owner re-launches use the same
-  history.
+  guidance, pinned merger model, observed provider model when available,
+  expected base/head SHAs, source, outcome, and safe failure reason. Initial
+  automatic requests and owner re-launches use the same history.
 - Include owner guidance in the resolver request as clearly delimited,
   inert untrusted data after the non-overridable conflict-resolution rules.
 - Start a fresh resolver session on the current live PR head without restarting
@@ -68,9 +75,10 @@ eventual fixes. No change here repairs that unrelated baseline test.
   discarding commits already published to the pull request.
 - Keep the action available after another failure, with the new attempt and
   its guidance visible in run history.
-- Remain compatible with the related resolver-model setting by obtaining the
-  model from one conflict-resolution model policy; this issue does not add a
-  separate model picker or move model ownership.
+- Use the merged owner-facing merger control: every re-launch reserves the
+  resolver from the run's pinned `merger`, including the implementer fallback
+  already applied to older or unset runs. It never selects from current global
+  Settings, planner, implementer-attempt or reviewer values.
 - Improve conflict-stage failure notes without storing prompts, transcripts,
   tokens, raw provider bodies, or conflict contents in activity.
 
@@ -141,8 +149,11 @@ flowchart LR
 Add a forward-only, timestamped migration for a run-owned
 `run_conflict_attempts` append-only table. Each row identifies the run and
 monotonic attempt, the automatic/owner trigger, bounded optional guidance, the
-model used by the resolver, expected base/head SHAs, state/outcome, safe problem
-code/note, and timestamps. The existing `run_conflict_stages` row remains the
+`run.merger.model` pinned when the resolver was reserved, expected base/head
+SHAs, state/outcome, safe problem code/note, and timestamps. An optional
+observed provider-model field is updated by the existing resolver-session
+attribution path if GitHub later reports the model actually used; it does not
+replace the configured pin. The existing `run_conflict_stages` row remains the
 single mutable stage cursor; other modules access attempt writes only through
 the run-store owner.
 
@@ -152,10 +163,11 @@ effect subjects. The append-only shape means repeated retries can each be
 displayed and never overwrite why an earlier request failed.
 
 Run detail includes an owner-scoped attempt summary: attempt number, source,
-instructions, resolver model, state, and safe note. Activity contains metadata
-such as "Conflict resolution retry 4 requested with owner guidance", never the
-raw request body. This satisfies visible history without turning trusted
-events or logs into a second copy of prompt text.
+instructions, pinned merger model, provider-observed model when available,
+state, and safe note. Activity contains metadata such as "Conflict resolution
+retry 4 requested with owner guidance", never the raw request body. This
+satisfies visible history without turning trusted events or logs into a second
+copy of prompt text.
 
 ### Resolver request and deterministic workspace
 
@@ -165,12 +177,14 @@ stop-on-failure rules, append an `owner-guidance` untrusted fence only when
 guidance exists. Inert/escape the content and retain the existing 4,000-character
 limit; guidance may shape conflict choices but cannot replace those rules.
 
-Resolver model selection comes from one helper used when reserving the
-resolver row and when recording the attempt. Today that policy may resolve to
-the provider-selected model used by GitHub comments; if the related merger
-model setting lands, it can change the helper without changing re-launch
-semantics. A retry never falls back to the planner, implementer, or reviewer
-model.
+Resolver model selection is not duplicated. The existing mention path already
+maps the internal `resolver` role to `run.merger.model` and marks that initial
+value as configured; the retry path reserves through that same function. The
+attempt records the same pinned model, and its optional observed-model update
+follows the existing provider attribution rule. A retry therefore remains on
+the merger selected at run start, including the merger implementation's
+historical implementer fallback, and never rereads Settings or falls back to a
+planner/reviewer model at retry time.
 
 Every retry starts a new resolver request rather than sending a follow-up to
 a failed or waiting session. It binds to the current live PR head and base
@@ -231,9 +245,10 @@ supplied it and it is not a provider transcript.
 - **Attempt history grows.** One bounded row per resolver request is retained;
   guidance is fixed at 4,000 characters and normal run retention continues to
   apply.
-- **A resolver-model setting may use a different API shape.** A single model
-  policy boundary prevents duplicating model selection in commands, prompts,
-  UI, and persistence.
+- **A retry could drift from the merger selected for the run.** The action and
+  resolver reservation both use `run.merger`, not the current global default;
+  attempt history records the requested pin separately from any later
+  provider-reported attribution.
 - **More retries can consume time and credits.** Only the failed
   resolve-conflicts phase is manually re-launched, with one fresh attempt per
   owner action; existing automatic stage limits remain visible and no
@@ -254,8 +269,9 @@ Each implementation piece includes colocated tests and preserves the existing
   source, and failure outcome;
 - fenced and inert prompt injection, with fixed resolver rules remaining
   ahead of owner guidance;
-- fresh-session/new-subject behavior and compatibility with the configured
-  resolver model;
+- fresh-session/new-subject behavior and use of the run's pinned merger,
+  including the implementer fallback for historical runs and later
+  provider-reported model attribution;
 - deterministic cleanup instructions and no reuse of a dirty local
   workspace, including a prior partial or pushed head;
 - phase transitions after successful and repeatedly failed retries;
@@ -275,15 +291,15 @@ actually made.
 
 ```json
 {
-  "summary": "Make failed GitHub-managed conflict resolution explicitly recoverable: persist every resolver attempt and owner guidance, add an idempotent phase-only retry command, build one safe resolver prompt from fenced guidance and the configured resolver model, and expose a matching failure-state UX without changing earlier run phases.",
+  "summary": "Make failed GitHub-managed conflict resolution explicitly recoverable on top of the merged merger-model control: persist every attempt and owner guidance, add an idempotent phase-only retry command, reserve each fresh resolver with the run's pinned merger and build a fenced prompt, then expose a matching failure-state UX without changing earlier phases.",
   "pieces": [
     {
       "id": "persist-conflict-relaunch",
       "title": "Persist conflict attempts and admit an idempotent re-launch action",
-      "scope": "Add the forward-only run-owned conflict-attempt history migration and store/DTO projection. Extend the existing run-action schema and command with retry_conflicts plus optional bounded guidance, transaction-time state/PR/resolver guards, request receipts, attempt ordering, and focused store/schema/command/read tests. Do not post a resolver request or change the portal in this piece.",
+      "scope": "Add the forward-only run-owned conflict-attempt history migration and store/DTO projection. Record the run's pinned merger separately from an optional provider-observed model. Extend the existing run-action schema and command with retry_conflicts plus optional bounded guidance, transaction-time state/PR/resolver guards, request receipts, attempt ordering, and focused store/schema/command/read tests. Do not post a resolver request or change the portal in this piece.",
       "acceptanceChecks": [
         "Duplicate request ids create exactly one attempt, and a unique accepted retry creates an immutable attempt record",
-        "Each attempt records normalized guidance, trigger, resolver model policy, expected heads, state, and safe outcome",
+        "Each attempt records normalized guidance, trigger, the run's pinned merger, optional observed provider model, expected heads, state, and safe outcome",
         "The action is rejected while resolving or stopping and for stopped, closed, terminal, or PR-less runs",
         "Run detail exposes repeated attempts without exposing an unbounded payload"
       ],
@@ -292,11 +308,11 @@ actually made.
     {
       "id": "run-guided-conflicts",
       "title": "Run a fresh resolver attempt from guided history",
-      "scope": "Connect retry_conflicts to the existing conflict-stage orchestrator. Read live PR/base state, retire the failed resolver, start a distinct fresh request and ledger subject, reset transient validation state, consume the persisted guidance in conflictResolutionMention after fixed rules, and use the selected conflict resolver model policy. Require a clean retry workspace at the bound live head, preserve published commits, surface precise safe failures, and add prompt/orchestrator tests. Do not alter earlier phases or the final merge.",
+      "scope": "Connect retry_conflicts to the existing conflict-stage orchestrator. Read live PR/base state, retire the failed resolver, start a distinct fresh request and ledger subject, reset transient validation state, consume the persisted guidance in conflictResolutionMention after fixed rules, and reserve through the existing resolver-to-run.merger mapping. Preserve later provider-reported attribution separately from the configured pin. Require a clean retry workspace at the bound live head, preserve published commits, surface precise safe failures, and add prompt/orchestrator tests. Do not alter earlier phases or the final merge.",
       "acceptanceChecks": [
         "A retry restarts only conflict resolution on the same run, branch, and PR",
         "Guidance is present once in an inert, delimited owner-guidance section after non-overridable rules",
-        "A retry uses a fresh resolver session and the configured conflict model without fallback to another role",
+        "A retry uses a fresh resolver session and the run's pinned merger, including its existing historical implementer fallback, without rereading Settings",
         "Missing PR/base, active resolver, and stale target cases fail safely without a duplicate external write",
         "A prior uncommitted partial workspace is not reused, published heads remain intact, and another failure reopens retry"
       ],

@@ -31,16 +31,21 @@ state-machine, runtime-capability, and prompt-neutralization boundaries.
 - Existing piece retries carry optional bounded guidance, and prompt builders
   fence owner-provided text as untrusted after fixed rules. Planning and review
   phases must not be changed to consume this new conflict action.
+- The merger-model implementation is merged. `runs` pins a nullable
+  `merger_model` at admission, reads historical null values as the pinned
+  implementer, and the GitHub-managed mention path maps the internal
+  `resolver` role to `run.merger.model`. The session starts with
+  `modelSource: configured`, while later task observation can attribute the
+  provider's actual model.
 - ADR 0010 requires one runtime contract and capability-based branching.
   ADR 0018 requires every state change to pass through the run engine and
   every external write to use the effect ledger.
 - ADR 0023 requires every platform-bound text to pass a neutralizer and
   untrusted agent input to be fenced. ADR 0026 keeps the final pull-request
   merge owner-initiated.
-- The related resolver-model setting is not implemented on the current
-  branch. The retry design must therefore preserve provider-selected behavior
-  today while leaving one place for that setting to select a configured
-  model later.
+- The retry feature is built on that concrete merger contract; it does not
+  add another model setting, resolve current global defaults, or move model
+  ownership away from start-time admission.
 
 ## Decision
 
@@ -58,8 +63,9 @@ state-machine, runtime-capability, and prompt-neutralization boundaries.
    rounds, or earlier-phase effects.
 4. A new append-only `run_conflict_attempts` table is owned by the run store.
    A row records an ordered attempt, automatic/owner trigger, normalized
-   guidance, effective resolver model, expected base/head SHAs, state/outcome,
-   safe problem code/note, and timestamps. Mutable stage state remains in
+   guidance, the resolver's requested `run.merger.model`, an optional later
+   provider-observed model, expected base/head SHAs, state/outcome, safe
+   problem code/note, and timestamps. Mutable stage state remains in
    `run_conflict_stages`.
 5. Automatic resolver requests and owner re-launches use the same attempt
    history. An owner re-launch retires the failed resolver row, releases
@@ -77,11 +83,13 @@ state-machine, runtime-capability, and prompt-neutralization boundaries.
    appear first; optional owner guidance follows in a bounded, inert
    `owner-guidance` untrusted fence. Guidance cannot replace merge, safety,
    validation, plan-document, or stop rules.
-9. Resolver model selection is centralized in one conflict-resolution model
-   policy used for both session reservation and attempt persistence. The
-   current provider-selected model remains the default. A later merger-model
-   setting can supply a configured value without changing this action or
-   prompt shape, and no planner/implementer/reviewer fallback is allowed.
+9. Resolver model selection uses the merged resolver-to-merger mapping rather
+   than a new policy. `retry_conflicts` records and reserves the pinned
+   `run.merger.model` through the existing mention path, including the
+   implementer fallback already materialized for historical runs. It never
+   rereads `run_defaults`. The existing observation path may update the
+   session and attempt with a provider-reported actual model, but that does
+   not mutate the run's configured pin or fall back to another role.
 10. A failed retry returns to `needs_attention` with a precise safe reason
     and leaves the action available again. A stopped/cancelled run, closed
     pull request, or active resolver never accepts the action.
@@ -147,7 +155,8 @@ allowing the owner to decide how much further guidance and cost is useful.
 - A resolver failure becomes a recoverable owner decision rather than a dead
   end.
 - Each retry is attributable to the same run and PR and retains its own
-  guidance, model, heads, and outcome.
+  guidance, pinned merger, optional observed provider model, heads, and
+  outcome.
 - Conflict resolution can use human semantic choices without bypassing
   lineage, marker, check, or owner-merge validation.
 - Fresh sessions and attempt-bound ledger subjects make repeated attempts
@@ -168,8 +177,9 @@ allowing the owner to decide how much further guidance and cost is useful.
 - Deterministic remote workspace cleanup depends on the resolver request
   being a new session that starts from the bound head; the factory still
   independently validates the published result.
-- A future merger-model setting must use the conflict model policy boundary
-  rather than embed selection in command, prompt, or UI code.
+- A resolver retry must not reopen current Settings or reinterpret the run's
+  merger pin. Commands, reservations and attempt history must use the same
+  `run.merger` value while keeping provider attribution distinct.
 
 ## Follow-ups
 
@@ -178,7 +188,8 @@ overview, runtime capability/contract documents, and glossary/ADR references
 where retry history or owner guidance adds new terms. It must add focused
 server and Svelte browser tests for idempotency, prompt injection, attempt
 history, deterministic cleanup, phase-only state transitions, missing-target
-handling, and repeated failure.
+handling, repeated failure, historical merger fallback, and configured versus
+provider-reported model attribution.
 
 The final pull-request description must include the PR #47 root-cause analysis,
 actual implementation changes, the ADRs touched, and command evidence. The
