@@ -239,16 +239,13 @@ it('cancels an active file read, closes its handle, and rebuilds on the next req
   await readsStarted;
   abort.abort();
   await allClosesStarted;
-  let settled = false;
-  void pending.then(() => { settled = true; });
-  await Promise.resolve();
-  expect(settled).toBe(false);
-  releaseCloses();
 
   await expect(pending).resolves.toMatchObject({ entries: [], cache: 'unavailable' });
   expect(closes).toHaveLength(2);
   for (const close of closes) expect(close).toHaveBeenCalledTimes(1);
 
+  releaseCloses();
+  await Promise.resolve();
   blockRead = false;
   await expect(cache.index(source)).resolves.toMatchObject({
     cache: 'miss',

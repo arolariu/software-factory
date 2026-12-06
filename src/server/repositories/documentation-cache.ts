@@ -166,8 +166,13 @@ async function boundedOpenDirectory(path: string, signal: AbortSignal) {
   }
 }
 
-async function boundedClose(handle: DocumentationFileHandle) {
-  await handle.close().catch(() => {});
+async function boundedClose(handle: DocumentationFileHandle, signal: AbortSignal) {
+  const closing = handle.close().catch(() => {});
+  if (signal.aborted) {
+    void closing;
+    return;
+  }
+  await raceWithSignal(closing, signal).catch(() => {});
 }
 
 async function readDirectoryNames(path: string, remaining: number, signal: AbortSignal): Promise<string[]> {
@@ -364,7 +369,7 @@ export function createRepositoryDocumentationCache(options: RepositoryDocumentat
       if (missing(error) || (error as NodeJS.ErrnoException | undefined)?.code === 'ELOOP') return null;
       throw error;
     } finally {
-      if (handle) await boundedClose(handle);
+      if (handle) await boundedClose(handle, signal);
     }
   }
 
