@@ -206,7 +206,9 @@ it('bounds provider retries and disconnects after an exhausted failure', async (
   };
 
   await expect(draftWorkItemWithClient(client, baseContext, { sleep: async () => undefined }))
-    .rejects.toMatchObject({ category: 'network' });
+    .rejects.toMatchObject({
+      category: 'network', diagnostics: { phase: 'send', attempts: 2, source: { code: 'PROVIDER_ERROR' } },
+    });
   expect(sendAndWait).toHaveBeenCalledTimes(2);
   expect(disconnect).toHaveBeenCalledOnce();
 });
@@ -267,7 +269,10 @@ it('force-stops a runtime when startup fails and preserves the classified cause'
   };
   const run = createSdkWorkItemDrafter(async () => client, { timeoutMs: 100, startTimeoutMs: 50 });
 
-  await expect(run('token', baseContext)).rejects.toMatchObject({ category: 'network', code: 'PROVIDER_ERROR' });
+  await expect(run('token', baseContext)).rejects.toMatchObject({
+    category: 'network', code: 'PROVIDER_ERROR',
+    diagnostics: { phase: 'start', attempts: 0, source: { code: 'ECONNRESET' } },
+  });
   expect(forceStop).toHaveBeenCalledOnce();
 });
 

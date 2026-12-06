@@ -123,18 +123,28 @@ export type DraftResponseResult =
   | { ok: true; draft: ApiDto<'draftedIssue'> }
   | { ok: false; problem: DraftResponseProblem };
 
+export interface DraftFailureDiagnostics {
+  phase?: string;
+  attempts?: number;
+  source?: unknown;
+  response?: string;
+}
+
 export class DraftResponseError extends ApiFailure {
   readonly category = 'invalid_response' as const;
   readonly problem: DraftResponseProblem;
-  constructor(problem: DraftResponseProblem) {
+  readonly diagnostics: DraftFailureDiagnostics;
+  constructor(problem: DraftResponseProblem, diagnostics: DraftFailureDiagnostics = {}) {
     super('PROVIDER_ERROR');
     this.problem = problem;
+    this.diagnostics = diagnostics;
   }
 }
 
 export class DraftExecutionError extends ApiFailure {
   readonly category: DraftFailureCategory;
-  constructor(category: DraftFailureCategory) {
+  readonly diagnostics: DraftFailureDiagnostics;
+  constructor(category: DraftFailureCategory, diagnostics: DraftFailureDiagnostics = {}) {
     super(
       category === 'auth' ? 'COPILOT_REAUTH_REQUIRED'
         : category === 'invalid_input' ? 'INVALID_REQUEST'
@@ -142,12 +152,13 @@ export class DraftExecutionError extends ApiFailure {
             : 'PROVIDER_ERROR',
     );
     this.category = category;
+    this.diagnostics = diagnostics;
   }
 }
 
 const draftExecutionError = (error: unknown) => {
-  if (error instanceof ApiFailure) return error;
-  return new DraftExecutionError(classifyDraftFailure(error));
+  if (error instanceof DraftExecutionError || error instanceof DraftResponseError || error instanceof ApiFailure) return error;
+  return new DraftExecutionError(classifyDraftFailure(error), { source: error });
 };
 
 interface DraftAttemptOptions {
@@ -244,9 +255,13 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
   const deadlineAt = options.deadlineAt ?? now() + draftTimeoutMs;
   const allowedLabels = [...(context.availableLabels ?? []), ...(context.input.labels ?? [])];
   let session: OfflineDraftSession | undefined;
+  let phase = 'auth';
+  let attempts = 0;
+  let response: string | undefined;
   try {
     const status = await deadline(client.getAuthStatus(), attemptTimeout({ ...options, deadlineAt }, 20_000));
     if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+    phase = 'start';
     session = await deadline(client.createSession({
       availableTools: [],
       onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
@@ -257,14 +272,20 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
     let correctionUsed = false;
     let transientRetries = 0;
     for (let attempt = 0; attempt < maxDraftAttempts; attempt += 1) {
+      attempts = attempt + 1;
       const preferredTimeout = correctionUsed ? correctionTimeoutMs : firstTurnTimeoutMs;
       const timeout = attemptTimeout({ ...options, deadlineAt }, preferredTimeout);
       try {
+        phase = 'send';
         const reply = await deadline(session.sendAndWait({ prompt }, timeout), timeout);
         checkDraftDeadline(deadlineAt, now);
-        const parsed = parseDraftResponse(reply?.data?.content ?? '', allowedLabels);
+        response = reply?.data?.content ?? '';
+        phase = 'validate';
+        const parsed = parseDraftResponse(response, allowedLabels);
         if (parsed.ok) return parsed.draft;
-        if (correctionUsed) throw new DraftResponseError(parsed.problem);
+        if (correctionUsed) {
+          throw new DraftResponseError(parsed.problem, { phase, attempts, response });
+        }
         correctionUsed = true;
         prompt = correctionPrompt;
       } catch (error) {
@@ -282,12 +303,27 @@ export async function draftWorkItemWithClient(client: OfflineDraftClient, contex
           await sleep(delay);
           continue;
         }
-        throw new DraftExecutionError(category);
+        throw new DraftExecutionError(category, {
+          phase, attempts, source: error, ...(response !== undefined && { response }),
+        });
       }
     }
     throw new DraftExecutionError('unknown');
   } catch (error) {
-    throw draftExecutionError(error);
+    if (error instanceof DraftResponseError) throw error;
+    if (error instanceof DraftExecutionError) {
+      const failedResponse = error.diagnostics.response ?? response;
+      throw new DraftExecutionError(error.category, {
+        ...error.diagnostics,
+        phase: error.diagnostics.phase ?? phase,
+        attempts: error.diagnostics.attempts ?? attempts,
+        source: error.diagnostics.source ?? error,
+        ...(failedResponse !== undefined && { response: failedResponse }),
+      });
+    }
+    throw new DraftExecutionError(classifyDraftFailure(error), {
+      phase, attempts, source: error, ...(response !== undefined && { response }),
+    });
   } finally {
     await session?.disconnect().catch(() => {});
   }
@@ -315,7 +351,8 @@ export function createSdkWorkItemDrafter(
         true,
       );
     } catch (error) {
-      throw draftExecutionError(error);
+      if (error instanceof DraftExecutionError || error instanceof DraftResponseError || error instanceof ApiFailure) throw error;
+      throw new DraftExecutionError(classifyDraftFailure(error), { phase: 'start', attempts: 0, source: error });
     }
   };
 }
