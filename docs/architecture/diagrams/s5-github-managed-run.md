@@ -107,6 +107,7 @@ sequenceDiagram
     Factory-->>Portal: conflict_resolution.settled, skipped
   else Mergeable false or dirty
     loop Up to 3 attempts within 30 minutes
+      Note over Factory: Record pinned merger on resolver (fallback: implementer); GitHub selects the mention model
       Factory->>GitHub: @copilot resolve conflicts against the pinned default-branch head
       Agent->>GitHub: no-force integration commit, task ends
       Factory->>GitHub: re-read head, base ancestry, changed files, markers, mergeability and checks

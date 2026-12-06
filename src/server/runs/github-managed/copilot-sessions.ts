@@ -82,7 +82,8 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const sessionUrl = verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url });
   const measured = pickUsage(task.usage, null);
   const configuredModel = row.role === 'planner' ? ctx.run.planner.model
-    : row.role === 'implementer' || row.role === 'resolver' ? ctx.run.implementer.model : ctx.run.reviewer.model;
+    : row.role === 'implementer' ? ctx.run.implementer.model
+      : row.role === 'resolver' ? ctx.run.merger.model : ctx.run.reviewer.model;
   const providerPicked = (ctx.run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
   const resolvedModel = providerPicked && task.model ? task.model : undefined;
   const switchedTask = row.sessionId !== null && row.sessionId !== task.id;
@@ -92,6 +93,9 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const record = (patch: SessionPatch) => ctx.store.updateSession(row.id, {
     sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
     ...(resolvedModel !== undefined && { model: resolvedModel }),
+    ...(row.role === 'resolver' && resolvedModel !== undefined && { modelSource: 'provider' as const }),
+    ...(row.role === 'resolver' && switchedTask && resolvedModel === undefined &&
+      { model: ctx.run.merger.model, modelSource: 'configured' as const }),
     ...usagePatch, ...patch,
   });
   if (busy.has(task.state)) {

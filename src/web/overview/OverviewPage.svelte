@@ -389,7 +389,7 @@
                     <span class="model-info">
                       <span class="swatch" style:background={colorAt(index)} aria-hidden="true"></span>
                       <span class="model-name">{item.model}</span>
-                      <span class="muted">{`· ${item.role} · ${item.source === 'chosen' ? 'chosen' : 'picked by GitHub'}`}</span>
+                      <span class="muted">{`· ${item.role} · ${item.source === 'chosen' ? 'chosen' : item.source === 'provider' ? 'picked by GitHub' : item.source === 'configured' ? 'configured' : 'source unknown'}`}</span>
                     </span>
                     <span class="model-nums">
                       {#if share}<span class="muted">{share}</span>{/if}

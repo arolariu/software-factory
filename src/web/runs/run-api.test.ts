@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem, problemCode } from '../portal-read.js';
-import { confirmedRunId, decidePlan, readRun, readRunOptions, readRuns, runAction, startRun, stopRun } from './run-api.js';
+import {
+  confirmedRunId, defaultRunLaunch, decidePlan, readRun, readRunOptions, readRuns, runAction, startRun, stopRun,
+} from './run-api.js';
 
 type Call = { url: string; init: RequestInit | undefined };
 
@@ -22,6 +24,25 @@ const signal = new AbortController().signal;
 const start: ApiDto<'startRun'> = {
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
 };
+
+it('includes the resolved merger in GitHub-managed default launches', () => {
+  const options: ApiDto<'runOptions'> = {
+    copilotAccountId: 'copilot-1', start: { available: true },
+    workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+    models: { availability: { available: true }, items: [] },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'planner' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+      merger: { model: 'merger' },
+    },
+    limits: {
+      maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+      maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+    },
+  };
+  expect(defaultRunLaunch(options)).toEqual({
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'planner' }, merger: { model: 'merger' },
+  });
+});
 
 it('sends the CSRF token on unsafe calls', async () => {
   let tokens = 0;
