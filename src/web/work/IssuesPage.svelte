@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { marked } from 'marked';
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import {
+    ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT, attachmentMimeTypes, preflightAttachmentImage,
+    sanitizeAttachmentDisplayName, type AttachmentUploadResponse,
+  } from '../../shared/attachments.js';
   import { classifyDraftFailure, draftFailureMessage, type DraftFailureCategory } from '../../shared/work-item-draft.js';
   import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
@@ -61,6 +66,114 @@
   let customRunOpen = $state(false);
   let runStartBusy = $state(false);
   let pendingRun = $state<PendingRunStart | null>(null);
+  let attachmentBatch = crypto.randomUUID();
+  let attachmentConnectionId = $state('');
+  let receipts = $state<AttachmentUploadResponse[]>([]);
+  let uploadsPending = $state(0);
+  let attachmentError = $state('');
+  let attachmentStatus = $state('');
+  let bodyInput = $state<HTMLTextAreaElement>();
+  let fileInput = $state<HTMLInputElement>();
+  let pickerSelection = { start: 0, end: 0 };
+
+  const imagePreviews = $derived(new Map(receipts.map((receipt) => [receipt.url, receipt.previewUrl])));
+  const referencedReceipts = $derived.by(() => {
+    const destinations = new Set<string>();
+    const descriptions = new WeakSet<object>();
+    const tokens = marked.lexer(newBody);
+    marked.walkTokens(tokens, (token) => {
+      if (token.type === 'image' && !descriptions.has(token)) {
+        marked.walkTokens(token.tokens ?? [], (child) => { descriptions.add(child); });
+      }
+    });
+    marked.walkTokens(tokens, (token) => {
+      if (token.type === 'image' && !descriptions.has(token) &&
+          token.raw.startsWith('![') && token.raw.endsWith(`](${token.href})`)) destinations.add(token.href);
+    });
+    return receipts.filter((receipt) => destinations.has(receipt.url));
+  });
+
+  function selection() {
+    return { start: bodyInput?.selectionStart ?? newBody.length, end: bodyInput?.selectionEnd ?? newBody.length };
+  }
+
+  function uploadError(error: unknown): string {
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+    if (code === 'ATTACHMENT_TOO_LARGE') return `Screenshots must be at most ${ATTACHMENT_MAX_BYTES / (1024 * 1024)} MiB.`;
+    if (code === 'ATTACHMENT_COUNT_EXCEEDED') return `A work item can have at most ${ATTACHMENT_MAX_COUNT} screenshots.`;
+    if (['ATTACHMENT_UNSUPPORTED_TYPE', 'ATTACHMENT_TYPE_MISMATCH', 'ATTACHMENT_INVALID_IMAGE'].includes(code)) {
+      return 'Choose a valid PNG, JPEG, GIF, or WebP screenshot.';
+    }
+    return 'Screenshot upload failed. Your description has been preserved.';
+  }
+
+  function uploadFiles(files: FileList | File[], range = selection()) {
+    const conn = selectedCreateConn;
+    if (!conn || aiBusy || createBusy || !files.length) return;
+    if (attachmentConnectionId && attachmentConnectionId !== conn.id) {
+      if (uploadsPending || referencedReceipts.length) {
+        attachmentError = 'Return to the original repository or remove its screenshots before attaching more.';
+        return;
+      }
+      receipts = [];
+      attachmentBatch = crypto.randomUUID();
+    }
+    const candidates = Array.from(files);
+    attachmentError = '';
+    if (receipts.length + uploadsPending + candidates.length > ATTACHMENT_MAX_COUNT) {
+      attachmentError = uploadError({ code: 'ATTACHMENT_COUNT_EXCEEDED' });
+      return;
+    }
+    if (candidates.some((file) => !file.size || file.size > ATTACHMENT_MAX_BYTES)) {
+      attachmentError = uploadError({ code: 'ATTACHMENT_TOO_LARGE' });
+      return;
+    }
+    if (candidates.some((file) => !attachmentMimeTypes.includes(file.type as typeof attachmentMimeTypes[number]))) {
+      attachmentError = uploadError({ code: 'ATTACHMENT_UNSUPPORTED_TYPE' });
+      return;
+    }
+    const batch = attachmentBatch;
+    attachmentConnectionId = conn.id;
+    const entries = candidates.map((file) => ({ file, id: crypto.randomUUID() }));
+    const placeholders = entries.map(({ id }) => `<!-- screenshot-upload-${id} -->`).join('');
+    newBody = newBody.slice(0, range.start) + placeholders + newBody.slice(range.start);
+    uploadsPending += entries.length;
+    attachmentStatus = 'Uploading screenshots…';
+    for (const { file, id } of entries) void uploadFile(file, id, conn.id, batch);
+  }
+
+  async function uploadFile(file: File, id: string, connectionId: string, batch: string) {
+    const placeholder = `<!-- screenshot-upload-${id} -->`;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { mimeType } = preflightAttachmentImage(bytes, file.type);
+      let binary = '';
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+      }
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
+      const receipt = await readPortal<AttachmentUploadResponse>(
+        `/api/connections/${encodeURIComponent(connectionId)}/attachments`, loader.signal, {
+          method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: id, batchId: batch, displayName: sanitizeAttachmentDisplayName(file.name),
+            mimeType, contentBase64: btoa(binary) }),
+        },
+      );
+      if (attachmentBatch !== batch) return;
+      receipts = [...receipts, receipt];
+      if (selectedCreateConn?.id === connectionId) newBody = newBody.replace(placeholder, `![screenshot](${receipt.url})`);
+      else newBody = newBody.replace(placeholder, '');
+    } catch (error) {
+      if (attachmentBatch !== batch) return;
+      newBody = newBody.replace(placeholder, '');
+      attachmentError = uploadError(error);
+    } finally {
+      if (attachmentBatch === batch) {
+        uploadsPending -= 1;
+        if (!uploadsPending) attachmentStatus = attachmentError ? '' : 'Screenshot uploaded.';
+      }
+    }
+  }
 
   let expandedKey = $state<string | null>(null);
   let detail = $state<ApiDto<'issue'> | null>(null);
@@ -228,10 +341,14 @@
   }
 
   async function createWorkItem(launch?: RunLaunchInput, shouldStart = launch !== undefined) {
-    if (aiBusy || createBusy || runStartBusy || pendingRun) return;
+    if (aiBusy || createBusy || runStartBusy || pendingRun || uploadsPending) return;
     const conn = selectedCreateConn;
     const title = newTitle.trim();
     if (!conn || !title) return;
+    if (referencedReceipts.length && attachmentConnectionId !== conn.id) {
+      attachmentError = 'Return to the original repository or remove its screenshots before publishing.';
+      return;
+    }
     createBusy = true;
     createError = '';
     const requestId = shouldStart ? crypto.randomUUID() : null;
@@ -241,6 +358,10 @@
       const payload: ApiDto<'createIssue'> = { title };
       if (newBody.trim()) payload.body = newBody.trim();
       if (labels.length > 0) payload.labels = labels;
+      if (referencedReceipts.length) {
+        payload.attachmentBatchId = attachmentBatch;
+        payload.attachmentReceiptIds = referencedReceipts.map((receipt) => receipt.id);
+      }
       const { issue } = await readPortal<ApiDto<'issueCreated'>>(
         `/api/connections/${encodeURIComponent(conn.id)}/issues`,
         loader.signal,
@@ -255,6 +376,9 @@
       aiPrompt = '';
       newTitle = '';
       newBody = '';
+      receipts = [];
+      attachmentBatch = crypto.randomUUID();
+      attachmentConnectionId = '';
       newLabels = '';
       previousDraft = null;
       aiNote = '';
@@ -276,6 +400,7 @@
 
   async function submitWorkItem(event: SubmitEvent) {
     event.preventDefault();
+    if (uploadsPending) return;
     const action = (event.submitter as HTMLButtonElement | null)?.value;
     if (action === 'custom') customRunOpen = true;
     else await createWorkItem(undefined, action === 'start');
@@ -435,7 +560,7 @@
           {#if githubTargets.length > 1}
             <div class="field">
               <label for={`${uid}-repo`}>Repository</label>
-              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; }}>
+              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy || uploadsPending > 0 || referencedReceipts.length > 0} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; receipts = []; attachmentBatch = crypto.randomUUID(); attachmentConnectionId = ''; }}>
                 {#each githubTargets as conn (conn.id)}
                   <option value={conn.id}>{conn.name}</option>
                 {/each}
@@ -455,7 +580,7 @@
               disabled={aiBusy || createBusy}
             ></textarea>
             <div class="ai-assist-bar">
-              <button type="button" class="ai-btn" onclick={() => void enhanceWithAi()} disabled={aiBusy || createBusy || !hasDraftInput} aria-busy={aiBusy}>
+              <button type="button" class="ai-btn" onclick={() => void enhanceWithAi()} disabled={aiBusy || createBusy || uploadsPending > 0 || !hasDraftInput} aria-busy={aiBusy}>
                 {#if aiBusy}
                   {aiMode === 'generate' ? 'Generating draft…' : 'Enhancing with AI…'}
                 {:else}
@@ -464,7 +589,7 @@
               </button>
               {#if previousDraft}
                 {@const savedDraft = previousDraft}
-                <button type="button" class="quiet-action" onclick={() => undoAiEdit(savedDraft)} disabled={aiBusy || createBusy}>Undo AI edit</button>
+                <button type="button" class="quiet-action" onclick={() => undoAiEdit(savedDraft)} disabled={aiBusy || createBusy || uploadsPending > 0}>Undo AI edit</button>
               {/if}
               <span class="ai-hint muted">Structured into Summary, Context, Requirements, and Acceptance criteria.</span>
             </div>
@@ -484,14 +609,22 @@
             {#if bodyPreview}
               <div class="composer-preview">
                 {#if newBody.trim()}
-                  <MarkdownPreview markdown={newBody} />
+                  <MarkdownPreview markdown={newBody} images={imagePreviews} />
                 {:else}
                   <p class="muted">Nothing to preview yet. Write Markdown or use Generate with AI.</p>
                 {/if}
               </div>
             {:else}
-              <textarea id={`${uid}-body`} rows="8" bind:value={newBody} placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || createBusy}></textarea>
+              <textarea id={`${uid}-body`} rows="8" bind:this={bodyInput} bind:value={newBody} placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || createBusy}
+                onpaste={(event) => { const files = event.clipboardData?.files; if (files?.length) { event.preventDefault(); uploadFiles(files); } }}
+                ondragover={(event) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
+                ondrop={(event) => { const files = event.dataTransfer?.files; if (files?.length) { event.preventDefault(); uploadFiles(files); } }}></textarea>
             {/if}
+            <input bind:this={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden
+              onchange={(event) => { const input = event.currentTarget; if (input.files) uploadFiles(input.files, pickerSelection); input.value = ''; }} />
+            <button type="button" disabled={aiBusy || createBusy || bodyPreview} onclick={() => { pickerSelection = selection(); fileInput?.click(); }}>Attach screenshot</button>
+            {#if attachmentStatus}<p role="status">{attachmentStatus}</p>{/if}
+            {#if attachmentError}<p class="notice" role="alert">{attachmentError}</p>{/if}
           </div>
           <label>
             Labels (optional, comma-separated)
@@ -499,17 +632,17 @@
           </label>
         </div>
         <div class="composer-actions">
-          <button type="submit" class="primary" value="create" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
+          <button type="submit" class="primary" value="create" disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0 || !newTitle.trim()}>
             {createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
           </button>
-          <button type="submit" value="start" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
+          <button type="submit" value="start" disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0 || !newTitle.trim()}>
             Create work item and start agentic run
           </button>
-          <button type="submit" value="custom" disabled={aiBusy || createBusy || runStartBusy || !newTitle.trim()}>
+          <button type="submit" value="custom" disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0 || !newTitle.trim()}>
             Create work item and start custom agentic run
           </button>
           <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }}
-            disabled={aiBusy || createBusy || runStartBusy}>Cancel</button>
+            disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0}>Cancel</button>
         </div>
       </form>
     {/if}

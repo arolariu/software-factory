@@ -1,6 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../shared/attachments.js';
 import { shellContext } from '../shell/context.js';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
@@ -42,6 +43,127 @@ const samplePull = {
   checks: { headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4 },
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
+
+it('uploads screenshots at the cursor and preserves concurrent edits on failure', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const proxy = '/api/connections/c1/attachments/receipt/preview';
+  const secondPinned = pinned.replace('/a.png', '/b.png');
+  let uploads = 0;
+  let issuePayload: Record<string, unknown> | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      uploads += 1;
+      if (uploads === 1) return pending.promise;
+      if (uploads === 2) return new Response(null, { status: 500 });
+      return Response.json({ id: 'receipt2', url: secondPinned, previewUrl: proxy, mimeType: 'image/png',
+        sizeBytes: 68, displayName: 'screen.png' });
+    }
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issuePayload = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return Response.json({ issue: sampleIssue }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Screenshot');
+  await page.getByLabelText('Description (Markdown)').fill('before after');
+  const textarea = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const file = new File([bytes], 'screen.png', { type: 'image/png' });
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  textarea.setSelectionRange(7, 7);
+  textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  await expect.element(page.getByRole('status')).toHaveTextContent('Uploading screenshots…');
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
+  textarea.value += ' edited';
+  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  pending.resolve(Response.json({ id: 'receipt', url: pinned, previewUrl: proxy, mimeType: 'image/png',
+    sizeBytes: bytes.length, displayName: 'screen.png' }));
+  await vi.waitFor(() => expect(textarea.value).toBe(`before ![screenshot](${pinned})after edited`));
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByRole('img', { name: 'screenshot' })).toHaveAttribute('src', proxy);
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+  const current = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  current.setSelectionRange(0, 7);
+  current.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Screenshot upload failed. Your description has been preserved.');
+  expect(current.value).toBe(`before ![screenshot](${pinned})after edited`);
+  const picker = target.querySelector('input[type=file]') as HTMLInputElement;
+  const openPicker = vi.spyOn(picker, 'click').mockImplementation(() => {});
+  current.setSelectionRange(0, 0);
+  (page.getByRole('button', { name: 'Attach screenshot' }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(openPicker).toHaveBeenCalledOnce();
+  picker.files = transfer.files;
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(current.value).toBe(`![screenshot](${secondPinned})before ![screenshot](${pinned})after edited`));
+  current.value = current.value.replace(`![screenshot](${secondPinned})`, '');
+  current.dispatchEvent(new Event('input', { bubbles: true }));
+
+  const tooMany = new DataTransfer();
+  for (let i = 0; i < ATTACHMENT_MAX_COUNT; i++) tooMany.items.add(file);
+  current.dispatchEvent(new ClipboardEvent('paste', { clipboardData: tooMany, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A work item can have at most 10 screenshots.');
+  const invalid = new DataTransfer();
+  invalid.items.add(new File(['bad'], 'bad.txt', { type: 'text/plain' }));
+  current.dispatchEvent(new ClipboardEvent('paste', { clipboardData: invalid, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Choose a valid PNG, JPEG, GIF, or WebP screenshot.');
+  const oversized = new DataTransfer();
+  oversized.items.add(new File([new Uint8Array(ATTACHMENT_MAX_BYTES + 1)], 'big.png', { type: 'image/png' }));
+  current.dispatchEvent(new ClipboardEvent('paste', { clipboardData: oversized, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Screenshots must be at most 10 MiB.');
+  expect(uploads).toBe(3);
+  expect(current.value).toBe(`before ![screenshot](${pinned})after edited`);
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(issuePayload).toMatchObject({
+    body: `before ![screenshot](${pinned})after edited`, attachmentReceiptIds: ['receipt'],
+    attachmentBatchId: expect.any(String),
+  }));
+});
+
+it('does not reinsert removed pending placeholders and supports successful drop', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/c.png`;
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      uploads += 1;
+      const response = { id: `receipt${uploads}`, url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' };
+      return uploads === 1 ? pending.promise : Response.json(response);
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('original');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.setSelectionRange(0, 0);
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  input.value = 'owner edits';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  pending.resolve(Response.json({ id: 'receipt1', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+    mimeType: 'image/png', sizeBytes: bytes.length, displayName: 'screen.png' }));
+  await expect.element(page.getByRole('status')).toHaveTextContent('Screenshot uploaded.');
+  expect(input.value).toBe('owner edits');
+  input.setSelectionRange(6, 6);
+  input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(input.value).toBe(`owner ![screenshot](${pinned})edits`));
+});
 
 it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
   let snapshotReads = 0;
