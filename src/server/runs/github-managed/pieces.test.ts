@@ -1911,3 +1911,115 @@ it('blocks cleanly when implement, review, or fix instruction rendering returns 
   expect(fix.piece()).toMatchObject({ state: 'in_review', blocker: 'implementer_failed' });
   expect(fix.rounds()[0]?.state).toBe('failed');
 });
+
+it('retires existing active session rows on INSTRUCTION_TOO_LARGE in implement, review, and fix so retries are not blocked', async () => {
+  const tooLarge = { ok: false as const, reason: 'INSTRUCTION_TOO_LARGE' as const, bytes: 70_000, limit: 65_280 };
+
+  // 1. requestImplementation: rate-limited first tick leaves an active implementer row; second tick retires it on !rendered.ok.
+  const impl = fixture();
+  const createImpl = impl.ports.github.createComment;
+  let delayedImpl = false;
+  vi.spyOn(impl.ports.github, 'createComment').mockImplementation(async (issueNumber, body) => {
+    if (!delayedImpl && body.endsWith(marker(impl.run.id, 'mention:implement:a:1'))) {
+      delayedImpl = true;
+      throw new ApiFailure('RATE_LIMITED', 5);
+    }
+    return createImpl(issueNumber, body);
+  });
+  await impl.tick();
+  expect(impl.row('implementer')).toMatchObject({ pendingTurnId: 'mention:implement:a:1', active: true });
+  impl.clock.now += 5_000;
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce(tooLarge);
+  await impl.tick();
+  expect(impl.row('implementer')).toBeUndefined();
+  expect(impl.piece()).toMatchObject({ state: 'pending', blocker: 'implementer_failed', attempts: 1 });
+  expect(impl.notes()[0]).toEqual([pieceNotes.instructionTooLarge, 'a']);
+  expect(() => impl.retry('retry_piece')).not.toThrow();
+
+  // 2. requestReview: rate-limited first tick leaves an active reviewer row; second tick retires it on !rendered.ok.
+  const rev = fixture();
+  await rev.implemented();
+  rev.ports.fault('github.createComment', 'rate_limit');
+  await rev.tick();
+  expect(rev.row('reviewer')).toMatchObject({ pendingTurnId: 'mention:review:a:1', active: true });
+  rev.clock.now += 5_000;
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce(tooLarge);
+  await rev.tick();
+  expect(rev.row('reviewer')).toBeUndefined();
+  expect(rev.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+  expect(rev.notes()[0]).toEqual([pieceNotes.instructionTooLarge, 'a']);
+  expect(() => rev.retry('retry_review')).not.toThrow();
+
+  // 3. requestFix: rate-limited first tick leaves an active implementer row; second tick retires it on !rendered.ok.
+  const fix = fixture();
+  await fix.implemented();
+  await fix.reviewed(changes);
+  fix.ports.fault('github.createComment', 'rate_limit');
+  await fix.tick();
+  expect(fix.row('implementer')).toMatchObject({ pendingTurnId: 'mention:fix:a:1', active: true });
+  fix.clock.now += 5_000;
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce(tooLarge);
+  await fix.tick();
+  expect(fix.row('implementer')).toBeUndefined();
+  expect(fix.piece()).toMatchObject({ state: 'in_review', blocker: 'implementer_failed' });
+  expect(fix.rounds()[0]?.state).toBe('failed');
+  expect(fix.notes()[0]).toEqual([pieceNotes.instructionTooLarge, 'a']);
+  expect(() => fix.retry('retry_piece')).not.toThrow();
+});
+
+it('normalizes unbounded or malformed failing checks and API review feedback before rendering fix_piece', async () => {
+  const overlongUrl = `https://example.test/${'u'.repeat(2_000)}`;
+  const emojiCheckName = '😀'.repeat(320);
+  const clippedCheckName = `${'😀'.repeat(299)}…`;
+
+  // 1. requestFix normalizes blank/overlong failing check names and blank/overlong URLs without throwing.
+  const fix = fixture();
+  await fix.implemented();
+  await fix.reviewed(changes);
+  fix.ports.state.checkRuns.set(fix.head(), [
+    { name: '   ', status: 'completed', conclusion: 'failure', url: '   ' },
+    { name: emojiCheckName, status: 'completed', conclusion: 'failure', url: overlongUrl },
+  ]);
+  fix.ports.state.statuses.set(fix.head(), [
+    { context: '', state: 'failure', url: '  https://github.com/org/repo/runs/9  ' },
+  ]);
+  await fix.tick();
+  expect(fix.piece()).toMatchObject({ state: 'revising', roundsUsed: 1, blocker: null });
+  const fixBody = fix.posted('mention:fix:a:1')[0]!;
+  expect(fixBody).toContain('`Unnamed check`');
+  expect(fixBody).toContain('`Unnamed check`: <https://github.com/org/repo/runs/9>');
+  expect(fixBody).toContain(`\`${clippedCheckName}\``);
+  expect(fixBody).not.toContain(overlongUrl);
+
+  // 2. requestApiFix normalizes malformed failing checks and reviewFeedback (line: 0 / < 1, blank path, >300-char path).
+  const apiFix = fixture();
+  await apiFix.implemented();
+  await apiFix.reviewed(approved);
+  const overlongPath = `src/${'p'.repeat(320)}.ts`;
+  const clippedPath = `${overlongPath.slice(0, 299)}…`;
+  apiFix.ports.state.checkRuns.set(apiFix.head(), [
+    { name: '', status: 'completed', conclusion: 'failure', url: overlongUrl },
+  ]);
+  vi.mocked(apiFix.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+    apiFix.ports.state.copilotReviews.push({
+      pullNumber, headSha: apiFix.head(), providerRef: 'RR_malformed', state: 'completed', findings: [],
+      feedback: [
+        { source: 'inline_comment', body: 'Zero line and blank path.', path: '   ', line: 0 },
+        { source: 'inline_comment', body: 'Overlong path with valid line.', path: overlongPath, line: 12 },
+        { source: 'pull_comment', body: 'Trimmed path and negative line.', path: '  src/a.ts  ', line: -3 },
+      ],
+    });
+    return { status: 'pending', providerRef: 'RR_malformed' };
+  });
+  await apiFix.tick();
+  expect(apiFix.piece()).toMatchObject({ state: 'revising', roundsUsed: 1, blocker: null });
+  const apiFixBody = apiFix.ports.state.comments.at(-1)?.body ?? '';
+  expect(apiFixBody).toContain('`Unnamed check`');
+  expect(apiFixBody).not.toContain(overlongUrl);
+  expect(apiFixBody).toContain(clippedPath);
+  expect(apiFixBody).toContain('"line": 12');
+  expect(apiFixBody).toContain('"path": "src/a.ts"');
+  expect(apiFixBody).not.toContain('"line": 0');
+  expect(apiFixBody).not.toContain('"line": -3');
+  expect(apiFixBody).not.toContain('"path": "   "');
+});

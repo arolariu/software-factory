@@ -35,6 +35,10 @@ const moving = new Set<PieceBlocker | null>([null, 'agent_waiting', ...gates]);
 const cleared = { attentionCode: null, attentionNote: null } as const;
 const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
 const priorReviewStates = new Set<RoundRecord['state']>(['posted', 'followed_up', 'concluded']);
+const maxCheckNameChars = 300;
+const maxCheckUrlChars = 2_000;
+const maxFeedbackPathChars = 300;
+const unnamedCheck = 'Unnamed check';
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
 export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
   const key = JSON.stringify([pullNumber, round.apiReviewProviderRef, round.apiReviewHeadSha]);
@@ -88,6 +92,36 @@ function pieceInstructionContext(ctx: PhaseContext, piece: PieceRecord) {
 function previousReviewPath(issueNumber: number, pieceId: string, rounds: readonly RoundRecord[]): string | null {
   const prior = rounds.findLast(({ state }) => priorReviewStates.has(state));
   return prior === undefined ? null : reviewPath(issueNumber, pieceId, prior.attempt);
+}
+
+function clipCodePoints(text: string, maxChars: number): string {
+  const codePoints = Array.from(text);
+  return codePoints.length <= maxChars
+    ? text
+    : `${codePoints.slice(0, maxChars - 1).join('')}…`;
+}
+
+function normalizeFailingChecks(checks: Checks['failing']): Checks['failing'] {
+  return checks.map(({ name, url }) => {
+    const trimmedName = name.trim();
+    const trimmedUrl = url?.trim() ?? '';
+    return {
+      name: trimmedName.length > 0 ? clipCodePoints(trimmedName, maxCheckNameChars) : unnamedCheck,
+      url: trimmedUrl.length > 0 && Array.from(trimmedUrl).length <= maxCheckUrlChars ? trimmedUrl : null,
+    };
+  });
+}
+
+function normalizeReviewFeedback(feedback: readonly CopilotReviewFeedback[]): CopilotReviewFeedback[] {
+  return feedback.map(({ source, body, path, line }) => {
+    const trimmedPath = path?.trim() ?? '';
+    return {
+      source,
+      body,
+      ...(trimmedPath.length > 0 && { path: clipCodePoints(trimmedPath, maxFeedbackPathChars) }),
+      ...(line !== undefined && Number.isInteger(line) && line >= 1 && { line }),
+    };
+  });
 }
 
 // A stable dependency order: the next piece is the one of lowest ordinal among those whose dependencies all come earlier. An
@@ -150,7 +184,10 @@ async function requestImplementation(ctx: PhaseContext, piece: PieceRecord, pull
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
-    return block(ctx, piece, { blocker: 'implementer_failed', attempts }, { note: pieceNotes.instructionTooLarge });
+    const row = store.activeSession(run.id, 'implementer', piece.pieceId);
+    return block(ctx, piece, { blocker: 'implementer_failed', attempts }, {
+      ...(row && { row }), note: pieceNotes.instructionTooLarge,
+    });
   }
   const posted = await mention(ctx, pull, {
     role: 'implementer', pieceId: piece.pieceId, subject: `mention:implement:${piece.pieceId}:${attempts}`,
@@ -238,7 +275,9 @@ async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullIn
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
-    return block(ctx, piece, { blocker: 'reviewer_failed' }, { note: pieceNotes.instructionTooLarge });
+    return block(ctx, piece, { blocker: 'reviewer_failed' }, {
+      ...(activeRow && { row: activeRow }), note: pieceNotes.instructionTooLarge,
+    });
   }
   const posted = await mention(ctx, pull, {
     role: 'reviewer', pieceId: piece.pieceId, subject,
@@ -323,12 +362,15 @@ async function requestFix(ctx: PhaseContext, piece: PieceRecord, round: Reviewed
     piece: context.piece,
     planContext: context.planContext,
     findings,
-    failingChecks,
+    failingChecks: normalizeFailingChecks(failingChecks),
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
+    const row = store.activeSession(run.id, 'implementer', piece.pieceId);
     const patch = { blocker: 'implementer_failed', checksWaitStartedAt: null } as const;
-    return block(ctx, piece, patch, { round: round.attempt, note: pieceNotes.instructionTooLarge });
+    return block(ctx, piece, patch, {
+      ...(row && { row }), round: round.attempt, note: pieceNotes.instructionTooLarge,
+    });
   }
   const posted = await mention(ctx, pull, {
     role: 'implementer', pieceId: piece.pieceId, subject: fixSubject(piece, round),
@@ -430,8 +472,8 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
     piece: context.piece,
     planContext: context.planContext,
     findings: [],
-    failingChecks,
-    reviewFeedback: feedback,
+    failingChecks: normalizeFailingChecks(failingChecks),
+    reviewFeedback: normalizeReviewFeedback(feedback),
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {

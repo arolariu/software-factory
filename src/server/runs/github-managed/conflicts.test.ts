@@ -2351,3 +2351,62 @@ it('fails cleanly when resolve_conflicts instruction rendering returns INSTRUCTI
   expect(world.store.conflictStage(world.run.id)?.outcome).toBe('failed');
   expect(world.ports.state.comments).toHaveLength(0);
 });
+
+it('prepares attempt 1 when a PR becomes conflicted after clean revalidation with attempts === 0 and non-null expectedBaseSha', async () => {
+  // 1. Paused during pending clean recheck (validateClean populates expectedBaseSha while attempts stays 0).
+  {
+    const world = fixture(true);
+    const { store, run, ports, pull, ctx } = world;
+    store.startConflictStage(run.id, pull.headSha);
+    store.updateConflictStage(run.id, { outcome: 'running', attempts: 0, manualRecheck: true });
+    ports.state.checkRuns.set(pull.headSha, [{ name: 'ci', status: 'in_progress', conclusion: null, url: null }]);
+
+    await githubConflicts(ctx());
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome: 'running', attempts: 0, expectedBaseSha: fakeBaseMainSha,
+    });
+
+    Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+    await githubConflicts(ctx());
+
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome: 'running', attempts: 1, expectedBaseSha: fakeBaseMainSha, expectedHeadSha: pull.headSha,
+    });
+    expect(store.conflictAttempts(run.id)).toEqual([expect.objectContaining({ attempt: 1, state: 'running' })]);
+    const body = ports.state.comments.at(-1)?.body ?? '';
+    expect(body).toContain('Resolve the merge conflict');
+    expect(body).toContain(`Attempt: 1 of ${runLimits.maxConflictAttempts}`);
+  }
+
+  // 2. Clean revalidation finishes with attempts === 0 and expectedBaseSha set, then githubWatch re-enters resolving_conflicts.
+  {
+    const world = fixture(true);
+    const { store, run, ports, pull, ctx } = world;
+    store.startConflictStage(run.id, pull.headSha);
+    store.updateConflictStage(run.id, { outcome: 'running', attempts: 0, manualRecheck: true });
+
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome: 'skipped', attempts: 0, expectedBaseSha: fakeBaseMainSha,
+    });
+
+    Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+    await githubWatch(ctx());
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome: 'running', attempts: 0, expectedBaseSha: fakeBaseMainSha,
+    });
+
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+    expect(store.conflictStage(run.id)).toMatchObject({
+      outcome: 'running', attempts: 1, expectedBaseSha: fakeBaseMainSha, expectedHeadSha: pull.headSha,
+    });
+    expect(store.conflictAttempts(run.id)).toEqual([expect.objectContaining({ attempt: 1, state: 'running' })]);
+    const body = ports.state.comments.at(-1)?.body ?? '';
+    expect(body).toContain('Resolve the merge conflict');
+    expect(body).toContain(`Attempt: 1 of ${runLimits.maxConflictAttempts}`);
+  }
+});

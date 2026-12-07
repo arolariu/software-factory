@@ -477,7 +477,7 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
 async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: string): Promise<void> {
   const { run } = ctx;
   let stage = stageOf(ctx);
-  if (stage.expectedBaseSha === null) {
+  if (stage.expectedBaseSha === null || stage.attempts === 0) {
     if (stage.attempts >= stage.maxAttempts) {
       return fail(ctx, pull, codes.failed, 'Automatic conflict resolution attempts are exhausted. Resolve the pull request on GitHub.');
     }
