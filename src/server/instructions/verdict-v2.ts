@@ -5,7 +5,6 @@ import type { CriterionCheck, Finding, Verdict } from '../runs/types.js';
 import {
   findingSchema,
   formatTypeBoxDiagnostics,
-  isSafeRepoRelativePath,
   lastJsonBlock,
   nonBlankString,
   pieceIdSchema,
@@ -94,6 +93,7 @@ export const reviewVerdictV2Schema = strictObject({
 
 const maxProblemNoteChars = 400;
 const maxDiagnostics = 12;
+const findingPathDiagnosticPattern = /^\$\.findings\[\d+\]\.path$/;
 
 const verdictProblemNotes: Record<VerdictDocumentProblem, (path: string) => string> = {
   REVIEW_FILE_MISSING: (path) => `Copilot's review didn't write ${path}.`,
@@ -223,25 +223,16 @@ export function validateReviewDocument(input: {
   }
 
   if (!Value.Check(reviewVerdictV2Schema, parsed)) {
+    const diagnostics = formatTypeBoxDiagnostics(reviewVerdictV2Schema, parsed, maxDiagnostics).map((item) =>
+      item.code === 'pattern' && findingPathDiagnosticPattern.test(item.path)
+        ? { ...item, message: 'Finding path must be a safe repo-relative path.' }
+        : item,
+    );
     return {
       ok: false,
       problem: 'VERDICT_SCHEMA_INVALID',
-      diagnostics: formatTypeBoxDiagnostics(reviewVerdictV2Schema, parsed, maxDiagnostics),
+      diagnostics,
     };
-  }
-
-  const unsafePathErrors: ValidationDiagnostic[] = [];
-  for (const [index, finding] of parsed.findings.entries()) {
-    if (![finding.path, finding.path.trim()].every(isSafeRepoRelativePath)) {
-      unsafePathErrors.push({
-        code: 'VERDICT_SCHEMA_INVALID',
-        path: `$.findings[${index}].path`,
-        message: 'Finding path must be a safe repo-relative path.',
-      });
-    }
-  }
-  if (unsafePathErrors.length > 0) {
-    return { ok: false, problem: 'VERDICT_SCHEMA_INVALID', diagnostics: unsafePathErrors.slice(0, maxDiagnostics) };
   }
 
   // Layer 3: provenance against expected review target, 1:1 criteria coverage, and ADR 0012 consistency.

@@ -456,7 +456,7 @@ export const ApiSchemas = {
   planDecision: Type.Union([
     object({ requestId: id, revision: revisionNumber, decision: Type.Literal('approve') }),
     object({ requestId: id, revision: revisionNumber, decision: Type.Literal('request_changes'),
-      feedback: Type.String({ minLength: 1, maxLength: 4000 }) }),
+      feedback: Type.String({ minLength: 1, maxLength: 4000, pattern: '\\S' }) }),
     object({ requestId: id, revision: revisionNumber, decision: Type.Literal('reject') }),
   ]),
   runAction: Type.Union([

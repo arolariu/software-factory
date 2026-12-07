@@ -11,7 +11,7 @@ const markdownFenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const markdownHeading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 const propertyNamesSubschema = /(?<!\/properties)\/propertyNames(?:\/|$)/;
 const repoRelativePathPattern =
-  '^(?!/)(?![A-Za-z]:)(?![\\s\\S]*(?:^|/)\\.{1,2}(?:/|$))(?=[\\s\\S]*\\S)[^\\\\\\x00-\\x1f\\x7f]+$';
+  '^(?![\\s\\S]*[\\\\\\x00-\\x1f\\x7f])(?!\\s*/)(?!\\s*[A-Za-z]:)(?![\\s\\S]*(?:^|/)\\s*\\.{1,2}\\s*(?:/|$))(?=[\\s\\S]*\\S)[\\s\\S]+$';
 
 export const nonBlankString = (maxLength: number) => Type.String({ minLength: 1, maxLength, pattern: '\\S' });
 export const pieceIdSchema = Type.String({ pattern: '^[a-z][a-z0-9-]{0,31}$' });
@@ -34,10 +34,14 @@ export interface ValidationDiagnostic {
 }
 
 export function isSafeRepoRelativePath(value: string): boolean {
-  if (value.trim().length === 0 || Array.from(value).length > 300) return false;
-  if (value.startsWith('/') || value.includes('\\') || /^[A-Za-z]:/.test(value)) return false;
-  if (/[\x00-\x1f\x7f]/.test(value)) return false;
-  return !value.split('/').some((segment) => segment === '.' || segment === '..');
+  if (value.length === 0 || Array.from(value).length > 300) return false;
+  if (value.includes('\\') || /[\x00-\x1f\x7f]/.test(value)) return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.startsWith('/') || /^[A-Za-z]:/.test(trimmed)) return false;
+  return !trimmed.split('/').some((segment) => {
+    const clean = segment.trim();
+    return clean === '.' || clean === '..';
+  });
 }
 
 function formatJsonPointer(instancePath: string): string {
@@ -58,6 +62,7 @@ function clipDiagnosticMessage(message: string): string {
 }
 
 export function formatTypeBoxDiagnostics(schema: TSchema, value: unknown, maxItems = 12): ValidationDiagnostic[] {
+  if (maxItems <= 0) return [];
   const diagnostics: ValidationDiagnostic[] = [];
   const seen = new Set<string>();
   for (const error of Value.Errors(schema, value)) {

@@ -378,12 +378,11 @@ it('restarts mention review when the head moves before the API fallback starts',
 });
 
 it('does not treat a changes-requested verdict with no findings as an API-clean verdict', async () => {
-  const { run, store, ports, tick, head, implemented, reviewed, posted } = fixture();
+  const { run, store, ports, tick, implemented, reviewed, posted } = fixture();
   await implemented();
   await reviewed(approved);
   // Seed a posted changes_requested round with empty findings directly (e.g. legacy stored state) to verify review() guard.
   store.updateRound(run.id, 'a', 1, { verdict: { verdict: 'changes_requested', findings: [] } });
-  void head();
   await tick();
   expect(ports.calls).not.toContain('github.requestCopilotReview');
   expect(posted('mention:fix:a:1')).toHaveLength(1);

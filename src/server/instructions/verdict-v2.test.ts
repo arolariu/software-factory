@@ -248,6 +248,7 @@ describe('validateReviewDocument (v2)', () => {
       expect(res, `path: ${JSON.stringify(unsafePath)}`).toMatchObject({ ok: false, problem: 'VERDICT_SCHEMA_INVALID' });
       if (!res.ok) {
         expect(JSON.stringify(res.diagnostics)).not.toContain('SECRET_');
+        expect(res.diagnostics[0]?.message).toBe('Finding path must be a safe repo-relative path.');
       }
     }
 

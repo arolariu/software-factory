@@ -2,7 +2,6 @@ import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../shared/api/schemas.js';
 import {
-  escapeJsonUntrusted,
   fenceUntrusted,
   formatTypeBoxDiagnostics,
   nonBlankString,
@@ -31,8 +30,6 @@ const untrustedJsonEntrySchema = strictObject({
   format: Type.Literal('json'),
   content: Type.Unknown(),
   truncatable: Type.Literal(false),
-  truncationPriority: Type.Optional(Type.Number()),
-  maxChars: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 
 const outputContractSchema = strictObject({
@@ -106,17 +103,19 @@ function compareCandidates(a: PreparedEntry, b: PreparedEntry): number {
 }
 
 function serializeJsonUntrusted(value: unknown, path: string): string {
-  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+  const serialized = JSON.stringify(value, null, 2);
+  if (typeof serialized !== 'string') {
     throw new Error(`Invalid instruction blueprint: ${path} must be JSON-serializable`);
   }
-  return escapeJsonUntrusted(value);
+  return serialized.replace(/[<@&]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 function serializeExampleJson(value: unknown): string {
-  if (typeof value === 'function' || typeof value === 'symbol') {
+  const serialized = JSON.stringify(value, null, 2);
+  if (typeof serialized !== 'string') {
     throw new Error('Invalid instruction blueprint: $.outputContract.exampleJson must be JSON-serializable');
   }
-  return JSON.stringify(value, null, 2);
+  return serialized;
 }
 
 function renderSections(

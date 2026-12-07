@@ -15,25 +15,41 @@ describe('instruction primitives', () => {
     expect(Value.Check(shaSchema, 'A'.repeat(40))).toBe(false);
     expect(isSafeRepoRelativePath('src/server/runs/plan.ts')).toBe(true);
     expect(isSafeRepoRelativePath('src/.github/workflows/')).toBe(true);
+    expect(isSafeRepoRelativePath(' src/imports/parser.ts ')).toBe(true);
     expect(isSafeRepoRelativePath('')).toBe(false);
     expect(isSafeRepoRelativePath('   ')).toBe(false);
     expect(isSafeRepoRelativePath('a'.repeat(301))).toBe(false);
     expect(isSafeRepoRelativePath('/etc/passwd')).toBe(false);
+    expect(isSafeRepoRelativePath(' /etc/passwd ')).toBe(false);
     expect(isSafeRepoRelativePath('../secret.txt')).toBe(false);
+    expect(isSafeRepoRelativePath(' ../secret.txt ')).toBe(false);
     expect(isSafeRepoRelativePath('src/./plan.ts')).toBe(false);
     expect(isSafeRepoRelativePath('src/../plan.ts')).toBe(false);
+    expect(isSafeRepoRelativePath('src/.. ')).toBe(false);
+    expect(isSafeRepoRelativePath('src/ . /plan.ts')).toBe(false);
     expect(isSafeRepoRelativePath('.')).toBe(false);
     expect(isSafeRepoRelativePath('..')).toBe(false);
     expect(isSafeRepoRelativePath('a\\b.ts')).toBe(false);
     expect(isSafeRepoRelativePath('C:foo.ts')).toBe(false);
+    expect(isSafeRepoRelativePath(' C:foo.ts ')).toBe(false);
     expect(isSafeRepoRelativePath('src/\0bad.ts')).toBe(false);
     expect(isSafeRepoRelativePath('src/\nbad.ts')).toBe(false);
+    expect(isSafeRepoRelativePath('\nsrc/foo.ts')).toBe(false);
+    expect(isSafeRepoRelativePath('\tsrc/foo.ts')).toBe(false);
 
     expect(Value.Check(repoRelativePathSchema, 'src/server/runs/plan.ts')).toBe(true);
+    expect(Value.Check(repoRelativePathSchema, ' src/imports/parser.ts ')).toBe(true);
     expect(Value.Check(repoRelativePathSchema, '/etc/passwd')).toBe(false);
+    expect(Value.Check(repoRelativePathSchema, ' /etc/passwd ')).toBe(false);
     expect(Value.Check(repoRelativePathSchema, '../secret.txt')).toBe(false);
+    expect(Value.Check(repoRelativePathSchema, ' ../secret.txt ')).toBe(false);
     expect(Value.Check(repoRelativePathSchema, 'C:foo.ts')).toBe(false);
+    expect(Value.Check(repoRelativePathSchema, ' C:foo.ts ')).toBe(false);
     expect(Value.Check(repoRelativePathSchema, 'src/./plan.ts')).toBe(false);
+    expect(Value.Check(repoRelativePathSchema, 'src/.. ')).toBe(false);
+    expect(Value.Check(repoRelativePathSchema, 'src/ . /plan.ts')).toBe(false);
+    expect(Value.Check(repoRelativePathSchema, '\nsrc/foo.ts')).toBe(false);
+    expect(Value.Check(repoRelativePathSchema, '\tsrc/foo.ts')).toBe(false);
     expect(Value.Check(repoRelativePathSchema, '   ')).toBe(false);
   });
 
@@ -146,6 +162,7 @@ describe('instruction primitives', () => {
     expect(diagnostics.length).toBeGreaterThanOrEqual(3);
     expect(diagnostics.every((d) => !d.message.includes('SENSITIVE_VALUE_999'))).toBe(true);
     expect(diagnostics.every((d) => !d.message.includes('SENSITIVE_ITEM'))).toBe(true);
+    expect(diagnostics.some((d) => d.path.includes('extra') || d.message.includes('extra'))).toBe(false);
     expect(diagnostics.map((d) => d.path)).toContain('$.count');
     expect(diagnostics.map((d) => d.path)).toContain('$.items[0].name');
     expect(diagnostics.map((d) => d.path)).toContain('$');
@@ -159,6 +176,8 @@ describe('instruction primitives', () => {
 
     const capped = formatTypeBoxDiagnostics(schema, { count: 0, secret: 'long', items: [{ name: 'x' }], extra: true }, 2);
     expect(capped).toHaveLength(2);
+    expect(formatTypeBoxDiagnostics(schema, { count: 0 }, 0)).toEqual([]);
+    expect(formatTypeBoxDiagnostics(schema, { count: 0 }, -1)).toEqual([]);
 
     const weirdKeySchema = Type.Object({ 'weird/key~1': Type.Number() });
     const weirdDiag = formatTypeBoxDiagnostics(weirdKeySchema, { 'weird/key~1': 'nope' });

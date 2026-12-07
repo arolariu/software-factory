@@ -250,19 +250,47 @@ describe('validatePlanDocuments (v2)', () => {
       'docs/plans//issue-42/adr.md',
       ' docs/plans/issue-42/plan.md ',
       ' /etc/passwd',
+      ' /etc/passwd ',
+      ' ../secret.txt ',
+      ' C:foo.ts ',
+      'src/.. ',
+      '\nsrc/foo.ts',
       '../outside.ts',
       '/etc/passwd',
       'src\\windows.ts',
     ]) {
       const badPath = planV2Example(42);
       badPath.pieces[0]!.targetPaths = [invalidPath];
-      expect(validatePlanDocuments({
+      const res = validatePlanDocuments({
         planText: validPlanMd(badPath),
         adrText: validAdr,
         expectedIssueNumber: 42,
         planDirectory: 'docs/plans/issue-42',
-      }), `path: ${invalidPath}`).toMatchObject({ ok: false, problem: 'PLAN_TARGET_PATH_INVALID' });
+      });
+      expect(res, `path: ${JSON.stringify(invalidPath)}`).toMatchObject({ ok: false, problem: 'PLAN_TARGET_PATH_INVALID' });
+      if (!res.ok) {
+        expect(res.diagnostics[0]?.message).not.toContain('(?');
+        expect(res.diagnostics[0]?.message).not.toContain('must match pattern');
+      }
     }
+
+    const controlCharPath = planV2Example(42);
+    controlCharPath.pieces[0]!.targetPaths = ['\nsrc/foo.ts'];
+    const controlCharRes = validatePlanDocuments({
+      planText: validPlanMd(controlCharPath),
+      adrText: validAdr,
+      expectedIssueNumber: 42,
+      planDirectory: 'docs/plans/issue-42',
+    });
+    expect(controlCharRes).toEqual({
+      ok: false,
+      problem: 'PLAN_TARGET_PATH_INVALID',
+      diagnostics: [{
+        code: 'pattern',
+        path: '$.pieces[0].targetPaths[0]',
+        message: 'Target path must be a safe repo-relative path.',
+      }],
+    });
   });
 
   it('classifies summary bounds, piece count bounds, duplicate IDs, invalid dependencies, and cycles', () => {

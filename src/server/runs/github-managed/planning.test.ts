@@ -850,3 +850,32 @@ it('holds the run with PLANNING_FAILED when instruction rendering exceeds the by
   expect(revising.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
   expect(revising.planner()).toBeUndefined();
 });
+
+it('falls back to planner_replan when a pre-existing pendingFeedback is whitespace-only', async () => {
+  const fresh = fixture();
+  await fresh.planned();
+  fresh.requestChanges('   \n\t  ');
+  await fresh.tick();
+  expect(fresh.posted('mention:replan:2')).toEqual([
+    `${renderText({
+      pass: 'planner_replan', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      customInstructions: null,
+    })}\n\n${marker(fresh.run.id, 'mention:replan:2')}`,
+  ]);
+
+  const reserved = fixture();
+  await reserved.planned();
+  reserved.requestChanges('   \n\t  ');
+  reserved.store.addSession({
+    runId: reserved.run.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: reserved.run.planner.model, reasoningEffort: null, sessionId: null,
+    headSha: reserved.head(), pendingTurnId: 'mention:revise:2',
+  });
+  await reserved.tick();
+  expect(reserved.posted('mention:revise:2')).toEqual([
+    `${renderText({
+      pass: 'planner_replan', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      customInstructions: null,
+    })}\n\n${marker(reserved.run.id, 'mention:revise:2')}`,
+  ]);
+});

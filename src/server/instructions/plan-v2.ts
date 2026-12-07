@@ -271,22 +271,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const targetPathDiagnosticPattern = /^\$\.pieces\[(\d+)\]\.targetPaths\[(\d+)\]$/;
+
+function sanitizeTargetPathDiagnostics(diagnostics: ValidationDiagnostic[]): ValidationDiagnostic[] {
+  return diagnostics.map((item) =>
+    item.code === 'pattern' && targetPathDiagnosticPattern.test(item.path)
+      ? { ...item, message: 'Target path must be a safe repo-relative path.' }
+      : item,
+  );
+}
+
 function isUnsafeTargetPathOnly(parsed: Record<string, unknown>, diagnostics: ValidationDiagnostic[]): boolean {
   const rawPieces = parsed['pieces'];
   if (!Array.isArray(rawPieces)) return false;
   const pieces = rawPieces as Array<{ targetPaths: unknown[] }>;
-  return diagnostics.every((item) => {
-    const match = /^\$\.pieces\[(\d+)\]\.targetPaths\[(\d+)\]$/.exec(item.path);
+  return diagnostics.length > 0 && diagnostics.every((item) => {
+    const match = targetPathDiagnosticPattern.exec(item.path);
     if (!match) return false;
     const entry = pieces[Number(match[1])]!.targetPaths[Number(match[2])];
-    return typeof entry === 'string' && !isSafeRepoRelativePath(entry.trim());
+    return typeof entry === 'string' && !isSafeRepoRelativePath(entry);
   });
 }
 
 function classifySchemaFailure(
   parsed: unknown,
-  diagnostics: ValidationDiagnostic[],
+  rawDiagnostics: ValidationDiagnostic[],
 ): { problem: PlanDocumentProblem; diagnostics: ValidationDiagnostic[] } {
+  const diagnostics = sanitizeTargetPathDiagnostics(rawDiagnostics);
   if (isRecord(parsed) && parsed['schemaVersion'] === 2) {
     const summary = parsed['summary'];
     if (typeof summary === 'string') {
@@ -474,14 +485,7 @@ export function validatePlanDocuments(input: {
   const targetPathErrors: ValidationDiagnostic[] = [];
   for (const [index, piece] of parsed.pieces.entries()) {
     for (const [pathIndex, targetPath] of piece.targetPaths.entries()) {
-      const trimmed = targetPath.trim();
-      if (!isSafeRepoRelativePath(trimmed)) {
-        targetPathErrors.push({
-          code: 'PLAN_TARGET_PATH_INVALID',
-          path: `$.pieces[${index}].targetPaths[${pathIndex}]`,
-          message: 'Target path must be a safe repo-relative path.',
-        });
-      } else if (isInsidePlanDirectory(trimmed, planDirectory)) {
+      if (isInsidePlanDirectory(targetPath.trim(), planDirectory)) {
         targetPathErrors.push({
           code: 'PLAN_TARGET_PATH_INVALID',
           path: `$.pieces[${index}].targetPaths[${pathIndex}]`,

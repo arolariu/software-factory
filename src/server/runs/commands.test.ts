@@ -181,7 +181,10 @@ it('approving a GitHub-managed plan starts its pieces without filing', () => {
 it('requests changes on the planner that wrote the plan', () => {
   const { store, commands } = fixture();
   const { runId, planner } = awaiting(store);
-  commands.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'request_changes', feedback: 'Split the docs' });
+  expect(() => commands.decide(alice, runId, {
+    requestId: 'decision-blank', revision: 1, decision: 'request_changes', feedback: '   \n\t  ',
+  })).toThrow('INVALID_REQUEST');
+  commands.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'request_changes', feedback: '  Split the docs  ' });
   expect(store.run(runId)).toMatchObject({ state: 'planning', pendingFeedback: 'Split the docs' });
   expect(store.revisions(runId)).toMatchObject([{ decision: 'request_changes', feedback: 'Split the docs' }]);
   expect(store.activeSession(runId, 'planner', null)?.id).toBe(planner.id);

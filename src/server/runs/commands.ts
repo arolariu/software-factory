@@ -193,7 +193,8 @@ export function createRunCommands(deps: {
         const actions = runActions({ run, revisions, pieces: store.pieces(runId) });
         const decision = { approve: actions.approve, request_changes: actions.requestChanges, reject: actions.reject }[input.decision];
         if (!decision.available) throw new ApiFailure('PLAN_DECISION_CLOSED');
-        const feedback = input.decision === 'request_changes' ? input.feedback : null;
+        const feedback = input.decision === 'request_changes' ? input.feedback.trim() : null;
+        if (feedback === '') throw new ApiFailure('INVALID_REQUEST');
         store.decideRevision(runId, latest.revision, input.decision, feedback);
         if (input.decision === 'request_changes') {
           store.transition(runId, ['awaiting_approval'], 'planning', { pendingFeedback: feedback });

@@ -50,7 +50,7 @@ function nextMention(ctx: PhaseContext): string {
   const { planCorrectionUsed, pendingFeedback } = ctx.run;
   const k = plannerRows(ctx) + 1;
   if (planCorrectionUsed) return `mention:plan-fix:${k}`;
-  return pendingFeedback === null ? `mention:replan:${k}` : `mention:revise:${k}`;
+  return pendingFeedback?.trim() ? `mention:revise:${k}` : `mention:replan:${k}`;
 }
 
 // Performs an effect of the assignment and reports whether it confirmed. A refused one ends the request and holds the run.
@@ -123,18 +123,19 @@ async function ask(ctx: PhaseContext, pull: PullInfo, subject: string): Promise<
   const { run } = ctx;
   const issueNumber = run.parentIssueNumber;
   const visualEvidence = ctx.visualEvidenceEnabled !== false;
-  if (subject.startsWith('mention:revise:')) {
+  const feedback = run.pendingFeedback?.trim() ?? '';
+  if (subject.startsWith('mention:revise:') && feedback.length > 0) {
     return postSpec(ctx, pull, subject, {
       pass: 'planner_revise',
       issueNumber,
       baseBranch: run.defaultBranch,
       keepDraft: pull.draft,
       visualEvidence,
-      feedback: run.pendingFeedback as string,
+      feedback,
       customInstructions: run.customInstructions,
     });
   }
-  if (subject.startsWith('mention:replan:')) {
+  if (subject.startsWith('mention:replan:') || subject.startsWith('mention:revise:')) {
     return postSpec(ctx, pull, subject, {
       pass: 'planner_replan',
       issueNumber,

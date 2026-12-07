@@ -559,7 +559,7 @@ it('rejects request_changes without feedback with 400', async () => {
   const app = await server({ ...fixtures(), runs });
   const decide = (payload: object) => app.inject({ method: 'POST', url: '/api/runs/run%3A1/plan-decisions', headers, payload });
   const changes = { requestId: 'decision-2', revision: 1, decision: 'request_changes' };
-  for (const payload of [changes, { ...changes, feedback: '' }, { ...changes, feedback: 'x'.repeat(4_001) }]) {
+  for (const payload of [changes, { ...changes, feedback: '' }, { ...changes, feedback: '   \n\t  ' }, { ...changes, feedback: 'x'.repeat(4_001) }]) {
     const response = await decide(payload);
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({ code: 'INVALID_REQUEST' });

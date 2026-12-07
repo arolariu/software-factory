@@ -317,6 +317,43 @@ describe('renderInstruction', () => {
       },
       offlineProfile,
     )).toThrow(/JSON-serializable/);
+    expect(() => renderInstruction(
+      {
+        ...baseBlueprint,
+        untrusted: [{
+          source: 'plan-piece',
+          preamble: 'Structured.',
+          format: 'json',
+          content: { ok: true },
+          truncatable: false,
+          maxChars: 100,
+        } as unknown as InstructionBlueprint['untrusted'][number]],
+      },
+      offlineProfile,
+    )).toThrow(/Invalid instruction blueprint/);
+    expect(() => renderInstruction(
+      {
+        ...baseBlueprint,
+        untrusted: [{
+          source: 'plan-piece',
+          preamble: 'Structured.',
+          format: 'json',
+          content: { toJSON: () => undefined },
+          truncatable: false,
+        }],
+      },
+      offlineProfile,
+    )).toThrow(/JSON-serializable/);
+    expect(() => renderInstruction(
+      {
+        ...baseBlueprint,
+        outputContract: {
+          rules: ['Emit JSON.'],
+          exampleJson: { toJSON: () => undefined },
+        },
+      },
+      offlineProfile,
+    )).toThrow(/JSON-serializable/);
     expect(() => renderInstruction(baseBlueprint, { ...offlineProfile, maxBytes: 100, reserveBytes: 100 })).toThrow(
       /Invalid transport profile/,
     );

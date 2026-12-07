@@ -490,7 +490,7 @@ function plannerVerification(issueNumber: number, keepDraft: boolean, requireClo
   return [
     `Confirm only ${safeCode(paths.plan)} and ${safeCode(paths.adr)} are added or modified on this pull request.`,
     `Confirm ${safeCode(paths.plan)} has all six required level-2 headings and a non-empty closed \`\`\`mermaid diagram block, and ${safeCode(paths.adr)} has Context, Decision, Alternatives, and Consequences headings.`,
-    `Confirm the last \`\`\`json block in ${safeCode(paths.plan)} is valid JSON within 32,768 bytes, matches \`schemaVersion: 2\` and \`issueNumber: ${issueNumber}\`, has unique piece IDs, has an acyclic \`dependsOn\` graph, and keeps all \`targetPaths\` outside ${safeCode(normalizeDir(paths.directory))}.`,
+    `Confirm the last \`\`\`json block in ${safeCode(paths.plan)} is valid JSON within ${planV2Limits.maxBlockBytes.toLocaleString('en-US')} bytes, matches \`schemaVersion: 2\` and \`issueNumber: ${issueNumber}\`, has unique piece IDs, has an acyclic \`dependsOn\` graph, and keeps all \`targetPaths\` outside ${safeCode(normalizeDir(paths.directory))}.`,
     ...(keepDraft
       ? [requireCloses
         ? `Confirm the pull request remains a draft and its description includes "Closes #${issueNumber}".`
@@ -714,7 +714,7 @@ function buildBlueprint(spec: GitHubInstructionSpec): InstructionBlueprint {
           rules: [
             `Write non-empty review prose in ${safeCode(spec.reviewPath)}, followed by the machine-checked v2 verdict as the LAST closed \`\`\`json block (at most ${verdictV2Limits.maxBlockBytes.toLocaleString('en-US')} UTF-8 bytes) with no extra keys:`,
             `Required top-level keys: \`schemaVersion\` (literal \`2\`), \`pieceId\` (literal \`"${spec.piece.id}"\`), \`round\` (literal \`${spec.round}\`), \`headSha\` (literal \`"${spec.headSha}"\`), \`verdict\` (\`"approve"\` or \`"changes_requested"\`), \`criteriaChecks\` (exact 1:1 coverage of indices \`1..${checkCount}\`, each \`{ index, status: "pass" | "fail", evidence }\`), and \`findings\` (0..${verdictV2Limits.maxFindings} objects).`,
-            'Each finding has exact keys: `severity` (`"high"`, `"medium"`, or `"low"`), optional `criterionIndex` (`1..N`), `path` (safe repo-relative path), optional `line` (integer >= 1), `summary` (1..500 chars), and `suggestion` (1..1,000 chars).',
+            `Each finding has exact keys: \`severity\` (\`"high"\`, \`"medium"\`, or \`"low"\`), optional \`criterionIndex\` (\`1..N\`), \`path\` (safe repo-relative path), optional \`line\` (integer >= 1), \`summary\` (1..${verdictV2Limits.maxSummaryChars.toLocaleString('en-US')} chars), and \`suggestion\` (1..${verdictV2Limits.maxSuggestionChars.toLocaleString('en-US')} chars).`,
             'Consistency: `"approve"` MUST have all criteria `"pass"` and `findings: []`; `"changes_requested"` MUST have at least one finding.',
           ],
           exampleLabel: `Example trailing JSON block for ${safeCode(spec.reviewPath)}:`,
