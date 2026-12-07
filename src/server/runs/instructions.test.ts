@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import type { VerdictDocumentProblem } from '../instructions/verdict-v2.js';
 import { reviewPath } from './github-managed/documents.js';
 import {
   conflictResolutionMention, decisionComment, fenceUntrusted, findingsComment, fixMention, followUp, implementerInstructions,
@@ -9,7 +10,7 @@ import {
 } from './instructions.js';
 import { lastJsonBlock, parsePlan, parsePlanDocument, type PlanDocumentProblem, type PlanProblem } from './plan.js';
 import type { Finding, Plan, PlanPiece, Verdict } from './types.js';
-import { parseVerdict, type VerdictProblem } from './verdict.js';
+import { parseVerdict } from './verdict.js';
 
 const fence = '```';
 const piece: PlanPiece = {
@@ -512,18 +513,31 @@ it('lists findings as untrusted data and names the failing checks', () => {
 });
 
 it('names each plan and review problem in a short note for the developer', () => {
-  const planProblems: PlanDocumentProblem[] = ['PLAN_FILE_MISSING', 'NO_PLAN_BLOCK', 'PLAN_TOO_LARGE', 'PLAN_JSON_INVALID',
-    'PLAN_SCHEMA_INVALID', 'PLAN_PIECE_COUNT', 'PLAN_DEPENDENCY_INVALID', 'PLAN_CYCLE', 'SUMMARY_MISSING', 'SUMMARY_TOO_LONG'];
-  const reviewProblems: (VerdictProblem | 'REVIEW_FILE_MISSING')[] = ['REVIEW_FILE_MISSING', 'NO_VERDICT_BLOCK', 'VERDICT_TOO_LARGE',
-    'VERDICT_JSON_INVALID', 'VERDICT_SCHEMA_INVALID'];
+  const planProblems: PlanDocumentProblem[] = [
+    'PLAN_FILE_MISSING', 'ADR_FILE_MISSING', 'PLAN_SECTIONS_MISSING', 'ADR_SECTIONS_MISSING', 'MERMAID_DIAGRAM_MISSING',
+    'NO_PLAN_BLOCK', 'PLAN_TOO_LARGE', 'PLAN_JSON_INVALID', 'PLAN_SCHEMA_INVALID', 'PLAN_PIECE_COUNT',
+    'PLAN_DEPENDENCY_INVALID', 'PLAN_CYCLE', 'SUMMARY_MISSING', 'SUMMARY_TOO_LONG', 'PLAN_ISSUE_MISMATCH',
+    'PLAN_TARGET_PATH_INVALID',
+  ];
+  const reviewProblems: VerdictDocumentProblem[] = [
+    'REVIEW_FILE_MISSING', 'NO_VERDICT_BLOCK', 'VERDICT_TOO_LARGE', 'VERDICT_JSON_INVALID', 'VERDICT_SCHEMA_INVALID',
+    'REVIEW_PROSE_MISSING', 'VERDICT_PROVENANCE_MISMATCH', 'VERDICT_CRITERIA_MISMATCH', 'VERDICT_CONSISTENCY_INVALID',
+  ];
   const longest = reviewPath(2_147_483_647, 'p'.padEnd(32, 'x'), 2);
-  const notes = [...planProblems.map(planProblemNote), ...reviewProblems.map((problem) => verdictProblemNote(problem, longest))];
+  const notes = [
+    ...planProblems.map((problem) => planProblemNote(problem)),
+    ...reviewProblems.map((problem) => verdictProblemNote(problem, longest)),
+  ];
   expect(new Set(notes).size).toBe(notes.length);
   for (const note of notes) {
     expect(note.length).toBeLessThanOrEqual(200);
     expect(note).not.toContain('@');
   }
   expect(verdictProblemNote('REVIEW_FILE_MISSING', longest)).toContain(longest);
+  expect(planProblemNote('PLAN_SECTIONS_MISSING', [{ code: 'PLAN_SECTIONS_MISSING', path: 'plan.md', message: 'Missing ## Risks.' }]))
+    .toContain('Missing ## Risks.');
+  expect(verdictProblemNote('VERDICT_PROVENANCE_MISMATCH', longest, [{ code: 'VERDICT_PROVENANCE_MISMATCH', path: '$.round', message: 'Expected round 2.' }]))
+    .toContain('$.round: Expected round 2.');
 });
 
 it('fences requester retry guidance in implementer instructions and retry follow-ups', () => {

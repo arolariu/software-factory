@@ -1,12 +1,13 @@
 import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
-import { planProblemNote as formatPlanProblemNote } from '../instructions/plan-v2.js';
+import { planProblemNote } from '../instructions/plan-v2.js';
 import { escapeJsonUntrusted, fenceUntrusted, neutralizeGitHubText } from '../instructions/primitives.js';
 import { documentPaths } from './github-managed/documents.js';
 import type { PlanDocumentProblem, PlanProblem } from './plan.js';
 import type { CopilotReviewFeedback, Finding, Plan, PlanPiece, Verdict, WorkMode } from './types.js';
-import type { VerdictProblem } from './verdict.js';
 
+export { planProblemNote } from '../instructions/plan-v2.js';
 export { fenceUntrusted, neutralizeGitHubText } from '../instructions/primitives.js';
+export { verdictProblemNote } from '../instructions/verdict-v2.js';
 
 type FailingCheck = { name: string; url: string | null };
 
@@ -165,13 +166,6 @@ const codeRules = (issueNumber: number, visualEvidence = true) => [
   `- ${keepDraft}`,
   ...(visualEvidence ? [`- ${implementVisualEvidence}`] : []),
 ].join('\n');
-const verdictProblemNotes: Record<VerdictProblem | 'REVIEW_FILE_MISSING', (path: string) => string> = {
-  REVIEW_FILE_MISSING: (path) => `Copilot's review didn't write ${path}.`,
-  NO_VERDICT_BLOCK: (path) => `The review in ${path} has no closed json block.`,
-  VERDICT_TOO_LARGE: (path) => `The review in ${path} has a json block over 32,768 bytes.`,
-  VERDICT_JSON_INVALID: (path) => `The review in ${path} has a json block that isn't valid JSON.`,
-  VERDICT_SCHEMA_INVALID: (path) => `The review in ${path} has a verdict with a missing or extra key, or a value outside its limits.`,
-};
 
 export function marker(runId: string, subject: string): string {
   if (!markerPart.test(runId) || !markerPart.test(subject)) throw new Error('A marker takes only a run ID and a subject.');
@@ -505,12 +499,4 @@ export function visualEvidenceMention(input: { pullNumber: number; problem: stri
       '- Do not make unrelated code changes or open a separate pull request.',
     ].join('\n'),
   );
-}
-
-export function planProblemNote(problem: PlanDocumentProblem): string {
-  return formatPlanProblemNote(problem);
-}
-
-export function verdictProblemNote(problem: VerdictProblem | 'REVIEW_FILE_MISSING', path: string): string {
-  return verdictProblemNotes[problem](path);
 }

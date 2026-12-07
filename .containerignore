@@ -265,6 +265,8 @@ src/server/runs/github-managed/**
 !src/server/runs/github-managed/conflicts.test.ts
 !src/server/runs/github-managed/documents.ts
 !src/server/runs/github-managed/documents.test.ts
+!src/server/runs/github-managed/instructions.ts
+!src/server/runs/github-managed/instructions.test.ts
 !src/server/runs/github-managed/pull.ts
 !src/server/runs/github-managed/pull.test.ts
 !src/server/runs/github-managed/mentions.ts
