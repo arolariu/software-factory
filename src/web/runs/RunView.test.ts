@@ -219,6 +219,24 @@ it('offers recheck for an invalid pull head', async () => {
   expect(target.textContent).not.toContain('Re-launch with instructions');
 });
 
+it('shows Visual evidence needed and offers Retry with Copilot alongside Recheck', async () => {
+  const held = runDetail({
+    pull: pr(84),
+    attention: { code: 'VISUAL_EVIDENCE_INVALID', note: 'Frontend work must include a "## Before and after" section.' },
+    actions: { ...settled, recheck: available, retryVisualEvidence: available },
+  }, { state: 'needs_attention', workMode: 'github_managed' });
+  const { posts } = show([held]);
+  await expect.element(page.getByRole('status')).toHaveTextContent(
+    'Visual evidence needed. Frontend work must include a "## Before and after" section.',
+  );
+  expect(target.textContent).not.toContain('reason not recognized');
+  await expect.element(button('Recheck')).toBeVisible();
+  await button('Retry with Copilot').click();
+  await vi.waitFor(() => expect(posts[0]?.body).toEqual({
+    requestId: expect.stringMatching(uuid), action: 'retry_visual_evidence',
+  }));
+});
+
 it('allows editing again after a confirmed conflict retry rejection', async () => {
   const failed = runDetail({
     pull: pr(84), attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },

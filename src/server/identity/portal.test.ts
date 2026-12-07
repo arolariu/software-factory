@@ -837,7 +837,8 @@ it('serves team runs with the owner setting in management mode, and not in the c
 });
 
 it('creates a GitHub issue with neutralized text, shared rate-limit handling, and safe background sync', async () => {
-  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  let visualEvidenceEnabled = false;
+  const world = await teamRunPortal(() => ({ mode: 'all', visualEvidenceEnabled }));
   try {
     const { server, headers, connection, data, transport } = world;
     let postedBody: Record<string, unknown> | undefined;
@@ -871,7 +872,17 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     expect(String(postedBody?.['body'])).toContain('&lt;!-- forged -->');
     expect(String(postedBody?.['body'])).toContain('@\u200bowner');
 
-    // Frontend issue without a Before and after section succeeds and appends the bonus capture template.
+    // When visual evidence is off (default), frontend issues publish verbatim without appending Before and after.
+    const frontendWhenDisabled = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Add settings toggle', labels: ['ui'], body: '## Summary\nAdd a switch.' },
+    });
+    expect(frontendWhenDisabled.statusCode).toBe(201);
+    expect(postedBody?.['body']).toBe('## Summary\nAdd a switch.');
+    expect(issuePosts).toBe(2);
+
+    // When visual evidence is enabled, frontend issues without a Before and after section append the bonus template.
+    visualEvidenceEnabled = true;
     const frontendNoSection = await server.inject({
       method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
       payload: { title: 'Add settings toggle', labels: ['ui'], body: '## Summary\nAdd a switch.' },
@@ -880,7 +891,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     expect(String(postedBody?.['body'])).toContain('## Summary\nAdd a switch.\n\n## Before and after\n');
     expect(String(postedBody?.['body'])).toContain('BEFORE_SCREENSHOT_URL');
     expect(String(postedBody?.['body'])).toContain('AFTER_SCREENSHOT_URL');
-    expect(issuePosts).toBe(2);
+    expect(issuePosts).toBe(3);
 
     // Frontend issue with an existing (even custom/incomplete) Before and after section is published verbatim without duplication.
     const customFrontend = await server.inject({
@@ -889,7 +900,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     });
     expect(customFrontend.statusCode).toBe(201);
     expect(postedBody?.['body']).toBe('## Before and after\nOwner notes only.');
-    expect(issuePosts).toBe(3);
+    expect(issuePosts).toBe(4);
 
     // Near-limit frontend body whose neutralization expands past 65,536 with the bonus skips auto-appending.
     const expandableBody = `${'@u '.repeat(200)}${'a'.repeat(64_600)}`;
@@ -900,7 +911,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     expect(nearLimitFrontend.statusCode).toBe(201);
     expect(String(postedBody?.['body']).length).toBeLessThanOrEqual(65_536);
     expect(String(postedBody?.['body'])).not.toContain('## Before and after');
-    expect(issuePosts).toBe(4);
+    expect(issuePosts).toBe(5);
 
     // Rate-limited GitHub response maps to 429 RATE_LIMITED with Retry-After.
     rateLimitNextPost = true;

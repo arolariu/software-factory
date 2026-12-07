@@ -86,6 +86,7 @@ it('reads the GitHub-native reasons as actions', () => {
   expect(reasonStatus('PULL_CLOSED', [])).toEqual({ family: 'action', label: 'The pull request was closed without merging' });
   expect(reasonStatus('PLAN_UNCHANGED', [])).toEqual({ family: 'action', label: "Copilot didn't change the plan" });
   expect(reasonStatus('CONFLICT_MARKERS_PRESENT', [])).toEqual({ family: 'action', label: 'Conflict markers remain' });
+  expect(reasonStatus('VISUAL_EVIDENCE_INVALID', [])).toEqual({ family: 'action', label: 'Visual evidence needed' });
 });
 
 it.each([

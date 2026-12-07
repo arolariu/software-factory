@@ -1,9 +1,17 @@
 import {
   runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
-  type RunState,
+  type RunState, type SessionRecord,
 } from './types.js';
 
 export type Availability = { available: true } | { available: false; reasonCode: string };
+export const visualEvidencePrefix = 'mention:visual-evidence:';
+export const visualEvidenceSubjectPrefix = (pullNumber: number) => `${visualEvidencePrefix}${pullNumber}:`;
+export function isVisualEvidenceSession(
+  session: Pick<SessionRecord, 'active' | 'role' | 'pieceId' | 'pendingTurnId'>,
+): boolean {
+  return session.active && session.role === 'resolver' && session.pieceId === null
+    && (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false);
+}
 
 const terminal = new Set<RunState>(terminalRunStates);
 const progressing = new Set<PieceState>(['pending', 'filed', 'implementing', 'in_review', 'revising']);
@@ -42,9 +50,10 @@ export function deriveWorkingState(pieces: readonly PieceRecord[]):
 }
 
 export function runActions(input: {
-  run: RunRecord; revisions: readonly RevisionRecord[]; pieces: readonly PieceRecord[]; resolverActive?: boolean;
-}): Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'retryConflicts' | 'recheck' | 'merge' | 'stop', Availability> {
-  const { run, revisions, pieces, resolverActive = false } = input;
+  run: RunRecord; revisions: readonly RevisionRecord[]; pieces: readonly PieceRecord[];
+  resolverActive?: boolean; visualFixActive?: boolean;
+}): Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'retryConflicts' | 'retryVisualEvidence' | 'recheck' | 'merge' | 'stop', Availability> {
+  const { run, revisions, pieces, resolverActive = false, visualFixActive = false } = input;
   const ended = terminalReason(run.state);
   const halted = haltReason(run.state);
   const awaiting = check(run.state === 'awaiting_approval', 'NOT_AWAITING_APPROVAL');
@@ -62,6 +71,11 @@ export function runActions(input: {
       check(run.workMode === 'github_managed', 'NOT_NEEDED'),
       check(!resolverActive, 'SESSION_ACTIVE'),
       check(run.state === 'needs_attention' && conflictRetry, 'NOT_NEEDED'),
+      check(run.pull !== null, 'NO_PULL_REQUEST')),
+    retryVisualEvidence: availability(halted, pullClosedReason(run),
+      check(run.workMode === 'github_managed', 'NOT_NEEDED'),
+      check(!resolverActive && !visualFixActive, 'SESSION_ACTIVE'),
+      check(run.state === 'needs_attention' && run.attentionCode === 'VISUAL_EVIDENCE_INVALID', 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),
     recheck: availability(halted, pullClosedReason(run), check(
       run.state === 'needs_recovery' || uncertain || (run.state === 'needs_attention' && conflictRecheck), 'NOTHING_TO_RECHECK')),

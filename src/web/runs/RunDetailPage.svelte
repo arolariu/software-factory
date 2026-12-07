@@ -135,9 +135,14 @@
     );
   }
 
-  function runCommand(action: 'retry_planning' | 'recheck') {
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal),
-      action === 'retry_planning' ? 'Retrying planning.' : 'Rechecking GitHub status.');
+  const runCommandNotice = {
+    retry_planning: 'Retrying planning.',
+    recheck: 'Rechecking GitHub status.',
+    retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
+  } as const;
+
+  function runCommand(action: keyof typeof runCommandNotice) {
+    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal), runCommandNotice[action]);
   }
 
   function retryConflicts(guidance: string, accepted: () => void) {
@@ -509,6 +514,9 @@
                 {:else if item.type === 'retry_planning' && detail.actions.retryPlanning.available}
                   <button type="button" onclick={() => runCommand('retry_planning')} disabled={busy}>Retry planning</button>
                 {:else if item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
+                  {#if item.id === 'visual-evidence' && detail.actions.retryVisualEvidence?.available}
+                    <button type="button" class="primary" onclick={() => runCommand('retry_visual_evidence')} disabled={busy}>Retry with Copilot</button>
+                  {/if}
                   <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                 {:else if item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
@@ -1070,7 +1078,7 @@
   .pending-body { display: grid; gap: var(--space-1); min-inline-size: 0; flex: 1 1 300px; }
   .pending-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-label); }
   .pending-copy { margin: 0; color: var(--ink); }
-  .pending-action { flex: none; }
+  .pending-action { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-2); }
 
   .tabs-bar { display: flex; flex-wrap: wrap; gap: var(--space-1); border-block-end: 1px solid var(--line); }
   .tabs-bar button {

@@ -61,6 +61,7 @@ export function createRuns(deps: {
   const engine = createRunEngine({
     store, effects, access, requestKey, now,
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
+    visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
   });
 
   const maxLiveFiles = 100;

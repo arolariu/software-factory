@@ -15,6 +15,7 @@ export interface DraftContext {
   recentIssues: readonly string[];
   availableLabels?: readonly string[];
   repositoryDocuments?: readonly { path: string; excerpt: string }[];
+  visualEvidenceEnabled?: boolean;
   input: ApiDto<'draftIssue'>;
 }
 
@@ -48,7 +49,9 @@ const jsonFenceOpen = /^[ \t]*```json[ \t]*$/gim;
 const plainFenceOpen = /^[ \t]*```[ \t]*$/gm;
 const closingFence = /^[ \t]*`{3,}[ \t]*$/m;
 
-export function buildDraftPrompt({ repoName, recentIssues, availableLabels = [], repositoryDocuments = [], input }: DraftContext): string {
+export function buildDraftPrompt({
+  repoName, recentIssues, availableLabels = [], repositoryDocuments = [], visualEvidenceEnabled = true, input,
+}: DraftContext): string {
   const mode = input.mode ?? (input.title?.trim() || input.body?.trim() ? 'enhance' : 'generate');
   const actionLine = mode === 'enhance'
     ? 'Enhance and structure the draft work item below so an autonomous Software Factory planning and coding agent can execute it cleanly without ambiguity.'
@@ -70,9 +73,17 @@ export function buildDraftPrompt({ repoName, recentIssues, availableLabels = [],
   const labelRule = availableLabels.length > 0
     ? '- `labels`: 0 to 5 labels chosen ONLY from the repository\'s available labels listed in repository-context (preserving exact spelling), plus any relevant owner-provided `currentLabels`.'
     : '- `labels`: return an empty array `[]` unless `currentLabels` already contains owner-provided labels (keep only those exact owner-provided labels; do not invent new label names).';
-  const frontendInput = classifyFrontendWorkItem({
-    labels: input.labels ?? [], title: input.title, body: input.body, prompt: input.prompt,
-  }).isFrontendRelated;
+  const visualEvidenceRule = visualEvidenceEnabled
+    ? [classifyFrontendWorkItem({
+      labels: input.labels ?? [], title: input.title, body: input.body, prompt: input.prompt,
+    }).isFrontendRelated
+      ? '- Bonus for frontend-related work: include `## Before and after` with two labeled Markdown image placeholders: ' +
+        '`![Before: describe the prior or absent UI state](BEFORE_SCREENSHOT_URL)` and ' +
+        '`![After: describe the expected implemented UI state](AFTER_SCREENSHOT_URL)`, plus concrete capture instructions.'
+      : '- Bonus when the work affects UI/UX behavior or uses a `frontend`, `ui`, `ux`, or `accessibility` label: include ' +
+        '`## Before and after` with labeled BEFORE_SCREENSHOT_URL and AFTER_SCREENSHOT_URL placeholders and concrete capture instructions. ' +
+        'Otherwise omit that section.']
+    : [];
 
   return [
     actionLine,
@@ -93,13 +104,7 @@ export function buildDraftPrompt({ repoName, recentIssues, availableLabels = [],
     '  - `## Requirements` — concrete, testable bullet points covering behavior, data/API contracts, and edge cases.',
     '  - `## Acceptance criteria` — `- [ ]` verifiable checklist items an implementer and reviewer can validate.',
     '  - `## Notes for Copilot` — concise architectural guardrails, test expectations, or rollout considerations.',
-    frontendInput
-      ? '- Bonus for frontend-related work: include `## Before and after` with two labeled Markdown image placeholders: ' +
-        '`![Before: describe the prior or absent UI state](BEFORE_SCREENSHOT_URL)` and ' +
-        '`![After: describe the expected implemented UI state](AFTER_SCREENSHOT_URL)`, plus concrete capture instructions.'
-      : '- Bonus when the work affects UI/UX behavior or uses a `frontend`, `ui`, `ux`, or `accessibility` label: include ' +
-        '`## Before and after` with labeled BEFORE_SCREENSHOT_URL and AFTER_SCREENSHOT_URL placeholders and concrete capture instructions. ' +
-        'Otherwise omit that section.',
+    ...visualEvidenceRule,
     '- Preserve every concrete detail, file path, requirement, and constraint from the owner input; expand ambiguity into actionable criteria without inventing unrelated features.',
     labelRule,
     `Reply ONLY with a single ${fence}json code block matching this exact JSON shape (no surrounding prose):`,
