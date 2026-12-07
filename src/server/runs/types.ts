@@ -46,8 +46,24 @@ export interface Plan {
   risks?: PlanRisk[];
   pieces: PlanPiece[];
 }
-export interface Finding { severity: 'high' | 'medium' | 'low'; path: string; line?: number; summary: string; suggestion: string }
-export interface Verdict { verdict: 'approve' | 'changes_requested'; findings: Finding[] }
+export interface CriterionCheck { index: number; status: 'pass' | 'fail'; evidence: string }
+export interface Finding {
+  severity: 'high' | 'medium' | 'low';
+  criterionIndex?: number;
+  path: string;
+  line?: number;
+  summary: string;
+  suggestion: string;
+}
+export interface Verdict {
+  schemaVersion?: 2;
+  pieceId?: string;
+  round?: number;
+  headSha?: string;
+  verdict: 'approve' | 'changes_requested';
+  criteriaChecks?: CriterionCheck[];
+  findings: Finding[];
+}
 export interface ModelChoice { model: string; reasoningEffort: string | null }
 export interface SessionUsage { aiCredits: number | null; premiumRequests: number | null }
 export type RunCostStage = 'planning' | 'implementation' | 'review' | 'merge_conflict_solving';

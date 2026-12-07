@@ -191,6 +191,8 @@ src/server/instructions/**
 !src/server/instructions/blueprint.test.ts
 !src/server/instructions/plan-v2.ts
 !src/server/instructions/plan-v2.test.ts
+!src/server/instructions/verdict-v2.ts
+!src/server/instructions/verdict-v2.test.ts
 !src/server/persistence/migrations.ts
 !src/server/persistence/migrations.test.ts
 !src/server/persistence/open.ts
