@@ -66,6 +66,7 @@ src/server/persistence/**
 !src/server/persistence/20261206010000-runs-model-source.sql
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/20261206085000-runs-conflict-attempts.sql
+!src/server/persistence/20261207090000-repositories-issue-updates.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -153,6 +154,8 @@ src/server/repositories/**
 !src/server/repositories/client.ts
 !src/server/repositories/cursors.ts
 !src/server/repositories/github.ts
+!src/server/repositories/issue-updates.ts
+!src/server/repositories/issue-updates.test.ts
 !src/server/repositories/sync.ts
 !src/server/repositories/sync.test.ts
 !src/server/identity/

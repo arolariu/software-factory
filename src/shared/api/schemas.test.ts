@@ -225,3 +225,41 @@ it('carries the run row, operations, session owners and issue runs in the shapes
   for (const run of [{ runId: 'run-1', relation: 'child' }, { runId: 'run-1' }, 'run-1']) expect(issues({ ...issue, run })).toBe(false);
   expect(issues({ ...issue, runId: 'run-1' })).toBe(false);
 });
+
+it('validates capability-driven issue edit details and rejects ambiguous sparse updates', () => {
+  const person = { id: 'u1', displayName: 'Alice' };
+  const edit = {
+    available: true, revision: 'rev-1', fields: [
+      { name: 'title', required: true, value: 'Old title' },
+      { name: 'description', required: false, value: { format: 'markdown', content: 'Old body' } },
+      { name: 'labels', required: false, value: ['bug'], options: ['bug', 'frontend'] },
+      { name: 'assignees', required: false, value: [person], options: [person] },
+    ],
+  };
+  const issue = {
+    key: '42', title: 'Old title', url: 'https://github.com/org/repo/issues/42', state: 'open',
+    author: null, createdAt: '2026-11-28T10:00:00Z', assignees: [person], revision: 'rev-1',
+    taskId: null, linkedPr: null, launch: { available: true },
+  };
+  expect(Value.Check(s.issue, {
+    issue, edit, description: edit.fields[1]!.value, fields: [], related: [], comments: { items: [], nextCursor: null },
+  })).toBe(true);
+  expect(Value.Check(s.issue, {
+    issue, edit: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+    description: { format: 'markdown', content: 'Old body' }, fields: [], related: [],
+    comments: { items: [], nextCursor: null },
+  })).toBe(true);
+  expect(Value.Check(s.updateIssue, {
+    requestId: 'update-1', expectedRevision: 'rev-1',
+    changes: { title: 'New title', labels: [], assignees: ['u1'] },
+  })).toBe(true);
+  expect(Value.Check(s.updateIssue, {
+    requestId: 'update-1', expectedRevision: 'rev-1', changes: {},
+  })).toBe(false);
+  expect(Value.Check(s.updateIssue, {
+    requestId: 'update-1', expectedRevision: 'rev-1', changes: { state: 'closed' },
+  })).toBe(false);
+  expect(Value.Check(s.updateIssue, {
+    requestId: 'update-1', expectedRevision: 'rev-1', changes: { title: '' },
+  })).toBe(false);
+});

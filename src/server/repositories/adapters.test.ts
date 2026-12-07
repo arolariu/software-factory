@@ -15,7 +15,7 @@ const user = { id: 42, login: 'me' };
 const other = { id: 43, displayName: 'Other' };
 const ghIssue = {
   number: 99, title: 'Bug report', state: 'open', user, created_at: date, assignees: [user], updated_at: date,
-  body: 'Details',
+  body: 'Details', labels: [],
 };
 const ghPull = {
   number: 18, title: 'PR', state: 'open', user, head: { ref: 'topic', sha: 'head-1' }, base: { ref: 'main' }, draft: true,
@@ -93,10 +93,22 @@ it('fetches exact GitHub issue detail and only the requested comments page', asy
   const { client, fetcher } = adapter([
     Response.json(ghIssue),
     Response.json([{ id: 1, user, created_at: date, body: 'Reply' }], next),
+    Response.json([{ name: 'bug' }]),
+    Response.json([user]),
   ]);
-  expect(await client.issue('99', 5, '2')).toMatchObject({
+  const detail = await client.issue('99', 5, '2');
+  expect(detail).toMatchObject({
     issue: { key: '99' }, description: { format: 'markdown', content: 'Details' },
+    edit: { available: true, revision: date },
     comments: { nextCursor: '3', items: [{ id: '1', body: { format: 'markdown', content: 'Reply' } }] },
+  });
+  expect(detail.edit).toMatchObject({
+    fields: [
+      { name: 'title', value: 'Bug report' },
+      { name: 'description', value: { format: 'markdown', content: 'Details' } },
+      { name: 'labels', value: [], options: ['bug'] },
+      { name: 'assignees', value: [{ id: '42', displayName: 'me' }], options: [{ id: '42', displayName: 'me' }] },
+    ],
   });
   expect(fetcher.mock.calls[1]?.[0]).toContain('/issues/99/comments?per_page=5&page=2');
   await expect(client.issue('not-id', 5, null)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
@@ -104,8 +116,72 @@ it('fetches exact GitHub issue detail and only the requested comments page', asy
     .rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(adapter([Response.json({ ...ghIssue, pull_request: {} })]).client.issue('99', 5, null))
     .rejects.toMatchObject({ code: 'NOT_FOUND' });
-  const plain = adapter([Response.json({ ...ghIssue, body: null }), Response.json([])]);
+  const plain = adapter([
+    Response.json({ ...ghIssue, body: null }), Response.json([]), Response.json([]), Response.json([]),
+  ]);
   expect((await plain.client.issue('99', 5, null)).description.content).toBe('');
+});
+
+it('declares GitHub issue edit capabilities and patches only normalized changed fields', async () => {
+  const current = { ...ghIssue, labels: [{ name: 'bug' }, { name: 'frontend' }] };
+  const updated = {
+    ...current, title: 'Report @\u200balice', body: 'Keep &lt;!--text', labels: [{ name: 'frontend' }],
+    assignees: [user], updated_at: '2026-12-03T00:00:00Z',
+  };
+  const { client, fetcher } = adapter([
+    Response.json(current),
+    Response.json([{ name: 'bug' }, { name: 'frontend' }]),
+    Response.json([user, { id: 44, login: 'bob' }]),
+    Response.json(updated),
+  ]);
+  const result = await client.updateWorkItem!('99', date, {
+    title: 'Report @alice', body: 'Keep <!--text', labels: ['frontend'], assignees: ['42'],
+  });
+  expect(result).toMatchObject({ key: '99', title: updated.title, revision: updated.updated_at });
+  const patch = fetcher.mock.calls[3]?.[1];
+  expect(patch).toMatchObject({ method: 'PATCH', redirect: 'error' });
+  expect(JSON.parse(String(patch?.body))).toEqual({
+    title: 'Report @\u200balice', body: 'Keep &lt;!--text', labels: ['frontend'], assignees: ['me'],
+  });
+});
+
+it('rejects stale GitHub revisions and unknown labels before PATCH', async () => {
+  const current = { ...ghIssue, labels: [{ name: 'bug' }] };
+  await expect(adapter([Response.json(current)]).client.updateWorkItem!('99', 'old-revision', { title: 'New' }))
+    .rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+  const { client, fetcher } = adapter([
+    Response.json(current), Response.json([{ name: 'bug' }]), Response.json([user]),
+  ]);
+  await expect(client.updateWorkItem!('99', date, { labels: ['invented'] })).rejects.toMatchObject({
+    code: 'INVALID_REQUEST',
+  });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+it('updates Azure DevOps through a native revision-tested JSON patch and escapes outbound description HTML', async () => {
+  const { client, fetcher } = adapter([
+    Response.json({ ...workItem, fields: { ...workItem.fields, 'System.State': 'Started' } }),
+    Response.json({ value: [{ name: 'Started', category: 'InProgress' }] }),
+    Response.json({
+      ...workItem, rev: 10,
+      fields: { ...workItem.fields, 'System.State': 'Started', 'System.Title': 'New @\u200balice',
+        'System.Description': '&lt;b&gt;Details&lt;/b&gt; @\u200balice' },
+    }),
+  ], ado);
+  const result = await client.updateWorkItem!('221', '9', {
+    title: 'New @alice', body: '<b>Details</b> @alice',
+  });
+  expect(result).toMatchObject({ key: '221', title: 'New @\u200balice', revision: '10' });
+  const request = fetcher.mock.calls[2]?.[1];
+  expect(request?.method).toBe('PATCH');
+  expect(JSON.parse(String(request?.body))).toEqual([
+    { op: 'test', path: '/rev', value: 9 },
+    { op: 'replace', path: '/fields/System.Title', value: 'New @\u200balice' },
+    {
+      op: 'replace', path: '/fields/System.Description',
+      value: '&lt;b&gt;Details&lt;/b&gt; @\u200balice',
+    },
+  ]);
 });
 
 it('uses project WIQL and state categories instead of localized Azure Boards state names', async () => {
@@ -145,6 +221,9 @@ it('normalizes Azure pull requests, work item detail and the next opaque comment
   expect((await client.pullRequests())[0]).toMatchObject({ state: 'merged', origin: 'other' });
   const detail = await client.issue('221', 10, 'opaque+cursor');
   expect(detail.description).toEqual({ format: 'html', content: '<p>Task</p>' });
+  expect(detail.edit).toEqual({
+    available: false, reasonCode: 'CAPABILITY_UNAVAILABLE',
+  });
   expect(detail.comments.nextCursor).toBe('continue');
   expect(detail.comments.items.map(({ body }) => body.format)).toEqual(['html', 'markdown', 'text']);
   expect(fetcher.mock.calls[3]?.[0]).toContain('continuationToken=opaque%2Bcursor');

@@ -61,7 +61,8 @@ function fixtures() {
     checkAccess: vi.fn(() => ({ items: [] })),
     issues: vi.fn(() => ({ freshness: 'not_synced' as const, items: null, nextCursor: null, fetchedAt: null })),
     issue: vi.fn(() => ({
-      issue, description: { format: 'text' as const, content: 'Details' }, fields: [], related: [],
+      issue, description: { format: 'text' as const, content: 'Details' },
+      edit: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' }, fields: [], related: [],
       comments: { items: [], nextCursor: null },
     })),
     pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),
@@ -671,6 +672,38 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
   expect(ok.statusCode).toBe(201);
   expect(ok.json()).toEqual(created);
   expect(createIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', { title: 'Test issue', body: 'Details', labels: ['bug'] });
+});
+
+it('serves sparse revision-checked issue updates with auth, CSRF, and exact wire validation', async () => {
+  const f = fixtures();
+  const updated = {
+    issue: {
+      ...issue, title: 'Updated issue', revision: 'head-2',
+    },
+  };
+  const updateIssue = vi.fn(() => updated);
+  const app = await server({ ...f, repositories: { ...f.repositories, updateIssue } });
+  const payload = { requestId: 'update-1', expectedRevision: 'head-1', changes: { title: 'Updated issue' } };
+  const url = '/api/connections/c/issues/42';
+
+  expect((await app.inject({ method: 'PATCH', url, payload })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'PATCH', url, headers: { cookie }, payload })).statusCode).toBe(403);
+  expect((await app.inject({
+    method: 'PATCH', url, headers, payload: { ...payload, changes: {} },
+  })).statusCode).toBe(400);
+  expect((await app.inject({
+    method: 'PATCH', url, headers, payload: { ...payload, changes: { state: 'closed' } },
+  })).statusCode).toBe(400);
+  expect(updateIssue).not.toHaveBeenCalled();
+
+  const ok = await app.inject({ method: 'PATCH', url, headers, payload });
+  expect(ok.statusCode).toBe(200);
+  expect(ok.json()).toEqual(updated);
+  expect(updateIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', '42', payload);
+  updateIssue.mockImplementationOnce(() => { throw new ApiFailure('ISSUE_CHANGED'); });
+  expect((await app.inject({ method: 'PATCH', url, headers, payload })).json()).toMatchObject({
+    status: 409, code: 'ISSUE_CHANGED',
+  });
 });
 
 it('serves draft enhancements with stable classified failures, without creating issues', async () => {

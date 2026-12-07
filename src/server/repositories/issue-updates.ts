@@ -1,0 +1,98 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type SQLite from 'better-sqlite3';
+import type { ApiDto } from '../../shared/api/schemas.js';
+import { ApiFailure } from '../http/problems.js';
+import type { Requester } from '../http/portal-modules.js';
+
+interface UpdateRow {
+  id: string;
+  connection_id: string;
+  work_item_key: string;
+  request_id: string;
+  request_hash: string;
+  connection_generation: number;
+  state: 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
+  provider_ref: string | null;
+  result_json: string | null;
+  problem_code: string | null;
+}
+
+export type StartedIssueUpdate =
+  | { state: 'perform'; id: string }
+  | { state: 'confirmed'; result: ApiDto<'issueUpdated'> }
+  | { state: 'failed'; code: ApiFailure['code'] }
+  | { state: 'uncertain' }
+  | { state: 'pending' };
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, item]) => [key, canonical(item)]));
+}
+
+export const issueUpdateFingerprint = (input: unknown) =>
+  createHash('sha256').update(JSON.stringify(canonical(input))).digest('hex');
+
+export function createIssueUpdates(db: SQLite.Database, now: () => number = Date.now) {
+  const find = db.prepare<[string, string], UpdateRow>(
+    'SELECT * FROM repository_issue_updates WHERE requester_id=? AND request_id=?',
+  );
+  const insert = db.prepare(`INSERT INTO repository_issue_updates
+    (id,requester_id,connection_id,work_item_key,request_id,request_hash,connection_generation,state,
+      created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,'in_flight',?,?) ON CONFLICT(requester_id,request_id) DO NOTHING`);
+  const confirm = db.prepare(`UPDATE repository_issue_updates
+    SET state='confirmed',provider_ref=?,result_json=?,problem_code=NULL,updated_at=?
+    WHERE id=? AND state IN ('in_flight','uncertain')`);
+  const settle = db.prepare(`UPDATE repository_issue_updates SET state=?,problem_code=?,updated_at=?
+    WHERE id=? AND state='in_flight'`);
+  const interrupted = db.prepare(`UPDATE repository_issue_updates
+    SET state='uncertain',problem_code='PROVIDER_ERROR',updated_at=? WHERE state='in_flight'`);
+
+  function result(row: UpdateRow): StartedIssueUpdate {
+    if (row.state === 'confirmed' && row.result_json) {
+      return { state: 'confirmed', result: JSON.parse(row.result_json) as ApiDto<'issueUpdated'> };
+    }
+    if (row.state === 'failed' && row.problem_code) {
+      return { state: 'failed', code: row.problem_code as ApiFailure['code'] };
+    }
+    return { state: row.state === 'uncertain' ? 'uncertain' : 'pending' };
+  }
+
+  function checked(row: UpdateRow, fingerprint: string): void {
+    if (row.request_hash !== fingerprint) throw new ApiFailure('REQUEST_ID_REUSED');
+  }
+
+  return {
+    begin: db.transaction((requester: Requester, input: {
+      connectionId: string; connectionGeneration: number; workItemKey: string; requestId: string; fingerprint: string;
+    }): StartedIssueUpdate => {
+      const existing = find.get(requester.id, input.requestId);
+      if (existing) {
+        checked(existing, input.fingerprint);
+        return result(existing);
+      }
+      const at = now();
+      const id = randomUUID();
+      insert.run(id, requester.id, input.connectionId, input.workItemKey, input.requestId, input.fingerprint,
+        input.connectionGeneration, at, at);
+      const started = find.get(requester.id, input.requestId) as UpdateRow;
+      checked(started, input.fingerprint);
+      return started.id === id ? { state: 'perform', id } : result(started);
+    }).immediate,
+    existing(requester: Requester, requestId: string, fingerprint: string):
+    { id: string; state: StartedIssueUpdate['state']; result: StartedIssueUpdate } | undefined {
+      const row = find.get(requester.id, requestId);
+      if (!row) return undefined;
+      checked(row, fingerprint);
+      return { id: row.id, state: result(row).state, result: result(row) };
+    },
+    confirm(id: string, providerRef: string, value: ApiDto<'issueUpdated'>) {
+      confirm.run(providerRef, JSON.stringify(value), now(), id);
+    },
+    fail(id: string, code: ApiFailure['code']) { settle.run('failed', code, now(), id); },
+    uncertain(id: string, code: ApiFailure['code']) { settle.run('uncertain', code, now(), id); },
+    recoverInterrupted() { return interrupted.run(now()).changes; },
+  };
+}

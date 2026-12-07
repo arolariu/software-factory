@@ -54,6 +54,22 @@ const issueRow = object({
   linkedPr: nullable(object({ key: id, url })), launch: availability, run: Type.Optional(nullable(issueRun)),
 });
 const bodyText = object({ format: names('text', 'markdown', 'html'), content: text });
+const editableField = Type.Union([
+  object({ name: Type.Literal('title'), required: Type.Boolean(), value: Type.String({ maxLength: 256 }) }),
+  object({ name: Type.Literal('description'), required: Type.Boolean(), value: bodyText }),
+  object({
+    name: Type.Literal('labels'), required: Type.Boolean(), value: Type.Array(Type.String({ minLength: 1, maxLength: 50 }),
+      { maxItems: 100 }), options: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),
+  }),
+  object({
+    name: Type.Literal('assignees'), required: Type.Boolean(), value: Type.Array(person, { maxItems: 100 }),
+    options: Type.Array(person, { maxItems: 100 }),
+  }),
+]);
+const issueEdit = Type.Union([
+  object({ available: Type.Literal(true), revision: id, fields: Type.Array(editableField, { minItems: 1, maxItems: 4 }) }),
+  object({ available: Type.Literal(false), reasonCode }),
+]);
 const checkCounts = {
   available: { availability: available, passed: count, total: count },
   unavailable: { availability: unavailable, passed: Type.Null(), total: Type.Null() },
@@ -237,7 +253,7 @@ export const ApiSchemas = {
   accessCheck: object({ connectionId: Type.Optional(id) }),
   issues: snapshot(issueRow),
   issue: object({
-    issue: issueRow, description: bodyText, fields: Type.Array(object({ label: text, value: text })),
+    issue: issueRow, description: bodyText, edit: issueEdit, fields: Type.Array(object({ label: text, value: text })),
     related: Type.Array(object({ label: text, url })),
     comments: page(object({ id, author: nullable(person), createdAt: at, body: bodyText })),
   }),
@@ -326,6 +342,16 @@ export const ApiSchemas = {
     body: Type.Optional(Type.String({ maxLength: 65536 })),
     labels: Type.Optional(Type.Array(nonempty, { maxItems: 20 })),
   }),
+  updateIssue: object({
+    requestId: id,
+    expectedRevision: id,
+    changes: Type.Object({
+      title: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+      body: Type.Optional(Type.String({ maxLength: 65536 })),
+      labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 })),
+      assignees: Type.Optional(Type.Array(id, { maxItems: 100 })),
+    }, { additionalProperties: false, minProperties: 1 }),
+  }),
   draftIssue: object({
     prompt: Type.Optional(Type.String({ maxLength: 4000 })),
     title: Type.Optional(Type.String({ maxLength: 256 })),
@@ -339,6 +365,7 @@ export const ApiSchemas = {
     labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 }),
   }),
   issueCreated: object({ issue: issueRow }),
+  issueUpdated: object({ issue: issueRow }),
   taskAccepted: object({ taskId: id, state: Type.Literal('queued') }),
   operationAccepted: object({ operationId: id }),
   issueClosed: object({ issue: object({ ...issueRow.properties, state: Type.Literal('closed') }) }),

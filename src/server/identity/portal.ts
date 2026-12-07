@@ -366,6 +366,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           return { ...result, issue: withRuns(requester, id)(withTask(requester, id, key, result.issue)) };
         },
         createIssue,
+        updateIssue: repositories.updateIssue,
         draftIssue,
         pullRequests: repositories.pullRequests, checks: repositories.checks, closeIssue: disabled,
       },
