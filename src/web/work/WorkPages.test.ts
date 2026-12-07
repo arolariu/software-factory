@@ -44,18 +44,27 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
-it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
+it('automatically syncs an unavailable repository once and displays recovered issues', async () => {
   let snapshotReads = 0;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  let syncRequests = 0;
+  let operationRead = false;
+  const operation = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      syncRequests += 1;
+      return Response.json({ operationId: 'op-recover' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-recover') {
+      operationRead = true;
+      return operation.promise;
+    }
     if (url.includes('/issues?')) {
       snapshotReads += 1;
-      if (snapshotReads === 1) {
-        return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
-      }
-      if (snapshotReads === 2) {
-        return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
-      }
+      if (snapshotReads === 1) return Response.json({
+        freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
+      });
       return Response.json({
         freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
       });
@@ -63,11 +72,178 @@ it('shows automatic Sync progress and re-reads until the repository becomes curr
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
-  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(1), { timeout: 6_000 });
-  await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
-  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(2), { timeout: 6_000 });
+  await vi.waitFor(() => expect(operationRead).toBe(true));
+  await expect.element(page.getByText('Syncing contoso/catalog-api to reload issues…')).toBeVisible();
+  expect(syncRequests).toBe(1);
+  expect(target.querySelector('[role="alert"]')).toBeNull();
+  operation.resolve(Response.json({
+    id: 'op-recover', kind: 'sync_connection', state: 'completed', problemCode: null,
+  }));
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  expect(syncRequests).toBe(1);
+  expect(target.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('shows one safe start-failure reason and does not retry automatic Sync', { timeout: 10_000 }, async () => {
+  let syncRequests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      syncRequests += 1;
+      return Response.json({ code: 'SYNC_REJECTED' }, { status: 503 });
+    }
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  await expect.element(page.getByText(/Automatic Sync could not be started\. Use Sync to try again\./)).toBeVisible();
+  expect(syncRequests).toBe(1);
+  await new Promise((resolve) => setTimeout(resolve, 4_200));
+  expect(syncRequests).toBe(1);
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+});
+
+it('shows a terminal operation warning without relabeling recovered Issues as a load failure', async () => {
+  let snapshotReads = 0;
+  let syncRequests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      syncRequests += 1;
+      return Response.json({ operationId: 'op-partial' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-partial') return Response.json({
+      id: 'op-partial', kind: 'sync_connection', state: 'partial', problemCode: 'PROVIDER_ERROR',
+    });
+    if (url.includes('/issues?')) {
+      snapshotReads += 1;
+      return snapshotReads === 1
+        ? Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null })
+        : Response.json({
+          freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+        });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  await expect.element(page.getByText(/Automatic Sync did not complete successfully\. Use Sync to try again\./)).toBeVisible();
+  expect(target.querySelector('[role="alert"]')).toBeNull();
+  expect(syncRequests).toBe(1);
+});
+
+it('does not post Sync while a repository reports an existing background Sync', async () => {
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeDisabled();
+  expect(fetcher.mock.calls.some(([url, init]) =>
+    String(url).endsWith('/sync') && (init as RequestInit | undefined)?.method === 'POST')).toBe(false);
+});
+
+it('shares the manual Sync in-flight guard and keeps manual re-entry usable', async () => {
+  let snapshotReads = 0;
+  let syncRequests = 0;
+  const operation = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      syncRequests += 1;
+      return Response.json({ operationId: 'op-manual' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-manual') return operation.promise;
+    if (url.includes('/issues?')) {
+      snapshotReads += 1;
+      return snapshotReads === 1
+        ? Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null })
+        : Response.json({
+          freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+        });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  const syncNow = page.getByRole('button', { name: 'Sync now', exact: true });
+  await syncNow.click();
+  await expect.element(page.getByRole('button', { name: 'Syncing…', exact: true })).toBeDisabled();
+  await syncNow.click({ force: true }).catch(() => {});
+  expect(syncRequests).toBe(1);
+  operation.resolve(Response.json({
+    id: 'op-manual', kind: 'sync_connection', state: 'completed', problemCode: null,
+  }));
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  expect(syncRequests).toBe(1);
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+});
+
+it('does not let a superseded scope recovery consume the next scope attempt', async () => {
+  let updateScope = () => {};
+  const subscribe = createSubscriber((update) => { updateScope = update; });
+  let scope: string | null = 'r1';
+  const context = shellContext({});
+  const shell = [...context.values()][0] as object;
+  Object.defineProperty(shell, 'scope', { get() { subscribe(); return scope; } });
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' };
+  const oldOperation = Promise.withResolvers<Response>();
+  let c1Syncs = 0;
+  let c2Syncs = 0;
+  let c2Reloaded = false;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      c1Syncs += 1;
+      return Response.json({ operationId: 'op-old' }, { status: 202 });
+    }
+    if (url === '/api/connections/c2/sync' && init?.method === 'POST') {
+      c2Syncs += 1;
+      return Response.json({ operationId: 'op-new' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-old') return oldOperation.promise;
+    if (url === '/api/operations/op-new') return Response.json({
+      id: 'op-new', kind: 'sync_connection', state: 'completed', problemCode: null,
+    });
+    if (url.includes('/c1/issues?')) return Response.json({
+      freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
+    });
+    if (url.includes('/c2/issues?')) {
+      if (c2Syncs === 0) return Response.json({
+        freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
+      });
+      c2Reloaded = true;
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [{ ...sampleIssue, key: '84', title: 'New scope issue' }], nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await vi.waitFor(() => expect(c1Syncs).toBe(1));
+  scope = 'r2';
+  updateScope();
+  await vi.waitFor(() => expect(c2Reloaded).toBe(false));
+  oldOperation.resolve(Response.json({
+    id: 'op-old', kind: 'sync_connection', state: 'completed', problemCode: null,
+  }));
+  await vi.waitFor(() => expect(c2Syncs).toBe(1));
+  await expect.element(page.getByText('New scope issue')).toBeVisible();
+  expect(c1Syncs).toBe(1);
+  expect(c2Syncs).toBe(1);
+  expect(target.querySelector('[role="alert"]')).toBeNull();
 });
 
 it('keeps aggregate freshness at syncing while another repository has cached rows', async () => {

@@ -51,7 +51,7 @@
   let automaticSyncing = $state(false);
   let automaticSyncError = $state('');
   let automaticSyncErrorFollowedFailure = false;
-  let automaticSyncFailures = $state<{ connection: Connection; message: string }[]>([]);
+  let automaticSyncFailures = $state<{ connection: Connection; message: string; loadFailed: boolean }[]>([]);
   let automaticSyncTargets = $state<Connection[]>([]);
   let automaticSyncAttempted = $state<string[]>([]);
   let backgroundSyncObserved = $state<string[]>([]);
@@ -431,13 +431,16 @@
         const targetSyncing = loader.data?.syncing.some((active) => active.id === connection.id) ?? false;
         const targetFailed = Boolean(loader.errorText) ||
           (loader.data?.failed.some((failed) => failed.id === connection.id) ?? false);
-        return !targetSyncing && ((!outcome?.started) || targetFailed);
+        return !targetSyncing &&
+          (!outcome?.started || outcome.state !== 'completed' || targetFailed);
       });
       if (failedTargets.length > 0) {
         automaticSyncTargets = failedTargets;
-        automaticSyncFailures = failedTargets.map((connection) => ({
-          connection, message: automaticSyncFailure(connection, result),
-        }));
+        automaticSyncFailures = failedTargets.map((connection) => {
+          const loadFailed = Boolean(loader.errorText) ||
+            (loader.data?.failed.some((failed) => failed.id === connection.id) ?? false);
+          return { connection, message: automaticSyncFailure(connection, result), loadFailed };
+        });
         automaticSyncError = automaticSyncFailures[0]!.message;
         automaticSyncErrorFollowedFailure = stillFailed;
       }
@@ -447,7 +450,7 @@
         automaticSyncError = 'Automatic Sync could not be started.';
         automaticSyncErrorFollowedFailure = true;
         automaticSyncFailures = pendingTargets.map((connection) => ({
-          connection, message: automaticSyncError,
+          connection, message: automaticSyncError, loadFailed: true,
         }));
       }
     } finally {
@@ -510,7 +513,7 @@
           .filter((failure) => recoveryFailed.some((connection) => connection.id === failure.connection.id))
           .map((failure) => [failure.connection.id, failure]));
         for (const connection of failedBackground) failuresById.set(connection.id, {
-          connection, message: automaticSyncError,
+          connection, message: automaticSyncError, loadFailed: true,
         });
         automaticSyncFailures = [...failuresById.values()];
         return;
@@ -734,10 +737,12 @@
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
 
     {#if automaticSyncError}
-      <p class="sheet notice" role="alert">
-        {`Could not load issues for ${(failedRepos.length > 0 ? failedRepos : automaticSyncTargets)
-          .map((c) => c.name).join(', ')}.`}
-      </p>
+      {#if automaticSyncFailures.some((failure) => failure.loadFailed)}
+        <p class="sheet notice" role="alert">
+          {`Could not load issues for ${automaticSyncFailures
+            .filter((failure) => failure.loadFailed).map((failure) => failure.connection.name).join(', ')}.`}
+        </p>
+      {/if}
       {#each automaticSyncFailures as failure (`${failure.connection.id}:${failure.message}`)}
         <p class="sheet notice sync-banner">{`${failure.connection.name}: ${failure.message} Use Sync to try again.`}</p>
       {:else}
