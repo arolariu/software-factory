@@ -153,6 +153,7 @@ jobs:
           bundle=$(find "$mount" -maxdepth 2 -type d -name '*.app' -print -quit)
           cp -R "$bundle" "$install/Software Factory.app"
           hdiutil detach "$mount" -force >/dev/null
+          chmod -R u+w "$install/Software Factory.app"
           xattr -dr com.apple.quarantine "$install/Software Factory.app" || true
           codesign --force --deep --sign - "$install/Software Factory.app"
           printf 'FACTORY_DESKTOP_APP=%s\n' \

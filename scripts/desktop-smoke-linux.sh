@@ -342,8 +342,13 @@ wait_ready() {
   local pid=$1 label=$2
   local deadline=$((SECONDS + 30))
   while (( SECONDS < deadline )); do
-    process_identity_matches "$pid" "$app_identity" ||
+    if ! process_identity_matches "$pid" "$app_identity"; then
+      if [[ -s "$smoke/$label-app.log" ]]; then
+        printf 'Captured Linux application output for %s:\n' "$label" >&2
+        tail -n 100 "$smoke/$label-app.log" >&2
+      fi
       fail "$label exited or was replaced before readiness"
+    fi
     guardian_pid=$(one_process "$pid" 'factory-desktop-guardian' 2>/dev/null || true)
     node_pid=$(one_process "$pid" 'node' 2>/dev/null || true)
     if [[ -n $guardian_pid && -n $node_pid ]] &&
@@ -357,6 +362,10 @@ wait_ready() {
     fi
     sleep 0.2
   done
+  if [[ -s "$smoke/$label-app.log" ]]; then
+    printf 'Captured Linux application output for %s:\n' "$label" >&2
+    tail -n 100 "$smoke/$label-app.log" >&2
+  fi
   fail "$label did not become ready under Xvfb"
 }
 
