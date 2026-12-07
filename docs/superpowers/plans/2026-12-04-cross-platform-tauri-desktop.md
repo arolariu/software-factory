@@ -382,6 +382,7 @@ The manifest rows are:
 - Create: `scripts/desktop-smoke-linux.sh`
 - Create: `scripts/desktop-smoke-windows.sh`
 - Create: `scripts/desktop-smoke-macos.sh`
+- Modify: `scripts/package-desktop-sidecar.sh`
 - Modify: `scripts/desktop-resource-manifest.mjs`
 - Modify: `scripts/desktop-package-tests.sh`
 - Delete: `scripts/windows-package-smoke.sh`
@@ -394,6 +395,7 @@ The manifest rows are:
 - Modify: `src-tauri/app/src/main.rs`
 - Modify: `src-tauri/app/src/tests.rs`
 - Modify: `package.json`
+- Modify: `tsconfig.test.json`
 - Test: all three native smoke scripts and the WebdriverIO suite
 
 **Interfaces:**
@@ -439,17 +441,18 @@ The manifest rows are:
 
 - [ ] **Step 8: Implement shared lifecycle observations**
 
-  Each smoke script records the app, Node child, listening port and package digest before testing. It starts with a clean profile and deletes only its own named temporary directories. It scans page/backend/package logs for 64-byte channel-like values and known key material.
+  Each smoke script records the app, Node/guardian/child PID plus process creation identity, listening ports and package digest before testing. It continues cleanup from recorded identities even if the root exits, never targets a reused PID. It starts with a clean profile, reserves a contained E2E root, and deletes only its own validated temporary directories. It scans captured app/backend/package logs for 64-byte channel-like values and the actual decrypted/current key material. Evidence fields come from observations, never constants, and are validated against a shared JSON schema before the dispatcher accepts them.
 
 - [ ] **Step 9: Implement platform installation and cleanup**
 
   - Linux executes and installs/relocates the AppImage under Xvfb and an isolated DBus/Secret Service session.
   - Windows uses `msiexec` for silent per-user install, stable Product/Upgrade codes and uninstall.
   - macOS mounts the DMG, copies the `.app` into a temporary Applications-like root and launches the arm64 executable with an isolated Keychain.
+  - Every prior-package input must have matching target, production mode and provenance evidence. Windows uninstall verifies both files and per-user uninstall registration removal; all targets verify that a post-close relaunch can acquire the lock instead of hardcoding `activeLocks: 0`.
 
 - [ ] **Step 10: Implement installed-app E2E**
 
-  Extend `package-desktop-sidecar.sh` with an explicit `--e2e` mode and build a separate package with `--features desktop-e2e` and `vite.desktop-e2e.config.ts`, which is the only build that imports `@wdio/tauri-plugin`. Use the embedded WebdriverIO provider on all targets. The page waits for `data-factory-app-ready`, calls `fetch('/healthz')` through the proxy and asserts a 200 response, inspects that no channel/key value is present in `window` or storage, and drives a safe shell route without mock provider credentials. Assert that production `dist/web` contains no WDIO plugin marker.
+  Extend `package-desktop-sidecar.sh` with an explicit `--e2e` mode and derive package IDs, names and evidence from the build mode so production and E2E installers can never collide. Build the separate package with `--features desktop-e2e` and `vite.desktop-e2e.config.ts`, which is the only build that imports `@wdio/tauri-plugin`. Use the embedded WebdriverIO provider on all targets. The page waits for `data-factory-app-ready`, calls `fetch('/healthz')` through the proxy and asserts a 200 response, inspects that no channel/key value is present in `window` or storage, and drives a safe shell route without mock provider credentials. Production smoke checks the rendered DOM marker through the native readiness marker, while production `dist/web` contains no WDIO plugin marker. Reject arbitrary WDIO profile paths outside a validated task-owned temporary root.
 
 - [ ] **Step 11: Verify native evidence**
 
