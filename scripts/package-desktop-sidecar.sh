@@ -325,6 +325,16 @@ target_libdir=$(unix_path "$target_libdir")
 find "$stage/node_modules" -depth -type d -name .bin -exec rm -rf -- {} +
 find "$stage/node_modules" -type f -name .package-lock.json -delete
 
+copilot_platform_package=${copilot_package#@github/}
+for copilot_platform_directory in \
+  "$stage/node_modules/@github"/copilot-sdk-*; do
+  [[ -d $copilot_platform_directory ]] || continue
+  [[ $(basename -- "$copilot_platform_directory") == "$copilot_platform_package" ]] ||
+    rm -rf -- "$copilot_platform_directory"
+done
+[[ -d $stage/node_modules/@github/$copilot_platform_package ]] ||
+  fail "Missing target Copilot SDK package $copilot_package"
+
 prebuilds="$stage/node_modules/better-sqlite3/prebuilds"
 [[ -d $prebuilds ]] || fail 'better-sqlite3 prebuilds were not installed'
 find "$prebuilds" -type f ! -name "$sqlite_prebuild" -delete
