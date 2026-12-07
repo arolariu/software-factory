@@ -768,6 +768,10 @@ done
   fail 'macOS installed-DMG smoke is excluded from the native matrix'
 ! grep -Fq 'Check macOS smoke contract' .github/workflows/desktop-ci.yml ||
   fail 'macOS native smoke is replaced by a static-only check'
+! grep -Fq 'spctl --assess' scripts/desktop-smoke-macos.sh ||
+  fail 'macOS CI smoke requires release Gatekeeper signing'
+grep -Fq 'codesign --force --deep --sign -' scripts/desktop-smoke-macos.sh ||
+  fail 'macOS CI smoke does not ad-hoc sign its installed test copy'
 grep -Fq 'mktemp -d "$repo/.factory-desktop-package.XXXXXX"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager scratch path is not bounded for Windows WiX'

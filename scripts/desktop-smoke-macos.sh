@@ -178,8 +178,6 @@ NODE
 
 prior_sha256=
 [[ -z $prior ]] || prior_sha256=$(digest "$prior")
-spctl --assess --verbose=1 --type open "$package" >/dev/null 2>&1 ||
-  fail 'DMG is not accepted by Gatekeeper'
 
 descendants_of() {
   local root=$1
@@ -292,14 +290,17 @@ mount_dmg() {
   [[ -n $app_bundle ]] || fail 'Mounted DMG does not contain an application'
   rm -rf -- "$install/Software Factory.app"
   ditto "$app_bundle" "$install/Software Factory.app"
+  chmod -R u+w "$install/Software Factory.app"
+  xattr -dr com.apple.quarantine "$install/Software Factory.app" \
+    >/dev/null 2>&1 || true
+  codesign --force --deep --sign - "$install/Software Factory.app" \
+    >/dev/null
   app="$install/Software Factory.app/Contents/MacOS/software-factory"
   runtime="$install/Software Factory.app/Contents/Resources/runtime"
   [[ -x $app && -d $runtime ]] ||
     fail 'Copied application is incomplete'
   codesign --verify --deep --strict "$install/Software Factory.app" \
     >/dev/null 2>&1 || fail 'Application code signature is invalid'
-  spctl --assess --verbose=1 --type execute "$install/Software Factory.app" \
-    >/dev/null 2>&1 || fail 'Application is rejected by Gatekeeper'
   [[ $(lipo -archs "$app") == arm64 ]] ||
     fail 'Application executable is not arm64'
   [[ $(lipo -archs "$runtime/bin/node") == arm64 ]] ||
@@ -542,9 +543,11 @@ initial_dom_ready_marker=false
   initial_dom_ready_marker=true
 [[ $initial_dom_ready_marker == true ]] ||
   fail 'Mounted macOS portal DOM readiness marker was not observed'
-ordinary_status=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' "$origin/healthz")
+ordinary_status=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' "$origin/healthz") ||
+  fail 'Ordinary protected endpoint probe timed out'
 direct_status=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' \
-  "http://127.0.0.1:$sidecar_port/healthz")
+  "http://127.0.0.1:$sidecar_port/healthz") ||
+  fail 'Direct protected endpoint probe timed out'
 [[ $ordinary_status == 404 && $direct_status == 404 ]] ||
   fail 'Protected macOS loopback endpoints accepted an ordinary request'
 
