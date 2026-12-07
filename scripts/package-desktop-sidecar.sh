@@ -127,7 +127,7 @@ selected=$(
         const row = JSON.parse(source);
         for (const field of [
           "archive", "sha256", "nodeExecutable", "sqlitePrebuild",
-          "copilotPackage", "bundle", "platform", "arch", "guardian"
+          "copilotPackage", "koffiPackage", "bundle", "platform", "arch", "guardian"
         ]) process.stdout.write(row[field] + (field === "guardian" ? "" : "|"));
       });
     '
@@ -135,7 +135,7 @@ selected=$(
 [[ -n $selected ]] || fail "Unknown desktop target $target"
 IFS='|' read -r \
   archive archive_sha256 node_executable sqlite_prebuild copilot_package \
-  bundle node_platform node_arch guardian <<< "$selected"
+  koffi_package bundle node_platform node_arch guardian <<< "$selected"
 msi_product_code=null
 msi_package_code=null
 msi_upgrade_code=null
@@ -340,6 +340,16 @@ rm -rf -- \
   "$stage/node_modules/better-sqlite3/src"
 rm -f -- "$stage/node_modules/better-sqlite3/binding.gyp"
 
+koffi_target_directory="${node_platform}_${node_arch}"
+koffi_directory="$stage/node_modules/$koffi_package"
+[[ -d $koffi_directory/$koffi_target_directory ]] ||
+  fail "Missing Koffi target ABI $koffi_target_directory"
+for koffi_abi_directory in "$koffi_directory"/*; do
+  [[ -d $koffi_abi_directory ]] || continue
+  [[ $(basename -- "$koffi_abi_directory") == "$koffi_target_directory" ]] ||
+    rm -rf -- "$koffi_abi_directory"
+done
+
 find "$stage/node_modules" -type f -exec chmod a-x {} +
 node "$manifest_tool" target --target "$target" |
   node -e '
@@ -467,16 +477,16 @@ tauri_config_args=(
 if [[ -n $generated_windows_config ]]; then
   tauri_config_args+=(--config "$generated_windows_config")
 fi
-tauri_feature_args=()
 if [[ $mode == e2e ]]; then
-  tauri_config_args+=(--config src-tauri/app/tauri.e2e.conf.json)
-  tauri_feature_args+=(--features desktop-e2e)
+  tauri_config_args+=(
+    --config src-tauri/app/tauri.e2e.conf.json
+    --features desktop-e2e
+  )
 fi
 
 (
   run_clean "$build" "$packaged_node" node_modules/@tauri-apps/cli/tauri.js build \
     "${tauri_config_args[@]}" \
-    "${tauri_feature_args[@]}" \
     --target "$target" \
     --ci \
     --no-sign \
@@ -495,7 +505,6 @@ node "$manifest_tool" verify-stage \
 (
   run_clean "$build" "$packaged_node" node_modules/@tauri-apps/cli/tauri.js bundle \
     "${tauri_config_args[@]}" \
-    "${tauri_feature_args[@]}" \
     --target "$target" \
     --bundles "$bundle" \
     --ci \

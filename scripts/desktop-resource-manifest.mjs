@@ -1052,6 +1052,23 @@ function validateNativeModules(root, tree, definition) {
       || `@koromix/${targetPackages[0]}` !== definition.koffiPackage) {
       fail(`Koffi target package must be exactly ${definition.koffiPackage}`);
     }
+    const packagePrefix = `node_modules/@koromix/${targetPackages[0]}/`;
+    const expectedNative = (
+      `${packagePrefix}${definition.platform}_${definition.arch}/koffi.node`
+    );
+    const nativeModules = tree.files
+      .map((file) => normalized(file.relative))
+      .filter((relative) => (
+        relative.startsWith(packagePrefix)
+        && /\.(?:node|dll|dylib|so(?:\.\d+)*)$/i.test(relative)
+      ))
+      .sort();
+    if (JSON.stringify(nativeModules) !== JSON.stringify([expectedNative])) {
+      fail(
+        `Koffi native module ABI must be exactly ${expectedNative}`
+        + `, found ${nativeModules.join(', ') || 'none'}`,
+      );
+    }
   }
 }
 

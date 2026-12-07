@@ -206,6 +206,19 @@ case "$target" in
     copilot_os=darwin
     ;;
 esac
+koffi_package="@koromix/koffi-$copilot_os-$arch"
+koffi_target_directory="${copilot_os}_${arch}"
+mkdir -p -- \
+  "$runtime/node_modules/@koromix/${koffi_package#@koromix/}/$koffi_target_directory" \
+  "$runtime/licenses/packages/node_modules/@koromix/${koffi_package#@koromix/}"
+cat > "$runtime/node_modules/@koromix/${koffi_package#@koromix/}/package.json" <<JSON
+{"name":"$koffi_package","version":"3.3.6","license":"MIT","os":["$copilot_os"],"cpu":["$arch"]}
+JSON
+printf 'MIT\n' \
+  > "$runtime/licenses/packages/node_modules/@koromix/${koffi_package#@koromix/}/LICENSE"
+cat > "$runtime/node_modules/better-sqlite3/package.json" <<JSON
+{"name":"better-sqlite3","version":"13.2.0","license":"MIT","optionalDependencies":{"recursive-optional":"2.0.0","$koffi_package":"3.3.6"}}
+JSON
 root_libc=
 [[ $copilot_os != linux ]] || root_libc=',"libc":["glibc"]'
 printf '{"name":"root-optional","version":"1.0.0","license":"MIT","os":["%s"],"cpu":["%s"]%s}\n' \
@@ -298,6 +311,8 @@ chmod +x "$runtime/$node_executable" 2>/dev/null || true
 cp -- "$fake_executable" "$runtime/$guardian"
 chmod +x "$runtime/$guardian" 2>/dev/null || true
 cp -- "$fake_executable" "$runtime/node_modules/better-sqlite3/prebuilds/$sqlite_prebuild"
+cp -- "$native_fixture" \
+  "$runtime/node_modules/@koromix/${koffi_package#@koromix/}/$koffi_target_directory/koffi.node"
 for executable in "${copilot_executables[@]}"; do
   mkdir -p -- "$(dirname -- "$runtime/node_modules/@github/${copilot_package#@github/}/$executable")"
   cp -- "$fake_executable" \
@@ -667,6 +682,9 @@ grep -Fq 'copilot-sdk-*; do' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not prune non-target Copilot SDK optional packages'
 grep -Fq 'better-sqlite3/deps' scripts/package-desktop-sidecar.sh ||
   fail 'packager retains better-sqlite3 build-only scripts and sources'
+grep -Fq 'koffi_target_directory="${node_platform}_${node_arch}"' \
+  scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not pin the staged Koffi ABI directory'
 grep -Fq 'chmod a-x {} +' scripts/package-desktop-sidecar.sh ||
   fail 'packager retains executable bits from dependency CLI scripts'
 grep -Fq 'chmod a+x "$stage/node_modules/$copilot_package/' \
@@ -720,6 +738,9 @@ fi
 if grep -Fq 'platform_config="$build/src-tauri/app/tauri.$(' \
   scripts/package-desktop-sidecar.sh; then
   fail 'packager requires nested command substitution unsupported by macOS Bash'
+fi
+if grep -Fq 'tauri_feature_args=()' scripts/package-desktop-sidecar.sh; then
+  fail 'packager expands an empty array with macOS Bash nounset enabled'
 fi
 grep -Fq 'mktemp -d "$repo/.factory-desktop-package.XXXXXX"' \
   scripts/package-desktop-sidecar.sh ||
@@ -837,8 +858,16 @@ cat > "$scratch/production-lock.json" <<JSON
       "version": "13.2.0",
       "license": "MIT",
       "optionalDependencies": {
-        "recursive-optional": "2.0.0"
+        "recursive-optional": "2.0.0",
+        "$koffi_package": "3.3.6"
       }
+    },
+    "node_modules/@koromix/${koffi_package#@koromix/}": {
+      "version": "3.3.6",
+      "license": "MIT",
+      "optional": true,
+      "os": ["$copilot_os"],
+      "cpu": ["$arch"]
     },
     "node_modules/dompurify": {
       "version": "3.4.18",
@@ -1466,6 +1495,18 @@ cp -- "$fake_executable" "$rogue"
 chmod +x "$rogue" 2>/dev/null || true
 assert_rejects undeclared-executable 'undeclared executable' \
   bash "$checker" "$case_root" "$target" "$revision"
+
+case_root=$(reset_case foreign-koffi-abi)
+mkdir -p -- \
+  "$case_root/node_modules/@koromix/${koffi_package#@koromix/}/foreign"
+cp -- "$native_fixture" \
+  "$case_root/node_modules/@koromix/${koffi_package#@koromix/}/foreign/koffi.node"
+rm -f -- \
+  "$case_root/runtime-manifest.json" \
+  "$case_root/resources.paths" \
+  "$case_root/resources.sha256"
+assert_rejects foreign-koffi-abi 'Koffi native module ABI' \
+  create_manifest "$case_root"
 
 case_root=$(reset_case secret)
 printf 'ghp_abcdefghijklmnopqrstuvwxyz1234567890\n' > "$case_root/token.txt"
