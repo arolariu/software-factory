@@ -98,6 +98,16 @@ Server modules on `main`, and the ones planned:
 | `byoc` | Pairing, runner registry, leases, scheduler, token broker | Planned (ADRs 0008, 0009, [ADR 0019](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md)) |
 | `events` | Change notices, event hub, event streams, pollers, poll cursors, rate budgets | Planned ([ADR 0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed) |
 
+The current GitHub issue composer accepts up to 10 screenshots of 10 MiB each.
+It uploads validated images to `software-factory/issue-attachments` under
+`.software-factory/attachments/`, and previews receipt-bound images through
+the authenticated factory proxy. The issue body carries a token-free URL
+pinned to the image commit; private access still depends on GitHub authorizing
+the viewer. Unreferenced uploads remain as orphans on the attachment branch;
+the factory does not automatically delete them. The real private-rendering
+smoke proof and the batch lifecycle and composer recovery review findings
+remain open before this proposed decision can be accepted.
+
 Planned module names are proposals; the [data model](data-model.md) gives each table one owner module ([ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), proposed), and [C3a](diagrams/c3a-factory-server-components.md) draws the modules and their ports.
 
 ## 7. Runtime view

@@ -58,7 +58,13 @@ a receipt and connection, and the factory reads the recorded commit and path
 with the owner grant. It validates the returned bytes and serves a fixed image
 type with no-store and nosniff; a client cannot choose a provider URL. Issue
 publication binds the neutralized Markdown destinations to confirmed receipts
-for that owner, connection and upload batch.
+for that owner, connection and upload batch. Uploads accept only validated
+PNG, JPEG, GIF or WebP bytes, up to 10 MiB per image and 10 per batch, at
+generated paths on the dedicated attachment branch. Pinned GitHub URLs carry
+no token; viewing a private image still requires GitHub authorization.
+Unreferenced images are retained, not automatically deleted. The real
+private-repository rendering proof and active-batch enforcement remain open
+review items.
 
 ## Data flows
 

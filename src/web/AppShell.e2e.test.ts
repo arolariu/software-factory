@@ -93,3 +93,85 @@ test('generates and edits a skill before explicitly saving it', async ({ page })
     { path: '/api/settings/skills', body: { files: [{ path: 'SKILL.md', text: edited }] } },
   ]);
 });
+
+test('uploads, previews and publishes referenced screenshots for a private GitHub repository', async ({ page }) => {
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const connection = {
+      id: 'private-connection', repoId: 'private-repo', name: 'example/private-repo', provider: 'github', host: 'github.com',
+      repositoryUrl: 'https://github.com/example/private-repo', accountLabel: 'owner', state: 'connected', access: 'checked',
+    };
+    const issue = {
+      key: '42', title: 'Document screenshot', url: 'https://github.com/example/private-repo/issues/42',
+      state: 'open', author: null, createdAt: '2026-12-02T10:00:00.000Z', assignees: [], revision: 'rev',
+      taskId: null, linkedPr: null, launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' }, run: null,
+    };
+    const uploads: Record<string, unknown>[] = [];
+    let issueBody: Record<string, unknown> | undefined;
+    const base = '/api/connections/private-connection';
+    const pinned = (index: number) => `https://github.com/example/private-repo/raw/${'a'.repeat(40)}/.software-factory/attachments/${index}.png`;
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (!path.startsWith('/api/')) return route.continue();
+      if (path === '/api/connections') return route.fulfill({ json: { items: [connection] } });
+      if (path === '/api/auth/csrf') return route.fulfill({ json: { csrfToken: 'fixture' } });
+      if (path === '/api/access-checks') return route.fulfill({ json: { items: [connection] } });
+      if (path === '/api/build') return route.fulfill({ json: { revision: null, builtAt: null, runUrl: null } });
+      if (path === `${base}/issues` && request.method() === 'GET') {
+        return route.fulfill({ json: { freshness: 'current', fetchedAt: null, items: [], nextCursor: null } });
+      }
+      if (path === `${base}/attachments` && request.method() === 'POST') {
+        uploads.push(request.postDataJSON() as Record<string, unknown>);
+        const index = uploads.length;
+        return route.fulfill({ status: 201, json: {
+          id: `receipt-${index}`, url: pinned(index), previewUrl: `${base}/attachments/receipt-${index}/preview`,
+          mimeType: 'image/png', sizeBytes: image.length, displayName: 'screen.png',
+        } });
+      }
+      if (path === `${base}/attachments/receipt-2/preview`) {
+        return route.fulfill({ status: 200, contentType: 'image/png', headers: {
+          'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+        }, body: image });
+      }
+      if (path === `${base}/issues` && request.method() === 'POST') {
+        issueBody = request.postDataJSON() as Record<string, unknown>;
+        return route.fulfill({ status: 201, json: { issue } });
+      }
+      return route.fulfill({ status: 401 });
+    });
+
+    const accessCheck = page.waitForResponse((response) => response.url().endsWith('/api/access-checks'));
+    await page.goto('/issues');
+    await accessCheck;
+    await expect(page.getByRole('heading', { name: 'Issues', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '✨ New work item' })).toBeVisible({ timeout: 5000 });
+    await page.getByRole('button', { name: '✨ New work item' }).click();
+    await page.getByLabel('Title').fill('Document screenshot');
+    const description = page.getByLabel('Description (Markdown)');
+    await description.fill('Before after');
+    for (let index = 1; index <= 2; index++) {
+      await description.evaluate((element: HTMLTextAreaElement) => {
+        const position = element.value.indexOf('after');
+        element.setSelectionRange(position, position);
+      });
+      const chooser = page.waitForEvent('filechooser');
+      await page.getByRole('button', { name: 'Attach screenshot' }).click();
+      await (await chooser).setFiles({ name: 'screen.png', mimeType: 'image/png', buffer: image });
+      await expect.poll(async () => (await description.inputValue()).includes(pinned(index))).toBe(true);
+    }
+    const current = await description.inputValue();
+    await description.fill(current.replace(`![screenshot](${pinned(1)})`, ''));
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    const preview = page.getByRole('img', { name: 'screenshot' });
+    await expect(preview).toHaveAttribute('src', `${base}/attachments/receipt-2/preview`);
+    await expect.poll(() => preview.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)).toBe(true);
+    await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+    await expect.poll(() => issueBody).toMatchObject({
+      title: 'Document screenshot',
+      body: `Before ![screenshot](${pinned(2)})after`,
+      attachmentBatchId: uploads[0]?.['batchId'],
+      attachmentReceiptIds: ['receipt-2'],
+    });
+    expect(uploads[0]?.['batchId']).toEqual(uploads[1]?.['batchId']);
+    expect(issueBody?.['body']).not.toContain('fixture');
+});

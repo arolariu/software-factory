@@ -69,6 +69,37 @@ sequenceDiagram
   Drafts-->>Portal: Published, with the link to the work item
 ```
 
+The current GitHub issue composer also supports the proposed
+[issue #91 attachment decision](../../plans/issue-91/adr.md), independently of
+the planned draft service above:
+
+```mermaid
+sequenceDiagram
+  actor Owner
+  participant Portal
+  participant Repositories as Factory repositories
+  participant GitHub
+  Owner->>Portal: Paste, drop or select screenshot
+  Portal->>Repositories: Upload with batch and request ids
+  Repositories->>Repositories: Validate image and reserve effect
+  Repositories->>GitHub: Commit generated path to attachment branch
+  Repositories->>Repositories: Verify commit and confirm receipt
+  Repositories-->>Portal: Pinned GitHub URL and preview receipt
+  Portal->>Repositories: Preview owned receipt
+  Repositories->>GitHub: Read recorded path at pinned commit
+  Repositories-->>Portal: Validated image, no-store, nosniff
+  Owner->>Portal: Remove references or create issue
+  Portal->>Repositories: Issue Markdown and referenced receipt ids
+  Repositories->>GitHub: Publish neutralized issue body
+```
+
+Uploads are limited to 10 MiB each and 10 per batch. Unknown writes stay
+uncertain until reconciled; orphaned uploads are retained. GitHub must authorize
+private-image viewers, and a real private-rendering smoke proof remains open.
+Active-batch lifecycle enforcement and composer restart recovery also remain
+open review findings; the planned exactly-once publication above is not a
+claim about the current create-issue route.
+
 ## Legend
 
 | Look | Meaning |

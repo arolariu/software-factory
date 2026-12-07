@@ -74,6 +74,12 @@ from an unknown outcome and retains a successful response's candidate blob and
 commit before verification. Only a rejected image with an observed absent path
 can be released for retry; unknown writes remain uncertain even on a 404.
 Candidate commits are verified directly, independently of the current branch.
+The receipt transitions through `reserved`, `in_flight`, `confirmed`,
+`uncertain`, `failed` and `abandoned`; retries are bounded to three attempts.
+Images are limited to 10 MiB each and 10 per upload batch. Bytes reside under
+`.software-factory/attachments/` on the `software-factory/issue-attachments`
+branch, not in this table. Confirmed but unreferenced images remain as orphans
+on that branch; no automatic deletion is attempted.
 
 ### `events`
 
