@@ -27,6 +27,7 @@
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
   interface IssuesData {
+    episode: string;
     connections: Connection[];
     rows: ScopedIssue[];
     unsynced: Connection[];
@@ -50,6 +51,7 @@
   let automaticSyncing = $state(false);
   let automaticSyncError = $state('');
   let automaticSyncErrorFollowedFailure = false;
+  let automaticSyncFailures = $state<{ connection: Connection; message: string }[]>([]);
   let automaticSyncTargets = $state<Connection[]>([]);
   let automaticSyncAttempted = $state<string[]>([]);
   let backgroundSyncObserved = $state<string[]>([]);
@@ -88,9 +90,10 @@
   const loader = createPageLoader<IssuesData>(
     async (signal) => {
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
+      const episode = `${shell.scope ?? 'all'}:${stateFilter}`;
       const targets = splitScopeConnections(items, shell.scope).checked;
       if (targets.length === 0) return {
-        data: { connections: items, rows: [], unsynced: [], syncing: [], failed: [], failures: [], truncated: [] },
+        data: { episode, connections: items, rows: [], unsynced: [], syncing: [], failed: [], failures: [], truncated: [] },
         freshness: null,
       };
       const loaded = await loadScopedSnapshots<IssueRow>(
@@ -102,7 +105,7 @@
       remainingTruncated = null;
       return {
         data: {
-          connections: items, rows: loaded.entries, unsynced: loaded.unsynced, syncing: loaded.syncing,
+          episode, connections: items, rows: loaded.entries, unsynced: loaded.unsynced, syncing: loaded.syncing,
           failed: loaded.failed, failures: loaded.failures, truncated: loaded.truncated,
         },
         freshness: loaded.freshness,
@@ -372,6 +375,7 @@
     automaticSyncAttempted = scopeParts.checked.map((connection) => connection.id);
     automaticSyncError = '';
     automaticSyncErrorFollowedFailure = false;
+    automaticSyncFailures = [];
     backgroundSyncObserved = [];
     syncing = true;
     syncNote = '';
@@ -386,9 +390,8 @@
     }
   }
 
-  function automaticSyncFailure(targets: readonly Connection[], outcome: SyncConnectionsResult): string {
-    const targetIds = new Set(targets.map((connection) => connection.id));
-    const failure = outcome.outcomes.find((item) => targetIds.has(item.connectionId)
+  function automaticSyncFailure(connection: Connection, outcome: SyncConnectionsResult): string {
+    const failure = outcome.outcomes.find((item) => item.connectionId === connection.id
       && (!item.started || item.state !== 'completed'));
     if (failure && !failure.started) return 'Automatic Sync could not be started.';
     return 'Automatic Sync did not complete successfully.';
@@ -402,6 +405,7 @@
     automaticSyncTargets = [...pendingTargets];
     automaticSyncError = '';
     automaticSyncErrorFollowedFailure = false;
+    automaticSyncFailures = [];
     backgroundSyncObserved = backgroundSyncObserved.filter((id) =>
       !pendingTargets.some((connection) => connection.id === id));
     syncNote = '';
@@ -422,9 +426,19 @@
       const recoveredTargets = new Set(pendingTargets.map((connection) => connection.id));
       const stillFailed = Boolean(loader.errorText) ||
         (loader.data?.failed.some((connection) => recoveredTargets.has(connection.id)) ?? true);
-      const stillSyncing = loader.data?.syncing.some((connection) => recoveredTargets.has(connection.id)) ?? false;
-      if (!stillSyncing && (!result.successful || stillFailed)) {
-        automaticSyncError = automaticSyncFailure(pendingTargets, result);
+      const failedTargets = pendingTargets.filter((connection) => {
+        const outcome = result.outcomes.find((item) => item.connectionId === connection.id);
+        const targetSyncing = loader.data?.syncing.some((active) => active.id === connection.id) ?? false;
+        const targetFailed = Boolean(loader.errorText) ||
+          (loader.data?.failed.some((failed) => failed.id === connection.id) ?? false);
+        return !targetSyncing && (!outcome || !outcome.started || outcome.state !== 'completed' || targetFailed);
+      });
+      if (failedTargets.length > 0) {
+        automaticSyncTargets = failedTargets;
+        automaticSyncFailures = failedTargets.map((connection) => ({
+          connection, message: automaticSyncFailure(connection, result),
+        }));
+        automaticSyncError = automaticSyncFailures[0]!.message;
         automaticSyncErrorFollowedFailure = stillFailed;
       }
     } catch {
@@ -432,6 +446,9 @@
         console.error('Issues automatic Sync failed.', { reasonCode: 'SYNC_REQUEST_FAILED' });
         automaticSyncError = 'Automatic Sync could not be started.';
         automaticSyncErrorFollowedFailure = true;
+        automaticSyncFailures = pendingTargets.map((connection) => ({
+          connection, message: automaticSyncError,
+        }));
       }
     } finally {
       syncing = false;
@@ -451,10 +468,11 @@
         automaticSyncAttempted = [];
         automaticSyncError = '';
         automaticSyncErrorFollowedFailure = false;
+        automaticSyncFailures = [];
         automaticSyncTargets = [];
         backgroundSyncObserved = [];
       }
-      if (!data) return;
+      if (!data || data.episode !== episode) return;
       const aggregateFailed = loadError
         ? splitScopeConnections(data.connections, shell.scope).checked
         : [];
@@ -477,6 +495,7 @@
           automaticSyncError = '';
           automaticSyncTargets = [];
           automaticSyncErrorFollowedFailure = false;
+          automaticSyncFailures = [];
         } else if (automaticSyncError || data.syncing.length > 0) return;
         automaticSyncAttempted = [];
         automaticSyncTargets = [];
@@ -487,6 +506,13 @@
       if (failedBackground.length > 0 && !activeSync) {
         automaticSyncError = 'Automatic Sync did not complete successfully.';
         automaticSyncErrorFollowedFailure = true;
+        const failuresById = new Map(automaticSyncFailures
+          .filter((failure) => recoveryFailed.some((connection) => connection.id === failure.connection.id))
+          .map((failure) => [failure.connection.id, failure]));
+        for (const connection of failedBackground) failuresById.set(connection.id, {
+          connection, message: automaticSyncError,
+        });
+        automaticSyncFailures = [...failuresById.values()];
         return;
       }
       const unattemptedFailed = recoveryFailed.filter((connection) => !automaticSyncAttempted.includes(connection.id));
@@ -522,6 +548,7 @@
     automaticSyncAttempted = [];
     automaticSyncError = '';
     automaticSyncErrorFollowedFailure = false;
+    automaticSyncFailures = [];
     automaticSyncTargets = [];
     backgroundSyncObserved = [];
     stateFilter = next;
@@ -711,7 +738,11 @@
         {`Could not load issues for ${(failedRepos.length > 0 ? failedRepos : automaticSyncTargets)
           .map((c) => c.name).join(', ')}.`}
       </p>
-      <p class="sheet notice sync-banner">{`${automaticSyncError} Use Sync to try again.`}</p>
+      {#each automaticSyncFailures as failure (`${failure.connection.id}:${failure.message}`)}
+        <p class="sheet notice sync-banner">{`${failure.connection.name}: ${failure.message} Use Sync to try again.`}</p>
+      {:else}
+        <p class="sheet notice sync-banner">{`${automaticSyncError} Use Sync to try again.`}</p>
+      {/each}
     {:else if automaticSyncing || failedRepos.length > 0
       && (syncing || syncingRepos.length > 0 || failedRepos.some((connection) =>
         !automaticSyncAttempted.includes(connection.id)))}
