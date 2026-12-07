@@ -1112,7 +1112,7 @@ function validateDist(root, revision, builtAt) {
 
 function scanSecrets(root, tree) {
   const credentialPatterns = [
-    /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+    /-----BEGIN ((?:RSA |EC |OPENSSH )?PRIVATE KEY)-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END \1-----/,
     /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/,
     /\bgithub_pat_(?!gho_ghp_ghu_ghs_ghr_)[A-Za-z0-9_]{20,}\b/,
     /\bAKIA[0-9A-Z]{16}\b/,
@@ -1148,6 +1148,7 @@ function scanSecrets(root, tree) {
     /^import\.meta\.env(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?$/i,
     /^(?:\*+|x+|\?+)$/i,
     /^:$/,
+    /^%(?:\d+\$)?@$/,
     /^%(?:[-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[A-Za-z%]$/,
     /^0[xX]%(?:[-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[A-Za-z%]$/,
   ];

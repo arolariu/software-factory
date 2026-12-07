@@ -1468,6 +1468,15 @@ printf 'ghp_abcdefghijklmnopqrstuvwxyz1234567890\n' > "$case_root/token.txt"
 assert_rejects secret 'credential-like content' \
   bash "$checker" "$case_root" "$target" "$revision"
 
+case_root=$(reset_case private-key)
+cat > "$case_root/dist/web/private-key.txt" <<'EOF'
+-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASC
+-----END PRIVATE KEY-----
+EOF
+assert_rejects private-key 'credential-like content' \
+  bash "$checker" "$case_root" "$target" "$revision"
+
 case_root=$(reset_case binary-secret)
 node --input-type=module - "$case_root/embedded.bin" <<'NODE'
 import { writeFileSync } from 'node:fs';
@@ -1486,7 +1495,7 @@ assert_rejects binary-secret 'credential-like content' \
 case_root=$(reset_case native-binary-diagnostic)
 cp -- "$native_fixture" \
   "$case_root/dist/web/native-diagnostic${native_fixture##*native-fixture}"
-printf '\0expired access token: go to refresh tokens because its lifetime is complete\0access token: requires validation before the authentication operation expires\0Reports where the sandbox proxy password: the credential store directory and the entry identifier within it, derived from the runtime configuration.\0token: À\0Authorization: Basic À\0' \
+printf '\0expired access token: go to refresh tokens because its lifetime is complete\0access token: requires validation before the authentication operation expires\0Reports where the sandbox proxy password: the credential store directory and the entry identifier within it, derived from the runtime configuration.\0token: À\0Authorization: Basic À\0(access token=%%@, expiresOn=%%@)\0-----BEGIN PRIVATE KEY-----native_tls::impat\0' \
   >> "$case_root/dist/web/native-diagnostic${native_fixture##*native-fixture}"
 rm -f -- \
   "$case_root/runtime-manifest.json" \
