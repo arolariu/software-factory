@@ -18,7 +18,10 @@ import { createRunStore } from '../persistence/run-store.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
 import type { CatalogInspection } from './copilot-catalog.js';
-import { draftWorkItemWithClient, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter } from './work-item-draft.js';
+import {
+  draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
+  type WorkItemDrafter,
+} from './work-item-draft.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../repositories/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
@@ -958,6 +961,12 @@ it('verifies multi-provider connections, enforces host guards on task options an
   const draftWorkItem = vi.fn(async (_token: string, ctx: { repoName: string; recentIssues: readonly string[]; availableLabels?: readonly string[] }) => ({
     title: `Draft for ${ctx.repoName}`, body: `Issues:${ctx.recentIssues.join(',')}|Labels:${(ctx.availableLabels ?? []).join(',')}`, labels: [],
   }));
+  const draftWorkItemField = vi.fn(async (_token: string, ctx: FieldDraftContext) => {
+    if (ctx.field === 'title') return { field: 'title' as const, value: `${ctx.title} focused` };
+    if (ctx.field === 'description') return { field: 'description' as const, value: ctx.body };
+    if (ctx.field === 'labels') return { field: 'labels' as const, value: [...ctx.labels] };
+    return { field: 'assignees' as const, value: [...ctx.assignees] };
+  });
   const unavailable = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } as const;
   const describe = vi.fn((): ApiDto<'taskOptions'> => ({
     copilotAccountId: 'acc', launch: { available: true }, featureBranch: unavailable,
@@ -966,7 +975,7 @@ it('verifies multi-provider connections, enforces host guards on task options an
   const auth = createConfiguredPortal(
     data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
     randomBytes(32), transport, undefined, { authorize: async () => undefined, launch: async () => { throw new Error('unused'); }, describe },
-    undefined, undefined, draftWorkItem,
+    undefined, undefined, draftWorkItem, draftWorkItemField,
   );
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   try {
@@ -1113,6 +1122,41 @@ it('verifies multi-provider connections, enforces host guards on task options an
     });
     expect(d5.statusCode).toBe(200);
     expect(d5.json()).toEqual({ title: 'Draft for org/ado-repo', body: 'Issues:|Labels:', labels: [] });
+
+    const docsBeforeFields = documentation.index.mock.calls.length;
+    const createField = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft-field`, headers,
+      payload: { field: 'title', prompt: 'Make it concise', title: 'Existing', body: 'Keep this body', labels: ['bug'] },
+    });
+    expect(createField.statusCode).toBe(200);
+    expect(createField.json()).toEqual({ field: 'title', value: 'Existing focused' });
+    expect(documentation.index).toHaveBeenCalledTimes(docsBeforeFields);
+
+    data.prepare('UPDATE connection_access SET access_verified_at=?, denied_at=NULL WHERE connection_id=?')
+      .run(Date.now(), ghConn.id);
+    transport.mockImplementation(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/repositories/91/issues/7')) return Response.json({
+        number: 7, state: 'open', title: 'Live title', body: 'Live body', user: null,
+        labels: [{ name: 'bug' }], assignees: [{ id: 42, login: 'me' }],
+        created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+      });
+      if (path.endsWith('/comments')) return Response.json([]);
+      if (path.endsWith('/labels')) return Response.json([{ name: 'bug' }, { name: 'frontend' }]);
+      if (path.endsWith('/assignees')) return Response.json([{ id: 42, login: 'me' }]);
+      return new Response('', { status: 404 });
+    });
+    const editField = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft-field`, headers,
+      payload: { field: 'title', issueKey: '7', title: 'Unsaved title', body: 'Unsaved body', labels: ['frontend'] },
+    });
+    expect(editField.statusCode).toBe(200);
+    expect(editField.json()).toEqual({ field: 'title', value: 'Unsaved title focused' });
+    expect(draftWorkItemField.mock.calls.at(-1)?.[1]).toMatchObject({
+      field: 'title', title: 'Unsaved title', body: 'Unsaved body', labels: ['frontend'],
+      choices: { labels: ['bug', 'frontend'] },
+    });
+    expect(documentation.index).toHaveBeenCalledTimes(docsBeforeFields);
   } finally {
     await server.close();
     await auth.close();

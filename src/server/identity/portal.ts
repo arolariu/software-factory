@@ -21,7 +21,10 @@ import { selectRepositoryDocumentation } from '../repositories/documentation-sel
 import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from './copilot-catalog.js';
 import { appendVisualEvidenceBonus } from './visual-evidence-policy.js';
-import { createWorkItemDrafter, type WorkItemDrafter } from './work-item-draft.js';
+import {
+  createWorkItemDrafter, createWorkItemFieldDrafter, type FieldDraftContext,
+  type WorkItemDrafter, type WorkItemFieldDrafter,
+} from './work-item-draft.js';
 import { createSupervisedLaunch, type LaunchRuntime } from '../tasks/supervised-launch.js';
 import { createGitHubCloudAdmission, type TrialTarget } from '../tasks/github-cloud-admission.js';
 import { probeCloudTaskWithSdk } from '../tasks/cloud-launch.js';
@@ -71,7 +74,8 @@ export function openIdentityPortal(db: SQLite.Database, dataDir: string, files: 
 
 export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<typeof parseIdentityConfig>,
   vault: CredentialVault, cursorKey: Buffer, fetcher = fetch, inspectCopilot?: CatalogInspection, launch?: LaunchOptions,
-  runs?: RunsOptions, automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy, draftWorkItem?: WorkItemDrafter) {
+  runs?: RunsOptions, automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy,
+  draftWorkItem?: WorkItemDrafter, draftWorkItemField?: WorkItemFieldDrafter) {
   const workerSignal = new AsyncLocalStorage<AbortSignal>();
   const request: typeof fetch = (input, options) => {
     const worker = workerSignal.getStore();
@@ -120,6 +124,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     copilotAccounts: identity.copilotAccounts,
     readCopilotToken: identity.readCopilotToken,
     ...(draftWorkItem && { draft: draftWorkItem }),
+  });
+  const workItemFieldDrafter = createWorkItemFieldDrafter({
+    copilotAccounts: identity.copilotAccounts,
+    readCopilotToken: identity.readCopilotToken,
+    ...(draftWorkItemField && { draft: draftWorkItemField }),
   });
   const teamRuns = runs && createRuns({ db, options: runs, fetcher: request, cursorKey, identity, ...(catalog && { catalog }) });
   const launchRuntime = launch && 'approvedTarget' in launch ? createGitHubCloudAdmission(launch.approvedTarget, {
@@ -350,6 +359,70 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const repoName = `${connection.target.scope}/${connection.target.name}`;
     return workItemDrafter(requester, { repoName, recentIssues, availableLabels, repositoryDocuments, input }, signal);
   }
+  async function draftIssueField(requester: Requester, connectionId: string, input: ApiDto<'draftIssueField'>,
+    signal?: AbortSignal): Promise<ApiDto<'draftedIssueField'>> {
+    signal?.throwIfAborted();
+    const connection = identity.repositoryContext(connectionId, requester);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    const access = identity.readGrant(connectionId, requester);
+    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    let choices: FieldDraftContext['choices'] = {};
+    let title = input.title ?? '';
+    let body = input.body ?? '';
+    let labels = input.labels ?? [];
+    let assignees = input.assignees ?? [];
+    if (input.issueKey) {
+      const detail = await untilAborted(signal, () =>
+        repositories.issue(requester, connectionId, input.issueKey as string, { limit: '1' }));
+      signal?.throwIfAborted();
+      if (!detail.edit.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const requested = detail.edit.fields.find((field) =>
+        field.name === (input.field === 'description' ? 'description' : input.field));
+      if (!requested || requested.generation !== 'available') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      title = input.title ?? detail.issue.title;
+      body = input.body ?? detail.description.content;
+      const labelField = detail.edit.fields.find((field) => field.name === 'labels');
+      if (labelField?.name === 'labels') {
+        labels = input.labels ?? labelField.value;
+        choices = { ...choices, labels: labelField.options };
+      }
+      const assigneeField = detail.edit.fields.find((field) => field.name === 'assignees');
+      if (assigneeField?.name === 'assignees') {
+        assignees = input.assignees ?? assigneeField.value.map(({ id }) => id);
+        choices = { ...choices, assignees: assigneeField.options };
+      }
+    } else {
+      if (input.field === 'assignees' || (input.field === 'labels' && connection.provider !== 'github')) {
+        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      }
+      if (input.field === 'labels' && access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+      if (connection.provider === 'github' && input.field === 'labels') {
+        const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
+        signal?.throwIfAborted();
+        const origin = connection.target.host === 'github.com' ? 'https://api.github.com'
+          : `https://api.${connection.target.host}`;
+        const owner = encodeURIComponent(connection.target.scope);
+        const repo = encodeURIComponent(connection.target.name);
+        const fetcher: typeof fetch = (url, options) => {
+          const combined = signal && options?.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options?.signal;
+          return request(url, { ...options, ...(combined === undefined ? {} : { signal: combined }) });
+        };
+        const rest = createGitHubRest({ token: accessToken, fetcher, origin });
+        const { data } = await untilAborted(signal,
+          () => rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`));
+        if (!Array.isArray(data)) throw new ApiFailure('PROVIDER_ERROR');
+        choices = { labels: data.map((entry) =>
+          typeof entry?.name === 'string' ? entry.name.trim() : '',
+        ).filter((name) => name.length > 0 && name.length <= 50).slice(0, 100) };
+      }
+    }
+    signal?.throwIfAborted();
+    return workItemFieldDrafter(requester, {
+      repoName: `${connection.target.scope}/${connection.target.name}`,
+      field: input.field, ...(input.prompt !== undefined && { prompt: input.prompt }),
+      title, body, labels, assignees, ...(Object.keys(choices).length > 0 && { choices }),
+    }, signal);
+  }
   const portal = {
     publicOrigin: setup.origin,
     modules: {
@@ -368,6 +441,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         createIssue,
         updateIssue: repositories.updateIssue,
         draftIssue,
+        draftIssueField,
         pullRequests: repositories.pullRequests, checks: repositories.checks, closeIssue: disabled,
       },
       tasks: {

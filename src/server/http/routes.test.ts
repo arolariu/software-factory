@@ -769,6 +769,36 @@ it('keeps draft unavailable when the repository port does not provide enhancemen
   expect(result.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
 });
 
+it('serves distinct cancellation-aware per-field drafting with classified failures', async () => {
+  const f = fixtures();
+  const result = { field: 'title' as const, value: 'Focused title' };
+  const draftIssueField = vi.fn(async () => result);
+  const app = await server({ ...f, repositories: { ...f.repositories, draftIssueField } });
+  const url = '/api/connections/c/issues/draft-field';
+  const input = { field: 'title', prompt: 'Make it concise', title: 'Old title', body: 'Unchanged body' };
+
+  expect((await app.inject({ method: 'POST', url, payload: input })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).statusCode).toBe(403);
+  expect((await app.inject({
+    method: 'POST', url, headers, payload: { ...input, field: 'unknown' },
+  })).statusCode).toBe(400);
+  expect(draftIssueField).not.toHaveBeenCalled();
+
+  const ok = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(ok.statusCode).toBe(200);
+  expect(ok.json()).toEqual(result);
+  expect(draftIssueField).toHaveBeenCalledExactlyOnceWith(requester, 'c', input, expect.any(AbortSignal));
+
+  draftIssueField.mockRejectedValueOnce(Object.assign(new Error('invalid output'), { category: 'invalid_response' }));
+  expect((await app.inject({ method: 'POST', url, headers, payload: input })).json()).toMatchObject({
+    code: 'DRAFT_INVALID_RESPONSE',
+  });
+  draftIssueField.mockRejectedValueOnce(new ApiFailure('NOT_FOUND'));
+  expect((await app.inject({ method: 'POST', url, headers, payload: input })).json()).toMatchObject({
+    code: 'NOT_FOUND',
+  });
+});
+
 it('logs only bounded draft failure metadata without provider or response text', () => {
   const prompt = 'PRIVATE_PROMPT_DETAILS';
   const title = 'PRIVATE_TITLE_DETAILS';
@@ -948,6 +978,7 @@ it('propagates request abort and ignores post-response close on draft requests',
       Object.defineProperty(reply.raw, 'destroyed', { value: true, configurable: true });
     }
   });
+
   registerPortalRoutes(localApp, {
     modules: { ...f, repositories: { ...f.repositories, draftIssue } },
     publicOrigin: origin,
@@ -977,6 +1008,35 @@ it('propagates request abort and ignores post-response close on draft requests',
     expect(closedAfterEnd.status).toBe(200);
     expect(await closedAfterEnd.json()).toEqual({ title: 'Drafted', body: '## Summary\nReady.', labels: [] });
     expect(capturedSignal?.aborted).toBe(false);
+  } finally {
+    await localApp.close();
+  }
+});
+
+it('propagates aborted field-draft requests into the repository port', async () => {
+  const f = fixtures();
+  let raw: import('node:http').IncomingMessage | undefined;
+  const draftIssueField = vi.fn(async (
+    _req: { id: string }, _id: string, _input: ApiDto<'draftIssueField'>, signal?: AbortSignal,
+  ) => {
+    raw!.emit('aborted');
+    expect(signal?.aborted).toBe(true);
+    throw signal!.reason;
+  });
+  const localApp = Fastify({ logger: false });
+  localApp.addHook('preHandler', async (request) => { raw = request.raw; });
+  registerPortalRoutes(localApp, {
+    modules: { ...f, repositories: { ...f.repositories, draftIssueField } },
+    publicOrigin: origin,
+  });
+  try {
+    const response = await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft-field', headers,
+      payload: { field: 'title', title: 'Existing', body: 'Current body' },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'DRAFT_CANCELLED' });
+    expect(draftIssueField).toHaveBeenCalledTimes(1);
   } finally {
     await localApp.close();
   }

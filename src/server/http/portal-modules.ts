@@ -34,6 +34,7 @@ export interface PortalModules {
     createIssue?: Read<'issueCreated', [string, ApiDto<'createIssue'>]>;
     updateIssue?: Read<'issueUpdated', [string, string, ApiDto<'updateIssue'>]>;
     draftIssue?: Read<'draftedIssue', [string, ApiDto<'draftIssue'>, AbortSignal?]>;
+    draftIssueField?: Read<'draftedIssueField', [string, ApiDto<'draftIssueField'>, AbortSignal?]>;
     pullRequests: Read<'pullRequests', [string, ApiDto<'prQuery'>]>;
     checks: Read<'checks', [string, string, ApiDto<'checkQuery'>]>;
     closeIssue: Read<'issueClosed', [string, string, ApiDto<'closeIssue'>]>;

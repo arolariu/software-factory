@@ -279,3 +279,19 @@ it('validates capability-driven issue edit details and rejects ambiguous sparse 
     requestId: 'update-1', expectedRevision: 'rev-1', changes: { title: '' },
   })).toBe(false);
 });
+
+it('validates one-field draft requests and discriminated field results', () => {
+  expect(Value.Check(s.draftIssueField, {
+    field: 'labels', prompt: 'Emphasize accessibility', title: 'Improve keyboard navigation',
+    body: 'Current description', labels: ['ui'], assignees: ['u1'],
+  })).toBe(true);
+  expect(Value.Check(s.draftIssueField, { field: 'milestone' })).toBe(false);
+  expect(Value.Check(s.draftIssueField, { field: 'title', extra: true })).toBe(false);
+  expect(Value.Check(s.draftedIssueField, { field: 'title', value: 'Improve keyboard navigation' })).toBe(true);
+  expect(Value.Check(s.draftedIssueField, { field: 'description', value: 'Structured description' })).toBe(true);
+  expect(Value.Check(s.draftedIssueField, { field: 'labels', value: ['ui'] })).toBe(true);
+  expect(Value.Check(s.draftedIssueField, { field: 'assignees', value: ['u1'] })).toBe(true);
+  expect(Value.Check(s.draftedIssueField, { field: 'title', value: '' })).toBe(false);
+  expect(Value.Check(s.draftedIssueField, { field: 'labels', value: 'ui' })).toBe(false);
+  expect(Value.Check(s.draftedIssueField, { field: 'title', value: 'T', sibling: 'B' })).toBe(false);
+});
