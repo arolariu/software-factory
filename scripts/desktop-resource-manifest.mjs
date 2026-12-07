@@ -1152,6 +1152,15 @@ function scanSecrets(root, tree) {
     /^%(?:[-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[A-Za-z%]$/,
     /^0[xX]%(?:[-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|j|z|t|L)?[A-Za-z%]$/,
   ];
+  const benignNativeCredentialAssignments = new Map([
+    ['passphrase', new Set(["password for '[sudo"])],
+    ['Proxy-Authorization', new Set(['draining_407_bodyproxy'])],
+    [
+      'JSONBearer-passwordpassword',
+      new Set([String.raw`:\u002f\u002f:\u002F\u002FSystem`]),
+    ],
+    ['refreshToken', new Set(['error:'])],
+  ]);
   const stripCredentialQuotes = (candidate) => {
     const value = candidate.trim();
     if (value.length < 2) return value;
@@ -2331,17 +2340,20 @@ function scanSecrets(root, tree) {
         && !isBenignCredential(value)
         && !(
           native
-          && candidate.separator === ':'
+          && !candidate.quoted
+          && benignNativeCredentialAssignments
+            .get(candidate.fieldName)
+            ?.has(value)
+        )
+        && !(
+          native
           && (
             (
               /^[\u00c0-\u00ff]$/.test(value)
-              && (
-                !candidate.quoted
-                || isAuthorizationField(candidate.fieldName)
-              )
             )
             || (
-              !candidate.quoted
+              candidate.separator === ':'
+              && !candidate.quoted
               && (
                 /^[a-z]+(?: [a-z]+)+$/i.test(value)
                 || (

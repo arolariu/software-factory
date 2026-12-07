@@ -1497,6 +1497,24 @@ cp -- "$native_fixture" \
   "$case_root/dist/web/native-diagnostic${native_fixture##*native-fixture}"
 printf '\0expired access token: go to refresh tokens because its lifetime is complete\0access token: requires validation before the authentication operation expires\0Reports where the sandbox proxy password: the credential store directory and the entry identifier within it, derived from the runtime configuration.\0token: À\0Authorization: Basic À\0(access token=%%@, expiresOn=%%@)\0-----BEGIN PRIVATE KEY-----native_tls::impat\0' \
   >> "$case_root/dist/web/native-diagnostic${native_fixture##*native-fixture}"
+node --input-type=module - \
+  "$case_root/dist/web/native-diagnostic${native_fixture##*native-fixture}" <<'NODE'
+import { appendFileSync } from 'node:fs';
+appendFileSync(
+  process.argv[2],
+  Buffer.concat([
+    Buffer.from(
+      "\0passphrase:password for '[sudo"
+      + '\0Proxy-Authorization:draining_407_bodyproxy'
+      + '\0'
+      + String.raw`JSONBearer-passwordpassword=:\u002f\u002f:\u002F\u002FSystem`,
+    ),
+    Buffer.from('\0token='),
+    Buffer.from([0xc0, 0x00]),
+    Buffer.from('\0refreshToken:error:\0'),
+  ]),
+);
+NODE
 rm -f -- \
   "$case_root/runtime-manifest.json" \
   "$case_root/resources.paths" \
