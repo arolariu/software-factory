@@ -97,6 +97,15 @@ after screenshot.
 12. Non-frontend work items and pull requests bypass this section requirement
     and retain the existing format, creation, planning, review, and readiness
     behavior.
+13. **Amendment (2026-12-07 — instance-level Settings control):** Visual-evidence
+    enforcement is gated by a persisted owner setting (`visualEvidenceEnabled` in
+    `management_settings`, configured under **Settings → Team runs**), defaulting
+    to **Off** (`false`). When off, Factory never checks pull requests for
+    before/after screenshots, never requests screenshot validation in planner,
+    implementer, reviewer, or work-item drafting prompts, and never auto-appends
+    the `## Before and after` template on work-item creation. Turning the setting
+    off immediately schedules any runs currently held on `VISUAL_EVIDENCE_INVALID`
+    so they unblock without posting a `@copilot` request.
 
 ## Alternatives considered
 
