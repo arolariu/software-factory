@@ -136,6 +136,7 @@ cleanup() {
   if [[ -n $keyring_identity ]]; then
     stop_process_identity "$keyring_identity" || true
   fi
+  chmod -R u+w "$smoke" 2>/dev/null || true
   rm -rf -- "$smoke"
   exit "$status"
 }

@@ -392,9 +392,14 @@ grep -Fq 'readlink -f -- "/proc/$1/exe"' scripts/desktop-smoke-linux.sh ||
 grep -Fq 'tail -n 100 "$smoke/$label-app.log"' \
   scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke hides captured application output on readiness failure'
+grep -Fq 'chmod -R u+w "$smoke"' scripts/desktop-smoke-linux.sh ||
+  fail 'Linux smoke cannot remove the frozen extracted AppImage tree'
 grep -Fq 'chmod -R u+w "$install/Software Factory.app"' \
   .github/workflows/desktop-ci.yml ||
   fail 'macOS E2E does not make the extracted application writable'
+grep -Fq "FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS: '1'" \
+  tests/desktop/wdio.conf.ts ||
+  fail 'installed-app E2E hides native backend startup errors'
 grep -Fq 'installed_product_code=' scripts/desktop-smoke-windows.sh ||
   fail 'Windows smoke does not track the ProductCode of the installed MSI'
 grep -Fq "const nativeModule = /" scripts/desktop-resource-manifest.mjs ||

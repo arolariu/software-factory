@@ -75,6 +75,7 @@ function remove_owned_profile() {
 }
 const appEnvironment: Record<string, string> = {
   FACTORY_DESKTOP_SMOKE_DATA_DIR: resolve(profile, 'data'),
+  FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS: '1',
   TEMP: resolve(profile, 'temp'),
   TMP: resolve(profile, 'temp'),
   TMPDIR: resolve(profile, 'temp'),
@@ -98,7 +99,7 @@ const serviceOptions: TauriServiceOptions = {
   statusPollTimeout: 5_000,
   autoDownloadEdgeDriver: false,
   autoInstallTauriDriver: false,
-  captureBackendLogs: false,
+  captureBackendLogs: true,
   captureFrontendLogs: false,
   env: appEnvironment,
 };
