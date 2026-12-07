@@ -1159,7 +1159,11 @@ function scanSecrets(root, tree) {
       'JSONBearer-passwordpassword',
       new Set([String.raw`:\u002f\u002f:\u002F\u002FSystem`]),
     ],
-    ['refreshToken', new Set(['error:'])],
+    ['password', new Set(['persistence:'])],
+    ['refreshToken', new Set(['error:', 'context:error:'])],
+  ]);
+  const benignNativeCredentialLiterals = new Set([
+    'ghs_passBashEditGrepGlob127',
   ]);
   const stripCredentialQuotes = (candidate) => {
     const value = candidate.trim();
@@ -2322,7 +2326,13 @@ function scanSecrets(root, tree) {
     ];
   };
   const scanText = (text, relative, encoding, native) => {
-    if (credentialPatterns.some((pattern) => pattern.test(text))) {
+    let credentialText = text;
+    if (native) {
+      for (const literal of benignNativeCredentialLiterals) {
+        credentialText = credentialText.replaceAll(literal, '');
+      }
+    }
+    if (credentialPatterns.some((pattern) => pattern.test(credentialText))) {
       fail(`credential-like content in ${relative}`);
     }
     for (const candidate of extractCredentialCandidates(text)) {

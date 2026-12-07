@@ -1511,7 +1511,12 @@ appendFileSync(
     ),
     Buffer.from('\0token='),
     Buffer.from([0xc0, 0x00]),
-    Buffer.from('\0refreshToken:error:\0'),
+    Buffer.from(
+      '\0refreshToken:error:\0'
+      + '\0password:persistence:\0'
+      + '\0refreshToken:context:error:\0'
+      + '\0ghs_passBashEditGrepGlob127\0',
+    ),
   ]),
 );
 NODE
