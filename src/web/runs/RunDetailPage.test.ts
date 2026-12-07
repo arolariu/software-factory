@@ -653,7 +653,6 @@ it('enhances and submits additional instructions without disturbing the merge ac
         return Response.json({ prompt: 'Improved instructions' });
       }
       if (url.endsWith('/actions')) {
-        if (failPass) { failPass = false; return Response.json({ code: 'SERVER_ERROR' }, { status: 503 }); }
         detail = {
           ...detail, actions: { ...detail.actions, merge: off, additionalPass: off },
           additionalPasses: [{
@@ -663,6 +662,7 @@ it('enhances and submits additional instructions without disturbing the merge ac
           sessions: [...detail.sessions, { id: 's3', role: 'additional_pass', pieceId: null, model: 'auto',
             state: 'in_progress', observedAt: null, url: 'https://github.com/contoso/catalog-api/tasks/3', usage: null }],
         };
+        if (failPass) { failPass = false; return Response.json({ code: 'SERVER_ERROR' }, { status: 503 }); }
         return Response.json({ operationId: 'op-1' }, { status: 202 });
       }
     }
@@ -712,6 +712,8 @@ it('enhances and submits additional instructions without disturbing the merge ac
   await submit.click();
   await expect.element(page.getByText('The request was not confirmed. Retry to check the same request.')).toBeVisible();
   await expect.element(input).toBeDisabled();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByText(/Additional pass #1 · Running/)).toBeVisible();
   await submit.click();
   await expect.element(page.getByText(/Additional pass #1 · Running/)).toBeVisible();
   const requests = posts.filter(({ url }) => url.endsWith('/actions'));
@@ -743,6 +745,91 @@ it('enhances and submits additional instructions without disturbing the merge ac
   instance = undefined;
   expect(enhancementSignal?.aborted).toBe(true);
   resolveEnhancement!(Response.json({ prompt: 'Too late' }));
+});
+
+it('keeps pass admission and enhancement safe across uncertain reads and stage changes', async () => {
+  const pull = {
+    number: 84, url: 'https://github.com/contoso/catalog-api/pull/84', title: 'Ready PR',
+    state: 'open', draft: false, merged: false, mergeable: true, mergeableState: 'clean',
+    headRef: 'branch', baseRef: 'main', headSha: 'head-1', additions: 1, deletions: 0, changedFiles: 1,
+    files: [], filesComplete: true, checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
+    documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
+  };
+  const ready: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'ready_for_review' },
+    pendingItems: [{
+      id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #84',
+      pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Review & merge', externalUrl: null,
+    }],
+    actions: { ...sampleDetail.actions, merge: ok, additionalPass: ok },
+  };
+  let detail = ready;
+  let resolveEnhancement: ((response: Response) => void) | undefined;
+  let signal: AbortSignal | undefined;
+  let attempts = 0;
+  let failRead = false;
+  const requests: Record<string, string>[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/pull')) return Response.json({ pull });
+    if (url.endsWith('/enhance')) {
+      signal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => { resolveEnhancement = resolve; });
+    }
+    if (url.endsWith('/actions')) {
+      requests.push(JSON.parse(String(init?.body)));
+      attempts++;
+      if (attempts === 1) return Response.json({ code: 'SERVER_ERROR' }, { status: 503 });
+      if (attempts === 2) return Response.json({ code: 'PULL_HEAD_CHANGED' }, { status: 409 });
+      detail = {
+        ...ready, actions: { ...ready.actions, merge: off, additionalPass: off },
+        additionalPasses: [{
+          number: 1, pullNumber: 84, expectedHeadSha: 'head-1', state: 'running', sessionId: null,
+          outcome: null, headChanged: null, createdAt: '2026-12-03T12:00:00.000Z', updatedAt: '2026-12-03T12:00:00.000Z',
+        }],
+      };
+      failRead = true;
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    if (url.endsWith('/refresh')) return Response.json(detail);
+    if (failRead) return new Response(null, { status: 503 });
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const input = page.getByLabelText('Additional instructions for Copilot (optional)');
+  await input.fill('Original instructions');
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await vi.waitFor(() => expect(resolveEnhancement).toBeDefined());
+  detail = { ...ready, run: { ...ready.run, state: 'resolving_conflicts' }, pendingItems: [] };
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(input).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+  resolveEnhancement!(Response.json({ prompt: 'Stale rewrite' }));
+  detail = ready;
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(input).toHaveValue('Original instructions');
+
+  const submit = page.getByRole('button', { name: 'Run additional pass' });
+  await submit.click();
+  await expect.element(page.getByText('The request was not confirmed. Retry to check the same request.')).toBeVisible();
+  await submit.click();
+  await expect.element(input).toBeEnabled();
+  expect(requests[0]).toEqual(requests[1]);
+  await expect.element(page.getByRole('button', { name: 'Merge pull request' })).toBeEnabled();
+  await submit.click();
+  await expect.element(page.getByText('Additional pass requested. Waiting for run status.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Merge pull request' })).toBeDisabled();
+  await expect.element(submit).toBeDisabled();
+  failRead = false;
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByText(/Additional pass #1 · Running/)).toBeVisible();
+  detail = {
+    ...detail, run: { ...detail.run, state: 'resolving_conflicts' }, pendingItems: [],
+    additionalPasses: [{ ...detail.additionalPasses![0]!, state: 'completed', outcome: 'changed', headChanged: true }],
+  };
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByText(/Additional pass #1 · Completed/)).toBeVisible();
+  await expect.element(page.getByText(/Pull request changed; checks must be verified again/)).toBeVisible();
 });
 
 it('loads live draft PR details, inline plan/ADR markdown, live refresh, degraded PR warning, and in-portal merge', async () => {

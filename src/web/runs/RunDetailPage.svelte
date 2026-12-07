@@ -44,7 +44,9 @@
   let originalPrompt = $state<string | null>(null);
   let enhancing = $state(false);
   let enhancementError = $state('');
-  let passPending = $state<{ requestId: string; prompt: string; expectedHeadSha: string; uncertain: boolean } | null>(null);
+  let passPending = $state<{ requestId: string; prompt: string; expectedHeadSha: string; previousPassNumber: number; uncertain: boolean } | null>(null);
+  let passAccepted = $state<number | null>(null);
+  let enhancementController: AbortController | null = null;
   const promptReads = requestVersion();
 
   let busy = $state(false);
@@ -95,6 +97,17 @@
     },
     'This run could not be loaded. It may have been removed or access may have changed.',
   );
+
+  $effect(() => {
+    const detail = loader.data;
+    if (passAccepted !== null && detail?.additionalPasses?.some((pass) => pass.number > passAccepted!)) {
+      passAccepted = null;
+    }
+    if (detail && !detail.pendingItems?.some((item) => item.type === 'merge_ready')) {
+      promptReads.next();
+      enhancementController?.abort();
+    }
+  });
 
   async function send<T>(work: () => Promise<T>, okMessage: string | ((result: T) => string), describeError = reasonText) {
     busy = true;
@@ -207,15 +220,18 @@
   }
 
   async function enhancePrompt() {
-    if (enhancing || busy || passPending || loader.data?.additionalPasses?.some((pass) => pass.state === 'requested' || pass.state === 'running')
+    if (enhancing || busy || passPending || passAccepted !== null || loader.data?.additionalPasses?.some((pass) => pass.state === 'requested' || pass.state === 'running')
       || !passPrompt.trim() || [...passPrompt].length > 4000) return;
     const original = passPrompt;
     const ticket = promptReads.next();
     enhancing = true;
     enhancementError = '';
+    const controller = new AbortController();
+    enhancementController = controller;
     try {
-      const result = await enhancePassPrompt(runId, { prompt: original }, loader.signal);
-      if (loader.signal.aborted || !promptReads.current(ticket) || passPrompt !== original) return;
+      const result = await enhancePassPrompt(runId, { prompt: original }, AbortSignal.any([loader.signal, controller.signal]));
+      if (loader.signal.aborted || controller.signal.aborted || !promptReads.current(ticket) || passPrompt !== original
+        || !loader.data?.pendingItems?.some((item) => item.type === 'merge_ready')) return;
       if (typeof result.prompt !== 'string' || !result.prompt.trim() || [...result.prompt].length > 4000) {
         enhancementError = 'Enhancement could not be completed. Your instructions are unchanged.';
         return;
@@ -223,10 +239,11 @@
       originalPrompt = original;
       passPrompt = result.prompt;
     } catch (error) {
-      if (loader.signal.aborted || !promptReads.current(ticket)) return;
+      if (loader.signal.aborted || controller.signal.aborted || !promptReads.current(ticket)) return;
       if (accessProblem(error) === 'AUTH_REQUIRED') { loader.markSignedOut(); return; }
       enhancementError = 'Enhancement could not be completed. Your instructions are unchanged. Try again.';
     } finally {
+      if (enhancementController === controller) enhancementController = null;
       enhancing = false;
     }
   }
@@ -240,9 +257,12 @@
   }
 
   function submitPass(headSha: string, detail: RunDetail) {
-    if (busy || enhancing || (!passPending && (!detail.actions.additionalPass?.available || !headSha))
+    if (busy || enhancing || passAccepted !== null || (!passPending && (!detail.actions.additionalPass?.available || !headSha))
       || !passPrompt.trim() || [...passPrompt].length > 4000) return;
-    const request = passPending ?? { requestId: crypto.randomUUID(), prompt: passPrompt, expectedHeadSha: headSha, uncertain: false };
+    const request = passPending ?? {
+      requestId: crypto.randomUUID(), prompt: passPrompt, expectedHeadSha: headSha,
+      previousPassNumber: detail.additionalPasses?.at(-1)?.number ?? 0, uncertain: false,
+    };
     passPending = request;
     void send(async () => {
       try {
@@ -250,7 +270,8 @@
           requestId: request.requestId, action: 'additional_pass', prompt: request.prompt, expectedHeadSha: request.expectedHeadSha,
         }, loader.signal);
       } catch (error) {
-        if (!request.uncertain && error instanceof PortalReadError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+        if (error instanceof PortalReadError && ((!request.uncertain && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)
+          || (error.status === 409 && error.code === 'PULL_HEAD_CHANGED'))) {
           passPending = null;
         } else {
           request.uncertain = true;
@@ -258,6 +279,7 @@
         throw error;
       }
     }, () => {
+      passAccepted = request.previousPassNumber;
       passPending = null;
       originalPrompt = null;
       return 'Additional pass requested.';
@@ -265,13 +287,13 @@
   }
 
   function openMergeConfirm(headSha: string) {
-    if (busy || passPending || loader.data?.additionalPasses?.some((pass) => pass.state === 'requested' || pass.state === 'running')) return;
+    if (busy || passPending || passAccepted !== null || loader.data?.additionalPasses?.some((pass) => pass.state === 'requested' || pass.state === 'running')) return;
     confirmMergeSha = headSha;
     confirming = 'merge';
   }
 
   function confirmMerge() {
-    if (busy || passPending || !loader.data?.actions.merge?.available
+    if (busy || passPending || passAccepted !== null || !loader.data?.actions.merge?.available
       || loader.data.additionalPasses?.some((pass) => pass.state === 'requested' || pass.state === 'running')) return;
     const expectedHeadSha = confirmMergeSha;
     if (!expectedHeadSha || expectedHeadSha !== mergeHeadSha(loader.data, livePull)) return;
@@ -301,7 +323,7 @@
         void loader.load();
       }
     }, pollMs);
-    return () => clearInterval(timer);
+    return () => { clearInterval(timer); enhancementController?.abort(); };
   });
 </script>
 
@@ -333,6 +355,22 @@
     {@const filteredActivity = detail.activity.filter((entry) =>
       (!activityPieceFilter || entry.pieceId === activityPieceFilter)
       && (!activityKindFilter || entry.kind === activityKindFilter))}
+    {@const latestPass = detail.additionalPasses?.at(-1)}
+    {@const passActive = latestPass?.state === 'requested' || latestPass?.state === 'running'}
+    {@const passSession = latestPass?.sessionId ? detail.sessions.find((session) => session.id === latestPass.sessionId) : undefined}
+    {#snippet passStatus()}
+      {#if latestPass}
+        <p class="consequence" aria-live="polite">
+          {`Additional pass #${latestPass.number} · ${passActive ? 'Running' : latestPass.state === 'failed' ? 'Failed' : 'Completed'}`}
+          {` · Started `}<When at={latestPass.createdAt} />
+          {#if !passActive}{` · Ended `}<When at={latestPass.updatedAt} />{/if}
+          {#if latestPass.outcome === 'changed'} · Pull request changed; checks must be verified again.
+          {:else if latestPass.outcome === 'unchanged'} · No changes to the pull request.
+          {:else if latestPass.outcome === 'failed'} · The pass failed.{/if}
+          {#if passSession?.url} · <a href={passSession.url} target="_blank" rel="noreferrer">Open Copilot session</a>{/if}
+        </p>
+      {/if}
+    {/snippet}
     <nav class="breadcrumb" aria-label="Breadcrumb">
       <a href="/runs">Runs</a>
       <span aria-hidden="true">/</span>
@@ -417,6 +455,10 @@
 
     <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} pending={conflictRetryPending !== null} onretry={retryConflicts} />
 
+    {#if latestPass && !pendingItems.some((item) => item.type === 'merge_ready')}
+      <div class="sheet pending-card roomy">{@render passStatus()}</div>
+    {/if}
+
     {#if pendingItems.length > 0}
       <section class="pending-stack" aria-label="What needs you">
         {#each pendingItems as item (item.id)}
@@ -477,9 +519,6 @@
             </article>
           {:else if item.type === 'merge_ready' && detail.pull}
             {@const mergeSha = mergeHeadSha(detail, livePull)}
-            {@const latestPass = detail.additionalPasses?.at(-1)}
-            {@const passActive = latestPass?.state === 'requested' || latestPass?.state === 'running'}
-            {@const passSession = latestPass?.sessionId ? detail.sessions.find((session) => session.id === latestPass.sessionId) : undefined}
             <article id={`pending-${item.id}`} class="sheet pending-card roomy" data-kind="decision">
               <div class="pending-top">
                 <div>
@@ -498,54 +537,45 @@
                 <div class="feedback-form">
                   <label for={`${uid}-pass-prompt`}>Additional instructions for Copilot (optional)</label>
                   <textarea id={`${uid}-pass-prompt`} rows="3" bind:value={passPrompt} oninput={promptEdited}
-                    disabled={!!passPending || !!passActive} aria-describedby={`${uid}-pass-length`}></textarea>
+                    disabled={!!passPending || !!passActive || passAccepted !== null} aria-describedby={`${uid}-pass-length`}></textarea>
                   <span id={`${uid}-pass-length`} class="muted">{[...passPrompt].length} / 4,000 characters</span>
                   {#if enhancementError}<p role="alert">{enhancementError}</p>{/if}
                   {#if passPending}<p class="muted">The request was not confirmed. Retry to check the same request.</p>{/if}
+                  {#if passAccepted !== null}<p class="muted" role="status">Additional pass requested. Waiting for run status.</p>{/if}
                   <div class="inline-actions">
                     <button type="button" onclick={enhancePrompt}
-                      disabled={busy || enhancing || !!passPending || !!passActive || !passPrompt.trim() || [...passPrompt].length > 4000}>
+                      disabled={busy || enhancing || !!passPending || !!passActive || passAccepted !== null || !passPrompt.trim() || [...passPrompt].length > 4000}>
                       {enhancing ? 'Enhancing…' : 'Enhance with AI'}
                     </button>
                     {#if originalPrompt !== null}
-                      <button type="button" onclick={undoEnhancement} disabled={busy || !!passPending || !!passActive}>Undo enhancement</button>
+                      <button type="button" onclick={undoEnhancement} disabled={busy || !!passPending || !!passActive || passAccepted !== null}>Undo enhancement</button>
                     {/if}
                     <button type="button" onclick={() => submitPass(mergeSha, detail)}
-                      disabled={busy || enhancing || (!passPending && (!detail.actions.additionalPass?.available || !mergeSha || !!passActive)) || !passPrompt.trim() || [...passPrompt].length > 4000}>
+                      disabled={busy || enhancing || passAccepted !== null || (!passPending && (!detail.actions.additionalPass?.available || !mergeSha || !!passActive)) || !passPrompt.trim() || [...passPrompt].length > 4000}>
                       Run additional pass
                     </button>
                   </div>
                 </div>
               {/if}
-              {#if latestPass}
-                <p class="consequence" aria-live="polite">
-                  {`Additional pass #${latestPass.number} · ${passActive ? 'Running' : latestPass.state === 'failed' ? 'Failed' : 'Completed'}`}
-                  {` · Started `}<When at={latestPass.createdAt} />
-                  {#if !passActive}{` · Ended `}<When at={latestPass.updatedAt} />{/if}
-                  {#if latestPass.outcome === 'changed'} · Pull request changed; checks must be verified again.
-                  {:else if latestPass.outcome === 'unchanged'} · No changes to the pull request.
-                  {:else if latestPass.outcome === 'failed'} · The pass failed.{/if}
-                  {#if passSession?.url} · <a href={passSession.url} target="_blank" rel="noreferrer">Open Copilot session</a>{/if}
-                </p>
-              {/if}
+              {@render passStatus()}
               {#if (detail.actions.merge?.available || passActive) && mergeSha}
                 {#if confirming === 'merge' && confirmMergeSha}
                   <div class="inline-confirm">
                     <p>{`Merge PR #${detail.pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
                     <div class="inline-actions">
-                      <button type="button" class="primary" onclick={confirmMerge} disabled={busy || !!passActive || !!passPending}>Confirm merge</button>
+                      <button type="button" class="primary" onclick={confirmMerge} disabled={busy || !!passActive || !!passPending || passAccepted !== null}>Confirm merge</button>
                       <button type="button" onclick={() => { confirming = null; confirmMergeSha = ''; }} disabled={busy}>Cancel</button>
                     </div>
                   </div>
                 {:else}
                   <div class="inline-actions">
                     <label class="sr-only" for={`${uid}-merge-method`}>Merge method</label>
-                    <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy || !!passActive || !!passPending}>
+                    <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy || !!passActive || !!passPending || passAccepted !== null}>
                       <option value="squash">Squash and merge</option>
                       <option value="merge">Create a merge commit</option>
                       <option value="rebase">Rebase and merge</option>
                     </select>
-                    <button type="button" class="primary" onclick={() => openMergeConfirm(mergeSha)} disabled={busy || !!passActive || !!passPending}>Merge pull request</button>
+                    <button type="button" class="primary" onclick={() => openMergeConfirm(mergeSha)} disabled={busy || !!passActive || !!passPending || passAccepted !== null}>Merge pull request</button>
                   </div>
                 {/if}
               {/if}
