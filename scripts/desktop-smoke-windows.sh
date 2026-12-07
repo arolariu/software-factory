@@ -194,14 +194,15 @@ cat > "$launch_process" <<'POWERSHELL'
 param(
   [Parameter(Mandatory = $true)][string]$Application,
   [Parameter(Mandatory = $true)][string]$StandardOutput,
-  [Parameter(Mandatory = $true)][string]$StandardError
+  [Parameter(Mandatory = $true)][string]$StandardError,
+  [Parameter(Mandatory = $true)][string]$PidFile
 )
 $process = Start-Process `
   -FilePath $Application `
   -RedirectStandardOutput $StandardOutput `
   -RedirectStandardError $StandardError `
   -PassThru
-Write-Output $process.Id
+[IO.File]::WriteAllText($PidFile, $process.Id.ToString())
 POWERSHELL
 
 registration_probe="$smoke/product-registration.ps1"
@@ -639,24 +640,24 @@ launch_app() {
     "$selected_profile/temp"
   app_stdout="$smoke/$label-native.stdout.log"
   app_stderr="$smoke/$label-native.stderr.log"
-  app_pid=$(
-    APPDATA="$(cygpath -w "$selected_profile/roaming")" \
-      LOCALAPPDATA="$(cygpath -w "$selected_profile/local")" \
-      USERPROFILE="$(cygpath -w "$selected_profile/home")" \
-      HOME="$selected_profile/home" \
-      TMP="$(cygpath -w "$selected_profile/temp")" \
-      TEMP="$(cygpath -w "$selected_profile/temp")" \
-      FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$selected_profile/data")" \
-      FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$ready_marker")" \
-      FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
-      MSYS2_ARG_CONV_EXCL='*' \
-      powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-        -File "$(cygpath -w "$launch_process")" \
-        "$(cygpath -w "$app")" \
-        "$(cygpath -w "$app_stdout")" \
-        "$(cygpath -w "$app_stderr")" |
-      tr -d '\r'
-  )
+  local pid_file="$smoke/$label.pid"
+  APPDATA="$(cygpath -w "$selected_profile/roaming")" \
+    LOCALAPPDATA="$(cygpath -w "$selected_profile/local")" \
+    USERPROFILE="$(cygpath -w "$selected_profile/home")" \
+    HOME="$selected_profile/home" \
+    TMP="$(cygpath -w "$selected_profile/temp")" \
+    TEMP="$(cygpath -w "$selected_profile/temp")" \
+    FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$selected_profile/data")" \
+    FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$ready_marker")" \
+    FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
+    MSYS2_ARG_CONV_EXCL='*' \
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+      -File "$(cygpath -w "$launch_process")" \
+      "$(cygpath -w "$app")" \
+      "$(cygpath -w "$app_stdout")" \
+      "$(cygpath -w "$app_stderr")" \
+      "$(cygpath -w "$pid_file")" >/dev/null
+  app_pid=$(tr -d '\r\n' < "$pid_file")
   [[ $app_pid =~ ^[0-9]+$ ]] ||
     fail "$label did not report a native application process"
   launched_pids+=("$app_pid")
@@ -746,11 +747,11 @@ normal_close() {
 }
 
 ordinary_rejection_status() {
-  curl.exe -sS -o NUL -w '%{http_code}' "$origin/healthz"
+  curl.exe --max-time 10 -sS -o NUL -w '%{http_code}' "$origin/healthz"
 }
 
 direct_rejection_status() {
-  curl.exe -sS -o NUL -w '%{http_code}' \
+  curl.exe --max-time 10 -sS -o NUL -w '%{http_code}' \
     "http://127.0.0.1:$sidecar_port/healthz"
 }
 
@@ -837,22 +838,22 @@ direct_status=$(direct_rejection_status)
   fail 'Direct request reached the protected sidecar'
 
 second_marker="$smoke/second-ready"
-second_pid=$(
-  APPDATA="$(cygpath -w "$profile/roaming")" \
-    LOCALAPPDATA="$(cygpath -w "$profile/local")" \
-    USERPROFILE="$(cygpath -w "$profile/home")" \
-    HOME="$profile/home" \
-    FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$profile/data")" \
-    FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$second_marker")" \
-    FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
-    MSYS2_ARG_CONV_EXCL='*' \
-    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-      -File "$(cygpath -w "$launch_process")" \
-      "$(cygpath -w "$app")" \
-      "$(cygpath -w "$smoke/second-native.stdout.log")" \
-      "$(cygpath -w "$smoke/second-native.stderr.log")" |
-    tr -d '\r'
-)
+second_pid_file="$smoke/second.pid"
+APPDATA="$(cygpath -w "$profile/roaming")" \
+  LOCALAPPDATA="$(cygpath -w "$profile/local")" \
+  USERPROFILE="$(cygpath -w "$profile/home")" \
+  HOME="$profile/home" \
+  FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$profile/data")" \
+  FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$second_marker")" \
+  FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
+  MSYS2_ARG_CONV_EXCL='*' \
+  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+    -File "$(cygpath -w "$launch_process")" \
+    "$(cygpath -w "$app")" \
+    "$(cygpath -w "$smoke/second-native.stdout.log")" \
+    "$(cygpath -w "$smoke/second-native.stderr.log")" \
+    "$(cygpath -w "$second_pid_file")" >/dev/null
+second_pid=$(tr -d '\r\n' < "$second_pid_file")
 [[ $second_pid =~ ^[0-9]+$ ]] ||
   fail 'Second launch did not report a native application process'
 launched_pids+=("$second_pid")
@@ -897,22 +898,22 @@ vault_digest_before=$(digest "$vault")
 scan_known_key_material "$key"
 rm -- "$key"
 missing_marker="$smoke/missing-key-ready"
-failed_pid=$(
-  APPDATA="$(cygpath -w "$profile/roaming")" \
-    LOCALAPPDATA="$(cygpath -w "$profile/local")" \
-    USERPROFILE="$(cygpath -w "$profile/home")" \
-    HOME="$profile/home" \
-    FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$profile/data")" \
-    FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$missing_marker")" \
-    FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
-    MSYS2_ARG_CONV_EXCL='*' \
-    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-      -File "$(cygpath -w "$launch_process")" \
-      "$(cygpath -w "$app")" \
-      "$(cygpath -w "$smoke/missing-key-native.stdout.log")" \
-      "$(cygpath -w "$smoke/missing-key-native.stderr.log")" |
-    tr -d '\r'
-)
+failed_pid_file="$smoke/missing-key.pid"
+APPDATA="$(cygpath -w "$profile/roaming")" \
+  LOCALAPPDATA="$(cygpath -w "$profile/local")" \
+  USERPROFILE="$(cygpath -w "$profile/home")" \
+  HOME="$profile/home" \
+  FACTORY_DESKTOP_SMOKE_DATA_DIR="$(cygpath -w "$profile/data")" \
+  FACTORY_DESKTOP_SMOKE_READY_FILE="$(cygpath -w "$missing_marker")" \
+  FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
+  MSYS2_ARG_CONV_EXCL='*' \
+  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+    -File "$(cygpath -w "$launch_process")" \
+    "$(cygpath -w "$app")" \
+    "$(cygpath -w "$smoke/missing-key-native.stdout.log")" \
+    "$(cygpath -w "$smoke/missing-key-native.stderr.log")" \
+    "$(cygpath -w "$failed_pid_file")" >/dev/null
+failed_pid=$(tr -d '\r\n' < "$failed_pid_file")
 [[ $failed_pid =~ ^[0-9]+$ ]] ||
   fail 'Missing-key launch did not report a native application process'
 launched_pids+=("$failed_pid")

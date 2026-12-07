@@ -380,6 +380,11 @@ grep -Fq 'RedirectStandardOutput' scripts/desktop-smoke-windows.sh ||
   fail 'Windows smoke does not capture native output'
 grep -Fq 'RedirectStandardError' scripts/desktop-smoke-windows.sh ||
   fail 'Windows smoke does not capture backend output'
+grep -Fq '[IO.File]::WriteAllText($PidFile, $process.Id.ToString())' \
+  scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke can block on the long-lived application stdout pipe'
+! grep -Fq 'Write-Output $process.Id' scripts/desktop-smoke-windows.sh ||
+  fail 'Windows smoke reads the application PID from inherited stdout'
 grep -Fq 'FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS' scripts/desktop-smoke-windows.sh ||
   fail 'Windows smoke does not enable native backend log capture'
 grep -Fq 'product_registration_absent' scripts/desktop-smoke-windows.sh ||
