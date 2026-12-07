@@ -402,6 +402,8 @@ for smoke_script in scripts/desktop-smoke-linux.sh scripts/desktop-smoke-macos.s
 done
 grep -Fq 'chmod -R u+w "$smoke"' scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke cannot remove the frozen extracted AppImage tree'
+grep -Fq 'chmod -R u+w "$smoke"' scripts/desktop-smoke-macos.sh ||
+  fail 'macOS smoke cannot remove the frozen extracted DMG tree'
 grep -Fq 'chmod -R u+w "$install/Software Factory.app"' \
   .github/workflows/desktop-ci.yml ||
   fail 'macOS E2E does not make the extracted application writable'

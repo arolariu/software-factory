@@ -131,6 +131,7 @@ cleanup() {
     security default-keychain -d user -s "$original_default" \
       >/dev/null 2>&1 || true
   security delete-keychain "$keychain" >/dev/null 2>&1 || true
+  chmod -R u+w "$smoke" 2>/dev/null || true
   rm -rf -- "$smoke"
   exit "$status"
 }
