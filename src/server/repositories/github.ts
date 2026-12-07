@@ -89,18 +89,21 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       ).catch(() => null),
     ]);
     const fields: Extract<IssueEdit, { available: true }>['fields'] = [
-      { name: 'title', required: true, value: issue.title },
-      { name: 'description', required: false, value: { format: 'markdown', content: optionalText(data['body']) } },
+      { name: 'title', required: true, generation: 'available', value: issue.title },
+      {
+        name: 'description', required: false, generation: 'available',
+        value: { format: 'markdown', content: optionalText(data['body']) },
+      },
     ];
     if (labelPage) {
       fields.push({
-        name: 'labels', required: false, value: labels(data),
+        name: 'labels', required: false, generation: 'available', value: labels(data),
         options: labelPage.map((label) => text(label['name'])),
       });
     }
     if (assigneePage) {
       fields.push({
-        name: 'assignees', required: false, value: issue.assignees,
+        name: 'assignees', required: false, generation: 'unavailable', value: issue.assignees,
         options: assigneePage.map(account),
       });
     }

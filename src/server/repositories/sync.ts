@@ -56,12 +56,12 @@ function sameValues(left: readonly string[], right: readonly string[]): boolean 
   return left.length === right.length && new Set(left).size === left.length && left.every((value) => right.includes(value));
 }
 
-export function validateIssueChanges(edit: IssueEdit, expectedRevision: string, changes: IssueChanges): void {
+export function validateIssueChanges(edit: IssueEdit, expectedRevision: string, changes: IssueChanges): IssueChanges {
   if (!edit.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [
     { field: 'issue', code: edit.reasonCode },
   ]);
   if (edit.revision !== expectedRevision) throw new ApiFailure('ISSUE_CHANGED');
-  let changed = 0;
+  const patch: IssueChanges = {};
   const fieldFailure = (field: string, code: string): never => {
     throw new ApiFailure('INVALID_REQUEST', undefined, [{ field, code }]);
   };
@@ -73,11 +73,13 @@ export function validateIssueChanges(edit: IssueEdit, expectedRevision: string, 
       case 'title':
         if (typeof requested !== 'string') return fieldFailure(key, 'INVALID_VALUE');
         if (!requested.trim()) return fieldFailure(key, 'REQUIRED');
-        if (requested !== field.value) changed++;
+        if (requested.trim() === field.value) return fieldFailure(key, 'NO_CHANGES');
+        patch.title = requested.trim();
         break;
       case 'description':
         if (typeof requested !== 'string') return fieldFailure(key, 'INVALID_VALUE');
-        if (requested !== field.value.content) changed++;
+        if (requested === field.value.content) return fieldFailure(key, 'NO_CHANGES');
+        patch.body = requested;
         break;
       case 'labels':
         if (!Array.isArray(requested) || requested.some((item) => typeof item !== 'string')) {
@@ -86,7 +88,8 @@ export function validateIssueChanges(edit: IssueEdit, expectedRevision: string, 
         if (new Set(requested).size !== requested.length || requested.some((item) => !field.options.includes(item))) {
           return fieldFailure(key, 'UNKNOWN_OPTION');
         }
-        if (!sameValues(requested, field.value)) changed++;
+        if (sameValues(requested, field.value)) return fieldFailure(key, 'NO_CHANGES');
+        patch.labels = [...requested];
         break;
       case 'assignees':
         if (!Array.isArray(requested) || requested.some((item) => typeof item !== 'string')) {
@@ -96,11 +99,12 @@ export function validateIssueChanges(edit: IssueEdit, expectedRevision: string, 
         if (new Set(requested).size !== requested.length || requested.some((item) => !ids.includes(item))) {
           return fieldFailure(key, 'UNKNOWN_OPTION');
         }
-        if (!sameValues(requested, field.value.map(({ id }) => id))) changed++;
+        if (sameValues(requested, field.value.map(({ id }) => id))) return fieldFailure(key, 'NO_CHANGES');
+        patch.assignees = [...requested];
         break;
     }
   }
-  if (changed === 0) throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'changes', code: 'NO_CHANGES' }]);
+  return patch;
 }
 
 export function parseRepositoryAutoSyncPolicy(env: Partial<Pick<NodeJS.ProcessEnv,
@@ -387,7 +391,7 @@ export function createRepositoryService({
           }
         }
         const edit = await client.editWorkItem(key);
-        validateIssueChanges(edit, input.expectedRevision, input.changes);
+        const patch = validateIssueChanges(edit, input.expectedRevision, input.changes);
         const started = issueUpdates.begin(requester, {
           connectionId: id, connectionGeneration: found.generation, workItemKey: key,
           requestId: input.requestId, fingerprint,
@@ -407,7 +411,7 @@ export function createRepositoryService({
           return result;
         }
         try {
-          const issue = await client.updateWorkItem(key, input.expectedRevision, input.changes);
+          const issue = await client.updateWorkItem(key, input.expectedRevision, patch);
           const result = { issue };
           issueUpdates.confirm(started.id, `${id}:${key}:${issue.revision ?? 'updated'}`, result);
           try { queueSync(requester, id); } catch { /* The authoritative update is already confirmed. */ }

@@ -37,7 +37,7 @@ it('migrates before listening and releases the database on shutdown', async () =
   await expect(fetch(`${server.address}/healthz`)).rejects.toThrow();
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(23);
+    expect(db.pragma('user_version', { simple: true })).toBe(24);
   } finally {
     db.close();
   }
@@ -366,7 +366,7 @@ it('backs up both factory.sqlite and credentials.sqlite before applying pending 
 
   const backups = readdirSync(join(dataDir, 'backups'));
   expect(backups).toHaveLength(1);
-  expect(backups[0]).toMatch(/^pre-migration-v12-to-v23-/);
+  expect(backups[0]).toMatch(/^pre-migration-v12-to-v24-/);
   const backupDir = join(dataDir, 'backups', backups[0]!);
   expect(existsSync(join(backupDir, 'factory.sqlite'))).toBe(true);
   expect(existsSync(join(backupDir, 'credentials.sqlite'))).toBe(true);

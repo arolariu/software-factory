@@ -66,11 +66,17 @@ it('updates one issue through a sparse revision-checked effect and replays a con
     available: true as const,
     revision: 'rev-1',
     fields: [
-      { name: 'title' as const, required: true, value: 'Old title' },
-      { name: 'description' as const, required: false, value: { format: 'markdown' as const, content: 'Old body' } },
-      { name: 'labels' as const, required: false, value: ['bug'], options: ['bug', 'frontend'] },
+      { name: 'title' as const, required: true, generation: 'available' as const, value: 'Old title' },
       {
-        name: 'assignees' as const, required: false, value: [],
+        name: 'description' as const, required: false, generation: 'available' as const,
+        value: { format: 'markdown' as const, content: 'Old body' },
+      },
+      {
+        name: 'labels' as const, required: false, generation: 'available' as const,
+        value: ['bug'], options: ['bug', 'frontend'],
+      },
+      {
+        name: 'assignees' as const, required: false, generation: 'unavailable' as const, value: [],
         options: [{ id: 'u1', displayName: 'Alice' }],
       },
     ],
@@ -103,8 +109,8 @@ it('rejects stale, unsupported, unknown, and no-op issue changes before the prov
     available: true,
     revision: 'rev-1',
     fields: [
-      { name: 'title', required: true, value: 'Old title' },
-      { name: 'labels', required: false, value: ['bug'], options: ['bug'] },
+      { name: 'title', required: true, generation: 'available', value: 'Old title' },
+      { name: 'labels', required: false, generation: 'available', value: ['bug'], options: ['bug'] },
     ],
   });
   const api = service();
@@ -120,6 +126,9 @@ it('rejects stale, unsupported, unknown, and no-op issue changes before the prov
   await expect(api.updateIssue(requester, 'conn', '1', {
     requestId: 'no-op', expectedRevision: 'rev-1', changes: { title: 'Old title' },
   })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'mixed-no-op', expectedRevision: 'rev-1', changes: { title: 'Old title', labels: [] },
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   expect(updateWorkItem).not.toHaveBeenCalled();
   expect(db.prepare('SELECT count(*) AS n FROM repository_issue_updates').get()).toEqual({ n: 0 });
 });
@@ -127,7 +136,7 @@ it('rejects stale, unsupported, unknown, and no-op issue changes before the prov
 it('never blindly retries an uncertain issue update and confirms it by provider reconciliation', async () => {
   editWorkItem.mockResolvedValue({
     available: true, revision: 'rev-1',
-    fields: [{ name: 'title', required: true, value: 'Old title' }],
+    fields: [{ name: 'title', required: true, generation: 'available', value: 'Old title' }],
   });
   updateWorkItem.mockRejectedValue(new Error('response lost'));
   findUpdatedWorkItem.mockResolvedValueOnce(null).mockResolvedValueOnce({

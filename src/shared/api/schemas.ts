@@ -55,15 +55,22 @@ const issueRow = object({
 });
 const bodyText = object({ format: names('text', 'markdown', 'html'), content: text });
 const editableField = Type.Union([
-  object({ name: Type.Literal('title'), required: Type.Boolean(), value: Type.String({ maxLength: 256 }) }),
-  object({ name: Type.Literal('description'), required: Type.Boolean(), value: bodyText }),
   object({
-    name: Type.Literal('labels'), required: Type.Boolean(), value: Type.Array(Type.String({ minLength: 1, maxLength: 50 }),
-      { maxItems: 100 }), options: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),
+    name: Type.Literal('title'), required: Type.Boolean(), generation: names('available', 'unavailable'),
+    value: Type.String({ maxLength: 256 }),
   }),
   object({
-    name: Type.Literal('assignees'), required: Type.Boolean(), value: Type.Array(person, { maxItems: 100 }),
-    options: Type.Array(person, { maxItems: 100 }),
+    name: Type.Literal('description'), required: Type.Boolean(), generation: names('available', 'unavailable'),
+    value: bodyText,
+  }),
+  object({
+    name: Type.Literal('labels'), required: Type.Boolean(), generation: names('available', 'unavailable'),
+    value: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),
+    options: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 2000 }),
+  }),
+  object({
+    name: Type.Literal('assignees'), required: Type.Boolean(), generation: names('available', 'unavailable'),
+    value: Type.Array(person, { maxItems: 100 }), options: Type.Array(person, { maxItems: 2000 }),
   }),
 ]);
 const issueEdit = Type.Union([

@@ -230,10 +230,17 @@ it('validates capability-driven issue edit details and rejects ambiguous sparse 
   const person = { id: 'u1', displayName: 'Alice' };
   const edit = {
     available: true, revision: 'rev-1', fields: [
-      { name: 'title', required: true, value: 'Old title' },
-      { name: 'description', required: false, value: { format: 'markdown', content: 'Old body' } },
-      { name: 'labels', required: false, value: ['bug'], options: ['bug', 'frontend'] },
-      { name: 'assignees', required: false, value: [person], options: [person] },
+      { name: 'title', required: true, generation: 'available', value: 'Old title' },
+      {
+        name: 'description', required: false, generation: 'available',
+        value: { format: 'markdown', content: 'Old body' },
+      },
+      {
+        name: 'labels', required: false, generation: 'available', value: ['bug'], options: ['bug', 'frontend'],
+      },
+      {
+        name: 'assignees', required: false, generation: 'unavailable', value: [person], options: [person],
+      },
     ],
   };
   const issue = {
@@ -246,6 +253,15 @@ it('validates capability-driven issue edit details and rejects ambiguous sparse 
   })).toBe(true);
   expect(Value.Check(s.issue, {
     issue, edit: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+    description: { format: 'markdown', content: 'Old body' }, fields: [], related: [],
+    comments: { items: [], nextCursor: null },
+  })).toBe(true);
+  const manyLabels = Array.from({ length: 101 }, (_, index) => `label-${index}`);
+  expect(Value.Check(s.issue, {
+    issue, edit: {
+      ...edit,
+      fields: edit.fields.map((field) => field.name === 'labels' ? { ...field, options: manyLabels } : field),
+    },
     description: { format: 'markdown', content: 'Old body' }, fields: [], related: [],
     comments: { items: [], nextCursor: null },
   })).toBe(true);

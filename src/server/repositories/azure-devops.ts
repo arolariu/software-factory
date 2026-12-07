@@ -65,9 +65,9 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       available: true,
       revision: issue.revision as string,
       fields: [
-        { name: 'title', required: true, value: issue.title },
+        { name: 'title', required: true, generation: 'available', value: issue.title },
         {
-          name: 'description', required: false,
+          name: 'description', required: false, generation: 'available',
           value: { format: 'html', content: optionalText(record(data['fields'])['System.Description']) },
         },
       ],
