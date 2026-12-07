@@ -34,8 +34,14 @@ export function createRunCommands(deps: {
   newId?: () => string; now?: () => number;
 }) {
   const { store, effects, capabilities, requestKey, newId = randomUUID, now = Date.now } = deps;
-  const fingerprint = (kind: RequestKind, target: string, input: unknown) =>
-    createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
+  const fingerprint = (kind: RequestKind, target: string, input: unknown) => {
+    if (kind === 'action' && typeof input === 'object' && input !== null &&
+      'action' in input && input.action === 'additional_pass') {
+      const { action, requestId, prompt, expectedHeadSha } = input as AdditionalPassAction;
+      input = { action, requestId, prompt, expectedHeadSha };
+    }
+    return createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
+  };
 
   // A run is visible only to its requester, and only while their access to its connection isn't denied.
   function owned(requester: Requester, runId: string): RunRecord {

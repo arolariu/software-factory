@@ -540,7 +540,7 @@ it('admits a pass once on the verified live head, replaying before another live 
   const world = fixture();
   const { runs, ports } = world;
   const { store, runId, pull } = readyPassRun(world);
-  const input = { action: 'additional_pass', requestId: 'pass-1', prompt: '  Test instructions  ', expectedHeadSha: pull.headSha } as const;
+  const input = { expectedHeadSha: pull.headSha, prompt: '  Test instructions  ', requestId: 'pass-1', action: 'additional_pass' } as const;
   const accepted = await runs.port.act(alice, runId, input);
   expect(store.additionalPasses(runId)).toMatchObject([{
     number: 1, prompt: input.prompt, state: 'requested', pullNumber: pull.number, expectedHeadSha: pull.headSha,
@@ -550,8 +550,15 @@ it('admits a pass once on the verified live head, replaying before another live 
   pull.state = 'closed';
   const calls = ports.calls.length;
   await expect(runs.port.act(alice, runId, input)).resolves.toEqual(accepted);
+  const reordered = { action: input.action, requestId: input.requestId, prompt: input.prompt, expectedHeadSha: input.expectedHeadSha };
+  await expect(runs.port.act(alice, runId, reordered)).resolves.toEqual(accepted);
+  expect(store.additionalPasses(runId)).toHaveLength(1);
   expect(ports.calls).toHaveLength(calls);
   await expect(runs.port.act(alice, runId, { ...input, prompt: 'changed' })).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+  await expect(runs.port.act(alice, runId, { ...reordered, prompt: input.prompt.trim() }))
+    .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+  await expect(runs.port.act(alice, runId, { ...reordered, expectedHeadSha: 'different-head' }))
+    .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
   await expect(runs.port.act({ id: 'bob' }, runId, input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(runs.port.act(alice, runId, { ...input, requestId: 'pass-2' }))
     .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
@@ -848,7 +855,9 @@ it('coalesces concurrent duplicate pass requests into one receipt', async () => 
   const input = { action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: pull.headSha } as const;
   const first = world.runs.port.act(alice, runId, input);
   await reading;
-  const second = world.runs.port.act(alice, runId, input);
+  const second = world.runs.port.act(alice, runId, {
+    expectedHeadSha: input.expectedHeadSha, prompt: input.prompt, requestId: input.requestId, action: input.action,
+  });
   const different = world.runs.port.act(alice, runId, { ...input, prompt: 'different' });
   const rejected = expect(different).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
   release();
