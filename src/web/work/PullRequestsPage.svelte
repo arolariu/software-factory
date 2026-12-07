@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { readPortal, requestVersion } from '../portal-read.js';
+  import { readRunsOverview, type ControlRoomRun } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import Coverage from '../shell/Coverage.svelte';
   import { useShell } from '../shell/context.js';
@@ -16,7 +17,15 @@
 
   type PullRow = NonNullable<ApiDto<'pullRequests'>['items']>[number];
   interface ScopedPull { connection: Connection; item: PullRow }
-  interface PullsData { connections: Connection[]; rows: ScopedPull[]; unsynced: Connection[]; syncing: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
+  interface PullsData {
+    connections: Connection[];
+    rows: ScopedPull[];
+    runs: ControlRoomRun[];
+    unsynced: Connection[];
+    syncing: Connection[];
+    failed: Connection[];
+    truncated: TruncatedSnapshot[];
+  }
 
   const shell = useShell();
   const uid = $props.id();
@@ -47,9 +56,12 @@
 
   const loader = createPageLoader<PullsData>(
     async (signal) => {
-      const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
+      const [{ items }, runs] = await Promise.all([
+        readPortal<ApiDto<'connections'>>('/api/connections', signal),
+        readRunsOverview('10y', signal).then((overview) => overview.runs).catch(() => []),
+      ]);
       const targets = splitScopeConnections(items, shell.scope).checked;
-      if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
+      if (targets.length === 0) return { data: { connections: items, rows: [], runs, unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
       const loaded = await loadScopedSnapshots<PullRow>(
         targets,
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
@@ -58,7 +70,7 @@
       rowsOverride = null;
       remainingTruncated = null;
       return {
-        data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, syncing: loaded.syncing, failed: loaded.failed, truncated: loaded.truncated },
+        data: { connections: items, rows: loaded.entries, runs, unsynced: loaded.unsynced, syncing: loaded.syncing, failed: loaded.failed, truncated: loaded.truncated },
         freshness: loaded.freshness,
       };
     },

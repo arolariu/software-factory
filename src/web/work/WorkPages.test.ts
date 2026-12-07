@@ -44,6 +44,37 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
+it('loads an optional ten-year runs overview without blocking pull requests', async () => {
+  let failRuns = true;
+  let runsReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/runs?range=10y') {
+      runsReads += 1;
+      return failRuns
+        ? new Response(null, { status: 503 })
+        : Response.json({ runs: [] });
+    }
+    if (url.includes('/pull-requests?state=active')) {
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  expect(runsReads).toBe(1);
+  await unmount(instance);
+  instance = undefined;
+
+  failRuns = false;
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  expect(runsReads).toBe(2);
+});
+
 it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
   let snapshotReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
