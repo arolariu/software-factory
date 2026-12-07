@@ -77,6 +77,15 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
     return list(data['labels']).map((label) => text(label['name']));
   }
 
+  function normalizeWorkItemChanges(changes: IssueChanges): IssueChanges {
+    return {
+      ...(changes.title !== undefined && { title: neutralizeGitHubText(changes.title.trim()) }),
+      ...(changes.body !== undefined && { body: neutralizeGitHubText(changes.body) }),
+      ...(changes.labels !== undefined && { labels: [...changes.labels] }),
+      ...(changes.assignees !== undefined && { assignees: [...changes.assignees] }),
+    };
+  }
+
   async function issueEditFrom(data: RecordValue): Promise<IssueEdit> {
     const issue = issueRow(data);
     if (issue.state !== 'open') return { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' };
@@ -115,17 +124,18 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
   }
 
   function matches(changes: IssueChanges, data: RecordValue): boolean {
+    const canonical = normalizeWorkItemChanges(changes);
     const issue = issueRow(data);
     if (issue.state !== 'open') return false;
-    if (changes.title !== undefined && neutralizeGitHubText(changes.title.trim()) !== issue.title) return false;
-    if (changes.body !== undefined && neutralizeGitHubText(changes.body) !== optionalText(data['body'])) return false;
-    if (changes.labels !== undefined) {
+    if (canonical.title !== undefined && canonical.title !== issue.title) return false;
+    if (canonical.body !== undefined && canonical.body !== optionalText(data['body'])) return false;
+    if (canonical.labels !== undefined) {
       const current = labels(data);
-      if (current.length !== changes.labels.length || current.some((label) => !changes.labels?.includes(label))) return false;
+      if (current.length !== canonical.labels.length || current.some((label) => !canonical.labels?.includes(label))) return false;
     }
-    if (changes.assignees !== undefined) {
+    if (canonical.assignees !== undefined) {
       const current = issue.assignees.map(({ id }) => id);
-      if (current.length !== changes.assignees.length || current.some((id) => !changes.assignees?.includes(id))) return false;
+      if (current.length !== canonical.assignees.length || current.some((id) => !canonical.assignees?.includes(id))) return false;
     }
     return true;
   }
@@ -177,8 +187,10 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       numeric(key);
       return issueEditFrom(record((await client.get(`${git}/issues/${key}`)).data));
     },
+    normalizeWorkItemChanges,
     async updateWorkItem(key, expectedRevision, changes) {
       numeric(key);
+      const canonical = normalizeWorkItemChanges(changes);
       const path = `${git}/issues/${key}`;
       const current = record((await client.get(path)).data);
       const currentIssue = issueRow(current);
@@ -192,19 +204,19 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       const invalid = (field: string, code: string): never => {
         throw new ApiFailure('INVALID_REQUEST', undefined, [{ field, code }]);
       };
-      if (changes.labels?.some((name) => labelNames?.name !== 'labels' || !labelNames.options.includes(name))) {
+      if (canonical.labels?.some((name) => labelNames?.name !== 'labels' || !labelNames.options.includes(name))) {
         invalid('labels', 'UNKNOWN_OPTION');
       }
-      if (changes.assignees?.some((selected) =>
+      if (canonical.assignees?.some((selected) =>
         assigneeNames?.name !== 'assignees' || !assigneeNames.options.some(({ id }) => id === selected))) {
         invalid('assignees', 'UNKNOWN_OPTION');
       }
       const body: Record<string, unknown> = {};
-      if (changes.title !== undefined) body['title'] = neutralizeGitHubText(changes.title.trim());
-      if (changes.body !== undefined) body['body'] = neutralizeGitHubText(changes.body);
-      if (changes.labels !== undefined) body['labels'] = changes.labels;
-      if (changes.assignees !== undefined) {
-        body['assignees'] = changes.assignees.map((selected) => {
+      if (canonical.title !== undefined) body['title'] = canonical.title;
+      if (canonical.body !== undefined) body['body'] = canonical.body;
+      if (canonical.labels !== undefined) body['labels'] = canonical.labels;
+      if (canonical.assignees !== undefined) {
+        body['assignees'] = canonical.assignees.map((selected) => {
           const option = assigneeNames?.name === 'assignees'
             ? assigneeNames.options.find(({ id }) => id === selected) : undefined;
           if (!option) return invalid('assignees', 'UNKNOWN_OPTION');
@@ -215,7 +227,7 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
         method: 'PATCH', body, conflictIsChanged: true,
       })).data);
       const row = issueRow(updated);
-      if (row.state !== 'open' || !matches(changes, updated)) throw new ApiFailure('PROVIDER_ERROR');
+      if (row.state !== 'open' || !matches(canonical, updated)) throw new ApiFailure('PROVIDER_ERROR');
       return row;
     },
     async findUpdatedWorkItem(key, changes) {

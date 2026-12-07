@@ -158,6 +158,15 @@ it('rejects stale GitHub revisions and unknown labels before PATCH', async () =>
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
+it('canonicalizes GitHub issue text before no-op comparison and provider write', async () => {
+  const { client } = adapter([]);
+  expect(client.normalizeWorkItemChanges!({
+    title: 'Report @alice', body: 'Keep <!--text',
+  })).toEqual({
+    title: 'Report @\u200balice', body: 'Keep &lt;!--text',
+  });
+});
+
 it('updates Azure DevOps through a native revision-tested JSON patch and escapes outbound description HTML', async () => {
   const { client, fetcher } = adapter([
     Response.json({
@@ -187,6 +196,15 @@ it('updates Azure DevOps through a native revision-tested JSON patch and escapes
       value: '&lt;b&gt;Details&lt;/b&gt; @\u200balice',
     },
   ]);
+});
+
+it('canonicalizes Azure DevOps issue text once before no-op comparison and provider write', async () => {
+  const { client } = adapter([], ado);
+  expect(client.normalizeWorkItemChanges!({
+    title: 'New @alice', body: '<b>Details</b> @alice',
+  })).toEqual({
+    title: 'New @\u200balice', body: '&lt;b&gt;Details&lt;/b&gt; @\u200balice',
+  });
 });
 
 it('uses project WIQL and state categories instead of localized Azure Boards state names', async () => {

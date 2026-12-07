@@ -373,7 +373,8 @@ export function createRepositoryService({
         connectionId: id, connectionGeneration: found.generation, workItemKey: key, input,
       });
       return live(requester, id, async (client) => {
-        if (!client.editWorkItem || !client.updateWorkItem || !client.findUpdatedWorkItem) {
+        if (!client.editWorkItem || !client.normalizeWorkItemChanges || !client.updateWorkItem ||
+          !client.findUpdatedWorkItem) {
           throw new ApiFailure('CAPABILITY_UNAVAILABLE');
         }
         const existing = issueUpdates.existing(requester, input.requestId, fingerprint);
@@ -391,7 +392,9 @@ export function createRepositoryService({
           }
         }
         const edit = await client.editWorkItem(key);
-        const patch = validateIssueChanges(edit, input.expectedRevision, input.changes);
+        const patch = validateIssueChanges(
+          edit, input.expectedRevision, client.normalizeWorkItemChanges(input.changes),
+        );
         const started = issueUpdates.begin(requester, {
           connectionId: id, connectionGeneration: found.generation, workItemKey: key,
           requestId: input.requestId, fingerprint,

@@ -11,12 +11,17 @@ import type { IssueChanges, IssueEdit } from './provider.js';
 const version = 'api-version=7.1';
 const pageSize = 100;
 const safeHtml = (value: string) => value
-  .replace(/&/g, '&amp;')
+  .replace(/&(?!amp;|lt;|gt;|quot;|#39;)/g, '&amp;')
   .replace(/</g, '&lt;')
   .replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;')
   .replace(/@(?!\u200b)/g, '@\u200b');
+
+const normalizeAzureChanges = (changes: IssueChanges): IssueChanges => ({
+  ...(changes.title !== undefined && { title: neutralizeGitHubText(changes.title.trim()) }),
+  ...(changes.body !== undefined && { body: safeHtml(changes.body) }),
+});
 
 function commentFormat(value: unknown): 'markdown' | 'html' | 'text' {
   if (value === 'markdown' || value === 'html') return value;
@@ -75,9 +80,10 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
   }
 
   function matches(changes: IssueChanges, data: RecordValue): boolean {
+    const canonical = normalizeAzureChanges(changes);
     const fields = record(data['fields']);
-    if (changes.title !== undefined && neutralizeGitHubText(changes.title.trim()) !== fields['System.Title']) return false;
-    if (changes.body !== undefined && safeHtml(changes.body) !== optionalText(fields['System.Description'])) return false;
+    if (canonical.title !== undefined && canonical.title !== fields['System.Title']) return false;
+    if (canonical.body !== undefined && canonical.body !== optionalText(fields['System.Description'])) return false;
     return true;
   }
 
@@ -150,8 +156,10 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       numeric(key);
       return issueEditFrom(record((await client.get(`${projectPath}/wit/workitems/${key}?${version}`)).data));
     },
+    normalizeWorkItemChanges: normalizeAzureChanges,
     async updateWorkItem(key, expectedRevision, changes) {
       numeric(key);
+      const canonical = normalizeAzureChanges(changes);
       const path = `${projectPath}/wit/workitems/${key}`;
       const current = record((await client.get(`${path}?${version}`)).data);
       const row = await issueRow(current);
@@ -159,13 +167,13 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       const operations: Record<string, unknown>[] = [
         { op: 'test', path: '/rev', value: Number(expectedRevision) },
       ];
-      if (changes.title !== undefined) operations.push({
-        op: 'replace', path: '/fields/System.Title', value: neutralizeGitHubText(changes.title.trim()),
+      if (canonical.title !== undefined) operations.push({
+        op: 'replace', path: '/fields/System.Title', value: canonical.title,
       });
-      if (changes.body !== undefined) operations.push({
-        op: 'add', path: '/fields/System.Description', value: safeHtml(changes.body),
+      if (canonical.body !== undefined) operations.push({
+        op: 'add', path: '/fields/System.Description', value: canonical.body,
       });
-      if (changes.labels !== undefined || changes.assignees !== undefined) {
+      if (canonical.labels !== undefined || canonical.assignees !== undefined) {
         throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       }
       const updated = record((await client.request(`${path}?${version}`, {
@@ -175,7 +183,7 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
         conflictIsChanged: true,
       })).data);
       const fresh = await issueRow(updated);
-      if (fresh.state !== 'open' || !matches(changes, updated)) throw new ApiFailure('PROVIDER_ERROR');
+      if (fresh.state !== 'open' || !matches(canonical, updated)) throw new ApiFailure('PROVIDER_ERROR');
       return fresh;
     },
     async findUpdatedWorkItem(key, changes) {

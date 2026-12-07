@@ -36,6 +36,7 @@ const pullRequests = vi.fn<RepositoryProvider['pullRequests']>();
 const issue = vi.fn<RepositoryProvider['issue']>();
 const checks = vi.fn<RepositoryProvider['checks']>();
 const editWorkItem = vi.fn<NonNullable<RepositoryProvider['editWorkItem']>>();
+const normalizeWorkItemChanges = vi.fn<NonNullable<RepositoryProvider['normalizeWorkItemChanges']>>();
 const updateWorkItem = vi.fn<NonNullable<RepositoryProvider['updateWorkItem']>>();
 const findUpdatedWorkItem = vi.fn<NonNullable<RepositoryProvider['findUpdatedWorkItem']>>();
 
@@ -56,6 +57,7 @@ beforeEach(() => {
   issue.mockReset();
   checks.mockReset();
   editWorkItem.mockReset();
+  normalizeWorkItemChanges.mockReset().mockImplementation((changes) => changes);
   updateWorkItem.mockReset();
   findUpdatedWorkItem.mockReset();
 });
@@ -129,6 +131,12 @@ it('rejects stale, unsupported, unknown, and no-op issue changes before the prov
   await expect(api.updateIssue(requester, 'conn', '1', {
     requestId: 'mixed-no-op', expectedRevision: 'rev-1', changes: { title: 'Old title', labels: [] },
   })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  normalizeWorkItemChanges.mockImplementationOnce((changes) => ({
+    ...changes, title: 'Old title',
+  }));
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'canonical-no-op', expectedRevision: 'rev-1', changes: { title: 'Unnormalized title' },
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   expect(updateWorkItem).not.toHaveBeenCalled();
   expect(db.prepare('SELECT count(*) AS n FROM repository_issue_updates').get()).toEqual({ n: 0 });
 });
@@ -157,7 +165,9 @@ it('never blindly retries an uncertain issue update and confirms it by provider 
     WHERE requester_id=? AND request_id=?`).get('user', 'uncertain-1')).toEqual({ state: 'confirmed' });
 });
 
-function service(provider = () => ({ issues, pullRequests, issue, checks, editWorkItem, updateWorkItem, findUpdatedWorkItem }),
+function service(provider = () => ({
+  issues, pullRequests, issue, checks, editWorkItem, normalizeWorkItemChanges, updateWorkItem, findUpdatedWorkItem,
+}),
   automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy) {
   return createRepositoryService({
     db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync,
@@ -382,7 +392,9 @@ it.each([false, true])('marks both sources failed when Sync setup fails (previou
   let failProvider = false;
   const api = service(() => {
     if (failProvider) throw new ApiFailure('PROVIDER_ERROR');
-    return { issues, pullRequests, issue, checks, editWorkItem, updateWorkItem, findUpdatedWorkItem };
+    return {
+      issues, pullRequests, issue, checks, editWorkItem, normalizeWorkItemChanges, updateWorkItem, findUpdatedWorkItem,
+    };
   });
   if (previous) {
     api.sync(requester, 'conn');
