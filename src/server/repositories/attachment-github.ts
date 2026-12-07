@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import Value from 'typebox/value';
 import {
-  ATTACHMENT_BRANCH, AttachmentUploadRequest, AttachmentValidationError,
-  type AttachmentUploadRequest as UploadInput, type AttachmentUploadResponse,
+  ATTACHMENT_BRANCH, ATTACHMENT_MAX_BYTES, AttachmentUploadRequest, AttachmentValidationError, createAttachmentPath,
+  type AttachmentMimeType, type AttachmentUploadRequest as UploadInput, type AttachmentUploadResponse,
 } from '../../shared/attachments.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
@@ -108,7 +108,8 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
     });
   }
 
-  function client(connection: RepositoryAccess, token: string, requester: Requester, connectionId: string) {
+  function client(connection: RepositoryAccess, token: string, requester: Requester, connectionId: string,
+    responseLimit?: number) {
     const { host, scope, name } = connection.target;
     const origin = host === 'github.com' ? 'https://api.github.com' : `https://api.${host}`;
     const base = `/repos/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
@@ -123,7 +124,32 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
           throw guardFailure;
         }
       }
-      return fetcher(url, init);
+      const response = await fetcher(url, init);
+      if (responseLimit === undefined) return response;
+      const length = response.headers.get('content-length');
+      if (length !== null && (!/^\d+$/.test(length) || Number(length) > responseLimit)) {
+        await response.body?.cancel();
+        throw new Error('GitHub response too large');
+      }
+      if (!response.body) return response;
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > responseLimit) {
+            await reader.cancel();
+            throw new Error('GitHub response too large');
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return new Response(Buffer.concat(chunks, total), { status: response.status, headers: response.headers });
     };
     const rest = createGitHubRest({ token, fetcher: guardedFetcher, origin });
     async function request(path: string, method = 'GET', body?: unknown): Promise<unknown> {
@@ -401,5 +427,38 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
       store.abandon(effect.id);
     });
   }
-  return { upload, recheck, cancel };
+
+  async function preview(requester: Requester, connectionId: string, effectId: string):
+    Promise<{ bytes: Buffer; mimeType: AttachmentMimeType }> {
+    return withAccess(requester, connectionId, async ({ connection, token }) => {
+      const effect = owned(effectId, requester, connectionId, connection);
+      let validPath = false;
+      try { validPath = effect.repositoryPath === createAttachmentPath(effect.id, effect.mimeType); } catch { /* Invalid receipt. */ }
+      if (effect.state !== 'confirmed' || !validPath || !sha(effect.commitSha) || !sha(effect.blobSha) ||
+        !Number.isSafeInteger(effect.sizeBytes) || effect.sizeBytes < 1 || effect.sizeBytes > ATTACHMENT_MAX_BYTES ||
+        !/^[a-f0-9]{64}$/.test(effect.contentDigest)) throw new ApiFailure('NOT_FOUND');
+      const encodedLength = Math.ceil(effect.sizeBytes / 3) * 4;
+      const api = client(connection, token, requester, connectionId, encodedLength + Math.ceil(encodedLength / 60) * 2 + 65536);
+      try {
+        await api.verifyRepository();
+        const pathSha = await api.pathBlob(effect, effect.commitSha);
+        if (pathSha !== effect.blobSha) throw new ApiFailure('PROVIDER_ERROR');
+        const data = object(await api.request(`/git/blobs/${effect.blobSha}`));
+        if (data['sha'] !== effect.blobSha || data['size'] !== effect.sizeBytes ||
+          data['encoding'] !== 'base64' || typeof data['content'] !== 'string' ||
+          /[^A-Za-z0-9+/=\r\n]/.test(data['content'])) throw new ApiFailure('PROVIDER_ERROR');
+        const encoded = data['content'].replace(/[\r\n]/g, '');
+        if (encoded.length !== encodedLength) throw new ApiFailure('PROVIDER_ERROR');
+        const bytes = Buffer.from(encoded, 'base64');
+        if (bytes.toString('base64') !== encoded || bytes.length !== effect.sizeBytes ||
+          gitBlob(bytes) !== effect.blobSha || digest(bytes) !== effect.contentDigest) throw new ApiFailure('PROVIDER_ERROR');
+        const valid = await validateAttachmentImage(bytes, effect.mimeType);
+        return { bytes, mimeType: valid.mimeType };
+      } catch (error) {
+        if (error instanceof AttachmentValidationError) throw new ApiFailure('PROVIDER_ERROR');
+        throw providerFailure(error, effect.id);
+      }
+    });
+  }
+  return { upload, recheck, cancel, preview };
 }

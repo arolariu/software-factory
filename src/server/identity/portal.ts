@@ -30,6 +30,7 @@ import { createTaskOutcomes } from '../persistence/task-outcomes.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
+import { validateIssueAttachments } from '../repositories/attachment-publication.js';
 
 export interface IdentityFiles { configFile: string; keyFile: string }
 type LaunchOptions = LaunchRuntime | { approvedTarget: TrialTarget; probe?: typeof probeCloudTaskWithSdk };
@@ -244,13 +245,15 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const access = identity.readGrant(connectionId, requester);
     if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
     if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+    const title = neutralizeGitHubText(input.title.trim());
+    const body = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
+    validateIssueAttachments({ store: attachmentEffects, requester, connectionId, target: connection.target, body,
+      batchId: input.attachmentBatchId, receiptIds: input.attachmentReceiptIds });
     const { accessToken } = await identity.readTokens(connection.grantId, requester);
     const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
     const owner = encodeURIComponent(connection.target.scope);
     const repo = encodeURIComponent(connection.target.name);
     const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
-    const title = neutralizeGitHubText(input.title.trim());
-    const body = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
     const { data: raw } = await rest.request<{
       number?: number; title?: string; html_url?: string; created_at?: string; updated_at?: string;
       user?: { id?: number | string; login?: string } | null;
@@ -341,6 +344,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         uploadAttachment: attachments.upload,
         recheckAttachment: attachments.recheck,
         cancelAttachment: attachments.cancel,
+        previewAttachment: attachments.preview,
         pullRequests: repositories.pullRequests, checks: repositories.checks, closeIssue: disabled,
       },
       tasks: {

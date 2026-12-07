@@ -706,6 +706,63 @@ it('guards attachment owner commands and validates their wire contracts', async 
   expect(cancelAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'attachment');
 });
 
+it('serves authenticated receipt previews with fixed image type and restrictive headers', async () => {
+  const f = fixtures();
+  const bytes = Buffer.from([1, 2, 3]);
+  const previewAttachment = vi.fn(() => ({ bytes, mimeType: 'image/png' as const }));
+  const app = await server({ ...f, repositories: { ...f.repositories, previewAttachment } });
+  const url = '/api/connections/c/attachments/receipt/preview';
+  const anonymous = await app.inject({ method: 'GET', url });
+  expect(anonymous.statusCode).toBe(401);
+  expect(anonymous.headers['cache-control']).toBe('no-store');
+  expect(anonymous.headers['x-content-type-options']).toBe('nosniff');
+  expect(previewAttachment).not.toHaveBeenCalled();
+  expect((await app.inject({ method: 'GET', url: `${url}?url=https://evil.example`, headers: { cookie } })).statusCode).toBe(400);
+  for (const extra of [
+    { origin: 'https://evil.example' },
+    { origin: 'null' },
+    { 'sec-fetch-site': 'cross-site' },
+    { 'sec-fetch-site': 'same-site' },
+    { origin, 'sec-fetch-site': 'cross-site' },
+  ]) {
+    const denied = await app.inject({ method: 'GET', url, headers: { cookie, ...extra } });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.headers['cache-control']).toBe('no-store');
+    expect(denied.headers['x-content-type-options']).toBe('nosniff');
+  }
+  expect(previewAttachment).not.toHaveBeenCalled();
+  const response = await app.inject({ method: 'GET', url, headers: { cookie } });
+  expect(response.statusCode).toBe(200);
+  expect(response.rawPayload).toEqual(bytes);
+  expect(response.headers).toMatchObject({
+    'content-type': 'image/png', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+  });
+  expect(previewAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'receipt');
+  expect((await app.inject({ method: 'GET', url, headers: { cookie, origin, 'sec-fetch-site': 'same-origin' } })).statusCode).toBe(200);
+  expect((await app.inject({ method: 'GET', url, headers: { cookie, 'sec-fetch-site': 'none' } })).statusCode).toBe(200);
+  expect((await app.inject({ method: 'HEAD', url, headers: { cookie } })).statusCode).toBe(404);
+});
+
+it('does not expose malformed previews or inaccessible receipts', async () => {
+  const f = fixtures();
+  const previewAttachment = vi.fn((_: unknown, _connection: string, id: string) => {
+    if (id === 'bad-type') return { bytes: Buffer.from('text'), mimeType: 'text/html' as 'image/png' };
+    if (id === 'empty') return { bytes: Buffer.alloc(0), mimeType: 'image/png' as const };
+    throw new ApiFailure('NOT_FOUND');
+  });
+  const app = await server({ ...f, repositories: { ...f.repositories, previewAttachment } });
+  const url = '/api/connections/c/attachments/other/preview';
+  const missing = await app.inject({ method: 'GET', url, headers: { cookie } });
+  expect(missing.statusCode).toBe(404);
+  expect(missing.headers['cache-control']).toBe('no-store');
+  expect(missing.headers['x-content-type-options']).toBe('nosniff');
+  for (const id of ['bad-type', 'empty']) {
+    const invalid = await app.inject({ method: 'GET', url: `/api/connections/c/attachments/${id}/preview`, headers: { cookie } });
+    expect(invalid.statusCode).toBe(500);
+    expect(invalid.headers['x-content-type-options']).toBe('nosniff');
+  }
+});
+
 it('serves draft enhancements with stable classified failures, without creating issues', async () => {
   const f = fixtures();
   const result = { title: 'Complete title', body: '## Summary\nDetails', labels: ['bug'] };

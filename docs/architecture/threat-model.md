@@ -53,6 +53,13 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 | B9 | (7), (8) and (9) | Pushes, model calls, egress | Push guard; a token per push |
 | B10 | Untrusted text and agents | Platform text, agent output, tool results, customizations | Fences; owner-only comments; schema checks |
 
+Screenshot preview crosses B1 and B6: the authenticated request identifies only
+a receipt and connection, and the factory reads the recorded commit and path
+with the owner grant. It validates the returned bytes and serves a fixed image
+type with no-store and nosniff; a client cannot choose a provider URL. Issue
+publication binds the neutralized Markdown destinations to confirmed receipts
+for that owner, connection and upload batch.
+
 ## Data flows
 
 [T1](diagrams/t1-trust-boundaries-and-data-flows.md) draws every flow, each edge naming the data or token it carries. Throughout: tokens and secrets travel only as [ADR 0022][a0022]'s custody table allows, never in events, logs or prompts; platform, agent, tool and plugin text travels as untrusted data and reaches agents only fenced; each platform write is one ledger effect ([ADR 0018][a0018]) with neutralized text and a marker; MCP secrets go only from the vault to the factory MCP gateway and the server it calls ([S9][s9]).

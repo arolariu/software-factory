@@ -69,7 +69,7 @@ function fixture() {
     }
     if (path.startsWith('/git/blobs/')) {
       const bytes = [...files.values()].find((item) => blob(item) === path.slice('/git/blobs/'.length));
-      return bytes ? response({ encoding: 'base64', content: bytes.toString('base64') }) : response({}, 404);
+      return bytes ? response({ sha: blob(bytes), size: bytes.length, encoding: 'base64', content: bytes.toString('base64') }) : response({}, 404);
     }
     return response({}, 404);
   };
@@ -81,6 +81,99 @@ function fixture() {
   return { db, store, requests, files, server, service, resolve, fetcher };
 }
 const alice = { id: 'alice' };
+
+it('previews only the owned confirmed receipt at its pinned path and commit using the owner grant', async () => {
+  const { service, requests, fetcher, store, resolve } = fixture();
+  const result = await service.upload(alice, 'conn', input);
+  const effect = store.get(result.id)!;
+  const calls: { url: string; init: RequestInit | undefined }[] = [];
+  const previewService = createAttachmentGitHubService({ store, resolve, fetcher: async (url, init) => {
+    calls.push({ url: String(url), init });
+    return fetcher(url, init);
+  } });
+  expect(await previewService.preview(alice, 'conn', result.id)).toEqual({ bytes: image, mimeType: 'image/png' });
+  expect(calls.map(({ url }) => url)).toEqual([
+    'https://api.github.com/repos/org/repo',
+    `https://api.github.com/repos/org/repo/contents/${effect.repositoryPath}?ref=${commit}`,
+    `https://api.github.com/repos/org/repo/git/blobs/${effect.blobSha}`,
+  ]);
+  expect(calls.every(({ init }) => init?.method === 'GET' && init.redirect === 'manual' &&
+    new Headers(init.headers).get('authorization') === ['Bearer', 'example'].join(' '))).toBe(true);
+  expect(requests.some(({ method }) => method === 'PUT')).toBe(true);
+});
+
+it('rejects unknown, foreign, unconfirmed, malformed, and inaccessible receipts before provider access', async () => {
+  const { service, store, requests, fetcher, resolve } = fixture();
+  const result = await service.upload(alice, 'conn', input);
+  requests.length = 0;
+  await expect(service.preview(alice, 'conn', 'unknown')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  const effect = store.get(result.id)!;
+  for (const change of [
+    { userId: 'bob' }, { connectionId: 'other' }, { host: 'tenant.ghe.com' }, { state: 'uncertain' },
+    { repositoryPath: '../other' }, { blobSha: 'invalid' }, { commitSha: 'invalid' },
+    { sizeBytes: ATTACHMENT_MAX_BYTES + 1 },
+  ]) {
+    const modified = { ...store, get: () => ({ ...effect, ...change }) } as typeof store;
+    await expect(createAttachmentGitHubService({ store: modified, resolve, fetcher }).preview(alice, 'conn', result.id))
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  }
+  await expect(service.preview({ id: 'bob' }, 'conn', result.id)).rejects.toThrow();
+  await expect(service.preview(alice, 'other', result.id)).rejects.toThrow();
+  expect(requests).toHaveLength(0);
+});
+
+it('accepts GitHub line-wrapped base64 but rejects a receipt with a mismatched declared image type', async () => {
+  const { service, store, resolve, fetcher } = fixture();
+  const result = await service.upload(alice, 'conn', input);
+  const effect = store.get(result.id)!;
+  const wrapped: typeof fetch = async (url, init) => String(url).includes('/git/blobs/')
+    ? Response.json({ sha: effect.blobSha, size: image.length, encoding: 'base64',
+      content: input.contentBase64.replace(/(.{20})/g, '$1\n') })
+    : fetcher(url, init);
+  expect(await createAttachmentGitHubService({ store, resolve, fetcher: wrapped }).preview(alice, 'conn', result.id))
+    .toEqual({ bytes: image, mimeType: 'image/png' });
+  const fakeStore = { ...store, get: () => ({ ...effect, mimeType: 'image/jpeg' as const,
+    repositoryPath: effect.repositoryPath.replace(/\.png$/, '.jpg') }) };
+  await expect(createAttachmentGitHubService({ store: fakeStore, resolve, fetcher: async (url, init) => {
+    if (String(url).includes('/contents/')) return Response.json({ type: 'file', sha: effect.blobSha });
+    return wrapped(url, init);
+  } }).preview(alice, 'conn', result.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+it.each(['repo', 'path', 'blob-sha', 'provider-size', 'base64', 'size', 'digest', 'invalid-image', 'redirect', 'oversize'] as const)(
+  'fails closed when preview provider evidence is invalid: %s', async (scenario) => {
+    const { service, store, resolve, fetcher } = fixture();
+    const result = await service.upload(alice, 'conn', input);
+    const original = store.get(result.id)!;
+    const badImage = Buffer.from('not an image');
+    const modified = scenario === 'digest' ? { ...original, contentDigest: 'a'.repeat(64) }
+      : scenario === 'size' ? { ...original, sizeBytes: original.sizeBytes + 1 }
+      : scenario === 'invalid-image' ? { ...original, sizeBytes: badImage.length,
+        contentDigest: createHash('sha256').update(badImage).digest('hex'), blobSha: blob(badImage) } : original;
+    const fakeStore = { ...store, get: () => modified };
+    const fakeFetch: typeof fetch = async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (scenario === 'redirect') return new Response(null, { status: 302, headers: { location: 'https://evil.example/' } });
+      if (scenario === 'oversize') return new Response('x'.repeat(100_000));
+      if (scenario === 'repo' && path.endsWith('/repos/org/repo')) return Response.json({ id: 8 });
+      if (path.includes('/contents/')) {
+        if (scenario === 'path') return Response.json({ type: 'file', sha: 'f'.repeat(40) });
+        if (scenario === 'invalid-image') return Response.json({ type: 'file', sha: blob(badImage) });
+      }
+      if (path.includes('/git/blobs/')) {
+        if (scenario === 'blob-sha') return Response.json({ sha: 'f'.repeat(40), size: image.length, encoding: 'base64', content: input.contentBase64 });
+        if (scenario === 'provider-size') return Response.json({ sha: original.blobSha, size: image.length + 1,
+          encoding: 'base64', content: input.contentBase64 });
+        if (scenario === 'base64') return Response.json({ sha: original.blobSha, size: image.length, encoding: 'base64',
+          content: input.contentBase64.slice(0, -2) + 'J=' });
+        if (scenario === 'invalid-image') return Response.json({ sha: blob(badImage), size: badImage.length,
+          encoding: 'base64', content: badImage.toString('base64') });
+      }
+      return fetcher(url, init);
+    };
+    const previewService = createAttachmentGitHubService({ store: fakeStore, resolve, fetcher: fakeFetch });
+    await expect(previewService.preview(alice, 'conn', result.id)).rejects.toBeInstanceOf(ApiFailure);
+  });
 
 it('uploads and verifies a maximum-size image without overflowing the base64 parser', async () => {
   const { service } = fixture();

@@ -1,8 +1,8 @@
 import Type, { type Static } from 'typebox';
 import { id, strictObject } from './api/schemas.js';
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from './attachment-limits.js';
 
-export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
-export const ATTACHMENT_MAX_COUNT = 10;
+export { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from './attachment-limits.js';
 export const DEFAULT_ATTACHMENT_MAX_BYTES = ATTACHMENT_MAX_BYTES;
 export const DEFAULT_ATTACHMENT_MAX_COUNT = ATTACHMENT_MAX_COUNT;
 export const ATTACHMENT_BRANCH = 'software-factory/issue-attachments';
