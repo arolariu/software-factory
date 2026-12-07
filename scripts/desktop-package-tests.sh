@@ -372,6 +372,8 @@ grep -Fq 'readlink -f -- "/proc/$1/exe"' scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke does not resolve native process names from /proc'
 grep -Fq 'installed_product_code=' scripts/desktop-smoke-windows.sh ||
   fail 'Windows smoke does not track the ProductCode of the installed MSI'
+grep -Fq "const nativeModule = /" scripts/desktop-resource-manifest.mjs ||
+  fail 'native module files are classified as command executables'
 grep -Fq 'ProtectedData' scripts/desktop-smoke-windows.sh ||
   fail 'Windows smoke does not explicitly decrypt the protected vault key for scanning'
 grep -Fq 'software-factory/desktop-vault/v1' scripts/desktop-smoke-windows.sh ||

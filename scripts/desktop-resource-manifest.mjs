@@ -867,9 +867,12 @@ function inspectExecutable(full, relative) {
   const bytes = readFileSync(full);
   const native = architectureOf(bytes);
   if (native) {
-    const executable = native.format === 'pe'
-      ? /\.(?:exe|com)$/i.test(relative)
-      : native.executable;
+    const nativeModule = /\.(?:node|so(?:\.[0-9.]+)?|dylib|dll)$/i.test(relative);
+    const executable = !nativeModule && (
+      native.format === 'pe'
+        ? /\.(?:exe|com)$/i.test(relative)
+        : native.executable
+    );
     return { ...native, executable, relative };
   }
   if (executableExtension.test(relative)) {
