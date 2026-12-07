@@ -153,6 +153,41 @@ it('does not post Sync while a repository reports an existing background Sync', 
     String(url).endsWith('/sync') && (init as RequestInit | undefined)?.method === 'POST')).toBe(false);
 });
 
+it('manual Sync targets only repositories that are not already syncing', async () => {
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' };
+  let c2Reads = 0;
+  const synced: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') {
+      synced.push(url);
+      return Response.json({ operationId: 'op-c2' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-c2') return Response.json({
+      id: 'op-c2', kind: 'sync_connection', state: 'completed', problemCode: null,
+    });
+    if (url.includes('/c1/issues?')) return Response.json({
+      freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null,
+    });
+    if (url.includes('/c2/issues?')) {
+      c2Reads += 1;
+      return c2Reads === 1
+        ? Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null })
+        : Response.json({
+          freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+          items: [{ ...sampleIssue, key: '84', title: 'Web portal issue' }], nextCursor: null,
+        });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/contoso\/web-portal has not synced yet/)).toBeVisible();
+  await page.getByRole('button', { name: 'Sync now', exact: true }).click();
+  await expect.element(page.getByText('Web portal issue')).toBeVisible();
+  expect(synced).toEqual(['/api/connections/c2/sync']);
+});
+
 it('shares the manual Sync in-flight guard and keeps manual re-entry usable', async () => {
   let snapshotReads = 0;
   let syncRequests = 0;
@@ -198,6 +233,7 @@ it('does not let a superseded scope recovery consume the next scope attempt', as
   Object.defineProperty(shell, 'scope', { get() { subscribe(); return scope; } });
   const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' };
   const oldOperation = Promise.withResolvers<Response>();
+  let oldOperationSettled = false;
   let c1Syncs = 0;
   let c2Syncs = 0;
   let c2Reloaded = false;
@@ -214,36 +250,44 @@ it('does not let a superseded scope recovery consume the next scope attempt', as
     }
     if (url === '/api/operations/op-old') return oldOperation.promise;
     if (url === '/api/operations/op-new') return Response.json({
-      id: 'op-new', kind: 'sync_connection', state: 'completed', problemCode: null,
+      id: 'op-new', kind: 'sync_connection', state: 'failed', problemCode: 'PROVIDER_ERROR',
     });
-    if (url.includes('/c1/issues?')) return Response.json({
-      freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
-    });
+    if (url.includes('/c1/issues?')) return oldOperationSettled
+      ? Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [{ ...sampleIssue, key: '83', title: 'Old scope issue' }], nextCursor: null,
+      })
+      : Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
     if (url.includes('/c2/issues?')) {
       if (c2Syncs === 0) return Response.json({
         freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
       });
       c2Reloaded = true;
-      return Response.json({
-        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
-        items: [{ ...sampleIssue, key: '84', title: 'New scope issue' }], nextCursor: null,
-      });
+      return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
     }
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context });
   await vi.waitFor(() => expect(c1Syncs).toBe(1));
-  scope = 'r2';
+  scope = null;
   updateScope();
-  await vi.waitFor(() => expect(c2Reloaded).toBe(false));
-  oldOperation.resolve(Response.json({
-    id: 'op-old', kind: 'sync_connection', state: 'completed', problemCode: null,
-  }));
   await vi.waitFor(() => expect(c2Syncs).toBe(1));
-  await expect.element(page.getByText('New scope issue')).toBeVisible();
+  await vi.waitFor(() => expect(c2Reloaded).toBe(true));
   expect(c1Syncs).toBe(1);
   expect(c2Syncs).toBe(1);
-  expect(target.querySelector('[role="alert"]')).toBeNull();
+  oldOperationSettled = true;
+  oldOperation.resolve(Response.json({
+    id: 'op-old', kind: 'sync_connection', state: 'partial', problemCode: 'PROVIDER_ERROR',
+  }));
+  await expect.element(page.getByText('Old scope issue')).toBeVisible();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/web-portal.');
+  await expect.element(page.getByText(
+    'contoso/web-portal: Automatic Sync did not complete successfully. Use Sync to try again.',
+  )).toBeVisible();
+  await expect.element(page.getByText(
+    'contoso/catalog-api: Automatic Sync did not complete successfully. Use Sync to try again.',
+  )).toBeVisible();
+  expect(c2Reloaded).toBe(true);
 });
 
 it('keeps aggregate freshness at syncing while another repository has cached rows', async () => {
