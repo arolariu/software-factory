@@ -416,10 +416,12 @@
     syncing = true;
     try {
       const result = await syncConnections(pendingTargets, loader.signal, true);
+      if (episode !== recoveryEpisode) return;
       await loader.load();
       if (episode !== recoveryEpisode) return;
       const recoveredTargets = new Set(pendingTargets.map((connection) => connection.id));
-      const stillFailed = loader.data?.failed.some((connection) => recoveredTargets.has(connection.id)) ?? true;
+      const stillFailed = Boolean(loader.errorText) ||
+        (loader.data?.failed.some((connection) => recoveredTargets.has(connection.id)) ?? true);
       const stillSyncing = loader.data?.syncing.some((connection) => recoveredTargets.has(connection.id)) ?? false;
       if (!stillSyncing && (!result.successful || stillFailed)) {
         automaticSyncError = automaticSyncFailure(pendingTargets, result);
@@ -440,6 +442,7 @@
   $effect(() => {
     const episode = `${shell.scope ?? 'all'}:${stateFilter}`;
     const data = loader.data;
+    const loadError = loader.errorText;
     const activeSync = syncing;
     const activeAutomaticSync = automaticSyncing;
     untrack(() => {
@@ -452,6 +455,11 @@
         backgroundSyncObserved = [];
       }
       if (!data) return;
+      const aggregateFailed = loadError
+        ? splitScopeConnections(data.connections, shell.scope).checked
+        : [];
+      const recoveryFailed = [...data.failed, ...aggregateFailed.filter((connection) =>
+        !data.failed.some((failed) => failed.id === connection.id))];
       if (data.syncing.length > 0) {
         automaticSyncAttempted = [...new Set([
           ...automaticSyncAttempted,
@@ -461,10 +469,10 @@
           ...backgroundSyncObserved,
           ...data.syncing.map((connection) => connection.id),
         ])];
-        automaticSyncTargets = [...data.syncing, ...data.failed.filter((failed) =>
+        automaticSyncTargets = [...data.syncing, ...recoveryFailed.filter((failed) =>
           !data.syncing.some((active) => active.id === failed.id))];
       }
-      if (data.failed.length === 0 && !activeAutomaticSync) {
+      if (recoveryFailed.length === 0 && !activeAutomaticSync) {
         if (automaticSyncError && automaticSyncErrorFollowedFailure) {
           automaticSyncError = '';
           automaticSyncTargets = [];
@@ -475,16 +483,21 @@
         backgroundSyncObserved = [];
         return;
       }
-      const failedBackground = data.failed.filter((connection) => backgroundSyncObserved.includes(connection.id));
+      const failedBackground = recoveryFailed.filter((connection) => backgroundSyncObserved.includes(connection.id));
       if (failedBackground.length > 0 && !activeSync) {
         automaticSyncError = 'Automatic Sync did not complete successfully.';
         automaticSyncErrorFollowedFailure = true;
         return;
       }
-      const unattemptedFailed = data.failed.filter((connection) => !automaticSyncAttempted.includes(connection.id));
+      const unattemptedFailed = recoveryFailed.filter((connection) => !automaticSyncAttempted.includes(connection.id));
       if (unattemptedFailed.length > 0 && !activeSync) {
-        void recoverIssues(unattemptedFailed, episode, data.failures.filter((failure) =>
-          unattemptedFailed.some((connection) => connection.id === failure.connection.id)));
+        const failures = data.failures.filter((failure) =>
+          unattemptedFailed.some((connection) => connection.id === failure.connection.id));
+        void recoverIssues(unattemptedFailed, episode, loadError
+          ? [...failures, ...unattemptedFailed
+            .filter((connection) => !failures.some((failure) => failure.connection.id === connection.id))
+            .map((connection) => ({ connection, reasonCode: 'SNAPSHOT_READ_FAILED' }))]
+          : failures);
       }
     });
   });
@@ -699,7 +712,7 @@
           .map((c) => c.name).join(', ')}.`}
       </p>
       <p class="sheet notice sync-banner">{`${automaticSyncError} Use Sync to try again.`}</p>
-    {:else if failedRepos.length > 0
+    {:else if automaticSyncing || failedRepos.length > 0
       && (syncing || syncingRepos.length > 0 || failedRepos.some((connection) =>
         !automaticSyncAttempted.includes(connection.id)))}
       <p class="sheet notice sync-banner" role="status">
