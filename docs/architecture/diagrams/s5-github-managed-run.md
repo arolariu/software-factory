@@ -149,6 +149,26 @@ sequenceDiagram
     else Another failure
       Factory-->>Portal: needs_attention, offer another owner decision
     end
+    opt Owner requests an additional pass at ready_for_review
+      opt Owner enhances instructions
+        Owner->>Portal: Enhance with AI
+        Portal->>Factory: Request transient no-tools rewrite
+        Factory-->>Portal: Validated editable rewrite or safe error
+      end
+      Owner->>Portal: Run additional pass
+      Portal->>Factory: Request id, instructions and expected PR head
+      Factory->>Factory: Admit one pass and record receipt and history
+      Note over Factory: ready_for_review remains; active pass blocks merge and another pass
+      Factory->>GitHub: Ledger-backed marked @copilot comment with fenced instructions
+      GitHub->>Agent: Continue on the same PR
+      Factory->>GitHub: Observe task and PR head; reconcile uncertain comment
+      alt Head changed, including after failure
+        Factory->>Factory: Invalidate old merge evidence and revalidate conflicts and checks
+        Factory-->>Portal: Safe outcome and validation status
+      else Head unchanged
+        Factory-->>Portal: Safe completed or failed outcome at merge stage
+      end
+    end
   end
   Note over Owner,Review: Conflict resolution prepares the PR; merging remains an explicit owner action in Software Factory or on GitHub (ADR 0026).
 ```
@@ -172,6 +192,7 @@ Every step is planned, so no arrow is styled as planned: nothing in this flow is
 - Before actionable findings are established, the optional native review read waits at most 30 minutes, then skips with a safe warning. If established actionable feedback cannot be reread or the reread reaches that deadline, the piece blocks for review retry instead. The last head check before posting is not atomic with the GitHub comment write, so a concurrent push remains a known race.
 - When review is complete, the pull request passes through the optional conflict-resolution stage and the run becomes `ready_for_review` with the pull request still draft. Merge remains explicit and owner-controlled: the owner's merge action runs `mark_ready` first while the pull request is draft (ADR 0026).
 - The guided re-launch sequence is the [issue #76 decision](../../plans/issue-76/adr.md)'s intended contract. PR #81 has open review findings for clean-head validation, Stop liveness and portal recovery; it is not yet fully verified.
+- The [issue #96 decision](../../plans/issue-96/adr.md) adds an owner-requested additional pass outside review rounds. Prompt enhancement is transient; pass history retains the bounded prompt with the run, not in events, logs or factory transcripts. A changed head returns through the existing validation path before the explicit merge.
 - Stop isn't drawn: the factory prevents new effects and tracks the task to a terminal state or detaches without replacement work or a cancellation claim ([M2](m2-github-agent-task-states.md) shows the states). Missing usage remains unmeasured. The current implementation can delay stop on a rate-limited uncertain effect and lose usage observed while a task is still running.
 - Open: whether Copilot honours plan-only instructions (Spike 1), whether a task can be cancelled (Spike 3), and how a question's text is read (Spike 4), in the spec's spikes.
 

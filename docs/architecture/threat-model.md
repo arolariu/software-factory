@@ -81,6 +81,8 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B3.4 | I, E | A flaw in the handler or the runtime reads the vault key: the child runs as the factory's user | Minimal environment; the process sandbox once spike G-1 passes for it | Rule 14 | Accepted risk (AR7) |
 | B3.5 | I | A git credential persists in the workspace or a process argument | A one-shot helper answers from memory; no token in URLs | [ADR 0013][a0013] rule 16 | Proposed |
 | B4.1 | T | A hidden instruction in a picked work item steers the draft | No tools; fences; schema check; neutralized at publish; the owner reads before Create | [ADR 0014][a0014] rules 3, 6, 9 | Proposed |
+| B4.2 | T, I | Additional-pass enhancement invents scope or exposes instructions in telemetry | Transient no-tools session, bounded fenced input, schema-checked output, owner review and Undo; no pass or external write | [Issue #96 decision](../plans/issue-96/adr.md) | Proposed |
+| B6.1 | T, I | Owner instructions forge a mention or marker, or escape the task fence | Fixed rules precede a source-labelled fence containing an inert JSON string that round-trips the exact instructions; only the leading `@copilot` is live, and the ledger appends its marker | [Issue #96 decision](../plans/issue-96/adr.md); [ADR 0023][a0023] | Proposed |
 | B5.1 | I, E | A local server reads the vault key, the data directory or the DPAPI scope | Process sandbox; local servers merge only after spike G-1 | [ADR 0017][a0017] rule 11; rules 12, 13 | Proposed |
 | B5.2 | S, E | A local server calls the API, or poses as the gateway on loopback | The sandbox blocks loopback; listeners authenticate | Rules 12, 15 | Proposed |
 | B5.3 | S, I | A server URL or a redirect points at an internal service | Network guard: HTTPS, TLS verified, a public address, no redirects, no proxy from the environment | [ADR 0017][a0017] rule 9 | Proposed |
@@ -152,7 +154,7 @@ Writes to a platform (rules 8 and 9):
 | N7 | A title at most 256 characters; other fields within each connector's declared limit, below the platform's cap (CN5 measures Azure DevOps'); cut text ends with `[cut by Software Factory]` | Rule 8 |
 | N8 | Identifiers from platform text keep only `a-z`, `0-9` and `-` (branch slugs at most 40 characters); GitHub labels only from the snapshot; Azure DevOps tags at most 10 | [Factory-managed spec][s-fm] |
 | N9 | Then the connector appends the marker `<!-- software-factory run=<run-id> effect=<effect-id> -->` (`draft=` for drafts), from factory ids only, the only HTML comment it writes; a visible footer where CN3 finds comments stripped | [ADR 0015][a0015] rule 9 |
-| N10 | The one live mention: the leading `@copilot ` of a GitHub-managed pass comment (implement, revise, fix, steer, answer, retry); none on `reject` or on Azure DevOps | [ADR 0012][a0012] |
+| N10 | The one live mention: the leading `@copilot ` of a GitHub-managed pass comment (implement, revise, fix, additional pass, steer, answer, retry); none on `reject` or on Azure DevOps | [ADR 0012][a0012]; [issue #96 decision](../plans/issue-96/adr.md) |
 | N11 | Agent text the factory posts follows a factory line naming its source, such as "Findings from the reviewer session" (proposed here) | Rule 4 |
 | N12 | Azure DevOps HTML fields: Markdown rendered to HTML with raw HTML escaped | [Connectors spec][s-conn] |
 
@@ -164,7 +166,7 @@ Text into a prompt (rules 4 to 7):
 | N14 | Of a work item's or pull request's comments, only the owner's own, fenced like the rest | [GitHub team runs][s-tr] |
 | N15 | Each item bounded, and marked when cut: 8,000 characters per related work item (drafting), 64 KiB per instructions file | [Factory-managed spec][s-fm] |
 | N16 | The factory's instructions come first and win; repository instructions follow them | [ADR 0013][a0013] rule 8 |
-| N17 | The owner's text from the portal isn't fenced; steer, answers and feedback are at most 4,000 characters | [Runtime contract][s-rc] |
+| N17 | Steer, answers and feedback are at most 4,000 characters. Additional-pass instructions are also bounded, but are fenced as untrusted owner data after fixed rules | [Runtime contract][s-rc]; [issue #96 decision](../plans/issue-96/adr.md) |
 | N18 | Agent output that drives the factory is a schema-checked structure: `submit_plan`, `submit_review` or a draft's JSON block | Rule 7 |
 
 **Test vectors.** One shared set of inputs and expected outputs runs in unit tests, and spike TR-1 posts it to a disposable GitHub repository and Azure DevOps project and reads it back: mentions of people, teams and `@copilot` in every position; `<!--`, forged markers, tags and references; look-alikes such as a full-width `＠`; text at and over each bound; text neutralized twice.
@@ -194,7 +196,7 @@ AR1 and AR2 together are the largest exposure: a session can read a token that w
 ## Review checklist for pull requests that touch a boundary
 
 - [ ] Names the zones and boundaries it touches, and updates the zone table, T1 and ADR 0023 to match.
-- [ ] No token, secret, prompt or message text in an event, log, DTO, URL, process argument, file or fixture; a canary test covers it.
+- [ ] No token, secret, prompt or message text in an event, log, URL, process argument or telemetry fixture; a canary test covers it. Additional-pass input is intentionally sent in the owner-authorized request, retained in run-owned pass history and delivered in the fenced PR comment, but omitted from detail DTOs and factory-stored transcripts.
 - [ ] Text written to a platform passes the neutralizer and carries the marker; new cases join the shared vectors.
 - [ ] Text reaching an agent from a platform, tool, plugin or agent is fenced with its source; no one else's comments.
 - [ ] Agent output that drives an action is schema-checked and bound to the run.

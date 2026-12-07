@@ -27,6 +27,7 @@ stateDiagram-v2
   resolving_conflicts --> needs_attention : conflict resolution fails
   needs_attention --> resolving_conflicts : owner re-launches conflict resolution
   resolving_conflicts --> ready_for_review : no conflicts, or conflicts resolved
+  ready_for_review --> resolving_conflicts : additional pass changes the PR head
   ready_for_review --> working : a piece starts, or a retry
   working --> completed : every PR merged or closed
   ready_for_review --> completed : every PR merged or closed
@@ -46,6 +47,11 @@ stateDiagram-v2
     A clean pull request records a skipped outcome; a dirty
     pull request runs only through a declared resolver capability.
     A failure or timeout holds the run in needs_attention.
+  end note
+  note right of ready_for_review
+    An owner-requested additional pass is a run-owned
+    sub-operation, not a new state. One active pass blocks
+    another pass and merge; merge remains explicit.
   end note
   note right of needs_auth
     Blocked on the owner. A blocker can open in any state
@@ -84,6 +90,7 @@ Which states each runtime reaches:
 - **Changed from the runtime contract spec (Wave 2):** a blocker can open in any unblocked state except `stopping`, not only some; `stopping` goes only to `stopped`, never to `needs_auth` or `failed` (PR #22's R37); several blockers resolve by precedence; a retry from `needs_attention` or `needs_recovery` (a lost BYOC runner) may go to `queued`, `planning` or `working`; `completed` is also reached from `working` and `waiting_for_merge`.
 - **Phases.** `planning` and `awaiting_approval` are in phase `plan`. `working` is `implement` or `review`; ADR 0019 says how a BYOC run with several pieces reports its phase.
 - **Pre-merge ordering.** `resolving_conflicts` is an optional stage after review. Unknown mergeability polls within the copied deadline; a clean PR records `skipped`, and a repaired PR records `resolved`. Required-check evidence on a test merge stays bound to that exact base and test-merge pair. Neither failure nor timeout reaches `ready_for_review`.
+- **Additional pass.** An unchanged or failed pass can leave the verified merge stage in place; any observed changed head re-enters conflict/check validation before merge readiness. See the [issue #96 decision](../../plans/issue-96/adr.md).
 - **Guided re-launch.** A retryable failure allows the owner to request a fresh conflict attempt with optional guidance on the same run and PR. The intended success path revalidates before readiness; a further failure returns to `needs_attention`. See the [issue #76 decision](../../plans/issue-76/adr.md) and its open PR #81 review findings.
 - **Pieces.** A BYOC piece has its own states (ADR 0019); its blocker holds only the piece, and the run is blocked only when every remaining piece is.
 - State names are proposed in ADR 0018; event names such as `plan.ready` belong to ADR 0020.
