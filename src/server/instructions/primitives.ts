@@ -6,9 +6,10 @@ const sourceName = /^[a-z-]{1,40}$/;
 const maxDiagnosticMessageChars = 240;
 const openingJsonFence = /^[ \t]*```json[ \t]*$/gm;
 const closingJsonFence = /^[ \t]*`{3,}[ \t]*$/m;
-const markdownFenceOpen = /^[ \t]*(`{3,}|~{3,})(.*)$/;
-const markdownFenceClose = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
-const markdownHeading = /^[ \t]*(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+const markdownFenceOpen = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const markdownFenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const markdownHeading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+const propertyNamesSubschema = /(?<!\/properties)\/propertyNames(?:\/|$)/;
 const repoRelativePathPattern =
   '^(?!/)(?![A-Za-z]:)(?![\\s\\S]*(?:^|/)\\.{1,2}(?:/|$))(?=[\\s\\S]*\\S)[^\\\\\\x00-\\x1f\\x7f]+$';
 
@@ -61,8 +62,10 @@ export function formatTypeBoxDiagnostics(schema: TSchema, value: unknown, maxIte
   const seen = new Set<string>();
   for (const error of Value.Errors(schema, value)) {
     if (error.keyword === 'boolean' && error.schemaPath.endsWith('/additionalProperties')) continue;
+    if (propertyNamesSubschema.test(error.schemaPath)) continue;
     const path = formatJsonPointer(error.instancePath);
-    const message = clipDiagnosticMessage(error.message);
+    const rawMessage = error.keyword === 'propertyNames' ? 'must have valid property names' : error.message;
+    const message = clipDiagnosticMessage(rawMessage);
     const key = `${path}\0${message}`;
     if (seen.has(key)) continue;
     seen.add(key);

@@ -104,6 +104,30 @@ describe('instruction primitives', () => {
     expect(hasNonEmptyFencedBlock('~~~MERMAID title="flow"\r\ngraph TD\r\n  A-->B\r\n~~~\r\n', 'mermaid')).toBe(true);
   });
 
+  it('ignores 4-space and tab-indented headings and fences per CommonMark', () => {
+    const md = [
+      '   ## Allowed Three Spaces',
+      '    ## Risks',
+      '\t## Tab Heading',
+      '    ```mermaid',
+      '    graph TD; A-->B;',
+      '    ```',
+      '\t```mermaid',
+      '\tgraph TD; C-->D;',
+      '\t```',
+      '    ```',
+      '## After Indented Fence',
+      '```markdown',
+      '    ```',
+      '\t```',
+      '## Still Inside Fence',
+      '```',
+    ].join('\n');
+    expect(extractMarkdownHeadings(md, 2)).toEqual(['Allowed Three Spaces', 'After Indented Fence']);
+    expect(hasNonEmptyFencedBlock(md, 'mermaid')).toBe(false);
+    expect(hasNonEmptyFencedBlock('   ```mermaid\nflowchart LR\n  A --> B\n   ```\n', 'mermaid')).toBe(true);
+  });
+
   it('formats deduplicated safe TypeBox diagnostics without echoing raw untrusted values', () => {
     const schema = Type.Object(
       {
@@ -139,6 +163,11 @@ describe('instruction primitives', () => {
     const weirdKeySchema = Type.Object({ 'weird/key~1': Type.Number() });
     const weirdDiag = formatTypeBoxDiagnostics(weirdKeySchema, { 'weird/key~1': 'nope' });
     expect(weirdDiag[0]?.path).toBe('$["?"]');
+
+    const propNamesSchema = Type.Object({}, { propertyNames: Type.String({ pattern: '^[a-z]+$' }) });
+    const propNamesDiags = formatTypeBoxDiagnostics(propNamesSchema, { SECRET_UNTRUSTED_KEY: 'ok' });
+    expect(propNamesDiags).toEqual([{ code: 'propertyNames', path: '$', message: 'must have valid property names' }]);
+    expect(JSON.stringify(propNamesDiags)).not.toContain('SECRET_UNTRUSTED_KEY');
   });
 
   it('extracts the last closed json fence', () => {
