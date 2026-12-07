@@ -56,7 +56,7 @@ export function createRuns(deps: {
   });
   const commands = createRunCommands({ store, effects, capabilities, access: identity.readGrant, requestKey, now });
   const reads = createRunReads({
-    store, effects, access: identity.readGrant,
+    store, effects, capabilities, access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
     cursorKey, now,
   });

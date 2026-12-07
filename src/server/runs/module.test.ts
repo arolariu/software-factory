@@ -521,12 +521,13 @@ it('enhances merge-stage instructions transiently for the owner and an open GitH
     .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
 });
 
-function readyPassRun(world: ReturnType<typeof fixture>, workMode: 'github_managed' | 'factory_managed' = 'github_managed') {
+function readyPassRun(world: ReturnType<typeof fixture>, workMode: 'github_managed' | 'factory_managed' = 'github_managed',
+  issueNumber = 42) {
   const { db, clock, ports } = world;
   const store = createRunStore(db, () => clock.now);
-  const run = seedRun(db, store, { workMode });
-  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: {} });
-  const pull = ports.state.pulls[0]!;
+  const run = seedRun(db, store, { workMode, parentIssueNumber: issueNumber });
+  const { pullNumber } = ports.copilot.openPull({ closes: issueNumber, files: {} });
+  const pull = ports.state.pulls.find(({ number }) => number === pullNumber)!;
   Object.assign(pull, { mergeable: true, mergeableState: 'clean', draft: false });
   store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(run.id, ['planning'], 'ready_for_review');
@@ -560,6 +561,26 @@ it('admits a pass once on the verified live head, replaying before another live 
   pull.state = 'open';
   await expect(runs.port.act(alice, runId, { ...input, requestId: 'pass-2' })).resolves.toHaveProperty('operationId');
   expect(store.additionalPasses(runId).map(({ number }) => number)).toEqual([1, 2]);
+});
+
+it('gates pass admission and projection when team runs are disabled, but replays receipts', async () => {
+  const world = fixture();
+  const { store, runId, pull } = readyPassRun(world);
+  const input = { action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: pull.headSha } as const;
+  world.state.settings = { mode: 'off' };
+  expect((await world.runs.port.detail(alice, runId)).actions.additionalPass)
+    .toEqual({ available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' });
+  await expect(world.runs.port.act(alice, runId, input)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.additionalPasses(runId)).toEqual([]);
+  expect(store.run(runId)?.state).toBe('ready_for_review');
+  world.state.settings = offered;
+  const receipt = await world.runs.port.act(alice, runId, input);
+  store.updateAdditionalPass(runId, 1, { state: 'failed', outcome: 'failed' });
+  world.state.settings = { mode: 'off' };
+  await expect(world.runs.port.act(alice, runId, input)).resolves.toEqual(receipt);
+  await expect(world.runs.port.act(alice, runId, { ...input, requestId: 'new-pass' }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.additionalPasses(runId)).toHaveLength(1);
 });
 
 it('rejects invalid passes and active or uncertain merges without creating history', async () => {
@@ -640,7 +661,7 @@ it('projects merge and pass unavailable while merge validation is awaiting GitHu
   expect(after.actions.additionalPass).toEqual({ available: true });
 });
 
-it('serializes a merge behind an admitted pass and a pass behind an in-flight merge', async () => {
+it('serializes a merge behind an admitted pass and rejects a pass during an in-flight merge', async () => {
   const first = fixture();
   const a = readyPassRun(first);
   let releasePull!: () => void;
@@ -669,21 +690,198 @@ it('serializes a merge behind an admitted pass and a pass behind an in-flight me
   let mergeStarted!: () => void;
   const merging = new Promise<void>((resolve) => { mergeStarted = resolve; });
   const continueMerge = new Promise<void>((resolve) => { releaseMerge = resolve; });
-  const originalMerge = second.ports.github.mergePull;
-  vi.spyOn(second.ports.github, 'mergePull').mockImplementationOnce(async (number, options) => {
+  vi.spyOn(second.ports.github, 'pull').mockImplementationOnce(async () => {
     mergeStarted();
     await continueMerge;
-    return originalMerge(number, options);
+    return null;
   });
   const mergingResult = second.runs.port.merge!(alice, b.runId, { requestId: 'merge', method: 'squash', expectedHeadSha: b.pull.headSha });
+  const mergeFailure = expect(mergingResult).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   await merging;
-  const latePass = second.runs.port.act(alice, b.runId, {
+  await expect(second.runs.port.act(alice, b.runId, {
     action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: b.pull.headSha,
-  });
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   releaseMerge();
-  await mergingResult;
-  await expect(latePass).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  await mergeFailure;
   expect(b.store.additionalPasses(b.runId)).toEqual([]);
+});
+
+it('replays a pass receipt during an active merge and rejects reuse with a different body', async () => {
+  const world = fixture();
+  const { store, runId, pull } = readyPassRun(world);
+  const input = { action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: pull.headSha } as const;
+  const receipt = await world.runs.port.act(alice, runId, input);
+  store.updateAdditionalPass(runId, 1, { state: 'failed', outcome: 'failed' });
+  let release!: () => void;
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  const proceed = new Promise<void>((resolve) => { release = resolve; });
+  vi.spyOn(world.ports.github, 'pull').mockImplementationOnce(async () => {
+    started();
+    await proceed;
+    return null;
+  });
+  const merge = world.runs.port.merge!(alice, runId, { requestId: 'merge', method: 'squash', expectedHeadSha: pull.headSha });
+  const failure = expect(merge).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  await reading;
+  try {
+    await expect(world.runs.port.act(alice, runId, input)).resolves.toEqual(receipt);
+    await expect(world.runs.port.act(alice, runId, { ...input, prompt: 'different' }))
+      .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+  } finally {
+    release();
+  }
+  await failure;
+});
+
+it('does not hold the worker or unrelated merges during a pass read', async () => {
+  const world = fixture();
+  const a = readyPassRun(world);
+  const b = readyPassRun(world, 'github_managed', 43);
+  const c = readyPassRun(world, 'github_managed', 44);
+  a.store.schedule(a.runId, world.clock.now + 100_000);
+  a.store.schedule(b.runId, world.clock.now);
+  a.store.schedule(c.runId, world.clock.now + 100_000);
+  let release!: () => void;
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  const proceed = new Promise<void>((resolve) => { release = resolve; });
+  const originalPull = world.ports.github.pull;
+  vi.spyOn(world.ports.github, 'pull').mockImplementationOnce(async (number) => {
+    started();
+    await proceed;
+    return originalPull(number);
+  });
+  const pass = world.runs.port.act(alice, a.runId, {
+    action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: a.pull.headSha,
+  });
+  await reading;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Unrelated work was blocked by the pass read')), 1_000);
+  });
+  try {
+    await Promise.race([world.runs.runNext(), deadline]);
+    expect(a.store.run(b.runId)?.nextPollAt).toBeGreaterThan(world.clock.now);
+    await Promise.race([
+      world.runs.port.merge!(alice, c.runId, { requestId: 'merge', method: 'squash', expectedHeadSha: c.pull.headSha }),
+      deadline,
+    ]);
+    expect(c.pull.merged).toBe(true);
+  } finally {
+    clearTimeout(timer);
+    release();
+  }
+  await expect(pass).resolves.toHaveProperty('operationId');
+});
+
+it('rejects stale pass reads after a same-run worker tick, even when the head is unchanged', async () => {
+  const world = fixture();
+  const { store, runId, pull } = readyPassRun(world);
+  let release!: () => void;
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  const proceed = new Promise<void>((resolve) => { release = resolve; });
+  const oldPull = { ...pull };
+  vi.spyOn(world.ports.github, 'pull').mockImplementationOnce(async () => {
+    started();
+    await proceed;
+    return oldPull;
+  });
+  const pass = world.runs.port.act(alice, runId, {
+    action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: pull.headSha,
+  });
+  await reading;
+  try {
+    await world.runs.port.refresh!(alice, runId);
+  } finally {
+    release();
+  }
+  await expect(pass).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.additionalPasses(runId)).toEqual([]);
+  expect(store.run(runId)?.state).toBe('ready_for_review');
+  await expect(world.runs.port.act(alice, runId, {
+    action: 'additional_pass', requestId: 'retry', prompt: 'instructions', expectedHeadSha: pull.headSha,
+  })).resolves.toHaveProperty('operationId');
+});
+
+it('waits for a same-run worker already in flight before reading the pass head', async () => {
+  const world = fixture();
+  const { store, runId, pull } = readyPassRun(world);
+  let release!: () => void;
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  const proceed = new Promise<void>((resolve) => { release = resolve; });
+  const originalPull = world.ports.github.pull;
+  const spy = vi.spyOn(world.ports.github, 'pull').mockImplementationOnce(async (number) => {
+    started();
+    await proceed;
+    return originalPull(number);
+  });
+  const refresh = world.runs.port.refresh!(alice, runId);
+  await reading;
+  const pass = world.runs.port.act(alice, runId, {
+    action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: pull.headSha,
+  });
+  expect(spy).toHaveBeenCalledTimes(1);
+  pull.headSha = 'new-head';
+  release();
+  await refresh;
+  await expect(pass).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(store.additionalPasses(runId)).toEqual([]);
+});
+
+it('coalesces concurrent duplicate pass requests into one receipt', async () => {
+  const world = fixture();
+  const { store, runId, pull } = readyPassRun(world);
+  let release!: () => void;
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  const proceed = new Promise<void>((resolve) => { release = resolve; });
+  const originalPull = world.ports.github.pull;
+  const spy = vi.spyOn(world.ports.github, 'pull').mockImplementationOnce(async (number) => {
+    started();
+    await proceed;
+    return originalPull(number);
+  });
+  const input = { action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: pull.headSha } as const;
+  const first = world.runs.port.act(alice, runId, input);
+  await reading;
+  const second = world.runs.port.act(alice, runId, input);
+  const different = world.runs.port.act(alice, runId, { ...input, prompt: 'different' });
+  const rejected = expect(different).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  await rejected;
+  expect(a).toEqual(b);
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(store.additionalPasses(runId)).toHaveLength(1);
+});
+
+it('admits only one of two distinct concurrent passes on the same run', async () => {
+  const world = fixture();
+  const { store, runId, pull } = readyPassRun(world);
+  let release!: () => void;
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  const proceed = new Promise<void>((resolve) => { release = resolve; });
+  const originalPull = world.ports.github.pull;
+  const spy = vi.spyOn(world.ports.github, 'pull').mockImplementationOnce(async (number) => {
+    started();
+    await proceed;
+    return originalPull(number);
+  });
+  const input = { action: 'additional_pass', requestId: 'first', prompt: 'instructions', expectedHeadSha: pull.headSha } as const;
+  const first = world.runs.port.act(alice, runId, input);
+  await reading;
+  const second = world.runs.port.act(alice, runId, { ...input, requestId: 'second' });
+  const rejected = expect(second).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  release();
+  await expect(first).resolves.toHaveProperty('operationId');
+  await rejected;
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(store.additionalPasses(runId)).toHaveLength(1);
 });
 
 it('rejects a pass on a runtime without the capability or before review', async () => {

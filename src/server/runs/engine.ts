@@ -624,6 +624,8 @@ export function createRunEngine(deps: {
     admitCommand(runId, prepare, read, admit) {
       return serializeRun(runId, async () => {
         const guard = { stale: false };
+        // A worker already in flight must finish before the read starts. A later same-run tick invalidates the read;
+        // neither the provider read nor a queued same-run merge holds the engine-wide worker mutex.
         const prepared = await serialize(async () => {
           const value = prepare();
           commandReads.set(runId, guard);
