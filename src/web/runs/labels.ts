@@ -38,6 +38,7 @@ const reasons = new Map(Object.entries({
   CONFLICT_CHECKS_BLOCKED: 'Required checks need approval on GitHub. Complete the approval, then re-launch conflict resolution.',
   CONFLICT_RESOLUTION_WAITING: 'Copilot is waiting for input on the conflict-resolution task. Continue on GitHub.',
   PULL_HEAD_INVALID: 'The recorded pull-request head is invalid. Check the pull request on GitHub.',
+  VISUAL_EVIDENCE_INVALID: 'Frontend pull request needs before and after screenshots.',
 }));
 
 const mergeReasons = new Map(Object.entries({
