@@ -35,6 +35,7 @@ jobs:
             patchelf
       - run: node --version && npm --version && rustc --version
       - run: npm ci
+      - run: npm exec -- playwright install --with-deps chromium
       - run: npm run check
       - run: npm test -- --run
       - run: npm run coverage
