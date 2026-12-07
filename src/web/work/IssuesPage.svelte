@@ -43,6 +43,7 @@
   const detailReads = requestVersion();
 
   let stateFilter = $state<'open' | 'closed'>('open');
+  const currentEpisode = $derived(`${shell.scope ?? 'all'}:${stateFilter}`);
   let query = $state('');
   let hasRunOnly = $state(false);
   let unassignedOnly = $state(false);
@@ -640,13 +641,13 @@
       heading="Sign in to browse issues and start runs"
       detail="Connect your GitHub or Azure DevOps repositories in Settings to triage open issues and launch Copilot team runs."
     />
-  {:else if loader.errorText && !loader.data}
+  {:else if loader.errorText && (!loader.data || loader.data.episode !== currentEpisode)}
     <div class="sheet state-panel">
       <p class="state-heading">Issues are unavailable</p>
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if !loader.data}
+  {:else if !loader.data || loader.data.episode !== currentEpisode}
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading issues…</p></div>
   {:else if loader.data.connections.length === 0}
     <div class="sheet state-panel">

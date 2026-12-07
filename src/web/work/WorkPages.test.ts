@@ -107,8 +107,7 @@ it('shows one safe start-failure reason and does not retry automatic Sync', { ti
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
 });
 
-it('shows a terminal operation warning without relabeling recovered Issues as a load failure', async () => {
-  let snapshotReads = 0;
+it('shows one terminal operation error and exhausts retry for the failure episode', { timeout: 12_000 }, async () => {
   let syncRequests = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
@@ -121,20 +120,43 @@ it('shows a terminal operation warning without relabeling recovered Issues as a 
       id: 'op-partial', kind: 'sync_connection', state: 'partial', problemCode: 'PROVIDER_ERROR',
     });
     if (url.includes('/issues?')) {
-      snapshotReads += 1;
-      return snapshotReads === 1
-        ? Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null })
-        : Response.json({
-          freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
-        });
+      return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  await expect.element(page.getByText(/Automatic Sync did not complete successfully\. Use Sync to try again\./)).toBeVisible();
+  expect(syncRequests).toBe(1);
+  await new Promise((resolve) => setTimeout(resolve, 4_200));
+  expect(syncRequests).toBe(1);
+  expect(target.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+});
+
+it('does not render rows from the previous issue-state episode after its replacement load fails', async () => {
+  let issueState = 'open';
+  let openReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) {
+      const requestedState = /state=closed/.test(url) ? 'closed' : 'open';
+      issueState = requestedState;
+      if (requestedState === 'closed') return Response.json({ code: 'SNAPSHOT_UNAVAILABLE' }, { status: 503 });
+      openReads += 1;
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+      });
     }
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
-  await expect.element(page.getByText(/Automatic Sync did not complete successfully\. Use Sync to try again\./)).toBeVisible();
-  expect(target.querySelector('[role="alert"]')).toBeNull();
-  expect(syncRequests).toBe(1);
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await vi.waitFor(() => expect(issueState).toBe('closed'));
+  await expect.element(page.getByText('Add cursor pagination')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  expect(openReads).toBe(1);
 });
 
 it('does not post Sync while a repository reports an existing background Sync', async () => {
