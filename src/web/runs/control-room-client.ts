@@ -53,10 +53,9 @@ export function resolvePullRequestRun(
 ): ControlRoomRun | null {
   const scoped = runs.filter((run) => run.connectionId === connectionId && run.pull !== null);
   const pullUrl = normalizedPullUrl(pull.url);
-  const urlMatches = scoped.filter((run) => normalizedPullUrl(run.pull!.url) === pullUrl);
-  const matches = urlMatches.length > 0
-    ? urlMatches
-    : scoped.filter((run) => String(run.pull!.number) === pull.key);
+  const matches = scoped.filter((run) =>
+    normalizedPullUrl(run.pull!.url) === pullUrl || String(run.pull!.number) === pull.key
+  );
   return matches.toSorted((left, right) =>
     right.createdAt.localeCompare(left.createdAt) ||
     right.updatedAt.localeCompare(left.updatedAt) ||

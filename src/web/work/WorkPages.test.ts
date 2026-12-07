@@ -40,7 +40,6 @@ const samplePull = {
   key: '84', title: 'Implement cursor pagination', url: 'https://github.com/contoso/catalog-api/pull/84',
   sourceBranch: 'copilot/issue-42', targetBranch: 'main', state: 'active', draft: true,
   author: { id: 'u1', displayName: 'Alice' }, origin: 'factory',
-  checks: { headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4 },
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
@@ -63,6 +62,7 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
 
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#84' })).toBeDisabled();
   expect(runsReads).toBe(1);
   stalledRuns.resolve(Response.json({ runs: [] }));
   await stalledRuns.promise;
@@ -71,6 +71,7 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
 
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#84' })).toBeDisabled();
   expect(runsReads).toBe(2);
 });
 
@@ -284,26 +285,20 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
   await expect.element(page.getByText('Sync could not be started. Try again.')).toBeVisible();
   await unmount(instance);
 
-  // PR filters (Factory, Mine, Draft, Closed, Search), Sync, empty checks, unknown check, error + Retry
+  // PR filters (Factory, Mine, Draft, Closed, Search), Sync, error + Retry
   let failPrs = true;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (failPrs) { failPrs = false; return new Response(null, { status: 503 }); }
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/sync') && init?.method === 'POST') return Response.json({ operationId: 'op-1' }, { status: 202 });
-    if (url.includes('/checks?')) {
-      return Response.json({
-        headRevision: 'abc1234', availability: { available: true }, passed: 0, total: 0,
-        items: { items: [], nextCursor: null },
-      });
-    }
     if (url.includes('/pull-requests?')) {
       return Response.json({
         freshness: 'stale', fetchedAt: '2026-12-03T10:00:00.000Z', nextCursor: null,
         items: [
-          { ...samplePull, state: 'active', draft: false, origin: 'factory', author: null, session: null, checks: { headRevision: 'abc1234', availability: { available: true }, passed: 0, total: 0 } },
-          { ...samplePull, key: '86', title: 'Merged PR', state: 'merged', draft: false, origin: 'mine', checks: null },
-          { ...samplePull, key: '85', title: 'Closed PR', state: 'closed', draft: false, origin: 'other', checks: { headRevision: 'def', availability: { available: false, reasonCode: 'UNAVAILABLE' }, passed: null, total: null } },
+          { ...samplePull, state: 'active', draft: false, origin: 'factory', author: null, session: null },
+          { ...samplePull, key: '86', title: 'Merged PR', state: 'merged', draft: false, origin: 'mine' },
+          { ...samplePull, key: '85', title: 'Closed PR', state: 'closed', draft: false, origin: 'other' },
         ],
       });
     }
@@ -325,13 +320,13 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
   await page.getByRole('button', { name: /Draft/ }).click();
   await page.getByRole('button', { name: /Mine/ }).click();
   await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
-  await expect.element(page.getByText('No individual check runs reported.')).toBeVisible();
+  expect(target.querySelector('.detail-meta')?.textContent).toContain('Author: Unknown');
   await page.getByPlaceholder('Filter by #number, title, branch, or repository…').fill('');
   await page.getByRole('button', { name: 'Merged PR' }).click();
   await page.getByRole('button', { name: 'Active', exact: true }).click();
   await unmount(instance);
 
-  // Pull requests checks fetch failure + unchecked repo + partial multi-repo sync
+  // Pull requests details + unchecked repo + partial multi-repo sync
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') {
       return Response.json({
@@ -345,14 +340,13 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/c1/sync') && init?.method === 'POST') return Response.json({ operationId: 'op-1' }, { status: 202 });
     if (url.includes('/c2/sync') && init?.method === 'POST') return new Response(null, { status: 503 });
-    if (url.includes('/checks?')) return new Response(null, { status: 503 });
     if (url.includes('/c1/pull-requests?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
     return new Response(null, { status: 503 });
   }));
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
   await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
-  await expect.element(page.getByText('Detailed check runs are unavailable for this head revision.')).toBeVisible();
+  expect(target.querySelector('.detail-meta')?.textContent).toContain('Author: Alice');
   await page.getByRole('button', { name: 'Sync', exact: true }).click();
   await expect.element(page.getByText('Sync requested for 1 of 2 repositories.')).toBeVisible();
   await unmount(instance);
@@ -1127,39 +1121,46 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
   }
 });
 
-it('aggregates pull requests across repositories, filters, and expands individual checks in place', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+it('opens the newest associated run and keeps unmatched pull requests disabled', async () => {
+  const fetchMock = vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: connections });
-    if (url.includes('/checks?')) {
-      return Response.json({
-        headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4,
-        items: {
-          items: [
-            { id: 'ck1', name: 'unit-tests', state: 'passed', url: 'https://github.com/contoso/catalog-api/runs/1' },
-            { id: 'ck2', name: 'contract-tests', state: 'failed', url: null },
-            { id: 'ck3', name: 'lint-check', state: 'unknown', url: null },
-          ],
-          nextCursor: null,
-        },
-      });
-    }
+    if (url === '/api/runs?range=10y') return Response.json({ runs: [
+      { runId: 'old', connectionId: 'c1', pull: { number: 84, url: samplePull.url }, state: 'working', createdAt: '2026-12-01', updatedAt: '2026-12-01' },
+      { runId: 'new/run', connectionId: 'c1', pull: { number: 84, url: `${samplePull.url}/files` }, state: 'completed', createdAt: '2026-12-02', updatedAt: '2026-12-02' },
+      { runId: 'other', connectionId: 'c1', pull: { number: 86, url: 'https://github.com/contoso/catalog-api/pull/86' }, state: 'working', createdAt: '2026-12-03', updatedAt: '2026-12-03' },
+    ] });
     if (url.includes('/pull-requests?state=')) {
-      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [
+        samplePull,
+        { ...samplePull, key: '85', title: 'Manual PR', url: 'https://github.com/contoso/catalog-api/pull/85', origin: 'mine' },
+        { ...samplePull, key: '86', title: 'Active run PR', url: 'https://github.com/contoso/catalog-api/pull/86' },
+      ], nextCursor: null });
     }
     return new Response(null, { status: 404 });
-  }));
+  });
+  vi.stubGlobal('fetch', fetchMock);
 
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
-  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
-  await expect.element(page.getByText('3/4 passed')).toBeVisible();
-
-  await page.getByRole('button', { name: /Failing checks/ }).click();
-  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
-
-  // Expand checks in place
+  const link = page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#84' });
+  await expect.element(link).toHaveAttribute('href', '/runs/new%2Frun');
+  await expect.element(page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#86' })).toHaveAttribute('href', '/runs/other');
+  const disabled = page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#85' });
+  await expect.element(disabled).toBeDisabled();
+  await expect.element(disabled).toHaveAttribute('title', 'No Software Factory run is associated with this pull request');
+  expect(target.querySelector('th')?.textContent).toBe('PR');
+  expect(target.textContent).not.toContain('Failing checks');
+  expect([...target.querySelectorAll('th')].map((heading) => heading.textContent)).not.toContain('Checks');
+  const anchor = link.element() as HTMLAnchorElement;
+  const clicked = vi.fn((event: Event) => event.preventDefault());
+  anchor.addEventListener('click', clicked);
+  anchor.focus();
+  await userEvent.keyboard('{Enter}');
+  expect(clicked).toHaveBeenCalledOnce();
+  expect(anchor.matches(':focus-visible')).toBe(true);
   await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
-  await expect.element(page.getByText('unit-tests')).toBeVisible();
-  await expect.element(page.getByText('contract-tests')).toBeVisible();
+  expect(target.querySelector('.detail-meta')?.textContent).toContain('Author: Alice');
+  await expect.element(page.getByRole('link', { name: 'Open Copilot session' })).toBeVisible();
+  expect(fetchMock.mock.calls.some(([url]) => url.includes('/checks'))).toBe(false);
 });
 
 it('shows signed-out panels cleanly for both Issues and Pull requests', async () => {
@@ -1334,15 +1335,14 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
   await unmount(instance);
 
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
-  await expect.element(page.getByText('Sign in to track pull requests and checks')).toBeVisible();
+  await expect.element(page.getByText('Sign in to track pull requests')).toBeVisible();
 });
 
-it('filters failing checks, collapses PR details, shows syncing and multi-unsynced banners, and checks coverage on PullRequestsPage', async () => {
+it('collapses PR details, shows syncing and multi-unsynced banners, and checks coverage on PullRequestsPage', async () => {
   const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' };
   const uncheckedConn = { ...connections[0]!, id: 'c3', repoId: 'r3', name: 'contoso/hidden', access: 'unchecked' };
   const passingPull = {
     ...samplePull, key: '85', title: 'Passing PR',
-    checks: { headRevision: 'def5678', availability: { available: true }, passed: 4, total: 4 },
   };
   let phase: 'list' | 'syncing' | 'unsynced' = 'list';
   const currentPhase = (): 'list' | 'syncing' | 'unsynced' => phase;
@@ -1358,12 +1358,6 @@ it('filters failing checks, collapses PR details, shows syncing and multi-unsync
     }
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/sync') && init?.method === 'POST') return pendingSync.promise;
-    if (url.includes('/checks?')) {
-      return Response.json({
-        headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4,
-        items: { items: [], nextCursor: null },
-      });
-    }
     if (url.includes('/pull-requests?')) {
       if (currentPhase() === 'syncing') return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
       if (currentPhase() === 'unsynced') return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
@@ -1374,9 +1368,6 @@ it('filters failing checks, collapses PR details, shows syncing and multi-unsync
 
   instance = mount(PullRequestsPage, { target, context: shellContext({ checkAccess }) });
   await expect.element(page.getByText('Passing PR')).toBeVisible();
-  await page.getByRole('button', { name: /Failing checks/ }).click();
-  await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
-  expect(target.textContent).not.toContain('Passing PR');
 
   // Expand then collapse the PR detail row
   const toggle = page.getByRole('button', { name: 'Implement cursor pagination' });
@@ -1402,20 +1393,10 @@ it('filters failing checks, collapses PR details, shows syncing and multi-unsync
   await vi.waitFor(() => expect(page.getByRole('button', { name: 'Sync', exact: true }).element()).not.toBeDisabled());
   await unmount(instance);
 
-  // Syncing banner and auto-poll on PullRequestsPage for syncing and failed repos, plus stale check reads
-  const pr2 = { ...samplePull, key: '86', title: 'Second PR', checks: { headRevision: 'xyz9999', availability: { available: true }, passed: 1, total: 2 } };
-  const checks1Ok = Promise.withResolvers<Response>();
-  const checks1Err = Promise.withResolvers<Response>();
-  let checks1Calls = 0;
+  // Switching expanded PR details
+  const pr2 = { ...samplePull, key: '86', title: 'Second PR' };
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
-    if (url.includes('/pull-requests/84/checks')) {
-      checks1Calls += 1;
-      return checks1Calls === 1 ? checks1Ok.promise : checks1Err.promise;
-    }
-    if (url.includes('/pull-requests/86/checks')) {
-      return Response.json({ headRevision: 'xyz9999', availability: { available: true }, passed: 1, total: 2, items: { items: [], nextCursor: null } });
-    }
     if (url.includes('/pull-requests?')) {
       return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull, pr2], nextCursor: null });
     }
@@ -1424,14 +1405,8 @@ it('filters failing checks, collapses PR details, shows syncing and multi-unsync
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
   await page.getByRole('button', { name: 'Second PR' }).click();
-  await expect.element(page.getByText('No individual check runs reported.')).toBeVisible();
-  checks1Ok.resolve(Response.json({ headRevision: 'abc1234', availability: { available: true }, passed: 3, total: 4, items: { items: [], nextCursor: null } }));
-  await checks1Ok.promise;
-  // Repeat with stale rejection
-  await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
-  await page.getByRole('button', { name: 'Second PR' }).click();
-  checks1Err.reject(new Error('network fail'));
-  await checks1Err.promise.catch(() => {});
+  await expect.element(page.getByRole('button', { name: 'Implement cursor pagination' })).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(page.getByRole('button', { name: 'Second PR' })).toHaveAttribute('aria-expanded', 'true');
   await unmount(instance);
 
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });

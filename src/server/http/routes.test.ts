@@ -65,10 +65,6 @@ function fixtures() {
       comments: { items: [], nextCursor: null },
     })),
     pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),
-    checks: vi.fn(() => ({
-      headRevision: 'head-1', availability: { available: false as const, reasonCode: 'UNVERIFIED' },
-      passed: null, total: null, items: null,
-    })),
   };
   const tasks = {
     start: vi.fn(() => ({ taskId: 'task_fixture', state: 'queued' as const })),
@@ -149,7 +145,7 @@ it('registers authenticated browser reads and strictly validates paging', async 
   const app = await server(f);
   for (const url of [
     '/api/me', '/api/copilot/accounts', '/api/connections', '/api/connections/c/issues?state=open',
-    '/api/connections/c/pull-requests?state=active', '/api/connections/c/pull-requests/p/checks?headRevision=head-1',
+    '/api/connections/c/pull-requests?state=active',
     '/api/connections/c/tasks?state=active', '/api/unlinked-sessions', '/api/tasks/t/activity', '/api/statistics',
     '/api/connections/c/issues/42', '/api/connections/c/task-options?copilotAccountId=explicit-one', '/api/operations/remove-one',
   ]) {
@@ -163,6 +159,14 @@ it('registers authenticated browser reads and strictly validates paging', async 
     expect(bad.json().code).toBe('INVALID_REQUEST');
   }
   expect(f.repositories.issues).toHaveBeenCalledTimes(1);
+});
+
+it('does not expose the retired repository pull-request checks endpoint', async () => {
+  const app = await server(fixtures());
+  const response = await app.inject({
+    url: '/api/connections/c/pull-requests/p/checks?headRevision=head-1', headers: { cookie },
+  });
+  expect(response.statusCode).toBe(404);
 });
 
 it('keeps authorization purpose-specific and cookies opaque', async () => {

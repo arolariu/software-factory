@@ -2,7 +2,7 @@ import { ApiFailure } from '../http/problems.js';
 import { record } from '../provider-http.js';
 import {
   createProviderClient, disabled, encoded, id, invalid, list, maxPages, numeric, optionalText, person, pullOrigin, text,
-  unloadedChecks, type RecordValue,
+  type RecordValue,
 } from './client.js';
 import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
 
@@ -54,13 +54,12 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
     if (state !== 'active' && state !== 'completed' && state !== 'abandoned') throw invalid();
     const author = person(data['createdBy']);
     const key = id(data['pullRequestId']);
-    const source = data['lastMergeSourceCommit'] && record(data['lastMergeSourceCommit'])['commitId'];
     return {
       key, title: text(data['title']), url: `${site}/pullrequest/${key}`,
       sourceBranch: text(data['sourceRefName']), targetBranch: text(data['targetRefName']),
       state: state === 'active' ? 'active' : state === 'completed' ? 'merged' : 'closed',
       draft: data['isDraft'] === true, author, origin: pullOrigin(author, connection.subject),
-      checks: unloadedChecks(source), session: null,
+      session: null,
     };
   }
 
@@ -112,13 +111,6 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
           nextCursor: optionalText(comments['continuationToken']) || null,
         },
       };
-    },
-    async checks(key, revision) {
-      numeric(key);
-      const item = record((await client.get(`${git}/pullrequests/${key}?${version}`)).data);
-      const head = text(record(item['lastMergeSourceCommit'])['commitId']);
-      if (head !== revision) throw new ApiFailure('PR_REVISION_CHANGED');
-      return { headRevision: head, availability: disabled, passed: null, total: null, items: null };
     },
   };
 }

@@ -81,7 +81,7 @@ it('normalizes active, closed and merged pull requests and distinguishes authors
   expect(pulls.map(({ state, origin }) => [state, origin])).toEqual([
     ['active', 'mine'], ['merged', 'other'], ['closed', 'unknown'],
   ]);
-  expect(pulls[0]?.checks).toMatchObject({ headRevision: 'head-1', total: null });
+  expect(pulls[0]).not.toHaveProperty('checks');
   expect(fetcher.mock.calls[0]?.[0]).toContain('https://api.github.com/');
   await expect(adapter([new Response('', { status: 404 })]).client.pullRequests())
     .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
@@ -161,12 +161,12 @@ it('maps every Azure pull request status and tolerates a missing merge commit', 
   expect(pulls.map(({ state, draft, origin }) => [state, draft, origin])).toEqual([
     ['active', true, 'other'], ['closed', false, 'unknown'], ['merged', false, 'other'],
   ]);
-  expect(pulls.map(({ checks }) => checks?.headRevision ?? null)).toEqual(['c1', null, null]);
+  expect(pulls.every((pull) => !('checks' in pull))).toBe(true);
   await expect(adapter([Response.json({ value: [{ ...base, pullRequestId: 4, status: 'all' }] })], ado).client.pullRequests())
     .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
-it('handles empty Azure Boards results, unknown state names, first comment pages and stale pull request heads', async () => {
+it('handles empty Azure Boards results, unknown state names and first comment pages', async () => {
   expect(await adapter([Response.json({ workItems: [] })], ado).client.issues()).toEqual([]);
   await expect(adapter([
     Response.json(workItem), Response.json({ value: [{ name: 'Other', category: 'Proposed' }] }),
@@ -178,86 +178,6 @@ it('handles empty Azure Boards results, unknown state names, first comment pages
   ], ado);
   expect((await client.issue('221', 10, null)).comments).toEqual({ items: [], nextCursor: null });
   expect(fetcher.mock.calls[2]?.[0]).not.toContain('continuationToken');
-  await expect(adapter([Response.json({ lastMergeSourceCommit: { commitId: 'new' } })], ado).client.checks('12', 'old'))
-    .rejects.toMatchObject({ code: 'PR_REVISION_CHANGED' });
-});
-
-it('invalidates a changed head and merges check runs with the latest status in each context', async () => {
-  const head = Response.json({ head: { sha: 'head-2' } });
-  await expect(adapter([head]).client.checks('12', 'head-1')).rejects.toMatchObject({ code: 'PR_REVISION_CHANGED' });
-  const { client } = adapter([
-    Response.json({ head: { sha: 'head-2' } }),
-    Response.json({ check_runs: [
-      { id: 1, name: 'Passed', status: 'completed', conclusion: 'success', html_url: 'https://github.com/summary' },
-      { id: 2, name: 'Failed', status: 'completed', conclusion: 'failure' },
-      { id: 3, name: 'Queued', status: 'queued' },
-      { id: 4, name: 'Skipped', status: 'completed', conclusion: 'skipped' },
-    ] }),
-    Response.json([
-      { id: 1, context: 'lint', state: 'success' },
-      { id: 2, context: 'lint', state: 'failure' },
-      { id: 3, context: 'build', state: 'failure' },
-      { id: 4, context: 'deploy', state: 'pending' },
-      { id: 5, context: 'unknown', state: 'unrecognized' },
-    ]),
-  ]);
-  const result = await client.checks('12', 'head-2');
-  expect(result).toMatchObject({ headRevision: 'head-2', passed: 2, total: 8 });
-  expect(result.items?.items.map(({ state }) => state)).toEqual([
-    'passed', 'failed', 'pending', 'not_run', 'passed', 'failed', 'pending', 'unknown',
-  ]);
-});
-
-it('reports unsupported or unauthorized CI sources as unavailable, never as zero', async () => {
-  const missing = adapter([
-    Response.json({ head: { sha: 'h' } }), new Response('', { status: 403 }), Response.json([]),
-  ]);
-  expect(await missing.client.checks('12', 'h')).toMatchObject({
-    availability: { available: false, reasonCode: 'CHECKS_NOT_PERMITTED' }, total: null, items: null,
-  });
-  const denied = adapter([
-    Response.json({ head: { sha: 'h' } }), new Response('', { status: 403 }), new Response('', { status: 401 }),
-  ]);
-  await expect(denied.client.checks('12', 'h')).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
-  await expect(adapter([
-    Response.json({ head: { sha: 'h' } }), Response.json({ check_runs: [] }), new Response('', { status: 404 }),
-  ]).client.checks('12', 'h')).resolves.toMatchObject({ total: null });
-  const supported = adapter([
-    Response.json({ lastMergeSourceCommit: { commitId: 'h' } }),
-  ], ado);
-  expect(await supported.client.checks('12', 'h')).toMatchObject({ total: null, items: null });
-  await expect(adapter([
-    Response.json({ head: { sha: 'h' } }), new Response('', { status: 500 }), Response.json([]),
-  ]).client.checks('12', 'h')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
-});
-
-it('reports an incomplete CI scan separately from missing permissions', async () => {
-  const { client } = adapter([
-    Response.json({ head: { sha: 'h' } }),
-    Response.json({ check_runs: [] }, next),
-    Response.json([]),
-    ...Array.from({ length: 19 }, () => Response.json({ check_runs: [] }, next)),
-  ]);
-  expect(await client.checks('12', 'h')).toMatchObject({
-    availability: { available: false, reasonCode: 'CHECKS_INCOMPLETE' }, total: null, items: null,
-  });
-});
-
-it('propagates confirmed CI credential denial before the sibling scan finishes', async () => {
-  const { client, fetcher } = adapter([
-    Response.json({ head: { sha: 'h' } }), new Response('', { status: 401 }),
-  ]);
-  const slow = Promise.withResolvers<Response>();
-  fetcher.mockImplementationOnce(() => slow.promise);
-  const result = client.checks('12', 'h');
-  const observed = vi.fn();
-  const rejected = result.catch((error: unknown) => { observed(error); });
-  try {
-    await vi.waitFor(() => expect(observed).toHaveBeenCalledWith(expect.objectContaining({ code: 'ACCESS_DENIED' })), { timeout: 500 });
-  } finally {
-    slow.resolve(Response.json([]));
-    await rejected;
-  }
 });
 
 it('paginates full 100-item Azure Boards pages and handles a null target project', async () => {

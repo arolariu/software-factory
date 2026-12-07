@@ -105,7 +105,7 @@ it('resolves pull requests to the newest same-connection run by URL, number, and
     createdAt: '2026-12-05T10:00:00.000Z',
   });
 
-  expect(resolvePullRequestRun('c1', pull, [older, newerUrl, newestByNumber, otherConnection])?.runId).toBe('run-new-url');
+  expect(resolvePullRequestRun('c1', pull, [older, newerUrl, newestByNumber, otherConnection])?.runId).toBe('run-new-number');
   expect(resolvePullRequestRun('c1', pull, [older])?.runId).toBe('run-old');
   expect(resolvePullRequestRun('c1', { ...pull, url: 'https://github.com/org/catalog-api/pull/85' }, [older, newestByNumber])?.runId)
     .toBe('run-new-number');

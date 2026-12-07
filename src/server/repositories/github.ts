@@ -1,53 +1,14 @@
-import type { ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
-import { publicHttpsUrl, record } from '../provider-http.js';
+import { record } from '../provider-http.js';
 import {
   account, createProviderClient, disabled, encoded, id, invalid, list, numeric, optionalText, person, pullOrigin, text,
-  unloadedChecks, type RecordValue,
+  type RecordValue,
 } from './client.js';
-import type { CheckRow, IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
-
-const ciForbidden = { available: false, reasonCode: 'CHECKS_NOT_PERMITTED' } as const;
-const failedConclusions = ['failure', 'cancelled', 'timed_out', 'action_required'];
+import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
 
 function listFailure(error: unknown): never {
   if (error instanceof ApiFailure && error.code === 'NOT_FOUND') throw new ApiFailure('ACCESS_DENIED');
   throw error;
-}
-
-async function checkSource<T>(pending: Promise<T>) {
-  try {
-    return { status: 'fulfilled', value: await pending } as const;
-  } catch (error) {
-    if (error instanceof ApiFailure && error.code === 'ACCESS_DENIED') throw error;
-    return { status: 'rejected', reason: error } as const;
-  }
-}
-
-function runState(run: RecordValue): CheckRow['state'] {
-  if (run['status'] !== 'completed') return 'pending';
-  if (run['conclusion'] === 'success') return 'passed';
-  return failedConclusions.includes(String(run['conclusion'])) ? 'failed' : 'not_run';
-}
-
-function statusState(state: unknown): CheckRow['state'] {
-  if (state === 'success') return 'passed';
-  if (state === 'failure' || state === 'error') return 'failed';
-  return state === 'pending' ? 'pending' : 'unknown';
-}
-
-function checkRows(runs: RecordValue[], statuses: RecordValue[]): CheckRow[] {
-  const rows: CheckRow[] = runs.map((run) => ({
-    id: `run:${id(run['id'])}`, name: text(run['name']), url: publicHttpsUrl(run['html_url']), state: runState(run),
-  }));
-  const seen = new Set<string>();
-  for (const entry of statuses) {
-    const name = text(entry['context']);
-    if (seen.has(name)) continue;
-    seen.add(name);
-    rows.push({ id: `status:${id(entry['id'])}`, name, url: publicHttpsUrl(entry['target_url']), state: statusState(entry['state']) });
-  }
-  return rows;
 }
 
 export function createGitHubProvider(connection: RepositoryAccess, token: string, fetcher: typeof fetch): RepositoryProvider {
@@ -57,8 +18,8 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
   const git = `/repositories/${encoded(connection.repositoryId)}`;
   const client = createProviderClient(origin, token, fetcher);
 
-  const paged = (path: string, read = list, optionalCi = false) => client.pages(
-    (page) => `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, read, (_length, next) => next, optionalCi,
+  const paged = (path: string) => client.pages(
+    (page) => `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, list, (_length, next) => next,
   );
 
   function issueRow(data: RecordValue): IssueRow {
@@ -82,7 +43,7 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       sourceBranch: text(head['ref']), targetBranch: text(record(data['base'])['ref']),
       state: state === 'open' ? 'active' : data['merged_at'] ? 'merged' : 'closed',
       draft: data['draft'] === true, author, origin: pullOrigin(author, connection.subject),
-      checks: unloadedChecks(head['sha']), session: null,
+      session: null,
     };
   }
 
@@ -110,32 +71,6 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
           nextCursor: comments.next ? String(Number(cursor ?? '1') + 1) : null,
         },
       };
-    },
-    async checks(key, revision) {
-      numeric(key);
-      const item = record((await client.get(`${git}/pulls/${key}`)).data);
-      const head = text(record(item['head'])['sha']);
-      if (head !== revision) throw new ApiFailure('PR_REVISION_CHANGED');
-      const withheld = (availability: Extract<ApiDto<'checks'>['availability'], { available: false }>): ApiDto<'checks'> =>
-        ({ headRevision: head, availability, passed: null, total: null, items: null });
-      try {
-        const commit = `${git}/commits/${encoded(head)}`;
-        const [runPage, statusPage] = await Promise.all([
-          checkSource(paged(`${commit}/check-runs`, (data) => list(record(data)['check_runs']), true)),
-          checkSource(paged(`${commit}/statuses`, list, true)),
-        ]);
-        if (runPage.status === 'rejected') throw runPage.reason;
-        if (statusPage.status === 'rejected') throw statusPage.reason;
-        const details = checkRows(runPage.value, statusPage.value);
-        return { headRevision: head, availability: { available: true }, passed: details.filter((row) => row.state === 'passed').length,
-          total: details.length, items: { items: details, nextCursor: null } };
-      } catch (error) {
-        if (error instanceof ApiFailure && error.code === 'ACCESS_UNVERIFIED') {
-          return withheld({ available: false, reasonCode: 'CHECKS_INCOMPLETE' });
-        }
-        if (error instanceof ApiFailure && ['CAPABILITY_UNAVAILABLE', 'NOT_FOUND'].includes(error.code)) return withheld(ciForbidden);
-        throw error;
-      }
     },
   };
 }

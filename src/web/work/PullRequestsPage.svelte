@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { readPortal, requestVersion } from '../portal-read.js';
-  import { readRunsOverview, type ControlRoomRun } from '../runs/control-room-client.js';
+  import { readRunsOverview, resolvePullRequestRun, type ControlRoomRun } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import Coverage from '../shell/Coverage.svelte';
   import { useShell } from '../shell/context.js';
@@ -29,22 +29,13 @@
 
   const shell = useShell();
   const uid = $props.id();
-  const checksReads = requestVersion();
   const runReads = requestVersion();
   const origins: Record<PullRow['origin'], string> = { factory: 'Factory', mine: 'Mine', other: 'Others', unknown: 'Unknown' };
-  const checkChips: Record<string, Status> = {
-    passed: { family: 'ready', label: 'Passed' },
-    failed: { family: 'failed', label: 'Failed' },
-    pending: { family: 'working', label: 'Pending' },
-    not_run: { family: 'waiting', label: 'Not run' },
-  };
-  const checkRunChip = (state: string): Status => checkChips[state] ?? { family: 'unknown', label: 'Unknown' };
 
   let stateFilter = $state<'active' | 'closed'>('active');
   let query = $state('');
   let originFilter = $state<'all' | 'factory' | 'mine'>('all');
   let draftOnly = $state(false);
-  let failingOnly = $state(false);
   let syncing = $state(false);
   let syncNote = $state('');
   let loadingMore = $state(false);
@@ -54,8 +45,6 @@
   let runsRead: Promise<void> | null = null;
 
   let expandedKey = $state<string | null>(null);
-  let checksDetail = $state<ApiDto<'checks'> | null>(null);
-  let checksLoading = $state(false);
 
   function loadRuns(signal: AbortSignal) {
     if (runsRead !== null) return;
@@ -94,7 +83,7 @@
       watchScope: true,
       pollMs: 4_000,
       pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
-      onBeforeLoad: () => { expandedKey = null; checksDetail = null; },
+      onBeforeLoad: () => { expandedKey = null; },
     },
   );
 
@@ -117,17 +106,11 @@
     }
   }
 
-  function hasFailing(pull: PullRow): boolean {
-    const c = pull.checks;
-    return Boolean(c && c.availability.available && c.total !== null && c.passed !== null && c.total > 0 && c.passed < c.total);
-  }
-
   function filterRows(rows: readonly ScopedPull[]): ScopedPull[] {
     const q = query.trim().toLowerCase();
     return rows.filter(({ connection, item: pull }) => {
       if (originFilter !== 'all' && pull.origin !== originFilter) return false;
       if (draftOnly && !pull.draft) return false;
-      if (failingOnly && !hasFailing(pull)) return false;
       if (q && !`#${pull.key} ${pull.title} ${pull.sourceBranch} ${pull.targetBranch} ${connection.name}`.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -139,30 +122,9 @@
     return pull.draft ? { family: 'waiting', label: 'Draft' } : { family: 'ready', label: 'Ready for review' };
   }
 
-  async function togglePull(entry: ScopedPull) {
+  function togglePull(entry: ScopedPull) {
     const id = rowId(entry.connection.id, entry.item.key);
-    if (expandedKey === id) {
-      expandedKey = null;
-      checksDetail = null;
-      return;
-    }
-    expandedKey = id;
-    checksDetail = null;
-    const head = entry.item.checks?.headRevision;
-    if (!head) return;
-    checksLoading = true;
-    const ticket = checksReads.next();
-    try {
-      const loaded = await readPortal<ApiDto<'checks'>>(
-        `/api/connections/${encodeURIComponent(entry.connection.id)}/pull-requests/${encodeURIComponent(entry.item.key)}/checks?headRevision=${encodeURIComponent(head)}`,
-        loader.signal,
-      );
-      if (checksReads.current(ticket)) checksDetail = loaded;
-    } catch {
-      if (checksReads.current(ticket)) checksDetail = null;
-    } finally {
-      if (checksReads.current(ticket)) checksLoading = false;
-    }
+    expandedKey = expandedKey === id ? null : id;
   }
 
   async function syncScope() {
@@ -205,8 +167,8 @@
 
   {#if loader.signedOut}
     <SignedOutPanel
-      heading="Sign in to track pull requests and checks"
-      detail="Sign in with GitHub in Settings to inspect pull requests, CI check results, and factory provenance across repositories."
+      heading="Sign in to track pull requests"
+      detail="Sign in with GitHub in Settings to inspect pull requests and factory provenance across repositories."
     />
   {:else if loader.errorText && !loader.data}
     <div class="sheet state-panel">
@@ -219,7 +181,7 @@
   {:else if loader.data.connections.length === 0}
     <div class="sheet state-panel">
       <p class="state-heading">No repositories connected</p>
-      <p class="muted">Connect a repository in Settings to inspect its pull requests and check statuses.</p>
+      <p class="muted">Connect a repository in Settings to inspect its pull requests and runs.</p>
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
   {:else}
@@ -275,9 +237,6 @@
         <button type="button" class="facet" aria-pressed={draftOnly} onclick={() => { draftOnly = !draftOnly; }}>
           Draft <span data-numeric>{rows.filter((r) => r.item.draft).length}</span>
         </button>
-        <button type="button" class="facet" aria-pressed={failingOnly} onclick={() => { failingOnly = !failingOnly; }}>
-          Failing checks <span data-numeric>{rows.filter((r) => hasFailing(r.item)).length}</span>
-        </button>
       </div>
       <span class="muted count-meta" data-numeric>{plural(filtered.length, 'PR', 'PRs')}</span>
     </div>
@@ -285,7 +244,7 @@
     {#if filtered.length === 0}
       <div class="sheet state-panel">
         <p class="state-heading">{`No ${stateFilter} pull requests match`}</p>
-        <p class="muted">{query || originFilter !== 'all' || draftOnly || failingOnly ? 'Adjust or clear the filters to see more pull requests.' : `No ${stateFilter} pull requests found in the synced snapshots.`}</p>
+        <p class="muted">{query || originFilter !== 'all' || draftOnly ? 'Adjust or clear the filters to see more pull requests.' : `No ${stateFilter} pull requests found in the synced snapshots.`}</p>
       </div>
     {:else}
       <section class="sheet" aria-label="Pull requests list">
@@ -299,7 +258,7 @@
                 {#if shell.scope === null}<th scope="col">Repository</th>{/if}
                 <th scope="col">Origin</th>
                 <th scope="col">State</th>
-                <th scope="col">Checks</th>
+                <th scope="col">Run</th>
                 <th scope="col">Link</th>
               </tr>
             </thead>
@@ -308,11 +267,12 @@
                 {@const pull = entry.item}
                 {@const key = rowId(entry.connection.id, pull.key)}
                 {@const isOpen = expandedKey === key}
-                {@const checks = pull.checks}
+                {@const run = resolvePullRequestRun(entry.connection.id, pull, runs)}
+                {@const runLabel = `Open run for PR ${entry.connection.name}#${pull.key}`}
                 <tr class:open-row={isOpen}>
                   <td class="mono">{`#${pull.key}`}</td>
                   <td class="title-cell">
-                    <button type="button" class="row-toggle" aria-expanded={isOpen} onclick={() => void togglePull(entry)}>
+                    <button type="button" class="row-toggle" aria-expanded={isOpen} onclick={() => togglePull(entry)}>
                       {pull.title}
                     </button>
                     <div class="branch-line mono muted">{`${pull.sourceBranch} → ${pull.targetBranch}`}</div>
@@ -320,11 +280,11 @@
                   {#if shell.scope === null}<td class="muted repo-cell">{entry.connection.name}</td>{/if}
                   <td><span class="chip">{origins[pull.origin]}</span></td>
                   <td><StatusChip status={prChip(pull)} /></td>
-                  <td class:failed-text={hasFailing(pull)}>
-                    {#if checks?.availability.available}
-                      {`${checks.passed}/${checks.total} passed`}
+                  <td>
+                    {#if run}
+                      <a class="control-link" href={`/runs/${encodeURIComponent(run.runId)}`} aria-label={runLabel} title="Open Software Factory run">Open run</a>
                     {:else}
-                      <span class="muted">—</span>
+                      <button type="button" class="run-unavailable" disabled aria-label={runLabel} title="No Software Factory run is associated with this pull request">Open run</button>
                     {/if}
                   </td>
                   <td>
@@ -345,31 +305,6 @@
                             <a href={pull.session.url} target="_blank" rel="noreferrer">Open Copilot session</a>
                           {/if}
                         </div>
-                        {#if checksLoading}
-                          <p class="muted">Loading check runs…</p>
-                        {:else if checksDetail?.availability.available && checksDetail.items}
-                          <div class="checks-block">
-                            <strong>{`Checks on ${checksDetail.headRevision.slice(0, 7)} (${checksDetail.passed}/${checksDetail.total} passed)`}</strong>
-                            {#if checksDetail.items.items.length === 0}
-                              <p class="muted">No individual check runs reported.</p>
-                            {:else}
-                              <ul class="checks-list">
-                                {#each checksDetail.items.items as run (run.id)}
-                                  <li>
-                                    <StatusChip status={checkRunChip(run.state)} />
-                                    {#if run.url}
-                                      <a href={run.url} target="_blank" rel="noreferrer">{run.name}</a>
-                                    {:else}
-                                      <span>{run.name}</span>
-                                    {/if}
-                                  </li>
-                                {/each}
-                              </ul>
-                            {/if}
-                          </div>
-                        {:else}
-                          <p class="muted">Detailed check runs are unavailable for this head revision.</p>
-                        {/if}
                       </div>
                     </td>
                   </tr>
@@ -415,9 +350,6 @@
   .row-toggle:hover { background: transparent; color: var(--link); text-decoration: underline; }
   .branch-line { margin-block-start: 2px; }
   .repo-cell { max-inline-size: 160px; overflow: hidden; text-overflow: ellipsis; }
-  .failed-text { color: var(--red-ink); font-weight: 600; }
   .ext-icon { inline-size: 13px; block-size: 13px; }
-  .checks-block { display: grid; gap: var(--space-2); }
-  .checks-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-  .checks-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .run-unavailable { border: 0; padding: 0; background: transparent; color: var(--muted); font: inherit; }
 </style>

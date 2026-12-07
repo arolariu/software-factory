@@ -30,9 +30,16 @@ it('preserves nullable titles and distinguishes inaccessible data from known emp
   expect(Value.Check(s.issues, { freshness: 'unavailable', items: [], nextCursor: null, fetchedAt: null })).toBe(false);
   expect(Value.Check(s.issues, { freshness: 'unavailable', items: null, nextCursor: null, fetchedAt: null })).toBe(true);
   expect(Value.Check(s.issues, { freshness: 'syncing', items: null, nextCursor: null, fetchedAt: null })).toBe(true);
-  const unavailable = { headRevision: 'rev', availability: { available: false, reasonCode: 'UNVERIFIED' } };
-  expect(Value.Check(s.checks, { ...unavailable, passed: 0, total: 0, items: null })).toBe(false);
-  expect(Value.Check(s.checks, { ...unavailable, passed: null, total: null, items: null })).toBe(true);
+});
+
+it('does not include checks in repository pull-request snapshots', () => {
+  const pull = {
+    key: '1', title: 'Pull', url: 'https://github.com/org/repo/pull/1', sourceBranch: 'topic', targetBranch: 'main',
+    state: 'active', draft: false, author: null, origin: 'unknown', session: null,
+  };
+  const snapshot = { freshness: 'current', items: [pull], nextCursor: null, fetchedAt: '2026-11-27T00:00:00Z' };
+  expect(Value.Check(s.pullRequests, snapshot)).toBe(true);
+  expect(Value.Check(s.pullRequests, { ...snapshot, items: [{ ...pull, checks: null }] })).toBe(false);
 });
 
 it('validates the Copilot AI-credit balance without confusing request quota or deriving usage', () => {
