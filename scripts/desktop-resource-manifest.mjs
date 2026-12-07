@@ -3334,7 +3334,7 @@ function parseDmgTrailer(file) {
   if (version !== 4 || headerSize !== 512) {
     fail('DMG UDIF trailer metadata is invalid');
   }
-  if (segmentNumber !== 0 || segmentCount !== 1) {
+  if (![0, 1].includes(segmentNumber) || segmentCount !== 1) {
     fail('DMG must contain exactly one first UDIF segment');
   }
   if (
@@ -3797,16 +3797,29 @@ async function materializeCargoSource(output, item, cacheRoot) {
   if (cached) {
     bytes = readFileSync(cached);
   } else {
-    let response;
+    let lastError = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      response = await fetch(url, { signal: AbortSignal.timeout(90_000) });
-      if (response.ok) {
-        bytes = Buffer.from(await response.arrayBuffer());
-        break;
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(90_000) });
+        if (response.ok) {
+          bytes = Buffer.from(await response.arrayBuffer());
+          break;
+        }
+        lastError = new Error(`HTTP ${response.status}`);
+      } catch (error) {
+        lastError = error;
+      }
+      if (attempt < 2) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 250 * (attempt + 1));
+        });
       }
     }
-    if (!response?.ok || !bytes) {
-      fail(`Cannot download locked Cargo package ${item.name} ${item.version}`);
+    if (!bytes) {
+      fail(
+        `Cannot download locked Cargo package ${item.name} ${item.version}`
+        + (lastError ? `: ${lastError.message}` : ''),
+      );
     }
   }
   if (createHash('sha256').update(bytes).digest('hex') !== item.checksum) {

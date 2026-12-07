@@ -994,7 +994,7 @@ const trailer = dmg.length - 512;
 dmg.write('koly', trailer, 'ascii');
 dmg.writeUInt32BE(4, trailer + 4);
 dmg.writeUInt32BE(512, trailer + 8);
-dmg.writeUInt32BE(0, trailer + 56);
+dmg.writeUInt32BE(1, trailer + 56);
 dmg.writeUInt32BE(1, trailer + 60);
 dmg.fill(0xa5, trailer + 64, trailer + 80);
 dmg.fill(0xa5, trailer + 232, trailer + 352);
@@ -1201,6 +1201,31 @@ cmp \
   "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3/Cargo.toml" \
   "$scratch/cargo-vendor/example-crate-1.2.3/Cargo.toml" ||
   fail 'Cargo vendor cache was not copied exactly'
+cat > "$scratch/fetch-retry.mjs" <<'EOF'
+import { readFileSync, writeFileSync } from 'node:fs';
+let attempts = 0;
+globalThis.fetch = async () => {
+  attempts += 1;
+  writeFileSync(process.env.DESKTOP_TEST_FETCH_COUNT, String(attempts));
+  if (attempts < 3) throw new TypeError('fetch failed');
+  return new Response(readFileSync(process.env.DESKTOP_TEST_FETCH_ARCHIVE));
+};
+EOF
+fetch_retry_url=$(
+  node -e 'process.stdout.write(require("node:url").pathToFileURL(process.argv[1]).href)' \
+    "$scratch/fetch-retry.mjs"
+)
+DESKTOP_TEST_FETCH_ARCHIVE="$scratch/cargo-cache/registry/cache/test-index/example-crate-1.2.3.crate" \
+DESKTOP_TEST_FETCH_COUNT="$scratch/fetch-attempts" \
+  node --import "$fetch_retry_url" "$runtime_tool" vendor-cargo \
+    --lock "$scratch/cargo-vendor.lock" \
+    --output "$scratch/cargo-vendor-retry"
+[[ $(cat "$scratch/fetch-attempts") == 3 ]] ||
+  fail 'Cargo package downloads did not retry thrown fetch failures'
+cmp \
+  "$scratch/cargo-cache/registry/src/test-index/example-crate-1.2.3/Cargo.toml" \
+  "$scratch/cargo-vendor-retry/example-crate-1.2.3/Cargo.toml" ||
+  fail 'Cargo vendor retry did not materialize the locked crate'
 node "$runtime_tool" wix-resources \
   --root "$runtime" \
   --output "$scratch/resources-a.wxs"
