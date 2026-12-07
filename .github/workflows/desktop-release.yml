@@ -1,0 +1,115 @@
+name: Desktop release
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing desktop release tag to publish as a draft
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            extension: AppImage
+          - platform: windows
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            extension: msi
+          - platform: macos
+            runner: macos-15
+            target: aarch64-apple-darwin
+            extension: dmg
+    runs-on: ${{ matrix.runner }}
+    environment: desktop-release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          targets: ${{ matrix.target }}
+      - run: npm install --global npm@12.2.3
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            lsof
+      - run: npm ci
+      - run: npm run check
+      - run: npm test -- --run
+      - name: Build production package
+        run: bash scripts/package-desktop-sidecar.sh "${{ matrix.target }}" "$RUNNER_TEMP/desktop-release"
+      - name: Select package
+        id: package
+        run: |
+          package=$(find "$RUNNER_TEMP/desktop-release" -maxdepth 1 -type f -name '*.${{ matrix.extension }}' -print -quit)
+          test -n "$package"
+          printf 'path=%s\n' "$package" >> "$GITHUB_OUTPUT"
+      - name: Run native production smoke
+        if: runner.os != 'macOS'
+        env:
+          FACTORY_DESKTOP_SMOKE_EVIDENCE: ${{ runner.temp }}/desktop-smoke.json
+        run: bash scripts/desktop-package-smoke.sh "${{ matrix.target }}" "${{ steps.package.outputs.path }}"
+      - name: Validate macOS package contract
+        if: runner.os == 'macOS'
+        run: bash scripts/desktop-smoke-macos.sh --static-check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/desktop-release
+            ${{ runner.temp }}/desktop-smoke.json
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-22.04
+    environment: desktop-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          pattern: release-*
+      - name: Verify the complete release set
+        run: |
+          test "$(find release-artifacts -type f -name '*.AppImage' | wc -l)" -eq 1
+          test "$(find release-artifacts -type f -name '*.msi' | wc -l)" -eq 1
+          test "$(find release-artifacts -type f -name '*.dmg' | wc -l)" -eq 1
+          test "$(find release-artifacts -type f -name 'build-evidence.json' | wc -l)" -eq 3
+      - name: Create exact-byte draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          mapfile -d '' assets < <(find release-artifacts -type f -print0)
+          gh release create "$RELEASE_TAG" \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "Software Factory Desktop $RELEASE_TAG" \
+            --notes "Validated Linux x64 AppImage, Windows x64 MSI, and Apple Silicon DMG artifacts." \
+            "${assets[@]}"

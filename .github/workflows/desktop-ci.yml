@@ -1,0 +1,176 @@
+name: Desktop
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+      - run: npm install --global npm@12.2.3
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+      - run: node --version && npm --version && rustc --version
+      - run: npm ci
+      - run: npm run check
+      - run: npm test -- --run
+      - run: npm run coverage
+      - run: npm run desktop:package:test
+      - run: bash scripts/desktop-package-smoke.sh --static-check
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+
+  package:
+    name: ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            extension: AppImage
+          - platform: windows
+            arch: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            extension: msi
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            extension: dmg
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          targets: ${{ matrix.target }}
+      - run: npm install --global npm@12.2.3
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            lsof \
+            xvfb
+      - run: node --version && npm --version && rustc --version
+      - run: npm ci
+      - name: Build production package
+        run: bash scripts/package-desktop-sidecar.sh "${{ matrix.target }}" "$RUNNER_TEMP/desktop-production"
+      - name: Build installed-app E2E package
+        run: bash scripts/package-desktop-sidecar.sh --e2e "${{ matrix.target }}" "$RUNNER_TEMP/desktop-e2e"
+      - name: Select package artifacts
+        id: packages
+        run: |
+          production=$(find "$RUNNER_TEMP/desktop-production" -maxdepth 1 -type f -name '*.${{ matrix.extension }}' -print -quit)
+          e2e=$(find "$RUNNER_TEMP/desktop-e2e" -maxdepth 1 -type f -name '*.${{ matrix.extension }}' -print -quit)
+          test -n "$production"
+          test -n "$e2e"
+          if command -v cygpath >/dev/null 2>&1; then
+            production=$(cygpath -w "$production")
+            e2e=$(cygpath -w "$e2e")
+          fi
+          printf 'production=%s\n' "$production" >> "$GITHUB_OUTPUT"
+          printf 'e2e=%s\n' "$e2e" >> "$GITHUB_OUTPUT"
+      - name: Run native production smoke
+        if: runner.os != 'macOS'
+        env:
+          FACTORY_DESKTOP_SMOKE_EVIDENCE: ${{ runner.temp }}/desktop-smoke.json
+        run: bash scripts/desktop-package-smoke.sh "${{ matrix.target }}" "${{ steps.packages.outputs.production }}"
+      - name: Check macOS smoke contract
+        if: runner.os == 'macOS'
+        run: bash scripts/desktop-smoke-macos.sh --static-check
+      - name: Install Windows E2E package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $install = Join-Path $env:RUNNER_TEMP 'desktop-e2e-install'
+          $process = Start-Process msiexec.exe `
+            -ArgumentList "/i `"${{ steps.packages.outputs.e2e }}`" /qn /norestart INSTALLDIR=`"$install`" WIXUI_EXITDIALOGOPTIONALCHECKBOX=0" `
+            -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "MSI install failed: $($process.ExitCode)" }
+          $app = Get-ChildItem -Path $install -Recurse -Filter software-factory.exe -File | Select-Object -First 1
+          if (-not $app) { throw 'Installed E2E executable is missing' }
+          Add-Content $env:GITHUB_ENV "FACTORY_DESKTOP_APP=$($app.FullName)"
+      - name: Prepare Linux E2E package
+        if: runner.os == 'Linux'
+        run: |
+          chmod +x "${{ steps.packages.outputs.e2e }}"
+          printf 'FACTORY_DESKTOP_APP=%s\n' "${{ steps.packages.outputs.e2e }}" >> "$GITHUB_ENV"
+      - name: Prepare macOS E2E package
+        if: runner.os == 'macOS'
+        run: |
+          mount="$RUNNER_TEMP/desktop-e2e-mount"
+          install="$RUNNER_TEMP/desktop-e2e-install"
+          mkdir -p "$mount" "$install"
+          hdiutil attach "${{ steps.packages.outputs.e2e }}" -nobrowse -readonly -mountpoint "$mount" >/dev/null
+          bundle=$(find "$mount" -maxdepth 2 -type d -name '*.app' -print -quit)
+          cp -R "$bundle" "$install/Software Factory.app"
+          hdiutil detach "$mount" -force >/dev/null
+          xattr -dr com.apple.quarantine "$install/Software Factory.app" || true
+          codesign --force --deep --sign - "$install/Software Factory.app"
+          printf 'FACTORY_DESKTOP_APP=%s\n' \
+            "$install/Software Factory.app/Contents/MacOS/software-factory" >> "$GITHUB_ENV"
+      - name: Run installed-app E2E
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            xvfb-run -a npm run desktop:e2e
+          else
+            npm run desktop:e2e
+          fi
+      - name: Uninstall Windows E2E package
+        if: always() && runner.os == 'Windows' && steps.packages.outputs.e2e != ''
+        shell: pwsh
+        run: |
+          Start-Process msiexec.exe `
+            -ArgumentList "/x `"${{ steps.packages.outputs.e2e }}`" /qn /norestart" `
+            -Wait | Out-Null
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/desktop-production
+            ${{ runner.temp }}/desktop-e2e
+            ${{ runner.temp }}/desktop-smoke.json
+          if-no-files-found: error
+
