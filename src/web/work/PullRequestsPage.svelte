@@ -51,21 +51,29 @@
   let rowsOverride = $state<ScopedPull[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
   let runs = $state<ControlRoomRun[]>([]);
+  let runsRead: Promise<void> | null = null;
 
   let expandedKey = $state<string | null>(null);
   let checksDetail = $state<ApiDto<'checks'> | null>(null);
   let checksLoading = $state(false);
 
+  function loadRuns(signal: AbortSignal) {
+    if (runsRead !== null) return;
+    const ticket = runReads.next();
+    runs.length = 0;
+    runsRead = readRunsOverview('10y', signal).then((overview) => {
+      if (runReads.current(ticket) && !signal.aborted) runs.splice(0, runs.length, ...overview.runs);
+    }).catch(() => {
+      if (runReads.current(ticket) && !signal.aborted) runs.length = 0;
+    }).finally(() => {
+      runsRead = null;
+    });
+  }
+
   const loader = createPageLoader<PullsData>(
     async (signal) => {
       const connections = readPortal<ApiDto<'connections'>>('/api/connections', signal);
-      const runTicket = runReads.next();
-      runs.length = 0;
-      void readRunsOverview('10y', signal).then((overview) => {
-        if (runReads.current(runTicket) && !signal.aborted) runs.splice(0, runs.length, ...overview.runs);
-      }).catch(() => {
-        if (runReads.current(runTicket) && !signal.aborted) runs.length = 0;
-      });
+      loadRuns(signal);
       const { items } = await connections;
       const targets = splitScopeConnections(items, shell.scope).checked;
       if (targets.length === 0) return { data: { connections: items, rows: [], runs, unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };

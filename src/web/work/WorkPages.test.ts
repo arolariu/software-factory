@@ -74,6 +74,41 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
   expect(runsReads).toBe(2);
 });
 
+it('single-flights stalled runs-overview reads across pull-request polls', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const stalledRuns = Promise.withResolvers<Response>();
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' };
+  let runsReads = 0;
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+      if (url === '/api/runs?range=10y') {
+        runsReads += 1;
+        return stalledRuns.promise;
+      }
+      if (url.includes('/c1/pull-requests?')) {
+        return Response.json({
+          freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null,
+        });
+      }
+      if (url.includes('/c2/pull-requests?')) {
+        return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
+    expect(runsReads).toBe(1);
+    await vi.advanceTimersByTimeAsync(8_500);
+    expect(runsReads).toBe(1);
+  } finally {
+    stalledRuns.resolve(Response.json({ runs: [] }));
+    await stalledRuns.promise;
+    vi.useRealTimers();
+  }
+});
+
 it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
   let snapshotReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
