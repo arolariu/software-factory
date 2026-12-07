@@ -84,6 +84,9 @@ it('strictly parses one generated field and only server-declared choices', () =>
     .toMatchObject({ ok: false, problem: 'UNKNOWN_LABEL' });
   expect(parseFieldDraftResponse(JSON.stringify({ field: 'labels', value: Array(101).fill('bug') }), base))
     .toMatchObject({ ok: false, problem: 'TOO_MANY_VALUES' });
+  expect(parseFieldDraftResponse('x'.repeat(100_001), base)).toMatchObject({
+    ok: false, problem: 'RESPONSE_TOO_LARGE',
+  });
   expect(parseFieldDraftResponse('{"field":"title","value":"Wrong"}', base)).toMatchObject({
     ok: false, problem: 'INVALID_TYPE',
   });

@@ -42,6 +42,7 @@ const firstTurnTimeoutMs = 40_000;
 const correctionTimeoutMs = 20_000;
 const draftTimeoutMs = 85_000;
 const fieldDraftTimeoutMs = 30_000;
+const maxFieldReplyLength = 100_000;
 const maxDraftAttempts = 3;
 const maxTransientRetries = 1;
 const retryBackoffMs = 250;
@@ -182,6 +183,7 @@ export type DraftResponseProblem =
   | 'BODY_TOO_LONG'
   | 'TOO_MANY_LABELS'
   | 'TOO_MANY_VALUES'
+  | 'RESPONSE_TOO_LARGE'
   | 'LABEL_TOO_LONG'
   | 'EMPTY_TITLE'
   | 'EMPTY_BODY'
@@ -323,6 +325,7 @@ export function parseDraftResponse(
 }
 
 export function parseFieldDraftResponse(reply: string, context: FieldDraftContext): FieldDraftResult {
+  if (reply.length > maxFieldReplyLength) return { ok: false, problem: 'RESPONSE_TOO_LARGE' };
   const candidate = extractJsonCandidate(reply);
   let parsed: unknown;
   try { parsed = JSON.parse(candidate); } catch { return { ok: false, problem: 'INVALID_JSON' }; }
