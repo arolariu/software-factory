@@ -79,6 +79,10 @@ export function mergeRun(runId: string, input: ApiDto<'mergeRun'>, signal: Abort
   return post(`${runPath(runId)}/merge`, input, signal);
 }
 
+export function enhancePassPrompt(runId: string, input: ApiDto<'enhancePassPrompt'>, signal: AbortSignal): Promise<ApiDto<'enhancedPassPrompt'>> {
+  return post(`${runPath(runId)}/additional-pass/enhance`, input, signal);
+}
+
 export function decidePlan(runId: string, input: ApiDto<'planDecision'>, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {
   return post(`${runPath(runId)}/plan-decisions`, input, signal);
 }

@@ -13,7 +13,7 @@
   import { formatCreditsCompact, pendingFamily, type RunDetail } from './control-room-client.js';
   import { mergeReasonText, pullStatus, reasonText, workModeText } from './labels.js';
   import { createPageLoader } from './page-loader.svelte.js';
-  import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
+  import { decidePlan, enhancePassPrompt, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
   import {
     activePieceProgress, availableDocs, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, livePullDocText,
     mergeabilityText, mergeHeadSha, mergeSummaryText, pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats,
@@ -40,6 +40,12 @@
   let pullError = $state('');
   let activeDoc = $state<'plan' | 'adr'>('plan');
   let mergeMethod = $state<MergeMethod>('squash');
+  let passPrompt = $state('');
+  let originalPrompt = $state<string | null>(null);
+  let enhancing = $state(false);
+  let enhancementError = $state('');
+  let passPending = $state<{ requestId: string; prompt: string; expectedHeadSha: string; uncertain: boolean } | null>(null);
+  const promptReads = requestVersion();
 
   let busy = $state(false);
   let conflictRetrySnapshot = $state<RunDetail | null>(null);
@@ -195,13 +201,80 @@
     void send(() => refreshRun(runId, loader.signal), 'Checked GitHub status.');
   }
 
+  function promptEdited() {
+    promptReads.next();
+    enhancementError = '';
+  }
+
+  async function enhancePrompt() {
+    if (enhancing || busy || passPending || loader.data?.additionalPasses?.some((pass) => pass.state === 'requested' || pass.state === 'running')
+      || !passPrompt.trim() || [...passPrompt].length > 4000) return;
+    const original = passPrompt;
+    const ticket = promptReads.next();
+    enhancing = true;
+    enhancementError = '';
+    try {
+      const result = await enhancePassPrompt(runId, { prompt: original }, loader.signal);
+      if (loader.signal.aborted || !promptReads.current(ticket) || passPrompt !== original) return;
+      if (typeof result.prompt !== 'string' || !result.prompt.trim() || [...result.prompt].length > 4000) {
+        enhancementError = 'Enhancement could not be completed. Your instructions are unchanged.';
+        return;
+      }
+      originalPrompt = original;
+      passPrompt = result.prompt;
+    } catch (error) {
+      if (loader.signal.aborted || !promptReads.current(ticket)) return;
+      if (accessProblem(error) === 'AUTH_REQUIRED') { loader.markSignedOut(); return; }
+      enhancementError = 'Enhancement could not be completed. Your instructions are unchanged. Try again.';
+    } finally {
+      enhancing = false;
+    }
+  }
+
+  function undoEnhancement() {
+    if (originalPrompt === null) return;
+    promptReads.next();
+    passPrompt = originalPrompt;
+    originalPrompt = null;
+    enhancementError = '';
+  }
+
+  function submitPass(headSha: string, detail: RunDetail) {
+    if (busy || enhancing || (!passPending && (!detail.actions.additionalPass?.available || !headSha))
+      || !passPrompt.trim() || [...passPrompt].length > 4000) return;
+    const request = passPending ?? { requestId: crypto.randomUUID(), prompt: passPrompt, expectedHeadSha: headSha, uncertain: false };
+    passPending = request;
+    void send(async () => {
+      try {
+        return await runAction(runId, {
+          requestId: request.requestId, action: 'additional_pass', prompt: request.prompt, expectedHeadSha: request.expectedHeadSha,
+        }, loader.signal);
+      } catch (error) {
+        if (!request.uncertain && error instanceof PortalReadError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+          passPending = null;
+        } else {
+          request.uncertain = true;
+        }
+        throw error;
+      }
+    }, () => {
+      passPending = null;
+      originalPrompt = null;
+      return 'Additional pass requested.';
+    });
+  }
+
   function openMergeConfirm(headSha: string) {
+    if (busy || passPending || loader.data?.additionalPasses?.some((pass) => pass.state === 'requested' || pass.state === 'running')) return;
     confirmMergeSha = headSha;
     confirming = 'merge';
   }
 
   function confirmMerge() {
+    if (busy || passPending || !loader.data?.actions.merge?.available
+      || loader.data.additionalPasses?.some((pass) => pass.state === 'requested' || pass.state === 'running')) return;
     const expectedHeadSha = confirmMergeSha;
+    if (!expectedHeadSha || expectedHeadSha !== mergeHeadSha(loader.data, livePull)) return;
     void send(
       () => mergeRun(runId, { requestId: crypto.randomUUID(), method: mergeMethod, expectedHeadSha }, loader.signal),
       (detail) => detail.run.state === 'completed'
@@ -404,6 +477,9 @@
             </article>
           {:else if item.type === 'merge_ready' && detail.pull}
             {@const mergeSha = mergeHeadSha(detail, livePull)}
+            {@const latestPass = detail.additionalPasses?.at(-1)}
+            {@const passActive = latestPass?.state === 'requested' || latestPass?.state === 'running'}
+            {@const passSession = latestPass?.sessionId ? detail.sessions.find((session) => session.id === latestPass.sessionId) : undefined}
             <article id={`pending-${item.id}`} class="sheet pending-card roomy" data-kind="decision">
               <div class="pending-top">
                 <div>
@@ -418,24 +494,58 @@
               <p class="consequence muted">
                 {livePull ? mergeSummaryText(livePull) : pendingCopy(item, detail.attention?.note ?? null)}
               </p>
-              {#if detail.actions.merge?.available && mergeSha}
+              {#if detail.actions.additionalPass || latestPass}
+                <div class="feedback-form">
+                  <label for={`${uid}-pass-prompt`}>Additional instructions for Copilot (optional)</label>
+                  <textarea id={`${uid}-pass-prompt`} rows="3" bind:value={passPrompt} oninput={promptEdited}
+                    disabled={!!passPending || !!passActive} aria-describedby={`${uid}-pass-length`}></textarea>
+                  <span id={`${uid}-pass-length`} class="muted">{[...passPrompt].length} / 4,000 characters</span>
+                  {#if enhancementError}<p role="alert">{enhancementError}</p>{/if}
+                  {#if passPending}<p class="muted">The request was not confirmed. Retry to check the same request.</p>{/if}
+                  <div class="inline-actions">
+                    <button type="button" onclick={enhancePrompt}
+                      disabled={busy || enhancing || !!passPending || !!passActive || !passPrompt.trim() || [...passPrompt].length > 4000}>
+                      {enhancing ? 'Enhancing…' : 'Enhance with AI'}
+                    </button>
+                    {#if originalPrompt !== null}
+                      <button type="button" onclick={undoEnhancement} disabled={busy || !!passPending || !!passActive}>Undo enhancement</button>
+                    {/if}
+                    <button type="button" onclick={() => submitPass(mergeSha, detail)}
+                      disabled={busy || enhancing || (!passPending && (!detail.actions.additionalPass?.available || !mergeSha || !!passActive)) || !passPrompt.trim() || [...passPrompt].length > 4000}>
+                      Run additional pass
+                    </button>
+                  </div>
+                </div>
+              {/if}
+              {#if latestPass}
+                <p class="consequence" aria-live="polite">
+                  {`Additional pass #${latestPass.number} · ${passActive ? 'Running' : latestPass.state === 'failed' ? 'Failed' : 'Completed'}`}
+                  {` · Started `}<When at={latestPass.createdAt} />
+                  {#if !passActive}{` · Ended `}<When at={latestPass.updatedAt} />{/if}
+                  {#if latestPass.outcome === 'changed'} · Pull request changed; checks must be verified again.
+                  {:else if latestPass.outcome === 'unchanged'} · No changes to the pull request.
+                  {:else if latestPass.outcome === 'failed'} · The pass failed.{/if}
+                  {#if passSession?.url} · <a href={passSession.url} target="_blank" rel="noreferrer">Open Copilot session</a>{/if}
+                </p>
+              {/if}
+              {#if (detail.actions.merge?.available || passActive) && mergeSha}
                 {#if confirming === 'merge' && confirmMergeSha}
                   <div class="inline-confirm">
                     <p>{`Merge PR #${detail.pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
                     <div class="inline-actions">
-                      <button type="button" class="primary" onclick={confirmMerge} disabled={busy}>Confirm merge</button>
+                      <button type="button" class="primary" onclick={confirmMerge} disabled={busy || !!passActive || !!passPending}>Confirm merge</button>
                       <button type="button" onclick={() => { confirming = null; confirmMergeSha = ''; }} disabled={busy}>Cancel</button>
                     </div>
                   </div>
                 {:else}
                   <div class="inline-actions">
                     <label class="sr-only" for={`${uid}-merge-method`}>Merge method</label>
-                    <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy}>
+                    <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy || !!passActive || !!passPending}>
                       <option value="squash">Squash and merge</option>
                       <option value="merge">Create a merge commit</option>
                       <option value="rebase">Rebase and merge</option>
                     </select>
-                    <button type="button" class="primary" onclick={() => openMergeConfirm(mergeSha)} disabled={busy}>Merge pull request</button>
+                    <button type="button" class="primary" onclick={() => openMergeConfirm(mergeSha)} disabled={busy || !!passActive || !!passPending}>Merge pull request</button>
                   </div>
                 {/if}
               {/if}
