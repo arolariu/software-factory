@@ -179,7 +179,7 @@ const insightsAggregate = object({
   unmeasuredRuns: count,
   unmeasuredSessions: count,
 });
-const insightsCostBucketShape = Type.Union(costBuckets.map((bucket) => object({
+const insightsCostBucketShapes = costBuckets.map((bucket) => object({
   id: Type.Literal(bucket.id),
   label: Type.Literal(bucket.label),
   minimumCredits: Type.Literal(bucket.minimumCredits),
@@ -188,7 +188,7 @@ const insightsCostBucketShape = Type.Union(costBuckets.map((bucket) => object({
     : Type.Literal(bucket.maximumCreditsExclusive),
   runs: count,
   credits,
-})) as unknown as [TSchema, ...TSchema[]]);
+})) as unknown as [TSchema, TSchema, TSchema, TSchema];
 const insightsRun = object({
   runId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
   state: runState, credits: nullable(credits), premiumRequests: nullable(credits),
@@ -443,7 +443,7 @@ export const ApiSchemas = {
     modelStages: Type.Array(object({
       model: nonempty, stage: insightsStage, ...insightsAggregate.properties,
     })),
-    costBuckets: Type.Array(insightsCostBucketShape),
+    costBuckets: Type.Tuple(insightsCostBucketShapes),
   }),
   insightsRunsQuery: object({
     range: insightsTimeRange,

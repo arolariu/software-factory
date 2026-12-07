@@ -249,6 +249,21 @@ it('validates the shared Insights windows, cost buckets and paginated run drill 
     id: '100-300', label: '100 to <300 credits', minimumCredits: 100, maximumCreditsExclusive: 300,
     runs: 1, credits: 125,
   };
+  const buckets = [
+    {
+      id: '0-100', label: '0 to <100 credits', minimumCredits: 0, maximumCreditsExclusive: 100,
+      runs: 0, credits: 0,
+    },
+    bucket,
+    {
+      id: '300-1000', label: '300 to <1000 credits', minimumCredits: 300, maximumCreditsExclusive: 1000,
+      runs: 0, credits: 0,
+    },
+    {
+      id: '1000+', label: '1000+ credits', minimumCredits: 1000, maximumCreditsExclusive: null,
+      runs: 0, credits: 0,
+    },
+  ];
   const summary = {
     range: '7d',
     repositories: [{ id: 'repo-1', connectionId: 'connection-1', name: 'org/repo', provider: 'github' }],
@@ -257,11 +272,17 @@ it('validates the shared Insights windows, cost buckets and paginated run drill 
     models: [{ model: 'gpt-5', ...metrics }],
     stages: [{ stage: 'implementation', ...metrics }],
     modelStages: [{ model: 'gpt-5', stage: 'implementation', ...metrics }],
-    costBuckets: [bucket],
+    costBuckets: buckets,
   };
   expect(Value.Check(s.insights, summary)).toBe(true);
-  expect(Value.Check(s.insights, { ...summary, costBuckets: [{ ...bucket, maximumCreditsExclusive: 301 }] })).toBe(false);
-  expect(Value.Check(s.insights, { ...summary, costBuckets: [{ ...bucket, label: '100-300' }] })).toBe(false);
+  expect(Value.Check(s.insights, { ...summary, costBuckets: buckets.slice(0, 3) })).toBe(false);
+  expect(Value.Check(s.insights, { ...summary, costBuckets: [buckets[1], buckets[0], buckets[2], buckets[3]] })).toBe(false);
+  expect(Value.Check(s.insights, {
+    ...summary, costBuckets: buckets.map((item, index) => index === 1 ? { ...item, maximumCreditsExclusive: 301 } : item),
+  })).toBe(false);
+  expect(Value.Check(s.insights, {
+    ...summary, costBuckets: buckets.map((item, index) => index === 1 ? { ...item, label: '100-300' } : item),
+  })).toBe(false);
   expect(Value.Check(s.insights, { ...summary, stages: [{ stage: 'build', ...metrics }] })).toBe(false);
 
   expect(Value.Check(s.insightsRuns, {

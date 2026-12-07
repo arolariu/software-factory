@@ -37,7 +37,7 @@ const openRounds = new Set(['reviewing', 'posted']);
 const strayLabels = new Set<string>([pieceNotes.planChanged, pieceNotes.reviewChangedCode]);
 
 export type TimeRange = AnalyticsTimeRange;
-export interface RangeSpec {
+interface RangeSpec {
   windowMs: number;
   days: number;
   unit: 'minute' | 'hour' | 'day' | 'month' | 'year';
