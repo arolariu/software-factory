@@ -47,3 +47,49 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/insights$/);
 });
+
+test('generates and edits a skill before explicitly saving it', async ({ page }) => {
+  const proposal = '---\nname: review-helper\ndescription: Review changes\n---\nReview the diff.';
+  const edited = `${proposal}\nCheck the tests.`;
+  const writes: { path: string; body: unknown }[] = [];
+  const row = {
+    id: 'review-helper-id', name: 'review-helper', origin: 'owner', archived: false, latestVersion: 1,
+    description: 'Review changes', sourceRelease: null, hiddenCharacters: 0, updatedAt: '2026-11-28T09:30:00.000Z',
+  };
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    if (!path.startsWith('/api/')) return route.continue();
+    if (path === '/api/build') return route.fulfill({ json: { revision: null, builtAt: null, runUrl: null } });
+    if (path === '/api/auth/csrf') return route.fulfill({ json: { csrfToken: 'fixture' } });
+    if (path === '/api/settings/skills' && request.method() === 'GET') {
+      return route.fulfill({ json: { items: writes.some((write) => write.path === path) ? [row] : [], nextCursor: null } });
+    }
+    if (path === '/api/settings/skills/generate' && request.method() === 'POST') {
+      writes.push({ path, body: request.postDataJSON() });
+      return route.fulfill({ json: { skillMd: proposal } });
+    }
+    if (path === '/api/settings/skills' && request.method() === 'POST') {
+      writes.push({ path, body: request.postDataJSON() });
+      return route.fulfill({ status: 201, json: {
+        detail: { skill: row, versions: [], references: { defaultLoadouts: 0 } }, version: 1, created: true,
+      } });
+    }
+    return route.fulfill({ status: 401 });
+  });
+  await page.goto('/settings/skills');
+  await page.getByRole('button', { name: 'New skill' }).click();
+  await page.getByLabel('Describe the skill you want Copilot to create').fill('Help review changes.');
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect(page.getByLabel('SKILL.md')).toHaveValue(proposal);
+  expect(writes).toEqual([{ path: '/api/settings/skills/generate', body: { description: 'Help review changes.' } }]);
+  await page.getByLabel('SKILL.md').fill(edited);
+  expect(writes).toHaveLength(1);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Saved review-helper v1.');
+  expect(writes).toEqual([
+    { path: '/api/settings/skills/generate', body: { description: 'Help review changes.' } },
+    { path: '/api/settings/skills', body: { files: [{ path: 'SKILL.md', text: edited }] } },
+  ]);
+});

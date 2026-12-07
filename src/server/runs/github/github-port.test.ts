@@ -51,7 +51,7 @@ it('reads an issue with its assignees', async () => {
   const { fetcher, port } = github(Response.json(issue), Response.json({ ...issue, state: 'closed', body: null, assignees: null }));
   expect(await port.issue(12)).toEqual({
     number: 12, id: '9012', url: issue.html_url, state: 'open', title: 'Fix pagination', body: 'Details',
-    assigneeLogins: ['requester', 'Copilot'],
+    assigneeLogins: ['requester', 'Copilot'], labels: [],
   });
   expect(await port.issue(12)).toMatchObject({ state: 'closed', body: '', assigneeLogins: [] });
   expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/issues/12` }, { method: 'GET', url: `${repo}/issues/12` }]);
@@ -521,11 +521,33 @@ it('reads a pull request and returns null when it is missing', async () => {
   );
   expect(await port.pull(15)).toEqual({
     number: 15, url: pull.html_url, headSha: 'abc123', headRef: 'copilot/fix-pagination', headRepoId: '81', baseRef: 'main',
-    state: 'open', merged: false, draft: true, authorLogin: 'Copilot', baseSha: 'base-1', mergeCommitSha: 'merge-test-1',
+    state: 'open', merged: false, draft: true, authorLogin: 'Copilot', body: '', labels: [],
+    baseSha: 'base-1', mergeCommitSha: 'merge-test-1',
   });
   expect(await port.pull(15)).toMatchObject({ state: 'closed', merged: true, draft: false, authorLogin: null, headRepoId: '' });
   expect(await port.pull(15)).toBeNull();
   expect(sent(fetcher)[0]).toEqual({ method: 'GET', url: `${repo}/pulls/15` });
+});
+
+it('reads fresh issue labels and pull descriptions and labels without changing their spelling', async () => {
+  const { fetcher, port } = github(
+    Response.json({ ...issue, labels: [{ name: 'Frontend' }, { name: ' UX ' }, 'accessibility', { name: null }, {}] }),
+    Response.json({ ...issue, labels: [] }),
+    Response.json({ ...issue, labels: null }),
+    Response.json({ ...pull, body: '## Before and after\n\nEvidence', labels: [{ name: 'ui' }, { name: 'Backend' }] }),
+    Response.json({ ...pull, body: 'Updated evidence', labels: [{ name: 'accessibility' }] }),
+    Response.json({ ...pull, body: null, labels: null }),
+  );
+  expect((await port.issue(12))?.labels).toEqual(['Frontend', ' UX ', 'accessibility']);
+  expect((await port.issue(12))?.labels).toEqual([]);
+  expect((await port.issue(12))?.labels).toEqual([]);
+  expect(await port.pull(15)).toMatchObject({ body: '## Before and after\n\nEvidence', labels: ['ui', 'Backend'] });
+  expect(await port.pull(15)).toMatchObject({ body: 'Updated evidence', labels: ['accessibility'] });
+  expect(await port.pull(15)).toMatchObject({ body: '', labels: [] });
+  expect(sent(fetcher)).toEqual([
+    ...Array.from({ length: 3 }, () => ({ method: 'GET', url: `${repo}/issues/12` })),
+    ...Array.from({ length: 3 }, () => ({ method: 'GET', url: `${repo}/pulls/15` })),
+  ]);
 });
 
 it('lists pull request files with their previous paths', async () => {
@@ -987,4 +1009,89 @@ it('handles missing branches, truncated rulesets, optional app IDs, and check ru
   await expect(port.checkRuns('abc123')).resolves.toEqual([
     { name: 'ext', status: 'completed', conclusion: 'success', url: null, appId: null },
   ]);
+});
+
+it('handles malformed review timestamps, paginated threads, and null thread comment IDs in Copilot review observations', async () => {
+  const user = { login: 'copilot-pull-request-reviewer[bot]' };
+  const baseReview = {
+    id: 71, node_id: 'RR_1', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc',
+    submitted_at: '2026-12-05T10:00:00Z', user,
+  };
+  const inlineComment = {
+    id: 81, pull_request_review_id: 71, path: 'src/a.ts', line: 10, original_line: 10, commit_id: 'abc',
+    body: 'Handle edge case.', is_copilot_code_review: true, copilot_code_review_severity: 'high',
+  };
+
+  // 1. Missing submitted_at / user -> MALFORMED
+  const missingMeta = github(
+    Response.json([{ ...baseReview, submitted_at: null }]),
+    Response.json([{ ...baseReview, submitted_at: 'not-a-date' }]),
+    Response.json([
+      baseReview,
+      { ...baseReview, id: 72, node_id: 'RR_2', submitted_at: 'not-a-date' },
+    ]),
+  );
+  await expect(missingMeta.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
+  await expect(missingMeta.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
+  await expect(missingMeta.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
+
+  // 2. Paginated reviewThreads GraphQL response -> PROVIDER_ERROR
+  const paginatedThreads = github(
+    Response.json([baseReview]),
+    Response.json([inlineComment]),
+    Response.json({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: { nodes: [], pageInfo: { hasNextPage: true } },
+          },
+        },
+      },
+    }),
+  );
+  await expect(paginatedThreads.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+
+  // 3. Multiple subsequent Copilot reviews + resolved thread comment with null databaseId -> completed
+  const multiReviews = github(
+    Response.json([
+      baseReview,
+      { ...baseReview, id: 72, node_id: 'RR_2', submitted_at: '2026-12-05T11:00:00Z' },
+      { ...baseReview, id: 73, node_id: 'RR_3', submitted_at: '2026-12-05T12:00:00Z' },
+    ]),
+    Response.json([inlineComment]),
+    Response.json({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [{
+                isResolved: true, isOutdated: false,
+                comments: { nodes: [{ databaseId: null }], pageInfo: { hasNextPage: false } },
+              }],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        },
+      },
+    }),
+    Response.json([]),
+  );
+  await expect(multiReviews.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
+    .resolves.toMatchObject({
+      status: 'completed', headSha: 'abc', providerRef: 'RR_1',
+      findings: [{ severity: 'high', path: 'src/a.ts', line: 10, summary: 'Handle edge case.' }],
+    });
+
+  // 4. Malformed created_at on Copilot pull issue comment -> MALFORMED
+  const badCommentDate = github(
+    Response.json([baseReview]),
+    Response.json([]),
+    Response.json([{ id: 91, body: 'Summary comment.', user, created_at: 'not-a-date' }]),
+  );
+  await expect(badCommentDate.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
+    .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
 });

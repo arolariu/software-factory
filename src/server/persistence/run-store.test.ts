@@ -53,6 +53,62 @@ function fixture(filename = ':memory:') {
   return { db, clock, store: createRunStore(db, () => clock.now) };
 }
 
+it('persists ordered conflict attempts and updates only outcome attribution', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun(42, {
+    workMode: 'github_managed', merger: { model: 'claude-sonnet-4', reasoningEffort: null },
+  }));
+  const automatic = store.addConflictAttempt({
+    runId, trigger: 'automatic', guidance: null, mergerModel: store.run(runId)!.merger.model,
+    expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
+  });
+  clock.now = 2_000;
+  const owner = store.addConflictAttempt({
+    runId, trigger: 'owner', guidance: 'Prefer the new parser.', mergerModel: store.run(runId)!.merger.model,
+    expectedBaseSha: null, expectedHeadSha: 'head-2',
+  });
+  expect([automatic.attempt, owner.attempt]).toEqual([1, 2]);
+  store.updateConflictAttempt(runId, owner.attempt, {
+    state: 'running', observedModel: 'provider-model',
+  });
+  store.updateConflictAttempt(runId, owner.attempt, {
+    state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_CHECKS_FAILED', problemNote: 'Required checks failed.',
+  });
+  expect(store.conflictAttempts(runId)).toEqual([
+    {
+      ...automatic, createdAt: 1_000, updatedAt: 1_000,
+    },
+    {
+      ...owner, state: 'completed', outcome: 'failed', observedModel: 'provider-model',
+      problemCode: 'CONFLICT_CHECKS_FAILED', problemNote: 'Required checks failed.', updatedAt: 2_000,
+    },
+  ]);
+  expect(store.conflictAttempts(runId)[1]?.guidance).toBe('Prefer the new parser.');
+});
+
+it('stores the effective implementer fallback for historical conflict attempts', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  db.prepare("UPDATE runs SET merger_model=NULL,implementer_model='historical-implementer' WHERE id=?").run(runId);
+  const attempt = store.addConflictAttempt({
+    runId, trigger: 'owner', guidance: null, mergerModel: store.run(runId)!.merger.model,
+    expectedBaseSha: null, expectedHeadSha: 'head-1',
+  });
+  expect(attempt.mergerModel).toBe('historical-implementer');
+});
+
+it('rejects conflict attempts for missing runs and ignores updates to missing attempts', () => {
+  const { store } = fixture();
+  expect(() => store.addConflictAttempt({
+    runId: 'missing-run', trigger: 'owner', guidance: null, mergerModel: 'gpt-5',
+    expectedBaseSha: null, expectedHeadSha: 'head-1',
+  })).toThrow('CONFLICT_ATTEMPT_RUN_MISSING');
+
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  store.updateConflictAttempt(runId, 99, { state: 'running', observedModel: 'provider-model' });
+  expect(store.conflictAttempts(runId)).toEqual([]);
+});
+
 it('persists idempotent cost checkpoints and rejects stale or mismatched observations', () => {
   const { store, clock } = fixture();
   const runId = store.createRun(newRun());

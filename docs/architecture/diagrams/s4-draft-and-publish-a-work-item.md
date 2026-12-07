@@ -2,6 +2,35 @@
 
 **Question it answers:** how do an offline drafting session and the owner write a work item together, and how does **Create** publish it exactly once through the connector?
 
+## Current AI draft endpoint
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Owner
+  participant Portal
+  participant Factory
+  participant GitHub
+  participant Session as Copilot runtime (offline drafting session)
+
+  Owner->>Portal: Generate or enhance a work item
+  Note over Portal: Client-only estimated loading stages; saved fields stay unchanged
+  Portal->>Factory: POST /api/connections/{id}/issues/draft
+  opt GitHub.com documentation retrieval
+    Factory->>GitHub: Bounded default-branch documentation reads
+    GitHub-->>Factory: Untrusted documentation for cached lexical selection
+    Note over Factory: Missing, slow or failed retrieval falls back to idea-only
+  end
+  Note over Factory,Session: No tools. Selected repository excerpts are fenced as reference data.
+  Factory->>Session: Send drafting prompt
+  Session-->>Factory: Draft proposal (JSON), with at most one correction turn
+  Factory->>Factory: Validate and neutralize proposal
+  Factory-->>Portal: Validated title, body and labels, or an error
+  Portal-->>Owner: Apply draft together or keep previous fields; clear loading cues
+```
+
+## Planned versioned drafting and publishing
+
 ```mermaid
 sequenceDiagram
   autonumber
@@ -16,7 +45,7 @@ sequenceDiagram
   Portal->>Drafts: POST /api/connections/{id}/drafts
   Drafts->>Drafts: Store the draft as open, and the goal as message 1
   Drafts-->>Portal: 201, draft id
-  Note over Drafts,Session: No tools and no customizations. The context comes from the sync snapshot, fenced as untrusted data.
+  Note over Drafts,Session: No tools and no customizations. Repository context is fenced as untrusted data.
   Drafts->>Session: Open a session and send the first turn
   Session-->>Drafts: Reply and a draft proposal (JSON)
   alt Proposal valid
@@ -79,10 +108,12 @@ sequenceDiagram
 
 ## Notes
 
-- Everything drawn is planned: `main` has no drafting, no draft tables and no create-issue route.
+- The versioned drafting and publishing flow is planned. The current AI draft endpoint reads `docs/`, `adr/`, `adrs/` and `docs/adr/` through the GitHub.com API, not a local checkout, before its offline turn. Its revision-keyed in-memory index is invalidated on repository refresh; selected excerpts are fenced as reference data.
+- The portal's extracting, ranking and building stages are advisory client timers, not server events. Success applies the validated draft; failure or cancellation restores the unchanged fields and clears the cues.
 - A turn runs one at a time per draft; during a turn, saves and **Create** return `409 TURN_IN_PROGRESS`. **Create** with a version that is no longer current returns `409 DRAFT_VERSION_CHANGED`.
 - Up to 3 drafting sessions run at once, apart from the task-session slot ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) rule 4).
 - When a Copilot precondition fails, the owner can still edit and publish by hand; only the messages are unavailable.
+- Frontend drafts and owner-edited creates require labeled Before and After capture placeholders; real images replace them at PR completion. See the [visual-evidence decision](../../plans/issue-77/adr.md) (proposed).
 - The marker's format and the Markdown rendering for Azure DevOps belong to the connector ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)). Sync carrying repository metadata, the vocabulary and templates is also the connectors design's.
 - Draft events are change notices with ids only: `draft.changed`, `draft.published` and `draft.discarded` ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)); the conversation stays in `draft_messages`. Effect kinds are proposed in ADR 0018, notice kinds in ADR 0020; routes and codes are proposed.
 

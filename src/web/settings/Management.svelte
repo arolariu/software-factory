@@ -57,6 +57,7 @@
   let code = $state('');
   let repo = $state('');
   let teamRunsMode = $state<InstanceSettings['teamRuns']>('all');
+  let visualEvidenceEnabled = $state(false);
   let paired = $state(false);
   let busy = $state(false);
   let message = $state('');
@@ -184,12 +185,14 @@
 
   function showTeamRuns(current: InstanceSettings) {
     teamRunsMode = current.teamRuns;
+    visualEvidenceEnabled = current.visualEvidenceEnabled;
   }
 
   function saveTeamRuns(previous: InstanceSettings) {
     void perform(async () => {
       settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
         version: previous.version, repositoryEnabled: previous.repositoryEnabled, teamRuns: teamRunsMode,
+        visualEvidenceEnabled,
       });
       showTeamRuns(settings);
       shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
@@ -452,6 +455,13 @@
           <option value="factory_managed">Factory-managed only (no runs until GitHub allows cloud sessions)</option>
           <option value="all">GitHub-managed and factory-managed</option>
         </select>
+        <label class="checkbox">
+          <input type="checkbox" bind:checked={visualEvidenceEnabled} aria-describedby="visual-evidence-hint" />
+          Require before/after visual evidence for frontend runs
+        </label>
+        <p class="hint" id="visual-evidence-hint">
+          When off, Factory skips before/after screenshot checks, automated screenshot requests, and work-item draft prompts.
+        </p>
         <button class="primary" type="submit" disabled={busy}>Save team runs</button>
       </form>
     </div>
@@ -507,6 +517,9 @@
   h3 { margin: .75rem 0 .25rem; font-size: var(--text-roomy); }
   .team-runs, .run-defaults form { display: grid; gap: .35rem; max-inline-size: 34rem; }
   .team-runs select, .team-runs button, .run-defaults select, .run-defaults button { justify-self: start; }
+  .team-runs .checkbox { display: flex; align-items: center; gap: .5rem; margin-block-start: .4rem; color: var(--ink); font-weight: 500; }
+  .team-runs .checkbox input { inline-size: auto; margin: 0; }
+  .team-runs .hint { margin: 0; font-size: var(--text-label); color: var(--muted); }
   .run-defaults form p { margin: 0; }
   .team-runs button, .run-defaults button { margin-block-start: .35rem; }
   @media (max-width: 480px) { .group { padding-inline: .85rem; } }

@@ -38,6 +38,9 @@ Creating a BYOC run's approved pieces on the platform: sub-issues with `blocked_
 One Copilot agent conversation working for a run, or for a draft, in a single role.
 _Avoid_: Agent task (GitHub's API term), worker, job
 
+**Conflict attempt**:
+One automatic or owner-requested resolver pass on a run's pull request. Its run-owned history records the trigger, optional owner guidance, pinned merger and observed model, expected heads and outcome; it does not restart the run.
+
 **Planner**:
 The session role that proposes a run's plan without changing code.
 

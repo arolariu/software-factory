@@ -6,6 +6,7 @@ import type { AuthorizationService } from '../management/authorization.js';
 import type { SetupStore } from '../management/setup.js';
 import type { ManagementSettings } from '../management/settings.js';
 import type { CapabilityStores } from '../capabilities/module.js';
+import type { SkillGenerator } from '../capabilities/skill-generation.js';
 import { registerCapabilityRoutes } from './capability-routes.js';
 import { ApiFailure, sendProblem } from './problems.js';
 import type { PortalModules, Requester } from './portal-modules.js';
@@ -17,6 +18,7 @@ export interface ManagementRoutes {
   authorization?: AuthorizationService | undefined;
   settings?: ManagementSettings | undefined;
   stores?: CapabilityStores | undefined;
+  generateSkill?: SkillGenerator | undefined;
   disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
   syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
 }
@@ -120,7 +122,7 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
   if (management.stores) registerCapabilityRoutes(app, management.stores, {
     read: async (request) => principal(session(request)),
     write: async (request) => principal(await verified(request)),
-  });
+  }, management.generateSkill);
   app.delete<{ Params: ApiDto<'byId'> }>('/api/connections/:id/authorization', {
     schema: { params: ApiSchemas.byId }, errorHandler: sendProblem,
   }, async (request, reply) => {

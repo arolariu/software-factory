@@ -65,6 +65,8 @@ src/server/persistence/**
 !src/server/persistence/20261205230000-runs-merger-model.sql
 !src/server/persistence/20261206010000-runs-model-source.sql
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
+!src/server/persistence/20261206085000-runs-conflict-attempts.sql
+!src/server/persistence/20261207110000-management-visual-evidence.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -129,6 +131,8 @@ src/server/capabilities/**
 !src/server/capabilities/network-guard.test.ts
 !src/server/capabilities/skill-format.ts
 !src/server/capabilities/skill-format.test.ts
+!src/server/capabilities/skill-generation.ts
+!src/server/capabilities/skill-generation.test.ts
 !src/server/capabilities/skill-store.ts
 !src/server/capabilities/skill-store.test.ts
 !src/server/capabilities/tool-definitions.ts
@@ -137,6 +141,12 @@ src/server/capabilities/**
 src/server/repositories/**
 !src/server/repositories/access-checks.ts
 !src/server/repositories/access-checks.test.ts
+!src/server/repositories/documentation-cache.ts
+!src/server/repositories/documentation-cache.test.ts
+!src/server/repositories/documentation-selection.ts
+!src/server/repositories/documentation-selection.test.ts
+!src/server/repositories/github-documentation.ts
+!src/server/repositories/github-documentation.test.ts
 !src/server/repositories/provider.ts
 !src/server/repositories/adapters.ts
 !src/server/repositories/adapters.test.ts
@@ -157,7 +167,10 @@ src/server/identity/**
 !src/server/identity/copilot-catalog.test.ts
 !src/server/identity/work-item-draft.ts
 !src/server/identity/work-item-draft.test.ts
+!src/server/identity/visual-evidence-policy.ts
+!src/server/identity/visual-evidence-policy.test.ts
 !src/server/identity/copilot-runtime.ts
+!src/server/identity/copilot-runtime.test.ts
 !src/server/identity/credentials.test.ts
 !src/server/identity/github-hosts.ts
 !src/server/identity/github-hosts.test.ts
@@ -389,6 +402,7 @@ src/web/runs/**
 !src/web/runs/RunLaunch.svelte
 !src/web/runs/RunLaunch.test.ts
 !src/web/runs/RunView.svelte
+!src/web/runs/ConflictRecovery.svelte
 !src/web/runs/RunView.test.ts
 !src/web/runs/ActiveRuns.svelte
 !src/web/runs/ActiveRuns.test.ts

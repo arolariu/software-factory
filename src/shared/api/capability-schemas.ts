@@ -59,6 +59,14 @@ export type SkillVersionFiles = Static<typeof SkillVersionFiles>;
 export const CreateSkill = strictObject({ files, note: Type.Optional(note) });
 export type CreateSkill = Static<typeof CreateSkill>;
 
+export const GenerateSkill = strictObject({
+  description: Type.String({ minLength: 1, maxLength: 8_000, pattern: '^[\\s\\S]*\\S[\\s\\S]*$' }),
+});
+export type GenerateSkill = Static<typeof GenerateSkill>;
+
+export const GeneratedSkill = strictObject({ skillMd: Type.String({ minLength: 1, maxLength: 262_144 }) });
+export type GeneratedSkill = Static<typeof GeneratedSkill>;
+
 export const AddSkillVersion = strictObject({ baseVersion: version, files, note: Type.Optional(note) });
 export type AddSkillVersion = Static<typeof AddSkillVersion>;
 

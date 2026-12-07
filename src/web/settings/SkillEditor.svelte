@@ -1,14 +1,17 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import type { SkillFile } from '../../shared/api/capability-schemas.js';
+  import { problemCode, problemFields } from '../portal-read.js';
   import { safeMarkdown } from '../markdown.js';
-  import { pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
+  import { fieldMessage, generateSkill, pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
 
-  const { files, note: openedNote = '', saving, onsave, oncancel }: {
+  const { files, note: openedNote = '', saving, onsave, oncancel, allowGeneration = false }: {
     files: SkillFile[];
     note?: string;
     saving: boolean;
     onsave: (files: SkillFile[], note: string) => void;
     oncancel: () => void;
+    allowGeneration?: boolean;
   } = $props();
 
   // Frontmatter runs from an opening `---` line to the next `---` or `...` line, as the server splits SKILL.md.
@@ -29,6 +32,30 @@
   // svelte-ignore state_referenced_locally
   let note = $state(openedNote);
   let previewing = $state(false);
+  let description = $state('');
+  let generationController = $state<AbortController | undefined>();
+  const generating = $derived(generationController !== undefined);
+  let generationStatus = $state('');
+  let generationError = $state('');
+  let generationFields = $state<string[]>([]);
+  let previousDraft = $state<{ skillMd: string; others: SkillFile[]; note: string } | undefined>();
+  let destroyed = false;
+
+  const generationProblems: Record<string, string> = {
+    AUTH_REQUIRED: 'Sign in again, then try generating. Your description and draft are unchanged.',
+    ACCESS_DENIED: 'Only the instance owner can generate a skill. Your description and draft are unchanged.',
+    COPILOT_REAUTH_REQUIRED: 'Reconnect Copilot in Settings, then try again. Your description and draft are unchanged.',
+    INVALID_SKILL: 'Copilot returned a proposal that needs changes. Review the field guidance below, or edit SKILL.md manually.',
+    RATE_LIMITED: 'Copilot is rate-limited right now. Wait and try again, or continue editing manually.',
+    TEMPORARILY_UNAVAILABLE: 'Generation timed out or is temporarily unavailable. Try again, or continue editing manually.',
+    PROVIDER_ERROR: 'Copilot couldn’t generate a skill just now. Try again, or continue editing manually.',
+    GENERATION_RESPONSE_INVALID: 'The generation response could not be read. Try again, or continue editing manually.',
+  };
+
+  onDestroy(() => {
+    destroyed = true;
+    generationController?.abort();
+  });
 
   // A file added under a path the skill already has replaces it.
   async function add(input: HTMLInputElement) {
@@ -42,12 +69,82 @@
     if (asLf(skillMd) === asLf(opened)) return opened;
     return crlf ? asLf(skillMd).replaceAll('\n', '\r\n') : asLf(skillMd);
   }
+
+  async function generate() {
+    const controller = new AbortController();
+    generationController = controller;
+    generationStatus = 'Generating a validated proposal…';
+    generationError = '';
+    generationFields = [];
+    try {
+      const proposal = await generateSkill(description, controller.signal);
+      if (controller.signal.aborted || destroyed) return;
+      previousDraft = { skillMd: skillMdText(), others: [...others], note };
+      skillMd = proposal;
+      generationStatus = 'Proposal added to SKILL.md. Review it and choose Save to keep it.';
+    } catch (error) {
+      if (destroyed) return;
+      if (controller.signal.aborted) {
+        generationStatus = 'Generation cancelled. Your description and draft are unchanged.';
+      } else {
+        generationError = generationProblems[problemCode(error) ?? ''] ??
+          'Generation could not be completed. Try again, or continue editing manually.';
+        generationFields = problemFields(error).map((field) => fieldMessage(field));
+        generationStatus = '';
+      }
+    } finally {
+      if (!destroyed) generationController = undefined;
+    }
+  }
+
+  function cancelGeneration(controller: AbortController) {
+    controller.abort();
+    generationStatus = 'Generation cancelled. Your description and draft are unchanged.';
+  }
+
+  function undoGeneration(draft: { skillMd: string; others: SkillFile[]; note: string }) {
+    skillMd = draft.skillMd;
+    others = draft.others;
+    note = draft.note;
+    previousDraft = undefined;
+    generationStatus = 'Restored the draft from before the latest AI replacement.';
+    generationError = '';
+    generationFields = [];
+  }
 </script>
 
 <form class="editor" onsubmit={(event) => {
   event.preventDefault();
   onsave([{ path: 'SKILL.md', text: skillMdText() }, ...others], note);
 }}>
+  {#if allowGeneration}
+  <section class="generation" aria-label="Generate a skill with AI">
+    <h4>Generate with AI</h4>
+    <label for={`${id}-description`}>Describe the skill you want Copilot to create</label>
+    <textarea id={`${id}-description`} bind:value={description} rows="3" maxlength="8000" disabled={saving}></textarea>
+    <p class="muted">Copilot returns a validated proposal. Nothing is saved until you choose Save.</p>
+    <div class="controls">
+      <button type="button" class="primary" disabled={saving || generating || !description.trim()} onclick={() => void generate()}>
+        Generate with AI
+      </button>
+      {#if generationController}
+        {@const controller = generationController}
+        <button type="button" onclick={() => cancelGeneration(controller)}>Cancel generation</button>
+      {/if}
+      {#if previousDraft}
+        {@const draft = previousDraft}
+        <button type="button" disabled={saving} onclick={() => undoGeneration(draft)}>Undo AI replacement</button>
+      {/if}
+    </div>
+    {#if generating}<p role="status" aria-live="polite">{generationStatus}</p>{:else if generationStatus}<p role="status">{generationStatus}</p>{/if}
+    {#if generationError}
+      <div role="alert">
+        <p>{generationError}</p>
+        {#if generationFields.length}<ul>{#each generationFields as message, index (index)}<li>{message}</li>{/each}</ul>{/if}
+      </div>
+    {/if}
+  </section>
+  {/if}
   <label for={`${id}-skill-md`}>SKILL.md</label>
   <textarea id={`${id}-skill-md`} bind:value={skillMd} rows="16" spellcheck="false"></textarea>
   <div>
@@ -80,6 +177,8 @@
 
 <style>
   .editor { display: grid; gap: .5rem; }
+  .generation { display: grid; gap: .5rem; padding-block-end: .75rem; border-bottom: 1px solid var(--line); }
+  .generation p { margin: 0; }
   label { color: var(--muted); font-weight: 600; }
   textarea {
     inline-size: 100%;
