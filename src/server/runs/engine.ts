@@ -108,8 +108,18 @@ export function createRunEngine(deps: {
   const context = (run: RunRecord, ports: RunPorts, signal: AbortSignal | undefined): PhaseContext =>
     ({ run, ports, store, effects: runner, workMode: workModes(run.workMode), now, newId, signal });
 
+  function endAdditionalPass(runId: string) {
+    const pass = store.activeAdditionalPass(runId);
+    if (!pass) return;
+    const session = store.activeSession(runId, 'additional_pass', null);
+    if (session) store.updateSession(session.id, { active: false, pendingTurnId: null });
+    store.updateAdditionalPass(runId, pass.number, { state: 'failed', outcome: 'failed', headChanged: null });
+  }
+
   function end(runId: string, to: 'failed' | 'stopped', code: string) {
-    store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
+    store.atomic(() => {
+      if (store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null })) endAdditionalPass(runId);
+    });
   }
 
   function remediationRound(run: RunRecord, session: SessionRecord) {
@@ -127,7 +137,9 @@ export function createRunEngine(deps: {
 
   function detachRemediation(run: RunRecord, session: SessionRecord) {
     const remediation = remediationRound(run, session);
-    store.updateSession(session.id, { active: false, ...(remediation && { pendingTurnId: null }) });
+    store.updateSession(session.id, {
+      active: false, ...((remediation || session.role === 'additional_pass') && { pendingTurnId: null }),
+    });
     if (remediation) {
       store.updateRound(run.id, remediation.piece.pieceId, remediation.round.attempt, { state: 'discarded' });
       store.addActivity(run.id, 'note', 'Copilot remediation: detached', remediation.piece.pieceId);
@@ -141,6 +153,7 @@ export function createRunEngine(deps: {
       if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
       const run = store.run(runId) as RunRecord;
       for (const session of store.sessions(runId).filter(({ active }) => active)) detachRemediation(run, session);
+      endAdditionalPass(runId);
       return true;
     });
   }
@@ -278,7 +291,9 @@ export function createRunEngine(deps: {
       if (task && busyTasks.has(task.state)) continue;
       const remediation = remediationRound(run, session);
       if (!remediation) {
-        store.updateSession(session.id, { active: false });
+        store.updateSession(session.id, {
+          active: false, ...(session.role === 'additional_pass' && { pendingTurnId: null }),
+        });
         continue;
       }
       const { piece, round } = remediation;
@@ -314,7 +329,7 @@ export function createRunEngine(deps: {
       });
     }
     if (store.sessions(run.id).every(({ active }) => !active)) {
-      store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
+      endStopping(run.id);
     }
   }
 
