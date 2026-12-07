@@ -33,6 +33,7 @@ const migrations: readonly Migration[] = [
   { version: 22, sql: readMigration('./20261205230210-runs-cost-checkpoints.sql') },
   { version: 23, sql: readMigration('./20261206085000-runs-conflict-attempts.sql') },
   { version: 24, sql: readMigration('./20261207093000-runs-additional-passes.sql') },
+  { version: 25, sql: readMigration('./20261207101500-runs-additional-pass-session.sql') },
 ];
 
 const requiredTables = [
@@ -54,7 +55,7 @@ const requiredIndexes = [
   'one_active_run_per_issue', 'runs_due', 'runs_by_connection', 'one_approved_revision', 'run_session_ids',
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
   'one_active_resolver', 'run_conflict_attempts_by_run', 'run_session_run_identity', 'run_cost_checkpoints_by_run',
-  'one_active_additional_pass',
+  'one_active_additional_pass', 'one_active_additional_pass_session',
 ];
 
 export const schemaVersion = migrations.length;

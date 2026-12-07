@@ -575,6 +575,42 @@ it('nextDue polls a run held on an uncertain effect while planning, but not one 
   expect(store.nextDue(500)).toMatchObject({ id: planner, state: 'needs_recovery', resumeState: 'planning' });
 });
 
+it('nextDue reconciles an active additional pass, but not merge or unrelated recovery', () => {
+  const { store } = fixture();
+  const held = (issue: number, code: string, resumeState: 'ready_for_review' | 'working' = 'ready_for_review') => {
+    const runId = store.createRun(newRun(issue, { workMode: 'github_managed' }));
+    store.transition(runId, ['planning'], resumeState);
+    store.block(runId, 'needs_recovery', code);
+    store.schedule(runId, 0);
+    return runId;
+  };
+  const addPass = (runId: string) => store.addAdditionalPass({
+    runId, requestId: 'request-1', prompt: 'Adjust tests', pullNumber: 12, expectedHeadSha: 'head',
+  });
+  held(1, 'EFFECT_UNCERTAIN'); // A merge recovery has no active additional pass.
+  const wrongCode = held(2, 'OTHER_RECOVERY');
+  addPass(wrongCode);
+  const wrongResume = held(3, 'EFFECT_UNCERTAIN', 'working');
+  addPass(wrongResume);
+  const completed = held(4, 'EFFECT_UNCERTAIN');
+  addPass(completed);
+  store.updateAdditionalPass(completed, 1, { state: 'completed', outcome: 'unchanged', headChanged: false });
+  const requested = held(5, 'EFFECT_UNCERTAIN');
+  addPass(requested);
+  store.schedule(requested, 500);
+  const running = held(6, 'EFFECT_UNCERTAIN');
+  addPass(running);
+  store.updateAdditionalPass(running, 1, { state: 'running' });
+  store.schedule(running, 600);
+
+  expect(store.nextDue(499)).toBeUndefined();
+  expect(store.nextDue(500)).toMatchObject({ id: requested, state: 'needs_recovery', resumeState: 'ready_for_review' });
+  store.schedule(requested, 2_000);
+  expect(store.nextDue(600)).toMatchObject({ id: running, state: 'needs_recovery', resumeState: 'ready_for_review' });
+  store.schedule(running, 2_000);
+  expect(store.nextDue(1_999)).toBeUndefined();
+});
+
 it.each([
   ['working', null],
   ['needs_auth', 'REAUTH_REQUIRED'],
@@ -759,6 +795,26 @@ it('keeps one active implementer per piece', () => {
   store.updateSession(planner.id, { pendingTurnId: null });
   expect(store.activeSession(runId, 'planner', null)).toEqual({ ...planner, pendingTurnId: null });
   expect(store.activeSession(runId, 'reviewer', 'p1')).toBeUndefined();
+});
+
+it('keeps one active additional-pass session per run and requires a null piece', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  const otherRun = store.createRun(newRun(43, { workMode: 'github_managed' }));
+  store.createPieces(runId, plan);
+  const session: NewSession = {
+    ...implementer(runId, 'p1', 'task-1'), pieceId: null, role: 'additional_pass', workMode: 'github_managed',
+  };
+  const first = store.addSession(session);
+  expect(store.activeSession(runId, 'additional_pass', null)).toEqual(first);
+  expect(() => store.addSession({ ...session, sessionId: 'task-2' })).toThrow('PIECE_BUSY');
+  expect(store.addSession({ ...session, runId: otherRun }).role).toBe('additional_pass');
+  expect(() => store.addSession({ ...session, pieceId: 'p1' })).toThrow(/CHECK/);
+  expect(() => store.addSession({ ...session, role: 'implementer' })).toThrow(/CHECK/);
+  store.updateSession(first.id, { active: false });
+  const next = store.addSession({ ...session, sessionId: 'task-2' });
+  expect(store.activeSession(runId, 'additional_pass', null)).toEqual(next);
+  expect(store.sessions(runId).map(({ id, active }) => [id, active])).toEqual([[first.id, false], [next.id, true]]);
 });
 
 it('lets GitHub-managed rows of any role share a Copilot task, but not factory-managed rows', () => {

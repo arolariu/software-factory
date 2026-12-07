@@ -15,7 +15,7 @@ export type PieceState = (typeof pieceStates)[number];
 export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
   'prerequisite_closed', 'workflow_approval', 'deployment_approval'] as const;
 export type PieceBlocker = (typeof pieceBlockers)[number];
-export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
+export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver' | 'additional_pass';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
   'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'request_copilot_review',
   'mark_ready', 'merge_pull'] as const;

@@ -209,14 +209,16 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       AND (@connectionId IS NULL OR connection_id=@connectionId) AND (@active=0 OR ${nonterminal})
       AND (@createdAt IS NULL OR created_at<@createdAt OR (created_at=@createdAt AND id>@id))
     ORDER BY created_at DESC,id LIMIT @limit`);
-  // A run in needs_recovery while planning waits on a planner session, the only effect on the whole run that planning makes.
-  // The engine bounds that wait, so the run keeps polling; one held on a filing write waits for Recheck. GitHub-managed runs
-  // also poll while awaiting approval so githubWatch sees a merge or close of the pull request.
+  // Planning and an active additional pass keep polling through uncertain effects for reconciliation; other recovery
+  // holds wait for Recheck. GitHub-managed runs also poll while awaiting approval to observe merge or closure.
   const due = db.prepare<[number, number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
       AND (
         ((state<>'awaiting_approval' OR work_mode='github_managed')
           AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
-          AND (state<>'needs_recovery' OR resume_state='planning')
+          AND (state<>'needs_recovery' OR resume_state='planning'
+            OR (resume_state='ready_for_review' AND attention_code='EFFECT_UNCERTAIN'
+              AND EXISTS (SELECT 1 FROM run_additional_passes pass
+                WHERE pass.run_id=runs.id AND pass.state IN ('requested','running'))))
           AND next_poll_at<=?)
         OR id IN (SELECT run_id FROM run_conflict_stages WHERE outcome='running' AND deadline_at<=?)
       )

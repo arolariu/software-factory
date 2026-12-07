@@ -9,6 +9,7 @@ import { githubPieces, isApiFixSubject } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
+import { githubAdditionalPass } from './github-managed/additional-pass.js';
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
@@ -29,7 +30,7 @@ import { pickUsage } from './usage.js';
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
 type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces'
-  | 'githubConflicts' | 'githubWatch';
+  | 'githubConflicts' | 'githubWatch' | 'githubAdditionalPass';
 // An opened run's context, and whether opening it already settled its effects (after a reconnect).
 type Opened = { ctx: PhaseContext; settled: boolean };
 const workingStates: readonly RunState[] = ['working', 'waiting_for_merge', 'ready_for_review'];
@@ -88,7 +89,7 @@ export function createRunEngine(deps: {
     store, effects, access, workModes = (mode) => createWorkMode(mode), offered = () => true,
     requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
   } = deps;
-  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubConflicts, githubWatch,
+  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubConflicts, githubWatch, githubAdditionalPass,
     ...deps.phases };
   const runner = createEffectsRunner({ effects, store, now });
   const phaseFor: Partial<Record<RunState, Phase>> = {
@@ -200,7 +201,8 @@ export function createRunEngine(deps: {
         store.schedule(run.id, awaitingMergeReconcile.updatedAt + reconcileDelayMs);
         return false;
       }
-      if (plannerHeld(run)) {
+      if (plannerHeld(run) || (run.state === 'needs_recovery' && run.resumeState === 'ready_for_review' &&
+        run.attentionCode === 'EFFECT_UNCERTAIN' && store.activeAdditionalPass(run.id) !== undefined)) {
         store.resume(run.id);
         store.schedule(run.id, now() + cadence(store.run(run.id) as RunRecord));
       }
@@ -320,7 +322,8 @@ export function createRunEngine(deps: {
     const { run, ports } = ctx;
     if (run.state === 'stopping') return stop(ctx);
     const phase = run.workMode === 'github_managed'
-      ? (parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state])
+      ? (run.state === 'ready_for_review' && store.activeAdditionalPass(run.id) !== undefined ? phases.githubAdditionalPass
+        : parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state])
       : (parked(run) ? work : plannerWaiting(run) ? phases.planning : phaseFor[run.state]);
     if (!phase) return;
     if (!(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');

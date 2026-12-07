@@ -250,6 +250,8 @@ src/server/runs/github-managed/**
 !src/server/runs/github-managed/documents.test.ts
 !src/server/runs/github-managed/pull.ts
 !src/server/runs/github-managed/pull.test.ts
+!src/server/runs/github-managed/additional-pass.ts
+!src/server/runs/github-managed/additional-pass.test.ts
 !src/server/runs/github-managed/mentions.ts
 !src/server/runs/github-managed/mentions.test.ts
 !src/server/runs/github-managed/copilot-sessions.ts
