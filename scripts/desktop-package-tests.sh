@@ -392,6 +392,9 @@ grep -Fq 'readlink -f -- "/proc/$1/exe"' scripts/desktop-smoke-linux.sh ||
 grep -Fq 'tail -n 100 "$smoke/$label-app.log"' \
   scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke hides captured application output on readiness failure'
+grep -Fq 'tail -n 100 "$smoke/$label-app.log"' \
+  scripts/desktop-smoke-macos.sh ||
+  fail 'macOS smoke hides captured application output on readiness failure'
 for smoke_script in scripts/desktop-smoke-linux.sh scripts/desktop-smoke-macos.sh; do
   if [[ $(grep -Fc -- '--max-time 10' "$smoke_script") -lt 2 ]]; then
     fail "$smoke_script has unbounded loopback HTTP probes"
