@@ -7,6 +7,14 @@ fail() {
   exit 1
 }
 
+desktop_smoke_error() {
+  local status=$1 line=$2 command=$3
+  trap - ERR
+  printf 'Linux desktop smoke command failed at line %s (status %s): %s\n' \
+    "$line" "$status" "$command" >&2
+  exit "$status"
+}
+
 static_check() {
   local source=${BASH_SOURCE[0]}
   bash -n "$source" || fail 'Linux smoke syntax check failed'
@@ -127,6 +135,7 @@ cleanup_process_tree() {
 
 cleanup() {
   local status=$? label
+  trap - ERR
   trap - EXIT
   if [[ -s $observed_processes ]]; then
     while IFS= read -r label; do
@@ -141,6 +150,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+trap 'desktop_smoke_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM

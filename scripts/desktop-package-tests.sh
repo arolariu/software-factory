@@ -385,6 +385,11 @@ do
   grep -Fq 'stop_process_identity' "$smoke_script" ||
     fail "$smoke_script can kill an unvalidated reused process ID"
 done
+for smoke_script in scripts/desktop-smoke-linux.sh scripts/desktop-smoke-macos.sh; do
+  grep -Fq "trap 'desktop_smoke_error \"\$?\" \"\$LINENO\" \"\$BASH_COMMAND\"' ERR" \
+    "$smoke_script" ||
+    fail "$smoke_script does not report the exact failing command"
+done
 ! grep -Fq 'ps -o comm= -p' scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke uses the truncated Linux process comm field'
 grep -Fq 'readlink -f -- "/proc/$1/exe"' scripts/desktop-smoke-linux.sh ||
