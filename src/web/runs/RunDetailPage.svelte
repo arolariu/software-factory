@@ -648,7 +648,7 @@
                               {/if}
                               {#each piece.reviewPasses ?? [] as pass (pass.pass)}
                                 <div class="findings-block">
-                                  <strong>{`Review pass ${pass.pass}${pass.review ? ` (${pass.review.verdict === 'approve' ? 'approved' : 'changes requested'})` : ''}`}</strong>
+                                  <strong>{`Review pass ${pass.pass}${pass.review ? ` (${pass.review.verdict === 'approve' ? 'approved' : 'changes requested'})` : ''}${pass.state && pass.state !== 'concluded' && pass.state !== 'followed_up' ? ` · ${pass.state}` : ''}`}</strong>
                                   {#if pass.review}
                                     {#if pass.review.findings.length === 0}
                                       <p class="muted">No findings.</p>

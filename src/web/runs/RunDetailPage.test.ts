@@ -154,6 +154,23 @@ it('shows per-pass findings and recovery outcomes without adding a station or ac
   expect(page.getByRole('button', { name: /dangling/i }).elements()).toHaveLength(0);
 });
 
+it('shows posted finding statuses without counting them as dangling', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    pieces: [{ ...sampleDetail.pieces[0]!, reviewPasses: [{
+      pass: 2, state: 'posted', passLimitReached: true, review: { verdict: 'changes_requested', findings: [
+        { severity: 'high', path: 'a.ts', summary: 'Awaiting checks', status: 'unaddressed' },
+      ] },
+    }] }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
+  await expect.element(page.getByText('Review pass 2 (changes requested) · posted')).toBeVisible();
+  await expect.element(page.getByText('Unaddressed', { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('dangling review finding');
+});
+
 it('submits guided conflict re-launches and disables the form while the request is pending', async () => {
   const posts: { url: string; body: unknown }[] = [];
   let release: (() => void) | undefined;

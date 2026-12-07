@@ -24,6 +24,18 @@ it('counts only explicitly unaddressed final-pass findings and labels bounded re
       { ...finding, status: 'unaddressed' }, { ...finding, status: 'addressed' }, finding,
     ] } },
   ] }))).toBe(1);
+  for (const state of ['reviewing', 'posted', 'failed', 'discarded'] as const) {
+    expect(danglingCount(basePiece({ reviewPasses: [{
+      pass: 2, state, passLimitReached: true,
+      review: { verdict: 'changes_requested', findings: [{ ...finding, status: 'unaddressed' }] },
+    }] }))).toBe(0);
+  }
+  for (const state of ['concluded', 'followed_up'] as const) {
+    expect(danglingCount(basePiece({ reviewPasses: [{
+      pass: 2, state, passLimitReached: true,
+      review: { verdict: 'changes_requested', findings: [{ ...finding, status: 'unaddressed' }] },
+    }] }))).toBe(1);
+  }
   expect(danglingFixLabel({ state: 'running', outcome: null, submitted: false })).toBeNull();
   expect(danglingFixLabel({ state: 'running', outcome: null, submitted: true })).toBe('Dangling review fix: submitted');
   expect(danglingFixLabel({ state: 'finished', outcome: 'no_op', submitted: false })).toBe('Dangling review fix: no eligible findings');

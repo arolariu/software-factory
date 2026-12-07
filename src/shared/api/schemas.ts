@@ -90,6 +90,7 @@ const reviewFinding = object({
 const reviewVerdict = object({ verdict: names('approve', 'changes_requested'), findings: Type.Array(reviewFinding, { maxItems: 20 }) });
 const reviewPass = object({
   pass: Type.Integer({ minimum: 1 }), passLimitReached: Type.Optional(Type.Boolean()),
+  state: Type.Optional(names('reviewing', 'posted', 'followed_up', 'concluded', 'discarded', 'failed')),
   review: nullable(reviewVerdict),
   danglingFix: Type.Optional(object({
     state: names('pending', 'running', 'finished'), outcome: nullable(names('no_op', 'completed', 'failed')),

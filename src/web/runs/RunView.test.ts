@@ -428,7 +428,9 @@ it('shows check counts, the latest verdict, what stays unresolved and why a piec
 it('retains historical findings as unknown when pass metadata is absent', async () => {
   const finding = { severity: 'low' as const, path: 'a.ts', summary: 'Historical' };
   show([runDetail({ pieces: [piece('p1', 'Legacy piece', {
-    state: 'ready', openFindings: 2, review: { verdict: 'changes_requested', findings: [finding] },
+    state: 'ready', openFindings: 2, review: { verdict: 'changes_requested', findings: [
+      { ...finding, summary: 'Latest' }, { ...finding, summary: 'Fixed' },
+    ] },
     reviewPasses: [{ pass: 1, review: { verdict: 'changes_requested', findings: [finding] } },
       { pass: 2, review: { verdict: 'changes_requested', findings: [
         { ...finding, summary: 'Latest', status: 'unknown' }, { ...finding, summary: 'Fixed', status: 'addressed' },
@@ -440,6 +442,28 @@ it('retains historical findings as unknown when pass metadata is absent', async 
   expect(target.textContent).not.toContain('Fixed');
   expect(target.textContent).not.toContain('dangling review finding');
   await expect.element(page.getByText('Dangling review fix: no eligible findings')).toBeVisible();
+});
+
+it('preserves the latest verdict when the pass list is incomplete', async () => {
+  const finding = { severity: 'low' as const, path: 'a.ts', summary: 'Latest' };
+  show([runDetail({ pieces: [piece('p1', 'Mixed piece', {
+    state: 'ready', openFindings: 1, review: { verdict: 'changes_requested', findings: [finding] },
+    reviewPasses: [{ pass: 1, review: { verdict: 'changes_requested', findings: [{ ...finding, summary: 'Older' }] } }],
+  })] })]);
+  const unresolved = page.getByRole('list', { name: 'Unresolved in Mixed piece' });
+  await expect.element(unresolved).toBeVisible();
+  expect(lines(unresolved.getByRole('listitem').elements())).toEqual(['Unknown · low · a.ts · Latest']);
+});
+
+it('does not count or list pending final-pass findings as dangling', async () => {
+  const finding = { severity: 'low' as const, path: 'a.ts', summary: 'Pending', status: 'unaddressed' as const };
+  show([runDetail({ pieces: [piece('p1', 'Pending piece', {
+    state: 'in_review', reviewPasses: [{ pass: 2, state: 'posted', passLimitReached: true,
+      review: { verdict: 'changes_requested', findings: [finding] } }],
+  })] })]);
+  await expect.element(page.getByRole('list', { name: 'Pieces' })).toBeVisible();
+  expect(target.textContent).not.toContain('dangling review finding');
+  expect(page.getByRole('list', { name: 'Unresolved in Pending piece' }).elements()).toHaveLength(0);
 });
 
 it('shows unknown final-pass findings without adding them to the dangling count', async () => {

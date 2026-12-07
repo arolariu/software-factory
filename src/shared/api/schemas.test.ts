@@ -157,6 +157,8 @@ it('run schemas accept the documented shapes', () => {
   });
   expect(Value.Check(s.runDetail, withPass('unaddressed'))).toBe(true);
   expect(Value.Check(s.runDetail, withPass('invalid'))).toBe(false);
+  expect(Value.Check(s.runDetail, { ...runDetail, pieces: [{ ...piece, reviewPasses: [{ pass: 2, state: 'posted', review: null }] }] })).toBe(true);
+  expect(Value.Check(s.runDetail, { ...runDetail, pieces: [{ ...piece, reviewPasses: [{ pass: 2, state: 'invalid', review: null }] }] })).toBe(false);
   expect(Value.Check(s.planDecision, changes)).toBe(true);
   expect(Value.Check(s.runAction, retryPiece)).toBe(true);
   expect(Value.Check(s.runAction, {

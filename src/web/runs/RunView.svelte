@@ -8,7 +8,7 @@
   import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
-  import { activityLabel, danglingCount } from './run-detail-model.js';
+  import { activityLabel, danglingCount, isDanglingPass } from './run-detail-model.js';
 
   type Detail = ApiDto<'runDetail'>;
   type Availability = Detail['actions']['stop'];
@@ -228,14 +228,24 @@
   // A piece that ran out of review rounds is ready with its findings still open.
   function unresolved(piece: Piece) {
     const passes = piece.reviewPasses ?? [];
-    const finalFindings = passes.flatMap((pass) => pass.passLimitReached
+    const finalFindings = passes.flatMap((pass) => isDanglingPass(pass)
       ? pass.review?.findings.filter((finding) => finding.status === 'unaddressed') ?? [] : []);
     const latest = passes.findLast((pass) => pass.review !== null);
     if (piece.state !== 'ready' || !piece.openFindings) return finalFindings;
+    const matchesLatest = latest?.review && piece.review && latest.review.verdict === piece.review.verdict &&
+      latest.review.findings.length === piece.review.findings.length &&
+      latest.review.findings.every((finding, i) => {
+        const other = piece.review!.findings[i]!;
+        return finding.severity === other.severity && finding.path === other.path &&
+          finding.line === other.line && finding.summary === other.summary;
+      });
+    if (piece.review && !matchesLatest) {
+      return [...finalFindings, ...piece.review.findings.filter((finding) => finding.status !== 'addressed')];
+    }
     if (!latest || latest.passLimitReached === undefined) {
       return (latest?.review?.findings ?? piece.review?.findings ?? []).filter((finding) => finding.status !== 'addressed');
     }
-    if (latest.passLimitReached) {
+    if (isDanglingPass(latest)) {
       return [...finalFindings, ...(latest.review?.findings.filter((finding) => !finding.status || finding.status === 'unknown') ?? [])];
     }
     return finalFindings;

@@ -351,10 +351,10 @@ it('projects concluded review passes and safe recovery state without suggestions
   const detail = reads.detail(alice, runId);
   expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
   expect(detail.pieces[0]?.reviewPasses).toEqual([
-    { pass: 1, review: { verdict: 'changes_requested', findings: [
+    { pass: 1, state: 'followed_up', review: { verdict: 'changes_requested', findings: [
       { severity: 'high', path: 'a.ts', summary: 'Old', status: 'unknown' },
     ] }, danglingFix: { state: 'finished', outcome: 'no_op', submitted: false } },
-    { pass: 2, passLimitReached: true, review: { verdict: 'changes_requested', findings: [
+    { pass: 2, state: 'concluded', passLimitReached: true, review: { verdict: 'changes_requested', findings: [
       { id: 'f1', severity: 'medium', path: 'b.ts', summary: 'Old summary', description: 'Canonical', location: 'b.ts:3',
         status: 'unaddressed' },
     ] }, danglingFix: { state: 'finished', outcome: 'failed', submitted: true } },
@@ -380,11 +380,27 @@ it('projects a posted verdict while excluding posted rounds without verdicts', (
   store.updateRound(runId, 'p1', 2, { state: 'posted' });
   const detail = reads.detail(alice, runId);
   expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
-  expect(detail.pieces[0]?.reviewPasses).toEqual([{ pass: 1, review: { verdict: 'changes_requested', findings: [
+  expect(detail.pieces[0]?.reviewPasses).toEqual([{ pass: 1, state: 'posted', review: { verdict: 'changes_requested', findings: [
     { severity: 'high', path: 'a.ts', summary: 'Open', status: 'unaddressed' },
     { severity: 'low', path: 'b.ts', summary: 'Fixed', status: 'addressed' },
     { severity: 'low', path: 'c.ts', summary: 'Legacy', status: 'unknown' },
   ] } }]);
+});
+
+it('projects retained verdicts on reviewing, failed and discarded rounds with their state', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  const reviewer = store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
+  for (const [index, state] of (['reviewing', 'failed', 'discarded'] as const).entries()) {
+    store.addRound({ runId, pieceId: 'p1', headSha: `head${index}`, reviewerSession: reviewer.id });
+    store.updateRound(runId, 'p1', index + 1, { state, verdict: { verdict: 'changes_requested', passLimitReached: true,
+      findings: [{ severity: 'high', path: 'a.ts', summary: state, suggestion: 'Fix', status: 'unaddressed' }] } });
+  }
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.pieces[0]?.reviewPasses?.map(({ state, review }) => [state, review?.findings[0]?.status]))
+    .toEqual([['reviewing', 'unaddressed'], ['failed', 'unaddressed'], ['discarded', 'unaddressed']]);
 });
 
 it("explains a failure only with a note about that failure, never with a wait's note or another session's", () => {

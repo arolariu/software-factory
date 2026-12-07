@@ -3,9 +3,13 @@ import { formatCreditsCompact, type PendingItem, type RunDetail } from './contro
 import { pullStatus } from './labels.js';
 
 export type Piece = RunDetail['pieces'][number];
+export function isDanglingPass(pass: NonNullable<Piece['reviewPasses']>[number]): boolean {
+  return pass.passLimitReached === true &&
+    (pass.state === undefined || pass.state === 'concluded' || pass.state === 'followed_up');
+}
 export function danglingCount(piece: Piece): number {
   return (piece.reviewPasses ?? []).reduce((total, pass) =>
-    total + (pass.passLimitReached ? pass.review?.findings.filter((finding) => finding.status === 'unaddressed').length ?? 0 : 0), 0);
+    total + (isDanglingPass(pass) ? pass.review?.findings.filter((finding) => finding.status === 'unaddressed').length ?? 0 : 0), 0);
 }
 
 export function danglingFixLabel(fix: NonNullable<NonNullable<Piece['reviewPasses']>[number]['danglingFix']>): string | null {
