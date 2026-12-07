@@ -23,6 +23,7 @@ it('maps every reason code', () => {
     ACTION_UNAVAILABLE: "That action isn't available anymore.",
     PIECE_BUSY: "Wait for the piece's current session to finish.",
     REVISION_LIMIT: 'A plan can have at most 3 revisions. Approve or reject this one.',
+    VISUAL_EVIDENCE_INVALID: 'Frontend pull request needs before and after screenshots.',
   };
   expect(Object.fromEntries(Object.keys(reasons).map((code) => [code, reasonText(code)]))).toEqual(reasons);
 });

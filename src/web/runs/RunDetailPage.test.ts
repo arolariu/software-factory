@@ -292,6 +292,37 @@ it('offers recheck for an invalid pull head', async () => {
   expect(target.textContent).not.toContain('Re-launch with instructions');
 });
 
+it('shows Visual evidence needed with Recheck and Retry with Copilot buttons', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'VISUAL_EVIDENCE_INVALID', note: 'Frontend work must include a "## Before and after" section.' },
+    actions: { ...sampleDetail.actions, recheck: ok, retryVisualEvidence: ok },
+    pendingItems: [{
+      id: 'visual-evidence', kind: 'action', type: 'recheck', label: 'Visual evidence needed',
+      detail: 'Frontend work must include a "## Before and after" section.', pieceId: null, pieceOrdinal: null,
+      since: '2026-12-03T12:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  const posts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-ve' }, { status: 202 });
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Visual evidence needed')).toBeVisible();
+  expect(target.textContent).not.toContain('reason not recognized');
+  await expect.element(page.getByRole('button', { name: 'Recheck' })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry with Copilot' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'retry_visual_evidence' }]));
+  await expect.element(page.getByText('Requesting Copilot to add visual evidence.')).toBeVisible();
+});
+
 it('allows editing again after a confirmed conflict retry rejection', async () => {
   const detail: RunDetail = {
     ...sampleDetail,
