@@ -10,7 +10,11 @@ fail() {
 repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 cd "$repo"
 scratch=$(mktemp -d "$PWD/.desktop-package-tests.XXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+cleanup() {
+  chmod -R u+w "$scratch" 2>/dev/null || true
+  rm -rf -- "$scratch"
+}
+trap cleanup EXIT
 revision=$(git rev-parse HEAD)
 manifest=scripts/desktop-targets.json
 runtime_tool=scripts/desktop-resource-manifest.mjs
