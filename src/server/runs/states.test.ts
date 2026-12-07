@@ -83,7 +83,8 @@ it('offers plan decisions only while awaiting approval', () => {
     retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' },
     retryConflicts: { available: false, reasonCode: 'NOT_NEEDED' },
     recheck: { available: false, reasonCode: 'NOTHING_TO_RECHECK' },
-    merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
+    merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' },
+    additionalPass: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' }, stop: { available: true },
   });
   const closed = { available: false, reasonCode: 'NOT_AWAITING_APPROVAL' };
   expect(runActions({ run: run({ state: 'planning' }), revisions: [revision(1)], pieces: [] }))
@@ -147,7 +148,7 @@ it.each(['completed', 'rejected', 'stopped', 'failed'] as const)('offers nothing
   const terminal = { available: false, reasonCode: 'TERMINAL' };
   expect(runActions({ run: run({ state }), revisions: [revision(1)], pieces: [failedPiece, failedReview, uncertainPiece] })).toEqual({
     approve: terminal, requestChanges: terminal, reject: terminal, retryPlanning: terminal, retryConflicts: terminal,
-    recheck: terminal, merge: terminal, stop: terminal,
+    recheck: terminal, merge: terminal, additionalPass: terminal, stop: terminal,
   });
   expect(pieceActions({ run: run({ state }), piece: failedPiece, ...idle }).retryPiece).toEqual(terminal);
   expect(pieceActions({ run: run({ state }), piece: failedReview, ...idle }).retryReview).toEqual(terminal);
@@ -159,7 +160,7 @@ it('disables retries, Recheck and Stop while the run is stopping', () => {
   expect(runActions({ run: run({ state: 'stopping' }), revisions: [revision(1)], pieces: [failedPiece, failedReview, uncertainPiece] }))
     .toEqual({
       approve: closed, requestChanges: closed, reject: closed, retryPlanning: stopping, retryConflicts: stopping,
-      recheck: stopping, merge: stopping, stop: stopping,
+      recheck: stopping, merge: stopping, additionalPass: stopping, stop: stopping,
     });
   expect(pieceActions({ run: run({ state: 'stopping' }), piece: failedPiece, ...idle, implementerActive: true }).retryPiece)
     .toEqual(stopping);
@@ -175,7 +176,8 @@ it('offers only Stop on a closed pull request', () => {
   const uncertain = piece('p3', { state: 'in_review', blocker: 'effect_uncertain' });
   expect(runActions({ run: held, revisions: [revision(1)], pieces: [failedFix, failedReviewer, uncertain] })).toEqual({
     approve: undecided, requestChanges: undecided, reject: undecided, retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' },
-    retryConflicts: closed, recheck: closed, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
+    retryConflicts: closed, recheck: closed, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' },
+    additionalPass: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
   });
   expect(pieceActions({ run: held, piece: failedFix, ...idle })).toEqual({ retryPiece: closed, retryReview: closed, skipPiece: closed });
   expect(pieceActions({ run: held, piece: failedReviewer, ...idle, implementerActive: true, reviewerActive: true }))
@@ -245,6 +247,20 @@ it('offers merge only when ready_for_review with a recorded pull request', () =>
     .toEqual({ available: false, reasonCode: 'ALREADY_STOPPING' });
   expect(runActions({ run: run({ state: 'completed', pull: readyPull }), revisions: [revision(1)], pieces: [] }).merge)
     .toEqual({ available: false, reasonCode: 'TERMINAL' });
+});
+
+it('gates additional passes and merge on runtime capability and active operations', () => {
+  const pull = { number: 33, url: 'https://github.com/octo/app/pull/33', headSha: 'abc' };
+  const ready = run({ workMode: 'github_managed', state: 'ready_for_review', pull });
+  const actions = (additionalPassActive = false, mergeActive = false) =>
+    runActions({ run: ready, revisions: [], pieces: [], additionalPassActive, mergeActive });
+  expect(actions().additionalPass).toEqual({ available: true });
+  expect(actions(true).additionalPass).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  expect(actions(true).merge).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  expect(actions(false, true).additionalPass).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  expect(actions(false, true).merge).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  expect(runActions({ run: { ...ready, workMode: 'factory_managed' }, revisions: [], pieces: [] }).additionalPass)
+    .toEqual({ available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' });
 });
 
 it('offers recheck for a failed conflict stage', () => {

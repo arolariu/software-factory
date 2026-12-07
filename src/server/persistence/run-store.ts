@@ -6,7 +6,7 @@ import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
   type ConflictAttemptRecord, type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord,
   type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole, type Verdict, type WorkMode,
-  type NewRunCostCheckpoint, type RunCostCheckpoint,
+  type NewRunCostCheckpoint, type RunCostCheckpoint, type AdditionalPassRecord,
 } from '../runs/types.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
@@ -28,6 +28,8 @@ export type NewConflictAttempt = Pick<ConflictAttemptRecord, 'runId' | 'trigger'
   | 'expectedBaseSha' | 'expectedHeadSha'>;
 export type ConflictAttemptPatch = Partial<Pick<ConflictAttemptRecord, 'observedModel' | 'state' | 'outcome'
   | 'problemCode' | 'problemNote' | 'expectedBaseSha' | 'expectedHeadSha'>>;
+export type NewAdditionalPass = Pick<AdditionalPassRecord, 'runId' | 'requestId' | 'prompt' | 'pullNumber' | 'expectedHeadSha'>;
+export type AdditionalPassPatch = Partial<Pick<AdditionalPassRecord, 'state' | 'sessionId' | 'outcome' | 'headChanged'>>;
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
 export type RunDefaults = ApiDto<'runDefaults'>;
 
@@ -89,6 +91,11 @@ type ConflictAttemptRow = {
   observed_model: string | null; expected_base_sha: string | null; expected_head_sha: string;
   state: ConflictAttemptRecord['state']; outcome: ConflictAttemptRecord['outcome']; problem_code: string | null;
   problem_note: string | null; created_at: number; updated_at: number;
+};
+type AdditionalPassRow = {
+  run_id: string; number: number; request_id: string; prompt: string; pull_number: number; expected_head_sha: string;
+  state: AdditionalPassRecord['state']; session_id: string | null; outcome: AdditionalPassRecord['outcome'];
+  head_changed: number | null; created_at: number; updated_at: number;
 };
 type ListQuery = { requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number };
 
@@ -165,6 +172,11 @@ const toConflictAttempt = (row: ConflictAttemptRow): ConflictAttemptRecord => ({
   observedModel: row.observed_model, expectedBaseSha: row.expected_base_sha, expectedHeadSha: row.expected_head_sha,
   state: row.state, outcome: row.outcome, problemCode: row.problem_code, problemNote: row.problem_note,
   createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toAdditionalPass = (row: AdditionalPassRow): AdditionalPassRecord => ({
+  runId: row.run_id, number: row.number, requestId: row.request_id, prompt: row.prompt, pullNumber: row.pull_number,
+  expectedHeadSha: row.expected_head_sha, state: row.state, sessionId: row.session_id, outcome: row.outcome,
+  headChanged: row.head_changed === null ? null : row.head_changed === 1, createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
   runId: row.run_id, stage: row.stage, runSessionId: row.run_session_id, source: row.source, sourceId: row.source_id,
@@ -315,6 +327,19 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const writeConflictAttempt = db.prepare(`UPDATE run_conflict_attempts SET
     observed_model=?,expected_base_sha=?,expected_head_sha=?,state=?,outcome=?,problem_code=?,problem_note=?,updated_at=?
     WHERE run_id=? AND attempt=?`);
+  const additionalPassRows = db.prepare<[string], AdditionalPassRow>(
+    'SELECT * FROM run_additional_passes WHERE run_id=? ORDER BY number');
+  const additionalPassRow = db.prepare<[string, number], AdditionalPassRow>(
+    'SELECT * FROM run_additional_passes WHERE run_id=? AND number=?');
+  const activeAdditionalPassRow = db.prepare<[string], AdditionalPassRow>(
+    "SELECT * FROM run_additional_passes WHERE run_id=? AND state IN ('requested','running')");
+  const lastAdditionalPass = db.prepare<[string], { number: number }>(
+    'SELECT coalesce(max(number),0) AS number FROM run_additional_passes WHERE run_id=?');
+  const insertAdditionalPass = db.prepare(`INSERT INTO run_additional_passes
+    (run_id,number,request_id,prompt,pull_number,expected_head_sha,state,session_id,outcome,head_changed,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,'requested',NULL,NULL,NULL,?,?)`);
+  const writeAdditionalPass = db.prepare(`UPDATE run_additional_passes SET state=?,session_id=?,outcome=?,head_changed=?,
+    updated_at=? WHERE run_id=? AND number=?`);
   const costCheckpointRows = db.prepare<[string], CostCheckpointRow>(
     'SELECT * FROM run_cost_checkpoints WHERE run_id=? ORDER BY observation_marker,created_at,run_session_id,stage,source,source_id',
   );
@@ -449,6 +474,23 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     writeConflictAttempt.run(next.observedModel, next.expectedBaseSha, next.expectedHeadSha, next.state, next.outcome,
       next.problemCode, next.problemNote, now(), runId, attempt);
   });
+  const addAdditionalPass = db.transaction((input: NewAdditionalPass): AdditionalPassRecord => {
+    if (!load(input.runId)) throw new TypeError('ADDITIONAL_PASS_RUN_MISSING');
+    if (!input.prompt.trim() || Array.from(input.prompt).length > 4000 || input.prompt.includes('\0')) {
+      throw new TypeError('INVALID_ADDITIONAL_PASS_PROMPT');
+    }
+    const number = (lastAdditionalPass.get(input.runId)?.number ?? 0) + 1;
+    const at = now();
+    insertAdditionalPass.run(input.runId, number, input.requestId, input.prompt, input.pullNumber, input.expectedHeadSha, at, at);
+    return toAdditionalPass(additionalPassRow.get(input.runId, number) as AdditionalPassRow);
+  });
+  const updateAdditionalPass = db.transaction((runId: string, number: number, patch: AdditionalPassPatch): void => {
+    const row = additionalPassRow.get(runId, number);
+    if (!row) return;
+    const next = { ...toAdditionalPass(row), ...patch };
+    writeAdditionalPass.run(next.state, next.sessionId, next.outcome,
+      next.headChanged === null ? null : Number(next.headChanged), now(), runId, number);
+  });
 
   return {
     atomic<T>(work: () => T): T { return db.transaction(work).immediate(); },
@@ -502,6 +544,15 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     addConflictAttempt: addConflictAttempt.immediate,
     updateConflictAttempt: updateConflictAttempt.immediate,
+    addAdditionalPass: addAdditionalPass.immediate,
+    additionalPasses(runId: string): AdditionalPassRecord[] {
+      return additionalPassRows.all(runId).map(toAdditionalPass);
+    },
+    activeAdditionalPass(runId: string): AdditionalPassRecord | undefined {
+      const row = activeAdditionalPassRow.get(runId);
+      return row && toAdditionalPass(row);
+    },
+    updateAdditionalPass: updateAdditionalPass.immediate,
     startConflictStage(runId: string, expectedHeadSha: string): ConflictStageRecord {
       const at = now();
       const run = load(runId) as RunRecord;

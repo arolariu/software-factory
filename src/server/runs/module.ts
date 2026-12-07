@@ -131,6 +131,17 @@ export function createRuns(deps: {
     return run;
   }
 
+  function detail(requester: Requester, runId: string) {
+    const result = reads.detail(requester, runId);
+    if (engine.mergeActive(runId)) {
+      if (result.actions.merge?.available) result.actions.merge = { available: false, reasonCode: 'ACTION_IN_PROGRESS' };
+      if (result.actions.additionalPass?.available) {
+        result.actions.additionalPass = { available: false, reasonCode: 'ACTION_IN_PROGRESS' };
+      }
+    }
+    return result;
+  }
+
   const port: NonNullable<PortalModules['runs']> = {
     options: capabilities.options,
     start: commands.start,
@@ -141,7 +152,7 @@ export function createRuns(deps: {
       return reads.list(requester, connectionId, query);
     },
     overview: reads.overview,
-    detail: reads.detail,
+    detail,
     async pull(requester, runId) {
       const run = visibleRun(requester, runId);
       if (run.pull === null) return { pull: null };
@@ -236,16 +247,30 @@ export function createRuns(deps: {
       const run = visibleRun(requester, runId);
       clearRunCaches(runId);
       if (!isTerminal(run.state)) await engine.refreshRun(runId);
-      return reads.detail(requester, runId);
+      return detail(requester, runId);
     },
     async merge(requester, runId, input) {
       visibleRun(requester, runId);
       clearRunCaches(runId);
       const outcome = await engine.mergeRun(requester.id, runId, input);
-      return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
+      return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: detail(requester, runId) };
     },
     decide: commands.decide,
-    act: commands.act,
+    async act(requester, runId, input) {
+      if (input.action !== 'additional_pass') return commands.act(requester, runId, input);
+      if (!('prompt' in input) || !('expectedHeadSha' in input)) throw new ApiFailure('INVALID_REQUEST');
+      return engine.serializeCommand(async () => {
+        const prepared = commands.prepareAdditionalPass(requester, runId, input);
+        if (prepared.receipt) return prepared.receipt;
+        const run = prepared.run;
+        if (!run?.pull) throw new ApiFailure('ACTION_UNAVAILABLE');
+        const github = await openForLivePull(run);
+        const pull = await github.pull(run.pull.number);
+        if (!pull || pull.state !== 'open' || pull.merged) throw new ApiFailure('ACTION_UNAVAILABLE');
+        if (pull.headSha !== input.expectedHeadSha) throw new ApiFailure('PULL_HEAD_CHANGED');
+        return commands.admitAdditionalPass(requester, runId, input, pull.number);
+      });
+    },
     stop: commands.stop,
     defaults: (requester) => store.runDefaults(requester.id) ?? noDefaults,
     saveDefaults(requester, defaults) {

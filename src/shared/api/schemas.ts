@@ -403,6 +403,12 @@ export const ApiSchemas = {
   runDetail: object({
     run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
     conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: 100 })),
+    additionalPasses: Type.Optional(Type.Array(object({
+      number: count, pullNumber: count, expectedHeadSha: nonempty,
+      state: names('requested', 'running', 'completed', 'failed'),
+      sessionId: nullable(id), outcome: nullable(names('changed', 'unchanged', 'failed')),
+      headChanged: nullable(Type.Boolean()), createdAt: at, updatedAt: at,
+    }), { maxItems: 100 })),
     pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
     meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
     planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
@@ -448,7 +454,7 @@ export const ApiSchemas = {
     costTotals: Type.Optional(runUsage),
     actions: object({ approve: availability, requestChanges: availability, reject: availability,
       retryPlanning: availability, retryConflicts: Type.Optional(availability), recheck: availability,
-      merge: Type.Optional(availability), stop: availability }),
+      merge: Type.Optional(availability), additionalPass: Type.Optional(availability), stop: availability }),
     activity: Type.Array(object({ at, kind: id, label: text, pieceId: nullable(id) })),
     observedAt: nullable(at),
   }),
@@ -470,6 +476,8 @@ export const ApiSchemas = {
       guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
     }),
     object({ requestId: id, action: Type.Literal('skip_piece'), pieceId: id }),
+    object({ requestId: id, action: Type.Literal('additional_pass'), prompt: Type.String({ minLength: 1, maxLength: 4000 }),
+      expectedHeadSha: nonempty }),
   ]),
   enhancePassPrompt: object({
     prompt: Type.String({ minLength: 1, maxLength: 4000 }),

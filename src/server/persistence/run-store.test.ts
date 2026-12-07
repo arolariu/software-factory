@@ -53,6 +53,63 @@ function fixture(filename = ':memory:') {
   return { db, clock, store: createRunStore(db, () => clock.now) };
 }
 
+it('persists additional passes in order with one active pass per run', () => {
+  const { db, store, clock } = fixture();
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  const otherRun = store.createRun(newRun(43, { workMode: 'github_managed' }));
+  const input = { runId, requestId: 'request-1', prompt: '  Adjust the tests.\n', pullNumber: 12, expectedHeadSha: 'head-1' };
+  const first = store.addAdditionalPass(input);
+  expect(first).toEqual({ ...input, number: 1, state: 'requested', sessionId: null, outcome: null, headChanged: null,
+    createdAt: 1_000, updatedAt: 1_000 });
+  expect(store.activeAdditionalPass(runId)).toEqual(first);
+  expect(() => store.addAdditionalPass({ ...input, requestId: 'request-2' })).toThrow(/UNIQUE/);
+  store.addAdditionalPass({ ...input, runId: otherRun });
+  clock.now = 2_000;
+  store.updateAdditionalPass(runId, 1, { state: 'running', sessionId: 'session-1' });
+  store.updateAdditionalPass(runId, 1, { state: 'completed', outcome: 'changed', headChanged: true });
+  expect(store.activeAdditionalPass(runId)).toBeUndefined();
+  expect(() => store.addAdditionalPass(input)).toThrow(/UNIQUE/);
+  const second = store.addAdditionalPass({ ...input, requestId: 'request-2', expectedHeadSha: 'head-2' });
+  expect(second.number).toBe(2);
+  store.updateAdditionalPass(runId, 2, { state: 'failed', outcome: 'failed' });
+  const reopened = createRunStore(db, () => clock.now);
+  expect(reopened.additionalPasses(runId)).toEqual([
+    { ...first, state: 'completed', sessionId: 'session-1', outcome: 'changed', headChanged: true, updatedAt: 2_000 },
+    { ...second, state: 'failed', outcome: 'failed' },
+  ]);
+  expect(reopened.activeAdditionalPass(runId)).toBeUndefined();
+  expect(reopened.activeAdditionalPass(otherRun)?.number).toBe(1);
+  store.updateAdditionalPass(runId, 99, { state: 'running' });
+  expect(store.additionalPasses(runId)).toHaveLength(2);
+});
+
+it('rejects invalid additional pass data and rolls back an enclosing transaction', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun());
+  const input = { runId, requestId: 'request-1', prompt: 'x', pullNumber: 1, expectedHeadSha: 'head' };
+  for (const prompt of ['', ' \t\n', 'x'.repeat(4001), 'x\0y']) {
+    expect(() => store.addAdditionalPass({ ...input, prompt })).toThrow('INVALID_ADDITIONAL_PASS_PROMPT');
+  }
+  for (const invalid of [{ requestId: '' }, { pullNumber: 0 }, { expectedHeadSha: '' }]) {
+    expect(() => store.addAdditionalPass({ ...input, ...invalid })).toThrow(/CHECK/);
+  }
+  expect(() => store.addAdditionalPass({ ...input, runId: 'missing' })).toThrow('ADDITIONAL_PASS_RUN_MISSING');
+  expect(() => store.atomic(() => {
+    store.addAdditionalPass(input);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(store.additionalPasses(runId)).toEqual([]);
+  store.addAdditionalPass({ ...input, prompt: 'x'.repeat(4000) });
+  expect(() => store.updateAdditionalPass(runId, 1, { state: 'completed' })).toThrow(/CHECK/);
+  expect(() => store.updateAdditionalPass(runId, 1, { state: 'completed', outcome: 'changed', headChanged: false })).toThrow(/CHECK/);
+  expect(() => store.updateAdditionalPass(runId, 1, { state: 'failed', outcome: 'provider text' as never })).toThrow(/CHECK/);
+  expect(store.activeAdditionalPass(runId)?.state).toBe('requested');
+  store.updateAdditionalPass(runId, 1, { state: 'completed', outcome: 'unchanged', headChanged: false });
+  expect(store.additionalPasses(runId)[0]?.headChanged).toBe(false);
+  db.prepare('DELETE FROM runs WHERE id=?').run(runId);
+  expect(store.additionalPasses(runId)).toEqual([]);
+});
+
 it('persists ordered conflict attempts and updates only outcome attribution', () => {
   const { store, clock } = fixture();
   const runId = store.createRun(newRun(42, {

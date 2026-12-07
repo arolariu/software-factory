@@ -257,6 +257,7 @@ async function awaitLink(ctx: PhaseContext, piece: PieceRecord, row: SessionReco
 export function createWorkMode(mode: WorkMode = 'factory_managed'): WorkModeStrategy {
   return {
     conflictResolution: mode === 'github_managed',
+    additionalPass: mode === 'github_managed',
     start,
     observe,
     followUp: (ctx, piece, input) => followUp(ctx, piece, input),

@@ -521,6 +521,181 @@ it('enhances merge-stage instructions transiently for the owner and an open GitH
     .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
 });
 
+function readyPassRun(world: ReturnType<typeof fixture>, workMode: 'github_managed' | 'factory_managed' = 'github_managed') {
+  const { db, clock, ports } = world;
+  const store = createRunStore(db, () => clock.now);
+  const run = seedRun(db, store, { workMode });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: {} });
+  const pull = ports.state.pulls[0]!;
+  Object.assign(pull, { mergeable: true, mergeableState: 'clean', draft: false });
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  return { store, runId: run.id, pull };
+}
+
+it('admits a pass once on the verified live head, replaying before another live read', async () => {
+  const world = fixture();
+  const { runs, ports } = world;
+  const { store, runId, pull } = readyPassRun(world);
+  const input = { action: 'additional_pass', requestId: 'pass-1', prompt: '  Test instructions  ', expectedHeadSha: pull.headSha } as const;
+  const accepted = await runs.port.act(alice, runId, input);
+  expect(store.additionalPasses(runId)).toMatchObject([{
+    number: 1, prompt: input.prompt, state: 'requested', pullNumber: pull.number, expectedHeadSha: pull.headSha,
+  }]);
+  expect(store.run(runId)?.state).toBe('ready_for_review');
+  expect(store.activity(runId, 100).every(({ label }) => !label.includes(input.prompt))).toBe(true);
+  pull.state = 'closed';
+  const calls = ports.calls.length;
+  await expect(runs.port.act(alice, runId, input)).resolves.toEqual(accepted);
+  expect(ports.calls).toHaveLength(calls);
+  await expect(runs.port.act(alice, runId, { ...input, prompt: 'changed' })).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+  await expect(runs.port.act({ id: 'bob' }, runId, input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(runs.port.act(alice, runId, { ...input, requestId: 'pass-2' }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  await expect(runs.port.merge!(alice, runId, { requestId: 'merge', method: 'squash', expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  store.updateAdditionalPass(runId, 1, { state: 'failed', outcome: 'failed' });
+  pull.state = 'open';
+  await expect(runs.port.act(alice, runId, { ...input, requestId: 'pass-2' })).resolves.toHaveProperty('operationId');
+  expect(store.additionalPasses(runId).map(({ number }) => number)).toEqual([1, 2]);
+});
+
+it('rejects invalid passes and active or uncertain merges without creating history', async () => {
+  const world = fixture();
+  const { runs, db } = world;
+  const { store, runId, pull } = readyPassRun(world);
+  const input = { action: 'additional_pass', requestId: 'pass-1', prompt: 'instructions', expectedHeadSha: pull.headSha } as const;
+  for (const prompt of ['  ', 'x'.repeat(4001), 'text\0text']) {
+    await expect(runs.port.act(alice, runId, { ...input, prompt })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  await expect(runs.port.act(alice, runId, { ...input, expectedHeadSha: 'x'.repeat(201) }))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(runs.port.act(alice, runId, { ...input, expectedHeadSha: 'stale' }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  pull.headSha = 'new-live-head';
+  await expect(runs.port.act(alice, runId, input)).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  await expect(runs.port.act(alice, runId, { ...input, expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  pull.headSha = input.expectedHeadSha;
+  pull.state = 'closed';
+  await expect(runs.port.act(alice, runId, input)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  pull.state = 'open';
+  const effects = createRunEffects(db);
+  const reserved = effects.reserve({ runId, pieceId: null, kind: 'merge_pull', subject: 'merge:test', generation: 1 });
+  effects.begin(reserved.id);
+  await expect(runs.port.act(alice, runId, input)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  effects.uncertain(reserved.id, 'PROVIDER_ERROR');
+  await expect(runs.port.act(alice, runId, input)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.additionalPasses(runId)).toEqual([]);
+});
+
+it('rechecks admission after a stop races the live pull read', async () => {
+  const world = fixture();
+  const { store, runId, pull } = readyPassRun(world);
+  let release!: () => void;
+  let readStarted!: () => void;
+  const started = new Promise<void>((resolve) => { readStarted = resolve; });
+  const proceed = new Promise<void>((resolve) => { release = resolve; });
+  const originalPull = world.ports.github.pull;
+  vi.spyOn(world.ports.github, 'pull').mockImplementationOnce(async (number) => {
+    readStarted();
+    await proceed;
+    return originalPull(number);
+  });
+  const pass = world.runs.port.act(alice, runId, {
+    action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: pull.headSha,
+  });
+  await started;
+  await world.runs.port.stop(alice, runId);
+  release();
+  await expect(pass).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.additionalPasses(runId)).toEqual([]);
+});
+
+it('projects merge and pass unavailable while merge validation is awaiting GitHub', async () => {
+  const world = fixture();
+  const { runId, pull } = readyPassRun(world);
+  let release!: () => void;
+  let readStarted!: () => void;
+  const started = new Promise<void>((resolve) => { readStarted = resolve; });
+  const proceed = new Promise<void>((resolve) => { release = resolve; });
+  vi.spyOn(world.ports.github, 'pull').mockImplementationOnce(async () => {
+    readStarted();
+    await proceed;
+    return null;
+  });
+  const merge = world.runs.port.merge!(alice, runId, {
+    requestId: 'merge', method: 'squash', expectedHeadSha: pull.headSha,
+  });
+  await started;
+  const detail = await world.runs.port.detail(alice, runId);
+  expect(detail.actions.merge).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  expect(detail.actions.additionalPass).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  release();
+  await expect(merge).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  const after = await world.runs.port.detail(alice, runId);
+  expect(after.actions.merge).toEqual({ available: true });
+  expect(after.actions.additionalPass).toEqual({ available: true });
+});
+
+it('serializes a merge behind an admitted pass and a pass behind an in-flight merge', async () => {
+  const first = fixture();
+  const a = readyPassRun(first);
+  let releasePull!: () => void;
+  let pullStarted!: () => void;
+  const started = new Promise<void>((resolve) => { pullStarted = resolve; });
+  const proceed = new Promise<void>((resolve) => { releasePull = resolve; });
+  const originalPull = first.ports.github.pull;
+  vi.spyOn(first.ports.github, 'pull').mockImplementationOnce(async (number) => {
+    pullStarted();
+    await proceed;
+    return originalPull(number);
+  });
+  const pass = first.runs.port.act(alice, a.runId, {
+    action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: a.pull.headSha,
+  });
+  await started;
+  const merge = first.runs.port.merge!(alice, a.runId, { requestId: 'merge', method: 'squash', expectedHeadSha: a.pull.headSha });
+  releasePull();
+  await pass;
+  await expect(merge).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(a.pull.merged).toBe(false);
+
+  const second = fixture();
+  const b = readyPassRun(second);
+  let releaseMerge!: () => void;
+  let mergeStarted!: () => void;
+  const merging = new Promise<void>((resolve) => { mergeStarted = resolve; });
+  const continueMerge = new Promise<void>((resolve) => { releaseMerge = resolve; });
+  const originalMerge = second.ports.github.mergePull;
+  vi.spyOn(second.ports.github, 'mergePull').mockImplementationOnce(async (number, options) => {
+    mergeStarted();
+    await continueMerge;
+    return originalMerge(number, options);
+  });
+  const mergingResult = second.runs.port.merge!(alice, b.runId, { requestId: 'merge', method: 'squash', expectedHeadSha: b.pull.headSha });
+  await merging;
+  const latePass = second.runs.port.act(alice, b.runId, {
+    action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: b.pull.headSha,
+  });
+  releaseMerge();
+  await mergingResult;
+  await expect(latePass).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(b.store.additionalPasses(b.runId)).toEqual([]);
+});
+
+it('rejects a pass on a runtime without the capability or before review', async () => {
+  const world = fixture();
+  const { store, runId, pull } = readyPassRun(world, 'factory_managed');
+  const input = { action: 'additional_pass', requestId: 'pass', prompt: 'instructions', expectedHeadSha: pull.headSha } as const;
+  await expect(world.runs.port.act(alice, runId, input)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  store.transition(runId, ['ready_for_review'], 'working');
+  await expect(world.runs.port.act(alice, runId, input)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.additionalPasses(runId)).toEqual([]);
+});
+
 it('covers live pull caching, eviction, statuses, access failures, refresh on terminal runs, uncertain merge, connections, and cost hydration', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {});
   const db = new SQLite(':memory:');

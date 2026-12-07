@@ -110,6 +110,11 @@ export interface ConflictAttemptRecord {
   outcome: 'resolved' | 'failed' | null; problemCode: string | null; problemNote: string | null;
   createdAt: number; updatedAt: number;
 }
+export interface AdditionalPassRecord {
+  runId: string; number: number; requestId: string; prompt: string; pullNumber: number; expectedHeadSha: string;
+  state: 'requested' | 'running' | 'completed' | 'failed'; sessionId: string | null;
+  outcome: 'changed' | 'unchanged' | 'failed' | null; headChanged: boolean | null; createdAt: number; updatedAt: number;
+}
 
 export interface IssueRef { number: number; id: string; url: string }
 export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[] }

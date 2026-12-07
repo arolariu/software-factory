@@ -8,6 +8,8 @@ import type { RunCapabilities } from './capabilities.js';
 import { isTerminal, pieceActions, runActions, type Availability } from './states.js';
 import { runStates, type PieceRecord, type RunRecord } from './types.js';
 
+type AdditionalPassAction = Extract<ApiDto<'runAction'>, { action: 'additional_pass' }>;
+
 const nonterminal = runStates.filter((state) => !isTerminal(state));
 // A closed piece starts over as a new attempt: its pull request, review rounds and checks no longer apply, and the replacement's
 // effects get subjects of their own rather than resuming whatever the previous attempt left uncertain.
@@ -42,6 +44,29 @@ export function createRunCommands(deps: {
       throw new ApiFailure('NOT_FOUND');
     }
     return run;
+  }
+
+  function passReceipt(requester: Requester, runId: string, input: AdditionalPassAction) {
+    owned(requester, runId);
+    const receipt = store.receipt(requester.id, input.requestId, 'action', fingerprint('action', runId, input));
+    return receipt && { operationId: receipt.operationId };
+  }
+
+  function checkPass(run: RunRecord, input: AdditionalPassAction) {
+    if (typeof input.prompt !== 'string' || !input.prompt.trim() || Array.from(input.prompt).length > 4000 ||
+      input.prompt.includes('\0') || typeof input.expectedHeadSha !== 'string' || !input.expectedHeadSha ||
+      Array.from(input.expectedHeadSha).length > 200 || input.expectedHeadSha.includes('\0') ||
+      typeof input.requestId !== 'string' || !input.requestId || Array.from(input.requestId).length > 200 ||
+      input.requestId.includes('\0')) throw new ApiFailure('INVALID_REQUEST');
+    const mergeActive = effects.unsettled(run.id).some(({ kind, state }) =>
+      (kind === 'mark_ready' || kind === 'merge_pull') && (state === 'in_flight' || state === 'uncertain'));
+    const actions = runActions({
+      run, revisions: store.revisions(run.id), pieces: store.pieces(run.id),
+      additionalPassActive: store.activeAdditionalPass(run.id) !== undefined,
+      mergeActive,
+    });
+    ensure(actions.additionalPass);
+    if (run.pull?.headSha !== input.expectedHeadSha) throw new ApiFailure('PULL_HEAD_CHANGED');
   }
 
   // Replays the request's receipt, or applies it, schedules the run now and records a receipt, all in one transaction.
@@ -158,6 +183,24 @@ export function createRunCommands(deps: {
   }
 
   return {
+    prepareAdditionalPass(requester: Requester, runId: string, input: AdditionalPassAction) {
+      return store.atomic(() => {
+        const receipt = passReceipt(requester, runId, input);
+        if (receipt) return { receipt };
+        const run = owned(requester, runId);
+        checkPass(run, input);
+        return { run };
+      });
+    },
+    admitAdditionalPass(requester: Requester, runId: string, input: AdditionalPassAction, pullNumber: number) {
+      return command(requester, runId, 'action', input, (run) => {
+        checkPass(run, input);
+        if (run.pull?.number !== pullNumber) throw new ApiFailure('ACTION_UNAVAILABLE');
+        store.addAdditionalPass({
+          runId, requestId: input.requestId, prompt: input.prompt, pullNumber, expectedHeadSha: input.expectedHeadSha,
+        });
+      });
+    },
     async start(requester: Requester, connectionId: string, input: ApiDto<'startRun'>): Promise<ApiDto<'runAccepted'>> {
       const signed = fingerprint('start', connectionId, input);
       const receipt = store.receipt(requester.id, input.startRequestId, 'start', signed);
@@ -188,6 +231,7 @@ export function createRunCommands(deps: {
       });
     },
     act(requester: Requester, runId: string, input: ApiDto<'runAction'>): ApiDto<'operationAccepted'> {
+      if (input.action === 'additional_pass') throw new ApiFailure('ACTION_UNAVAILABLE');
       return command(requester, runId, 'action', input, (run) => {
         const pieces = store.pieces(runId);
         if (!('pieceId' in input)) {

@@ -79,6 +79,8 @@ export function createRunEngine(deps: {
   runNext(signal?: AbortSignal): Promise<void>;
   refreshRun(runId: string, signal?: AbortSignal): Promise<void>;
   mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal): Promise<MergeRunResult>;
+  serializeCommand<T>(work: () => Promise<T>): Promise<T>;
+  mergeActive(runId: string): boolean;
   recoverInterrupted(): void;
 } {
   const {
@@ -97,6 +99,7 @@ export function createRunEngine(deps: {
     ready_for_review: phases.githubWatch,
   };
   let running: Promise<void> | undefined;
+  const activeMerges = new Map<string, number>();
 
   const context = (run: RunRecord, ports: RunPorts, signal: AbortSignal | undefined): PhaseContext =>
     ({ run, ports, store, effects: runner, workMode: workModes(run.workMode), now, newId, signal });
@@ -474,13 +477,16 @@ export function createRunEngine(deps: {
 
   async function executeMerge(requesterId: string, runId: string, input: MergeRunInput, signal: AbortSignal | undefined):
     Promise<MergeRunResult> {
+    const run = store.run(runId);
+    if (!run || run.requesterId !== requesterId) throw new ApiFailure('NOT_FOUND');
     const signed = createHmac('sha256', requestKey)
       .update(JSON.stringify(['merge', runId, input.method, input.expectedHeadSha])).digest('hex');
     const replay = store.receipt(requesterId, input.requestId, 'action', signed);
     if (replay) return { status: store.run(runId)?.state === 'completed' ? 'merged' : 'uncertain' };
 
-    const run = store.run(runId);
-    if (!run || run.state !== 'ready_for_review' || run.pull === null) throw new ApiFailure('ACTION_UNAVAILABLE');
+    if (run.state !== 'ready_for_review' || run.pull === null || store.activeAdditionalPass(runId)) {
+      throw new ApiFailure('ACTION_UNAVAILABLE');
+    }
     const pendingMerge = effects.unsettled(runId).some(({ kind, state }) =>
       (kind === 'mark_ready' || kind === 'merge_pull') && (state === 'in_flight' || state === 'uncertain'));
     if (pendingMerge) throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -594,8 +600,15 @@ export function createRunEngine(deps: {
       });
     },
     mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
-      return serialize(() => executeMerge(requesterId, runId, input, signal));
+      activeMerges.set(runId, (activeMerges.get(runId) ?? 0) + 1);
+      return serialize(() => executeMerge(requesterId, runId, input, signal)).finally(() => {
+        const remaining = (activeMerges.get(runId) as number) - 1;
+        if (remaining === 0) activeMerges.delete(runId);
+        else activeMerges.set(runId, remaining);
+      });
     },
+    serializeCommand: serialize,
+    mergeActive: (runId) => activeMerges.has(runId),
     recoverInterrupted() {
       effects.recoverInterrupted();
     },

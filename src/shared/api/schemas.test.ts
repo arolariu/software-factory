@@ -2,6 +2,14 @@ import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import { ApiSchemas as s } from './schemas.js';
 
+it('validates additional pass actions without accepting extra fields or oversized prompts', () => {
+  const action = { requestId: 'request-1', action: 'additional_pass', expectedHeadSha: 'abc', prompt: 'x'.repeat(4000) };
+  expect(Value.Check(s.runAction, action)).toBe(true);
+  expect(Value.Check(s.runAction, { ...action, prompt: 'x'.repeat(4001) })).toBe(false);
+  expect(Value.Check(s.runAction, { ...action, expectedHeadSha: '' })).toBe(false);
+  expect(Value.Check(s.runAction, { ...action, pieceId: 'p1' })).toBe(false);
+});
+
 it('strictly validates task starts, paging, and purpose-specific authorization intents', () => {
   const start = { startRequestId: 'request-1', workItemKey: '42', copilotAccountId: 'copilot-1' };
   expect(Value.Check(s.startTask, start)).toBe(true);

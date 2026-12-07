@@ -98,6 +98,26 @@ function working(store: RunStore, runId: string) {
   store.transition(runId, ['planning'], 'working');
 }
 
+it('projects bounded pass metadata without exposing owner instructions', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(41, 1_000, { workMode: 'github_managed' });
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  store.transition(runId, ['planning'], 'ready_for_review');
+  store.addAdditionalPass({ runId, requestId: 'pass-1', prompt: 'private instructions', pullNumber: 43, expectedHeadSha: 'abc' });
+  let detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.additionalPasses).toMatchObject([{ number: 1, state: 'requested', outcome: null }]);
+  expect(detail.actions.merge).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  expect(detail.actions.additionalPass).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  expect(JSON.stringify(detail)).not.toContain('private instructions');
+
+  store.updateAdditionalPass(runId, 1, { state: 'completed', outcome: 'unchanged', headChanged: false });
+  detail = reads.detail(alice, runId);
+  expect(detail.additionalPasses).toMatchObject([{ number: 1, state: 'completed', outcome: 'unchanged' }]);
+  expect(detail.actions.merge).toEqual({ available: true });
+  expect(detail.actions.additionalPass).toEqual({ available: true });
+});
+
 it('pages active runs with a signed cursor', () => {
   const { store, reads, create } = fixture();
   const oldest = create(41, 1_000);
