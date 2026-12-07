@@ -82,7 +82,10 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
 
     let app = builder
         .setup(move |app| {
-            if start_shell(app).is_err() {
+            if let Err(error) = start_shell(app) {
+                if std::env::var_os("FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS").is_some() {
+                    eprintln!("Software Factory desktop startup failed: {error}");
+                }
                 app.state::<Arc<adapter::DesktopAdapter>>().stop();
                 setup_failed_for_hook.store(true, Ordering::Release);
                 app.handle().exit(STARTUP_EXIT_CODE);

@@ -343,11 +343,19 @@ wait_ready() {
   local deadline=$((SECONDS + 30))
   while (( SECONDS < deadline )); do
     if ! process_identity_matches "$pid" "$app_identity"; then
+      local exit_status=unknown
+      if wait "$pid" 2>/dev/null; then
+        exit_status=0
+      else
+        exit_status=$?
+      fi
       if [[ -s "$smoke/$label-app.log" ]]; then
         printf 'Captured Linux application output for %s:\n' "$label" >&2
         tail -n 100 "$smoke/$label-app.log" >&2
+      else
+        printf 'Linux application output was empty for %s.\n' "$label" >&2
       fi
-      fail "$label exited or was replaced before readiness"
+      fail "$label exited with status $exit_status or was replaced before readiness"
     fi
     guardian_pid=$(one_process "$pid" 'factory-desktop-guardian' 2>/dev/null || true)
     node_pid=$(one_process "$pid" 'node' 2>/dev/null || true)
