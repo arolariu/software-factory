@@ -1126,7 +1126,7 @@ it('opens the newest associated run and keeps unmatched pull requests disabled',
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/runs?range=10y') return Response.json({ runs: [
       { runId: 'old', connectionId: 'c1', pull: { number: 84, url: samplePull.url }, state: 'working', createdAt: '2026-12-01', updatedAt: '2026-12-01' },
-      { runId: 'new/run', connectionId: 'c1', pull: { number: 84, url: `${samplePull.url}/files` }, state: 'completed', createdAt: '2026-12-02', updatedAt: '2026-12-02' },
+      { runId: 'new:run', connectionId: 'c1', pull: { number: 84, url: `${samplePull.url}/files` }, state: 'completed', createdAt: '2026-12-02', updatedAt: '2026-12-02' },
       { runId: 'other', connectionId: 'c1', pull: { number: 86, url: 'https://github.com/contoso/catalog-api/pull/86' }, state: 'working', createdAt: '2026-12-03', updatedAt: '2026-12-03' },
     ] });
     if (url.includes('/pull-requests?state=')) {
@@ -1142,11 +1142,13 @@ it('opens the newest associated run and keeps unmatched pull requests disabled',
 
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   const link = page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#84' });
-  await expect.element(link).toHaveAttribute('href', '/runs/new%2Frun');
+  await expect.element(link).toHaveAttribute('href', '/runs/new%3Arun');
   await expect.element(page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#86' })).toHaveAttribute('href', '/runs/other');
   const disabled = page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#85' });
   await expect.element(disabled).toBeDisabled();
   await expect.element(disabled).toHaveAttribute('title', 'No Software Factory run is associated with this pull request');
+  const descriptionId = disabled.element().getAttribute('aria-describedby');
+  expect(descriptionId && document.getElementById(descriptionId)?.textContent).toBe('No Software Factory run is associated with this pull request.');
   expect(target.querySelector('th')?.textContent).toBe('PR');
   expect(target.textContent).not.toContain('Failing checks');
   expect([...target.querySelectorAll('th')].map((heading) => heading.textContent)).not.toContain('Checks');

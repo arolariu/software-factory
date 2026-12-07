@@ -284,7 +284,8 @@
                     {#if run}
                       <a class="control-link" href={`/runs/${encodeURIComponent(run.runId)}`} aria-label={runLabel} title="Open Software Factory run">Open run</a>
                     {:else}
-                      <button type="button" class="run-unavailable" disabled aria-label={runLabel} title="No Software Factory run is associated with this pull request">Open run</button>
+                      <button type="button" class="run-unavailable" disabled aria-label={runLabel} aria-describedby={`${uid}-no-run-${key}`} title="No Software Factory run is associated with this pull request">Open run</button>
+                      <span class="run-explanation muted" id={`${uid}-no-run-${key}`}>No Software Factory run is associated with this pull request.</span>
                     {/if}
                   </td>
                   <td>
@@ -352,4 +353,5 @@
   .repo-cell { max-inline-size: 160px; overflow: hidden; text-overflow: ellipsis; }
   .ext-icon { inline-size: 13px; block-size: 13px; }
   .run-unavailable { border: 0; padding: 0; background: transparent; color: var(--muted); font: inherit; }
+  .run-explanation { display: block; max-inline-size: 15rem; white-space: normal; font-size: var(--text-label); }
 </style>
