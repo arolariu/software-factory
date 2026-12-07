@@ -2,10 +2,10 @@ import type { Phase, PhaseContext } from '../phase.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor } from '../checks.js';
 import { documentPaths } from './documents.js';
 import { classifyMergeability } from '../github/mergeability.js';
-import { conflictResolutionMention } from '../instructions.js';
 import { approveHeldRuns, holdVisualEvidence, visualEvidenceProblem } from '../pull-checks.js';
 import type { ConflictStageRecord, PullInfo, SessionRecord } from '../types.js';
 import { progressOf, runningSession } from './copilot-sessions.js';
+import { conflictFailureGuidance, renderGitHubInstruction } from './instructions.js';
 import { mention, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
 
@@ -519,13 +519,27 @@ async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: str
   }
   const attemptPull = { ...pull, headSha: stage.expectedHeadSha };
   const guidance = currentAttempt(ctx)?.guidance;
+  const latestFailedAttempt = ctx.store.conflictAttempts(run.id)
+    .findLast(({ state, outcome }) => state === 'completed' && outcome === 'failed');
+  const rendered = renderGitHubInstruction({
+    pass: 'resolve_conflicts',
+    baseRef: run.defaultBranch,
+    baseSha: stage.expectedBaseSha as string,
+    headSha: stage.expectedHeadSha,
+    planDirectory: documentPaths(run.parentIssueNumber).directory,
+    keepDraft: pull.draft,
+    attempt: stage.attempts,
+    maxAttempts: stage.maxAttempts,
+    previousFailure: conflictFailureGuidance(latestFailedAttempt?.problemCode ?? null),
+    guidance: guidance ?? null,
+    customInstructions: run.customInstructions,
+  });
+  if (!rendered.ok) {
+    return fail(ctx, pull, codes.failed, 'Conflict resolution instructions exceed the comment limit.');
+  }
   const posted = await mention(ctx, attemptPull, {
     role: 'resolver', pieceId: null, subject: subject(ctx, pull, stage),
-    body: conflictResolutionMention({
-      baseRef: run.defaultBranch, baseSha: stage.expectedBaseSha as string, headSha: stage.expectedHeadSha,
-      planDirectory: documentPaths(run.parentIssueNumber).directory,
-      ...(guidance != null && { guidance }),
-    }),
+    body: rendered.text,
     canWrite: () => ctx.now() < stage.deadlineAt,
   });
   if (ctx.now() >= stage.deadlineAt) {

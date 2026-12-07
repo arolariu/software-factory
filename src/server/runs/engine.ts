@@ -7,12 +7,13 @@ import {
 } from './effects-runner.js';
 import { githubPieces, isApiFixSubject } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
+import { documentPaths } from './github-managed/documents.js';
+import { renderGitHubInstruction } from './github-managed/instructions.js';
 import { holdVisualEvidence, visualEvidenceAttention, visualEvidenceProblem } from './pull-checks.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
 import { mention, retire } from './github-managed/mentions.js';
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
-import { visualEvidenceMention } from './instructions.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -299,9 +300,23 @@ export function createRunEngine(deps: {
         });
       };
       const postVisualFix = async (subject: string, problem: string) => {
+        const rendered = renderGitHubInstruction({
+          pass: 'fix_visual_evidence',
+          pullNumber: pull.number,
+          baseBranch: run.defaultBranch,
+          planDirectory: documentPaths(run.parentIssueNumber).directory,
+          keepDraft: pull.draft,
+          problem,
+          customInstructions: run.customInstructions,
+        });
+        if (!rendered.ok) {
+          if (activeVisual) retire(ctx, activeVisual);
+          holdVisualEvidence(ctx, `${problem} Could not request Copilot automatically. Update the pull request or retry with Copilot.`);
+          return;
+        }
         const posted = await mention(ctx, pull, {
           role: 'resolver', pieceId: null, subject,
-          body: visualEvidenceMention({ pullNumber: pull.number, problem }),
+          body: rendered.text,
         });
         if (posted.status === 'sent') {
           store.addActivity(run.id, 'note', 'Requested Copilot to add before/after visual evidence');

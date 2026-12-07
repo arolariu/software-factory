@@ -21,9 +21,8 @@ const pieceList = Type.Array(strictObject({
   acceptanceChecks: Type.Array(bounded(300), { minItems: 1, maxItems: 8 }),
   dependsOn: Type.Array(Type.String()),
 }));
-// A planner's reply puts its summary before the block. plan.md is the whole specification, so its block holds the summary.
+// A planner's reply puts its summary before the block.
 const replyBlock = strictObject({ pieces: pieceList });
-const documentBlock = strictObject({ summary: summaryText, pieces: pieceList });
 
 function hasCycle(pieces: readonly PlanPiece[]) {
   const settled = new Set<string>();
@@ -34,8 +33,7 @@ function hasCycle(pieces: readonly PlanPiece[]) {
 }
 
 // A plan block's JSON within the size limit, matching its schema, with pieces that fit together.
-function readBlock<const Block extends typeof replyBlock | typeof documentBlock>(json: string, schema: Block):
-  { ok: true; block: Static<Block> } | { ok: false; reason: PlanProblem } {
+function readBlock(json: string): { ok: true; block: Static<typeof replyBlock> } | { ok: false; reason: PlanProblem } {
   const fail = (reason: PlanProblem) => ({ ok: false, reason }) as const;
   if (Buffer.byteLength(json) > maxBlockBytes) return fail('PLAN_TOO_LARGE');
   let value: unknown;
@@ -44,7 +42,7 @@ function readBlock<const Block extends typeof replyBlock | typeof documentBlock>
   } catch {
     return fail('PLAN_JSON_INVALID');
   }
-  if (!Value.Check(schema, value)) return fail('PLAN_SCHEMA_INVALID');
+  if (!Value.Check(replyBlock, value)) return fail('PLAN_SCHEMA_INVALID');
   const { pieces } = value;
   const ids = new Set(pieces.map((piece) => piece.id));
   if (ids.size < pieces.length) return fail('PLAN_SCHEMA_INVALID');
@@ -61,19 +59,9 @@ export function parsePlan(text: string): PlanResult {
   if (!block) return { ok: false, reason: 'NO_PLAN_BLOCK', summary: text.trim() };
   const summary = block.before.trim();
   const fail = (reason: PlanProblem): PlanResult => ({ ok: false, reason, summary });
-  const read = readBlock(block.json, replyBlock);
+  const read = readBlock(block.json);
   if (!read.ok) return fail(read.reason);
   if (summary === '') return fail('SUMMARY_MISSING');
   if (!Value.Check(summaryText, summary)) return fail('SUMMARY_TOO_LONG');
-  return { ok: true, plan: { summary, pieces: read.block.pieces } };
-}
-
-export function parsePlanDocument(text: string): { ok: true; plan: Plan } | { ok: false; reason: PlanProblem } {
-  const block = lastJsonBlock(text);
-  if (!block) return { ok: false, reason: 'NO_PLAN_BLOCK' };
-  const read = readBlock(block.json, documentBlock);
-  if (!read.ok) return read;
-  const summary = read.block.summary.trim();
-  if (summary === '') return { ok: false, reason: 'SUMMARY_MISSING' };
   return { ok: true, plan: { summary, pieces: read.block.pieces } };
 }

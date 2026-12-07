@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createFakePorts, type FakePull } from './fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, type FakePull } from './fake-ports.js';
 import type { AgentTask } from './types.js';
 
 const pull: FakePull = {
@@ -187,10 +187,10 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   await expect(github.fileAt(adr, head)).resolves.toBeNull();
   await expect(github.fileAt('src/cursor.ts', first)).resolves.toBeNull();
   await expect(github.fileAt(plan, 'unknown')).resolves.toBeNull();
-  await expect(github.branch('main')).resolves.toEqual({ sha: 'base-main' });
+  await expect(github.branch('main')).resolves.toEqual({ sha: fakeBaseMainSha });
   await expect(github.fileForScan(plan, first)).resolves.toEqual({ status: 'text', text: '# Plan' });
   await expect(github.fileForScan('missing.ts', first)).resolves.toEqual({ status: 'missing' });
-  await expect(github.compareAncestry('base-main', first)).resolves.toBe('ahead');
+  await expect(github.compareAncestry(fakeBaseMainSha, first)).resolves.toBe('ahead');
   await expect(github.compare(first, head)).resolves.toEqual({
     files: [{ path: adr, previousPath: null }, { path: 'src/cursor.ts', previousPath: null }], complete: true,
   });

@@ -5,29 +5,84 @@ import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore, type NewRun } from '../../persistence/run-store.js';
 import { createEffectsRunner, reconcileDelayMs } from '../effects-runner.js';
 import { createFakePorts, seedRun } from '../fake-ports.js';
-import { marker, planFixMention, plannerAssignment, planProblemNote, replanMention, reviseMention } from '../instructions.js';
+import { marker } from '../instructions.js';
+import { planProblemNote, validatePlanDocuments, type PlanV2 } from '../../instructions/plan-v2.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
-import type { Plan } from '../types.js';
 import { takeUpMs } from './copilot-sessions.js';
+import * as ghInstructions from './instructions.js';
+import { renderGitHubInstruction, type GitHubInstructionSpec } from './instructions.js';
 import { githubPlanning } from './planning.js';
 
 const databases: SQLite.Database[] = [];
-afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const db of databases.splice(0)) db.close();
+});
 
 const fence = '```';
-const plan: Plan = {
+const plan: PlanV2 = {
+  schemaVersion: 2,
+  issueNumber: 42,
   summary: 'Stream rows, then page them.',
+  goal: 'Stream CSV rows incrementally and expose paged results.',
+  nonGoals: ['No portal UI changes.'],
+  constraints: ['Keep existing API routes backward compatible.'],
+  risks: [{ risk: 'Backpressure stalls.', mitigation: 'Test slow consumers.' }],
   pieces: [
-    { id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] },
-    { id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.', acceptanceChecks: ['Pages hold 100 rows'], dependsOn: ['p1'] },
+    {
+      id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.',
+      targetPaths: ['src/rows.ts', 'src/rows.test.ts'],
+      acceptanceChecks: ['Memory stays flat'],
+      verification: ['npx vitest run src/rows.test.ts'],
+      dependsOn: [],
+      visualEvidenceRequired: false,
+    },
+    {
+      id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.',
+      targetPaths: ['src/pages.ts', 'src/pages.test.ts'],
+      acceptanceChecks: ['Pages hold 100 rows'],
+      verification: ['npx vitest run src/pages.test.ts'],
+      dependsOn: ['p1'],
+      visualEvidenceRequired: false,
+    },
   ],
 };
-const revised: Plan = { summary: 'Stream rows; leave paging for later.', pieces: plan.pieces.slice(0, 1) };
+const revised: PlanV2 = { ...plan, summary: 'Stream rows; leave paging for later.', pieces: plan.pieces.slice(0, 1) };
 const planPath = 'docs/plans/issue-42/plan.md';
 const adrPath = 'docs/plans/issue-42/adr.md';
-const planDocument = (block: unknown) => `# Specification\n\nThe approach.\n\n${fence}json\n${JSON.stringify(block)}\n${fence}\n`;
-const adr = '# Decision\n\nStream the rows, then page them.';
+const planBody = [
+  '# Specification',
+  '## Problem',
+  'Imports time out.',
+  '## Goals',
+  'Stream rows.',
+  '## Non-goals',
+  'No UI.',
+  '## Approach',
+  `${fence}mermaid\nflowchart LR\n  A --> B\n${fence}`,
+  '## Risks',
+  'Backpressure.',
+  '## Pieces',
+  'Pieces below.',
+].join('\n\n');
+const planDocument = (block: unknown) => `${planBody}\n\n${fence}json\n${JSON.stringify(block)}\n${fence}\n`;
+const adr = [
+  '# Decision',
+  '## Context',
+  'Imports buffer all rows.',
+  '## Decision',
+  'Stream the rows, then page them.',
+  '## Alternatives considered',
+  'Larger heap.',
+  '## Consequences',
+  'Flat memory.',
+].join('\n\n');
 const documents = { [planPath]: planDocument(plan), [adrPath]: adr };
+const renderText = (spec: GitHubInstructionSpec) => {
+  const result = renderGitHubInstruction(spec);
+  if (!result.ok) throw new Error('Expected rendered instruction to fit');
+  return result.text;
+};
 const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
 const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 const taskUrl = (id: string) => `https://github.com/org/repo/copilot/tasks/${id}`;
@@ -36,7 +91,7 @@ const runningNote = 'Waiting for the Copilot session on the pull request to fini
 const waitingNote = 'A Copilot session on the pull request is waiting for you on GitHub. Factory asks again once it ends.';
 
 // A GitHub-managed run of issue #42, planning. The first pull request that Copilot opens is #43.
-function fixture(patch: Partial<NewRun> = {}) {
+function fixture(patch: Partial<NewRun> = {}, options: { visualEvidenceEnabled?: boolean } = {}) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -49,8 +104,10 @@ function fixture(patch: Partial<NewRun> = {}) {
   ports.state.now = now;
   const run = seedRun(db, store, { workMode: 'github_managed', ...patch });
   const runner = createEffectsRunner({ effects, store, now });
-  const ctx = (): PhaseContext =>
-    ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
+  const ctx = (): PhaseContext => ({
+    run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined,
+    ...(options.visualEvidenceEnabled !== undefined && { visualEvidenceEnabled: options.visualEvidenceEnabled }),
+  });
   const tick = () => githubPlanning(ctx());
   const current = () => store.run(run.id)!;
   const planner = () => store.activeSession(run.id, 'planner', null);
@@ -108,7 +165,11 @@ it("assigns Copilot to the parent issue with the planner's instructions and mode
   const { effects, ports, run, tick, planner, issue } = fixture({ planner: { model: 'claude-sonnet-4', reasoningEffort: null } });
   await tick();
   expect(issue().assignment).toEqual({
-    baseBranch: 'main', instructions: plannerAssignment({ issueNumber: 42 }), model: 'claude-sonnet-4',
+    baseBranch: 'main',
+    instructions: renderText({
+      pass: 'planner_assignment', issueNumber: 42, baseBranch: 'main', visualEvidence: true, customInstructions: null,
+    }),
+    model: 'claude-sonnet-4',
   });
   expect(effects.find(run.id, 'assign_copilot', 'assign:plan:1')).toMatchObject({
     pieceId: null, state: 'confirmed', providerRef: 'copilot',
@@ -125,7 +186,9 @@ it("adds persisted custom instructions to Copilot's assignment", async () => {
   const customInstructions = 'Use a cursor-keyset design.';
   const { tick, issue } = fixture({ customInstructions });
   await tick();
-  expect(issue().assignment?.instructions).toBe(plannerAssignment({ issueNumber: 42, customInstructions }));
+  expect(issue().assignment?.instructions).toBe(renderText({
+    pass: 'planner_assignment', issueNumber: 42, baseBranch: 'main', visualEvidence: true, customInstructions,
+  }));
 });
 
 it('unassigns Copilot first when it is already assigned', async () => {
@@ -174,7 +237,13 @@ it("never unassigns Copilot from the run's own assignment", async () => {
   await tick();
   expect(ports.calls).toEqual(['github.issue', 'github.assignCopilot', 'github.issue', 'tasks.tasksSince', 'tasks.tasksSince']);
   expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:1')).toBeUndefined();
-  expect(issue().assignment).toEqual({ baseBranch: 'main', instructions: plannerAssignment({ issueNumber: 42 }), model: 'gpt-5' });
+  expect(issue().assignment).toEqual({
+    baseBranch: 'main',
+    instructions: renderText({
+      pass: 'planner_assignment', issueNumber: 42, baseBranch: 'main', visualEvidence: true, customInstructions: null,
+    }),
+    model: 'gpt-5',
+  });
 });
 
 it("finds Copilot's pull request and records it on the run", async () => {
@@ -314,8 +383,15 @@ it('asks Copilot once to fix a missing or invalid plan, then holds it', async ()
   const { ports, run, store, current, planner, planned, posted, work, head } = fixture();
   const taskId = await planned({ [adrPath]: adr });
   const subject = 'mention:plan-fix:2';
+  const missingRead = validatePlanDocuments({
+    planText: null, adrText: adr, expectedIssueNumber: 42, planDirectory: 'docs/plans/issue-42',
+  });
+  expect(missingRead.ok).toBe(false);
   expect(posted(subject)).toEqual([
-    `${planFixMention({ issueNumber: 42, problem: 'PLAN_FILE_MISSING' })}\n\n${marker(run.id, subject)}`,
+    `${renderText({
+      pass: 'planner_fix', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      problem: 'PLAN_FILE_MISSING', diagnostics: missingRead.ok ? [] : missingRead.diagnostics, customInstructions: null,
+    })}\n\n${marker(run.id, subject)}`,
   ]);
   expect(current()).toMatchObject({ state: 'planning', planCorrectionUsed: true });
   expect(store.sessions(run.id)).toEqual([
@@ -324,10 +400,17 @@ it('asks Copilot once to fix a missing or invalid plan, then holds it', async ()
   ]);
 
   // The fix's session writes a plan without pieces.
-  await work(taskId, { [planPath]: planDocument({ summary: plan.summary, pieces: [] }) });
-  expect(current()).toMatchObject({
-    state: 'needs_attention', attentionCode: 'PLAN_INVALID', attentionNote: planProblemNote('PLAN_PIECE_COUNT'),
+  const emptyPiecesDoc = planDocument({ ...plan, pieces: [] });
+  const invalidRead = validatePlanDocuments({
+    planText: emptyPiecesDoc, adrText: adr, expectedIssueNumber: 42, planDirectory: 'docs/plans/issue-42',
   });
+  await work(taskId, { [planPath]: emptyPiecesDoc });
+  expect(current()).toMatchObject({
+    state: 'needs_attention',
+    attentionCode: 'PLAN_INVALID',
+    attentionNote: planProblemNote('PLAN_PIECE_COUNT', invalidRead.ok ? [] : invalidRead.diagnostics),
+  });
+  expect(current().attentionNote).toContain('$.pieces:');
   expect(store.revisions(run.id)).toEqual([]);
   expect(ports.state.comments).toHaveLength(1);
   expect(planner()).toBeUndefined();
@@ -374,7 +457,10 @@ it('revises the plan on the same pull request', async () => {
   requestChanges('Leave paging for later.');
   await tick();
   expect(posted('mention:revise:2')).toEqual([
-    `${reviseMention({ issueNumber: 42, feedback: 'Leave paging for later.' })}\n\n${marker(run.id, 'mention:revise:2')}`,
+    `${renderText({
+      pass: 'planner_revise', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      feedback: 'Leave paging for later.', customInstructions: null,
+    })}\n\n${marker(run.id, 'mention:revise:2')}`,
   ]);
   // The session revises plan.md, which becomes revision 2 at the new head.
   await work(taskId, { [planPath]: planDocument(revised) });
@@ -387,7 +473,7 @@ it('revises the plan on the same pull request', async () => {
   // A session that leaves plan.md as it is gives no revision, and the feedback stays for Retry planning.
   requestChanges('Name the cursor format.');
   await tick();
-  await work(taskId, { [adrPath]: '# Decision\n\nAn opaque cursor.' });
+  await work(taskId, { [adrPath]: `${adr}\n\nAn opaque cursor.` });
   expect(current()).toMatchObject({
     state: 'needs_attention', attentionCode: 'PLAN_UNCHANGED', attentionNote: null, pendingFeedback: 'Name the cursor format.',
   });
@@ -396,7 +482,10 @@ it('revises the plan on the same pull request', async () => {
   retryPlanning();
   await tick();
   expect(posted('mention:revise:4')).toEqual([
-    `${reviseMention({ issueNumber: 42, feedback: 'Name the cursor format.' })}\n\n${marker(run.id, 'mention:revise:4')}`,
+    `${renderText({
+      pass: 'planner_revise', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      feedback: 'Name the cursor format.', customInstructions: null,
+    })}\n\n${marker(run.id, 'mention:revise:4')}`,
   ]);
 });
 
@@ -406,7 +495,7 @@ it("reads a revision when GitHub can't list what its session changed", async () 
   requestChanges('Name the cursor format.');
   await tick();
   vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: false });
-  await work(taskId, { [adrPath]: '# Decision\n\nAn opaque cursor.' });
+  await work(taskId, { [adrPath]: `${adr}\n\nAn opaque cursor.` });
   expect(store.revisions(run.id)).toEqual([
     expect.objectContaining({ revision: 1, plan }), expect.objectContaining({ revision: 2, plan }),
   ]);
@@ -422,8 +511,14 @@ it('counts a revision that moved plan.md away as a change to the plan', async ()
   const moved = 'docs/plans/issue-42/plan-v1.md';
   vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ files: [{ path: moved, previousPath: planPath }], complete: true });
   await work(taskId, { [planPath]: null, [moved]: planDocument(plan) });
+  const missingRead = validatePlanDocuments({
+    planText: null, adrText: adr, expectedIssueNumber: 42, planDirectory: 'docs/plans/issue-42',
+  });
   expect(posted('mention:plan-fix:3')).toEqual([
-    `${planFixMention({ issueNumber: 42, problem: 'PLAN_FILE_MISSING' })}\n\n${marker(run.id, 'mention:plan-fix:3')}`,
+    `${renderText({
+      pass: 'planner_fix', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      problem: 'PLAN_FILE_MISSING', diagnostics: missingRead.ok ? [] : missingRead.diagnostics, customInstructions: null,
+    })}\n\n${marker(run.id, 'mention:plan-fix:3')}`,
   ]);
   expect(current()).toMatchObject({ state: 'planning', planCorrectionUsed: true, pendingFeedback: 'Keep each version of the plan.' });
 });
@@ -440,7 +535,11 @@ it('asks Copilot on the existing pull request when planning is retried', async (
   ports.calls.splice(0);
   await tick();
   const subject = 'mention:replan:2';
-  expect(posted(subject)).toEqual([`${replanMention({ issueNumber: 42 })}\n\n${marker(run.id, subject)}`]);
+  expect(posted(subject)).toEqual([
+    `${renderText({
+      pass: 'planner_replan', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true, customInstructions: null,
+    })}\n\n${marker(run.id, subject)}`,
+  ]);
   // Before it posts, the mention looks for a session running on the pull request, starting with the planner's task.
   expect(ports.calls).toEqual(['github.pull', 'tasks.task', 'tasks.tasksSince', 'github.createComment']);
   expect(planner()).toMatchObject({ pendingTurnId: subject, model: 'auto', headSha: head() });
@@ -484,7 +583,10 @@ it('a retry after the take-up limit waits for a late session to end before askin
   ports.copilot.task(late, 'idle');
   await tick();
   expect(posted('mention:revise:3')).toEqual([
-    `${reviseMention({ issueNumber: 42, feedback: 'Leave paging for later.' })}\n\n${marker(run.id, 'mention:revise:3')}`,
+    `${renderText({
+      pass: 'planner_revise', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      feedback: 'Leave paging for later.', customInstructions: null,
+    })}\n\n${marker(run.id, 'mention:revise:3')}`,
   ]);
   expect(planner()).toMatchObject({ pendingTurnId: 'mention:revise:3', createdAt: clock.now });
 });
@@ -540,11 +642,19 @@ it('names the problem at the head in a pending plan fix, and never withdraws one
   const taskId = await planned({ [adrPath]: adr });
   // The developer pushes a plan without its block, so the request names that problem. It's posted, but the response is lost.
   clock.now += 5_000;
-  ports.copilot.commit(43, { [planPath]: '# Plan\n\nThe pieces follow.' });
+  ports.copilot.commit(43, { [planPath]: planBody });
   ports.fault('github.createComment', 'lose');
   await tick();
   const subject = 'mention:plan-fix:2';
-  expect(posted(subject)).toEqual([`${planFixMention({ issueNumber: 42, problem: 'NO_PLAN_BLOCK' })}\n\n${marker(run.id, subject)}`]);
+  const noBlockRead = validatePlanDocuments({
+    planText: planBody, adrText: adr, expectedIssueNumber: 42, planDirectory: 'docs/plans/issue-42',
+  });
+  expect(posted(subject)).toEqual([
+    `${renderText({
+      pass: 'planner_fix', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      problem: 'NO_PLAN_BLOCK', diagnostics: noBlockRead.ok ? [] : noBlockRead.diagnostics, customInstructions: null,
+    })}\n\n${marker(run.id, subject)}`,
+  ]);
 
   // A valid plan pushed now doesn't withdraw the request, which Copilot may be acting on.
   clock.now += 1_000;
@@ -592,11 +702,17 @@ it("waits for a session on the pull request before asking to fix the plan, then 
 
   // Their session leaves a plan without its block and ends. The fix names that problem, from a new row.
   clock.now += 60_000;
-  ports.copilot.commit(43, { [planPath]: '# Plan\n\nThe pieces follow.' });
+  ports.copilot.commit(43, { [planPath]: planBody });
   ports.copilot.task(theirs, 'idle');
   await tick();
+  const noBlockRead = validatePlanDocuments({
+    planText: planBody, adrText: adr, expectedIssueNumber: 42, planDirectory: 'docs/plans/issue-42',
+  });
   expect(posted('mention:plan-fix:2')).toEqual([
-    `${planFixMention({ issueNumber: 42, problem: 'NO_PLAN_BLOCK' })}\n\n${marker(run.id, 'mention:plan-fix:2')}`,
+    `${renderText({
+      pass: 'planner_fix', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      problem: 'NO_PLAN_BLOCK', diagnostics: noBlockRead.ok ? [] : noBlockRead.diagnostics, customInstructions: null,
+    })}\n\n${marker(run.id, 'mention:plan-fix:2')}`,
   ]);
   expect(planner()).toMatchObject({ pendingTurnId: 'mention:plan-fix:2', createdAt: clock.now });
 });
@@ -625,7 +741,8 @@ it('asks to fix a revised plan, not to revise it again, when the fix waits', asy
   const theirs = ports.copilot.newTask(43, 'waiting_for_user');
   // The revision's session leaves a plan without pieces and ends, so the fix waits.
   clock.now += 60_000;
-  ports.copilot.commit(43, { [planPath]: planDocument({ summary: revised.summary, pieces: [] }) });
+  const emptyRevised = planDocument({ ...revised, pieces: [] });
+  ports.copilot.commit(43, { [planPath]: emptyRevised });
   ports.copilot.task(taskId, 'idle');
   await tick();
   expect(ports.state.comments).toHaveLength(1);
@@ -635,8 +752,14 @@ it('asks to fix a revised plan, not to revise it again, when the fix waits', asy
   clock.now += 60_000;
   ports.copilot.task(theirs, 'idle');
   await tick();
+  const emptyRead = validatePlanDocuments({
+    planText: emptyRevised, adrText: adr, expectedIssueNumber: 42, planDirectory: 'docs/plans/issue-42',
+  });
   expect(posted('mention:plan-fix:3')).toEqual([
-    `${planFixMention({ issueNumber: 42, problem: 'PLAN_PIECE_COUNT' })}\n\n${marker(run.id, 'mention:plan-fix:3')}`,
+    `${renderText({
+      pass: 'planner_fix', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
+      problem: 'PLAN_PIECE_COUNT', diagnostics: emptyRead.ok ? [] : emptyRead.diagnostics, customInstructions: null,
+    })}\n\n${marker(run.id, 'mention:plan-fix:3')}`,
   ]);
   expect(ports.state.comments).toHaveLength(2);
 });
@@ -681,4 +804,49 @@ it('stops planning once the pull request is closed', async () => {
   expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED' });
   expect(ports.calls).toEqual(['github.pull']);
   expect(planner()).toBeUndefined();
+});
+
+it('omits visual evidence and includes itemized diagnostics in conclude() plan fix when visualEvidenceEnabled is false', async () => {
+  const { posted, planned } = fixture({}, { visualEvidenceEnabled: false });
+  const incompletePlan = '# Plan\n\n## Problem\nMissing headings and diagram.';
+  await planned({ [planPath]: incompletePlan, [adrPath]: adr });
+  const fix = posted('mention:plan-fix:2')[0]!;
+  expect(fix).toContain('Validation diagnostics:');
+  expect(fix).toContain('Missing required heading "## Goals"');
+  expect(fix).toContain('Missing non-empty ```mermaid diagram block.');
+  expect(fix.toLowerCase()).not.toContain('screenshot');
+  expect(fix).not.toContain('## Before and after');
+});
+
+it('holds the run with PLANNING_FAILED when instruction rendering exceeds the byte limit', async () => {
+  const assigning = fixture();
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({
+    ok: false, reason: 'INSTRUCTION_TOO_LARGE', bytes: 40_000, limit: 32_768,
+  });
+  await assigning.tick();
+  expect(assigning.current()).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLANNING_FAILED',
+  });
+  expect(assigning.planner()).toBeUndefined();
+
+  const fixing = fixture();
+  const taskId = await fixing.opened({ [adrPath]: adr });
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({
+    ok: false, reason: 'INSTRUCTION_TOO_LARGE', bytes: 70_000, limit: 65_280,
+  });
+  fixing.clock.now += 60_000;
+  fixing.ports.copilot.task(taskId, 'idle');
+  await fixing.tick();
+  expect(fixing.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+  expect(fixing.planner()).toBeUndefined();
+
+  const revising = fixture();
+  await revising.planned();
+  revising.requestChanges('Split piece p1.');
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({
+    ok: false, reason: 'INSTRUCTION_TOO_LARGE', bytes: 70_000, limit: 65_280,
+  });
+  await revising.tick();
+  expect(revising.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+  expect(revising.planner()).toBeUndefined();
 });

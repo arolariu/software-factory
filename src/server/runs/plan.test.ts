@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { lastJsonBlock, parsePlan, parsePlanDocument, type PlanProblem } from './plan.js';
+import { lastJsonBlock, parsePlan, type PlanProblem } from './plan.js';
 import type { PlanPiece } from './types.js';
 
 const fence = '```';
@@ -99,24 +99,4 @@ it('returns the summary with a failure', () => {
   expect(parsePlan('  I could not read the repository.\n')).toEqual({
     ok: false, reason: 'NO_PLAN_BLOCK', summary: 'I could not read the repository.',
   });
-});
-
-it('reads a plan document whose block holds the summary', () => {
-  const pieces = [piece('p1'), piece('p2', ['p1'])];
-  const specification = 'x'.repeat(5_000);
-  expect(parsePlanDocument(reply(specification, { summary: 'S', pieces }))).toEqual({ ok: true, plan: { summary: 'S', pieces } });
-  expect(parsePlanDocument(reply('', { summary: 'S'.repeat(4_000), pieces }))).toMatchObject({ ok: true });
-});
-
-it("refuses a plan document that breaks the block's rules", () => {
-  const refuses = (text: string, reason: PlanProblem) => expect(parsePlanDocument(text)).toEqual({ ok: false, reason });
-  const seven = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'].map((id) => piece(id));
-  refuses(reply('Specification.', { pieces: [piece('p1')] }), 'PLAN_SCHEMA_INVALID');
-  refuses(reply('Specification.', { summary: '', pieces: [piece('p1')] }), 'PLAN_SCHEMA_INVALID');
-  refuses(reply('Specification.', { summary: ' \n\t ', pieces: [piece('p1')] }), 'SUMMARY_MISSING');
-  refuses(reply('Specification.', { summary: 'S'.repeat(4_001), pieces: [piece('p1')] }), 'PLAN_SCHEMA_INVALID');
-  refuses(reply('Specification.', { summary: 'S', pieces: [piece('p1')], notes: 'Extra' }), 'PLAN_SCHEMA_INVALID');
-  refuses(reply('Specification.', { summary: 'S', pieces: seven }), 'PLAN_PIECE_COUNT');
-  refuses(reply('Specification.', { summary: 'S', pieces: [piece('p1', ['p2']), piece('p2', ['p1'])] }), 'PLAN_CYCLE');
-  refuses('A specification without a block.', 'NO_PLAN_BLOCK');
 });
