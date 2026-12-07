@@ -82,6 +82,7 @@ it('offers plan decisions only while awaiting approval', () => {
     approve: { available: true }, requestChanges: { available: true }, reject: { available: true },
     retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' },
     retryConflicts: { available: false, reasonCode: 'NOT_NEEDED' },
+    retryVisualEvidence: { available: false, reasonCode: 'NOT_NEEDED' },
     recheck: { available: false, reasonCode: 'NOTHING_TO_RECHECK' },
     merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
   });
@@ -147,7 +148,7 @@ it.each(['completed', 'rejected', 'stopped', 'failed'] as const)('offers nothing
   const terminal = { available: false, reasonCode: 'TERMINAL' };
   expect(runActions({ run: run({ state }), revisions: [revision(1)], pieces: [failedPiece, failedReview, uncertainPiece] })).toEqual({
     approve: terminal, requestChanges: terminal, reject: terminal, retryPlanning: terminal, retryConflicts: terminal,
-    recheck: terminal, merge: terminal, stop: terminal,
+    retryVisualEvidence: terminal, recheck: terminal, merge: terminal, stop: terminal,
   });
   expect(pieceActions({ run: run({ state }), piece: failedPiece, ...idle }).retryPiece).toEqual(terminal);
   expect(pieceActions({ run: run({ state }), piece: failedReview, ...idle }).retryReview).toEqual(terminal);
@@ -159,7 +160,7 @@ it('disables retries, Recheck and Stop while the run is stopping', () => {
   expect(runActions({ run: run({ state: 'stopping' }), revisions: [revision(1)], pieces: [failedPiece, failedReview, uncertainPiece] }))
     .toEqual({
       approve: closed, requestChanges: closed, reject: closed, retryPlanning: stopping, retryConflicts: stopping,
-      recheck: stopping, merge: stopping, stop: stopping,
+      retryVisualEvidence: stopping, recheck: stopping, merge: stopping, stop: stopping,
     });
   expect(pieceActions({ run: run({ state: 'stopping' }), piece: failedPiece, ...idle, implementerActive: true }).retryPiece)
     .toEqual(stopping);
@@ -175,7 +176,7 @@ it('offers only Stop on a closed pull request', () => {
   const uncertain = piece('p3', { state: 'in_review', blocker: 'effect_uncertain' });
   expect(runActions({ run: held, revisions: [revision(1)], pieces: [failedFix, failedReviewer, uncertain] })).toEqual({
     approve: undecided, requestChanges: undecided, reject: undecided, retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' },
-    retryConflicts: closed, recheck: closed, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
+    retryConflicts: closed, retryVisualEvidence: closed, recheck: closed, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
   });
   expect(pieceActions({ run: held, piece: failedFix, ...idle })).toEqual({ retryPiece: closed, retryReview: closed, skipPiece: closed });
   expect(pieceActions({ run: held, piece: failedReviewer, ...idle, implementerActive: true, reviewerActive: true }))
@@ -251,6 +252,34 @@ it('offers recheck for a failed conflict stage', () => {
   expect(runActions({
     run: run({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' }), revisions: [], pieces: [],
   }).recheck).toEqual({ available: true });
+});
+
+it('offers retryVisualEvidence only for open github_managed runs held on VISUAL_EVIDENCE_INVALID without an active fix session', () => {
+  const pull = { number: 33, url: 'https://github.com/octo/app/pull/33', headSha: 'abc' };
+  expect(runActions({
+    run: run({ workMode: 'github_managed', state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID', pull }),
+    revisions: [], pieces: [],
+  }).retryVisualEvidence).toEqual({ available: true });
+  expect(runActions({
+    run: run({ workMode: 'github_managed', state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID', pull }),
+    revisions: [], pieces: [], visualFixActive: true,
+  }).retryVisualEvidence).toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
+  expect(runActions({
+    run: run({ workMode: 'github_managed', state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID', pull }),
+    revisions: [], pieces: [], resolverActive: true,
+  }).retryVisualEvidence).toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
+  expect(runActions({
+    run: run({ workMode: 'github_managed', state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID', pull: null }),
+    revisions: [], pieces: [],
+  }).retryVisualEvidence).toEqual({ available: false, reasonCode: 'NO_PULL_REQUEST' });
+  expect(runActions({
+    run: run({ workMode: 'factory_managed', state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID', pull }),
+    revisions: [], pieces: [],
+  }).retryVisualEvidence).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+  expect(runActions({
+    run: run({ workMode: 'github_managed', state: 'working', attentionCode: null, pull }),
+    revisions: [], pieces: [],
+  }).retryVisualEvidence).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
 });
 
 it.each([['none', 'No checks'], ['pending', 'Checks pending'], ['passed', null], ['failed', null]] as const)(

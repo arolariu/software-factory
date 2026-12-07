@@ -447,7 +447,8 @@ export const ApiSchemas = {
     }))),
     costTotals: Type.Optional(runUsage),
     actions: object({ approve: availability, requestChanges: availability, reject: availability,
-      retryPlanning: availability, retryConflicts: Type.Optional(availability), recheck: availability,
+      retryPlanning: availability, retryConflicts: Type.Optional(availability),
+      retryVisualEvidence: Type.Optional(availability), recheck: availability,
       merge: Type.Optional(availability), stop: availability }),
     activity: Type.Array(object({ at, kind: id, label: text, pieceId: nullable(id) })),
     observedAt: nullable(at),
@@ -459,7 +460,7 @@ export const ApiSchemas = {
     object({ requestId: id, revision: revisionNumber, decision: Type.Literal('reject') }),
   ]),
   runAction: Type.Union([
-    object({ requestId: id, action: names('retry_planning', 'recheck') }),
+    object({ requestId: id, action: names('retry_planning', 'recheck', 'retry_visual_evidence') }),
     object({
       requestId: id, action: Type.Literal('retry_conflicts'),
       guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
