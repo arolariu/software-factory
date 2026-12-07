@@ -189,7 +189,7 @@
   }
 
   async function recoverUpload(item: Recovery, cancel = false) {
-    if (item.busy || uploadsPending) return;
+    if (item.busy || uploadsPending || aiBusy || createBusy) return;
     item.busy = true;
     uploadsPending += 1;
     attachmentError = '';
@@ -208,6 +208,13 @@
           method: 'POST', headers, body: '{}', signal: loader.signal,
         });
         if (!response.ok) throw new Error('Cancel failed');
+        try {
+          const receipt = await readPortal<AttachmentUploadResponse>(`${base}/${encodeURIComponent(item.effectId)}/recheck`,
+            loader.signal, { method: 'POST', headers, body: '{}' });
+          receipts = [...receipts, receipt];
+        } catch (error) {
+          if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ATTACHMENT_ABANDONED')) throw error;
+        }
       } else {
         let receipt: AttachmentUploadResponse | undefined;
         if (item.effectId) {
@@ -341,7 +348,7 @@
 
   async function enhanceWithAi() {
     const conn = selectedCreateConn;
-    if (!conn || aiBusy || createBusy || !hasDraftInput) return;
+    if (!conn || aiBusy || createBusy || uploadsPending || !hasDraftInput) return;
     const mode = aiMode;
     const requestId = ++aiRequestId;
     const requestController = new AbortController();
@@ -692,9 +699,9 @@
             {#each recoveries as recovery (recovery.id)}
               <div>
                 <span>Screenshot upload needs recovery.</span>
-                <button type="button" disabled={uploadsPending > 0} onclick={() => void recoverUpload(recovery)}>Recheck screenshot</button>
+                <button type="button" disabled={aiBusy || createBusy || uploadsPending > 0} onclick={() => void recoverUpload(recovery)}>Recheck screenshot</button>
                 {#if recovery.effectId}
-                  <button type="button" disabled={uploadsPending > 0} onclick={() => void recoverUpload(recovery, true)}>Cancel screenshot upload</button>
+                  <button type="button" disabled={aiBusy || createBusy || uploadsPending > 0} onclick={() => void recoverUpload(recovery, true)}>Cancel screenshot upload</button>
                 {/if}
               </div>
             {/each}

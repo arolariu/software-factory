@@ -146,6 +146,7 @@ it('recovers a lost upload response using the original command and can cancel a 
         mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
     }
     if (url.endsWith('/recheck')) {
+      if (cancelled) return Response.json({ code: 'ATTACHMENT_ABANDONED' }, { status: 409 });
       rechecks += 1;
       return Response.json({ code: 'ATTACHMENT_RETRYABLE', existingId: 'effect' }, { status: 409 });
     }
@@ -224,6 +225,7 @@ it('counts unresolved effects and allows another upload after cancelling one', a
       return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: `effect-${uploads}` }, { status: 409 });
     }
     if (url.endsWith('/cancel') && init?.method === 'POST') return new Response(null, { status: 204 });
+    if (url.endsWith('/recheck')) return Response.json({ code: 'ATTACHMENT_ABANDONED' }, { status: 409 });
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
@@ -245,6 +247,56 @@ it('counts unresolved effects and allows another upload after cancelling one', a
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(uploads).toBe(ATTACHMENT_MAX_COUNT + 1));
   expect(input.value).toBe('body');
+});
+
+it('prevents AI and recovery from racing and counts a confirmed cancelled upload', async () => {
+  const draft = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/issues/draft')) return draft.promise;
+    if (url.endsWith('/attachments')) {
+      uploads += 1;
+      return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: `effect-${uploads}` }, { status: 409 });
+    }
+    if (url.endsWith('/cancel')) return new Response(null, { status: 204 });
+    if (url.endsWith('/effect-1/recheck')) return Response.json({ id: 'receipt-1', url: pinned,
+      previewUrl: '/api/connections/c1/attachments/receipt/preview', mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    if (url.endsWith('/recheck')) return Response.json({ id: 'receipt-2', url: pinned.replace('/a.png', '/b.png'),
+      previewUrl: '/api/connections/c1/attachments/receipt-2/preview', mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('original');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeDisabled();
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeDisabled();
+  draft.resolve(Response.json({ title: 'Title', body: 'enhanced', labels: [] }));
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Recheck screenshot' }).click();
+  await vi.waitFor(() => expect(input.value).toContain(`![screenshot](${pinned})`));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(0));
+  expect(input.value).toContain(`![screenshot](${pinned})`);
+  for (let i = 0; i < ATTACHMENT_MAX_COUNT - 2; i++) {
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i + 1));
+  }
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A work item can have at most 10 screenshots.');
+  expect(uploads).toBe(ATTACHMENT_MAX_COUNT);
 });
 
 it('does not reinsert removed pending placeholders and supports successful drop', async () => {
