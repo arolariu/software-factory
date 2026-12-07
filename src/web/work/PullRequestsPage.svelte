@@ -30,6 +30,7 @@
   const shell = useShell();
   const uid = $props.id();
   const checksReads = requestVersion();
+  const runReads = requestVersion();
   const origins: Record<PullRow['origin'], string> = { factory: 'Factory', mine: 'Mine', other: 'Others', unknown: 'Unknown' };
   const checkChips: Record<string, Status> = {
     passed: { family: 'ready', label: 'Passed' },
@@ -49,6 +50,7 @@
   let loadingMore = $state(false);
   let rowsOverride = $state<ScopedPull[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
+  let runs = $state<ControlRoomRun[]>([]);
 
   let expandedKey = $state<string | null>(null);
   let checksDetail = $state<ApiDto<'checks'> | null>(null);
@@ -56,10 +58,15 @@
 
   const loader = createPageLoader<PullsData>(
     async (signal) => {
-      const [{ items }, runs] = await Promise.all([
-        readPortal<ApiDto<'connections'>>('/api/connections', signal),
-        readRunsOverview('10y', signal).then((overview) => overview.runs).catch(() => []),
-      ]);
+      const connections = readPortal<ApiDto<'connections'>>('/api/connections', signal);
+      const runTicket = runReads.next();
+      runs.length = 0;
+      void readRunsOverview('10y', signal).then((overview) => {
+        if (runReads.current(runTicket) && !signal.aborted) runs.splice(0, runs.length, ...overview.runs);
+      }).catch(() => {
+        if (runReads.current(runTicket) && !signal.aborted) runs.length = 0;
+      });
+      const { items } = await connections;
       const targets = splitScopeConnections(items, shell.scope).checked;
       if (targets.length === 0) return { data: { connections: items, rows: [], runs, unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
       const loaded = await loadScopedSnapshots<PullRow>(

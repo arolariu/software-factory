@@ -45,15 +45,13 @@ const samplePull = {
 };
 
 it('loads an optional ten-year runs overview without blocking pull requests', async () => {
-  let failRuns = true;
+  const stalledRuns = Promise.withResolvers<Response>();
   let runsReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/runs?range=10y') {
       runsReads += 1;
-      return failRuns
-        ? new Response(null, { status: 503 })
-        : Response.json({ runs: [] });
+      return runsReads === 1 ? stalledRuns.promise : new Response(null, { status: 503 });
     }
     if (url.includes('/pull-requests?state=active')) {
       return Response.json({
@@ -66,10 +64,11 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
   expect(runsReads).toBe(1);
+  stalledRuns.resolve(Response.json({ runs: [] }));
+  await stalledRuns.promise;
   await unmount(instance);
   instance = undefined;
 
-  failRuns = false;
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
   expect(runsReads).toBe(2);
