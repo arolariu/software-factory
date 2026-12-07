@@ -742,6 +742,10 @@ fi
 if grep -Fq 'tauri_feature_args=()' scripts/package-desktop-sidecar.sh; then
   fail 'packager expands an empty array with macOS Bash nounset enabled'
 fi
+for dependency in gnome-keyring libsecret-tools xdotool; do
+  grep -Fq "$dependency" .github/workflows/desktop-ci.yml ||
+    fail "Linux native CI omits $dependency"
+done
 grep -Fq 'mktemp -d "$repo/.factory-desktop-package.XXXXXX"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager scratch path is not bounded for Windows WiX'
@@ -1088,6 +1092,19 @@ ambient_output=$(
         }));
       '
 )
+darwin_ar_flags=$(
+  node "$runtime_tool" run-clean \
+    --epoch 1767527045 \
+    --revision "$revision" \
+    --built-at '2026-01-02T03:04:05.000Z' \
+    --scratch "$scratch/darwin-build-scratch" \
+    --build "$scratch/build-source" \
+    --target aarch64-apple-darwin \
+    --cwd "$scratch" \
+    -- node -e 'process.stdout.write(process.env.ARFLAGS ?? "")'
+)
+[[ -z $darwin_ar_flags ]] ||
+  fail "macOS clean build receives incompatible ARFLAGS $darwin_ar_flags"
 node --input-type=module - "$ambient_output" "$scratch" <<'NODE'
 import path from 'node:path';
 const value = JSON.parse(process.argv[2]);

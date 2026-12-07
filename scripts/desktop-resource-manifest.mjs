@@ -3523,7 +3523,7 @@ function deterministicBuildEnvironment(options) {
       .filter(Boolean)
       .join(path.delimiter);
   }
-  if (options.target !== 'x86_64-pc-windows-msvc') {
+  if (definition.platform === 'linux') {
     environment.ARFLAGS = 'crD';
   }
   if (definition.platform === 'darwin') {

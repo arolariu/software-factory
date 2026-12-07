@@ -92,7 +92,12 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
+            dbus-x11 \
+            file \
+            gnome-keyring \
+            libsecret-tools \
             lsof \
+            xdotool \
             xvfb
       - run: node --version && npm --version && rustc --version
       - run: npm ci
