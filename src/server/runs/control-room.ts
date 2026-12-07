@@ -1,4 +1,7 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
+import {
+  analyticsTimeWindowSpecs, type AnalyticsTimeRange,
+} from '../../shared/analytics.js';
 import { pieceNotes } from './github-managed/pieces.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal } from './states.js';
@@ -33,30 +36,14 @@ const liveStates = new Set<AgentTaskState>(['queued', 'in_progress']);
 const openRounds = new Set(['reviewing', 'posted']);
 const strayLabels = new Set<string>([pieceNotes.planChanged, pieceNotes.reviewChangedCode]);
 
-export type TimeRange = '1h' | '3h' | '6h' | '24h' | '3d' | '7d' | '14d' | '30d' | '3m' | '6m' | '1y' | '3y' | '10y';
-interface RangeSpec {
+export type TimeRange = AnalyticsTimeRange;
+export interface RangeSpec {
   windowMs: number;
   days: number;
   unit: 'minute' | 'hour' | 'day' | 'month' | 'year';
   step: number;
   buckets: number;
 }
-
-const rangeSpecs: Record<TimeRange, RangeSpec> = {
-  '1h': { windowMs: hourMs, days: 1, unit: 'minute', step: 10, buckets: 6 },
-  '3h': { windowMs: 3 * hourMs, days: 1, unit: 'minute', step: 30, buckets: 6 },
-  '6h': { windowMs: 6 * hourMs, days: 1, unit: 'hour', step: 1, buckets: 6 },
-  '24h': { windowMs: dayMs, days: 1, unit: 'hour', step: 2, buckets: 12 },
-  '3d': { windowMs: 3 * dayMs, days: 3, unit: 'day', step: 1, buckets: 3 },
-  '7d': { windowMs: 7 * dayMs, days: 7, unit: 'day', step: 1, buckets: 7 },
-  '14d': { windowMs: 14 * dayMs, days: 14, unit: 'day', step: 1, buckets: 14 },
-  '30d': { windowMs: 30 * dayMs, days: 30, unit: 'day', step: 1, buckets: 30 },
-  '3m': { windowMs: 90 * dayMs, days: 90, unit: 'month', step: 1, buckets: 3 },
-  '6m': { windowMs: 180 * dayMs, days: 180, unit: 'month', step: 1, buckets: 6 },
-  '1y': { windowMs: 365 * dayMs, days: 365, unit: 'month', step: 1, buckets: 12 },
-  '3y': { windowMs: 3 * 365 * dayMs, days: 1095, unit: 'year', step: 1, buckets: 3 },
-  '10y': { windowMs: 10 * 365 * dayMs, days: 3650, unit: 'year', step: 1, buckets: 10 },
-};
 
 function buildBuckets(spec: RangeSpec, now: number) {
   const d = new Date(now);
@@ -104,8 +91,8 @@ function buildBuckets(spec: RangeSpec, now: number) {
 
 export function resolveTimeRange(query: ApiDto<'runsOverviewQuery'>): { range: TimeRange; spec: RangeSpec } {
   const candidate = query.range as TimeRange | undefined;
-  const range: TimeRange = candidate && candidate in rangeSpecs ? candidate : (query.days === '30' ? '30d' : '7d');
-  return { range, spec: rangeSpecs[range] };
+  const range: TimeRange = candidate && candidate in analyticsTimeWindowSpecs ? candidate : (query.days === '30' ? '30d' : '7d');
+  return { range, spec: analyticsTimeWindowSpecs[range] };
 }
 
 export function runPullStatus(run: Pick<RunRecord, 'state' | 'attentionCode' | 'pull'>):
@@ -449,7 +436,7 @@ export function summarizeControlRoom(
   now: number,
 ): ControlRoomSummary {
   const range: TimeRange = typeof rangeOrDays === 'number' ? (rangeOrDays === 30 ? '30d' : '7d') : rangeOrDays;
-  const spec = rangeSpecs[range];
+  const spec = analyticsTimeWindowSpecs[range];
   const buckets = buildBuckets(spec, now);
   const cutoff = buckets[0]?.start ?? (now - spec.windowMs);
 

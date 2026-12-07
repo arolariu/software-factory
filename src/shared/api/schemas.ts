@@ -1,4 +1,7 @@
 import Type, { type Static, type TSchema } from 'typebox';
+import {
+  analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages,
+} from '../analytics.js';
 import { opaqueIdSegment } from './opaque-id.js';
 
 export { opaqueIdSegment } from './opaque-id.js';
@@ -162,6 +165,35 @@ const sessionOwner = Type.Union([
 const runDefaultsBody = object({
   workMode: nullable(workMode), plannerModel: nullable(modelName), implementerModel: nullable(modelName), reviewerModel: nullable(modelName),
   mergerModel: Type.Optional(nullable(modelName)),
+});
+const insightsTimeRange = names(...analyticsTimeWindowIds);
+const insightsStage = names(...insightsStages);
+const insightsCostBucket = names(...costBucketIds);
+const insightsAggregate = object({
+  runs: count,
+  measuredRuns: count,
+  sessions: count,
+  credits: nullable(credits),
+  averageCreditsPerRun: nullable(credits),
+  premiumRequests: nullable(credits),
+  unmeasuredRuns: count,
+  unmeasuredSessions: count,
+});
+const insightsCostBucketShape = Type.Union(costBuckets.map((bucket) => object({
+  id: Type.Literal(bucket.id),
+  label: Type.Literal(bucket.label),
+  minimumCredits: Type.Literal(bucket.minimumCredits),
+  maximumCreditsExclusive: bucket.maximumCreditsExclusive === null
+    ? Type.Null()
+    : Type.Literal(bucket.maximumCreditsExclusive),
+  runs: count,
+  credits,
+})) as unknown as [TSchema, ...TSchema[]]);
+const insightsRun = object({
+  runId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
+  state: runState, credits: nullable(credits), premiumRequests: nullable(credits),
+  unmeasuredSessions: count, models: Type.Array(nonempty), stages: Type.Array(insightsStage),
+  updatedAt: at,
 });
 // A repository a cross-repository read leaves out because its access is unchecked.
 const withheld = object({ id, connectionId: id, name: nonempty, provider });
@@ -365,13 +397,13 @@ export const ApiSchemas = {
   runQuery: object({ state: Type.Literal('active'), ...pagination }),
   runsOverviewQuery: object({
     days: Type.Optional(names('7', '30')),
-    range: Type.Optional(names('1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y')),
+    range: Type.Optional(insightsTimeRange),
     repoId: Type.Optional(id),
   }),
   runs: page(runRow),
   runsOverview: object({
     days: count,
-    range: Type.Optional(names('1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y')),
+    range: Type.Optional(insightsTimeRange),
     repositories: Type.Array(object({ id, connectionId: id, name: nonempty, provider })),
     unchecked: Type.Array(withheld),
     runs: Type.Array(controlRoomRun),
@@ -400,6 +432,28 @@ export const ApiSchemas = {
       }),
     }),
   }),
+  insightsQuery: object({ range: insightsTimeRange, repoId: Type.Optional(id) }),
+  insights: object({
+    range: insightsTimeRange,
+    repositories: Type.Array(object({ id, connectionId: id, name: nonempty, provider })),
+    unchecked: Type.Array(withheld),
+    totals: insightsAggregate,
+    models: Type.Array(object({ model: nonempty, ...insightsAggregate.properties })),
+    stages: Type.Array(object({ stage: insightsStage, ...insightsAggregate.properties })),
+    modelStages: Type.Array(object({
+      model: nonempty, stage: insightsStage, ...insightsAggregate.properties,
+    })),
+    costBuckets: Type.Array(insightsCostBucketShape),
+  }),
+  insightsRunsQuery: object({
+    range: insightsTimeRange,
+    repoId: Type.Optional(id),
+    model: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+    stage: Type.Optional(insightsStage),
+    bucket: Type.Optional(insightsCostBucket),
+    ...pagination,
+  }),
+  insightsRuns: page(insightsRun),
   runDetail: object({
     run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
     conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: 100 })),

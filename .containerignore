@@ -20,6 +20,8 @@ src/shared/api/**
 !src/shared/api/capability-schemas.ts
 !src/shared/api/capability-schemas.test.ts
 !src/shared/api/schemas.test.ts
+!src/shared/analytics.ts
+!src/shared/analytics.test.ts
 !src/shared/work-item-draft.ts
 !src/server/
 src/server/**

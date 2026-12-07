@@ -225,3 +225,52 @@ it('carries the run row, operations, session owners and issue runs in the shapes
   for (const run of [{ runId: 'run-1', relation: 'child' }, { runId: 'run-1' }, 'run-1']) expect(issues({ ...issue, run })).toBe(false);
   expect(issues({ ...issue, runId: 'run-1' })).toBe(false);
 });
+
+it('validates the shared Insights windows, cost buckets and paginated run drill contracts', () => {
+  for (const range of ['1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y']) {
+    expect(Value.Check(s.insightsQuery, { range })).toBe(true);
+  }
+  expect(Value.Check(s.insightsQuery, { range: '2d' })).toBe(false);
+  expect(Value.Check(s.insightsRunsQuery, {
+    range: '7d', model: 'gpt-5', stage: 'implementation', bucket: '100-300', limit: '100', cursor: 'signed-cursor',
+  })).toBe(true);
+  for (const changed of [
+    { range: '2d' }, { stage: 'build' }, { bucket: '100-301' }, { limit: '0' }, { limit: '101' },
+    { cursor: '' }, { extra: 'value' },
+  ]) {
+    expect(Value.Check(s.insightsRunsQuery, { range: '7d', ...changed }), JSON.stringify(changed)).toBe(false);
+  }
+
+  const metrics = {
+    runs: 2, measuredRuns: 1, sessions: 3, credits: 125, averageCreditsPerRun: 125,
+    premiumRequests: 4, unmeasuredRuns: 1, unmeasuredSessions: 1,
+  };
+  const bucket = {
+    id: '100-300', label: '100 to <300 credits', minimumCredits: 100, maximumCreditsExclusive: 300,
+    runs: 1, credits: 125,
+  };
+  const summary = {
+    range: '7d',
+    repositories: [{ id: 'repo-1', connectionId: 'connection-1', name: 'org/repo', provider: 'github' }],
+    unchecked: [],
+    totals: metrics,
+    models: [{ model: 'gpt-5', ...metrics }],
+    stages: [{ stage: 'implementation', ...metrics }],
+    modelStages: [{ model: 'gpt-5', stage: 'implementation', ...metrics }],
+    costBuckets: [bucket],
+  };
+  expect(Value.Check(s.insights, summary)).toBe(true);
+  expect(Value.Check(s.insights, { ...summary, costBuckets: [{ ...bucket, maximumCreditsExclusive: 301 }] })).toBe(false);
+  expect(Value.Check(s.insights, { ...summary, costBuckets: [{ ...bucket, label: '100-300' }] })).toBe(false);
+  expect(Value.Check(s.insights, { ...summary, stages: [{ stage: 'build', ...metrics }] })).toBe(false);
+
+  expect(Value.Check(s.insightsRuns, {
+    items: [{
+      runId: 'run-1', repoId: 'repo-1', repoName: 'org/repo', workItemKey: '42', title: 'Add analytics',
+      issueUrl: 'https://github.com/org/repo/issues/42', state: 'completed', credits: 125, premiumRequests: 4,
+      unmeasuredSessions: 1, models: ['gpt-5'], stages: ['implementation'], updatedAt: '2026-12-07T09:00:00Z',
+    }],
+    nextCursor: 'next-page',
+  })).toBe(true);
+  expect(Value.Check(s.insightsRuns, { items: [], nextCursor: '' })).toBe(false);
+});
