@@ -5,10 +5,10 @@ import { lastJsonBlock } from '../instructions/primitives.js';
 import { runLimits, type Plan, type PlanPiece } from './types.js';
 
 export { lastJsonBlock } from '../instructions/primitives.js';
+export type { PlanDocumentProblem } from '../instructions/plan-v2.js';
 
 export type PlanProblem = 'NO_PLAN_BLOCK' | 'PLAN_TOO_LARGE' | 'PLAN_JSON_INVALID' | 'PLAN_SCHEMA_INVALID' | 'PLAN_PIECE_COUNT'
   | 'PLAN_DEPENDENCY_INVALID' | 'PLAN_CYCLE' | 'SUMMARY_MISSING' | 'SUMMARY_TOO_LONG';
-export type PlanDocumentProblem = PlanProblem | 'PLAN_FILE_MISSING';
 type PlanResult = { ok: true; plan: Plan } | { ok: false; reason: PlanProblem; summary: string };
 
 const maxBlockBytes = 32_768;

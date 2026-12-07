@@ -1,4 +1,5 @@
 import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
+import { planProblemNote as formatPlanProblemNote } from '../instructions/plan-v2.js';
 import { escapeJsonUntrusted, fenceUntrusted, neutralizeGitHubText } from '../instructions/primitives.js';
 import { documentPaths } from './github-managed/documents.js';
 import type { PlanDocumentProblem, PlanProblem } from './plan.js';
@@ -164,18 +165,6 @@ const codeRules = (issueNumber: number, visualEvidence = true) => [
   `- ${keepDraft}`,
   ...(visualEvidence ? [`- ${implementVisualEvidence}`] : []),
 ].join('\n');
-const planProblemNotes: Record<PlanDocumentProblem, string> = {
-  PLAN_FILE_MISSING: 'The pull request has no plan.md.',
-  NO_PLAN_BLOCK: 'The plan has no closed json block.',
-  PLAN_TOO_LARGE: "The plan's json block is over 32,768 bytes.",
-  PLAN_JSON_INVALID: "The plan's json block isn't valid JSON.",
-  PLAN_SCHEMA_INVALID: "The plan's json block has a missing or extra key, a value outside its limits, or a repeated piece id.",
-  PLAN_PIECE_COUNT: 'The plan needs 1 to 6 pieces.',
-  PLAN_DEPENDENCY_INVALID: "A piece's dependsOn names a piece that isn't in the plan, the piece itself, or the same piece twice.",
-  PLAN_CYCLE: "The plan's pieces depend on each other in a cycle.",
-  SUMMARY_MISSING: 'The plan has no summary.',
-  SUMMARY_TOO_LONG: "The plan's summary is over 4,000 characters.",
-};
 const verdictProblemNotes: Record<VerdictProblem | 'REVIEW_FILE_MISSING', (path: string) => string> = {
   REVIEW_FILE_MISSING: (path) => `Copilot's review didn't write ${path}.`,
   NO_VERDICT_BLOCK: (path) => `The review in ${path} has no closed json block.`,
@@ -519,7 +508,7 @@ export function visualEvidenceMention(input: { pullNumber: number; problem: stri
 }
 
 export function planProblemNote(problem: PlanDocumentProblem): string {
-  return planProblemNotes[problem];
+  return formatPlanProblemNote(problem);
 }
 
 export function verdictProblemNote(problem: VerdictProblem | 'REVIEW_FILE_MISSING', path: string): string {
