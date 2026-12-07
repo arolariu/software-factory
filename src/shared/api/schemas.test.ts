@@ -1,6 +1,6 @@
 import Value from 'typebox/value';
-import { expect, it } from 'vitest';
-import { ApiSchemas as s } from './schemas.js';
+import { expect, expectTypeOf, it } from 'vitest';
+import { ApiSchemas as s, type ApiDto } from './schemas.js';
 
 it('strictly validates task starts, paging, and purpose-specific authorization intents', () => {
   const start = { startRequestId: 'request-1', workItemKey: '42', copilotAccountId: 'copilot-1' };
@@ -275,6 +275,13 @@ it('validates the shared Insights windows, cost buckets and paginated run drill 
     costBuckets: buckets,
   };
   expect(Value.Check(s.insights, summary)).toBe(true);
+  type InsightBuckets = ApiDto<'insights'>['costBuckets'];
+  expectTypeOf<InsightBuckets[0]['id']>().toEqualTypeOf<'0-100'>();
+  expectTypeOf<InsightBuckets[1]['label']>().toEqualTypeOf<'100 to <300 credits'>();
+  expectTypeOf<InsightBuckets[2]['minimumCredits']>().toEqualTypeOf<300>();
+  expectTypeOf<InsightBuckets[3]['maximumCreditsExclusive']>().toEqualTypeOf<null>();
+  expectTypeOf<InsightBuckets[number]['runs']>().toEqualTypeOf<number>();
+  expectTypeOf<InsightBuckets[number]['credits']>().toEqualTypeOf<number>();
   expect(Value.Check(s.insights, { ...summary, costBuckets: buckets.slice(0, 3) })).toBe(false);
   expect(Value.Check(s.insights, { ...summary, costBuckets: [buckets[1], buckets[0], buckets[2], buckets[3]] })).toBe(false);
   expect(Value.Check(s.insights, {

@@ -179,16 +179,40 @@ const insightsAggregate = object({
   unmeasuredRuns: count,
   unmeasuredSessions: count,
 });
-const insightsCostBucketShapes = costBuckets.map((bucket) => object({
-  id: Type.Literal(bucket.id),
-  label: Type.Literal(bucket.label),
-  minimumCredits: Type.Literal(bucket.minimumCredits),
-  maximumCreditsExclusive: bucket.maximumCreditsExclusive === null
-    ? Type.Null()
-    : Type.Literal(bucket.maximumCreditsExclusive),
-  runs: count,
-  credits,
-})) as unknown as [TSchema, TSchema, TSchema, TSchema];
+const insightsCostBucketShapes = Type.Tuple([
+  object({
+    id: Type.Literal(costBuckets[0].id),
+    label: Type.Literal(costBuckets[0].label),
+    minimumCredits: Type.Literal(costBuckets[0].minimumCredits),
+    maximumCreditsExclusive: Type.Literal(costBuckets[0].maximumCreditsExclusive),
+    runs: count,
+    credits,
+  }),
+  object({
+    id: Type.Literal(costBuckets[1].id),
+    label: Type.Literal(costBuckets[1].label),
+    minimumCredits: Type.Literal(costBuckets[1].minimumCredits),
+    maximumCreditsExclusive: Type.Literal(costBuckets[1].maximumCreditsExclusive),
+    runs: count,
+    credits,
+  }),
+  object({
+    id: Type.Literal(costBuckets[2].id),
+    label: Type.Literal(costBuckets[2].label),
+    minimumCredits: Type.Literal(costBuckets[2].minimumCredits),
+    maximumCreditsExclusive: Type.Literal(costBuckets[2].maximumCreditsExclusive),
+    runs: count,
+    credits,
+  }),
+  object({
+    id: Type.Literal(costBuckets[3].id),
+    label: Type.Literal(costBuckets[3].label),
+    minimumCredits: Type.Literal(costBuckets[3].minimumCredits),
+    maximumCreditsExclusive: Type.Null(),
+    runs: count,
+    credits,
+  }),
+]);
 const insightsRun = object({
   runId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
   state: runState, credits: nullable(credits), premiumRequests: nullable(credits),
@@ -443,7 +467,7 @@ export const ApiSchemas = {
     modelStages: Type.Array(object({
       model: nonempty, stage: insightsStage, ...insightsAggregate.properties,
     })),
-    costBuckets: Type.Tuple(insightsCostBucketShapes),
+    costBuckets: insightsCostBucketShapes,
   }),
   insightsRunsQuery: object({
     range: insightsTimeRange,
