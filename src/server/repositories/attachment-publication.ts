@@ -68,12 +68,8 @@ export function validateIssueAttachments(input: Publication): void {
       if (!token.raw.startsWith('![') || !token.raw.endsWith(suffix) || found.has(token.href)) invalid();
       found.add(token.href);
     } else if (token.type === 'html') {
-      const attributes = token.raw.matchAll(/\b(src|srcset|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi);
-      for (const attribute of attributes) {
-        const value = attribute[2] ?? attribute[3] ?? attribute[4] ?? '';
-        const destinations = attribute[1]?.toLowerCase() === 'srcset' ? value.split(/[\s,]+/) : [value];
-        if (destinations.some(reservedDestination)) invalid();
-      }
+      if (/\b(?:src|srcset|href)\s*=/i.test(token.raw) &&
+        token.raw.split(/[\s"'<>`,]+/).some(reservedDestination)) invalid();
     } else if (token.type === 'text' || token.type === 'code' || token.type === 'codespan') {
       if (containsReservedUrl(token.raw)) invalid();
     }

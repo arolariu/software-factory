@@ -71,6 +71,9 @@ describe('publication attachment binding', () => {
     ['query traversal without id', { body: `![x](${url}?x=/../../)`, batchId: undefined, receiptIds: undefined }],
     ['HTML fragment traversal without id', { body: `<img src="${url}#x=/../../">`, batchId: undefined, receiptIds: undefined }],
     ['HTML srcset without id', { body: `<img srcset="https://example.com/a?x=1 1x, ${url} 2x">`, batchId: undefined, receiptIds: undefined }],
+    ['HTML misleading attribute without id', { body: `<img alt='src="junk' src="${url}">`, batchId: undefined, receiptIds: undefined }],
+    ['HTML misleading attribute with canonical image', { body: `${input.body} <img alt='src="junk' src="${url}">` }],
+    ['HTML relative image without id', { body: `<img src="../${path}">`, batchId: undefined, receiptIds: undefined }],
     ['dot segment URL with no id', { body: input.body.replace('/attachments/', '/other/../attachments/'), batchId: undefined, receiptIds: undefined }],
     ['escaped URL with no id', { body: input.body.replace('.software-factory', '\\.software-factory'), batchId: undefined, receiptIds: undefined }],
   ])('rejects %s', (_name, patch) => {
