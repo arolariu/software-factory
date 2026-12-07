@@ -44,7 +44,7 @@
   let originalPrompt = $state<string | null>(null);
   let enhancing = $state(false);
   let enhancementError = $state('');
-  let passPending = $state<{ requestId: string; prompt: string; expectedHeadSha: string; previousPassNumber: number; uncertain: boolean } | null>(null);
+  let passPending = $state<{ requestId: string; prompt: string; expectedHeadSha: string; uncertain: boolean } | null>(null);
   let passAccepted = $state<number | null>(null);
   let enhancementController: AbortController | null = null;
   const promptReads = requestVersion();
@@ -61,6 +61,8 @@
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
   let confirmMergeSha = $state('');
   const pullReads = requestVersion();
+  let detailReadNumber = 0;
+  const detailReadMarker = Symbol();
 
   async function loadLivePull(detail: RunDetail, signal: AbortSignal) {
     const ticket = pullReads.next();
@@ -90,7 +92,9 @@
 
   const loader = createPageLoader<RunDetail>(
     async (signal) => {
+      const readNumber = ++detailReadNumber;
       const next = await readRun(runId, signal);
+      Object.defineProperty(next, detailReadMarker, { value: readNumber });
       if (!tabChosen) activeTab = next.pieces.length > 0 ? 'pieces' : 'plan';
       void loadLivePull(next, signal);
       return { data: next, freshness: next.observedAt ? { kind: 'synced', at: next.observedAt } : null };
@@ -100,7 +104,8 @@
 
   $effect(() => {
     const detail = loader.data;
-    if (passAccepted !== null && detail?.additionalPasses?.some((pass) => pass.number > passAccepted!)) {
+    // A read started after the receipt must include the admitted pass, even if another tab submitted one first.
+    if (passAccepted !== null && detail && ((detail as RunDetail & { [detailReadMarker]?: number })[detailReadMarker] ?? 0) > passAccepted) {
       passAccepted = null;
     }
     if (detail && !detail.pendingItems?.some((item) => item.type === 'merge_ready')) {
@@ -261,17 +266,19 @@
       || !passPrompt.trim() || [...passPrompt].length > 4000) return;
     const request = passPending ?? {
       requestId: crypto.randomUUID(), prompt: passPrompt, expectedHeadSha: headSha,
-      previousPassNumber: detail.additionalPasses?.at(-1)?.number ?? 0, uncertain: false,
+      uncertain: false,
     };
     passPending = request;
     void send(async () => {
+      let dispatched = false;
       try {
         return await runAction(runId, {
           requestId: request.requestId, action: 'additional_pass', prompt: request.prompt, expectedHeadSha: request.expectedHeadSha,
-        }, loader.signal);
+        }, loader.signal, () => { dispatched = true; });
       } catch (error) {
-        if (error instanceof PortalReadError && ((!request.uncertain && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)
-          || (error.status === 409 && error.code === 'PULL_HEAD_CHANGED'))) {
+        if ((!dispatched && !request.uncertain) || (dispatched && error instanceof PortalReadError
+          && ((!request.uncertain && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)
+            || (error.status === 409 && error.code === 'PULL_HEAD_CHANGED')))) {
           passPending = null;
         } else {
           request.uncertain = true;
@@ -279,7 +286,7 @@
         throw error;
       }
     }, () => {
-      passAccepted = request.previousPassNumber;
+      passAccepted = detailReadNumber;
       passPending = null;
       originalPrompt = null;
       return 'Additional pass requested.';
