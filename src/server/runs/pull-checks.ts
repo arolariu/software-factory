@@ -47,6 +47,7 @@ function changesUi(path: string): boolean {
 
 // Provider text is read for validation only; only the policy's fixed messages enter run activity.
 export async function visualEvidenceProblem(ctx: PhaseContext, pull: PullInfo, issueNumber?: number | null): Promise<string | null> {
+  if (ctx.visualEvidenceEnabled === false) return null;
   const github = ctx.ports.github;
   const issue = await github.issue(ctx.run.parentIssueNumber);
   const pieceIssue = issueNumber && issueNumber !== ctx.run.parentIssueNumber ? await github.issue(issueNumber) : null;

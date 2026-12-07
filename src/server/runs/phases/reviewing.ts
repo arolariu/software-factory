@@ -60,7 +60,8 @@ function promptFor(ctx: PhaseContext, piece: Piece, headSha: string): string {
   const approved = ctx.store.revisions(ctx.run.id).find(({ decision }) => decision === 'approve') as RevisionRecord;
   const { pieceId: id, title, scope, acceptanceChecks, dependsOn } = piece;
   return reviewerPrompt({
-    piece: { id, title, scope, acceptanceChecks, dependsOn }, planSummary: approved.plan.summary, pullNumber: piece.prNumber, headSha,
+    piece: { id, title, scope, acceptanceChecks, dependsOn }, planSummary: approved.plan.summary, pullNumber: piece.prNumber,
+    headSha, visualEvidence: ctx.visualEvidenceEnabled !== false,
   });
 }
 

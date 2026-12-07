@@ -2525,3 +2525,60 @@ it('automatically triggers one bounded @copilot visual-evidence pass, handles fa
   expect(store.activeSession(ghRefused.id, 'resolver', null)).toBeUndefined();
   expect(store.run(ghRefused.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
 });
+
+it('immediately unblocks held VISUAL_EVIDENCE_INVALID runs without posting @copilot when visualEvidenceEnabled is false', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  let visualEnabled = false;
+  const engine = createRunEngine({
+    store, effects, access: { open: async () => ports }, now: () => clock.now,
+    visualEvidenceEnabled: () => visualEnabled,
+    phases: { githubWatch },
+  });
+
+  // 1. github_managed run held on VISUAL_EVIDENCE_INVALID with an active visual session unblocks immediately.
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+  ports.copilot.task(taskId, 'completed');
+  const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(gh.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:1`,
+  });
+
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)).toMatchObject({ state: 'working', attentionCode: null, attentionNote: null });
+  expect(store.activity(gh.id, 10).map(({ label }) => label)).toContain('Visual evidence check disabled');
+  expect(ports.state.comments).toHaveLength(0);
+
+  // 2. factory_managed run held on VISUAL_EVIDENCE_INVALID unblocks immediately without checking PRs.
+  ports.state.issues.push({
+    number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43', state: 'open',
+    title: 'UI fix', body: '', assigneeLogins: [], authorLogin: 'alice', createdAt: 0,
+    subIssueIds: [], blockedByIds: [], assignment: null,
+  });
+  const factory = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 43 });
+  work(store, factory.id, ['ready', 'ready']);
+  store.transition(factory.id, ['working'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  const pullSpy = vi.spyOn(ports.github, 'pull');
+  await engine.refreshRun(factory.id);
+  expect(store.run(factory.id)).toMatchObject({ state: 'working', attentionCode: null, attentionNote: null });
+  expect(pullSpy).not.toHaveBeenCalled();
+
+  visualEnabled = true;
+  expect(visualEnabled).toBe(true);
+});

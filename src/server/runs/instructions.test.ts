@@ -192,6 +192,31 @@ it('asks both reviewers to check real, labeled frontend evidence and request cha
   }
 });
 
+it('omits all visual evidence instructions when visualEvidence is false', () => {
+  const input = { piece, issueNumber: 57, parentNumber: 42, planSummary: plan.summary, visualEvidence: false };
+  const prompts = [
+    planner({ visualEvidence: false }),
+    plannerCorrectionPrompt('PLAN_CYCLE', null, false),
+    plannerRevisionPrompt({ feedback: 'Revise.', previous: plan, visualEvidence: false }),
+    plannerAssignment({ issueNumber: 42, visualEvidence: false }),
+    replanMention({ issueNumber: 42, visualEvidence: false }),
+    planFixMention({ issueNumber: 42, problem: 'PLAN_CYCLE', visualEvidence: false }),
+    reviseMention({ issueNumber: 42, feedback: 'Revise.', visualEvidence: false }),
+    implementerInstructions({ ...input, workMode: 'factory_managed' }),
+    implementerInstructions({ ...input, workMode: 'github_managed' }),
+    implementMention({ issueNumber: 42, piece, visualEvidence: false }),
+    fixMention({ issueNumber: 42, piece, path: reviewPath(42, 'p2', 1), findings: [], failingChecks: [], visualEvidence: false }),
+    pieceIssueBody({ piece, parentNumber: 42, marker: marker('run-1', 'issue:p2'), visualEvidence: false }),
+    reviewerPrompt({ piece, planSummary: plan.summary, pullNumber: 77, headSha: head, visualEvidence: false }),
+    reviewMention({ issueNumber: 42, piece, path: reviewPath(42, 'p2', 1), visualEvidence: false }),
+  ];
+  for (const prompt of prompts) {
+    expect(prompt).not.toContain('## Before and after');
+    expect(prompt.toLowerCase()).not.toContain('visual evidence');
+    expect(prompt.toLowerCase()).not.toContain('screenshot');
+  }
+});
+
 it('asks factory-managed implementers to close the sub-issue', () => {
   const input = { piece, issueNumber: 57, parentNumber: 42, planSummary: plan.summary };
   const factory = implementerInstructions({ ...input, workMode: 'factory_managed' });

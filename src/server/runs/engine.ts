@@ -78,7 +78,8 @@ const accessLossProblem: Record<AccessLostCode, ApiFailure['code']> = {
 
 export function createRunEngine(deps: {
   store: RunStore; effects: RunEffects; access: RunAccess; workModes?: (mode: WorkMode) => WorkModeStrategy;
-  offered?: (run: RunRecord) => boolean; requestKey?: Uint8Array; now?: () => number; newId?: () => string;
+  offered?: (run: RunRecord) => boolean; visualEvidenceEnabled?: () => boolean;
+  requestKey?: Uint8Array; now?: () => number; newId?: () => string;
   phases?: Partial<Record<PhaseName, Phase>>;
 }): {
   runNext(signal?: AbortSignal): Promise<void>;
@@ -88,7 +89,7 @@ export function createRunEngine(deps: {
 } {
   const {
     store, effects, access, workModes = (mode) => createWorkMode(mode), offered = () => true,
-    requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
+    visualEvidenceEnabled = () => true, requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
   } = deps;
   const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubConflicts, githubWatch,
     ...deps.phases };
@@ -104,7 +105,8 @@ export function createRunEngine(deps: {
   let running: Promise<void> | undefined;
 
   const context = (run: RunRecord, ports: RunPorts, signal: AbortSignal | undefined): PhaseContext =>
-    ({ run, ports, store, effects: runner, workMode: workModes(run.workMode), now, newId, signal });
+    ({ run, ports, store, effects: runner, workMode: workModes(run.workMode), now, newId, signal,
+      visualEvidenceEnabled: visualEvidenceEnabled() });
 
   function end(runId: string, to: 'failed' | 'stopped', code: string) {
     store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
@@ -279,6 +281,15 @@ export function createRunEngine(deps: {
         if (activeVisual) retire(ctx, activeVisual);
         return void await phases.githubWatch(ctx);
       }
+      if (ctx.visualEvidenceEnabled === false) {
+        store.atomic(() => {
+          if (activeVisual) retire(ctx, activeVisual);
+          store.resetConflictStage(run.id, pull.headSha, true);
+          store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+          store.addActivity(run.id, 'note', 'Visual evidence check disabled');
+        });
+        return;
+      }
       const resumeVerified = () => {
         store.atomic(() => {
           if (activeVisual) retire(ctx, activeVisual);
@@ -360,13 +371,15 @@ export function createRunEngine(deps: {
       holdVisualEvidence(ctx, problem);
       return;
     }
-    for (const piece of store.pieces(run.id).filter((item) => item.prNumber !== null &&
-      (item.state === 'ready' || (item.state === 'in_review' &&
-        store.rounds(run.id, item.pieceId).some((round) => round.state === 'posted'))))) {
-      const pull = await github.pull(piece.prNumber as number);
-      if (!pull || pull.state !== 'open') continue;
-      const problem = await visualEvidenceProblem(ctx, pull, piece.issueNumber);
-      if (problem !== null) return holdVisualEvidence(ctx, problem);
+    if (ctx.visualEvidenceEnabled !== false) {
+      for (const piece of store.pieces(run.id).filter((item) => item.prNumber !== null &&
+        (item.state === 'ready' || (item.state === 'in_review' &&
+          store.rounds(run.id, item.pieceId).some((round) => round.state === 'posted'))))) {
+        const pull = await github.pull(piece.prNumber as number);
+        if (!pull || pull.state !== 'open') continue;
+        const problem = await visualEvidenceProblem(ctx, pull, piece.issueNumber);
+        if (problem !== null) return holdVisualEvidence(ctx, problem);
+      }
     }
     store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
   }
