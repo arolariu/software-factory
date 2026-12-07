@@ -149,25 +149,25 @@ sequenceDiagram
     else Another failure
       Factory-->>Portal: needs_attention, offer another owner decision
     end
-    opt Owner requests an additional pass at ready_for_review
-      opt Owner enhances instructions
-        Owner->>Portal: Enhance with AI
-        Portal->>Factory: Request transient no-tools rewrite
-        Factory-->>Portal: Validated editable rewrite or safe error
-      end
-      Owner->>Portal: Run additional pass
-      Portal->>Factory: Request id, instructions and expected PR head
-      Factory->>Factory: Admit one pass and record receipt and history
-      Note over Factory: ready_for_review remains; active pass blocks merge and another pass
-      Factory->>GitHub: Ledger-backed marked @copilot comment with fenced instructions
-      GitHub->>Agent: Continue on the same PR
-      Factory->>GitHub: Observe task and PR head; reconcile uncertain comment
-      alt Head changed, including after failure
-        Factory->>Factory: Invalidate old merge evidence and revalidate conflicts and checks
-        Factory-->>Portal: Safe outcome and validation status
-      else Head unchanged
-        Factory-->>Portal: Safe completed or failed outcome at merge stage
-      end
+  end
+  opt Run is ready_for_review and owner requests an available additional pass
+    opt Owner enhances instructions
+      Owner->>Portal: Enhance with AI
+      Portal->>Factory: Request transient no-tools rewrite
+      Factory-->>Portal: Validated editable rewrite or safe error
+    end
+    Owner->>Portal: Run additional pass
+    Portal->>Factory: Request id, instructions and expected PR head
+    Factory->>Factory: Admit one pass and record receipt and history
+    Note over Factory: ready_for_review remains; active pass blocks merge and another pass
+    Factory->>GitHub: Ledger-backed marked @copilot comment with fenced instructions
+    GitHub->>Agent: Continue on the same PR
+    Factory->>GitHub: Observe task and PR head; reconcile uncertain comment
+    alt Head changed, including after failure
+      Factory->>Factory: Invalidate old merge evidence and revalidate conflicts and checks
+      Factory-->>Portal: Safe outcome and validation status
+    else Head unchanged
+      Factory-->>Portal: Safe completed or failed outcome at merge stage
     end
   end
   Note over Owner,Review: Conflict resolution prepares the PR; merging remains an explicit owner action in Software Factory or on GitHub (ADR 0026).
