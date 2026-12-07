@@ -335,6 +335,11 @@ done
 [[ -d $stage/node_modules/@github/$copilot_platform_package ]] ||
   fail "Missing target Copilot SDK package $copilot_package"
 
+rm -rf -- \
+  "$stage/node_modules/better-sqlite3/deps" \
+  "$stage/node_modules/better-sqlite3/src"
+rm -f -- "$stage/node_modules/better-sqlite3/binding.gyp"
+
 prebuilds="$stage/node_modules/better-sqlite3/prebuilds"
 [[ -d $prebuilds ]] || fail 'better-sqlite3 prebuilds were not installed'
 find "$prebuilds" -type f ! -name "$sqlite_prebuild" -delete

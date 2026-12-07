@@ -665,6 +665,8 @@ grep -Fq 'msiUpgradeCode' scripts/package-desktop-sidecar.sh ||
   fail 'package evidence omits the mode-specific MSI upgrade identity'
 grep -Fq 'copilot-sdk-*; do' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not prune non-target Copilot SDK optional packages'
+grep -Fq 'better-sqlite3/deps' scripts/package-desktop-sidecar.sh ||
+  fail 'packager retains better-sqlite3 build-only scripts and sources'
 grep -Fq 'wix-resources' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not replace random Tauri resource IDs'
 grep -Fq -- "-iname '*.md'" scripts/package-desktop-sidecar.sh ||
