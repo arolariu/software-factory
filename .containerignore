@@ -187,6 +187,8 @@ src/server/identity/**
 src/server/instructions/**
 !src/server/instructions/primitives.ts
 !src/server/instructions/primitives.test.ts
+!src/server/instructions/blueprint.ts
+!src/server/instructions/blueprint.test.ts
 !src/server/persistence/migrations.ts
 !src/server/persistence/migrations.test.ts
 !src/server/persistence/open.ts

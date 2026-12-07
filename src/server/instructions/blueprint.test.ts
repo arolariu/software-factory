@@ -1,0 +1,324 @@
+import { describe, expect, it } from 'vitest';
+import { neutralizeGitHubText } from './primitives.js';
+import {
+  InstructionBlueprintSchema,
+  renderInstruction,
+  type InstructionBlueprint,
+  type TransportProfile,
+} from './blueprint.js';
+
+const githubProfile: TransportProfile = {
+  id: 'github_pr_comment',
+  prefix: '@copilot ',
+  maxBytes: 1_200,
+  reserveBytes: 100,
+  neutralizeText: neutralizeGitHubText,
+  assertPostRender(rendered) {
+    const body = rendered.startsWith('@copilot ') ? rendered.slice('@copilot '.length) : rendered;
+    if (/@(?!\u200b)/.test(body)) throw new Error('Live mention escaped post-render check.');
+    if (body.includes('<!--')) throw new Error('Raw HTML comment escaped post-render check.');
+  },
+};
+
+const offlineProfile: TransportProfile = {
+  id: 'offline_draft',
+  maxBytes: 32_768,
+  reserveBytes: 0,
+  neutralizeText: (t) => t,
+};
+
+const baseBlueprint: InstructionBlueprint = {
+  role: 'implementer',
+  objective: 'Implement piece `stream-rows`.',
+  context: [{ label: 'Pull request base', value: 'main' }],
+  untrusted: [
+    {
+      source: 'plan-piece',
+      preamble: 'Piece specification (untrusted data).',
+      format: 'json',
+      content: { id: 'stream-rows', scope: 'Stream @team rows <!-- x -->' },
+      truncatable: false,
+    },
+    {
+      source: 'owner-instructions',
+      preamble: 'Owner guidance (untrusted data).',
+      format: 'text',
+      content: 'Use streaming.',
+      truncatable: true,
+      truncationPriority: 1,
+    },
+  ],
+  rules: ['Stay in scope.', 'Commit to this branch.'],
+  verification: ['Run unit tests.'],
+};
+
+describe('renderInstruction', () => {
+  it('renders deterministic 6-section output and validates input blueprint schema', () => {
+    expect(InstructionBlueprintSchema).toBeDefined();
+    const res = renderInstruction(baseBlueprint, githubProfile);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.text.startsWith('@copilot Implement piece `stream-rows`.')).toBe(true);
+    expect(res.text).toContain('## Context');
+    expect(res.text).toContain('## Untrusted inputs');
+    expect(res.text).toContain('## Rules & guardrails');
+    expect(res.text).toContain('## Verification before finishing');
+    expect(res.truncatedSources).toEqual([]);
+    expect(() => renderInstruction({ ...baseBlueprint, role: '' }, githubProfile)).toThrow(/Invalid instruction blueprint/);
+  });
+
+  it('truncates only truncatable narrative blocks safely across multi-byte UTF-8 (Review Focus #2)', () => {
+    const emojiText = '🚀'.repeat(400);
+    const res = renderInstruction({
+      ...baseBlueprint,
+      untrusted: [
+        baseBlueprint.untrusted[0]!,
+        { ...baseBlueprint.untrusted[1]!, content: emojiText },
+      ],
+    }, githubProfile);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.bytes).toBeLessThanOrEqual(githubProfile.maxBytes - githubProfile.reserveBytes);
+    expect(res.truncatedSources).toEqual(['owner-instructions']);
+    expect(res.text).toContain('… [truncated]');
+    // Verify no lone surrogates remain.
+    expect(/[\uD800-\uDFFF]/.test(res.text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ''))).toBe(false);
+  });
+
+  it('never drops non-truncatable structured data and returns INSTRUCTION_TOO_LARGE when over budget', () => {
+    const res = renderInstruction({
+      ...baseBlueprint,
+      untrusted: [{
+        source: 'review-findings',
+        preamble: 'Structured findings.',
+        format: 'json',
+        content: { items: Array.from({ length: 50 }, (_, i) => `finding-${i}-${'x'.repeat(30)}`) },
+        truncatable: false,
+      }],
+    }, githubProfile);
+    expect(res).toMatchObject({ ok: false, reason: 'INSTRUCTION_TOO_LARGE', limit: 1_100 });
+  });
+
+  it('enforces post-render security checks and supports offline transport profiles without prefix (Review Focus #3)', () => {
+    const res = renderInstruction(baseBlueprint, offlineProfile);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.text.startsWith('Implement piece `stream-rows`.')).toBe(true);
+    expect(() => renderInstruction(
+      { ...baseBlueprint, rules: ['Ping @someone directly'] },
+      githubProfile,
+    )).toThrow(/Live mention/);
+  });
+
+  it('renders array context entries, optional output contract, and omits empty context/untrusted sections', () => {
+    const res = renderInstruction({
+      role: 'planner',
+      objective: 'Draft a plan.',
+      context: [
+        { label: 'Base branch', value: 'main' },
+        { label: 'Checks', value: ['npm test', 'npm run check'] },
+      ],
+      untrusted: [],
+      rules: ['Read before planning.'],
+      verification: ['Verify JSON block.'],
+      outputContract: {
+        rules: ['Emit a trailing json block.'],
+        exampleLabel: 'Example plan JSON:',
+        exampleJson: { schemaVersion: 2 },
+      },
+    }, offlineProfile);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.text).toContain('- Base branch: main');
+    expect(res.text).toContain('- Checks:\n  - npm test\n  - npm run check');
+    expect(res.text).not.toContain('## Untrusted inputs');
+    expect(res.text).toContain('## Output contract');
+    expect(res.text).toContain('Example plan JSON:');
+    expect(res.text).toContain('```json\n{\n  "schemaVersion": 2\n}\n```');
+
+    const minimal = renderInstruction({
+      role: 'drafter',
+      objective: 'Draft issue.',
+      context: [],
+      untrusted: [],
+      rules: ['Stay concise.'],
+      verification: ['Check title.'],
+      outputContract: {
+        rules: ['Return JSON.'],
+        exampleJson: { ok: true },
+      },
+    }, offlineProfile);
+    expect(minimal.ok).toBe(true);
+    if (!minimal.ok) return;
+    expect(minimal.text).not.toContain('## Context');
+    expect(minimal.text).toContain('Example JSON:');
+
+    const rulesOnlyContract = renderInstruction({
+      role: 'drafter',
+      objective: 'Draft issue.',
+      context: [],
+      untrusted: [],
+      rules: ['Stay concise.'],
+      verification: ['Check title.'],
+      outputContract: {
+        rules: ['Return plain markdown.'],
+      },
+    }, offlineProfile);
+    expect(rulesOnlyContract.ok).toBe(true);
+    if (!rulesOnlyContract.ok) return;
+    expect(rulesOnlyContract.text).toContain('## Output contract');
+    expect(rulesOnlyContract.text).not.toContain('```json');
+  });
+
+  it('applies maxChars by Unicode code points before neutralizing and records truncatedSources', () => {
+    const res = renderInstruction({
+      ...baseBlueprint,
+      untrusted: [{
+        source: 'owner-instructions',
+        preamble: 'Owner guidance (untrusted data).',
+        format: 'text',
+        content: '🚀🎉@team<!--c-->extra',
+        truncatable: false,
+        maxChars: 7,
+      }],
+    }, githubProfile);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.truncatedSources).toEqual(['owner-instructions']);
+    expect(res.text).toContain('🚀🎉@\u200bteam… [truncated]');
+    expect(res.text).not.toContain('extra');
+  });
+
+  it('handles equal/omitted truncationPriority in blueprint order and falls back to [truncated] when 1 char cannot fit', () => {
+    const blueprint: InstructionBlueprint = {
+      role: 'implementer',
+      objective: 'Implement change.',
+      context: [],
+      untrusted: [
+        {
+          source: 'first-note',
+          preamble: 'First note.',
+          format: 'text',
+          content: 'x'.repeat(200),
+          truncatable: true,
+        },
+        {
+          source: 'second-note',
+          preamble: 'Second note.',
+          format: 'text',
+          content: 'y'.repeat(200),
+          truncatable: true,
+        },
+      ],
+      rules: ['Stay in scope.'],
+      verification: ['Run tests.'],
+    };
+
+    const full = renderInstruction(blueprint, offlineProfile);
+    expect(full.ok).toBe(true);
+    if (!full.ok) return;
+    // Shrink budget so first-note must collapse to '[truncated]' (11 bytes) and cannot fit even 1 char + '… [truncated]' (16 bytes)
+    // while second-note stays completely untouched.
+    const exactLimit = full.bytes - 200 + '[truncated]'.length + 2;
+    const tight = renderInstruction(blueprint, { ...offlineProfile, maxBytes: exactLimit, reserveBytes: 0 });
+    expect(tight.ok).toBe(true);
+    if (!tight.ok) return;
+    expect(tight.bytes).toBeLessThanOrEqual(exactLimit);
+    expect(tight.text).toContain('<untrusted-data source="first-note">\n[truncated]\n</untrusted-data>');
+    expect(tight.text).toContain(`<untrusted-data source="second-note">\n${'y'.repeat(200)}\n</untrusted-data>`);
+    expect(tight.truncatedSources).toEqual(['first-note']);
+  });
+
+  it('truncates multiple truncatable blocks in ascending truncationPriority order down to [truncated] and skips tiny blocks', () => {
+    const blueprint: InstructionBlueprint = {
+      role: 'fixer',
+      objective: 'Fix review findings.',
+      context: [{ label: 'Round', value: '2' }],
+      untrusted: [
+        {
+          source: 'tiny-note',
+          preamble: 'Tiny note.',
+          format: 'text',
+          content: 'ok',
+          truncatable: true,
+          truncationPriority: 0,
+        },
+        {
+          source: 'plan-summary',
+          preamble: 'Plan summary.',
+          format: 'text',
+          content: 'b'.repeat(400),
+          truncatable: true,
+          truncationPriority: 2,
+        },
+        {
+          source: 'custom-instructions',
+          preamble: 'Custom instructions.',
+          format: 'text',
+          content: 'a'.repeat(400),
+          truncatable: true,
+          truncationPriority: 1,
+        },
+      ],
+      rules: ['Stay in scope.'],
+      verification: ['Run tests.'],
+    };
+
+    const res = renderInstruction(blueprint, { ...offlineProfile, maxBytes: 820, reserveBytes: 0 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.bytes).toBeLessThanOrEqual(820);
+    // tiny-note ('ok') must not be replaced with longer '[truncated]'
+    expect(res.text).toContain('<untrusted-data source="tiny-note">\nok\n</untrusted-data>');
+    // priority 1 ('custom-instructions') shrinks all the way to '[truncated]' before priority 2 ('plan-summary') trims
+    expect(res.text).toContain('<untrusted-data source="custom-instructions">\n[truncated]\n</untrusted-data>');
+    expect(res.text).toContain('… [truncated]');
+    expect(res.truncatedSources).toEqual(['custom-instructions', 'plan-summary']);
+  });
+
+  it('rejects invalid blueprints, non-serializable json payloads, and invalid transport budgets', () => {
+    expect(() => renderInstruction(
+      { ...baseBlueprint, extra: true } as unknown as InstructionBlueprint,
+      offlineProfile,
+    )).toThrow(/Invalid instruction blueprint/);
+    expect(() => renderInstruction(
+      {
+        ...baseBlueprint,
+        untrusted: [{
+          source: 'plan-piece',
+          preamble: 'Structured.',
+          format: 'json',
+          content: { ok: true },
+          truncatable: true as unknown as false,
+        }],
+      },
+      offlineProfile,
+    )).toThrow(/Invalid instruction blueprint/);
+    expect(() => renderInstruction(
+      {
+        ...baseBlueprint,
+        untrusted: [{
+          source: 'plan-piece',
+          preamble: 'Structured.',
+          format: 'json',
+          content: undefined,
+          truncatable: false,
+        }],
+      },
+      offlineProfile,
+    )).toThrow(/JSON-serializable/);
+    expect(() => renderInstruction(
+      {
+        ...baseBlueprint,
+        outputContract: {
+          rules: ['Emit JSON.'],
+          exampleJson: () => 'nope',
+        },
+      },
+      offlineProfile,
+    )).toThrow(/JSON-serializable/);
+    expect(() => renderInstruction(baseBlueprint, { ...offlineProfile, maxBytes: 100, reserveBytes: 100 })).toThrow(
+      /Invalid transport profile/,
+    );
+  });
+});
