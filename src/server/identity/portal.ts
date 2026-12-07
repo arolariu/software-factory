@@ -254,6 +254,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const owner = encodeURIComponent(connection.target.scope);
     const repo = encodeURIComponent(connection.target.name);
     const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
+    const { data: repository } = await rest.request<{ id?: number | string }>('GET', `/repos/${owner}/${repo}`);
+    if (!repository || String(repository.id) !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
     const { data: raw } = await rest.request<{
       number?: number; title?: string; html_url?: string; created_at?: string; updated_at?: string;
       user?: { id?: number | string; login?: string } | null;

@@ -661,6 +661,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     const { server, headers, connection, data, transport } = world;
     let postedBody: Record<string, unknown> | undefined;
     transport.mockImplementation(async (url, init) => {
+      if (init?.method === 'GET' && String(url).endsWith('/repos/me/disposable')) return Response.json({ id: 91 });
       if (init?.method === 'POST' && String(url).endsWith('/repos/me/disposable/issues')) {
         postedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
         return Response.json({
@@ -684,7 +685,8 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     expect(String(postedBody?.['body'])).toContain('@\u200bowner');
 
     // Rate-limited GitHub response maps to 429 RATE_LIMITED with Retry-After.
-    transport.mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '12' } }));
+    transport.mockResolvedValueOnce(Response.json({ id: 91 }))
+      .mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '12' } }));
     const limited = await server.inject({
       method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
       payload: { title: 'Rate limited' },
@@ -720,7 +722,9 @@ it('binds private repository attachment receipts before publishing an issue', as
       blobSha: 'b'.repeat(40), commitSha: 'c'.repeat(40), observedAt: Date.now() });
     const url = `https://github.com/me/disposable/raw/${'c'.repeat(40)}/${receipt.repositoryPath}`;
     const posts: Record<string, unknown>[] = [];
+    let providerId = 91;
     transport.mockImplementation(async (href, init) => {
+      if (init?.method === 'GET' && String(href).endsWith('/repos/me/disposable')) return Response.json({ id: providerId });
       if (init?.method === 'POST' && String(href).endsWith('/repos/me/disposable/issues')) {
         posts.push(JSON.parse(String(init.body)) as Record<string, unknown>);
         return Response.json({ number: 99, title: 'Private issue', created_at: '2026-12-03T22:00:00Z' }, { status: 201 });
@@ -734,7 +738,10 @@ it('binds private repository attachment receipts before publishing an issue', as
     expect((await submit(`![screen](${url})`, [receipt.id], 'other')).statusCode).toBe(400);
     expect((await submit(`![screen](${url})`, [receipt.id, receipt.id])).statusCode).toBe(400);
     expect((await submit(`\`![screen](${url})\``)).statusCode).toBe(400);
+    providerId = 999;
+    expect((await submit(`![screen](${url})`)).statusCode).toBe(404);
     expect(posts).toHaveLength(0);
+    providerId = 91;
     expect((await submit(`![screen @owner](${url})`)).statusCode).toBe(201);
     expect(posts).toEqual([{ title: 'Private issue', body: `![screen @\u200bowner](${url})` }]);
   } finally {
@@ -934,12 +941,13 @@ it('verifies multi-provider connections, enforces host guards on task options an
       method: 'POST', url: `/api/connections/${adoConn.id}/issues`, headers, payload: { title: 'ADO' },
     })).json().code).toBe('CAPABILITY_UNAVAILABLE');
 
-    transport.mockResolvedValueOnce(Response.json({ unexpected: true }, { status: 201 }));
+    transport.mockResolvedValueOnce(Response.json({ id: 91 }))
+      .mockResolvedValueOnce(Response.json({ unexpected: true }, { status: 201 }));
     expect((await server.inject({
       method: 'POST', url: `/api/connections/${ghConn.id}/issues`, headers, payload: { title: 'Bad payload' },
     })).json().code).toBe('PROVIDER_ERROR');
 
-    transport.mockImplementationOnce(async (url) => {
+    transport.mockResolvedValueOnce(Response.json({ id: 92 })).mockImplementationOnce(async (url) => {
       expect(String(url)).toBe('https://api.tenant.ghe.com/repos/org/ghe-repo/issues');
       // Deny connection right before background sync microtask executes so its catch handler runs safely.
       data.prepare('UPDATE connection_access SET denied_at=? WHERE connection_id=?').run(Date.now(), gheConn.id);
