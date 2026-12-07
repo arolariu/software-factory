@@ -158,6 +158,16 @@ jobs:
           codesign --force --deep --sign - "$install/Software Factory.app"
           printf 'FACTORY_DESKTOP_APP=%s\n' \
             "$install/Software Factory.app/Contents/MacOS/software-factory" >> "$GITHUB_ENV"
+      - name: Unlock macOS E2E keychain
+        if: runner.os == 'macOS'
+        run: |
+          keychain="$RUNNER_TEMP/desktop-e2e.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
       - name: Run installed-app E2E
         run: |
           if [[ $RUNNER_OS == Linux ]]; then
@@ -172,6 +182,9 @@ jobs:
           Start-Process msiexec.exe `
             -ArgumentList "/x `"${{ steps.packages.outputs.e2e }}`" /qn /norestart" `
             -Wait | Out-Null
+      - name: Delete macOS E2E keychain
+        if: always() && runner.os == 'macOS'
+        run: security delete-keychain "$RUNNER_TEMP/desktop-e2e.keychain-db" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

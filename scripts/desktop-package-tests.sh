@@ -397,6 +397,8 @@ grep -Fq 'chmod -R u+w "$smoke"' scripts/desktop-smoke-linux.sh ||
 grep -Fq 'chmod -R u+w "$install/Software Factory.app"' \
   .github/workflows/desktop-ci.yml ||
   fail 'macOS E2E does not make the extracted application writable'
+grep -Fq 'security create-keychain' .github/workflows/desktop-ci.yml ||
+  fail 'macOS installed-app E2E does not provision an unlocked Keychain'
 grep -Fq "FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS: '1'" \
   tests/desktop/wdio.conf.ts ||
   fail 'installed-app E2E hides native backend startup errors'
