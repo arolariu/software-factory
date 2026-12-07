@@ -716,15 +716,15 @@ it('enhances and submits additional instructions without disturbing the merge ac
   await expect.element(page.getByText(/Additional pass #1 · Running/)).toBeVisible();
   const requests = posts.filter(({ url }) => url.endsWith('/actions'));
   expect(requests).toHaveLength(2);
-  expect(requests[0].body).toEqual(requests[1].body);
-  expect(requests[0].body).toMatchObject({ action: 'additional_pass', prompt: 'Keep this edit', expectedHeadSha: 'head-1' });
+  expect(requests[0]!.body).toEqual(requests[1]!.body);
+  expect(requests[0]!.body).toMatchObject({ action: 'additional_pass', prompt: 'Keep this edit', expectedHeadSha: 'head-1' });
   await expect.element(page.getByRole('link', { name: 'Open Copilot session' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Merge pull request' })).toBeDisabled();
   await expect.element(submit).toBeDisabled();
 
   detail = {
     ...detail, actions: { ...detail.actions, merge: ok, additionalPass: ok },
-    additionalPasses: [{ ...detail.additionalPasses![0], state: 'failed', outcome: 'failed' }],
+    additionalPasses: [{ ...detail.additionalPasses![0]!, state: 'failed', outcome: 'failed' }],
   };
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await expect.element(page.getByText(/Additional pass #1 · Failed/)).toBeVisible();
@@ -732,7 +732,7 @@ it('enhances and submits additional instructions without disturbing the merge ac
   await expect.element(input).toBeEnabled();
 
   detail = {
-    ...detail, additionalPasses: [{ ...detail.additionalPasses![0], state: 'completed', outcome: 'unchanged', headChanged: false }],
+    ...detail, additionalPasses: [{ ...detail.additionalPasses![0]!, state: 'completed', outcome: 'unchanged', headChanged: false }],
   };
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await expect.element(page.getByText(/No changes to the pull request/)).toBeVisible();
