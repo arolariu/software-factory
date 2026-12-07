@@ -363,6 +363,30 @@ it('projects concluded review passes and safe recovery state without suggestions
   expect(JSON.stringify(detail.pieces[0]?.reviewPasses)).not.toContain('SESSION_FAILED');
 });
 
+it('projects a posted verdict while excluding posted rounds without verdicts', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  const reviewer = store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
+  store.addRound({ runId, pieceId: 'p1', headSha: 'abc123', reviewerSession: reviewer.id });
+  store.updateRound(runId, 'p1', 1, {
+    state: 'posted', verdict: { verdict: 'changes_requested', findings: [
+      { severity: 'high', path: 'a.ts', summary: 'Open', suggestion: 'Fix', status: 'unaddressed' },
+      { severity: 'low', path: 'b.ts', summary: 'Fixed', suggestion: 'Fix', status: 'addressed' },
+      { severity: 'low', path: 'c.ts', summary: 'Legacy', suggestion: 'Fix' },
+    ] },
+  });
+  store.addRound({ runId, pieceId: 'p1', headSha: 'def456', reviewerSession: reviewer.id });
+  store.updateRound(runId, 'p1', 2, { state: 'posted' });
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.pieces[0]?.reviewPasses).toEqual([{ pass: 1, review: { verdict: 'changes_requested', findings: [
+    { severity: 'high', path: 'a.ts', summary: 'Open', status: 'unaddressed' },
+    { severity: 'low', path: 'b.ts', summary: 'Fixed', status: 'addressed' },
+    { severity: 'low', path: 'c.ts', summary: 'Legacy', status: 'unknown' },
+  ] } }]);
+});
+
 it("explains a failure only with a note about that failure, never with a wait's note or another session's", () => {
   const { clock, store, reads, create } = fixture();
   const runId = create(42, 1_000);

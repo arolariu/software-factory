@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { RunDetail } from './control-room-client.js';
 import {
-  activePieceProgress, buildStations, checkBadgeFamily, costTableRows, danglingCount, danglingFixLabel, groupPullChecks, pendingCopy, pieceChecksText, pieceCreditsText,
+  activePieceProgress, activityLabel, buildStations, checkBadgeFamily, costTableRows, danglingCount, danglingFixLabel, groupPullChecks, pendingCopy, pieceChecksText, pieceCreditsText,
   revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type Piece, type Revision,
 } from './run-detail-model.js';
 
@@ -26,9 +26,11 @@ it('counts only explicitly unaddressed final-pass findings and labels bounded re
   ] }))).toBe(1);
   expect(danglingFixLabel({ state: 'running', outcome: null, submitted: false })).toBeNull();
   expect(danglingFixLabel({ state: 'running', outcome: null, submitted: true })).toBe('Dangling review fix: submitted');
-  expect(danglingFixLabel({ state: 'finished', outcome: 'no_op', submitted: false })).toBe('Dangling review fix: no findings');
+  expect(danglingFixLabel({ state: 'finished', outcome: 'no_op', submitted: false })).toBe('Dangling review fix: no eligible findings');
   expect(danglingFixLabel({ state: 'finished', outcome: 'completed', submitted: true })).toBe('Dangling review fix: completed');
   expect(danglingFixLabel({ state: 'finished', outcome: 'failed', submitted: false })).toBe('Dangling review fix: failed');
+  expect(activityLabel('Dangling review fix: no findings')).toBe('Dangling review fix: no eligible findings');
+  expect(activityLabel('Working')).toBe('Working');
 });
 
 it('uses durable pass costs for the cost table, role cards and pieces', () => {

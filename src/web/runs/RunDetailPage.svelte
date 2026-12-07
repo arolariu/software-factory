@@ -15,7 +15,7 @@
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
   import {
-    activePieceProgress, availableDocs, buildStations, checkBadgeFamily, costTableRows, danglingCount, danglingFixLabel, groupPullChecks, livePullDocText,
+    activePieceProgress, activityLabel, availableDocs, buildStations, checkBadgeFamily, costTableRows, danglingCount, danglingFixLabel, groupPullChecks, livePullDocText,
     mergeabilityText, mergeHeadSha, mergeSummaryText, pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats,
     revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type LivePull, type Piece,
   } from './run-detail-model.js';
@@ -745,7 +745,7 @@
                   <li>
                     <span class="mono time-col"><When at={entry.at} /></span>
                     <span class="kind-col muted">{entry.pieceId ? `${entry.kind} · ${entry.pieceId}` : entry.kind}</span>
-                    <span>{entry.label}</span>
+                    <span>{activityLabel(entry.label)}</span>
                   </li>
                 {/each}
               </ul>
@@ -920,7 +920,7 @@
                   <li id={`event-${idx}`}>
                     <span class="mono time-col"><When at={entry.at} /></span>
                     <span class="kind-col muted">{entry.pieceId ? `${entry.kind} · ${entry.pieceId}` : entry.kind}</span>
-                    <span>{entry.label}</span>
+                    <span>{activityLabel(entry.label)}</span>
                   </li>
                 {/each}
               </ul>

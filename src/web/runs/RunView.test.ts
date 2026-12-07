@@ -413,16 +413,49 @@ it('shows check counts, the latest verdict, what stays unresolved and why a piec
   const rows = pieces.getByRole('listitem').elements().filter((item) => item.parentElement?.getAttribute('aria-labelledby'));
   expect(lines(rows)).toEqual([
     '#57 Page cursor encoding Ready PR #61 round 1 of 2 Review approved Checks 4/4 passed',
-    expect.stringMatching(/^#58 Import batching Ready PR #62 round 2 of 2 Changes requested Checks 3\/4 passed 3 open findings medium/),
+    expect.stringMatching(/^#58 Import batching Ready PR #62 round 2 of 2 Changes requested Checks 3\/4 passed 3 open findings Unknown · medium/),
     '#59 Docs for large imports The implementer failed The session timed out. Retry piece',
     '#60 Cache warmup In review PR #64 Changes requested Checks awaiting approval',
   ]);
   const unresolved = page.getByRole('list', { name: 'Unresolved in Import batching' });
   expect(lines(unresolved.getByRole('listitem').elements())).toEqual([
-    'medium · src/batch.ts:12 · Writes batches of 501 <b>rows</b>.', 'medium · docs/import.md · The guide names no batch size.',
+    'Unknown · medium · src/batch.ts:12 · Writes batches of 501 <b>rows</b>.', 'Unknown · medium · docs/import.md · The guide names no batch size.',
   ]);
   expect(target.querySelector('b')).toBeNull();
   expect(target.textContent).not.toContain('The cache never expires.');
+});
+
+it('retains historical findings as unknown when pass metadata is absent', async () => {
+  const finding = { severity: 'low' as const, path: 'a.ts', summary: 'Historical' };
+  show([runDetail({ pieces: [piece('p1', 'Legacy piece', {
+    state: 'ready', openFindings: 2, review: { verdict: 'changes_requested', findings: [finding] },
+    reviewPasses: [{ pass: 1, review: { verdict: 'changes_requested', findings: [finding] } },
+      { pass: 2, review: { verdict: 'changes_requested', findings: [
+        { ...finding, summary: 'Latest', status: 'unknown' }, { ...finding, summary: 'Fixed', status: 'addressed' },
+      ] } }],
+  })], activity: [{ at, kind: 'note', label: 'Dangling review fix: no findings', pieceId: 'p1' }] })]);
+  const unresolved = page.getByRole('list', { name: 'Unresolved in Legacy piece' });
+  await expect.element(unresolved).toBeVisible();
+  expect(lines(unresolved.getByRole('listitem').elements())).toEqual(['Unknown · low · a.ts · Latest']);
+  expect(target.textContent).not.toContain('Fixed');
+  expect(target.textContent).not.toContain('dangling review finding');
+  await expect.element(page.getByText('Dangling review fix: no eligible findings')).toBeVisible();
+});
+
+it('shows unknown final-pass findings without adding them to the dangling count', async () => {
+  const finding = { severity: 'low' as const, path: 'a.ts', summary: 'Finding' };
+  show([runDetail({ pieces: [piece('p1', 'Mixed piece', {
+    state: 'ready', openFindings: 3, reviewPasses: [{ pass: 2, passLimitReached: true, review: {
+      verdict: 'changes_requested', findings: [
+        { ...finding, summary: 'Open', status: 'unaddressed' }, { ...finding, summary: 'Unknown' },
+        { ...finding, summary: 'Fixed', status: 'addressed' },
+      ],
+    } }],
+  })] })]);
+  await expect.element(page.getByText('1 dangling review finding')).toBeVisible();
+  const unresolved = page.getByRole('list', { name: 'Unresolved in Mixed piece' });
+  expect(lines(unresolved.getByRole('listitem').elements())).toEqual(['low · a.ts · Open', 'Unknown · low · a.ts · Unknown']);
+  expect(target.textContent).not.toContain('Fixed');
 });
 
 it('shows a compact dangling count without treating addressed or unknown findings as unresolved', async () => {

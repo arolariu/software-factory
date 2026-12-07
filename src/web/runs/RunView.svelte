@@ -8,7 +8,7 @@
   import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
-  import { danglingCount } from './run-detail-model.js';
+  import { activityLabel, danglingCount } from './run-detail-model.js';
 
   type Detail = ApiDto<'runDetail'>;
   type Availability = Detail['actions']['stop'];
@@ -223,13 +223,23 @@
   }
 
   const reviewText = ({ review }: Piece) => review && (review.verdict === 'approve' ? 'Review approved' : 'Changes requested');
-  const findingText = ({ severity, path, line, summary }: NonNullable<Piece['review']>['findings'][number]) =>
-    `${severity} · ${line === undefined ? path : `${path}:${line}`} · ${summary}`;
+  const findingText = ({ severity, path, line, summary, status }: NonNullable<Piece['review']>['findings'][number]) =>
+    `${status === 'unaddressed' ? '' : 'Unknown · '}${severity} · ${line === undefined ? path : `${path}:${line}`} · ${summary}`;
   // A piece that ran out of review rounds is ready with its findings still open.
-  const unresolved = (piece: Piece) => piece.reviewPasses !== undefined
-    ? piece.reviewPasses.flatMap((pass) => pass.passLimitReached
-      ? pass.review?.findings.filter((finding) => finding.status === 'unaddressed') ?? [] : [])
-    : piece.state === 'ready' && piece.openFindings ? piece.review?.findings ?? [] : [];
+  function unresolved(piece: Piece) {
+    const passes = piece.reviewPasses ?? [];
+    const finalFindings = passes.flatMap((pass) => pass.passLimitReached
+      ? pass.review?.findings.filter((finding) => finding.status === 'unaddressed') ?? [] : []);
+    const latest = passes.findLast((pass) => pass.review !== null);
+    if (piece.state !== 'ready' || !piece.openFindings) return finalFindings;
+    if (!latest || latest.passLimitReached === undefined) {
+      return (latest?.review?.findings ?? piece.review?.findings ?? []).filter((finding) => finding.status !== 'addressed');
+    }
+    if (latest.passLimitReached) {
+      return [...finalFindings, ...(latest.review?.findings.filter((finding) => !finding.status || finding.status === 'unknown') ?? [])];
+    }
+    return finalFindings;
+  }
 </script>
 
 {#snippet control(name: string, label: string, availability: Availability, onclick: () => void, style = '')}
@@ -433,7 +443,7 @@
         <h3 id={`${uid}-activity`}>Activity</h3>
         <ol class="activity" aria-labelledby={`${uid}-activity`}>
           {#each activity as entry}
-            <li><When at={entry.at} {now} /> <span>{entry.label}</span></li>
+            <li><When at={entry.at} {now} /> <span>{activityLabel(entry.label)}</span></li>
           {/each}
         </ol>
       </div>

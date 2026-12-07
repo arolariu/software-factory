@@ -76,7 +76,8 @@ function reviewView(rounds: readonly RoundRecord[]): Detail['pieces'][number]['r
 }
 
 function reviewPasses(rounds: readonly RoundRecord[]): NonNullable<Detail['pieces'][number]['reviewPasses']> {
-  return rounds.filter((round) => round.state === 'concluded' || round.state === 'followed_up' || round.danglingFixState !== null)
+  return rounds.filter((round) => round.state === 'concluded' || round.state === 'followed_up' ||
+    (round.state === 'posted' && round.verdict !== null) || round.danglingFixState !== null)
     .map((round) => ({
       pass: round.attempt,
       ...(round.verdict?.passLimitReached !== undefined && { passLimitReached: round.verdict.passLimitReached }),

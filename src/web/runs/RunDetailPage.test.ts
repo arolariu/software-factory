@@ -123,6 +123,7 @@ it('shows per-pass findings and recovery outcomes without adding a station or ac
   const finding = { severity: 'high' as const, path: 'src/a.ts', summary: 'A finding' };
   const detail: RunDetail = {
     ...sampleDetail,
+    activity: [{ at: '2026-12-03T11:55:00.000Z', kind: 'note', label: 'Dangling review fix: no findings', pieceId: 'p1' }],
     pieces: [{
       ...sampleDetail.pieces[0]!, actions: { retryPiece: off, retryReview: ok },
       reviewPasses: [
@@ -141,11 +142,14 @@ it('shows per-pass findings and recovery outcomes without adding a station or ac
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   for (const text of ['Review pass 1 (approved)', 'Review pass 2 (changes requested)', 'Review pass 3',
-    'Addressed', 'Unaddressed', 'Needs repair', '1 dangling review finding', 'Dangling review fix: no findings',
+    'Addressed', 'Unaddressed', 'Needs repair', '1 dangling review finding', 'Dangling review fix: no eligible findings',
     'Dangling review fix: submitted', 'Dangling review fix: failed', 'Dangling review fix: completed']) {
     await expect.element(page.getByText(text, { exact: true }).first()).toBeVisible();
   }
   expect(page.getByText('Unknown', { exact: true }).elements().length).toBeGreaterThan(0);
+  await page.getByRole('tab', { name: /Activity/ }).click();
+  await expect.element(page.getByText('Dangling review fix: no eligible findings')).toBeVisible();
+  await page.getByRole('tab', { name: /Pieces/ }).click();
   await expect.element(page.getByRole('button', { name: 'Retry review' })).toBeVisible();
   expect(page.getByRole('button', { name: /dangling/i }).elements()).toHaveLength(0);
 });

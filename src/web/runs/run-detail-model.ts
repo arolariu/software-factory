@@ -9,10 +9,14 @@ export function danglingCount(piece: Piece): number {
 }
 
 export function danglingFixLabel(fix: NonNullable<NonNullable<Piece['reviewPasses']>[number]['danglingFix']>): string | null {
-  if (fix.outcome === 'no_op') return 'Dangling review fix: no findings';
+  if (fix.outcome === 'no_op') return 'Dangling review fix: no eligible findings';
   if (fix.outcome === 'completed') return 'Dangling review fix: completed';
   if (fix.outcome === 'failed') return 'Dangling review fix: failed';
   return fix.submitted ? 'Dangling review fix: submitted' : null;
+}
+
+export function activityLabel(label: string): string {
+  return label === 'Dangling review fix: no findings' ? 'Dangling review fix: no eligible findings' : label;
 }
 
 export type Revision = NonNullable<RunDetail['revisions']>[number];
