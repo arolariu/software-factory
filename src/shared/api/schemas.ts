@@ -82,6 +82,21 @@ const pieceBlocker = names('implementer_failed', 'agent_waiting', 'reviewer_fail
 const agentState = names('queued', 'in_progress', 'completed', 'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled');
 const modelName = Type.String({ minLength: 1, maxLength: 128 });
 const modelChoice = object({ model: modelName, reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 32 })) });
+const reviewFinding = object({
+  severity: names('high', 'medium', 'low'), path: text, line: Type.Optional(Type.Integer({ minimum: 1 })), summary: text,
+  id: Type.Optional(nonempty), description: Type.Optional(text), location: Type.Optional(text),
+  status: Type.Optional(names('addressed', 'unaddressed', 'unknown')),
+});
+const reviewVerdict = object({ verdict: names('approve', 'changes_requested'), findings: Type.Array(reviewFinding, { maxItems: 20 }) });
+const reviewPass = object({
+  pass: Type.Integer({ minimum: 1 }), passLimitReached: Type.Optional(Type.Boolean()),
+  review: nullable(reviewVerdict),
+  danglingFix: Type.Optional(object({
+    state: names('pending', 'running', 'finished'), outcome: nullable(names('no_op', 'completed', 'failed')),
+    submitted: Type.Boolean(),
+  })),
+});
+export const reviewPassesSchema = Type.Array(reviewPass);
 const revisionNumber = Type.Integer({ minimum: 1, maximum: 3 });
 const planRevision = object({
   revision: revisionNumber, summary: text,
@@ -422,12 +437,8 @@ export const ApiSchemas = {
       checkCounts: nullable(object({ passed: count, total: count })),
       round: count, openFindings: nullable(count),
       // The latest round's verdict, and what it found.
-      review: nullable(object({
-        verdict: names('approve', 'changes_requested'),
-        findings: Type.Array(object({
-          severity: names('high', 'medium', 'low'), path: text, line: Type.Optional(Type.Integer({ minimum: 1 })), summary: text,
-        }), { maxItems: 20 }),
-      })),
+      review: nullable(reviewVerdict),
+      reviewPasses: Type.Optional(reviewPassesSchema),
       // What the factory noted about why the implementer or the reviewer failed, such as the error GitHub reported.
       blockerNote: nullable(text),
       // An informational note on the piece, such as plan documents changed after approval or a review that changed code.

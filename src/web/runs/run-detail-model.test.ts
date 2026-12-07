@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { RunDetail } from './control-room-client.js';
 import {
-  activePieceProgress, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, pendingCopy, pieceChecksText, pieceCreditsText,
+  activePieceProgress, buildStations, checkBadgeFamily, costTableRows, danglingCount, danglingFixLabel, groupPullChecks, pendingCopy, pieceChecksText, pieceCreditsText,
   revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type Piece, type Revision,
 } from './run-detail-model.js';
 
@@ -13,6 +13,22 @@ const basePiece = (patch: Partial<Piece> = {}): Piece => ({
   review: null, blockerNote: null, note: null, previousPrs: [],
   actions: { retryPiece: off, retryReview: off },
   ...patch,
+});
+
+it('counts only explicitly unaddressed final-pass findings and labels bounded recovery outcomes', () => {
+  const finding = { severity: 'low' as const, path: 'a', summary: 'Finding' };
+  expect(danglingCount(basePiece())).toBe(0);
+  expect(danglingCount(basePiece({ reviewPasses: [
+    { pass: 1, review: { verdict: 'changes_requested', findings: [{ ...finding, status: 'unaddressed' }] } },
+    { pass: 2, passLimitReached: true, review: { verdict: 'changes_requested', findings: [
+      { ...finding, status: 'unaddressed' }, { ...finding, status: 'addressed' }, finding,
+    ] } },
+  ] }))).toBe(1);
+  expect(danglingFixLabel({ state: 'running', outcome: null, submitted: false })).toBeNull();
+  expect(danglingFixLabel({ state: 'running', outcome: null, submitted: true })).toBe('Dangling review fix: submitted');
+  expect(danglingFixLabel({ state: 'finished', outcome: 'no_op', submitted: false })).toBe('Dangling review fix: no findings');
+  expect(danglingFixLabel({ state: 'finished', outcome: 'completed', submitted: true })).toBe('Dangling review fix: completed');
+  expect(danglingFixLabel({ state: 'finished', outcome: 'failed', submitted: false })).toBe('Dangling review fix: failed');
 });
 
 it('uses durable pass costs for the cost table, role cards and pieces', () => {

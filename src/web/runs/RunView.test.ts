@@ -425,6 +425,23 @@ it('shows check counts, the latest verdict, what stays unresolved and why a piec
   expect(target.textContent).not.toContain('The cache never expires.');
 });
 
+it('shows a compact dangling count without treating addressed or unknown findings as unresolved', async () => {
+  const finding = { severity: 'low' as const, path: 'a.ts', summary: 'Open' };
+  show([runDetail({ pieces: [piece('p1', 'A piece', {
+    state: 'ready', reviewPasses: [{ pass: 2, passLimitReached: true, review: {
+      verdict: 'changes_requested', findings: [
+        { ...finding, status: 'unaddressed' }, { ...finding, summary: 'Fixed', status: 'addressed' },
+        { ...finding, summary: 'Uncertain' },
+      ],
+    } }],
+  })] })]);
+  await expect.element(page.getByText('1 dangling review finding')).toBeVisible();
+  const unresolved = page.getByRole('list', { name: 'Unresolved in A piece' });
+  expect(lines(unresolved.getByRole('listitem').elements())).toEqual(['low · a.ts · Open']);
+  expect(target.textContent).not.toContain('Fixed');
+  expect(target.textContent).not.toContain('Uncertain');
+});
+
 it('names the closed pull requests a piece replaces', async () => {
   const closed = (number: number) => ({ number, url: `https://github.com/org/repo/pull/${number}` });
   show([runDetail({ pieces: [

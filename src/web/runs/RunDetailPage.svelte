@@ -15,7 +15,7 @@
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
   import {
-    activePieceProgress, availableDocs, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, livePullDocText,
+    activePieceProgress, availableDocs, buildStations, checkBadgeFamily, costTableRows, danglingCount, danglingFixLabel, groupPullChecks, livePullDocText,
     mergeabilityText, mergeHeadSha, mergeSummaryText, pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats,
     revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type LivePull, type Piece,
   } from './run-detail-model.js';
@@ -643,6 +643,33 @@
                               {#if piece.dependsOn.length > 0}
                                 <p class="muted">{`Depends on: ${piece.dependsOn.join(', ')}`}</p>
                               {/if}
+                              {#if danglingCount(piece)}
+                                <p>{`${danglingCount(piece)} dangling review ${danglingCount(piece) === 1 ? 'finding' : 'findings'}`}</p>
+                              {/if}
+                              {#each piece.reviewPasses ?? [] as pass (pass.pass)}
+                                <div class="findings-block">
+                                  <strong>{`Review pass ${pass.pass}${pass.review ? ` (${pass.review.verdict === 'approve' ? 'approved' : 'changes requested'})` : ''}`}</strong>
+                                  {#if pass.review}
+                                    {#if pass.review.findings.length === 0}
+                                      <p class="muted">No findings.</p>
+                                    {:else}
+                                      <ul class="findings-list">
+                                        {#each pass.review.findings as finding, idx (`${finding.path}:${idx}`)}
+                                          <li>
+                                            <span class="chip">{finding.severity}</span>
+                                            <span class="chip">{finding.status === 'addressed' ? 'Addressed' : finding.status === 'unaddressed' ? 'Unaddressed' : 'Unknown'}</span>
+                                            <span class="mono">{finding.location ?? (finding.line ? `${finding.path}:${finding.line}` : finding.path)}</span>
+                                            <span>{finding.description ?? finding.summary}</span>
+                                          </li>
+                                        {/each}
+                                      </ul>
+                                    {/if}
+                                  {/if}
+                                  {#if pass.danglingFix && danglingFixLabel(pass.danglingFix)}
+                                    <p>{danglingFixLabel(pass.danglingFix)}</p>
+                                  {/if}
+                                </div>
+                              {/each}
                               {#if piece.review}
                                 <div class="findings-block">
                                   <strong>{`Reviewer findings (${piece.review.verdict === 'approve' ? 'approved' : 'changes requested'})`}</strong>
@@ -653,6 +680,9 @@
                                       {#each piece.review.findings as finding, idx (`${finding.path}:${idx}`)}
                                         <li>
                                           <span class="chip">{finding.severity}</span>
+                                          {#if !piece.reviewPasses?.length || finding.status}
+                                            <span class="chip">{finding.status === 'addressed' ? 'Addressed' : finding.status === 'unaddressed' ? 'Unaddressed' : 'Unknown'}</span>
+                                          {/if}
                                           <span class="mono">{finding.line ? `${finding.path}:${finding.line}` : finding.path}</span>
                                           <span>{finding.summary}</span>
                                         </li>

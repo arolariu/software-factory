@@ -8,6 +8,7 @@
   import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
+  import { danglingCount } from './run-detail-model.js';
 
   type Detail = ApiDto<'runDetail'>;
   type Availability = Detail['actions']['stop'];
@@ -225,7 +226,10 @@
   const findingText = ({ severity, path, line, summary }: NonNullable<Piece['review']>['findings'][number]) =>
     `${severity} · ${line === undefined ? path : `${path}:${line}`} · ${summary}`;
   // A piece that ran out of review rounds is ready with its findings still open.
-  const unresolved = (piece: Piece) => piece.state === 'ready' && piece.openFindings ? piece.review?.findings ?? [] : [];
+  const unresolved = (piece: Piece) => piece.reviewPasses !== undefined
+    ? piece.reviewPasses.flatMap((pass) => pass.passLimitReached
+      ? pass.review?.findings.filter((finding) => finding.status === 'unaddressed') ?? [] : [])
+    : piece.state === 'ready' && piece.openFindings ? piece.review?.findings ?? [] : [];
 </script>
 
 {#snippet control(name: string, label: string, availability: Availability, onclick: () => void, style = '')}
@@ -371,6 +375,7 @@
                 {#if review}<span>{review}</span>{/if}
                 {#if checks && checks !== status.label}<span>{checks}</span>{/if}
                 {#if piece.openFindings}<span>{`${piece.openFindings} open ${piece.openFindings === 1 ? 'finding' : 'findings'}`}</span>{/if}
+                {#if danglingCount(piece)}<span>{`${danglingCount(piece)} dangling review ${danglingCount(piece) === 1 ? 'finding' : 'findings'}`}</span>{/if}
               </span>
               {#if piece.actions.retryPiece.available}
                 <button type="button" disabled={busy} aria-describedby={`${uid}-piece-${piece.id}`}

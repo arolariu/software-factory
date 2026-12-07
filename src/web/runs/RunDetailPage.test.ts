@@ -119,6 +119,37 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+it('shows per-pass findings and recovery outcomes without adding a station or action', async () => {
+  const finding = { severity: 'high' as const, path: 'src/a.ts', summary: 'A finding' };
+  const detail: RunDetail = {
+    ...sampleDetail,
+    pieces: [{
+      ...sampleDetail.pieces[0]!, actions: { retryPiece: off, retryReview: ok },
+      reviewPasses: [
+        { pass: 1, review: { verdict: 'approve', findings: [{ ...finding, status: 'addressed' }] },
+          danglingFix: { state: 'finished', outcome: 'no_op', submitted: false } },
+        { pass: 2, passLimitReached: true, review: { verdict: 'changes_requested', findings: [
+          { ...finding, status: 'unaddressed', description: 'Needs repair' }, { ...finding },
+        ] }, danglingFix: { state: 'running', outcome: null, submitted: true } },
+        { pass: 3, review: null, danglingFix: { state: 'finished', outcome: 'failed', submitted: false } },
+        { pass: 4, review: { verdict: 'approve', findings: [] },
+          danglingFix: { state: 'finished', outcome: 'completed', submitted: true } },
+      ],
+    }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
+  for (const text of ['Review pass 1 (approved)', 'Review pass 2 (changes requested)', 'Review pass 3',
+    'Addressed', 'Unaddressed', 'Needs repair', '1 dangling review finding', 'Dangling review fix: no findings',
+    'Dangling review fix: submitted', 'Dangling review fix: failed', 'Dangling review fix: completed']) {
+    await expect.element(page.getByText(text, { exact: true }).first()).toBeVisible();
+  }
+  expect(page.getByText('Unknown', { exact: true }).elements().length).toBeGreaterThan(0);
+  await expect.element(page.getByRole('button', { name: 'Retry review' })).toBeVisible();
+  expect(page.getByRole('button', { name: /dangling/i }).elements()).toHaveLength(0);
+});
+
 it('submits guided conflict re-launches and disables the form while the request is pending', async () => {
   const posts: { url: string; body: unknown }[] = [];
   let release: (() => void) | undefined;

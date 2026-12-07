@@ -149,6 +149,14 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.runDetail, reviewed(Array.from({ length: 20 }, () => finding)))).toBe(true);
   expect(Value.Check(s.runDetail, reviewed(Array.from({ length: 21 }, () => finding)))).toBe(false);
   expect(Value.Check(s.runDetail, reviewed([{ ...finding, suggestion: 'Rename it.' }]))).toBe(false);
+  const withPass = (status: string) => ({
+    ...runDetail, pieces: [{ ...piece, reviewPasses: [{
+      pass: 2, passLimitReached: true, review: { verdict: 'changes_requested', findings: [{ ...finding, id: 'one', status }] },
+      danglingFix: { state: 'finished', outcome: 'failed', submitted: true },
+    }] }],
+  });
+  expect(Value.Check(s.runDetail, withPass('unaddressed'))).toBe(true);
+  expect(Value.Check(s.runDetail, withPass('invalid'))).toBe(false);
   expect(Value.Check(s.planDecision, changes)).toBe(true);
   expect(Value.Check(s.runAction, retryPiece)).toBe(true);
   expect(Value.Check(s.runAction, {

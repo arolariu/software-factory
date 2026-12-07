@@ -329,6 +329,40 @@ it("shows a piece's check counts, its latest verdict with up to 20 findings, and
   expect(pieces()[0]?.blockerNote).toBeNull();
 });
 
+it('projects concluded review passes and safe recovery state without suggestions or provider problems', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  const reviewer = store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
+  store.addRound({ runId, pieceId: 'p1', headSha: 'abc123', reviewerSession: reviewer.id });
+  store.updateRound(runId, 'p1', 1, {
+    state: 'followed_up', verdict: { verdict: 'changes_requested', findings: [
+      { severity: 'high', path: 'a.ts', summary: 'Old', suggestion: 'Private suggestion' },
+    ] }, danglingFixState: 'finished', danglingFixOutcome: 'no_op',
+  });
+  store.addRound({ runId, pieceId: 'p1', headSha: 'def456', reviewerSession: reviewer.id });
+  store.updateRound(runId, 'p1', 2, {
+    state: 'concluded', verdict: { verdict: 'changes_requested', passLimitReached: true, findings: [
+      { id: 'f1', severity: 'medium', path: 'b.ts', summary: 'Old summary', description: 'Canonical', location: 'b.ts:3',
+        suggestion: 'Private suggestion', status: 'unaddressed' },
+    ] }, danglingFixState: 'finished', danglingFixOutcome: 'failed', danglingFixProblemCode: 'SESSION_FAILED',
+    danglingFixSubmittedAt: 1234,
+  });
+  const detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.pieces[0]?.reviewPasses).toEqual([
+    { pass: 1, review: { verdict: 'changes_requested', findings: [
+      { severity: 'high', path: 'a.ts', summary: 'Old', status: 'unknown' },
+    ] }, danglingFix: { state: 'finished', outcome: 'no_op', submitted: false } },
+    { pass: 2, passLimitReached: true, review: { verdict: 'changes_requested', findings: [
+      { id: 'f1', severity: 'medium', path: 'b.ts', summary: 'Old summary', description: 'Canonical', location: 'b.ts:3',
+        status: 'unaddressed' },
+    ] }, danglingFix: { state: 'finished', outcome: 'failed', submitted: true } },
+  ]);
+  expect(JSON.stringify(detail.pieces[0]?.reviewPasses)).not.toContain('Private suggestion');
+  expect(JSON.stringify(detail.pieces[0]?.reviewPasses)).not.toContain('SESSION_FAILED');
+});
+
 it("explains a failure only with a note about that failure, never with a wait's note or another session's", () => {
   const { clock, store, reads, create } = fixture();
   const runId = create(42, 1_000);

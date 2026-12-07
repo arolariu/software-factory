@@ -128,6 +128,20 @@ it('reads options, runs and run details without a CSRF token', async () => {
   ]);
 });
 
+it('ignores malformed optional review passes without losing the legacy verdict', async () => {
+  const review = { verdict: 'approve', findings: [] };
+  serve(() => Response.json({ pieces: [
+    { id: 'legacy', review },
+    { id: 'invalid', review, reviewPasses: [{ pass: 2, review: null, danglingFix: { state: 'bad' } }] },
+    { id: 'valid', review, reviewPasses: [{ pass: 1, review: null }] },
+  ] }));
+  const detail = await readRun('run:1', signal);
+  expect(detail.pieces).toEqual([
+    { id: 'legacy', review }, { id: 'invalid', review },
+    { id: 'valid', review, reviewPasses: [{ pass: 1, review: null }] },
+  ]);
+});
+
 it('surfaces problem codes', async () => {
   serve((url) => url === '/api/auth/csrf' ? Response.json({ csrfToken: 'token' })
     : Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 }));

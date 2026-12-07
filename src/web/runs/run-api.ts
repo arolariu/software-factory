@@ -1,4 +1,5 @@
-import type { ApiDto } from '../../shared/api/schemas.js';
+import Value from 'typebox/value';
+import { reviewPassesSchema, type ApiDto } from '../../shared/api/schemas.js';
 import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
 import { readPortal } from '../portal-read.js';
 
@@ -63,20 +64,32 @@ export function readRuns(connectionId: string, cursor: string | null, signal: Ab
   return readPortal(`${connectionPath(connectionId)}/runs?${query}`, signal);
 }
 
-export function readRun(runId: string, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
-  return readPortal(runPath(runId), signal);
+function validatedReviewPasses(detail: ApiDto<'runDetail'>): ApiDto<'runDetail'> {
+  if (!Array.isArray(detail.pieces)) return detail;
+  return {
+    ...detail,
+    pieces: detail.pieces.map((piece) => {
+      if (piece.reviewPasses === undefined || Value.Check(reviewPassesSchema, piece.reviewPasses)) return piece;
+      const { reviewPasses: _invalid, ...legacy } = piece;
+      return legacy;
+    }),
+  };
 }
 
-export function refreshRun(runId: string, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
-  return post(`${runPath(runId)}/refresh`, {}, signal);
+export async function readRun(runId: string, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
+  return validatedReviewPasses(await readPortal(runPath(runId), signal));
+}
+
+export async function refreshRun(runId: string, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
+  return validatedReviewPasses(await post(`${runPath(runId)}/refresh`, {}, signal));
 }
 
 export function readRunPull(runId: string, signal: AbortSignal): Promise<ApiDto<'runPull'>> {
   return readPortal(`${runPath(runId)}/pull`, signal);
 }
 
-export function mergeRun(runId: string, input: ApiDto<'mergeRun'>, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
-  return post(`${runPath(runId)}/merge`, input, signal);
+export async function mergeRun(runId: string, input: ApiDto<'mergeRun'>, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
+  return validatedReviewPasses(await post(`${runPath(runId)}/merge`, input, signal));
 }
 
 export function decidePlan(runId: string, input: ApiDto<'planDecision'>, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {

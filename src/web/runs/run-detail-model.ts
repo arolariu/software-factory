@@ -3,6 +3,18 @@ import { formatCreditsCompact, type PendingItem, type RunDetail } from './contro
 import { pullStatus } from './labels.js';
 
 export type Piece = RunDetail['pieces'][number];
+export function danglingCount(piece: Piece): number {
+  return (piece.reviewPasses ?? []).reduce((total, pass) =>
+    total + (pass.passLimitReached ? pass.review?.findings.filter((finding) => finding.status === 'unaddressed').length ?? 0 : 0), 0);
+}
+
+export function danglingFixLabel(fix: NonNullable<NonNullable<Piece['reviewPasses']>[number]['danglingFix']>): string | null {
+  if (fix.outcome === 'no_op') return 'Dangling review fix: no findings';
+  if (fix.outcome === 'completed') return 'Dangling review fix: completed';
+  if (fix.outcome === 'failed') return 'Dangling review fix: failed';
+  return fix.submitted ? 'Dangling review fix: submitted' : null;
+}
+
 export type Revision = NonNullable<RunDetail['revisions']>[number];
 export type LivePull = NonNullable<ApiDto<'runPull'>['pull']>;
 export type StationState = 'done' | 'active' | 'decision' | 'future';

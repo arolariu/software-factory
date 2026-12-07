@@ -75,6 +75,24 @@ function reviewView(rounds: readonly RoundRecord[]): Detail['pieces'][number]['r
   return { verdict: verdict.verdict, findings };
 }
 
+function reviewPasses(rounds: readonly RoundRecord[]): NonNullable<Detail['pieces'][number]['reviewPasses']> {
+  return rounds.filter((round) => round.state === 'concluded' || round.state === 'followed_up' || round.danglingFixState !== null)
+    .map((round) => ({
+      pass: round.attempt,
+      ...(round.verdict?.passLimitReached !== undefined && { passLimitReached: round.verdict.passLimitReached }),
+      review: round.verdict === null ? null : {
+        verdict: round.verdict.verdict,
+        findings: round.verdict.findings.slice(0, maxFindings).map(({ severity, path, line, summary, id, description, location, status }) => ({
+          severity, path, summary, ...(line !== undefined && { line }), ...(id !== undefined && { id }),
+          ...(description !== undefined && { description }), ...(location !== undefined && { location }), status: status ?? 'unknown',
+        })),
+      },
+      ...(round.danglingFixState !== null && {
+        danglingFix: { state: round.danglingFixState, outcome: round.danglingFixOutcome, submitted: round.danglingFixSubmittedAt !== null },
+      }),
+    }));
+}
+
 // What the factory noted about why the piece's implementer or reviewer failed, such as the error GitHub reported. A note counts
 // only for the current attempt: recorded since its session was created, since the retry that resumed it or, for an implementer,
 // since the review's follow-up that started its turn. A note about waiting on GitHub never explains a failure.
@@ -171,6 +189,7 @@ export function createRunReads(deps: {
     const active = (role: SessionRole) =>
       sessions.some((session) => session.active && session.role === role && session.pieceId === piece.pieceId);
     const rounds = store.rounds(run.id, piece.pieceId);
+    const passes = reviewPasses(rounds);
     const reviewing = rounds.some(({ state }) => openRounds.has(state));
     const { checksPassed: passed, checksTotal: total } = piece;
     const latestNote = notes.get(piece.pieceId);
@@ -185,6 +204,7 @@ export function createRunReads(deps: {
       round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
       openFindings: piece.openFindings,
       review: reviewView(rounds),
+      ...(passes.length > 0 && { reviewPasses: passes }),
       blockerNote: blockerNote(piece, sessions, rounds, latestNote),
       note: latestNote !== undefined && informationalNotes.has(latestNote.label) ? latestNote.label : null,
       previousPrs: closedPrs.get(piece.pieceId) ?? [],
