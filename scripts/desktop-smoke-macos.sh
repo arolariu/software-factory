@@ -542,8 +542,8 @@ initial_dom_ready_marker=false
   initial_dom_ready_marker=true
 [[ $initial_dom_ready_marker == true ]] ||
   fail 'Mounted macOS portal DOM readiness marker was not observed'
-ordinary_status=$(curl -sS -o /dev/null -w '%{http_code}' "$origin/healthz")
-direct_status=$(curl -sS -o /dev/null -w '%{http_code}' \
+ordinary_status=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' "$origin/healthz")
+direct_status=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' \
   "http://127.0.0.1:$sidecar_port/healthz")
 [[ $ordinary_status == 404 && $direct_status == 404 ]] ||
   fail 'Protected macOS loopback endpoints accepted an ordinary request'

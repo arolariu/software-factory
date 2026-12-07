@@ -392,6 +392,11 @@ grep -Fq 'readlink -f -- "/proc/$1/exe"' scripts/desktop-smoke-linux.sh ||
 grep -Fq 'tail -n 100 "$smoke/$label-app.log"' \
   scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke hides captured application output on readiness failure'
+for smoke_script in scripts/desktop-smoke-linux.sh scripts/desktop-smoke-macos.sh; do
+  if [[ $(grep -Fc -- '--max-time 10' "$smoke_script") -lt 2 ]]; then
+    fail "$smoke_script has unbounded loopback HTTP probes"
+  fi
+done
 grep -Fq 'chmod -R u+w "$smoke"' scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke cannot remove the frozen extracted AppImage tree'
 grep -Fq 'chmod -R u+w "$install/Software Factory.app"' \
@@ -759,6 +764,10 @@ for dependency in gnome-keyring libsecret-tools xdotool; do
   grep -Fq "$dependency" .github/workflows/desktop-ci.yml ||
     fail "Linux native CI omits $dependency"
 done
+! grep -Fq "if: runner.os != 'macOS'" .github/workflows/desktop-ci.yml ||
+  fail 'macOS installed-DMG smoke is excluded from the native matrix'
+! grep -Fq 'Check macOS smoke contract' .github/workflows/desktop-ci.yml ||
+  fail 'macOS native smoke is replaced by a static-only check'
 grep -Fq 'mktemp -d "$repo/.factory-desktop-package.XXXXXX"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager scratch path is not bounded for Windows WiX'
