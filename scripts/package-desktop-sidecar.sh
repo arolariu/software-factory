@@ -340,7 +340,7 @@ rm -rf -- \
   "$stage/node_modules/better-sqlite3/src"
 rm -f -- "$stage/node_modules/better-sqlite3/binding.gyp"
 
-find "$stage/node_modules" -type f -exec chmod a-x -- {} +
+find "$stage/node_modules" -type f -exec chmod a-x {} +
 node "$manifest_tool" target --target "$target" |
   node -e '
     let source = "";
@@ -353,7 +353,7 @@ node "$manifest_tool" target --target "$target" |
   ' > "$scratch/copilot-executables"
 while IFS= read -r copilot_executable; do
   [[ -n $copilot_executable ]] || continue
-  chmod a+x -- "$stage/node_modules/$copilot_package/$copilot_executable"
+  chmod a+x "$stage/node_modules/$copilot_package/$copilot_executable"
 done < "$scratch/copilot-executables"
 
 prebuilds="$stage/node_modules/better-sqlite3/prebuilds"

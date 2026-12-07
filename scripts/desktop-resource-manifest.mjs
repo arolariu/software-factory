@@ -3054,6 +3054,18 @@ function writeWixResources(options) {
     '    </DirectoryRef>',
     '    <ComponentGroup Id="FactoryDesktopResources">',
   );
+  for (const [relative, directory] of [['', rootId], ...directoryIds]) {
+    const hash = createHash('sha1')
+      .update(`directory\0${relative}`)
+      .digest('hex')
+      .toUpperCase();
+    lines.push(
+      `      <Component Id="ComponentDirectory${hash}" Guid="${deterministicUuid('FactoryDesktopDirectories', relative || 'runtime')}" Directory="${directory}" Win64="yes">`,
+      `        <RemoveFolder Id="RemoveDirectory${hash}" Directory="${directory}" On="uninstall" />`,
+      `        <RegistryValue Root="HKCU" Key="Software\\arolariu\\Software Factory\\Directories" Name="${hash}" Type="integer" Value="1" KeyPath="yes" />`,
+      '      </Component>',
+    );
+  }
   for (const file of tree.files) {
     const relative = normalized(file.relative);
     const parent = path.posix.dirname(relative);

@@ -667,11 +667,14 @@ grep -Fq 'copilot-sdk-*; do' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not prune non-target Copilot SDK optional packages'
 grep -Fq 'better-sqlite3/deps' scripts/package-desktop-sidecar.sh ||
   fail 'packager retains better-sqlite3 build-only scripts and sources'
-grep -Fq 'chmod a-x -- {} +' scripts/package-desktop-sidecar.sh ||
+grep -Fq 'chmod a-x {} +' scripts/package-desktop-sidecar.sh ||
   fail 'packager retains executable bits from dependency CLI scripts'
-grep -Fq 'chmod a+x -- "$stage/node_modules/$copilot_package/' \
+grep -Fq 'chmod a+x "$stage/node_modules/$copilot_package/' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager does not restore pinned Copilot executable bits'
+if grep -Eq 'chmod[^|;&]* -- ' scripts/package-desktop-sidecar.sh; then
+  fail 'packager uses GNU-only chmod option terminators'
+fi
 grep -Fq 'wix-resources' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not replace random Tauri resource IDs'
 grep -Fq -- "-iname '*.md'" scripts/package-desktop-sidecar.sh ||
@@ -738,6 +741,21 @@ node "$runtime_tool" target --target "$target" |
       }
     });
   '
+node --input-type=module - <<'NODE'
+import { readFileSync } from 'node:fs';
+const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+for (const [path, libc] of [
+  ['node_modules/@github/copilot-sdk-linux-arm64', 'glibc'],
+  ['node_modules/@github/copilot-sdk-linux-x64', 'glibc'],
+  ['node_modules/@github/copilot-sdk-linuxmusl-arm64', 'musl'],
+  ['node_modules/@github/copilot-sdk-linuxmusl-x64', 'musl'],
+]) {
+  const actual = lock.packages[path]?.libc;
+  if (JSON.stringify(actual) !== JSON.stringify([libc])) {
+    throw new Error(`${path} omits its published ${libc} libc constraint`);
+  }
+}
+NODE
 [[ -s src-tauri/app/windows/LICENSE-tauri-bundler-MIT.md ]] ||
   fail 'derived WiX template license notice is missing'
 
@@ -1158,7 +1176,7 @@ for (const file of process.argv.slice(2)) {
     /<Component\b[^>]*>([\s\S]*?)<\/Component>/g,
   )];
   const invalid = components.filter((component) => (
-    component[1].includes('<File ')
+    component[1].match(/<(?:File|Shortcut)\b/)
     && (
       /<File\b[^>]*KeyPath="yes"/.test(component[1])
       || !/<RegistryValue\b[^>]*Root="HKCU"[^>]*KeyPath="yes"/.test(component[1])
@@ -1169,6 +1187,20 @@ for (const file of process.argv.slice(2)) {
       `${file} contains ${invalid.length} per-user file component(s) without HKCU key paths`,
     );
   }
+}
+const resources = readFileSync(process.argv[2], 'utf8');
+const directories = new Set(
+  [...resources.matchAll(/<Directory\b[^>]*\bId="([^"]+)"/g)].map((match) => match[1]),
+);
+const removals = new Set(
+  [...resources.matchAll(/<RemoveFolder\b[^>]*\bDirectory="([^"]+)"/g)]
+    .map((match) => match[1]),
+);
+const withoutRemoval = [...directories].filter((directory) => !removals.has(directory));
+if (withoutRemoval.length) {
+  throw new Error(
+    `generated WiX fragment has ${withoutRemoval.length} user-profile directories without removal records`,
+  );
 }
 NODE
 
