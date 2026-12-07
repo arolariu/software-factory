@@ -1,0 +1,185 @@
+import SQLite from 'better-sqlite3';
+import { afterEach, expect, it, vi } from 'vitest';
+import { ApiFailure } from '../http/problems.js';
+import { migrate } from '../persistence/migrations.js';
+import { createRunEffects } from '../persistence/run-effects.js';
+import { createRunStore } from '../persistence/run-store.js';
+import { createEffectsRunner } from './effects-runner.js';
+import { createFakePorts, seedRun } from './fake-ports.js';
+import type { PhaseContext } from './phase.js';
+import { approveHeldRuns, effect, gateNotes, holdVisualEvidence, readChecks, visualEvidenceProblem } from './pull-checks.js';
+import type { Plan, WorkflowRunInfo } from './types.js';
+import { createWorkMode } from './work-modes.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+function fixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const now = () => 1_000_000;
+  const store = createRunStore(db, now);
+  const effects = createRunEffects(db, now);
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  ports.state.pulls.push({
+    number: 50, url: 'https://github.com/org/repo/pull/50', headSha: 'head-1', headRef: 'copilot/pr',
+    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    files: [{ path: 'src/app.ts', previousPath: null }], complete: true, closingIssueNumbers: [42],
+  });
+  const ctx: PhaseContext = {
+    run: store.run(run.id)!, ports, store, effects: createEffectsRunner({ effects, store, now }),
+    workMode: createWorkMode('github_managed'), now, newId: () => 'id-1', signal: undefined,
+  };
+  return { ctx, ports };
+}
+
+const heldRun = (id: string): WorkflowRunInfo => ({
+  id, status: 'completed', conclusion: 'action_required', event: 'pull_request', headSha: 'head-1',
+  pullNumbers: [50], url: null,
+});
+
+it('stops approving held runs mid-loop when write permission is withdrawn', async () => {
+  const { ctx, ports } = fixture();
+  let calls = 0;
+  const result = await approveHeldRuns(
+    ctx, null, { number: 50, headSha: 'head-1' }, [heldRun('901'), heldRun('902')], [],
+    () => (++calls) === 1,
+  );
+  expect(result).toEqual({ pending: true, gate: null, refused: false });
+  expect(ports.calls.filter((call) => call === 'github.approveWorkflowRun')).toHaveLength(0);
+});
+
+it('keeps approval pending when approving a held workflow run ends uncertain', async () => {
+  const { ctx, ports } = fixture();
+  ports.fault('github.approveWorkflowRun', 'refuse', 'PROVIDER_ERROR');
+  const result = await approveHeldRuns(ctx, null, { number: 50, headSha: 'head-1' }, [heldRun('901')], []);
+  expect(result).toEqual({ pending: true, gate: null, refused: false });
+});
+
+it('leaves held runs pending without approving when the PR head moved on GitHub', async () => {
+  const { ctx, ports } = fixture();
+  ports.state.pulls[0]!.headSha = 'head-2';
+  const result = await approveHeldRuns(ctx, null, { number: 50, headSha: 'head-1' }, [heldRun('901')], []);
+  expect(result).toEqual({ pending: true, gate: null, refused: false });
+  expect(ports.calls).not.toContain('github.approveWorkflowRun');
+});
+
+it('does not add visual evidence attention or activity when the run cannot transition', () => {
+  const { ctx } = fixture();
+  ctx.store.transition(ctx.run.id, ['planning'], 'stopping');
+  const before = ctx.store.activity(ctx.run.id, 20);
+  holdVisualEvidence(ctx, 'Missing screenshots.');
+  expect(ctx.store.run(ctx.run.id)?.state).toBe('stopping');
+  expect(ctx.store.activity(ctx.run.id, 20)).toEqual(before);
+});
+
+it('reports unreadable work items, stale pulls, renamed UI files, parent-inherited labels, and pullFiles failures in visualEvidenceProblem', async () => {
+  const { ctx, ports } = fixture();
+  const pull = ports.state.pulls[0]!;
+
+  // 1. Missing parent issue fails closed.
+  const savedIssue = ports.state.issues.pop()!;
+  expect(await visualEvidenceProblem(ctx, pull)).toContain('Could not read the work item');
+  ports.state.issues.push(savedIssue);
+
+  // 2. Missing piece issue fails closed.
+  expect(await visualEvidenceProblem(ctx, pull, 99)).toContain('Could not read the work item');
+
+  // 3. Stale headSha or closed unmerged pull fails closed.
+  expect(await visualEvidenceProblem(ctx, { ...pull, headSha: 'older-head' })).toContain('Could not validate visual evidence');
+  pull.state = 'closed';
+  expect(await visualEvidenceProblem(ctx, pull)).toContain('Could not validate visual evidence');
+  pull.state = 'open';
+
+  // 4. Renamed UI file in previousPath triggers UI/UX requirement; non-UI rename does not.
+  pull.files = [{ path: 'src/server/a.ts', previousPath: 'src/server/b.ts' }];
+  expect(await visualEvidenceProblem(ctx, pull)).toBeNull();
+  pull.files = [{ path: 'src/server/old.ts', previousPath: 'src/web/Old.svelte' }];
+  expect(await visualEvidenceProblem(ctx, pull)).toContain('## Before and after');
+  pull.files = [{ path: 'src/app.ts', previousPath: null }];
+
+  // 5. Piece with UI title inherits parent issue labels (both with labels array and undefined labels).
+  const plan: Plan = {
+    summary: 'Add dark mode dialog.',
+    pieces: [{ id: 'p1', title: 'Add dark mode modal', scope: 'Modal styling.', acceptanceChecks: ['Works'], dependsOn: [] }],
+  };
+  ctx.store.createPieces(ctx.run.id, plan);
+  ctx.store.updatePiece(ctx.run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
+  ports.state.issues.push({ ...savedIssue, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43', labels: [] });
+  savedIssue.labels = ['frontend'];
+  expect(await visualEvidenceProblem(ctx, pull, 43)).toContain('## Before and after');
+  delete (savedIssue as { labels?: string[] }).labels;
+  expect(await visualEvidenceProblem(ctx, pull, 43)).toBeNull();
+
+  // 6. pullFiles failures: engine failure (RATE_LIMITED) rethrows; non-engine ApiFailure or plain Error fails closed as incomplete.
+  ports.fault('github.pullFiles', 'rate_limit');
+  await expect(visualEvidenceProblem(ctx, pull)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+
+  ports.fault('github.pullFiles', 'refuse', 'PROVIDER_ERROR');
+  expect(await visualEvidenceProblem(ctx, pull)).toContain('reduce the pull request size');
+
+  vi.spyOn(ports.github, 'pullFiles').mockRejectedValueOnce(new Error('network reset'));
+  expect(await visualEvidenceProblem(ctx, pull)).toContain('reduce the pull request size');
+});
+
+it('runs piece effects and reports refusals via effect()', async () => {
+  const { ctx } = fixture();
+  const plan: Plan = {
+    summary: 'Piece effect test.',
+    pieces: [{ id: 'p1', title: 'Task', scope: 'Do work.', acceptanceChecks: ['Done'], dependsOn: [] }],
+  };
+  ctx.store.createPieces(ctx.run.id, plan);
+  const piece = ctx.store.pieces(ctx.run.id)[0]!;
+  const refused = vi.fn();
+
+  const ok = await effect(ctx, piece, 'post_comment', 'comment:p1:ok', async () => 'ref-1', refused);
+  expect(ok).toBe('ref-1');
+  expect(refused).not.toHaveBeenCalled();
+
+  const denied = await effect(ctx, piece, 'post_comment', 'comment:p1:denied', async () => {
+    throw new ApiFailure('INVALID_REQUEST');
+  }, refused);
+  expect(denied).toBeNull();
+  expect(refused).toHaveBeenCalledWith(expect.stringContaining('INVALID_REQUEST'));
+});
+
+it('records, preserves, and clears approval gates in readChecks()', async () => {
+  const { ctx, ports } = fixture();
+  const plan: Plan = {
+    summary: 'Checks test.',
+    pieces: [{ id: 'p1', title: 'Task', scope: 'Do work.', acceptanceChecks: ['Done'], dependsOn: [] }],
+  };
+  ctx.store.createPieces(ctx.run.id, plan);
+  const pull = ports.state.pulls[0]!;
+
+  // 1. Workflow file change + held run sets workflow_approval blocker and adds activity note.
+  pull.files = [{ path: '.github/workflows/ci.yml', previousPath: null }];
+  ports.state.workflowRuns.push(heldRun('901'));
+  await readChecks(ctx, ctx.store.pieces(ctx.run.id)[0]!, { number: 50, headSha: 'head-1' });
+  expect(ctx.store.pieces(ctx.run.id)[0]?.blocker).toBe('workflow_approval');
+  expect(ctx.store.activity(ctx.run.id, 20).map(({ label }) => label)).toContain(gateNotes.workflow_approval);
+
+  // 2. Clearing held runs removes the workflow_approval blocker without adding a note.
+  ports.state.workflowRuns.length = 0;
+  await readChecks(ctx, ctx.store.pieces(ctx.run.id)[0]!, { number: 50, headSha: 'head-1' });
+  expect(ctx.store.pieces(ctx.run.id)[0]?.blocker).toBeNull();
+
+  // 3. Refused approval sets workflow_approval without adding the gate note.
+  const notesBeforeRefusal = ctx.store.activity(ctx.run.id, 50).length;
+  pull.files = [{ path: 'src/app.ts', previousPath: null }];
+  ports.state.workflowRuns.push(heldRun('902'));
+  ports.fault('github.approveWorkflowRun', 'refuse', 'INVALID_REQUEST');
+  await readChecks(ctx, ctx.store.pieces(ctx.run.id)[0]!, { number: 50, headSha: 'head-1' });
+  expect(ctx.store.pieces(ctx.run.id)[0]?.blocker).toBe('workflow_approval');
+  expect(ctx.store.activity(ctx.run.id, 50)).toHaveLength(notesBeforeRefusal);
+
+  // 4. Non-gate blocker (effect_uncertain) is preserved when no approval gate applies.
+  ports.state.workflowRuns.length = 0;
+  ctx.store.updatePiece(ctx.run.id, 'p1', { blocker: 'effect_uncertain' });
+  await readChecks(ctx, ctx.store.pieces(ctx.run.id)[0]!, { number: 50, headSha: 'head-1' });
+  expect(ctx.store.pieces(ctx.run.id)[0]?.blocker).toBe('effect_uncertain');
+});

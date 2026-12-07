@@ -32,6 +32,19 @@ it('requires explicit operator confirmation before opening a listener', async ()
   expect(show).not.toHaveBeenCalled();
 });
 
+it('validates automatic repository Sync policy before opening isolated portal data', async () => {
+  const invalid = vi.spyOn(main, 'startServer');
+  try {
+    expect(await runPortalTrial({
+      ...input, env: { FACTORY_REPOSITORY_AUTO_SYNC: 'constructor' },
+    }, { confirm: async () => confirmation, show: vi.fn(), report: vi.fn() },
+    'unused', new AbortController().signal)).toBe(1);
+    expect(invalid).not.toHaveBeenCalled();
+  } finally {
+    invalid.mockRestore();
+  }
+});
+
 it('does not open a trial when the operator closes the terminal, and reports missing artifacts without leaking paths', async () => {
   const report = vi.fn();
   const show = vi.fn();

@@ -11,6 +11,7 @@ export type ImplementerObservation =
   | { kind: 'waiting'; label: string } | { kind: 'working' } | { kind: 'turn_ended'; pull: PullInfo | null }
   | { kind: 'failed'; error: string | null } | { kind: 'agent_waiting'; url: string | null };
 export interface WorkModeStrategy {
+  conflictResolution?: boolean;
   start(ctx: PhaseContext, piece: PieceRecord): Promise<void>;
   observe(ctx: PhaseContext, piece: PieceRecord): Promise<ImplementerObservation>;
   followUp(ctx: PhaseContext, piece: PieceRecord, input: { text: string; subject: string }): Promise<'sent' | 'pending' | 'failed'>;

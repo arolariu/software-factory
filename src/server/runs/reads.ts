@@ -15,7 +15,7 @@ import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
   type RunRecord, type RunState, type SessionRecord, type SessionRole,
 } from './types.js';
-import { countedSessions, totalUsage } from './usage.js';
+import { durableUsage, totalUsage } from './usage.js';
 
 type Detail = ApiDto<'runDetail'>;
 type Row = ApiDto<'runs'>['items'][number];
@@ -91,13 +91,16 @@ function blockerNote(piece: PieceRecord, sessions: readonly SessionRecord[], rou
 
 // A run's measured AI credits and how many of its sessions have none, by the rule task usage follows: a session without a
 // credit measurement is counted, never added as zero.
-function creditUsage(sessions: readonly SessionRecord[]): Row['usage'] {
+function creditUsage(sessions: readonly { session: SessionRecord; usage: SessionRecord['usage'];
+  aggregateUsage: SessionRecord['usage'] }[]): Row['usage'] {
   const usage: Row['usage'] = { measured: null, unmeasuredSessions: 0 };
+  const unmeasured = new Set<string>();
   for (const session of sessions) {
-    const credits = session.usage?.aiCredits ?? null;
-    if (credits === null) usage.unmeasuredSessions++;
-    else usage.measured = (usage.measured ?? 0) + credits;
+    if (session.usage?.aiCredits == null) unmeasured.add(session.session.id);
+    const credits = session.aggregateUsage?.aiCredits ?? null;
+    if (credits !== null) usage.measured = (usage.measured ?? 0) + credits;
   }
+  usage.unmeasuredSessions = unmeasured.size;
   return usage;
 }
 
@@ -158,7 +161,7 @@ export function createRunReads(deps: {
       pieceCounts,
       liveSessions: sessions.filter(({ active, providerState }) => active && providerState !== null && liveStates.has(providerState))
         .length,
-      usage: creditUsage(countedSessions(sessions)), updatedAt: iso(run.updatedAt),
+      usage: creditUsage(durableUsage(sessions, store.costCheckpoints(run.id))), updatedAt: iso(run.updatedAt),
     };
   }
 
@@ -207,6 +210,7 @@ export function createRunReads(deps: {
       const revisions = store.revisions(runId);
       const pieces = store.pieces(runId);
       const sessions = store.sessions(runId);
+      const costs = durableUsage(sessions, store.costCheckpoints(runId));
       const notes = store.latestNotes(runId);
       const closedPrs = store.closedPrs(runId);
       const latest = revisions.at(-1);
@@ -214,7 +218,22 @@ export function createRunReads(deps: {
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
       return {
         run: row(run, pieces, sessions),
-        pull: run.pull === null ? null : { number: run.pull.number, url: run.pull.url },
+        conflictStage: (() => {
+          const stage = store.conflictStage(runId);
+          return stage === undefined ? null : {
+            outcome: stage.outcome, attempts: stage.attempts, maxAttempts: stage.maxAttempts,
+            expectedBaseSha: stage.expectedBaseSha, expectedHeadSha: stage.expectedHeadSha,
+            startedAt: iso(stage.startedAt), deadlineAt: iso(stage.deadlineAt), problemCode: stage.problemCode,
+          };
+        })(),
+        conflictAttempts: store.conflictAttempts(runId).slice(-100).map((attempt) => {
+          const { runId: _runId, ...view } = attempt;
+          return { ...view, createdAt: iso(attempt.createdAt), updatedAt: iso(attempt.updatedAt) };
+        }),
+        pull: run.pull === null ? null : {
+          number: run.pull.number, url: run.pull.url,
+          ...(run.pull.draft !== undefined && { draft: run.pull.draft }),
+        },
         meta: {
           connectionId: run.connectionId,
           repoId: run.repoId,
@@ -225,6 +244,7 @@ export function createRunReads(deps: {
         planner: run.planner,
         implementer: run.implementer,
         reviewer: run.reviewer,
+        merger: run.merger,
         attention: needsRequester.has(run.state) && run.attentionCode !== null
           ? { code: run.attentionCode, note: run.attentionNote } : null,
         pendingItems: runPendingItems(run, revisions, pieces, sessions),
@@ -238,7 +258,15 @@ export function createRunReads(deps: {
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
         pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs)),
         sessions: sessions.map((session) => sessionView(run, session)),
-        actions: runActions({ run, revisions, pieces }),
+        costs: costs.map(({ session, usage, source }) => ({
+          sessionId: session.id, role: session.role, pieceId: session.pieceId,
+          aiCredits: usage?.aiCredits ?? null, premiumRequests: usage?.premiumRequests ?? null, source,
+        })),
+        costTotals: totalUsage(costs),
+        actions: runActions({
+          run, revisions, pieces,
+          resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
+        }),
         activity: store.activity(runId, activityLimit)
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),
@@ -267,8 +295,10 @@ export function createRunReads(deps: {
           revisions: store.revisions(run.id),
           pieces,
           sessions: store.sessions(run.id),
+          costs: store.costCheckpoints(run.id),
           rounds: needsDetail ? pieces.flatMap((piece) => store.rounds(run.id, piece.pieceId)) : [],
           activity: needsDetail ? store.activity(run.id, 100) : [],
+          ...(store.conflictStage(run.id) && { conflictStage: store.conflictStage(run.id) as NonNullable<RunMaterial['conflictStage']> }),
         };
       });
       const allBuilt = allMaterials.map(buildControlRoomRun);
@@ -354,7 +384,7 @@ export function createRunReads(deps: {
         active: runs.filter(({ state }) => !isTerminal(state)).length,
         completed: runs.filter(({ state }) => state === 'completed').length,
         deliveredPrs: runs.flatMap((run) => store.pieces(run.id)).filter(({ state }) => state === 'merged').length + deliveredGithub,
-        usage: totalUsage(countedSessions(runs.flatMap((run) => store.sessions(run.id)))),
+        usage: totalUsage(runs.flatMap((run) => durableUsage(store.sessions(run.id), store.costCheckpoints(run.id)))),
       };
     },
   };

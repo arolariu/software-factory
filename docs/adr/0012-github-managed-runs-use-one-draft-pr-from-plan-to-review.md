@@ -9,7 +9,7 @@ amended_by: [0026]
 
 # GitHub-managed runs use one draft pull request, from plan to review
 
-A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud agent opens. The factory assigns the issue to Copilot with instructions to write the plan only; Copilot commits the plan files first and stops, and the owner approves the plan in the portal or asks for changes. An `@copilot` comment then has Copilot implement on the same pull request, and Copilot code review plus one `@copilot` fix pass per round, for up to 2 rounds, finish it. The factory polls, writes only through the effect ledger, and leaves marking ready and merging to the owner and the team on GitHub.
+A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud agent opens. The factory assigns the issue to Copilot with instructions to write the plan only; Copilot commits the plan files first and stops, and the owner approves the plan in the portal or asks for changes. An `@copilot` comment then has Copilot implement on the same pull request. Review starts with an `@copilot` mention; only an explicit clean verdict triggers a native Copilot code review through GitHub's API. Findings from either mechanism use the existing `@copilot` fix pass and re-enter mention review, for up to 2 fix rounds. The factory polls, writes only through the effect ledger, and never merges without an explicit owner action.
 
 ## Context
 
@@ -28,7 +28,7 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 1. A run's plan MUST be the first commit of a draft pull request that Copilot opens, holding the plan files: specs, ADRs and diagrams, as the repository needs. _[settled]_
 2. The owner MUST approve the plan in the portal, or ask for changes, before implementation; after approval, implementation MUST continue on the same pull request through an `@copilot` comment. _[settled]_
 3. A run MUST have exactly one pull request, and the plan files MUST stay in the repository and merge with the change. _[default]_
-4. Review MUST be Copilot code review, then one `@copilot` fix pass per review round carrying the run's review topics, for up to 2 rounds. _[default]_
+4. Review MUST start with an `@copilot` mention on the current pull-request head. Only an explicit `approve` verdict with zero findings MAY start native Copilot code review through GitHub's API. Findings from the mention or API review MUST use the existing `@copilot` fix pass and return the new head to mention review. Both sources share the limit of 2 fix rounds. _[default]_
 5. An issue MUST have at most one active run, on any runtime (ADR 0018). _[default]_
 
 ### Start and observe
@@ -48,8 +48,12 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 ### Implement and review
 
 14. The factory MUST approve, as the owner within the run (ADR 0011 rule 7), workflow runs GitHub holds for approval on the pull request's head, unless the pull request changes `.github/workflows/**` or `copilot-setup-steps`; then it MUST raise a `workflow_approval` Needs you item and wait. It MUST NOT approve a deployment review, or approve when the head changed or the file list is incomplete. _[proposed]_
-15. Review topics MUST go into the fix-pass comment, because the review API takes none; Copilot code review stays generic and reads the repository's instructions from the head branch. _[proposed]_
-16. Review requests MUST be handled by response: `409` waits for the pending review; `422` (not eligible, or no quota) skips review with a visible reason and makes the run `ready_for_review`, "not reviewed"; `429` and `503` retry with backoff; `403 ACTOR_FLAGGED` means `needs_attention`. No findings skips the fix pass. _[proposed]_
+15. Review topics MUST go into the fix-pass comment, because the native review API takes none; Copilot code review stays generic and reads the repository's instructions from the head branch. _[proposed]_
+16. The native fallback request MUST be idempotent by pull request and head SHA. `409` observes the pending review; `422`, unavailable API results and other terminal failures record a visible warning and skip only the fallback; `429` and `503` retry with provider-aware backoff capped by the 30-minute fallback deadline. A clean, timed-out or terminally skipped fallback resumes the existing checks and readiness path. `403 ACTOR_FLAGGED` MUST be terminally skipped with a warning under this fail-open policy. No API findings skip the fix pass. _[proposed]_
+    - The completed review's evidence comprises its body, inline review comments and PR-level comments from the recognized reviewer. It is validated, bounded, completely paginated and correlated with the PR and captured head; dismissed reviews, resolved or detectably outdated threads and stale-head evidence are excluded where GitHub exposes that state.
+    - Actionable evidence starts the existing ledger-backed `@copilot` fix pass, not another native review request or a separate session launcher. The comment fences each finding as untrusted data and asks Copilot to address it, commit and push on the current PR branch, and not open another PR. The effect and session are bound to the round, PR, review reference and head; retries, restarts and uncertain effects observe or reconcile the existing request rather than posting it twice. A changed head discards the old round and returns to mention review.
+    - Read failures before findings are established retain the bounded fail-open warning policy; if previously established actionable feedback cannot be reread, the piece blocks for review retry instead of declaring it clean. Remediation failure or timeout also blocks for review retry. Round and run activity report skipped, started, succeeded or failed without review prose or task transcripts; the existing task observation records the provider model and measured usage, leaving absent usage unmeasured.
+    - The head is checked again immediately before posting, but GitHub's comment API offers no atomic expected-head condition; a push between the check and the write remains a known race.
 17. After the last round the run MUST be `ready_for_review`; the factory MUST NOT merge or approve the pull request automatically.
     - *Amended 2026-12-03 by [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md) (accepted):* an explicit owner click on **Merge pull request** in the portal is authorized via the `merge_pull` effect (and `mark_ready` if still draft). _[proposed]_
 
@@ -57,7 +61,7 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 
 18. Steer MUST post the owner's message as an `@copilot` comment, neutralized as in PR #22 (every other `@` broken, `<!--` escaped), so only the factory's `@copilot ` prefix stays live. _[proposed]_
 19. A task in `waiting_for_user` MUST raise a `question` Needs you item linking the task; the answer is posted as an `@copilot` comment. A spike decides how the question's text is read. _[proposed]_
-20. Stop MUST end the factory's own actions at once (no comments, approvals or review requests), then cancel the agent task if GitHub's API allows, else link the owner to stop it on GitHub. A spike decides which. _[proposed]_
+20. Stop MUST end the factory's own actions at once (no comments, approvals or review requests). An active remediation is observed to a terminal task state or cleanly detached without replacement work; detachment does not claim that GitHub cancelled the task. The owner can stop it on GitHub. _[proposed]_
 21. Usage MUST come from the agent tasks API, as in PR #22, and unmeasured usage MUST never show as zero. _[proposed]_
 22. Every write MUST be an effect in the ledger: `assign_copilot`, `post_comment` (implement, revise, fix, steer, answer, retry, reject), `request_copilot_review`, `approve_workflow_run`, `mark_ready`, `merge_pull` (owner-initiated per [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)), `close_pull_request`, `unassign_copilot`, and `cancel_agent_task` if the spike finds an API. Every comment MUST carry a hidden marker with the run and effect ids. _[proposed]_
 23. After a restart, `reconcile` MUST re-read assignees, agent tasks, the pull request's commits, marked comments and review requests before acting again. _[proposed]_
@@ -69,7 +73,7 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 - **A temporary instructions file on the head branch, so the review sees the topics.** Rejected: it changes the repository's configuration and can merge by accident.
 - **Separate plan and implementation pull requests.** Not chosen: one pull request per run keeps the plan next to the change.
 - **Leaving every held workflow run to the owner.** Not chosen: the run would stall at each push. The owner keeps the call when an approved run would execute the pull request's own workflows.
-- **The factory marks the pull request ready or merges it.** Rejected: merging stays on the platform (ADR 0011 rule 7).
+- **The factory merges the pull request automatically.** Rejected: ADR 0026 permits merge only through an explicit owner click. Completing review may mark the pull request ready for review automatically, but no automatic merge exists.
 
 ## Consequences
 

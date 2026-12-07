@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +17,11 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
+import type { CatalogInspection } from './copilot-catalog.js';
+import { draftWorkItemWithClient, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter } from './work-item-draft.js';
+
+const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
+vi.mock('../repositories/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
 
 const origin = 'https://factory.example';
 
@@ -88,6 +93,7 @@ it('binds staged cloud dispatch to both real stored grants and the approved immu
   const inspect = vi.fn(async (_token: string) => ({
     models: [{ id: 'm1', name: 'Approved model', policy: 'enabled', reasoning: ['low', 'high'], defaultReasoning: 'high' }],
     quota: [],
+    credits: null,
   }));
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
     randomBytes(32), transport, inspect, { approvedTarget: { repoId, ownerId }, probe });
@@ -200,6 +206,17 @@ it('binds staged cloud dispatch to both real stored grants and the approved immu
       VALUES ('pending-stop',?,'once','hash','binding','stop','needs_recovery')`).run(taskId);
     expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
     data.exec("DELETE FROM task_controls WHERE id='pending-stop'");
+    // A concurrent grant revocation right as the immediate transaction begins is rejected.
+    const originalTransaction = data.transaction.bind(data);
+    vi.spyOn(data, 'transaction').mockImplementationOnce(((fn: (...args: unknown[]) => unknown) => {
+      const wrapped = originalTransaction((...args: unknown[]) => {
+        data.prepare('UPDATE delegated_grants SET revoked_at=1 WHERE id=?').run(account.id);
+        return fn(...args);
+      });
+      return wrapped;
+    }) as typeof data.transaction);
+    expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
+    data.prepare('UPDATE delegated_grants SET revoked_at=NULL WHERE id=?').run(account.id);
     expect((await record()).json()).toEqual({ state: 'completed' });
     expect((await record()).json()).toEqual({ state: 'completed' });
     upstreamTerminalAt = new Date(Date.parse(upstreamTerminalAt) - 1).toISOString();
@@ -419,7 +436,7 @@ const teamRunPlan: Plan = {
 
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
-async function teamRunPortal(settings: () => TeamRunSettings) {
+async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter, inspectCopilot?: CatalogInspection) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
   const data = openDatabase(join(root, 'factory.sqlite'));
   migrate(data);
@@ -445,7 +462,7 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
     });
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, undefined, undefined, { settings });
+    randomBytes(32), transport, inspectCopilot, undefined, { settings }, undefined, draft);
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
@@ -466,7 +483,7 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
   const connection = identity.repositoryContext(identity.connections(principal).items[0]!.id, principal)!;
   const store = createRunStore(data);
   return {
-    data, transport, auth, server, connection, store,
+    data, transport, auth, server, connection, store, principal,
     headers: { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken },
     // A run the requester started on the issue, bound to their connection and Copilot account.
     seed: (issue: number) => store.createRun({
@@ -476,6 +493,7 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
       parentIssueNumber: issue, title: 'Update docs', issueUrl: `${repositoryUrl}/issues/${issue}`, workMode: 'factory_managed',
       planner: { model: 'm1', reasoningEffort: null }, implementer: { model: 'm1', reasoningEffort: null },
       reviewer: { model: 'm2', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'm1', reasoningEffort: null },
     }),
     async close() {
       await server.close();
@@ -485,6 +503,172 @@ async function teamRunPortal(settings: () => TeamRunSettings) {
     },
   };
 }
+
+it('sends selected ADR context to the offline turn and falls back when documentation is missing or unavailable', async () => {
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => ({
+    data: { content: '{"title":"Add webhook","body":"Details","labels":[]}' },
+  }));
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
+  };
+  const draft = vi.fn<WorkItemDrafter>(async (_token, context, signal) =>
+    draftWorkItemWithClient(client, context, signal));
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  try {
+    const text = '# Webhook\n\nUse the outbox for webhook delivery.';
+    const bytes = Buffer.from(text);
+    const blobSha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const rootSha = '1'.repeat(40);
+    const docsSha = '2'.repeat(40);
+    const adrSha = '3'.repeat(40);
+    let missing = false;
+    const fetcher: typeof fetch = async (url) => {
+      const path = new URL(String(url)).pathname.replace('/repositories/91', '');
+      const tree = (sha: string, entries: unknown[]) => ({ sha, tree: entries, truncated: false });
+      const dir = (path: string, sha: string) => ({ path, sha, mode: '040000', type: 'tree' });
+      const responses: Record<string, unknown> = {
+        '': { id: 91, default_branch: 'main' },
+        '/commits/main': { sha: (missing ? '5' : '4').repeat(40), commit: { tree: { sha: rootSha } } },
+        [`/git/trees/${rootSha}`]: tree(rootSha, missing ? [] : [dir('docs', docsSha)]),
+        [`/git/trees/${docsSha}`]: tree(docsSha, [dir('adr', adrSha)]),
+        [`/git/trees/${adrSha}`]: tree(adrSha, [
+          { path: 'webhook.md', sha: blobSha, size: bytes.length, mode: '100644', type: 'blob' },
+        ]),
+        [`/git/blobs/${blobSha}`]: { sha: blobSha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') },
+      };
+      return responses[path] ? Response.json(responses[path]) : new Response(null, { status: 404 });
+    };
+    const { createGitHubDocumentation } = await vi.importActual<typeof import('../repositories/github-documentation.js')>(
+      '../repositories/github-documentation.js');
+    const source = createGitHubDocumentation({ fetcher });
+    documentation.index.mockImplementation((repository: Parameters<typeof source.index>[0], token: string, signal?: AbortSignal) =>
+      source.index(repository, token, signal));
+    const send = () => world.server.inject({
+      method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
+      payload: { prompt: 'Add a webhook' },
+    });
+    const firstResponse = await send();
+    expect(firstResponse.statusCode, JSON.stringify(firstResponse.json())).toBe(200);
+    expect(draft.mock.calls[0]![1].repositoryDocuments?.map(({ path }) => path)).toEqual(['docs/adr/webhook.md']);
+    const groundedPrompt = sendAndWait.mock.calls[0]![0].prompt;
+    expect(groundedPrompt).toContain('<untrusted-data source="repository-documents">');
+    expect(groundedPrompt).toContain('Use the outbox for webhook delivery.');
+    expect(documentation.index).toHaveBeenCalledWith(
+      { connectionId: world.connection.id, repositoryId: '91', host: 'github.com' }, expect.any(String), expect.any(AbortSignal));
+    expect(info).toHaveBeenCalledWith({
+      connectionId: world.connection.id, cache: 'miss', paths: ['docs/adr/webhook.md'],
+      characters: text.length, durationMs: expect.any(Number),
+    }, 'Repository documentation retrieval');
+
+    missing = true;
+    expect((await send()).statusCode).toBe(200);
+    const ideaOnlyPrompt = sendAndWait.mock.calls[1]![0].prompt;
+    expect(ideaOnlyPrompt).not.toContain('source="repository-documents"');
+    expect(ideaOnlyPrompt).toContain('Add a webhook');
+
+    documentation.index.mockRejectedValueOnce(new Error('unavailable'));
+    expect((await send()).statusCode).toBe(200);
+    expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
+    expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
+    expect(info).toHaveBeenLastCalledWith({
+      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0, durationMs: expect.any(Number),
+    }, 'Repository documentation retrieval');
+    expect(JSON.stringify(info.mock.calls)).not.toContain('Add a webhook');
+    expect(JSON.stringify(info.mock.calls)).not.toContain('Use the outbox for webhook delivery.');
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+    info.mockRestore();
+  }
+});
+
+it('aborts documentation retrieval when the draft client disconnects', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  let started!: () => void;
+  const retrieving = new Promise<void>((resolve) => { started = resolve; });
+  let cancelled!: () => void;
+  const stopped = new Promise<void>((resolve) => { cancelled = resolve; });
+  documentation.index.mockImplementationOnce(async (_source, _token, signal: AbortSignal) => {
+    started();
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => { cancelled(); resolve(); }, { once: true }));
+    return { entries: [], cache: 'unavailable', durationMs: 1 };
+  });
+  try {
+    const address = await world.server.listen({ host: '127.0.0.1', port: 0 });
+    const controller = new AbortController();
+    const response = fetch(`${address}/api/connections/${world.connection.id}/issues/draft`, {
+      method: 'POST', headers: { ...world.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Add webhook' }), signal: controller.signal,
+    }).catch(() => undefined);
+    await retrieving;
+    controller.abort();
+    await stopped;
+    await response;
+    expect(draft).not.toHaveBeenCalled();
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+  }
+});
+
+it('does not wait for an unresponsive label request after cancellation', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  const pending = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<AbortSignal>();
+  world.transport.mockImplementationOnce(async (_url, init) => {
+    started.resolve(init!.signal as AbortSignal);
+    return pending.promise;
+  });
+  const controller = new AbortController();
+  try {
+    const result = world.auth.portal.modules.repositories.draftIssue!(
+      world.principal, world.connection.id, { prompt: 'Add webhook' }, controller.signal);
+    const signal = await started.promise;
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signal.aborted).toBe(true);
+    expect(documentation.index).not.toHaveBeenCalled();
+    expect(draft).not.toHaveBeenCalled();
+    pending.resolve(Response.json([]));
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+  }
+});
+
+it('measures retrieval latency and drafts without documents when retrieval is unavailable', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  documentation.index.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return { entries: [], cache: 'unavailable', durationMs: 30 };
+  });
+  try {
+    const response = await world.server.inject({
+      method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
+      payload: { prompt: 'A private idea' },
+    });
+    expect(response.statusCode, JSON.stringify(response.json())).toBe(200);
+    expect(draft.mock.calls[0]![1].repositoryDocuments).toEqual([]);
+    expect(info.mock.calls[0]![0]).toMatchObject({
+      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0,
+    });
+    expect(info.mock.calls[0]![0].durationMs).toBeGreaterThanOrEqual(20);
+    expect(JSON.stringify(info.mock.calls)).not.toContain('A private idea');
+  } finally {
+    await world.close();
+    documentation.index.mockReset();
+    info.mockRestore();
+  }
+});
 
 it('names the run on issue rows and details where runs are offered, and reads run commands as operations', async () => {
   let settings: TeamRunSettings = { mode: 'off' };
@@ -631,7 +815,8 @@ it('serves team runs with the owner setting in management mode, and not in the c
   }) as [ReturnType<typeof openDatabase>, ReturnType<typeof openDatabase>];
   const managed = openManagementRuntime(managedData, roots[0]!, { publicOrigin: origin, githubClientId: 'factory-client' });
   const trial = openManagementRuntime(trialData, roots[1]!, {
-    publicOrigin: cloudTrialOrigin, githubClientId: 'factory-client', inspectCopilot: async () => ({ models: [], quota: [] }),
+    publicOrigin: cloudTrialOrigin, githubClientId: 'factory-client',
+    inspectCopilot: async () => ({ models: [], quota: [], credits: null }),
   }, fetch, { repoId: '63', ownerId: '42' });
   try {
     const runs = managed.portal?.modules.runs;
@@ -656,8 +841,15 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
   try {
     const { server, headers, connection, data, transport } = world;
     let postedBody: Record<string, unknown> | undefined;
+    let issuePosts = 0;
+    let rateLimitNextPost = false;
     transport.mockImplementation(async (url, init) => {
       if (init?.method === 'POST' && String(url).endsWith('/repos/me/disposable/issues')) {
+        if (rateLimitNextPost) {
+          rateLimitNextPost = false;
+          return new Response('', { status: 429, headers: { 'retry-after': '12' } });
+        }
+        issuePosts += 1;
         postedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
         return Response.json({
           number: 99, title: String(postedBody['title']), html_url: 'https://github.com/me/disposable/issues/99',
@@ -679,8 +871,39 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     expect(String(postedBody?.['body'])).toContain('&lt;!-- forged -->');
     expect(String(postedBody?.['body'])).toContain('@\u200bowner');
 
+    // Frontend issue without a Before and after section succeeds and appends the bonus capture template.
+    const frontendNoSection = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Add settings toggle', labels: ['ui'], body: '## Summary\nAdd a switch.' },
+    });
+    expect(frontendNoSection.statusCode).toBe(201);
+    expect(String(postedBody?.['body'])).toContain('## Summary\nAdd a switch.\n\n## Before and after\n');
+    expect(String(postedBody?.['body'])).toContain('BEFORE_SCREENSHOT_URL');
+    expect(String(postedBody?.['body'])).toContain('AFTER_SCREENSHOT_URL');
+    expect(issuePosts).toBe(2);
+
+    // Frontend issue with an existing (even custom/incomplete) Before and after section is published verbatim without duplication.
+    const customFrontend = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Add settings toggle', labels: ['ui'], body: '## Before and after\nOwner notes only.' },
+    });
+    expect(customFrontend.statusCode).toBe(201);
+    expect(postedBody?.['body']).toBe('## Before and after\nOwner notes only.');
+    expect(issuePosts).toBe(3);
+
+    // Near-limit frontend body whose neutralization expands past 65,536 with the bonus skips auto-appending.
+    const expandableBody = `${'@u '.repeat(200)}${'a'.repeat(64_600)}`;
+    const nearLimitFrontend = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Add settings toggle', labels: ['ui'], body: expandableBody },
+    });
+    expect(nearLimitFrontend.statusCode).toBe(201);
+    expect(String(postedBody?.['body']).length).toBeLessThanOrEqual(65_536);
+    expect(String(postedBody?.['body'])).not.toContain('## Before and after');
+    expect(issuePosts).toBe(4);
+
     // Rate-limited GitHub response maps to 429 RATE_LIMITED with Retry-After.
-    transport.mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '12' } }));
+    rateLimitNextPost = true;
     const limited = await server.inject({
       method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
       payload: { title: 'Rate limited' },
@@ -696,5 +919,341 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     expect((await server.inject({ method: 'POST', url: `/api/connections/${connection.id}/issues`, headers, payload: { title: 'x' } })).statusCode).toBe(403);
   } finally {
     await world.close();
+  }
+}, 10_000);
+
+it('rejects missing or unreadable identity configuration and credential key files on startup', () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-portal-files-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  try {
+    expect(() => openIdentityPortal(data, root, { configFile: join(root, 'missing.json'), keyFile: join(root, 'missing.key') }))
+      .toThrow('Identity configuration is missing or invalid.');
+    const configFile = join(root, 'config.json');
+    const app = (id: string) => ({ id, clientId: id, secret: 'local-fixture' });
+    writeFileSync(configFile, JSON.stringify({
+      publicOrigin: origin, github: [{ hostname: 'github.com', label: 'GitHub', registrations: { portal: app('portal'), repository: app('repo') } }],
+    }));
+    expect(() => openIdentityPortal(data, root, { configFile, keyFile: join(root, 'missing.key') }))
+      .toThrow('Credential encryption key is missing or unreadable.');
+  } finally {
+    data.close();
+    rmSync(root, { recursive: true });
+  }
+});
+
+it('verifies multi-provider connections, enforces host guards on task options and issue creation, and drafts issues safely', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-portal-multi-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
+  const app = (id: string) => ({ id, clientId: id, secret: 'local-fixture' });
+  const registry = createRegistry([
+    { hostname: 'github.com', label: 'GitHub', registrations: { portal: app('gh-p'), repository: app('gh-r'), copilot: app('gh-c') } },
+    { hostname: 'tenant.ghe.com', label: 'GHE', registrations: { portal: app('ghe-p'), repository: app('ghe-r') } },
+  ], { tenantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', registration: app('entra') });
+
+  const transport = vi.fn<typeof fetch>(async () => new Response('', { status: 404 }));
+  const draftWorkItem = vi.fn(async (_token: string, ctx: { repoName: string; recentIssues: readonly string[]; availableLabels?: readonly string[] }) => ({
+    title: `Draft for ${ctx.repoName}`, body: `Issues:${ctx.recentIssues.join(',')}|Labels:${(ctx.availableLabels ?? []).join(',')}`, labels: [],
+  }));
+  const unavailable = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } as const;
+  const describe = vi.fn((): ApiDto<'taskOptions'> => ({
+    copilotAccountId: 'acc', launch: { available: true }, featureBranch: unavailable,
+    models: { availability: unavailable, items: [] },
+  }));
+  const auth = createConfiguredPortal(
+    data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+    randomBytes(32), transport, undefined, { authorize: async () => undefined, launch: async () => { throw new Error('unused'); }, describe },
+    undefined, undefined, draftWorkItem,
+  );
+  const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
+  try {
+    const { identity } = auth;
+    const pre = identity.csrf(undefined).sessionId!;
+    const person = (purpose: string) => ({
+      subject: '42', label: 'me', avatarUrl: null, tokens: { accessToken: `ghu_${purpose}`, refreshToken: null, expiresAt: null },
+    });
+    const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+    const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person('portal')).sessionId!;
+    const principal = identity.resolveRequester(signed)!;
+
+    const ghUrl = 'https://github.com/me/repo';
+    const ghSel = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: ghUrl }, signed, principal);
+    identity.persistAuthorization(signed, ghSel.pending, ghSel.registration, {
+      ...person('gh'), repo: { id: '91', scope: '42', name: 'repo', host: 'github.com', url: ghUrl },
+    });
+    const gheUrl = 'https://tenant.ghe.com/org/ghe-repo';
+    const gheSel = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: gheUrl }, signed, principal);
+    identity.persistAuthorization(signed, gheSel.pending, gheSel.registration, {
+      ...person('ghe'), repo: { id: '92', scope: '43', name: 'ghe-repo', host: 'tenant.ghe.com', url: gheUrl },
+    });
+    const adoUrl = 'https://dev.azure.com/org/proj/_git/ado-repo';
+    const adoSel = identity.selectAuthorization('azure-devops', { intent: 'connect', repositoryUrl: adoUrl }, signed, principal);
+    identity.persistAuthorization(signed, adoSel.pending, adoSel.registration, {
+      subject: 'ado-user', label: 'me', avatarUrl: null,
+      tokens: { accessToken: 'entra-token', refreshToken: null, expiresAt: null },
+      repo: { id: 'ado-repo-id', scope: 'ado-proj-id', name: 'ado-repo', host: 'dev.azure.com', url: adoUrl },
+    });
+    const copilotSel = identity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed, principal);
+    identity.persistAuthorization(signed, copilotSel.pending, copilotSel.registration, person('copilot'));
+
+    const conns = identity.connections(principal).items;
+    const ghConn = conns.find((c) => c.host === 'github.com')!;
+    const gheConn = conns.find((c) => c.host === 'tenant.ghe.com')!;
+    const adoConn = conns.find((c) => c.provider === 'azure_devops')!;
+    const headers = { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken };
+
+    // taskOptions rejects non-github.com hosts and unverified github.com grants
+    expect((await server.inject({ url: `/api/connections/${gheConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    expect((await server.inject({ url: `/api/connections/${adoConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(ghConn.id);
+    expect((await server.inject({ url: `/api/connections/${ghConn.id}/task-options`, headers })).json().code).toBe('ACCESS_UNVERIFIED');
+
+    // withTask leaves open issues on non-github.com hosts without task launch
+    transport.mockResolvedValueOnce(Response.json({
+      number: 7, state: 'open', title: 'GHE open', user: null, body: '', assignees: [],
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    })).mockResolvedValueOnce(Response.json([]));
+    expect((await server.inject({ url: `/api/connections/${gheConn.id}/issues/7`, headers })).json().issue.launch)
+      .toEqual({ available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' });
+
+    // verifyConnection handles Azure DevOps and denies mismatched GitHub repository identity
+    data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(adoConn.id);
+    transport.mockImplementation(async (url) => {
+      const href = String(url);
+      if (href.includes('dev.azure.com')) {
+        return Response.json({ id: 'ado-repo-id', name: 'ado-repo', project: { id: 'ado-proj-id', name: 'proj' } });
+      }
+      if (href.endsWith('/repos/me/repo')) return Response.json({ id: 999, name: 'repo', owner: { id: 42, login: 'me' } });
+      if (href.includes('/user/installations/13/repositories')) return Response.json({ repositories: [{ id: 999 }] });
+      if (href.includes('/user/installations')) {
+        return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } }] });
+      }
+      return new Response('', { status: 404 });
+    });
+    const checked = await server.inject({ method: 'POST', url: '/api/access-checks', headers, payload: {} });
+    expect(checked.statusCode).toBe(200);
+    expect(checked.json().items.find((c: { id: string }) => c.id === adoConn.id).access).toBe('checked');
+    expect(checked.json().items.find((c: { id: string }) => c.id === ghConn.id).access).toBe('denied');
+    // Restore ghConn to valid for subsequent tests
+    data.prepare('UPDATE connection_access SET access_verified_at=?, denied_at=NULL WHERE connection_id=?').run(Date.now(), ghConn.id);
+
+    // createIssue rejects Azure DevOps, handles malformed GitHub payload, and handles GHE minimal payload + failed bg sync
+    expect((await server.inject({
+      method: 'POST', url: `/api/connections/${adoConn.id}/issues`, headers, payload: { title: 'ADO' },
+    })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+
+    transport.mockResolvedValueOnce(Response.json({ unexpected: true }, { status: 201 }));
+    expect((await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues`, headers, payload: { title: 'Bad payload' },
+    })).json().code).toBe('PROVIDER_ERROR');
+
+    transport.mockImplementationOnce(async (url) => {
+      expect(String(url)).toBe('https://api.tenant.ghe.com/repos/org/ghe-repo/issues');
+      // Deny connection right before background sync microtask executes so its catch handler runs safely.
+      data.prepare('UPDATE connection_access SET denied_at=? WHERE connection_id=?').run(Date.now(), gheConn.id);
+      return Response.json({ number: 5, title: 'Minimal GHE', created_at: '2026-12-03T00:00:00Z' }, { status: 201 });
+    });
+    const gheCreated = await server.inject({
+      method: 'POST', url: `/api/connections/${gheConn.id}/issues`, headers, payload: { title: 'Minimal GHE' },
+    });
+    expect(gheCreated.statusCode).toBe(201);
+    expect(gheCreated.json().issue).toMatchObject({ key: '5', author: null, assignees: [], revision: '2026-12-03T00:00:00Z' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+
+    // draftIssue: missing connection, denied connection, valid GitHub (unsynced + mixed labels),
+    // valid GitHub (synced + non-array labels), GHE (label fetch failure), unverified GitHub, and Azure DevOps
+    expect((await server.inject({
+      method: 'POST', url: '/api/connections/missing/issues/draft', headers, payload: { prompt: 'x' },
+    })).statusCode).toBe(404);
+    expect((await server.inject({
+      method: 'POST', url: `/api/connections/${gheConn.id}/issues/draft`, headers, payload: { prompt: 'x' },
+    })).statusCode).toBe(409);
+    data.prepare('UPDATE connection_access SET denied_at=NULL, access_verified_at=? WHERE connection_id=?').run(Date.now(), gheConn.id);
+
+    transport.mockResolvedValueOnce(Response.json([
+      { name: ' bug ' }, { name: '   ' }, { name: 'x'.repeat(51) }, { name: 123 }, {},
+    ]));
+    const d1 = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'fix crash' },
+    });
+    expect(d1.statusCode).toBe(200);
+    expect(d1.json()).toEqual({ title: 'Draft for me/repo', body: 'Issues:|Labels:bug', labels: [] });
+
+    data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(ghConn.id, 'work_items', 1, 'r1', Date.now());
+    data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)').run(
+      ghConn.id, 'work_items', 'open', 0,
+      JSON.stringify({ key: '1', title: 'Existing issue', url: `${ghUrl}/issues/1`, state: 'open', author: null, createdAt: '2026-12-01T00:00:00Z', assignees: [], revision: null, taskId: null, linkedPr: null, launch: unavailable }),
+    );
+    transport.mockResolvedValueOnce(Response.json({ notAnArray: true }));
+    const d2 = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'another' },
+    });
+    expect(d2.statusCode).toBe(200);
+    expect(d2.json().body).toBe('Issues:Existing issue|Labels:');
+
+    transport.mockResolvedValueOnce(new Response('', { status: 500 }));
+    const d3 = await server.inject({
+      method: 'POST', url: `/api/connections/${gheConn.id}/issues/draft`, headers, payload: { prompt: 'ghe draft' },
+    });
+    expect(d3.statusCode).toBe(200);
+    expect(d3.json()).toEqual({ title: 'Draft for org/ghe-repo', body: 'Issues:|Labels:', labels: [] });
+
+    data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(ghConn.id);
+    const d4 = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'unverified' },
+    });
+    expect(d4.statusCode).toBe(200);
+    expect(d4.json().body).toBe('Issues:|Labels:');
+
+    const d5 = await server.inject({
+      method: 'POST', url: `/api/connections/${adoConn.id}/issues/draft`, headers, payload: { prompt: 'ado draft' },
+    });
+    expect(d5.statusCode).toBe(200);
+    expect(d5.json()).toEqual({ title: 'Draft for org/ado-repo', body: 'Issues:|Labels:', labels: [] });
+  } finally {
+    await server.close();
+    await auth.close();
+    data.close();
+    rmSync(root, { recursive: true });
+  }
+});
+
+it('returns null cloud status when the Copilot token cannot be read, and skips overlapping sync ticks while logging launcher errors', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-portal-worker-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true }]);
+  const pendingFetch = Promise.withResolvers<Response>();
+  const fetcher = vi.fn<typeof fetch>(async () => pendingFetch.promise);
+  const auth = createConfiguredPortal(
+    data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+    randomBytes(32), fetcher, undefined, { approvedTarget: { repoId: '91', ownerId: '42' } },
+  );
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const { identity } = auth;
+    const pre = identity.csrf(undefined).sessionId!;
+    const person = (accessToken: string) => ({
+      subject: '42', label: 'me', avatarUrl: null, tokens: { accessToken, refreshToken: null, expiresAt: null },
+    });
+    const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+    const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person('ghu_portal')).sessionId!;
+    const principal = identity.resolveRequester(signed)!;
+    const repoUrl = 'https://github.com/me/disposable';
+    const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: repoUrl }, signed, principal);
+    identity.persistAuthorization(signed, connect.pending, connect.registration, {
+      ...person('ghu_repo'), repo: { id: '91', scope: '42', name: 'disposable', host: 'github.com', url: repoUrl },
+    });
+    const link = identity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed, principal);
+    // Non-ghu token so copilotLaunchAccount succeeds while readCopilotToken rejects with COPILOT_REAUTH_REQUIRED
+    identity.persistAuthorization(signed, link.pending, link.registration, person('unsupported_token'));
+    const conn = identity.repositoryContext(identity.connections(principal).items[0]!.id, principal)!;
+    const account = identity.copilotAccounts(principal).items[0]!;
+    data.prepare(`INSERT INTO tasks (id,connection_id,repo_id,requester_id,repo_identity_id,copilot_identity_id,work_item_key,
+      start_request_id,runtime_kind,runtime_scope,sdk_session_id,state,session_url,created_at,updated_at)
+      VALUES ('t1',?,?,?,?,?,'1','req1','github_cloud','scope','sess1','running','https://github.com/copilot/tasks/sess1',0,1)`)
+      .run(conn.id, conn.repoId, principal.id, conn.identityId, conn.identityId);
+    data.prepare('INSERT INTO task_starts (task_id,request_hash,connection_generation,copilot_account_id) VALUES (?,?,?,?)')
+      .run('t1', 'hash', conn.generation, account.id);
+
+    expect(await auth.portal.modules.tasks.cloudStatus!(principal, 't1')).toEqual({ state: null });
+
+    // Queue a sync so running stays active across two worker ticks, then close DB to trigger launcher error logging.
+    auth.portal.modules.operations.sync(principal, conn.id);
+    vi.useFakeTimers();
+    auth.start();
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    pendingFetch.reject(new Error('abort'));
+    await vi.advanceTimersByTimeAsync(0);
+    data.close();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(errors).toHaveBeenCalledWith('Supervised task worker failed.');
+  } finally {
+    vi.useRealTimers();
+    errors.mockRestore();
+    await auth.close();
+    if (data.open) data.close();
+    rmSync(root, { recursive: true });
+  }
+});
+
+it('drafts directly without an AbortSignal, wires catalog into runs, and guards start/stop hydration timers', async () => {
+  const draft = vi.fn<WorkItemDrafter>(async (_token, ctx) => ({
+    title: `Draft ${ctx.repoName}`, body: `Labels:${(ctx.availableLabels ?? []).join(',')}`, labels: [],
+  }));
+  const inspect = vi.fn<CatalogInspection>(async () => ({ models: [], quota: [], credits: null }));
+  const world = await teamRunPortal(() => ({ mode: 'all' }), draft, inspect);
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  try {
+    world.transport.mockImplementationOnce(async (url) => {
+      expect(String(url)).toContain('/repos/me/disposable/labels');
+      return Response.json([{ name: 'enhancement' }]);
+    });
+    documentation.index.mockResolvedValueOnce({ entries: [], cache: 'miss', durationMs: 1 });
+    const drafted = await world.auth.portal.modules.repositories.draftIssue!(
+      world.principal, world.connection.id, { prompt: 'direct draft without signal' },
+    );
+    expect(drafted).toEqual({ title: 'Draft me/disposable', body: 'Labels:enhancement', labels: [] });
+
+    // Second start() is a no-op, and synchronous stop() clears the pending hydration immediate.
+    world.auth.start();
+    world.auth.start();
+    world.auth.stop();
+    world.auth.start();
+  } finally {
+    info.mockRestore();
+    documentation.index.mockReset();
+    await world.close();
+  }
+});
+
+it('hydrates run session costs inside the worker signal scope and logs hydration failures', async () => {
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const runId = world.seed(17);
+    world.store.addSession({
+      runId, pieceId: null, role: 'planner', workMode: 'github_managed', model: 'm1', reasoningEffort: null,
+      sessionId: 'sess-hydrate-1', headSha: null, pendingTurnId: null,
+    });
+    const baseTransport = world.transport.getMockImplementation();
+    world.transport.mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname === '/agents/repos/me/disposable/tasks/sess-hydrate-1') {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        return Response.json({
+          id: 'sess-hydrate-1', state: 'completed', creator: { id: 42 },
+          sessions: [{ id: 'sess-hydrate-1', usage: { type: 'premium_requests', amount: 0.5 } }],
+        });
+      }
+      return baseTransport ? baseTransport(url, init) : new Response('', { status: 404 });
+    });
+    world.auth.start();
+    await vi.waitFor(() => expect(info).toHaveBeenCalledWith(
+      'Cost hydration completed.',
+      expect.objectContaining({ selected: 1 }),
+    ), { timeout: 3000 });
+  } finally {
+    await world.close();
+  }
+
+  const failing = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    failing.auth.start();
+    failing.data.close();
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(
+      'Cost hydration failed.',
+      { code: 'HYDRATION_FAILED' },
+    ), { timeout: 3000 });
+  } finally {
+    info.mockRestore();
+    errors.mockRestore();
+    await failing.close();
   }
 });

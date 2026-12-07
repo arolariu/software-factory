@@ -15,6 +15,11 @@ import { createWorkMode } from './work-modes.js';
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
+it('declares conflict resolution by runtime capability', () => {
+  expect(createWorkMode('factory_managed').conflictResolution).toBe(false);
+  expect(createWorkMode('github_managed').conflictResolution).toBe(true);
+});
+
 const startedAt = 1_000_000;
 const cursor: PlanPiece = {
   id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [],
@@ -403,7 +408,7 @@ it('fails an implementer whose turn stops unfinished 10 minutes after it was sen
 });
 
 it('prefers the tasks API usage over the SDK sample', async () => {
-  const { start, observe, rows, ports } = fixture();
+  const { start, observe, rows, ports, store, run } = fixture();
   await start();
   const task = ports.state.tasks[0]!;
   const usage = () => rows().map(({ usageSource, usage: measured }) => [usageSource, measured]);
@@ -418,6 +423,10 @@ it('prefers the tasks API usage over the SDK sample', async () => {
   task.usage = null;
   await observe();
   expect(usage()).toEqual([['tasks_api', { aiCredits: 2, premiumRequests: 1 }]]);
+  expect(store.costCheckpoints(run.id)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ stage: 'implementation', source: 'sdk', usage: sample }),
+    expect.objectContaining({ stage: 'implementation', source: 'tasks_api', usage: { aiCredits: 2, premiumRequests: 1 } }),
+  ]));
 });
 
 it('resumes a factory-managed implementer for a follow-up turn', async () => {
@@ -469,3 +478,40 @@ it('continues a factory-managed piece on its PR, and blocks it when the session 
   expect(notes()).toEqual([['p1', 'Refused: resume session for piece p1 (NOT_FOUND)']]);
 });
 
+it('discounts a prior task failure during revision until the follow-up window expires, and retires refused revision follow-ups', async () => {
+  const { start, observe, followUp, patch, piece, rows, notes, store, run, ports, clock } = fixture();
+  await start();
+  const reviewer = store.addSession({
+    runId: run.id, pieceId: 'p1', role: 'reviewer', workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: null,
+    sessionId: 'rev-1', headSha: 'head-50', pendingTurnId: null,
+  });
+  store.addRound({ runId: run.id, pieceId: 'p1', headSha: 'head-50', reviewerSession: reviewer.id });
+  clock.now += 5_000;
+  store.updateRound(run.id, 'p1', 1, { state: 'followed_up', counted: true });
+  patch({ state: 'revising', prNumber: 50, prUrl: 'https://github.com/org/repo/pull/50', headSha: 'head-50', headRef: 'copilot/pull-50' });
+
+  const task = ports.state.tasks[0]!;
+  task.state = 'failed';
+  task.error = 'Prior turn failed.';
+  task.updatedAt = startedAt + 1_000;
+  expect(await observe()).toEqual(working);
+
+  clock.now += 600_000;
+  expect(await observe()).toEqual({ kind: 'failed', error: 'Prior turn failed.' });
+
+  ports.fault('sessions.send', 'refuse', 'NOT_FOUND');
+  expect(await followUp('mention:p1:2')).toBe('failed');
+  expect(piece()).toMatchObject({ state: 'revising', attempts: 1, blocker: null });
+  expect(rows().map(({ active }) => active)).toEqual([false]);
+  expect(notes()).toEqual([['p1', 'Refused: resume session for piece p1 (NOT_FOUND)']]);
+});
+
+it('captures task API usage before retrying an unlinked pull request', async () => {
+  const f = fixture();
+  await unlinkedPull(f);
+  f.ports.state.tasks[0]!.usage = { aiCredits: 1.5, premiumRequests: 1 };
+  await f.retry();
+  expect(f.store.costCheckpoints(f.run.id)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ stage: 'implementation', source: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: 1 } }),
+  ]));
+});

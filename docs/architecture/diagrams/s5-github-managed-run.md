@@ -1,6 +1,6 @@
 # S5 · GitHub-managed run
 
-**Question it answers:** how does a GitHub-managed run go from the owner's start through the plan commit and the owner's decision to implementation, Copilot code review and fix passes, and `ready_for_review` (a run state proposed in ADR 0018)?
+**Question it answers:** how does a GitHub-managed run go from the owner's start through the plan commit and the owner's decision to implementation, the mention review, native Copilot code review fallback and fix passes, and `ready_for_review` (a run state proposed in ADR 0018)?
 
 ```mermaid
 sequenceDiagram
@@ -53,26 +53,104 @@ sequenceDiagram
       Owner->>GitHub: approve on GitHub, or leave it held
     end
   end
-  loop Review round r, up to 2
-    Factory->>GitHub: request Copilot code review of the head SHA
-    alt 2xx, or 409 because a review is pending
-      GitHub->>Review: review the head
-      Review->>GitHub: review comments on the head SHA
-    else 429 or 503
-      Factory->>GitHub: retry with backoff, honouring retry-after
-    else 422, not eligible or no quota
-      Factory-->>Portal: ready_for_review, marked not reviewed
-    else 403 ACTOR_FLAGGED
-      Factory-->>Portal: needs_attention
-    end
-    opt The review has findings
-      Factory->>GitHub: @copilot fix pass with the comment count, review topics and failed checks
-      GitHub->>Agent: continue on the same PR
-      Agent->>GitHub: fix commits, task ends
+  loop Review each new head until ready
+    Factory->>GitHub: @copilot mention review of the head
+    GitHub->>Agent: review and write a verdict file
+    Agent->>GitHub: explicit verdict on the current head
+    alt Mention verdict is changes_requested
+      alt A fix round remains, at most 2
+        Factory->>GitHub: @copilot fix pass with findings, review topics and failed checks
+        GitHub->>Agent: continue on the same PR
+        Agent->>GitHub: fix commits and the new head returns to mention review
+      else No fix round remains
+        Factory->>GitHub: read checks and retain open findings
+      end
+    else Mention verdict explicitly approves with no findings
+      Factory->>GitHub: request Copilot code review once for this head SHA
+      alt 201, or 409 because a review is pending
+        GitHub->>Review: review the head
+        Review->>GitHub: completed review on the head SHA
+        Factory->>GitHub: read all pages of review body, inline threads and reviewer PR comments
+        Factory->>Factory: validate and filter evidence for the PR, reviewer and head
+        alt No actionable feedback
+          Factory-->>Portal: remediation skipped
+          Factory->>GitHub: read checks
+          alt Checks fail and a fix round remains
+            Factory->>GitHub: @copilot fix pass with failed checks and review topics
+            GitHub->>Agent: continue on the same PR
+            Agent->>GitHub: fix commits and the new head returns to mention review
+          else Checks pass, wait out, or the fix budget is exhausted
+            Factory-->>Portal: checks permit existing readiness or retain open failures
+          end
+        else Native review has findings and a fix round remains
+          Factory->>GitHub: ledger-backed @copilot fix pass with fenced findings on the same PR
+          GitHub->>Agent: address findings, commit and push to the same branch, no separate PR
+          Factory->>GitHub: observe remediation task, model and usage
+          alt Task succeeds with a new head
+            Agent->>GitHub: fix commits and the new head returns to mention review
+            Factory-->>Portal: remediation succeeded
+          else Task fails or times out
+            Factory-->>Portal: remediation failed, retry review
+          end
+        else Native review has findings and no fix round remains
+          Factory->>GitHub: read checks and retain open findings
+        end
+      else 429 or 503
+        Factory->>GitHub: retry with provider backoff, capped by the 30-minute deadline
+      else 403, 422, unavailable, malformed, ordinary error or timeout
+        alt No actionable findings established
+          Factory-->>Portal: warning, API review skipped and existing checks/readiness continue
+          Factory->>GitHub: read checks
+          alt Checks fail and a fix round remains
+            Factory->>GitHub: @copilot fix pass with failed checks and review topics
+            GitHub->>Agent: continue on the same PR
+            Agent->>GitHub: fix commits and the new head returns to mention review
+          else Checks pass, wait out, or the fix budget is exhausted
+            Factory-->>Portal: checks permit existing readiness or retain open failures
+          end
+        else Established actionable feedback cannot be reread
+          Factory-->>Portal: piece blocked, retry review
+        end
+      end
     end
   end
-  Factory-->>Portal: ready_for_review
-  Note over Owner,Review: The factory never marks the PR ready, approves it or merges it. The owner or the team does that on GitHub.
+  Factory-->>Portal: checks leave no actionable fix, or the fix-round limit is exhausted
+  Factory->>GitHub: read live mergeability for the run PR
+  alt No conflicts
+    Factory-->>Portal: conflict_resolution.settled, skipped
+    Factory-->>Portal: ready_for_review
+  else Mergeable false or dirty
+    loop Up to 3 attempts within 30 minutes
+      Note over Factory: Record pinned merger on resolver (fallback: implementer); GitHub selects the mention model
+      Factory->>GitHub: @copilot resolve conflicts against the pinned default-branch head
+      Agent->>GitHub: no-force integration commit, task ends
+      Factory->>GitHub: re-read head, base ancestry, changed files, markers, mergeability and checks
+      alt Revalidated and checks pass
+        Factory-->>Portal: conflict_resolution.settled, resolved
+        Factory-->>Portal: ready_for_review
+      else Retryable refusal, ancestry, marker, or check failure with attempts remaining
+        Factory-->>Portal: resolver.retry, next bounded attempt
+      else Timeout, incomplete evidence, terminal approval/capability failure, or attempts exhausted
+        Factory-->>Portal: needs_attention with a safe action
+      end
+    end
+  end
+  opt Failed conflict stage, owner chooses re-launch
+    Owner->>Portal: Re-launch with optional instructions
+    Portal->>Factory: retry_conflicts with request id
+    Factory->>Factory: record owner attempt and pinned merger
+    Factory->>GitHub: read live PR and base
+    Factory->>Factory: reserve fresh resolver effect
+    Factory->>GitHub: distinct resolver request with fenced guidance
+    GitHub->>Agent: start fresh resolver session on the published head
+    Agent->>GitHub: preserve published commits; resolve and validate
+    alt Revalidated
+      Factory-->>Portal: ready_for_review
+    else Another failure
+      Factory-->>Portal: needs_attention, offer another owner decision
+    end
+  end
+  Note over Owner,Review: Conflict resolution prepares the PR; merging remains an explicit owner action in Software Factory or on GitHub (ADR 0026).
 ```
 
 ## Legend
@@ -87,11 +165,14 @@ Every step is planned, so no arrow is styled as planned: nothing in this flow is
 ## Notes
 
 - Needs you kinds and effect kinds are proposed in ADR 0018; event kinds such as `plan.ready` in ADR 0020 (proposed). "Issue 42" stands for any issue.
-- The run is created `queued` and passes straight through to `planning` once the assignment is confirmed. Polling runs for the whole run; the loop is drawn once. Each write is an effect: `assign_copilot`, `post_comment`, `request_copilot_review`, `approve_workflow_run`, `close_pull_request`, `unassign_copilot`.
+- The run is created `queued` and passes straight through to `planning` once the assignment is confirmed. Polling runs for the whole run; the loop is drawn once. Each write is an effect: `assign_copilot`, `post_comment`, `request_copilot_review`, `approve_workflow_run`, `mark_ready`, `merge_pull`, `close_pull_request`, `unassign_copilot`.
 - A question can come in any pass. Steer works like an answer: an `@copilot` comment, offered in `planning` and `working`.
 - A held workflow run can follow any push by Copilot, plan commits included. A deployment review is never approved.
-- `422` and `403 ACTOR_FLAGGED` leave the review loop. A review without findings skips the fix pass. The last round's fix pass isn't reviewed again.
-- Stop isn't drawn: the factory stops its own actions at once, then cancels the agent task if an API allows it ([M2](m2-github-agent-task-states.md) shows the states).
+- The native fallback and remediation are part of review, not new run phases. The native request is bound to the PR and head; the fix effect and session also bind the round and review reference. Retries and restarts reconcile uncertain effects rather than launch a duplicate. Evidence excludes dismissed, resolved or detectably outdated feedback where GitHub exposes that state. Findings from either review source share the 2-fix-round limit; every successful fix starts mention review again.
+- Before actionable findings are established, the optional native review read waits at most 30 minutes, then skips with a safe warning. If established actionable feedback cannot be reread or the reread reaches that deadline, the piece blocks for review retry instead. The last head check before posting is not atomic with the GitHub comment write, so a concurrent push remains a known race.
+- When review is complete, the pull request passes through the optional conflict-resolution stage and the run becomes `ready_for_review` with the pull request still draft. Merge remains explicit and owner-controlled: the owner's merge action runs `mark_ready` first while the pull request is draft (ADR 0026).
+- The guided re-launch sequence is the [issue #76 decision](../../plans/issue-76/adr.md)'s intended contract. PR #81 has open review findings for clean-head validation, Stop liveness and portal recovery; it is not yet fully verified.
+- Stop isn't drawn: the factory prevents new effects and tracks the task to a terminal state or detaches without replacement work or a cancellation claim ([M2](m2-github-agent-task-states.md) shows the states). Missing usage remains unmeasured. The current implementation can delay stop on a rate-limited uncertain effect and lose usage observed while a task is still running.
 - Open: whether Copilot honours plan-only instructions (Spike 1), whether a task can be cancelled (Spike 3), and how a question's text is read (Spike 4), in the spec's spikes.
 
 ## Sources

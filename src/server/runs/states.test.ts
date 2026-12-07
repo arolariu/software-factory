@@ -12,9 +12,12 @@ const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   id: 'run-1', requesterId: 'user-1', connectionId: 'conn-1', repoId: 'repo-1', identityId: 'identity-1', connectionGeneration: 1,
   copilotAccountId: 'copilot-1', repoOwner: 'octo', repoName: 'app', providerRepoId: '81', defaultBranch: 'main',
   requesterLogin: 'octocat', requesterGithubId: '42', workItemKey: '7', parentIssueNumber: 7, title: 'Fix pagination',
-  issueUrl: 'https://github.com/octo/app/issues/7', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: null },
+  issueUrl: 'https://github.com/octo/app/issues/7', workMode: 'factory_managed', customInstructions: null,
+  planner: { model: 'gpt-5', reasoningEffort: null },
   implementer: { model: 'gpt-5', reasoningEffort: null },
-  reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false }, state: 'working', resumeState: null,
+  reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
+  merger: { model: 'gpt-5', reasoningEffort: null }, state: 'working', resumeState: null,
+  conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
   updatedAt: 0, ...patch,
 });
@@ -77,7 +80,9 @@ it.each([
 it('offers plan decisions only while awaiting approval', () => {
   expect(runActions({ run: run({ state: 'awaiting_approval' }), revisions: [revision(1)], pieces: [] })).toEqual({
     approve: { available: true }, requestChanges: { available: true }, reject: { available: true },
-    retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' }, recheck: { available: false, reasonCode: 'NOTHING_TO_RECHECK' },
+    retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' },
+    retryConflicts: { available: false, reasonCode: 'NOT_NEEDED' },
+    recheck: { available: false, reasonCode: 'NOTHING_TO_RECHECK' },
     merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
   });
   const closed = { available: false, reasonCode: 'NOT_AWAITING_APPROVAL' };
@@ -118,6 +123,22 @@ it('offers recheck for a run in needs_recovery or a piece whose effect is uncert
   expect(recheck('working', [failedPiece, failedReview])).toEqual(nothing);
 });
 
+it('offers conflict retry only for an idle GitHub-managed conflict failure with a pull request', () => {
+  const failed = run({
+    workMode: 'github_managed', state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+    pull: { number: 43, url: 'https://github.com/octo/app/pull/43', headSha: 'head-1' },
+  });
+  const action = (patch: Partial<Parameters<typeof runActions>[0]> = {}) =>
+    runActions({ run: failed, revisions: [], pieces: [], ...patch }).retryConflicts;
+  expect(action()).toEqual({ available: true });
+  expect(action({ resolverActive: true })).toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
+  expect(action({ run: { ...failed, workMode: 'factory_managed' } })).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+  expect(action({ run: { ...failed, pull: null } })).toEqual({ available: false, reasonCode: 'NO_PULL_REQUEST' });
+  expect(action({ run: { ...failed, state: 'resolving_conflicts' } })).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+  expect(action({ run: { ...failed, attentionCode: 'PULL_HEAD_INVALID' } }))
+    .toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+});
+
 it('offers stop while the run is active', () => {
   expect(runActions({ run: run({ state: 'needs_auth' }), revisions: [], pieces: [] }).stop).toEqual({ available: true });
 });
@@ -125,7 +146,8 @@ it('offers stop while the run is active', () => {
 it.each(['completed', 'rejected', 'stopped', 'failed'] as const)('offers nothing in a %s run', (state) => {
   const terminal = { available: false, reasonCode: 'TERMINAL' };
   expect(runActions({ run: run({ state }), revisions: [revision(1)], pieces: [failedPiece, failedReview, uncertainPiece] })).toEqual({
-    approve: terminal, requestChanges: terminal, reject: terminal, retryPlanning: terminal, recheck: terminal, merge: terminal, stop: terminal,
+    approve: terminal, requestChanges: terminal, reject: terminal, retryPlanning: terminal, retryConflicts: terminal,
+    recheck: terminal, merge: terminal, stop: terminal,
   });
   expect(pieceActions({ run: run({ state }), piece: failedPiece, ...idle }).retryPiece).toEqual(terminal);
   expect(pieceActions({ run: run({ state }), piece: failedReview, ...idle }).retryReview).toEqual(terminal);
@@ -135,7 +157,10 @@ it('disables retries, Recheck and Stop while the run is stopping', () => {
   const stopping = { available: false, reasonCode: 'ALREADY_STOPPING' };
   const closed = { available: false, reasonCode: 'NOT_AWAITING_APPROVAL' };
   expect(runActions({ run: run({ state: 'stopping' }), revisions: [revision(1)], pieces: [failedPiece, failedReview, uncertainPiece] }))
-    .toEqual({ approve: closed, requestChanges: closed, reject: closed, retryPlanning: stopping, recheck: stopping, merge: stopping, stop: stopping });
+    .toEqual({
+      approve: closed, requestChanges: closed, reject: closed, retryPlanning: stopping, retryConflicts: stopping,
+      recheck: stopping, merge: stopping, stop: stopping,
+    });
   expect(pieceActions({ run: run({ state: 'stopping' }), piece: failedPiece, ...idle, implementerActive: true }).retryPiece)
     .toEqual(stopping);
   expect(pieceActions({ run: run({ state: 'stopping' }), piece: failedReview, ...idle }).retryReview).toEqual(stopping);
@@ -150,7 +175,7 @@ it('offers only Stop on a closed pull request', () => {
   const uncertain = piece('p3', { state: 'in_review', blocker: 'effect_uncertain' });
   expect(runActions({ run: held, revisions: [revision(1)], pieces: [failedFix, failedReviewer, uncertain] })).toEqual({
     approve: undecided, requestChanges: undecided, reject: undecided, retryPlanning: { available: false, reasonCode: 'NOT_NEEDED' },
-    recheck: closed, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
+    retryConflicts: closed, recheck: closed, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' }, stop: { available: true },
   });
   expect(pieceActions({ run: held, piece: failedFix, ...idle })).toEqual({ retryPiece: closed, retryReview: closed, skipPiece: closed });
   expect(pieceActions({ run: held, piece: failedReviewer, ...idle, implementerActive: true, reviewerActive: true }))
@@ -220,6 +245,12 @@ it('offers merge only when ready_for_review with a recorded pull request', () =>
     .toEqual({ available: false, reasonCode: 'ALREADY_STOPPING' });
   expect(runActions({ run: run({ state: 'completed', pull: readyPull }), revisions: [revision(1)], pieces: [] }).merge)
     .toEqual({ available: false, reasonCode: 'TERMINAL' });
+});
+
+it('offers recheck for a failed conflict stage', () => {
+  expect(runActions({
+    run: run({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' }), revisions: [], pieces: [],
+  }).recheck).toEqual({ available: true });
 });
 
 it.each([['none', 'No checks'], ['pending', 'Checks pending'], ['passed', null], ['failed', null]] as const)(

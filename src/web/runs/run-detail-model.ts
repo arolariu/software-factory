@@ -126,12 +126,13 @@ export function buildStations(
     ?? pieces.find((p) => !settled(p.state));
   const approved = revisions.find((rev) => rev.decision === 'approve');
   const anyDecision = pending.some((item) => item.kind === 'decision');
-  const prLabel = pullStatus(run.state, detail.attention?.code ?? null).toLowerCase();
+  const prLabel = pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? pull?.draft).toLowerCase();
 
   const planDone = revisions.length > 0 && run.state !== 'planning';
   const approveDone = Boolean(approved);
   const buildDone = pieces.length > 0 && pieces.every((p) => settled(p.state));
   const mergeDone = run.state === 'completed';
+  const conflict = detail.conflictStage;
 
   const planState: StationState = planDone ? 'done'
     : detail.attention?.code === 'PLANNER_WAITING' ? 'decision' : 'active';
@@ -145,6 +146,10 @@ export function buildStations(
     : approveDone && activePiece?.state === 'in_review'
       ? (anyDecision ? 'decision' : 'active')
     : 'future';
+  const conflictState: StationState = mergeDone && conflict === null || mergeDone && conflict === undefined ? 'future'
+    : mergeDone || conflict?.outcome === 'skipped' || conflict?.outcome === 'resolved' ? 'done'
+    : conflict?.outcome === 'failed' || (detail.attention?.code.startsWith('CONFLICT_') ?? false) ? 'decision'
+    : conflict?.outcome === 'running' || run.state === 'resolving_conflicts' ? 'active' : 'future';
   const mergeState: StationState = mergeDone ? 'done'
     : run.state === 'ready_for_review' || run.state === 'waiting_for_merge' ? 'active' : 'future';
 
@@ -170,6 +175,15 @@ export function buildStations(
       fact: activePiece
         ? `piece ${activePiece.ordinal} · round ${Math.max(1, activePiece.round)} of 2`
         : buildDone ? 'all pieces reviewed' : 'after build',
+    },
+    {
+      id: 'resolve_conflicts', label: 'Resolve conflicts', state: conflictState,
+      fact: conflict?.outcome === 'skipped' ? 'Skipped · no conflicts'
+        : conflict?.outcome === 'resolved' ? 'Resolved'
+        : conflict?.outcome === 'failed' ? `Failed · ${conflict.problemCode ?? 'resolution failed'}`
+        : conflict?.outcome === 'running' ? `Running · attempt ${conflict.attempts} of ${conflict.maxAttempts}`
+        : mergeDone ? 'Not recorded for this historical run' : run.state === 'resolving_conflicts'
+          ? 'Checking mergeability' : 'after review',
     },
     {
       id: 'merge', label: 'Merge', state: mergeState,
@@ -200,15 +214,18 @@ function dedupeTaskSessions(sessions: RunDetail['sessions']): RunDetail['session
   return [...untasked, ...latestByTask.values()];
 }
 
-export function roleCostBreakdown(sessions: RunDetail['sessions']) {
-  const roles = ['planner', 'implementer', 'reviewer'] as const;
-  const deduped = dedupeTaskSessions(sessions);
+export function roleCostBreakdown(sessions: RunDetail['sessions'], costs?: RunDetail['costs'], totals?: RunDetail['costTotals']) {
+  const roles = ['planner', 'implementer', 'reviewer', 'resolver'] as const;
+  const deduped = costs === undefined ? dedupeTaskSessions(sessions).map((session) => ({
+    role: session.role, pieceId: session.pieceId, aiCredits: session.usage?.aiCredits ?? null,
+    premiumRequests: session.usage?.premiumRequests ?? null,
+  })) : costs;
   const rows = roles.map((role) => {
     const matching = sessions.filter((s) => s.role === role);
     const counted = deduped.filter((s) => s.role === role);
     let credits: number | null = null;
     for (const s of counted) {
-      if (s.usage && s.usage.aiCredits !== null) credits = (credits ?? 0) + s.usage.aiCredits;
+      if (s.aiCredits !== null) credits = (credits ?? 0) + s.aiCredits;
     }
     return {
       role,
@@ -218,11 +235,23 @@ export function roleCostBreakdown(sessions: RunDetail['sessions']) {
     };
   });
   const max = Math.max(1, ...rows.map((r) => r.credits ?? 0));
-  const premiumTotal = deduped.reduce<number | null>((sum, s) => {
-    const p = s.usage?.premiumRequests ?? null;
+  const premiumTotal = totals === undefined ? deduped.reduce<number | null>((sum, s) => {
+    const p = s.premiumRequests;
     return p === null ? sum : (sum ?? 0) + p;
-  }, null);
+  }, null) : totals.premiumRequests;
   return { rows, max, premiumTotal };
+}
+
+export function costTableRows(sessions: RunDetail['sessions'], costs?: RunDetail['costs']) {
+  return sessions.flatMap((session) => {
+    if (costs === undefined) return [{
+      session, aiCredits: session.usage?.aiCredits ?? null, premiumRequests: session.usage?.premiumRequests ?? null,
+      source: session.usage?.source ?? null,
+    }];
+    const entries = costs.filter((cost) => cost.sessionId === session.id);
+    return entries.length === 0 ? [{ session, aiCredits: null, premiumRequests: null, source: null }]
+      : entries.map((cost) => ({ session, aiCredits: cost.aiCredits, premiumRequests: cost.premiumRequests, source: cost.source ?? null }));
+  });
 }
 
 export function pieceChecksText(piece: Piece): { text: string; failed: boolean } {
@@ -238,13 +267,15 @@ export function pieceChecksText(piece: Piece): { text: string; failed: boolean }
   return { text, failed: piece.checks === 'failed' };
 }
 
-export function pieceCreditsText(sessions: RunDetail['sessions'], pieceId: string): string {
-  const matching = dedupeTaskSessions(sessions).filter((s) => s.pieceId === pieceId);
+export function pieceCreditsText(sessions: RunDetail['sessions'], pieceId: string, costs?: RunDetail['costs']): string {
+  const matching = (costs === undefined ? dedupeTaskSessions(sessions).map((session) => ({
+    pieceId: session.pieceId, aiCredits: session.usage?.aiCredits ?? null,
+  })) : costs).filter((s) => s.pieceId === pieceId);
   if (matching.length === 0) return '—';
   let sum: number | null = null;
   let unmeasured = 0;
   for (const s of matching) {
-    if (s.usage && s.usage.aiCredits !== null) sum = (sum ?? 0) + s.usage.aiCredits;
+    if (s.aiCredits !== null) sum = (sum ?? 0) + s.aiCredits;
     else unmeasured += 1;
   }
   return formatCreditsCompact({ measured: sum, unmeasuredSessions: unmeasured });

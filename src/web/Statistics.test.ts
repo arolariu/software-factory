@@ -198,6 +198,15 @@ it('narrows the figures to the scoped repository', async () => {
   browse('/statistics', () => Response.json(payload), { scope: 'r-missing', scopeName: 'other-repo' });
   await expect.element(page.getByText('No statistics for this repository scope.', { exact: true })).toBeVisible();
   expect(target.querySelector('dl')).toBeNull();
+
+  await unmount(app!);
+  const unmeasuredPayload = {
+    ...payload,
+    repositories: [{ ...payload.repositories[0]!, credits: { measured: null, unmeasuredTasks: 2 } }],
+  };
+  browse('/statistics', () => Response.json(unmeasuredPayload), { scope: 'r-catalog', scopeName: null });
+  await expect.element(page.getByText('r-catalog only', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Measured credits: Not measured. 2 tasks have no recorded credits.', { exact: true })).toBeVisible();
 });
 
 it('shows coverage notes under All and the check-access panel when narrowed to an unchecked repository', async () => {
@@ -209,13 +218,21 @@ it('shows coverage notes under All and the check-access panel when narrowed to a
     ],
     unchecked: [{ id: 'r3', connectionId: 'c3', name: 'Hidden', provider: 'github' }],
   };
-  browse('/statistics', () => Response.json(payload));
+  let fetches = 0;
+  const checkAccess = vi.fn(async () => {});
+  browse('/statistics', () => { fetches += 1; return Response.json(payload); }, { checkAccess });
   await expect.element(page.getByText('2 of 3 repositories', { exact: true })).toBeVisible();
   await expect.element(page.getByText('Showing 2 of 3 repositories.', { exact: true })).toBeVisible();
   await expect.element(page.getByText('Hidden: access needs a check', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Check access to Hidden' }).click();
+  await vi.waitFor(() => expect(fetches).toBe(2));
+  expect(checkAccess).toHaveBeenCalledWith('c3');
 
   await unmount(app!);
-  browse('/statistics', () => Response.json(payload), { scope: 'r3', scopeName: 'Hidden' });
+  fetches = 0;
+  browse('/statistics', () => { fetches += 1; return Response.json(payload); }, { scope: 'r3', scopeName: 'Hidden', checkAccess });
   await expect.element(page.getByText('Access to Hidden needs a check', { exact: true })).toBeVisible();
   expect(target.textContent).not.toContain('No statistics for this repository scope.');
+  await page.getByRole('button', { name: 'Check access' }).click();
+  await vi.waitFor(() => expect(fetches).toBe(2));
 });

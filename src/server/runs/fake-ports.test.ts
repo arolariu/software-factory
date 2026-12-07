@@ -41,6 +41,27 @@ it('reads the repository, pull requests, checks and tasks from its state', async
   await expect(tasks.tasksSince('14', 2_000)).resolves.toEqual([task('newer', 3_000)]);
 });
 
+it('reads current issue labels and pull body and labels without exposing mutable state', async () => {
+  const { github, state } = createFakePorts();
+  state.issues[0]!.labels = ['Frontend'];
+  state.pulls.push({ ...pull, body: 'Before evidence', labels: ['ui'] });
+
+  const issue = await github.issue(42);
+  const firstPull = await github.pull(61);
+  expect(issue?.labels).toEqual(['Frontend']);
+  expect(firstPull).toMatchObject({ body: 'Before evidence', labels: ['ui'] });
+  issue!.labels!.push('local');
+  firstPull!.labels!.push('local');
+  expect(state.issues[0]!.labels).toEqual(['Frontend']);
+  expect(state.pulls[0]!.labels).toEqual(['ui']);
+
+  state.issues[0]!.labels = [];
+  state.pulls[0]!.body = 'Updated evidence';
+  state.pulls[0]!.labels = ['accessibility'];
+  expect((await github.issue(42))?.labels).toEqual([]);
+  expect(await github.pull(61)).toMatchObject({ body: 'Updated evidence', labels: ['accessibility'] });
+});
+
 it('refuses calls on records it does not have and starts each session ID once', async () => {
   const { github, sessions, calls } = createFakePorts();
   await expect(github.createComment(61, 'Hello')).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -86,6 +107,31 @@ it('keeps a single Copilot assignee with the assignment it was given last', asyn
   expect(state.issues[0]).toMatchObject({ assigneeLogins: ['bob'], assignment: null });
 });
 
+it('schedules one native Copilot review per pull head and observes its completion', async () => {
+  const { github, copilot, state, calls } = createFakePorts();
+  state.pulls.push(pull);
+  const first = await github.requestCopilotReview({ pullNumber: 61 });
+  if (!('providerRef' in first)) throw new Error(`Unexpected review request result: ${first.status}`);
+  await expect(github.requestCopilotReview({ pullNumber: 61 })).resolves.toEqual({
+    status: 'already_pending', providerRef: 'pending',
+  });
+  await expect(github.observeCopilotReview({ pullNumber: 61, headSha: 'abc', providerRef: first.providerRef }))
+    .resolves.toEqual({ status: 'pending', headSha: 'abc', providerRef: 'RR_fake_1' });
+  const findings = [{
+    severity: 'medium', path: 'src/page.ts', line: 12, summary: 'Decode once', suggestion: 'Use one decode',
+  }] as const;
+  copilot.completeReview(61, 'abc', [...findings]);
+  await expect(github.observeCopilotReview({ pullNumber: 61, headSha: 'abc', providerRef: first.providerRef }))
+    .resolves.toEqual({
+      status: 'completed', headSha: 'abc', providerRef: 'RR_fake_1', findings,
+      feedback: [{ source: 'inline_comment', body: 'Decode once', path: 'src/page.ts', line: 12 }],
+    });
+  expect(state.copilotReviews).toHaveLength(1);
+  expect(calls.filter((call) => call.includes('CopilotReview'))).toEqual([
+    'github.requestCopilotReview', 'github.requestCopilotReview', 'github.observeCopilotReview', 'github.observeCopilotReview',
+  ]);
+});
+
 it("holds a hung call until the call's signal, or else the state's signal, aborts", async () => {
   const { github, sessions, state, fault } = createFakePorts();
   fault('sessions.readTurn', 'hang');
@@ -119,7 +165,8 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   const opened = await github.pull(43);
   expect(opened).toEqual({
     number: 43, url: 'https://github.com/org/repo/pull/43', headSha: expect.any(String), headRef: expect.any(String),
-    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, authorLogin: 'Copilot',
+    headRepoId: '7', baseRef: 'main', state: 'open', merged: false, draft: true, mergeable: true,
+    mergeableState: 'clean', authorLogin: 'Copilot',
   });
   await expect(github.closingIssueNumbers(43)).resolves.toEqual([42]);
   await expect(github.pullFiles(43)).resolves.toEqual({
@@ -140,6 +187,10 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   await expect(github.fileAt(adr, head)).resolves.toBeNull();
   await expect(github.fileAt('src/cursor.ts', first)).resolves.toBeNull();
   await expect(github.fileAt(plan, 'unknown')).resolves.toBeNull();
+  await expect(github.branch('main')).resolves.toEqual({ sha: 'base-main' });
+  await expect(github.fileForScan(plan, first)).resolves.toEqual({ status: 'text', text: '# Plan' });
+  await expect(github.fileForScan('missing.ts', first)).resolves.toEqual({ status: 'missing' });
+  await expect(github.compareAncestry('base-main', first)).resolves.toBe('ahead');
   await expect(github.compare(first, head)).resolves.toEqual({
     files: [{ path: adr, previousPath: null }, { path: 'src/cursor.ts', previousPath: null }], complete: true,
   });
@@ -166,6 +217,6 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
   // Copilot's own actions aren't calls of the ports.
   expect(new Set(calls)).toEqual(new Set([
     'github.pull', 'github.closingIssueNumbers', 'github.pullFiles', 'tasks.task', 'github.fileAt', 'github.compare',
-    'github.markReadyForReview',
+    'github.markReadyForReview', 'github.branch', 'github.fileForScan', 'github.compareAncestry',
   ]));
 });

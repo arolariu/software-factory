@@ -31,6 +31,7 @@ it('denies the default gate and stale verification without reserving any task', 
   expect(() => createTaskStarts(db).reserve(requester, binding.connectionId, input)).toThrow('CAPABILITY_UNAVAILABLE');
   const starts = createTaskStarts(db, () => binding);
   expect(() => starts.reserve({ id: 'bob' }, binding.connectionId, input)).toThrow('ACCESS_UNVERIFIED');
+  expect(() => starts.reserve(requester, binding.connectionId, { ...input, workItemKey: '0' })).toThrow('INVALID_REQUEST');
   db.exec("UPDATE repo_connections SET generation=2 WHERE id='conn'");
   expect(() => starts.reserve(requester, binding.connectionId, input)).toThrow('ACCESS_UNVERIFIED');
   expect(db.prepare('SELECT count(*) AS n FROM tasks').get()).toEqual({ n: 0 });

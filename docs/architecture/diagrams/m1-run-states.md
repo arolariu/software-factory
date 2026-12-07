@@ -23,7 +23,10 @@ stateDiagram-v2
   working --> waiting_for_merge : every movable piece waits for a merge
   waiting_for_merge --> working : a blocking PR merged
   waiting_for_merge --> ready_for_review : nothing left to start
-  working --> ready_for_review : the work is ready for the owner
+  working --> resolving_conflicts : the work is ready; inspect mergeability
+  resolving_conflicts --> needs_attention : conflict resolution fails
+  needs_attention --> resolving_conflicts : owner re-launches conflict resolution
+  resolving_conflicts --> ready_for_review : no conflicts, or conflicts resolved
   ready_for_review --> working : a piece starts, or a retry
   working --> completed : every PR merged or closed
   ready_for_review --> completed : every PR merged or closed
@@ -37,6 +40,12 @@ stateDiagram-v2
   note right of queued
     Every run is created queued.
     GitHub-managed passes straight through.
+  end note
+  note right of resolving_conflicts
+    This optional pre-merge stage is shared by runtimes.
+    A clean pull request records a skipped outcome; a dirty
+    pull request runs only through a declared resolver capability.
+    A failure or timeout holds the run in needs_attention.
   end note
   note right of needs_auth
     Blocked on the owner. A blocker can open in any state
@@ -66,13 +75,16 @@ Which states each runtime reaches:
 | `planning`, `awaiting_approval` | Yes: the plan commit on the draft PR | No: no plan phase | Yes: the planner session |
 | `filing`, `waiting_for_merge` | No | No | Yes: pieces and their dependencies |
 | `working` | Yes, phases `implement` and `review` | Yes, phase `implement` | Yes, while any piece moves |
-| `ready_for_review` | After the last review round, or a skipped review | Once the draft PR is open | Every piece ready, merged or closed, one ready |
+| `resolving_conflicts` | Yes, before merge readiness | No current resolver capability | Capability-dependent |
+| `ready_for_review` | After the last review round and conflict stage `skipped` or `resolved` | Once the draft PR is open | Every piece ready, merged or closed, one ready |
 | `rejected` | Yes | No | Yes |
 | `needs_attention`, `needs_auth`, `needs_recovery`, `stopping`, `stopped`, `completed`, `failed` | Yes | Yes | Yes |
 
 - **Completed early.** On GitHub-managed a merge of the run's pull request ends the run in any phase, `planning` and `awaiting_approval` included (ADR 0012); the arrows show the usual path.
 - **Changed from the runtime contract spec (Wave 2):** a blocker can open in any unblocked state except `stopping`, not only some; `stopping` goes only to `stopped`, never to `needs_auth` or `failed` (PR #22's R37); several blockers resolve by precedence; a retry from `needs_attention` or `needs_recovery` (a lost BYOC runner) may go to `queued`, `planning` or `working`; `completed` is also reached from `working` and `waiting_for_merge`.
 - **Phases.** `planning` and `awaiting_approval` are in phase `plan`. `working` is `implement` or `review`; ADR 0019 says how a BYOC run with several pieces reports its phase.
+- **Pre-merge ordering.** `resolving_conflicts` is an optional stage after review. Unknown mergeability polls within the copied deadline; a clean PR records `skipped`, and a repaired PR records `resolved`. Required-check evidence on a test merge stays bound to that exact base and test-merge pair. Neither failure nor timeout reaches `ready_for_review`.
+- **Guided re-launch.** A retryable failure allows the owner to request a fresh conflict attempt with optional guidance on the same run and PR. The intended success path revalidates before readiness; a further failure returns to `needs_attention`. See the [issue #76 decision](../../plans/issue-76/adr.md) and its open PR #81 review findings.
 - **Pieces.** A BYOC piece has its own states (ADR 0019); its blocker holds only the piece, and the run is blocked only when every remaining piece is.
 - State names are proposed in ADR 0018; event names such as `plan.ready` belong to ADR 0020.
 

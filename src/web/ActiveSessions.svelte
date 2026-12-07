@@ -38,23 +38,16 @@
   const results = $derived(report.data);
   const repositories = $derived(new Map(results?.repositories.map((repo) => [repo.id, repo.name])));
   const unchecked = $derived(results?.unchecked ?? []);
-  const checkedCount = $derived(results?.repositories.length ?? 0);
   const scopedUnchecked = $derived(shell.scope !== null && unchecked.some((repo) => repo.id === shell.scope));
   const effectiveStatus = $derived(states.some((state) => state === status) ? status : '');
   const scopeLabel = $derived(shell.scope === null ? null
     : shell.scopeName ?? repositories.get(shell.scope) ?? unchecked.find((repo) => repo.id === shell.scope)?.name ?? shell.scope);
   const context = $derived(scopeLabel !== null ? `${scopeLabel} only`
-    : unchecked.length > 0 ? `${checkedCount} of ${checkedCount + unchecked.length} repositories` : 'All repositories');
-  const scoped = $derived((results?.sessions ?? []).filter((session) =>
-    shell.scope === null || (repositories.has(shell.scope) && session.repoId === shell.scope)));
+    : results && unchecked.length > 0
+      ? `${results.repositories.length} of ${results.repositories.length + unchecked.length} repositories`
+      : 'All repositories');
   const planApproval = (session: Session) => session.blocker === 'plan_approval';
-  // Plans awaiting approval lead the attention group; other rows keep the server's order.
-  const visible = $derived(scoped.filter((session) => !effectiveStatus || session.state === effectiveStatus)
-    .toSorted((left, right) => Number(planApproval(right)) - Number(planApproval(left))));
-  const counts = $derived(attention.map((state) => ({ state, count: scoped.filter((session) => session.state === state).length })));
   const isAttention = (session: Session) => planApproval(session) || attention.some((state) => state === session.state);
-  const otherAttention = $derived(shell.scope === null ? 0
-    : (results?.sessions ?? []).filter((session) => session.repoId !== shell.scope && isAttention(session)).length);
   const runHref = (connectionId: string, runId: string) =>
     `/connections/${encodeURIComponent(connectionId)}/runs?run=${encodeURIComponent(runId)}`;
   function clearCloud() {
@@ -144,6 +137,14 @@
 
 <ReportFrame title={pageTitles['active-sessions']} {context} {report}>
   {#if results}
+    {@const checkedCount = results.repositories.length}
+    {@const scoped = results.sessions.filter((session) =>
+      shell.scope === null || (repositories.has(shell.scope) && session.repoId === shell.scope))}
+    {@const visible = scoped.filter((session) => !effectiveStatus || session.state === effectiveStatus)
+      .toSorted((left, right) => Number(planApproval(right)) - Number(planApproval(left)))}
+    {@const counts = attention.map((state) => ({ state, count: scoped.filter((session) => session.state === state).length }))}
+    {@const otherAttention = shell.scope === null ? 0
+      : results.sessions.filter((session) => session.repoId !== shell.scope && isAttention(session)).length}
     {#if otherAttention > 0}
       <p class="notice other-attention">
         {otherAttention === 1 ? '1 more needs you in other repositories.' : `${otherAttention} more need you in other repositories.`}

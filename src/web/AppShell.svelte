@@ -3,6 +3,7 @@
   import type { ApiDto } from '../shared/api/schemas.js';
   import ActiveSessions from './ActiveSessions.svelte';
   import OverviewPage from './overview/OverviewPage.svelte';
+  import { formatAiCreditsUsdEstimate } from './format/units.js';
   import { formatCreditsCompact, type RunsOverview } from './runs/control-room-client.js';
   import Workbench from './Workbench.svelte';
   import PlaceholderPage from './shell/PlaceholderPage.svelte';
@@ -11,20 +12,26 @@
   import TopBar from './shell/TopBar.svelte';
   import AccountMenu from './shell/AccountMenu.svelte';
   import Freshness from './shell/Freshness.svelte';
-  import { accessProblem, readPortal } from './portal-read.js';
+  import Toast from './shell/Toast.svelte';
+  import ToastHost from './shell/ToastHost.svelte';
+  import { accessProblem, readCopilotCatalog, readPortal, requestVersion } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { buildCommands, type Command } from './shell/commands.js';
   import { provideShell } from './shell/context.js';
+  import { ToastController, type ActiveToast } from './shell/toast.js';
   import type { Freshness as FreshnessState } from './shell/freshness.js';
   import { icons } from './shell/icons.js';
   import { createKeyReader, shortcutLabel } from './shell/keys.js';
   import { shortcuts } from './shell/preferences.svelte.js';
+  import { createToastQueue } from './shell/toasts.svelte.js';
+  import type { CopilotCredits } from './shell/rail-credits.js';
   import { createNavigation } from './shell/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, scopeStorageKey, type Connection } from './shell/scope.js';
   import './portal.css';
 
   const navigation = createNavigation();
+  const toasts = createToastQueue();
   const route = $derived(routeOf(navigation.url));
   const address = $derived(navigation.url.href);
   const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${navigation.visit}`);
@@ -49,10 +56,13 @@
   let build = $state<ApiDto<'build'> | null>(null);
   let me = $state<ApiDto<'me'> | null>(null);
   let copilot = $state<ApiDto<'copilotAccounts'> | null>(null);
+  let credits = $state<CopilotCredits | null>(null);
+  let creditsLoading = $state(false);
   let runsSummary = $state<RunsOverview['summary'] | null>(null);
   let runsUnchecked = $state(0);
   let skillsCount = $state<number | null>(null);
   let mcpCount = $state<number | null>(null);
+  let creditsTooltipDismissed = $state(false);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
@@ -64,12 +74,15 @@
   let IssuesPage = $state<typeof import('./work/IssuesPage.svelte').default | null>(null);
   let PullRequestsPage = $state<typeof import('./work/PullRequestsPage.svelte').default | null>(null);
   let InsightsPage = $state<typeof import('./insights/InsightsPage.svelte').default | null>(null);
+  let InformationPage = $state<typeof import('./information/InformationPage.svelte').default | null>(null);
   let ManagementPage = $state<typeof import('./settings/Management.svelte').default | null>(null);
   let SkillsPage = $state<typeof import('./settings/SkillsPage.svelte').default | null>(null);
   let McpServersPage = $state<typeof import('./settings/McpServersPage.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
+  let toast = $state<ActiveToast | null>(null);
+  const toastController = new ToastController((next) => { toast = next; });
   const commands = $derived(buildCommands({ hrefs, connections, scope }));
   const summary = $derived.by(() => {
     if (connections === null) return null;
@@ -99,6 +112,15 @@
     if (measured === null && unmeasuredSessions === 0) return null;
     return `${formatCreditsCompact(runsSummary.credits)} credits this week`;
   });
+  const weeklyCreditsEstimate = $derived.by(() => {
+    const estimate = formatAiCreditsUsdEstimate(runsSummary?.credits.measured);
+    if (estimate === null) return null;
+    return `Estimated ≈ ${estimate} USD (1 credit = ${formatAiCreditsUsdEstimate(1)})`;
+  });
+  function dismissCreditsTooltip(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    creditsTooltipDismissed = true;
+  }
   const readKey = createKeyReader(() => shortcuts.mode);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
@@ -106,11 +128,11 @@
   let menu = $state<HTMLButtonElement>();
   let main: HTMLElement;
   let shownKey: string | undefined;
-  let shellController: AbortController | null = null;
+  const shellController = new AbortController();
   let stopAccessChecks: (() => void) | null = null;
+  const creditLoads = requestVersion();
 
   function loadShellSummary() {
-    if (!shellController || shellController.signal.aborted) return;
     const { signal } = shellController;
     fetch('/api/runs?range=7d', { signal })
       .then(async (response) => {
@@ -124,9 +146,28 @@
       .catch(() => {});
   }
 
+  async function loadCredits(accounts: ApiDto<'copilotAccounts'>) {
+    const account = accounts.items.find((item) => item.id === accounts.defaultAccountId) ?? accounts.items[0];
+    const ticket = creditLoads.next();
+    credits = null;
+    creditsLoading = !!account && account.state !== 'needs_auth';
+    if (shellController.signal.aborted || !account || account.state === 'needs_auth') return;
+    try {
+      const { signal } = shellController;
+      const catalog = await readCopilotCatalog(account.id, signal);
+      if (!signal.aborted && creditLoads.current(ticket)) credits = catalog.credits;
+    } catch {
+      if (creditLoads.current(ticket) && !shellController.signal.aborted) credits = null;
+    } finally {
+      if (creditLoads.current(ticket) && !shellController.signal.aborted) creditsLoading = false;
+    }
+  }
+
   function loadSession() {
-    if (!shellController || shellController.signal.aborted) return;
     const { signal } = shellController;
+    const accountTicket = creditLoads.next();
+    credits = null;
+    creditsLoading = true;
     fetch('/api/me', { signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'me'>> : null;
@@ -138,9 +179,22 @@
     fetch('/api/copilot/accounts', { signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
-        if (!signal.aborted) copilot = Array.isArray(body?.items) ? body as ApiDto<'copilotAccounts'> : null;
+        if (!signal.aborted && creditLoads.current(accountTicket)) {
+          copilot = Array.isArray(body?.items) ? body as ApiDto<'copilotAccounts'> : null;
+          if (copilot) void loadCredits(copilot);
+          else {
+            creditLoads.next();
+            creditsLoading = false;
+          }
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!signal.aborted && creditLoads.current(accountTicket)) {
+          creditLoads.next();
+          credits = null;
+          creditsLoading = false;
+        }
+      });
     fetch('/api/connections', { signal })
       .then(async (response) => {
         if (!response.ok) {
@@ -195,6 +249,9 @@
     get accessVersion() { return accessVersion; },
     checkAccess,
     reportFreshness(next) { freshness = next; },
+    notifyToast(notification) { toastController.show(notification); },
+    showToast: toasts.show,
+    navigate: navigation.go,
     refreshSummary: loadShellSummary,
     refreshSession: loadSession,
   });
@@ -211,7 +268,6 @@
   }
 
   async function checkAccess(connectionId: string): Promise<void> {
-    if (!shellController || shellController.signal.aborted) return;
     checking = new Set([...checking, connectionId]);
     try {
       const answer = await requestAccessCheck(connectionId, shellController.signal);
@@ -226,7 +282,6 @@
   }
 
   async function signOut() {
-    if (!shellController || shellController.signal.aborted) return;
     signOutError = false;
     try {
       const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal);
@@ -239,6 +294,9 @@
       me = null;
       connections = null;
       copilot = null;
+      creditLoads.next();
+      credits = null;
+      creditsLoading = false;
       runsSummary = null;
       runsUnchecked = 0;
       skillsCount = null;
@@ -344,6 +402,7 @@
     if (route.page === 'issues' && !IssuesPage) void import('./work/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
     if (route.page === 'pull-requests' && !PullRequestsPage) void import('./work/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
     if (route.page === 'insights' && !InsightsPage) void import('./insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
+    if (route.page === 'information' && !InformationPage) void import('./information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
     if (route.page === 'settings' && !ManagementPage) void import('./settings/Management.svelte').then((mod) => { ManagementPage = mod.default; });
     if (route.page === 'skills' && !SkillsPage) void import('./settings/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
     if (route.page === 'mcp-servers' && !McpServersPage) void import('./settings/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
@@ -389,13 +448,11 @@
   });
 
   onMount(() => {
-    const controller = new AbortController();
-    shellController = controller;
     const wide = matchMedia('(min-width: 768px)');
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
-    fetch('/api/build', { signal: controller.signal })
-      .then(async (response) => { if (response.ok && !controller.signal.aborted) build = await response.json(); })
+    fetch('/api/build', { signal: shellController.signal })
+      .then(async (response) => { if (response.ok && !shellController.signal.aborted) build = await response.json(); })
       .catch(() => {});
     loadSession();
     const summaryTimer = setInterval(() => {
@@ -406,8 +463,10 @@
       wide.removeEventListener('change', syncWide);
       stopAccessChecks?.();
       stopAccessChecks = null;
-      controller.abort();
+      toastController.dispose();
+      shellController.abort();
       navigation.dispose();
+      toasts.dispose();
     };
   });
 </script>
@@ -417,7 +476,7 @@
 
 <div class="shell">
   <a class="skip" href="#workspace">Skip to workspace</a>
-  <Rail {route} {hrefs} {build} {summary} {badges} open={railOpen} onClose={closeRail} />
+  <Rail {route} {hrefs} {build} {summary} {badges} {credits} {creditsLoading} open={railOpen} onClose={closeRail} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
       <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
@@ -434,16 +493,26 @@
       {#if runsSummary && runsSummary.needsYouRuns > 0}
         <button type="button" class="needs-pill" data-decision={runsSummary.needsYouHasDecision ? 'true' : 'false'}
           data-numeric onclick={openNeedsYou}>
-          {runsUnchecked > 0 ? `≥ ${runsSummary.needsYouRuns}` : runsSummary.needsYouRuns}
-          {runsSummary.needsYouRuns === 1 ? 'needs you' : 'need you'}
+          {`${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns} ${runsSummary.needsYouRuns === 1 ? 'needs you' : 'need you'}`}
         </button>
       {/if}
       {#if weeklyCreditsLabel}
-        <a class="credits-pill" href={hrefs.insights} data-numeric>{weeklyCreditsLabel}</a>
+        <span class="credits-wrap" data-dismissed={creditsTooltipDismissed}>
+          <a class="credits-pill" href={hrefs.insights} data-numeric
+            onmouseenter={() => { creditsTooltipDismissed = false; }}
+            onfocus={() => { creditsTooltipDismissed = false; }} onkeydown={dismissCreditsTooltip}
+            aria-describedby={weeklyCreditsEstimate ? 'weekly-credits-estimate' : undefined}>{weeklyCreditsLabel}</a>
+          {#if weeklyCreditsEstimate}
+            <span class="credits-tooltip" id="weekly-credits-estimate" role="tooltip">{weeklyCreditsEstimate}</span>
+          {/if}
+        </span>
       {/if}
       <AccountMenu {me} {copilot} onSignOut={signOut} />
     {/snippet}
   </TopBar>
+  {#if toast}
+    {#key toast.id}<Toast {toast} ondismiss={(id) => toastController.dismiss(id)} />{/key}
+  {/if}
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
@@ -470,6 +539,8 @@
         <Workbench />
       {:else if route.page === 'active-sessions'}
         <ActiveSessions />
+      {:else if route.page === 'information'}
+        {#if InformationPage}<InformationPage />{/if}
       {:else if route.page === 'settings'}
         {#if ManagementPage}<ManagementPage />{/if}
       {:else if route.page === 'skills'}
@@ -481,6 +552,7 @@
       {/if}
     {/key}
   </main>
+  <ToastHost {toasts} />
 </div>
 
 <style>
@@ -540,6 +612,27 @@
     white-space: nowrap;
   }
   .credits-pill:hover { color: var(--link); text-decoration: underline; }
+  .credits-wrap { position: relative; display: inline-flex; }
+  .credits-tooltip {
+    position: absolute;
+    z-index: 4;
+    inset-block-start: 100%;
+    inset-inline-end: 0;
+    visibility: hidden;
+    inline-size: max-content;
+    max-inline-size: min(260px, 80vw);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--stroke);
+    border-radius: var(--radius);
+    background: var(--ink);
+    color: var(--surface);
+    font-size: var(--text-label);
+    font-weight: 400;
+    opacity: 0;
+    white-space: nowrap;
+  }
+  .credits-wrap[data-dismissed='false']:hover .credits-tooltip,
+  .credits-wrap[data-dismissed='false']:focus-within .credits-tooltip { visibility: visible; opacity: 1; }
   @media (max-width: 767.98px) {
     .shell { grid-template-columns: minmax(0, 1fr); }
     main { grid-column: 1; }
