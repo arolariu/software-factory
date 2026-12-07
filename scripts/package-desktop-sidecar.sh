@@ -452,13 +452,13 @@ case "$bundle" in
   dmg) extension=dmg ;;
   *) fail "Unsupported bundle $bundle" ;;
 esac
-platform_config="$build/src-tauri/app/tauri.$(
-  case "$bundle" in
-    appimage) printf linux ;;
-    msi) printf windows ;;
-    dmg) printf macos ;;
-  esac
-).conf.json"
+case "$bundle" in
+  appimage) platform=linux ;;
+  msi) platform=windows ;;
+  dmg) platform=macos ;;
+  *) fail "Unsupported bundle $bundle" ;;
+esac
+platform_config="$build/src-tauri/app/tauri.$platform.conf.json"
 tauri_config_args=(
   --config src-tauri/app/tauri.conf.json
   --config src-tauri/app/tauri.package.conf.json
@@ -499,6 +499,7 @@ node "$manifest_tool" verify-stage \
     --target "$target" \
     --bundles "$bundle" \
     --ci \
+    --verbose \
     --no-sign \
     --no-binary-patching
 )

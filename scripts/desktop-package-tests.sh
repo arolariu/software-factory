@@ -717,6 +717,10 @@ if grep -Eq 'mapfile|readarray|-maxdepth|-mindepth' \
   scripts/package-desktop-sidecar.sh; then
   fail 'packager requires GNU-only Bash or find features'
 fi
+if grep -Fq 'platform_config="$build/src-tauri/app/tauri.$(' \
+  scripts/package-desktop-sidecar.sh; then
+  fail 'packager requires nested command substitution unsupported by macOS Bash'
+fi
 grep -Fq 'mktemp -d "$repo/.factory-desktop-package.XXXXXX"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager scratch path is not bounded for Windows WiX'
