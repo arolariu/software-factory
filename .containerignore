@@ -183,6 +183,10 @@ src/server/identity/**
 !src/server/identity/portal.ts
 !src/server/identity/portal.test.ts
 !src/server/identity/portal-hydration.test.ts
+!src/server/instructions/
+src/server/instructions/**
+!src/server/instructions/primitives.ts
+!src/server/instructions/primitives.test.ts
 !src/server/persistence/migrations.ts
 !src/server/persistence/migrations.test.ts
 !src/server/persistence/open.ts

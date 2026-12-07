@@ -1,14 +1,16 @@
 import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
+import { escapeJsonUntrusted, fenceUntrusted, neutralizeGitHubText } from '../instructions/primitives.js';
 import { documentPaths } from './github-managed/documents.js';
 import type { PlanDocumentProblem, PlanProblem } from './plan.js';
 import type { CopilotReviewFeedback, Finding, Plan, PlanPiece, Verdict, WorkMode } from './types.js';
 import type { VerdictProblem } from './verdict.js';
 
+export { fenceUntrusted, neutralizeGitHubText } from '../instructions/primitives.js';
+
 type FailingCheck = { name: string; url: string | null };
 
 const fence = '```';
 const markerPart = new RegExp(`^${opaqueIdSegment}$`);
-const sourceName = /^[a-z-]{1,40}$/;
 const verdictLabels = { approve: 'Approved', changes_requested: 'Changes requested' } as const;
 const severityLabels = { high: 'High', medium: 'Medium', low: 'Low' } as const;
 
@@ -16,15 +18,6 @@ const clip = (text: string, max: number) => (text.length <= max ? text : Array.f
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join('\n');
 const jsonBlock = (value: unknown) => `${fence}json\n${JSON.stringify(value, null, 2)}\n${fence}`;
-// Model and CI text that the factory posts to GitHub as the requester must not @-mention anyone (on a PR, @copilot
-// starts Copilot work) or forge a marker. GitHub decodes character references such as &#64; before it finds mentions,
-// so an & that starts one (numeric with or without a ;, or named with a ;) is broken up first. Every @ is broken up,
-// because GitHub also folds look-alike letters such as U+212A KELVIN SIGN into usernames.
-export const neutralizeGitHubText = (text: string) =>
-  text
-    .replace(/&(?!lt;!--)(?=#|[A-Za-z][A-Za-z0-9]*;)/g, '&\u200b')
-    .replace(/<!--/g, '&lt;!--')
-    .replace(/@(?!\u200b)/g, '@\u200b');
 const inert = neutralizeGitHubText;
 // A fence longer than any backtick run inside keeps the text from closing the span early, so it can't open other Markdown.
 const code = (text: string) => {
@@ -34,10 +27,7 @@ const code = (text: string) => {
 };
 const checklist = (items: readonly string[]) => items.map((item) => `- [ ] ${inert(oneLine(item))}`).join('\n');
 const cell = (text: string) => inert(text).replace(/\|/g, '\\|').replace(/\r\n|\r|\n/g, '<br>');
-// JSON escapes leave the data unchanged for the agent but keep raw mentions, character references, tags and comments
-// out of the text.
-const jsonData = (value: unknown) =>
-  JSON.stringify(value, null, 2).replace(/[<@&]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+const jsonData = escapeJsonUntrusted;
 // An autolink keeps a CI URL whole, and nothing inside a link becomes a mention.
 const autolinkUrl = /^https?:\/\/[^\s\x00-\x1f\x7f`"'<>\\]+$/;
 
@@ -197,11 +187,6 @@ const verdictProblemNotes: Record<VerdictProblem | 'REVIEW_FILE_MISSING', (path:
 export function marker(runId: string, subject: string): string {
   if (!markerPart.test(runId) || !markerPart.test(subject)) throw new Error('A marker takes only a run ID and a subject.');
   return `<!-- software-factory run=${runId} subject=${subject} -->`;
-}
-
-export function fenceUntrusted(source: string, text: string): string {
-  if (!sourceName.test(source)) throw new Error('An untrusted-data source is 1 to 40 lowercase letters or hyphens.');
-  return `<untrusted-data source="${source}">\n${text.replace(/<\/untrusted-data/gi, '<\\/untrusted-data')}\n</untrusted-data>`;
 }
 
 export function plannerPrompt(input: {
