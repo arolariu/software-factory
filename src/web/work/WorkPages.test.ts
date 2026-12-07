@@ -1,4 +1,5 @@
 import { mount, unmount } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../shared/attachments.js';
@@ -58,7 +59,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
     if (url.endsWith('/attachments') && init?.method === 'POST') {
       uploads += 1;
       if (uploads === 1) return pending.promise;
-      if (uploads === 2) return new Response(null, { status: 500 });
+      if (uploads === 2) return new Response(null, { status: 400 });
       return Response.json({ id: 'receipt2', url: secondPinned, previewUrl: proxy, mimeType: 'image/png',
         sizeBytes: 68, displayName: 'screen.png' });
     }
@@ -126,6 +127,124 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
     body: `before ![screenshot](${pinned})after edited`, attachmentReceiptIds: ['receipt'],
     attachmentBatchId: expect.any(String),
   }));
+});
+
+it('recovers a lost upload response using the original command and can cancel a known effect', async () => {
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const requests: Record<string, unknown>[] = [];
+  let rechecks = 0;
+  let cancelled = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      requests.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      if (requests.length === 1) throw new TypeError('network failure');
+      if (requests.length === 2 || requests.length === 4) return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 });
+      return Response.json({ id: 'receipt', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    }
+    if (url.endsWith('/recheck')) {
+      rechecks += 1;
+      return Response.json({ code: 'ATTACHMENT_RETRYABLE', existingId: 'effect' }, { status: 409 });
+    }
+    if (url.endsWith('/cancel')) { cancelled += 1; return new Response(null, { status: 204 }); }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Screenshot');
+  await page.getByLabelText('Description (Markdown)').fill('original');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
+  expect(input.value).toBe('original');
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Recheck screenshot' }).click();
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
+  expect(requests[0]).toEqual(requests[1]);
+  await page.getByRole('button', { name: 'Recheck screenshot' }).click();
+  await vi.waitFor(() => expect(input.value).toContain(`![screenshot](${pinned})`));
+  expect(rechecks).toBe(1);
+  expect(requests[0]).toEqual(requests[2]);
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
+  await vi.waitFor(() => expect(cancelled).toBe(1));
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
+});
+
+it('keeps a successful upload when repository scope changes during the request', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  const scope = new SvelteMap<string, string | null>([['value', null]]);
+  const context = shellContext({});
+  const ports = [...context.values()][0] as Record<string, unknown>;
+  Object.defineProperty(ports, 'scope', { get: () => scope.get('value') });
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments')) { uploads += 1; return pending.promise; }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('body');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  scope.set('value', 'r2');
+  await vi.waitFor(() => expect(page.getByText('contoso/other').elements().length).toBeGreaterThan(0));
+  pending.resolve(Response.json({ id: 'receipt', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+    mimeType: 'image/png', sizeBytes: bytes.length, displayName: 'screen.png' }));
+  await expect.element(page.getByRole('status')).toHaveTextContent('Screenshot uploaded.');
+  scope.set('value', 'r1');
+  await vi.waitFor(() => expect((page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value)
+    .toContain(`![screenshot](${pinned})`));
+});
+
+it('counts unresolved effects and allows another upload after cancelling one', async () => {
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments')) {
+      uploads += 1;
+      return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: `effect-${uploads}` }, { status: 409 });
+    }
+    if (url.endsWith('/cancel') && init?.method === 'POST') return new Response(null, { status: 204 });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('body');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  for (let i = 1; i <= ATTACHMENT_MAX_COUNT; i++) {
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i));
+  }
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A work item can have at most 10 screenshots.');
+  expect(uploads).toBe(ATTACHMENT_MAX_COUNT);
+  (page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()[0] as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(ATTACHMENT_MAX_COUNT - 1));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(ATTACHMENT_MAX_COUNT + 1));
+  expect(input.value).toBe('body');
 });
 
 it('does not reinsert removed pending placeholders and supports successful drop', async () => {

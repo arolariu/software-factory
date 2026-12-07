@@ -75,6 +75,11 @@
   let bodyInput = $state<HTMLTextAreaElement>();
   let fileInput = $state<HTMLInputElement>();
   let pickerSelection = { start: 0, end: 0 };
+  type Recovery = {
+    id: string; connectionId: string; batch: string; displayName: string;
+    mimeType: string; contentBase64: string; effectId?: string; busy: boolean;
+  };
+  let recoveries = $state<Recovery[]>([]);
 
   const imagePreviews = $derived(new Map(receipts.map((receipt) => [receipt.url, receipt.previewUrl])));
   const referencedReceipts = $derived.by(() => {
@@ -111,7 +116,7 @@
     const conn = selectedCreateConn;
     if (!conn || aiBusy || createBusy || !files.length) return;
     if (attachmentConnectionId && attachmentConnectionId !== conn.id) {
-      if (uploadsPending || referencedReceipts.length) {
+      if (uploadsPending || referencedReceipts.length || recoveries.length) {
         attachmentError = 'Return to the original repository or remove its screenshots before attaching more.';
         return;
       }
@@ -120,7 +125,7 @@
     }
     const candidates = Array.from(files);
     attachmentError = '';
-    if (receipts.length + uploadsPending + candidates.length > ATTACHMENT_MAX_COUNT) {
+    if (receipts.length + uploadsPending + recoveries.length + candidates.length > ATTACHMENT_MAX_COUNT) {
       attachmentError = uploadError({ code: 'ATTACHMENT_COUNT_EXCEEDED' });
       return;
     }
@@ -144,6 +149,7 @@
 
   async function uploadFile(file: File, id: string, connectionId: string, batch: string) {
     const placeholder = `<!-- screenshot-upload-${id} -->`;
+    let command: Recovery | undefined;
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const { mimeType } = preflightAttachmentImage(bytes, file.type);
@@ -152,26 +158,84 @@
         binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
       }
       const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
+      command = { id, connectionId, batch, displayName: sanitizeAttachmentDisplayName(file.name),
+        mimeType, contentBase64: btoa(binary), busy: false };
       const receipt = await readPortal<AttachmentUploadResponse>(
         `/api/connections/${encodeURIComponent(connectionId)}/attachments`, loader.signal, {
           method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ requestId: id, batchId: batch, displayName: sanitizeAttachmentDisplayName(file.name),
-            mimeType, contentBase64: btoa(binary) }),
+          body: JSON.stringify({ requestId: id, batchId: batch, displayName: command.displayName,
+            mimeType, contentBase64: command.contentBase64 }),
         },
       );
       if (attachmentBatch !== batch) return;
       receipts = [...receipts, receipt];
-      if (selectedCreateConn?.id === connectionId) newBody = newBody.replace(placeholder, `![screenshot](${receipt.url})`);
-      else newBody = newBody.replace(placeholder, '');
+      newBody = newBody.replace(placeholder, `![screenshot](${receipt.url})`);
     } catch (error) {
       if (attachmentBatch !== batch) return;
       newBody = newBody.replace(placeholder, '');
+      const effectId = error && typeof error === 'object' && 'existingId' in error && typeof error.existingId === 'string'
+        ? error.existingId : undefined;
+      if (command && (effectId || !(error && typeof error === 'object' && 'status' in error) ||
+        typeof error.status === 'number' && error.status >= 500)) {
+        recoveries = [...recoveries, { ...command, ...(effectId && { effectId }) }];
+      }
       attachmentError = uploadError(error);
     } finally {
       if (attachmentBatch === batch) {
         uploadsPending -= 1;
         if (!uploadsPending) attachmentStatus = attachmentError ? '' : 'Screenshot uploaded.';
       }
+    }
+  }
+
+  async function recoverUpload(item: Recovery, cancel = false) {
+    if (item.busy || uploadsPending) return;
+    item.busy = true;
+    uploadsPending += 1;
+    attachmentError = '';
+    attachmentStatus = cancel ? 'Cancelling screenshot upload…' : 'Rechecking screenshot upload…';
+    const placeholder = `<!-- screenshot-upload-${item.id} -->`;
+    if (!cancel) {
+      const { start } = selection();
+      newBody = newBody.slice(0, start) + placeholder + newBody.slice(start);
+    }
+    try {
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
+      const base = `/api/connections/${encodeURIComponent(item.connectionId)}/attachments`;
+      const headers = { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' };
+      if (cancel && item.effectId) {
+        const response = await fetch(`${base}/${encodeURIComponent(item.effectId)}/cancel`, {
+          method: 'POST', headers, body: '{}', signal: loader.signal,
+        });
+        if (!response.ok) throw new Error('Cancel failed');
+      } else {
+        let receipt: AttachmentUploadResponse | undefined;
+        if (item.effectId) {
+          try {
+            receipt = await readPortal<AttachmentUploadResponse>(`${base}/${encodeURIComponent(item.effectId)}/recheck`,
+              loader.signal, { method: 'POST', headers, body: '{}' });
+          } catch (error) {
+            if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ATTACHMENT_RETRYABLE')) throw error;
+          }
+        }
+        if (!receipt) receipt = await readPortal<AttachmentUploadResponse>(base, loader.signal, {
+          method: 'POST', headers, body: JSON.stringify({ requestId: item.id, batchId: item.batch,
+            displayName: item.displayName, mimeType: item.mimeType, contentBase64: item.contentBase64 }),
+        });
+        receipts = [...receipts, receipt];
+        newBody = newBody.replace(placeholder, `![screenshot](${receipt.url})`);
+      }
+      recoveries = recoveries.filter((entry) => entry.id !== item.id);
+    } catch (error) {
+      newBody = newBody.replace(placeholder, '');
+      if (error && typeof error === 'object' && 'existingId' in error && typeof error.existingId === 'string') {
+        item.effectId = error.existingId;
+      }
+      attachmentError = 'Screenshot outcome is still uncertain. Recheck or cancel the upload.';
+    } finally {
+      item.busy = false;
+      uploadsPending -= 1;
+      attachmentStatus = attachmentError ? '' : cancel ? 'Screenshot upload cancelled.' : 'Screenshot uploaded.';
     }
   }
 
@@ -341,7 +405,7 @@
   }
 
   async function createWorkItem(launch?: RunLaunchInput, shouldStart = launch !== undefined) {
-    if (aiBusy || createBusy || runStartBusy || pendingRun || uploadsPending) return;
+    if (aiBusy || createBusy || runStartBusy || pendingRun || uploadsPending || recoveries.length) return;
     const conn = selectedCreateConn;
     const title = newTitle.trim();
     if (!conn || !title) return;
@@ -560,7 +624,7 @@
           {#if githubTargets.length > 1}
             <div class="field">
               <label for={`${uid}-repo`}>Repository</label>
-              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy || uploadsPending > 0 || referencedReceipts.length > 0} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; receipts = []; attachmentBatch = crypto.randomUUID(); attachmentConnectionId = ''; }}>
+              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy || uploadsPending > 0 || recoveries.length > 0 || referencedReceipts.length > 0} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; receipts = []; attachmentBatch = crypto.randomUUID(); attachmentConnectionId = ''; }}>
                 {#each githubTargets as conn (conn.id)}
                   <option value={conn.id}>{conn.name}</option>
                 {/each}
@@ -625,6 +689,15 @@
             <button type="button" disabled={aiBusy || createBusy || bodyPreview} onclick={() => { pickerSelection = selection(); fileInput?.click(); }}>Attach screenshot</button>
             {#if attachmentStatus}<p role="status">{attachmentStatus}</p>{/if}
             {#if attachmentError}<p class="notice" role="alert">{attachmentError}</p>{/if}
+            {#each recoveries as recovery (recovery.id)}
+              <div>
+                <span>Screenshot upload needs recovery.</span>
+                <button type="button" disabled={uploadsPending > 0} onclick={() => void recoverUpload(recovery)}>Recheck screenshot</button>
+                {#if recovery.effectId}
+                  <button type="button" disabled={uploadsPending > 0} onclick={() => void recoverUpload(recovery, true)}>Cancel screenshot upload</button>
+                {/if}
+              </div>
+            {/each}
           </div>
           <label>
             Labels (optional, comma-separated)
@@ -632,13 +705,13 @@
           </label>
         </div>
         <div class="composer-actions">
-          <button type="submit" class="primary" value="create" disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0 || !newTitle.trim()}>
+          <button type="submit" class="primary" value="create" disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0 || recoveries.length > 0 || !newTitle.trim()}>
             {createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
           </button>
-          <button type="submit" value="start" disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0 || !newTitle.trim()}>
+          <button type="submit" value="start" disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0 || recoveries.length > 0 || !newTitle.trim()}>
             Create work item and start agentic run
           </button>
-          <button type="submit" value="custom" disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0 || !newTitle.trim()}>
+          <button type="submit" value="custom" disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0 || recoveries.length > 0 || !newTitle.trim()}>
             Create work item and start custom agentic run
           </button>
           <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }}
