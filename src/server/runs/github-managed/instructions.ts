@@ -28,9 +28,12 @@ import { runLimits } from '../types.js';
 import { documentPaths } from './documents.js';
 
 const bareMention = /@(?!\u200b)/;
-const encodedMention = /&(?:#0*64|#x0*40|commat)/i;
+const encodedMention = /&(?:#0*64|#x0*40|commat;)/i;
 const safeAutolinkUrl = /^https?:\/\/[^\s\x00-\x1f\x7f`"'<>\\@]+$/;
+const maxContextItemChars = 1_000;
+const maxDiagnosticPathChars = 500;
 
+const identity = (value: string) => value;
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 const inertOneLine = (text: string) => neutralizeGitHubText(oneLine(text));
 const code = (text: string) => {
@@ -42,6 +45,41 @@ const safeCode = (text: string) => code(inertOneLine(text));
 const normalizeDir = (directory: string) => `${directory.replace(/\/+$/, '')}/`;
 const canAutolink = (url: string | null): url is string =>
   url !== null && safeAutolinkUrl.test(url) && !encodedMention.test(url);
+
+function fitPrefix(text: string, maxChars: number, format: (neutralized: string) => string): string {
+  const normalized = oneLine(text);
+  const full = format(neutralizeGitHubText(normalized));
+  if (full.length <= maxChars) return full;
+  const codePoints = Array.from(normalized);
+  let lo = 0;
+  let hi = codePoints.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (format(`${neutralizeGitHubText(codePoints.slice(0, mid).join(''))}…`).length <= maxChars) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return format(`${neutralizeGitHubText(codePoints.slice(0, lo).join(''))}…`);
+}
+
+function formatDiagnosticLine(diagnostic: ValidationDiagnostic): string {
+  const pathCode = safeCode(diagnostic.path);
+  const message = inertOneLine(diagnostic.message);
+  const full = `${pathCode}: ${message}`;
+  if (full.length <= maxContextItemChars) return full;
+  const boundedPath = fitPrefix(diagnostic.path, maxDiagnosticPathChars, code);
+  const boundedMessage = fitPrefix(diagnostic.message, maxContextItemChars - boundedPath.length - 2, identity);
+  return `${boundedPath}: ${boundedMessage}`;
+}
+
+function formatCheckLine(check: Static<typeof failingCheckSchema>): string {
+  const nameCode = fitPrefix(check.name, maxContextItemChars, code);
+  if (!canAutolink(check.url)) return nameCode;
+  const withUrl = `${nameCode}: <${check.url}>`;
+  return withUrl.length <= maxContextItemChars ? withUrl : nameCode;
+}
 
 function assertSafeGitHubBody(body: string): void {
   if (bareMention.test(body)) {
@@ -515,9 +553,7 @@ function buildBlueprint(spec: GitHubInstructionSpec): InstructionBlueprint {
 
     case 'planner_fix': {
       const paths = documentPaths(spec.issueNumber);
-      const diagnosticLines = spec.diagnostics.map(
-        (d: ValidationDiagnostic) => `${safeCode(d.path)}: ${inertOneLine(d.message)}`,
-      );
+      const diagnosticLines = spec.diagnostics.map(formatDiagnosticLine);
       return {
         role: 'planner',
         objective: `Fix the invalid plan documents for issue #${spec.issueNumber} in this pull request so they pass v2 validation.`,
@@ -694,9 +730,7 @@ function buildBlueprint(spec: GitHubInstructionSpec): InstructionBlueprint {
 
     case 'fix_piece': {
       const paths = documentPaths(spec.issueNumber);
-      const checkLines = spec.failingChecks.map(
-        ({ name, url }) => `${safeCode(name)}${canAutolink(url) ? `: <${url}>` : ''}`,
-      );
+      const checkLines = spec.failingChecks.map(formatCheckLine);
       const untrusted: UntrustedEntry[] = [
         ...pieceAndPlanEntries(spec.piece, spec.planContext),
         ...(spec.findings.length > 0

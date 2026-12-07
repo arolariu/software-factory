@@ -426,7 +426,7 @@ describe('renderGitHubInstruction', () => {
       if (!res.ok) continue;
       const body = spec.pass === 'planner_assignment' ? res.text : res.text.slice('@copilot '.length);
       expect(body).not.toMatch(/@(?!\u200b)/);
-      expect(body).not.toMatch(/&(?:#0*64|#x0*40|commat)/i);
+      expect(body).not.toMatch(/&(?:#0*64|#x0*40|commat;)/i);
       expect(body).not.toContain('<!--');
     }
 
@@ -441,8 +441,74 @@ describe('renderGitHubInstruction', () => {
     });
     expect(() => renderInstruction(unsafeBlueprint('Ping @octocat now'), githubPrCommentProfile)).toThrow(/mention/i);
     expect(() => renderInstruction(unsafeBlueprint('Encoded &#64;octocat'), githubPrCommentProfile)).toThrow(/encoded/i);
+    expect(() => renderInstruction(unsafeBlueprint('Encoded &commat;octocat'), githubPrCommentProfile)).toThrow(/encoded/i);
     expect(() => renderInstruction(unsafeBlueprint('Hidden <!-- marker -->'), githubIssueAssignmentProfile)).toThrow(/comment/i);
     expect(() => githubPrCommentProfile.assertPostRender!('Missing prefix')).toThrow(/@copilot/);
+  });
+
+  it('allows non-terminated &commat without throwing while neutralizing &commat;', () => {
+    const res = renderGitHubInstruction({
+      pass: 'planner_assignment',
+      issueNumber: 42,
+      baseBranch: 'feature/&commat-branch',
+      visualEvidence: false,
+      customInstructions: 'Literal &commat without semicolon, plus &commat;owner with semicolon.',
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.text).toContain('feature/&commat-branch');
+    expect(res.text).toContain('Literal &commat without semicolon');
+    expect(res.text).toContain('&\u200bcommat;owner');
+    expect(res.text).not.toMatch(/&(?:#0*64|#x0*40|commat;)/i);
+  });
+
+  it('bounds long failing check URLs and heavily neutralized check names and diagnostics within blueprint context item limits', () => {
+    const longUrl = `https://github.com/org/repo/actions/runs/${'1'.repeat(1_500)}`;
+    const moderateUrl = `https://github.com/org/repo/actions/runs/${'2'.repeat(420)}`;
+    const heavyName = '@'.repeat(300);
+
+    const fixRes = renderGitHubInstruction({
+      pass: 'fix_piece',
+      issueNumber: 42,
+      baseBranch: 'main',
+      keepDraft: true,
+      visualEvidence: false,
+      reviewPath: 'docs/plans/issue-42/reviews/piece-stream-rows-round-1.md',
+      round: 1,
+      piece,
+      planContext,
+      findings: [],
+      failingChecks: [
+        { name: 'long-url-check', url: longUrl },
+        { name: heavyName, url: moderateUrl },
+      ],
+    });
+    expect(fixRes.ok).toBe(true);
+    if (!fixRes.ok) return;
+    expect(fixRes.text).toContain('`long-url-check`');
+    expect(fixRes.text).not.toContain(longUrl);
+    expect(fixRes.text).not.toContain(moderateUrl);
+    const fixBody = fixRes.text.slice('@copilot '.length);
+    expect(fixBody).not.toMatch(/@(?!\u200b)/);
+
+    const diagRes = renderGitHubInstruction({
+      pass: 'planner_fix',
+      issueNumber: 42,
+      baseBranch: 'main',
+      keepDraft: true,
+      visualEvidence: false,
+      problem: 'PLAN_SCHEMA_INVALID',
+      diagnostics: [
+        { code: 'PLAN_SCHEMA_INVALID', path: '@'.repeat(300), message: '@'.repeat(240) },
+        { code: 'PLAN_SCHEMA_INVALID', path: '`'.repeat(300), message: '<!--'.repeat(60) },
+      ],
+    });
+    expect(diagRes.ok).toBe(true);
+    if (!diagRes.ok) return;
+    expect(diagRes.text).toContain('…');
+    const diagBody = diagRes.text.slice('@copilot '.length);
+    expect(diagBody).not.toMatch(/@(?!\u200b)/);
+    expect(diagBody).not.toContain('<!--');
   });
 
   it('truncates narrative inputs to fit the byte budget and returns INSTRUCTION_TOO_LARGE when non-truncatable feedback exceeds limit', () => {
