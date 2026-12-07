@@ -871,7 +871,8 @@ function inspectExecutable(full, relative) {
     const executable = !nativeModule && (
       native.format === 'pe'
         ? /\.(?:exe|com)$/i.test(relative)
-        : native.executable
+        : (metadata.mode & 0o111) !== 0
+          && (native.executable || native.format === 'elf' || native.format === 'mach-o')
     );
     return { ...native, executable, relative };
   }
@@ -3066,7 +3067,8 @@ function writeWixResources(options) {
     const sourcePath = normalized(path.resolve(root, ...relative.split('/')));
     lines.push(
       `      <Component Id="${componentId}" Guid="${deterministicUuid('FactoryDesktopResources', relative)}" Directory="${directory}" Win64="yes">`,
-      `        <File Id="${fileId}" Source="${xmlEscape(sourcePath)}" Name="${xmlEscape(path.posix.basename(relative))}"${shortAttribute} KeyPath="yes" />`,
+      `        <File Id="${fileId}" Source="${xmlEscape(sourcePath)}" Name="${xmlEscape(path.posix.basename(relative))}"${shortAttribute} />`,
+      `        <RegistryValue Root="HKCU" Key="Software\\arolariu\\Software Factory\\Components" Name="${hash}" Type="integer" Value="1" KeyPath="yes" />`,
       '      </Component>',
     );
   }

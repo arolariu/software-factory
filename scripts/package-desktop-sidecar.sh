@@ -340,6 +340,22 @@ rm -rf -- \
   "$stage/node_modules/better-sqlite3/src"
 rm -f -- "$stage/node_modules/better-sqlite3/binding.gyp"
 
+find "$stage/node_modules" -type f -exec chmod a-x -- {} +
+node "$manifest_tool" target --target "$target" |
+  node -e '
+    let source = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => { source += chunk; });
+    process.stdin.on("end", () => {
+      const row = JSON.parse(source);
+      process.stdout.write(`${row.copilotExecutables.join("\n")}\n`);
+    });
+  ' > "$scratch/copilot-executables"
+while IFS= read -r copilot_executable; do
+  [[ -n $copilot_executable ]] || continue
+  chmod a+x -- "$stage/node_modules/$copilot_package/$copilot_executable"
+done < "$scratch/copilot-executables"
+
 prebuilds="$stage/node_modules/better-sqlite3/prebuilds"
 [[ -d $prebuilds ]] || fail 'better-sqlite3 prebuilds were not installed'
 find "$prebuilds" -type f ! -name "$sqlite_prebuild" -delete

@@ -667,6 +667,11 @@ grep -Fq 'copilot-sdk-*; do' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not prune non-target Copilot SDK optional packages'
 grep -Fq 'better-sqlite3/deps' scripts/package-desktop-sidecar.sh ||
   fail 'packager retains better-sqlite3 build-only scripts and sources'
+grep -Fq 'chmod a-x -- {} +' scripts/package-desktop-sidecar.sh ||
+  fail 'packager retains executable bits from dependency CLI scripts'
+grep -Fq 'chmod a+x -- "$stage/node_modules/$copilot_package/' \
+  scripts/package-desktop-sidecar.sh ||
+  fail 'packager does not restore pinned Copilot executable bits'
 grep -Fq 'wix-resources' scripts/package-desktop-sidecar.sh ||
   fail 'packager does not replace random Tauri resource IDs'
 grep -Fq -- "-iname '*.md'" scripts/package-desktop-sidecar.sh ||
@@ -1130,6 +1135,30 @@ grep -Fq 'ComponentGroup Id="FactoryDesktopResources"' \
 if grep -Fq 'Source="../../target/' "$scratch/resources-a.wxs"; then
   fail 'generated WiX sources depend on Candle working directory'
 fi
+node --input-type=module - \
+  "$scratch/resources-a.wxs" \
+  src-tauri/app/windows/msi-per-user.wxs <<'NODE'
+import { readFileSync } from 'node:fs';
+
+for (const file of process.argv.slice(2)) {
+  const source = readFileSync(file, 'utf8');
+  const components = [...source.matchAll(
+    /<Component\b[^>]*>([\s\S]*?)<\/Component>/g,
+  )];
+  const invalid = components.filter((component) => (
+    component[1].includes('<File ')
+    && (
+      /<File\b[^>]*KeyPath="yes"/.test(component[1])
+      || !/<RegistryValue\b[^>]*Root="HKCU"[^>]*KeyPath="yes"/.test(component[1])
+    )
+  ));
+  if (invalid.length) {
+    throw new Error(
+      `${file} contains ${invalid.length} per-user file component(s) without HKCU key paths`,
+    );
+  }
+}
+NODE
 
 case_dir="$scratch/cases"
 mkdir -- "$case_dir"
