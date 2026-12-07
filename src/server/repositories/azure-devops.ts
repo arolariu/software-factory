@@ -163,7 +163,7 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
         op: 'replace', path: '/fields/System.Title', value: neutralizeGitHubText(changes.title.trim()),
       });
       if (changes.body !== undefined) operations.push({
-        op: 'replace', path: '/fields/System.Description', value: safeHtml(changes.body),
+        op: 'add', path: '/fields/System.Description', value: safeHtml(changes.body),
       });
       if (changes.labels !== undefined || changes.assignees !== undefined) {
         throw new ApiFailure('CAPABILITY_UNAVAILABLE');

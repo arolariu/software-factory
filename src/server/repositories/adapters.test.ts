@@ -160,7 +160,12 @@ it('rejects stale GitHub revisions and unknown labels before PATCH', async () =>
 
 it('updates Azure DevOps through a native revision-tested JSON patch and escapes outbound description HTML', async () => {
   const { client, fetcher } = adapter([
-    Response.json({ ...workItem, fields: { ...workItem.fields, 'System.State': 'Started' } }),
+    Response.json({
+      ...workItem,
+      fields: Object.fromEntries(Object.entries({
+        ...workItem.fields, 'System.State': 'Started',
+      }).filter(([name]) => name !== 'System.Description')),
+    }),
     Response.json({ value: [{ name: 'Started', category: 'InProgress' }] }),
     Response.json({
       ...workItem, rev: 10,
@@ -178,7 +183,7 @@ it('updates Azure DevOps through a native revision-tested JSON patch and escapes
     { op: 'test', path: '/rev', value: 9 },
     { op: 'replace', path: '/fields/System.Title', value: 'New @\u200balice' },
     {
-      op: 'replace', path: '/fields/System.Description',
+      op: 'add', path: '/fields/System.Description',
       value: '&lt;b&gt;Details&lt;/b&gt; @\u200balice',
     },
   ]);
