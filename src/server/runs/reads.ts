@@ -4,7 +4,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RequestKind, RunStore } from '../persistence/run-store.js';
-import { pieceOfActiveRun } from './capabilities.js';
+import { pieceOfActiveRun, type RunCapabilities } from './capabilities.js';
 import { buildControlRoomRun, resolveTimeRange, runPendingItems, summarizeControlRoom, type RunMaterial } from './control-room.js';
 import { documentPaths, documentUrl } from './github-managed/documents.js';
 import { pieceNotes } from './github-managed/pieces.js';
@@ -122,7 +122,7 @@ function issueOf(run: RunRecord, piece: PieceRecord | undefined) {
 }
 
 export function createRunReads(deps: {
-  store: RunStore; effects: RunEffects;
+  store: RunStore; effects: RunEffects; capabilities: Pick<RunCapabilities, 'offered'>;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
   connections?(requester: Requester): ApiDto<'connections'>;
   cursorKey: Uint8Array; now?: () => number;
@@ -219,6 +219,15 @@ export function createRunReads(deps: {
       const latest = revisions.at(-1);
       const previous = revisions.at(-2);
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
+      const actions = runActions({
+        run, revisions, pieces,
+        resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
+        additionalPassActive: additionalPasses.some(({ state }) => state === 'requested' || state === 'running'),
+        mergeActive,
+      });
+      if (actions.additionalPass.available && !deps.capabilities.offered(requester, run.connectionId, run.workMode)) {
+        actions.additionalPass = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' };
+      }
       return {
         run: row(run, pieces, sessions),
         conflictStage: (() => {
@@ -271,12 +280,7 @@ export function createRunReads(deps: {
           aiCredits: usage?.aiCredits ?? null, premiumRequests: usage?.premiumRequests ?? null, source,
         })),
         costTotals: totalUsage(costs),
-        actions: runActions({
-          run, revisions, pieces,
-          resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
-          additionalPassActive: additionalPasses.some(({ state }) => state === 'requested' || state === 'running'),
-          mergeActive,
-        }),
+        actions,
         activity: store.activity(runId, activityLimit)
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),

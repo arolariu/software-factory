@@ -52,7 +52,7 @@ export function createRunCommands(deps: {
     return receipt && { operationId: receipt.operationId };
   }
 
-  function checkPass(run: RunRecord, input: AdditionalPassAction) {
+  function checkPass(requester: Requester, run: RunRecord, input: AdditionalPassAction) {
     if (typeof input.prompt !== 'string' || !input.prompt.trim() || Array.from(input.prompt).length > 4000 ||
       input.prompt.includes('\0') || typeof input.expectedHeadSha !== 'string' || !input.expectedHeadSha ||
       Array.from(input.expectedHeadSha).length > 200 || input.expectedHeadSha.includes('\0') ||
@@ -66,6 +66,7 @@ export function createRunCommands(deps: {
       mergeActive,
     });
     ensure(actions.additionalPass);
+    if (!capabilities.offered(requester, run.connectionId, run.workMode)) throw new ApiFailure('ACTION_UNAVAILABLE');
     if (run.pull?.headSha !== input.expectedHeadSha) throw new ApiFailure('PULL_HEAD_CHANGED');
   }
 
@@ -188,13 +189,13 @@ export function createRunCommands(deps: {
         const receipt = passReceipt(requester, runId, input);
         if (receipt) return { receipt };
         const run = owned(requester, runId);
-        checkPass(run, input);
+        checkPass(requester, run, input);
         return { run };
       });
     },
     admitAdditionalPass(requester: Requester, runId: string, input: AdditionalPassAction, pullNumber: number) {
       return command(requester, runId, 'action', input, (run) => {
-        checkPass(run, input);
+        checkPass(requester, run, input);
         if (run.pull?.number !== pullNumber) throw new ApiFailure('ACTION_UNAVAILABLE');
         store.addAdditionalPass({
           runId, requestId: input.requestId, prompt: input.prompt, pullNumber, expectedHeadSha: input.expectedHeadSha,

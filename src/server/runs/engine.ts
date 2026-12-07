@@ -79,7 +79,8 @@ export function createRunEngine(deps: {
   runNext(signal?: AbortSignal): Promise<void>;
   refreshRun(runId: string, signal?: AbortSignal): Promise<void>;
   mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal): Promise<MergeRunResult>;
-  serializeCommand<T>(work: () => Promise<T>): Promise<T>;
+  admitCommand<P, R, T>(runId: string, prepare: () => P, read: (prepared: P) => Promise<R>,
+    admit: (prepared: P, result: R, stale: boolean) => T): Promise<T>;
   mergeActive(runId: string): boolean;
   recoverInterrupted(): void;
 } {
@@ -100,6 +101,8 @@ export function createRunEngine(deps: {
   };
   let running: Promise<void> | undefined;
   const activeMerges = new Map<string, number>();
+  const runCommands = new Map<string, Promise<void>>();
+  const commandReads = new Map<string, { stale: boolean }>();
 
   const context = (run: RunRecord, ports: RunPorts, signal: AbortSignal | undefined): PhaseContext =>
     ({ run, ports, store, effects: runner, workMode: workModes(run.workMode), now, newId, signal });
@@ -390,6 +393,8 @@ export function createRunEngine(deps: {
   }
 
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
+    const read = commandReads.get(due.id);
+    if (read) read.stale = true;
     if (expireConflict(due.id)) return;
     schedule(due.id, now() + cadence(due));
     try {
@@ -424,6 +429,15 @@ export function createRunEngine(deps: {
     running = task.catch(() => {}).finally(() => { running = undefined; });
     await task;
     return outcome;
+  }
+
+  function serializeRun<T>(runId: string, work: () => Promise<T>): Promise<T> {
+    const previous = runCommands.get(runId) ?? Promise.resolve();
+    const task = previous.then(work);
+    const tail = task.then(() => {}, () => {});
+    runCommands.set(runId, tail);
+    void tail.then(() => { if (runCommands.get(runId) === tail) runCommands.delete(runId); });
+    return task;
   }
 
   function finishMerged(runId: string, requesterId: string, requestId: string, signed: string): MergeRunResult {
@@ -601,13 +615,28 @@ export function createRunEngine(deps: {
     },
     mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
       activeMerges.set(runId, (activeMerges.get(runId) ?? 0) + 1);
-      return serialize(() => executeMerge(requesterId, runId, input, signal)).finally(() => {
+      return serializeRun(runId, () => serialize(() => executeMerge(requesterId, runId, input, signal))).finally(() => {
         const remaining = (activeMerges.get(runId) as number) - 1;
         if (remaining === 0) activeMerges.delete(runId);
         else activeMerges.set(runId, remaining);
       });
     },
-    serializeCommand: serialize,
+    admitCommand(runId, prepare, read, admit) {
+      return serializeRun(runId, async () => {
+        const guard = { stale: false };
+        const prepared = await serialize(async () => {
+          const value = prepare();
+          commandReads.set(runId, guard);
+          return value;
+        });
+        try {
+          const result = await read(prepared);
+          return await serialize(async () => admit(prepared, result, guard.stale));
+        } finally {
+          commandReads.delete(runId);
+        }
+      });
+    },
     mergeActive: (runId) => activeMerges.has(runId),
     recoverInterrupted() {
       effects.recoverInterrupted();

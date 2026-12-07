@@ -259,17 +259,28 @@ export function createRuns(deps: {
     async act(requester, runId, input) {
       if (input.action !== 'additional_pass') return commands.act(requester, runId, input);
       if (!('prompt' in input) || !('expectedHeadSha' in input)) throw new ApiFailure('INVALID_REQUEST');
-      return engine.serializeCommand(async () => {
-        const prepared = commands.prepareAdditionalPass(requester, runId, input);
-        if (prepared.receipt) return prepared.receipt;
-        const run = prepared.run;
-        if (!run?.pull) throw new ApiFailure('ACTION_UNAVAILABLE');
-        const github = await openForLivePull(run);
-        const pull = await github.pull(run.pull.number);
-        if (!pull || pull.state !== 'open' || pull.merged) throw new ApiFailure('ACTION_UNAVAILABLE');
-        if (pull.headSha !== input.expectedHeadSha) throw new ApiFailure('PULL_HEAD_CHANGED');
-        return commands.admitAdditionalPass(requester, runId, input, pull.number);
-      });
+      const initial = commands.prepareAdditionalPass(requester, runId, input);
+      if (initial.receipt) return initial.receipt;
+      if (engine.mergeActive(runId)) throw new ApiFailure('ACTION_UNAVAILABLE');
+      return engine.admitCommand(
+        runId,
+        () => commands.prepareAdditionalPass(requester, runId, input),
+        async (prepared) => {
+          if (prepared.receipt) return null;
+          const run = prepared.run;
+          if (!run?.pull) throw new ApiFailure('ACTION_UNAVAILABLE');
+          const github = await openForLivePull(run);
+          const pull = await github.pull(run.pull.number);
+          if (!pull || pull.state !== 'open' || pull.merged) throw new ApiFailure('ACTION_UNAVAILABLE');
+          if (pull.headSha !== input.expectedHeadSha) throw new ApiFailure('PULL_HEAD_CHANGED');
+          return pull.number;
+        },
+        (prepared, pullNumber, stale) => {
+          if (prepared.receipt) return prepared.receipt;
+          if (stale || pullNumber === null) throw new ApiFailure('ACTION_UNAVAILABLE');
+          return commands.admitAdditionalPass(requester, runId, input, pullNumber);
+        },
+      );
     },
     stop: commands.stop,
     defaults: (requester) => store.runDefaults(requester.id) ?? noDefaults,
