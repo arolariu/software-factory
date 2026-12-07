@@ -726,6 +726,18 @@ if [[ $target == x86_64-pc-windows-msvc ]]; then
 fi
 node "$runtime_tool" validate-icons --app src-tauri/app
 node "$runtime_tool" validate-targets
+node "$runtime_tool" target --target "$target" |
+  node -e '
+    let source = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => { source += chunk; });
+    process.stdin.on("end", () => {
+      const row = JSON.parse(source);
+      if (!Array.isArray(row.copilotExecutables) || !row.copilotExecutables.length) {
+        throw new Error("selected desktop target omits Copilot executable paths");
+      }
+    });
+  '
 [[ -s src-tauri/app/windows/LICENSE-tauri-bundler-MIT.md ]] ||
   fail 'derived WiX template license notice is missing'
 

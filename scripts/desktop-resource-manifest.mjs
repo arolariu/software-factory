@@ -2917,7 +2917,7 @@ function validateIcons(options) {
 function selectTarget(options) {
   assertOnlyOptions(options, new Set(['target', 'targets']), ['target']);
   const { row, definition } = getDefinition(options);
-  process.stdout.write(canonicalJson({ ...row, ...definition, copilotExecutables: undefined }));
+  process.stdout.write(canonicalJson({ ...row, ...definition }));
 }
 
 function assertMsiMode(mode) {
