@@ -1248,11 +1248,12 @@ it('blocks merge on a newly added frontend label and automatically rechecks corr
   clock.now += 1;
   await engine.runNext();
   expect(store.run(run.id)?.attentionCode).toBe('VISUAL_EVIDENCE_INVALID');
-  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + pollMs.parked);
+  // Automatic 1-shot @copilot regression fix starts on the first recovery tick and polls at active cadence.
+  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + pollMs.active);
 
   pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
     '![After: new view](https://example.test/new.png)';
-  clock.now += pollMs.parked;
+  clock.now += pollMs.active;
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
 });
@@ -2369,4 +2370,158 @@ it('handles visual evidence holds during work, recovery edge cases, and post-rea
     expect(store.run(gh.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
     expect(pull.merged).toBe(false);
   }
+});
+
+it('automatically triggers one bounded @copilot visual-evidence pass, handles failure/waiting/recheck, and supports manual retry', async () => {
+  const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber, taskId: initialTask } = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(gh.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Frontend work must include a "## Before and after" section.',
+  });
+
+  // 0. While an existing Copilot task is still running on the PR, mention() waits cleanly at active cadence.
+  const visualComments = () => ports.state.comments.filter((c) => c.body.includes(`mention:visual-evidence:${pullNumber}:`));
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(0);
+  expect(store.run(gh.id)?.nextPollAt).toBe(clock.now + pollMs.active);
+
+  // 1. Once the PR is idle, first tick posts one automatic @copilot mention and schedules at active cadence.
+  ports.copilot.task(initialTask, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(1);
+  expect(visualComments()[0]!.body).toContain('@copilot ');
+  expect(store.activeSession(gh.id, 'resolver', null)?.pendingTurnId).toBe(`mention:visual-evidence:${pullNumber}:1`);
+  expect(store.run(gh.id)?.nextPollAt).toBe(clock.now + pollMs.active);
+
+  // 2. While Copilot task runs, engine follows it without posting another comment.
+  clock.now += 1_000;
+  const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(1);
+  expect(store.activeSession(gh.id, 'resolver', null)?.sessionId).toBe(taskId);
+
+  // 3. When Copilot finishes without updating the PR body, session retires and stays parked with no second auto-mention.
+  ports.copilot.task(taskId, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  expect(store.run(gh.id)?.attentionNote).toContain('Copilot finished without valid before/after screenshots');
+  // Another tick does NOT post a second automatic mention and uses parked cadence.
+  clock.now += pollMs.parked;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(1);
+
+  // 4. Manual retry reserves :2; if Copilot enters waiting_for_user, session retires with waiting note.
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:2`,
+  });
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(2);
+  clock.now += 1_000;
+  const task2 = ports.copilot.newTask(pullNumber, 'waiting_for_user');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)?.attentionNote).toContain('waiting for input');
+
+  // 5. Manual retry :3 fails on provider task failure -> retires with failure note.
+  ports.copilot.task(task2, 'completed');
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:3`,
+  });
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(3);
+  clock.now += 1_000;
+  ports.copilot.newTask(pullNumber, 'failed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)?.attentionNote).toContain('Copilot failed');
+
+  // 6. Manual retry :4 waits while another PR session runs, then posts, tracks progress/cost, and resumes on completion.
+  const otherTask = ports.copilot.newTask(pullNumber, 'in_progress');
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:4`,
+  });
+  await engine.refreshRun(gh.id);
+  // Must keep the reserved :4 session alive while another task is running (finding #1).
+  expect(visualComments()).toHaveLength(3);
+  expect(store.activeSession(gh.id, 'resolver', null)?.pendingTurnId).toBe(`mention:visual-evidence:${pullNumber}:4`);
+
+  ports.copilot.task(otherTask, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(4);
+  const s4Id = store.activeSession(gh.id, 'resolver', null)!.id;
+  clock.now += 1_000;
+  const task4 = ports.copilot.newTask(pullNumber, 'in_progress');
+  ports.state.tasks.find((t) => t.id === task4)!.usage = { aiCredits: 2.5, premiumRequests: null };
+  // Updating PR body while Copilot is still in_progress must NOT prematurely retire or transition (finding #3).
+  pull.body = '## Before and after\n![Before: old button](https://example.test/old.png)\n![After: new button](https://example.test/new.png)';
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)?.id).toBe(s4Id);
+  expect(store.run(gh.id)?.state).toBe('needs_attention');
+
+  // Once Copilot finishes, progressOf captures sessionId/usage, retires the session, and resumes to working.
+  ports.copilot.task(task4, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.sessions(gh.id).find((s) => s.id === s4Id)).toMatchObject({
+    sessionId: task4, providerState: 'completed', usage: { aiCredits: 2.5, premiumRequests: null },
+  });
+  expect(store.run(gh.id)).toMatchObject({ state: 'working', attentionCode: null });
+
+  // 7. Refused createComment on automatic pass retires cleanly and parks with a note;
+  //    rate-limited createComment preserves Retry-After (finding #4);
+  //    uncertain createComment does NOT invoke progressOf (finding #2);
+  //    externally merged PR retires any active visual session (finding #5).
+  store.transition(gh.id, ['working'], 'completed');
+  const ghRefused = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber: pr2, taskId: t2 } = ports.copilot.openPull({ closes: 42, files: { 'src/web/App.svelte': '<main/>' } });
+  ports.copilot.task(t2, 'completed');
+  const pull2 = ports.state.pulls.find((item) => item.number === pr2)!;
+  store.setPull(ghRefused.id, { number: pr2, url: pull2.url, headSha: pull2.headSha });
+  store.transition(ghRefused.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  ports.fault('github.createComment', 'rate_limit');
+  await engine.refreshRun(ghRefused.id);
+  // Preserves fake-ports' 5s Retry-After instead of overwriting with pollMs.active (30s).
+  expect(store.run(ghRefused.id)?.nextPollAt).toBe(clock.now + 5_000);
+
+  ports.fault('github.createComment', 'refuse', 'INVALID_REQUEST');
+  await engine.refreshRun(ghRefused.id);
+  expect(store.activeSession(ghRefused.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(ghRefused.id)?.attentionNote).toContain('Could not request Copilot');
+
+  // Uncertain effect within reconcileDelayMs keeps session pending without calling progressOf.
+  const uncertainSession = store.addSession({
+    runId: ghRefused.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull2.headSha, pendingTurnId: `mention:visual-evidence:${pr2}:2`,
+  });
+  ports.fault('github.createComment', 'lose');
+  await engine.refreshRun(ghRefused.id);
+  const tasksSpy = vi.spyOn(ports.tasks, 'tasksSince');
+  clock.now += 1_000;
+  await engine.refreshRun(ghRefused.id);
+  expect(tasksSpy).not.toHaveBeenCalled();
+  expect(store.activeSession(ghRefused.id, 'resolver', null)?.id).toBe(uncertainSession.id);
+
+  // Externally merging the PR retires the active visual session cleanly instead of leaving it active forever.
+  Object.assign(pull2, { state: 'closed', merged: true });
+  await engine.refreshRun(ghRefused.id);
+  expect(store.activeSession(ghRefused.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(ghRefused.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
 });

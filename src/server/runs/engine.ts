@@ -10,13 +10,15 @@ import { githubConflicts } from './github-managed/conflicts.js';
 import { holdVisualEvidence, visualEvidenceAttention, visualEvidenceProblem } from './pull-checks.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
+import { mention, retire } from './github-managed/mentions.js';
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
+import { visualEvidenceMention } from './instructions.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
 import { planning } from './phases/planning.js';
 import { reviewing } from './phases/reviewing.js';
-import { deriveWorkingState, isTerminal } from './states.js';
+import { deriveWorkingState, isTerminal, isVisualEvidenceSession, visualEvidenceSubjectPrefix } from './states.js';
 import {
   RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type EffectRecord, type MergeMethod,
   type PullInfo, type RunAccess, type RunPorts, type RunRecord, type RunState, type SessionRecord, type WorkMode,
@@ -24,7 +26,7 @@ import {
 import { createWorkMode } from './work-modes.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { captureCost, costObservationMarker } from './costs.js';
-import { costTaskTakenUp } from './github-managed/copilot-sessions.js';
+import { costTaskTakenUp, progressOf, runningSession } from './github-managed/copilot-sessions.js';
 import { pickUsage } from './usage.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
@@ -270,15 +272,92 @@ export function createRunEngine(deps: {
     const { run, store, ports: { github } } = ctx;
     if (run.workMode === 'github_managed') {
       if (!run.pull) return;
+      const resolver = store.activeSession(run.id, 'resolver', null);
+      const activeVisual = resolver && isVisualEvidenceSession(resolver) ? resolver : undefined;
       const pull = await github.pull(run.pull.number);
-      if (!pull || pull.state !== 'open') return void await phases.githubWatch(ctx);
+      if (!pull || pull.state !== 'open') {
+        if (activeVisual) retire(ctx, activeVisual);
+        return void await phases.githubWatch(ctx);
+      }
+      const resumeVerified = () => {
+        store.atomic(() => {
+          if (activeVisual) retire(ctx, activeVisual);
+          store.resetConflictStage(run.id, pull.headSha, true);
+          store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+          store.addActivity(run.id, 'note', 'Visual evidence rechecked');
+        });
+      };
+      const postVisualFix = async (subject: string, problem: string) => {
+        const posted = await mention(ctx, pull, {
+          role: 'resolver', pieceId: null, subject,
+          body: visualEvidenceMention({ pullNumber: pull.number, problem }),
+        });
+        if (posted.status === 'sent') {
+          store.addActivity(run.id, 'note', 'Requested Copilot to add before/after visual evidence');
+          schedule(run.id, now() + pollMs.active);
+        } else if (posted.status === 'pending') {
+          // Preserve Retry-After scheduling when rate-limited (state stays 'reserved').
+          if (effects.find(run.id, 'post_comment', subject)?.state !== 'reserved') schedule(run.id, now() + pollMs.active);
+        } else {
+          store.addActivity(run.id, 'note', posted.note);
+          holdVisualEvidence(ctx, `${problem} Could not request Copilot automatically. Update the pull request or retry with Copilot.`);
+        }
+      };
+      if (activeVisual) {
+        const subject = activeVisual.pendingTurnId as string;
+        if (ctx.effects.confirmedAt(ctx, 'post_comment', subject) !== null) {
+          const progress = await progressOf(ctx, activeVisual, pull);
+          if (progress.kind === 'working' || progress.kind === 'waiting') {
+            schedule(run.id, now() + pollMs.active);
+            return;
+          }
+          const problem = await visualEvidenceProblem(ctx, pull);
+          if (problem === null) {
+            resumeVerified();
+            return;
+          }
+          retire(ctx, activeVisual);
+          if (progress.kind === 'agent_waiting') {
+            holdVisualEvidence(ctx, 'Copilot is waiting for input while adding before/after screenshots. Continue on GitHub, then recheck or retry.');
+            return;
+          }
+          if (progress.kind === 'failed') {
+            holdVisualEvidence(ctx, `${problem} Copilot failed to add visual evidence. Update the pull request or retry with Copilot.`);
+            return;
+          }
+          holdVisualEvidence(ctx, `${problem} Copilot finished without valid before/after screenshots. Update the pull request or retry with Copilot.`);
+          return;
+        }
+        // Unconfirmed reserved visual-evidence retry: check if screenshots already appeared, or wait if another PR session is running.
+        const problem = await visualEvidenceProblem(ctx, pull);
+        if (problem === null) {
+          resumeVerified();
+          return;
+        }
+        if (!ctx.effects.attempted(ctx, 'post_comment', subject) && (await runningSession(ctx, pull)) !== null) {
+          schedule(run.id, now() + pollMs.active);
+          return;
+        }
+        await postVisualFix(subject, problem);
+        return;
+      }
       const problem = await visualEvidenceProblem(ctx, pull);
-      if (problem !== null) return holdVisualEvidence(ctx, problem);
-      store.atomic(() => {
-        store.resetConflictStage(run.id, pull.headSha, true);
-        store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
-        store.addActivity(run.id, 'note', 'Visual evidence rechecked');
-      });
+      if (problem === null) {
+        resumeVerified();
+        return;
+      }
+      const prefix = visualEvidenceSubjectPrefix(pull.number);
+      const firstSubject = `${prefix}1`;
+      const firstEffect = effects.find(run.id, 'post_comment', firstSubject);
+      if (effects.countByPrefix(run.id, 'post_comment', prefix) === 0 || firstEffect?.state === 'reserved') {
+        if ((await runningSession(ctx, pull)) !== null) {
+          schedule(run.id, now() + pollMs.active);
+          return;
+        }
+        await postVisualFix(firstSubject, problem);
+        return;
+      }
+      holdVisualEvidence(ctx, problem);
       return;
     }
     for (const piece of store.pieces(run.id).filter((item) => item.prNumber !== null &&

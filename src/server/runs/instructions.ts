@@ -499,6 +499,21 @@ export function fixMention(input: {
   );
 }
 
+export function visualEvidenceMention(input: { pullNumber: number; problem: string }): string {
+  const { pullNumber, problem } = input;
+  return mention(
+    `Add before and after visual evidence to pull request #${pullNumber}.`,
+    `Validation finding: ${inert(oneLine(problem))}`,
+    [
+      'Rules:',
+      '- Capture real screenshots of the affected UI in both the prior (before) state and the implemented (after) state using the same viewport and interaction state.',
+      '- Attach the real images and update the pull request description to include a `## Before and after` section with at least one labeled Before screenshot and one labeled After screenshot, each with descriptive alt text or a short caption.',
+      '- Replace any `BEFORE_SCREENSHOT_URL` or `AFTER_SCREENSHOT_URL` placeholders with the attached image URLs.',
+      '- Do not make unrelated code changes or open a separate pull request.',
+    ].join('\n'),
+  );
+}
+
 export function planProblemNote(problem: PlanDocumentProblem): string {
   return planProblemNotes[problem];
 }

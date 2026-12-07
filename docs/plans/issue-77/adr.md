@@ -183,6 +183,7 @@ factory-managed readiness flow.
 ## Amendments
 
 - **2026-12-06:** Softened decisions 5 and 6 so `POST /api/connections/:id/issues` and `POST /api/connections/:id/issues/draft` never block the owner with `422 VISUAL_EVIDENCE_INVALID`. AI drafting encourages `## Before and after` as an optional bonus for frontend items, and `createIssue` automatically appends a valid `## Before and after` capture template on publish for frontend work items that lack the section (when within GitHub's 65,536-character body limit). Decision 7 (PR completion-mode screenshot enforcement for agents) remains unchanged.
+- **2026-12-07:** Added a bounded 1-shot automatic `@copilot` regression fixer in `recoverVisual()` for open GitHub-managed pull requests held on `VISUAL_EVIDENCE_INVALID` (reusing `run_effects` and `run_sessions` with `mention:visual-evidence:<pr>:<attempt>`, zero DB migration), registered `"Visual evidence needed"` status and pending item across the portal, and added an explicit `retry_visual_evidence` owner action (**Retry with Copilot**) alongside **Recheck** if the automated pass cannot produce valid screenshots.
 
 ## Follow-ups
 
