@@ -35,10 +35,12 @@ export const InstanceSettings = Type.Object({
   version, repositoryEnabled: Type.Boolean(), githubClientId: Type.String(),
   copilotEnabled: Type.Optional(Type.Literal(true)),
   teamRuns: teamRunsMode,
+  visualEvidenceEnabled: Type.Boolean(),
 }, { additionalProperties: false });
 export type InstanceSettings = Static<typeof InstanceSettings>;
 export const UpdateInstanceSettings = Type.Object({
   version, repositoryEnabled: Type.Boolean(),
   teamRuns: Type.Optional(teamRunsMode),
+  visualEvidenceEnabled: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type UpdateInstanceSettings = Static<typeof UpdateInstanceSettings>;
