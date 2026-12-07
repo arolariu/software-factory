@@ -7,7 +7,7 @@ import {
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { isGitHubName } from '../identity/github-hosts.js';
-import { createGitHubRest } from '../runs/github/rest.js';
+import { createGitHubRest, type ContentMediaType } from '../runs/github/rest.js';
 import { validateAttachmentImage } from './attachment-image-validation.js';
 import { ATTACHMENT_BRANCH_CREATE_PHASE, ATTACHMENT_BRANCH_READY, ATTACHMENT_CANDIDATE_IMAGE, ATTACHMENT_REJECTED_IMAGE,
   AttachmentRequestIdReuseError, type AttachmentEffect, type AttachmentEffectStore,
@@ -48,6 +48,10 @@ const object = (value: unknown): Record<string, unknown> =>
 const gitBlob = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const pathEncode = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+const responseLimit = (size: number) => {
+  const encoded = Math.ceil(Math.min(Math.max(size, 1), ATTACHMENT_MAX_BYTES) / 3) * 4;
+  return encoded + Math.ceil(encoded / 60) * 2 + 65536;
+};
 
 class ProviderFailure extends Error {
   readonly status: number;
@@ -109,7 +113,7 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
   }
 
   function client(connection: RepositoryAccess, token: string, requester: Requester, connectionId: string,
-    responseLimit?: number) {
+    maxContentBytes: number, maxResponseBytes?: number) {
     const { host, scope, name } = connection.target;
     const origin = host === 'github.com' ? 'https://api.github.com' : `https://api.${host}`;
     const base = `/repos/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
@@ -125,9 +129,11 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
         }
       }
       const response = await fetcher(url, init);
-      if (responseLimit === undefined) return response;
+      const limit = maxResponseBytes ?? (init?.method === 'GET' &&
+        new URL(String(url)).pathname.startsWith(`${base}/contents/`) ? maxContentBytes : undefined);
+      if (limit === undefined) return response;
       const length = response.headers.get('content-length');
-      if (length !== null && (!/^\d+$/.test(length) || Number(length) > responseLimit)) {
+      if (length !== null && (!/^\d+$/.test(length) || Number(length) > limit)) {
         await response.body?.cancel();
         throw new Error('GitHub response too large');
       }
@@ -140,7 +146,7 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
           const { done, value } = await reader.read();
           if (done) break;
           total += value.byteLength;
-          if (total > responseLimit) {
+          if (total > limit) {
             await reader.cancel();
             throw new Error('GitHub response too large');
           }
@@ -152,12 +158,13 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
       return new Response(Buffer.concat(chunks, total), { status: response.status, headers: response.headers });
     };
     const rest = createGitHubRest({ token, fetcher: guardedFetcher, origin });
-    async function request(path: string, method = 'GET', body?: unknown): Promise<unknown> {
+    async function request(path: string, method = 'GET', body?: unknown, accept?: ContentMediaType): Promise<unknown> {
       if (method !== 'GET' && method !== 'POST' && method !== 'PUT') throw new Error('Unsupported method');
       let response;
       try {
         response = await rest.request<unknown>(method, `${base}${path}`, {
           ...(body === undefined ? {} : { body }),
+          ...(accept === undefined ? {} : { accept }),
           acceptedStatuses: [400, 401, 403, 404, 409, 422],
         });
       } catch (error) {
@@ -189,7 +196,8 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
     }
     async function pathBlob(effect: AttachmentEffect, commit: string): Promise<string | null> {
       try {
-        const data = object(await request(`/contents/${pathEncode(effect.repositoryPath)}?ref=${commit}`));
+        const data = object(await request(`/contents/${pathEncode(effect.repositoryPath)}?ref=${commit}`,
+          'GET', undefined, 'application/vnd.github.object+json'));
         if (data['type'] !== 'file') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
         if (!sha(data['sha'])) throw new Error('Invalid GitHub content');
         return data['sha'];
@@ -239,7 +247,7 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
     requester: Requester, connectionId: string): Promise<AttachmentEffect> {
     const rejectedImage = effect.state === 'failed' && effect.evidence?.providerRef === ATTACHMENT_REJECTED_IMAGE;
     if (effect.state !== 'uncertain' && effect.state !== 'in_flight' && !rejectedImage) return effect;
-    const api = client(connection, token, requester, connectionId);
+    const api = client(connection, token, requester, connectionId, responseLimit(effect.sizeBytes));
     try {
       await api.verifyRepository();
       if (effect.evidence?.providerRef === ATTACHMENT_CANDIDATE_IMAGE) {
@@ -301,7 +309,7 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
         if (effect.state !== 'reserved') throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
       }
       if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
-      const api = client(connection, token, requester, connectionId);
+      const api = client(connection, token, requester, connectionId, responseLimit(effect.sizeBytes));
       let head: string | null;
       let defaultHead: string | null = null;
       try {
@@ -438,7 +446,8 @@ export function createAttachmentGitHubService({ store, resolve, fetcher = fetch 
         !Number.isSafeInteger(effect.sizeBytes) || effect.sizeBytes < 1 || effect.sizeBytes > ATTACHMENT_MAX_BYTES ||
         !/^[a-f0-9]{64}$/.test(effect.contentDigest)) throw new ApiFailure('NOT_FOUND');
       const encodedLength = Math.ceil(effect.sizeBytes / 3) * 4;
-      const api = client(connection, token, requester, connectionId, encodedLength + Math.ceil(encodedLength / 60) * 2 + 65536);
+      const limit = responseLimit(effect.sizeBytes);
+      const api = client(connection, token, requester, connectionId, limit, limit);
       try {
         await api.verifyRepository();
         const pathSha = await api.pathBlob(effect, effect.commitSha);

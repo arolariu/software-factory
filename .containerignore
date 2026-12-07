@@ -21,6 +21,7 @@ src/shared/api/**
 !src/shared/api/capability-schemas.test.ts
 !src/shared/api/schemas.test.ts
 !src/shared/work-item-draft.ts
+!src/shared/attachment-limits.ts
 !src/shared/attachments.ts
 !src/shared/attachments.test.ts
 !src/server/
@@ -158,6 +159,8 @@ src/server/repositories/**
 !src/server/repositories/attachment-github.test.ts
 !src/server/repositories/attachment-image-validation.ts
 !src/server/repositories/attachment-image-validation.test.ts
+!src/server/repositories/attachment-publication.ts
+!src/server/repositories/attachment-publication.test.ts
 !src/server/identity/
 src/server/identity/**
 !src/server/identity/credentials.ts

@@ -40,6 +40,35 @@ describe('publication attachment binding', () => {
     })).not.toThrow();
   });
 
+  it('accepts rendered images inside links', () => {
+    expect(() => validateIssueAttachments({
+      ...input, body: `[![screenshot](${url})](https://example.com/details)`,
+    })).not.toThrow();
+    expect(() => validateIssueAttachments({
+      ...input, body: `![outer ![description](https://example.com/inner.png)](${url})`,
+    })).not.toThrow();
+  });
+
+  it('preserves literal code examples without counting them as images', () => {
+    const examples = [
+      `\`![screenshot](${url})\``,
+      `Before \`${url}\` after`,
+      `- Before \`${url}\` after`,
+      `\`\`\`markdown\n![screenshot](${url})\n<img src="${url}">\n\`\`\``,
+      `    ![screenshot](${url})`,
+    ];
+    for (const example of examples) {
+      expect(() => validateIssueAttachments({
+        ...input, body: example, batchId: undefined, receiptIds: undefined,
+      })).not.toThrow();
+      expect(() => validateIssueAttachments({
+        ...input, body: `${input.body}\n\n${example}`,
+      })).not.toThrow();
+      expect(() => validateIssueAttachments({ ...input, body: example }))
+        .toThrowError(expect.objectContaining({ code: 'INVALID_REQUEST' }));
+    }
+  });
+
   it.each([
     ['missing receipt', { receiptIds: ['missing'] }],
     ['wrong owner', { requester: { id: 'someone-else' } }],
@@ -67,6 +96,27 @@ describe('publication attachment binding', () => {
     ['duplicate reference link', { body: `${input.body} [again][ref]\n\n[ref]: ${url}` }],
     ['duplicate reference image', { body: `${input.body} ![again][ref]\n\n[ref]: ${url}` }],
     ['duplicate raw link', { body: `${input.body} [again](${url})` }],
+    ['image only inside another image description', { body: `![outer ![inner](${url})](https://example.com/outer.png)` }],
+    ['unbound image inside another image description', {
+      body: `![outer ![inner](${url})](https://example.com/outer.png)`, batchId: undefined, receiptIds: undefined,
+    }],
+    ['image in description alongside rendered image', { body: `${input.body} ![outer ![inner](${url})](https://example.com/outer.png)` }],
+    ['duplicate rendered image inside link', { body: `${input.body} [![again](${url})](https://example.com/)` }],
+    ['unbound rendered image inside link', {
+      body: `[![screenshot](${url})](https://example.com/)`, batchId: undefined, receiptIds: undefined,
+    }],
+    ['reserved link around rendered image', { body: `[${input.body}](${url})` }],
+    ['literal code plus unbound rendered image', {
+      body: `\`${url}\` ${input.body}`, batchId: undefined, receiptIds: undefined,
+    }],
+    ['literal code plus duplicate rendered image', { body: `\`${url}\` ${input.body} ${input.body}` }],
+    ['literal code plus unbound raw URL', {
+      body: `\`${url}\` ${url}`, batchId: undefined, receiptIds: undefined,
+    }],
+    ['list code plus escaped unbound URL', {
+      body: `- \`${url}\` ${url.replace('.software-factory', '\\.software-factory')}`,
+      batchId: undefined, receiptIds: undefined,
+    }],
     ['orphan URL with no id', { body: input.body, batchId: undefined, receiptIds: undefined }],
     ['foreign image with no id', { body: input.body.replace(target.host, 'other.example.com'), batchId: undefined, receiptIds: undefined }],
     ['mismatched commit with no id', { body: input.body.replace(sha, 'b'.repeat(40)), batchId: undefined, receiptIds: undefined }],

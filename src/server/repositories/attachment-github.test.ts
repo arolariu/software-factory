@@ -54,7 +54,15 @@ function fixture() {
     if (path === '/git/refs' && method === 'POST') { server.branch = true; return response({ ref: body['ref'] }, 201); }
     if (path.startsWith('/contents/')) {
       const file = decodeURIComponent(path.slice('/contents/'.length));
-      if (method === 'GET') return files.has(file) ? response({ type: 'file', sha: blob(files.get(file)!) }) : response({}, 404);
+      if (method === 'GET') {
+        const bytes = files.get(file);
+        if (!bytes) return response({}, 404);
+        const object = new Headers(init?.headers).get('accept') === 'application/vnd.github.object+json';
+        if (bytes.length > 1024 * 1024 && !object) return response({ message: 'Unsupported media type' }, 403);
+        return response({ type: 'file', name: file.split('/').at(-1), path: file, sha: blob(bytes), size: bytes.length,
+          encoding: bytes.length > 1024 * 1024 ? 'none' : 'base64',
+          content: bytes.length > 1024 * 1024 ? '' : bytes.toString('base64') });
+      }
       server.calls++;
       if (server.mode === 'rejected') return response({}, 403);
       if (server.mode === 'conflict-409') return response({}, 409);
@@ -99,7 +107,114 @@ it('previews only the owned confirmed receipt at its pinned path and commit usin
   ]);
   expect(calls.every(({ init }) => init?.method === 'GET' && init.redirect === 'manual' &&
     new Headers(init.headers).get('authorization') === ['Bearer', 'example'].join(' '))).toBe(true);
+  expect(calls.map(({ init }) => new Headers(init?.headers).get('accept'))).toEqual([
+    'application/vnd.github+json', 'application/vnd.github.object+json', 'application/vnd.github+json',
+  ]);
   expect(requests.some(({ method }) => method === 'PUT')).toBe(true);
+});
+
+function gifOfSize(size: number) {
+  const gif = Buffer.alloc(size);
+  const base = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs=', 'base64');
+  gif.set(base.subarray(0, -1), 0);
+  let offset = base.length - 1;
+  gif.set([0x21, 0xfe], offset);
+  offset += 2;
+  let remaining = gif.length - offset - 2;
+  while (remaining >= 256) { gif[offset++] = 255; offset += 255; remaining -= 256; }
+  if (remaining > 0) { gif[offset++] = remaining - 1; offset += remaining - 1; }
+  gif[offset++] = 0;
+  gif[offset] = 0x3b;
+  return gif;
+}
+
+it('verifies and previews a large image using the pinned content object and exact blob', async () => {
+  const { store, resolve, fetcher } = fixture();
+  const calls: { url: string; init: RequestInit | undefined }[] = [];
+  const service = createAttachmentGitHubService({ store, resolve, fetcher: async (url, init) => {
+    calls.push({ url: String(url), init });
+    return fetcher(url, init);
+  } });
+  const gif = gifOfSize(1024 * 1024 + 257);
+  const result = await service.upload(alice, 'conn', {
+    ...input, mimeType: 'image/gif', contentBase64: gif.toString('base64'),
+  });
+  const effect = store.get(result.id)!;
+  expect(effect).toMatchObject({ state: 'confirmed', commitSha: commit, blobSha: blob(gif) });
+  const pinned = `https://api.github.com/repos/org/repo/contents/${effect.repositoryPath}?ref=${commit}`;
+  const blobUrl = `https://api.github.com/repos/org/repo/git/blobs/${blob(gif)}`;
+  expect(await service.preview(alice, 'conn', result.id)).toEqual({ bytes: gif, mimeType: 'image/gif' });
+  expect(calls.filter(({ url }) => url === pinned)).toHaveLength(2);
+  expect(calls.filter(({ url }) => url === blobUrl)).toHaveLength(2);
+  expect(calls.filter(({ url }) => url.includes('/contents/') && url.includes('?ref='))
+    .every(({ init }) => new Headers(init?.headers).get('accept') === 'application/vnd.github.object+json')).toBe(true);
+  expect(calls.every(({ url, init }) => new URL(url).origin === 'https://api.github.com' &&
+    !url.includes('example') && init?.redirect === 'manual' &&
+    new Headers(init.headers).get('authorization') === ['Bearer', 'example'].join(' '))).toBe(true);
+  expect(JSON.stringify(result)).not.toContain('example');
+});
+
+it.each(['/contents/', '/git/blobs/'] as const)('does not follow a redirect from %s during preview', async (target) => {
+  const { service, store, resolve, fetcher } = fixture();
+  const result = await service.upload(alice, 'conn', input);
+  const urls: string[] = [];
+  const previewService = createAttachmentGitHubService({ store, resolve, fetcher: async (url, init) => {
+    urls.push(String(url));
+    if (String(url).includes(target)) {
+      expect(init?.redirect).toBe('manual');
+      return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/image' } });
+    }
+    return fetcher(url, init);
+  } });
+  await expect(previewService.preview(alice, 'conn', result.id))
+    .rejects.toMatchObject({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
+  expect(urls.every((url) => new URL(url).origin === 'https://api.github.com' && !url.includes('example'))).toBe(true);
+  expect(urls.at(-1)).toContain(target);
+});
+
+it.each(['content-length', 'stream'] as const)('bounds content responses on preview and upload: %s', async (kind) => {
+  const { service, store, resolve, fetcher, server } = fixture();
+  const result = await service.upload(alice, 'conn', input);
+  server.mode = 'bad-response';
+  let uncertainId = '';
+  try { await service.upload(alice, 'conn', { ...input, requestId: 'uncertain' }); } catch (error) {
+    uncertainId = (error as ApiFailure).existingId ?? '';
+  }
+  expect(store.get(uncertainId)?.state).toBe('uncertain');
+  let cancelled = false;
+  const oversized: typeof fetch = async (url, init) => {
+    if (init?.method === 'GET' && String(url).includes('/contents/')) {
+      if (kind === 'content-length') return new Response('small', { headers: { 'content-length': '1000000' } });
+      return new Response(new ReadableStream({
+        pull(controller) { controller.enqueue(new Uint8Array(100_000)); },
+        cancel() { cancelled = true; },
+      }));
+    }
+    return fetcher(url, init);
+  };
+  const bounded = createAttachmentGitHubService({ store, resolve, fetcher: oversized });
+  await expect(bounded.preview(alice, 'conn', result.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(bounded.upload(alice, 'conn', { ...input, requestId: 'another' }))
+    .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(bounded.recheck(alice, 'conn', uncertainId)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  if (kind === 'stream') expect(cancelled).toBe(true);
+});
+
+it('does not apply the preview response cap to other upload or recheck responses', async () => {
+  const { store, resolve, fetcher, server } = fixture();
+  const largeMetadata: typeof fetch = async (url, init) => new URL(String(url)).pathname === '/repos/org/repo'
+    ? Response.json({ id: 7, default_branch: 'main', description: 'x'.repeat(100_000) })
+    : fetcher(url, init);
+  const service = createAttachmentGitHubService({ store, resolve, fetcher: largeMetadata });
+  const confirmed = await service.upload(alice, 'conn', input);
+  server.mode = 'bad-response';
+  let id = '';
+  try { await service.upload(alice, 'conn', { ...input, requestId: 'uncertain' }); } catch (error) {
+    id = (error as ApiFailure).existingId ?? '';
+  }
+  expect(store.get(id)?.state).toBe('uncertain');
+  expect((await service.recheck(alice, 'conn', id)).id).toBe(id);
+  await expect(service.preview(alice, 'conn', confirmed.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
 it('rejects unknown, foreign, unconfirmed, malformed, and inaccessible receipts before provider access', async () => {
@@ -177,17 +292,7 @@ it.each(['repo', 'path', 'blob-sha', 'provider-size', 'base64', 'size', 'digest'
 
 it('uploads and verifies a maximum-size image without overflowing the base64 parser', async () => {
   const { service } = fixture();
-  const gif = Buffer.alloc(ATTACHMENT_MAX_BYTES);
-  const base = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs=', 'base64');
-  gif.set(base.subarray(0, -1), 0);
-  let offset = base.length - 1;
-  gif.set([0x21, 0xfe], offset);
-  offset += 2;
-  let remaining = gif.length - offset - 2;
-  while (remaining >= 256) { gif[offset++] = 255; offset += 255; remaining -= 256; }
-  if (remaining > 0) { gif[offset++] = remaining - 1; offset += remaining - 1; }
-  gif[offset++] = 0;
-  gif[offset] = 0x3b;
+  const gif = gifOfSize(ATTACHMENT_MAX_BYTES);
   const result = await service.upload(alice, 'conn', {
     ...input, mimeType: 'image/gif', contentBase64: gif.toString('base64'),
   });
