@@ -39,6 +39,29 @@ function containsReservedUrl(text: string): boolean {
   return candidates.some(reservedDestination);
 }
 
+function validateHtml(text: string): void {
+  for (let cursor = 0; cursor < text.length;) {
+    const start = text.indexOf('<', cursor);
+    if (start < 0) return;
+    let quote = '';
+    let end = start + 1;
+    for (; end < text.length; end++) {
+      const character = text[end];
+      if (quote) {
+        if (character === quote) quote = '';
+      } else if (character === '"' || character === "'") {
+        quote = character;
+      } else if (character === '>') {
+        break;
+      }
+    }
+    const tag = text.slice(start, end + 1);
+    const hasReservedPath = tag.split(/[\s"'<>`,]+/).some(reservedDestination);
+    if (hasReservedPath && (end === text.length || /\b(?:src|srcset|href)\s*=/i.test(tag))) invalid();
+    cursor = end + 1;
+  }
+}
+
 export function validateIssueAttachments(input: Publication): void {
   const { store, requester, connectionId, target, body = '', batchId, receiptIds } = input;
   if ((batchId === undefined) !== (receiptIds === undefined)) invalid();
@@ -68,8 +91,7 @@ export function validateIssueAttachments(input: Publication): void {
       if (!token.raw.startsWith('![') || !token.raw.endsWith(suffix) || found.has(token.href)) invalid();
       found.add(token.href);
     } else if (token.type === 'html') {
-      if (/\b(?:src|srcset|href)\s*=/i.test(token.raw) &&
-        token.raw.split(/[\s"'<>`,]+/).some(reservedDestination)) invalid();
+      validateHtml(token.raw);
     } else if (token.type === 'text' || token.type === 'code' || token.type === 'codespan') {
       if (containsReservedUrl(token.raw)) invalid();
     }

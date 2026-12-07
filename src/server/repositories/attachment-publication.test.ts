@@ -30,6 +30,14 @@ describe('publication attachment binding', () => {
       ...input, body: 'Use .software-factory/attachments/example.png or `./.software-factory/attachments/`.',
       batchId: undefined, receiptIds: undefined,
     })).not.toThrow();
+    expect(() => validateIssueAttachments({
+      ...input, body: '<div><a href="https://example.com">Docs</a><p>.software-factory/attachments/example.png</p></div>',
+      batchId: undefined, receiptIds: undefined,
+    })).not.toThrow();
+    expect(() => validateIssueAttachments({
+      ...input, body: '<div><a title="> quoted" href="https://example.com">Docs</a></div>',
+      batchId: undefined, receiptIds: undefined,
+    })).not.toThrow();
   });
 
   it.each([
@@ -73,6 +81,8 @@ describe('publication attachment binding', () => {
     ['HTML srcset without id', { body: `<img srcset="https://example.com/a?x=1 1x, ${url} 2x">`, batchId: undefined, receiptIds: undefined }],
     ['HTML misleading attribute without id', { body: `<img alt='src="junk' src="${url}">`, batchId: undefined, receiptIds: undefined }],
     ['HTML misleading attribute with canonical image', { body: `${input.body} <img alt='src="junk' src="${url}">` }],
+    ['HTML quoted closing bracket', { body: `<img alt="> harmless" src="${url}">`, batchId: undefined, receiptIds: undefined }],
+    ['HTML unclosed quoted tag', { body: `<div><img alt='> src="${url}"></div>`, batchId: undefined, receiptIds: undefined }],
     ['HTML relative image without id', { body: `<img src="../${path}">`, batchId: undefined, receiptIds: undefined }],
     ['dot segment URL with no id', { body: input.body.replace('/attachments/', '/other/../attachments/'), batchId: undefined, receiptIds: undefined }],
     ['escaped URL with no id', { body: input.body.replace('.software-factory', '\\.software-factory'), batchId: undefined, receiptIds: undefined }],
