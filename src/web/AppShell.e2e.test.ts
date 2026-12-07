@@ -1,4 +1,15 @@
 import { expect, test, type Page } from '@playwright/test';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { buildApp } from '../server/build-app.js';
+import { createConfiguredPortal } from '../server/identity/portal.js';
+import { openCredentialVault } from '../server/identity/credentials.js';
+import { createRegistry } from '../server/identity/github-hosts.js';
+import { migrate } from '../server/persistence/migrations.js';
+import { openDatabase } from '../server/persistence/open.js';
 
 const scrollsSideways = () => document.documentElement.scrollWidth > innerWidth;
 
@@ -94,84 +105,128 @@ test('generates and edits a skill before explicitly saving it', async ({ page })
   ]);
 });
 
-test('uploads, previews and publishes referenced screenshots for a private GitHub repository', async ({ page }) => {
-    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
-    const connection = {
-      id: 'private-connection', repoId: 'private-repo', name: 'example/private-repo', provider: 'github', host: 'github.com',
-      repositoryUrl: 'https://github.com/example/private-repo', accountLabel: 'owner', state: 'connected', access: 'checked',
-    };
-    const issue = {
-      key: '42', title: 'Document screenshot', url: 'https://github.com/example/private-repo/issues/42',
-      state: 'open', author: null, createdAt: '2026-12-02T10:00:00.000Z', assignees: [], revision: 'rev',
-      taskId: null, linkedPr: null, launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' }, run: null,
-    };
-    const uploads: Record<string, unknown>[] = [];
-    let issueBody: Record<string, unknown> | undefined;
-    const base = '/api/connections/private-connection';
-    const pinned = (index: number) => `https://github.com/example/private-repo/raw/${'a'.repeat(40)}/.software-factory/attachments/${index}.png`;
-    await page.route('**/api/**', async (route) => {
-      const request = route.request();
-      const path = new URL(request.url()).pathname;
-      if (!path.startsWith('/api/')) return route.continue();
-      if (path === '/api/connections') return route.fulfill({ json: { items: [connection] } });
-      if (path === '/api/auth/csrf') return route.fulfill({ json: { csrfToken: 'fixture' } });
-      if (path === '/api/access-checks') return route.fulfill({ json: { items: [connection] } });
-      if (path === '/api/build') return route.fulfill({ json: { revision: null, builtAt: null, runUrl: null } });
-      if (path === `${base}/issues` && request.method() === 'GET') {
-        return route.fulfill({ json: { freshness: 'current', fetchedAt: null, items: [], nextCursor: null } });
+test('publishes the composer through real factory routes and a mocked private GitHub', async ({ page, context }) => {
+      const listener = createServer();
+      await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
+      const port = (listener.address() as { port: number }).port;
+      await new Promise<void>((done, reject) => listener.close((error) => error ? reject(error) : done()));
+      const origin = `http://127.0.0.1:${port}`;
+      const root = mkdtempSync(join(tmpdir(), 'factory-attachment-e2e-'));
+      const db = openDatabase(join(root, 'factory.sqlite'));
+      migrate(db);
+      const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const blob = createHash('sha1').update(`blob ${image.length}\0`).update(image).digest('hex');
+      const files = new Map<string, string>();
+      const commits = ['a'.repeat(40), 'b'.repeat(40)];
+      let published: unknown;
+      const github: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        const method = init?.method ?? 'GET';
+        expect(url.origin).toBe('https://api.github.com');
+        expect(new Headers(init?.headers).has('authorization')).toBe(true);
+        if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+          return Response.json({ id: 91, private: true, name: 'disposable', default_branch: 'main', owner: { id: 42, login: 'me' } });
+        }
+        if (url.pathname.endsWith('/git/ref/heads/software-factory/issue-attachments')) {
+          return Response.json({ object: { sha: 'c'.repeat(40) } });
+        }
+        const prefix = '/repos/me/disposable/contents/';
+        if (url.pathname.startsWith(prefix)) {
+          const path = decodeURIComponent(url.pathname.slice(prefix.length));
+          if (method === 'PUT') {
+            expect(JSON.parse(String(init?.body)).content).toBe(image.toString('base64'));
+            const commit = commits[files.size]!;
+            files.set(path, commit);
+            return Response.json({ content: { sha: blob }, commit: { sha: commit } }, { status: 201 });
+          }
+          if (files.get(path) === url.searchParams.get('ref')) return Response.json({ type: 'file', sha: blob });
+          return new Response('', { status: 404 });
+        }
+        if (url.pathname === `/repos/me/disposable/git/blobs/${blob}`) {
+          return Response.json({ sha: blob, size: image.length, encoding: 'base64', content: image.toString('base64') });
+        }
+        if (url.pathname === '/repos/me/disposable/issues' && method === 'POST') {
+          published = JSON.parse(String(init?.body));
+          return Response.json({ number: 42, title: 'Document screenshot', created_at: '2026-12-03T22:00:00Z' }, { status: 201 });
+        }
+        if (url.pathname === '/user/installations') {
+          return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } }] });
+        }
+        if (url.pathname === '/user/installations/13/repositories') return Response.json({ repositories: [{ id: 91 }] });
+        return new Response('', { status: 404 });
+      };
+      const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture-app' }]);
+      const auth = createConfiguredPortal(db, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+        randomBytes(32), github);
+      const server = await buildApp({ db, staticRoot: resolve('dist/web'), build: { revision: null, builtAt: null, runUrl: null },
+        portal: auth.portal });
+      try {
+        const { identity } = auth;
+        const pre = identity.csrf(undefined).sessionId!;
+        const person = { subject: '42', label: 'me', avatarUrl: null,
+          tokens: { accessToken: 'fixture-access', refreshToken: null, expiresAt: null } };
+        const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+        const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person).sessionId!;
+        const principal = identity.resolveRequester(signed)!;
+        const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: 'https://github.com/me/disposable' }, signed, principal);
+        identity.persistAuthorization(signed, connect.pending, connect.registration, {
+          ...person, repo: { id: '91', scope: '42', name: 'disposable', host: 'github.com', url: 'https://github.com/me/disposable' },
+        });
+        const connection = identity.connections(principal).items[0]!;
+        await server.listen({ host: '127.0.0.1', port });
+        await context.addCookies([{ name: 'factory_session', value: signed, url: origin, httpOnly: true, sameSite: 'Lax' }]);
+        const accessCheck = page.waitForResponse((response) => response.url() === `${origin}/api/access-checks`);
+        await page.goto(`${origin}/issues`);
+        await accessCheck;
+        await page.getByRole('button', { name: '✨ New work item' }).click();
+        await page.getByLabel('Title').fill('Document screenshot');
+        const description = page.getByLabel('Description (Markdown)');
+        await description.fill('Before after');
+        const urls: string[] = [];
+        const receipts: { id: string; url: string; previewUrl: string }[] = [];
+        for (let index = 0; index < 2; index++) {
+          await description.evaluate((element: HTMLTextAreaElement) => {
+            const position = element.value.indexOf('after');
+            element.setSelectionRange(position, position);
+          });
+          const response = page.waitForResponse((result) =>
+            result.url() === `${origin}/api/connections/${connection.id}/attachments` && result.request().method() === 'POST');
+          const chooser = page.waitForEvent('filechooser');
+          await page.getByRole('button', { name: 'Attach screenshot' }).click();
+          await (await chooser).setFiles({ name: 'screen.png', mimeType: 'image/png', buffer: image });
+          const upload = await response;
+          expect(upload.status()).toBe(201);
+          const receipt = await upload.json() as { id: string; url: string; previewUrl: string };
+          receipts.push(receipt);
+          urls.push(receipt.url);
+          await expect.poll(async () => (await description.inputValue()).includes(receipt.url)).toBe(true);
+        }
+        const current = await description.inputValue();
+        await description.fill(current.replace(`![screenshot](${urls[0]})`, ''));
+        const previewResponse = page.waitForResponse((response) => response.url().includes('/preview'));
+        await page.getByRole('button', { name: 'Preview', exact: true }).click();
+        const preview = page.getByRole('img', { name: 'screenshot' });
+        await expect(preview).toHaveAttribute('src', receipts[1]!.previewUrl);
+        await expect.poll(() => preview.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)).toBe(true);
+        const response = await previewResponse;
+        expect(response.status()).toBe(200);
+        expect(response.headers()).toMatchObject({ 'content-type': 'image/png', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        expect((await server.inject({ url: receipts[1]!.previewUrl })).statusCode).toBe(401);
+        const submit = page.waitForRequest((request) =>
+          request.url() === `${origin}/api/connections/${connection.id}/issues` && request.method() === 'POST');
+        const created = page.waitForResponse((response) =>
+          response.url() === `${origin}/api/connections/${connection.id}/issues` && response.request().method() === 'POST');
+        await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+        expect((await submit).postDataJSON()).toMatchObject({ attachmentReceiptIds: [receipts[1]!.id] });
+        expect((await created).status()).toBe(201);
+        await expect.poll(() => published).toEqual({ title: 'Document screenshot', body: `Before ![screenshot](${urls[1]})after` });
+        const paths = [...files.keys()];
+        expect(urls).toEqual(paths.map((path, index) => `https://github.com/me/disposable/raw/${commits[index]}/${path}`));
+        expect(JSON.stringify(published)).not.toContain('fixture-access');
+      } finally {
+        await server.close();
+        await auth.close();
+        db.close();
+        rmSync(root, { recursive: true, force: true });
       }
-      if (path === `${base}/attachments` && request.method() === 'POST') {
-        uploads.push(request.postDataJSON() as Record<string, unknown>);
-        const index = uploads.length;
-        return route.fulfill({ status: 201, json: {
-          id: `receipt-${index}`, url: pinned(index), previewUrl: `${base}/attachments/receipt-${index}/preview`,
-          mimeType: 'image/png', sizeBytes: image.length, displayName: 'screen.png',
-        } });
-      }
-      if (path === `${base}/attachments/receipt-2/preview`) {
-        return route.fulfill({ status: 200, contentType: 'image/png', headers: {
-          'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-        }, body: image });
-      }
-      if (path === `${base}/issues` && request.method() === 'POST') {
-        issueBody = request.postDataJSON() as Record<string, unknown>;
-        return route.fulfill({ status: 201, json: { issue } });
-      }
-      return route.fulfill({ status: 401 });
-    });
-
-    const accessCheck = page.waitForResponse((response) => response.url().endsWith('/api/access-checks'));
-    await page.goto('/issues');
-    await accessCheck;
-    await expect(page.getByRole('heading', { name: 'Issues', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '✨ New work item' })).toBeVisible({ timeout: 5000 });
-    await page.getByRole('button', { name: '✨ New work item' }).click();
-    await page.getByLabel('Title').fill('Document screenshot');
-    const description = page.getByLabel('Description (Markdown)');
-    await description.fill('Before after');
-    for (let index = 1; index <= 2; index++) {
-      await description.evaluate((element: HTMLTextAreaElement) => {
-        const position = element.value.indexOf('after');
-        element.setSelectionRange(position, position);
-      });
-      const chooser = page.waitForEvent('filechooser');
-      await page.getByRole('button', { name: 'Attach screenshot' }).click();
-      await (await chooser).setFiles({ name: 'screen.png', mimeType: 'image/png', buffer: image });
-      await expect.poll(async () => (await description.inputValue()).includes(pinned(index))).toBe(true);
-    }
-    const current = await description.inputValue();
-    await description.fill(current.replace(`![screenshot](${pinned(1)})`, ''));
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
-    const preview = page.getByRole('img', { name: 'screenshot' });
-    await expect(preview).toHaveAttribute('src', `${base}/attachments/receipt-2/preview`);
-    await expect.poll(() => preview.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)).toBe(true);
-    await page.getByRole('button', { name: 'Create work item', exact: true }).click();
-    await expect.poll(() => issueBody).toMatchObject({
-      title: 'Document screenshot',
-      body: `Before ![screenshot](${pinned(2)})after`,
-      attachmentBatchId: uploads[0]?.['batchId'],
-      attachmentReceiptIds: ['receipt-2'],
-    });
-    expect(uploads[0]?.['batchId']).toEqual(uploads[1]?.['batchId']);
-    expect(issueBody?.['body']).not.toContain('fixture');
 });
