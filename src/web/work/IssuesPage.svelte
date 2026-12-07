@@ -431,7 +431,7 @@
         const targetSyncing = loader.data?.syncing.some((active) => active.id === connection.id) ?? false;
         const targetFailed = Boolean(loader.errorText) ||
           (loader.data?.failed.some((failed) => failed.id === connection.id) ?? false);
-        return !targetSyncing && (!outcome || !outcome.started || outcome.state !== 'completed' || targetFailed);
+        return !targetSyncing && ((!outcome?.started) || targetFailed);
       });
       if (failedTargets.length > 0) {
         automaticSyncTargets = failedTargets;
