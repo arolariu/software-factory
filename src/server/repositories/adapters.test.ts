@@ -201,9 +201,10 @@ it('updates Azure DevOps through a native revision-tested JSON patch and escapes
 it('canonicalizes Azure DevOps issue text once before no-op comparison and provider write', async () => {
   const { client } = adapter([], ado);
   expect(client.normalizeWorkItemChanges!({
-    title: 'New @alice', body: '<b>Details</b> @alice',
+    title: 'New @alice', body: '<b>Details</b> @alice', labels: ['bug'], assignees: ['42'],
   })).toEqual({
     title: 'New @\u200balice', body: '&lt;b&gt;Details&lt;/b&gt; @\u200balice',
+    labels: ['bug'], assignees: ['42'],
   });
 });
 

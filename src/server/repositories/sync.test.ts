@@ -137,8 +137,34 @@ it('rejects stale, unsupported, unknown, and no-op issue changes before the prov
   await expect(api.updateIssue(requester, 'conn', '1', {
     requestId: 'canonical-no-op', expectedRevision: 'rev-1', changes: { title: 'Unnormalized title' },
   })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  normalizeWorkItemChanges.mockImplementationOnce(() => ({}));
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'empty-canonical', expectedRevision: 'rev-1', changes: { title: 'New title' },
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   expect(updateWorkItem).not.toHaveBeenCalled();
   expect(db.prepare('SELECT count(*) AS n FROM repository_issue_updates').get()).toEqual({ n: 0 });
+});
+
+it('returns and replays a confirmed update when the connection generation changes during the write', async () => {
+  editWorkItem.mockResolvedValue({
+    available: true, revision: 'rev-1',
+    fields: [{ name: 'title', required: true, generation: 'available', value: 'Old title' }],
+  });
+  const updated = { ...row('1'), title: 'New title', revision: 'rev-2' };
+  updateWorkItem.mockImplementationOnce(async () => {
+    current = { ...current, generation: 2 };
+    return updated;
+  });
+  const api = service();
+  const input = { requestId: 'generation-race', expectedRevision: 'rev-1', changes: { title: 'New title' } };
+
+  await expect(api.updateIssue(requester, 'conn', '1', input)).resolves.toEqual({ issue: updated });
+  await expect(api.updateIssue(requester, 'conn', '1', input)).resolves.toEqual({ issue: updated });
+  expect(updateWorkItem).toHaveBeenCalledTimes(1);
+  expect(db.prepare(`SELECT state,connection_generation FROM repository_issue_updates
+    WHERE requester_id=? AND request_id=?`).get('user', 'generation-race')).toEqual({
+    state: 'confirmed', connection_generation: 1,
+  });
 });
 
 it('never blindly retries an uncertain issue update and confirms it by provider reconciliation', async () => {

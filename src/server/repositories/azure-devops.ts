@@ -21,6 +21,8 @@ const safeHtml = (value: string) => value
 const normalizeAzureChanges = (changes: IssueChanges): IssueChanges => ({
   ...(changes.title !== undefined && { title: neutralizeGitHubText(changes.title.trim()) }),
   ...(changes.body !== undefined && { body: safeHtml(changes.body) }),
+  ...(changes.labels !== undefined && { labels: [...changes.labels] }),
+  ...(changes.assignees !== undefined && { assignees: [...changes.assignees] }),
 });
 
 function commentFormat(value: unknown): 'markdown' | 'html' | 'text' {

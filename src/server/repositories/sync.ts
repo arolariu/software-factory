@@ -61,6 +61,9 @@ export function validateIssueChanges(edit: IssueEdit, expectedRevision: string, 
     { field: 'issue', code: edit.reasonCode },
   ]);
   if (edit.revision !== expectedRevision) throw new ApiFailure('ISSUE_CHANGED');
+  if (Object.keys(changes).length === 0) {
+    throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'changes', code: 'NO_CHANGES' }]);
+  }
   const patch: IssueChanges = {};
   const fieldFailure = (field: string, code: string): never => {
     throw new ApiFailure('INVALID_REQUEST', undefined, [{ field, code }]);
@@ -256,12 +259,14 @@ export function createRepositoryService({
     return true;
   }
 
-  async function live<T>(requester: Requester, id: string, call: (client: RepositoryProvider, repo: RepositoryAccess) => Promise<T>): Promise<T> {
+  async function live<T>(requester: Requester, id: string,
+    call: (client: RepositoryProvider, repo: RepositoryAccess) => Promise<T>,
+    effectConfirmed: () => boolean = () => false): Promise<T> {
     const { found, grant } = connection(id, requester);
     try {
       if (grant === 'unverified') await access.verify(found, requester);
       const result = await call(await provider(found, requester), found);
-      if (!current(found, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
+      if (!effectConfirmed() && !current(found, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
       if (grant === 'unverified') access.recordVerification(id, requester, found.generation);
       return result;
     } catch (error) {
@@ -370,8 +375,9 @@ export function createRepositoryService({
     Promise<ApiDto<'issueUpdated'>> {
       const { found } = connection(id, requester);
       const fingerprint = issueUpdateFingerprint({
-        connectionId: id, connectionGeneration: found.generation, workItemKey: key, input,
+        connectionId: id, workItemKey: key, input,
       });
+      let confirmed = false;
       return live(requester, id, async (client) => {
         if (!client.editWorkItem || !client.normalizeWorkItemChanges || !client.updateWorkItem ||
           !client.findUpdatedWorkItem) {
@@ -379,7 +385,10 @@ export function createRepositoryService({
         }
         const existing = issueUpdates.existing(requester, input.requestId, fingerprint);
         if (existing) {
-          if (existing.result.state === 'confirmed') return existing.result.result;
+          if (existing.result.state === 'confirmed') {
+            confirmed = true;
+            return existing.result.result;
+          }
           if (existing.result.state === 'failed') throw new ApiFailure(existing.result.code);
           if (existing.result.state === 'pending') throw new ApiFailure('ISSUE_UPDATE_PENDING');
           if (existing.result.state === 'uncertain') {
@@ -387,6 +396,7 @@ export function createRepositoryService({
             if (!verified) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
             const result = { issue: verified };
             issueUpdates.confirm(existing.id, `${id}:${key}:${verified.revision ?? 'updated'}`, result);
+            confirmed = true;
             try { queueSync(requester, id); } catch { /* The reconciled update is already confirmed. */ }
             return result;
           }
@@ -399,7 +409,10 @@ export function createRepositoryService({
           connectionId: id, connectionGeneration: found.generation, workItemKey: key,
           requestId: input.requestId, fingerprint,
         });
-        if (started.state === 'confirmed') return started.result;
+        if (started.state === 'confirmed') {
+          confirmed = true;
+          return started.result;
+        }
         if (started.state === 'failed') throw new ApiFailure(started.code);
         if (started.state === 'pending') throw new ApiFailure('ISSUE_UPDATE_PENDING');
         if (started.state === 'uncertain') {
@@ -410,6 +423,7 @@ export function createRepositoryService({
             issueUpdates.existing(requester, input.requestId, fingerprint)!.id,
             `${id}:${key}:${verified.revision ?? 'updated'}`, result,
           );
+          confirmed = true;
           try { queueSync(requester, id); } catch { /* The reconciled update is already confirmed. */ }
           return result;
         }
@@ -417,6 +431,7 @@ export function createRepositoryService({
           const issue = await client.updateWorkItem(key, input.expectedRevision, patch);
           const result = { issue };
           issueUpdates.confirm(started.id, `${id}:${key}:${issue.revision ?? 'updated'}`, result);
+          confirmed = true;
           try { queueSync(requester, id); } catch { /* The authoritative update is already confirmed. */ }
           return result;
         } catch (error) {
@@ -425,7 +440,7 @@ export function createRepositoryService({
           else issueUpdates.uncertain(started.id, code);
           throw error instanceof ApiFailure ? error : new ApiFailure(code);
         }
-      });
+      }, () => confirmed);
     },
     sync(requester: Requester, id: string) {
       return { operationId: queueSync(requester, id).operationId };
