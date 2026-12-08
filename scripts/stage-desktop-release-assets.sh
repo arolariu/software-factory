@@ -31,81 +31,14 @@ stage_platform() {
   node "$repo/scripts/desktop-release-evidence.mjs" verify \
     --target "$target" \
     --package "$package"
-  package_sha256=$(sha256sum "$package" | awk '{print $1}')
-  node --input-type=module - \
-    "$directory/desktop-smoke.json" \
-    "$directory/desktop-e2e.json" \
-    "$target" \
-    "$package_sha256" \
-    "$revision" <<'NODE'
-import { readFileSync } from 'node:fs';
-const [
-  evidencePath,
-  e2ePath,
-  target,
-  packageSha256,
-  revision,
-] = process.argv.slice(2);
-const evidence = JSON.parse(readFileSync(evidencePath, 'utf8'));
-const requiredCases = [
-  'clean_install',
-  'exact_package_digest',
-  'exact_installed_resources',
-  'first_launch',
-  'native_webview_fastify_portal',
-  'ordinary_browser_rejection',
-  'direct_sidecar_rejection',
-  'process_hierarchy',
-  'second_launch_rejection',
-  'normal_close',
-  'forced_native_exit',
-  'unexpected_sidecar_exit',
-  'cleanup',
-  'restart_persistence',
-  'missing_key_fail_closed',
-  'upgrade',
-  'uninstall',
-];
-const caseNames = Object.keys(evidence.cases ?? {}).sort();
-if (
-  evidence.schemaVersion !== 2
-  || evidence.kind !== 'desktop-smoke'
-  || evidence.mode !== 'production'
-  || evidence.target !== target
-  || evidence.package?.sha256 !== packageSha256
-  || caseNames.join('\0') !== requiredCases.sort().join('\0')
-  || Object.values(evidence.cases ?? {}).some((entry) => (
-    entry?.status !== 'pass'
-    && !(entry?.status === 'not-applicable' && entry?.applicable === false)
-  ))
-) {
-  throw new Error('Signed package does not have complete native smoke evidence');
-}
-const e2e = JSON.parse(readFileSync(e2ePath, 'utf8'));
-const journeys = [
-  'renders_the_packaged_Fastify_origin',
-  'reaches_health_through_the_native_proxy',
-  'keeps_the_channel_out_of_page_state',
-  'reports_expected_api_errors',
-  'rejects_native_capability_access',
-  'supervises_guardian_and_node_children',
-];
-if (
-  e2e.schemaVersion !== 1
-  || e2e.kind !== 'desktop-e2e'
-  || e2e.mode !== 'e2e'
-  || e2e.target !== target
-  || e2e.revision !== revision
-  || e2e.status !== 'pass'
-  || e2e.journeys?.length !== journeys.length
-  || journeys.some((name, index) => (
-    e2e.journeys[index]?.name !== name
-    || e2e.journeys[index]?.status !== 'pass'
-  ))
-) {
-  throw new Error('Signed package does not have complete installed-app E2E evidence');
-}
-NODE
+  node "$repo/scripts/desktop-smoke-evidence.mjs" verify-release \
+    --target "$target" \
+    --package "$package" \
+    --evidence "$directory/desktop-smoke.json"
+  node "$repo/scripts/desktop-e2e-evidence.mjs" verify \
+    --target "$target" \
+    --revision "$revision" \
+    --evidence "$directory/desktop-e2e.json"
   evidence_revision=$(
     node --input-type=module - "$directory/build-evidence.json" <<'NODE'
 import { readFileSync } from 'node:fs';

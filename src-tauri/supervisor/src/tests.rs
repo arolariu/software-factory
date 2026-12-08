@@ -472,6 +472,8 @@ fn guardian_ownership_precedes_private_frame() {
 #[cfg(unix)]
 #[test]
 fn guardian_and_node_share_owned_process_group() {
+    use std::os::unix::fs::PermissionsExt;
+
     let root = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let lock = InstanceLock::acquire(data.path()).unwrap();
@@ -487,9 +489,17 @@ fn guardian_and_node_share_owned_process_group() {
     let (node_port, descendant_port) = tree_ports(root.path());
     let guardian = process_identity(root.path(), "guardian-process");
     let node = process_identity(root.path(), "node-process");
+    assert_eq!(
+        fs::metadata(root.path().join("node-private"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o077,
+        0
+    );
 
     drop(control);
-    assert!(!owned.stop_tree(Duration::from_secs(10)).unwrap().success());
+    assert!(owned.stop_tree(Duration::from_secs(10)).unwrap().success());
     listener_closes(node_port);
     listener_closes(descendant_port);
     drop(lock);
@@ -515,6 +525,7 @@ fn guardian_exits_when_node_exits_while_control_remains_open() {
     control.write_all(&[8; 64]).unwrap();
     control.flush().unwrap();
     read_line_marker(&mut output, "ready ");
+    let (node_port, descendant_port) = tree_ports(root.path());
     let node_exit_deadline = Instant::now() + Duration::from_secs(2);
     while !root.path().join("node-exiting").exists() {
         assert!(
@@ -530,6 +541,8 @@ fn guardian_exits_when_node_exits_while_control_remains_open() {
     }
 
     assert!(!owned.stop_tree(Duration::from_secs(10)).unwrap().success());
+    listener_closes(node_port);
+    listener_closes(descendant_port);
     drop(control);
     drop(lock);
 }
@@ -570,6 +583,8 @@ fn stop_tree_kills_term_ignoring_descendant_after_leader_exit() {
             .unwrap()
             .success()
     );
+    listener_closes(node_port);
+    listener_closes(descendant_port);
     listener_closes(node_port);
     listener_closes(descendant_port);
     wait_for_process_exit(descendant.0);
@@ -667,6 +682,8 @@ fn guardian_node_fixture() {
     #[cfg(unix)]
     write_process_identity(&root, "node-process");
     fs::write(root.join("node-started"), b"started").unwrap();
+    #[cfg(unix)]
+    fs::write(root.join("node-private"), b"private").unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let mut descendant_command = if env::var_os("FACTORY_TEST_DESCENDANT_IGNORES_TERM").is_some() {
         test_fixture("tests::term_ignoring_descendant_fixture")

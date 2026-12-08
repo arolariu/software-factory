@@ -96,6 +96,7 @@ NODE
     [[ $package == *.msi ]] || fail 'Windows signing expects an MSI'
     require_secret DESKTOP_RELEASE_WINDOWS_PFX_BASE64
     require_secret DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD
+    require_secret DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT
     decode_secret DESKTOP_RELEASE_WINDOWS_PFX_BASE64 "$scratch/release.pfx"
     signtool=
     if command -v signtool.exe >/dev/null 2>&1; then
@@ -129,6 +130,7 @@ NODE
     require_secret DESKTOP_RELEASE_APPLE_NOTARY_KEY_BASE64
     require_secret DESKTOP_RELEASE_APPLE_NOTARY_KEY_ID
     require_secret DESKTOP_RELEASE_APPLE_NOTARY_ISSUER
+    require_secret DESKTOP_RELEASE_APPLE_TEAM_ID
     decode_secret DESKTOP_RELEASE_APPLE_P12_BASE64 "$scratch/release.p12"
     decode_secret DESKTOP_RELEASE_APPLE_NOTARY_KEY_BASE64 "$scratch/notary.p8"
     keychain="$scratch/release-signing.keychain-db"
@@ -165,6 +167,7 @@ NODE
     app_bundle=$(find "$scratch/mount" -maxdepth 2 -type d -name '*.app' -print -quit)
     [[ -n $app_bundle ]] || fail 'Mounted DMG does not contain an application'
     ditto "$app_bundle" "$scratch/signed-root/Software Factory.app"
+    chmod -R u+w "$scratch/signed-root/Software Factory.app"
     ln -s /Applications "$scratch/signed-root/Applications"
     codesign \
       --force \
@@ -173,7 +176,27 @@ NODE
       --timestamp \
       --sign "$DESKTOP_RELEASE_APPLE_SIGNING_IDENTITY" \
       "$scratch/signed-root/Software Factory.app" >/dev/null
+    cat > "$scratch/node.entitlements" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+    /usr/bin/plutil -lint "$scratch/node.entitlements" >/dev/null
     runtime="$scratch/signed-root/Software Factory.app/Contents/Resources/runtime"
+    codesign \
+      --force \
+      --options runtime \
+      --entitlements "$scratch/node.entitlements" \
+      --timestamp \
+      --sign "$DESKTOP_RELEASE_APPLE_SIGNING_IDENTITY" \
+      "$runtime/bin/node" >/dev/null
     build_values=$(
       node --input-type=module - \
         "$(dirname -- "$package")/build-evidence.json" <<'NODE'
@@ -192,7 +215,7 @@ NODE
       --target "$target" \
       --revision "$revision" \
       --built-at "$built_at" \
-      --lock "$runtime/package-lock.json" \
+      --lock "$repo/package-lock.json" \
       --targets "$repo/scripts/desktop-targets.json"
     stage_fingerprint=$(
       node "$repo/scripts/desktop-resource-manifest.mjs" stage-fingerprint \
@@ -214,6 +237,15 @@ NODE
       --deep \
       --strict \
       "$scratch/signed-root/Software Factory.app" >/dev/null
+    node_entitlements=$(
+      codesign \
+        -d \
+        --entitlements :- \
+        "$runtime/bin/node" 2>/dev/null
+    )
+    printf '%s' "$node_entitlements" |
+      grep -q 'com.apple.security.cs.allow-jit' ||
+      fail 'Signed Node executable is missing its JIT entitlement'
     hdiutil detach "$scratch/mount" -force >/dev/null
     mounted=false
     signed_package="$scratch/$(basename -- "$package")"
@@ -264,6 +296,7 @@ if [[ -n $stage_fingerprint ]]; then
   release_evidence_args+=(--stage-fingerprint "$stage_fingerprint")
 fi
 node "$repo/scripts/desktop-release-evidence.mjs" "${release_evidence_args[@]}"
+bash "$repo/scripts/verify-desktop-release.sh" "$target" "$package"
 unset \
   DESKTOP_RELEASE_GPG_PRIVATE_KEY \
   DESKTOP_RELEASE_GPG_PASSPHRASE \
@@ -274,6 +307,8 @@ unset \
   DESKTOP_RELEASE_APPLE_P12_PASSWORD \
   DESKTOP_RELEASE_APPLE_NOTARY_KEY_BASE64 \
   DESKTOP_RELEASE_APPLE_NOTARY_KEY_ID \
-  DESKTOP_RELEASE_APPLE_NOTARY_ISSUER 2>/dev/null || true
+  DESKTOP_RELEASE_APPLE_NOTARY_ISSUER \
+  DESKTOP_RELEASE_APPLE_TEAM_ID \
+  DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT 2>/dev/null || true
 printf 'Signed and verified desktop release package %s.\n' \
   "$(basename -- "$package")"

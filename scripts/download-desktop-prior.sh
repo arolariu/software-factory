@@ -12,17 +12,6 @@ fail() {
 target=$1
 output=$2
 repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
-scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/desktop-prior-verify.XXXXXX")
-mounted=false
-cleanup() {
-  local status=$?
-  [[ $mounted != true ]] ||
-    hdiutil detach "$scratch/mount" -force >/dev/null 2>&1 || true
-  chmod -R u+w "$scratch" 2>/dev/null || true
-  rm -rf -- "$scratch"
-  exit "$status"
-}
-trap cleanup EXIT
 case "$output" in
   ''|/|.|..) fail "Unsafe prior output path: $output" ;;
 esac
@@ -104,66 +93,24 @@ package=$(
 node "$repo/scripts/desktop-release-evidence.mjs" verify \
   --target "$target" \
   --package "$package"
-case "$platform" in
-  linux)
-    [[ -n ${DESKTOP_RELEASE_GPG_FINGERPRINT:-} ]] ||
-      fail 'DESKTOP_RELEASE_GPG_FINGERPRINT is not configured'
-    mkdir -m 700 -- "$scratch/gnupg"
-    GNUPGHOME="$scratch/gnupg" gpg --batch \
-      --import "$output/desktop-release-signing-public-key.asc" \
-      >/dev/null 2>&1
-    fingerprint=$(
-      GNUPGHOME="$scratch/gnupg" \
-        gpg --batch --with-colons --list-keys |
-        awk -F: '$1 == "fpr" { print $10; exit }'
-    )
-    [[ $fingerprint == "$DESKTOP_RELEASE_GPG_FINGERPRINT" ]] ||
-      fail "Release GPG fingerprint $fingerprint is not pinned"
-    GNUPGHOME="$scratch/gnupg" gpg --batch --verify \
-      "$package.asc" "$package" >/dev/null 2>&1 ||
-      fail 'Prior Linux package GPG signature is invalid'
-    ;;
-  windows)
-    signtool=
-    if command -v signtool.exe >/dev/null 2>&1; then
-      signtool=$(command -v signtool.exe)
-    else
-      windows_kits=$(
-        cygpath -u "$(printenv 'ProgramFiles(x86)')/Windows Kits/10/bin"
-      )
-      signtool=$(
-        find "$windows_kits" -type f -path '*/x64/signtool.exe' -print |
-          sort | tail -n 1
-      )
-    fi
-    [[ -n $signtool && -x $signtool ]] ||
-      fail 'Windows SDK signtool.exe is unavailable'
-    "$signtool" verify /pa /v "$(cygpath -w "$package")" \
-      >/dev/null 2>&1 ||
-      fail 'Prior Windows package Authenticode signature is invalid'
-    ;;
-  macos)
-    xcrun stapler validate "$package" >/dev/null
-    spctl --assess --type open --context context:primary-signature \
-      "$package" >/dev/null
-    mkdir -p -- "$scratch/mount"
-    hdiutil attach "$package" \
-      -nobrowse \
-      -readonly \
-      -mountpoint "$scratch/mount" >/dev/null
-    mounted=true
-    app_bundle=$(
-      find "$scratch/mount" \
-        -maxdepth 2 \
-        -type d \
-        -name '*.app' \
-        -print -quit
-    )
-    [[ -n $app_bundle ]] ||
-      fail 'Prior DMG does not contain an application'
-    codesign --verify --deep --strict "$app_bundle" >/dev/null
-    hdiutil detach "$scratch/mount" -force >/dev/null
-    mounted=false
-    ;;
-esac
+bash "$repo/scripts/verify-desktop-release.sh" "$target" "$package"
+tag_revision=$(
+  gh api "repos/{owner}/{repo}/commits/$tag" --jq .sha
+)
+evidence_revision=$(
+  node --input-type=module - "$output/release-signature.json" <<'NODE'
+import { readFileSync } from 'node:fs';
+process.stdout.write(JSON.parse(readFileSync(process.argv[2], 'utf8')).revision);
+NODE
+)
+[[ $tag_revision == "$evidence_revision" ]] ||
+  fail "Prior release $tag does not resolve to $evidence_revision"
+node "$repo/scripts/desktop-smoke-evidence.mjs" verify-release \
+  --target "$target" \
+  --package "$package" \
+  --evidence "$output/$prefix-desktop-smoke.json"
+node "$repo/scripts/desktop-e2e-evidence.mjs" verify \
+  --target "$target" \
+  --revision "$tag_revision" \
+  --evidence "$output/$prefix-desktop-e2e.json"
 printf '%s\n' "$package"

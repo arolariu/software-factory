@@ -138,7 +138,28 @@ function processTree(): ProcessIdentity[] {
     .filter((identity): identity is ProcessIdentity => identity !== undefined);
 }
 
+const journeyResults: Array<{ name: string; status: string }> = [];
+
 describe('installed Software Factory desktop package', () => {
+  afterEach(function () {
+    const test = this.currentTest;
+    if (!test) return;
+    journeyResults.push({
+      name: test.title,
+      status: test.state ?? 'unknown',
+    });
+  });
+
+  after(() => {
+    const taskRoot = process.env['FACTORY_DESKTOP_E2E_TASK_ROOT'];
+    if (!taskRoot) throw new Error('FACTORY_DESKTOP_E2E_TASK_ROOT is unavailable');
+    writeFileSync(
+      resolve(taskRoot, 'journey-results.json'),
+      `${JSON.stringify(journeyResults, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+  });
+
   before(async () => {
     await browser.tauri.switchWindow('main');
     const ready = await browser.$('#app[data-factory-app-ready="true"]');

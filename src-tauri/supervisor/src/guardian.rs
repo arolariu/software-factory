@@ -66,7 +66,10 @@ pub fn run_from_args() -> io::Result<()> {
 
 pub(crate) fn run(options: GuardianOptions) -> io::Result<()> {
     #[cfg(unix)]
-    install_signal_handler()?;
+    {
+        unsafe { libc::umask(0o077) };
+        install_signal_handler()?;
+    }
 
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -158,14 +161,14 @@ fn supervise(
             result
         }
         Event::NodeExited => {
-            node.force_stop_tree()?;
+            node.force_stop_after_node_exit()?;
             Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "The desktop Node process exited unexpectedly.",
             ))
         }
         Event::NodeOutput(result) => {
-            node.force_stop_tree()?;
+            node.force_stop_after_node_exit()?;
             result.and_then(|_| {
                 Err(io::Error::new(
                     io::ErrorKind::BrokenPipe,
@@ -284,6 +287,10 @@ mod platform {
 
         pub(super) fn has_exited(&mut self) -> io::Result<bool> {
             Ok(self.child.try_wait()?.is_some())
+        }
+
+        pub(super) fn force_stop_after_node_exit(&mut self) -> io::Result<()> {
+            self.force_stop_tree()
         }
 
         pub(super) fn stop_tree(&mut self, timeout: Duration) -> io::Result<()> {
@@ -451,6 +458,13 @@ mod platform {
 
         pub(super) fn has_exited(&mut self) -> io::Result<bool> {
             Ok(self.child.try_wait()?.is_some())
+        }
+
+        pub(super) fn force_stop_after_node_exit(&mut self) -> io::Result<()> {
+            if self.child.try_wait()?.is_some() {
+                self.finished = true;
+            }
+            signal_group(self.group, libc::SIGKILL)
         }
 
         pub(super) fn stop_tree(&mut self, timeout: Duration) -> io::Result<()> {

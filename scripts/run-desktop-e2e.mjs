@@ -109,70 +109,85 @@ async function verifyProcessesExited() {
   throw new Error(`Installed-app E2E left process identities alive: ${remaining.join(', ')}`);
 }
 
-if (result.status === 0) await verifyProcessesExited();
+try {
+  if (result.status === 0) await verifyProcessesExited();
 
-rmSync(taskRoot, {
-  force: true,
-  maxRetries: 20,
-  recursive: true,
-  retryDelay: 250,
-});
+  const evidencePath = process.env['FACTORY_DESKTOP_E2E_EVIDENCE'];
+  if (evidencePath) {
+    const packagePath = process.env['FACTORY_DESKTOP_E2E_PACKAGE'];
+    if (!packagePath) {
+      throw new Error(
+        'FACTORY_DESKTOP_E2E_PACKAGE must accompany FACTORY_DESKTOP_E2E_EVIDENCE',
+      );
+    }
+    const directory = dirname(packagePath);
+    const buildEvidence = JSON.parse(readFileSync(
+      resolve(directory, 'build-evidence.json'),
+      'utf8',
+    ));
+    const packageBytes = statSync(packagePath).size;
+    const packageSha256 = createHash('sha256')
+      .update(readFileSync(packagePath))
+      .digest('hex');
+    if (
+      buildEvidence.mode !== 'e2e'
+      || buildEvidence.package?.name !== packagePath.split(/[\\/]/).at(-1)
+      || buildEvidence.package?.sha256 !== packageSha256
+      || buildEvidence.package?.bytes !== packageBytes
+    ) {
+      throw new Error('Installed-app E2E package evidence is inconsistent');
+    }
+    const journeys = [
+      'renders_the_packaged_Fastify_origin',
+      'reaches_health_through_the_native_proxy',
+      'keeps_the_channel_out_of_page_state',
+      'reports_expected_api_errors',
+      'rejects_native_capability_access',
+      'supervises_guardian_and_node_children',
+    ];
+    const journeyResults = JSON.parse(readFileSync(
+      resolve(taskRoot, 'journey-results.json'),
+      'utf8',
+    ));
+    if (
+      result.status !== 0
+      || !Array.isArray(journeyResults)
+      || journeyResults.length !== journeys.length
+      || journeys.some((name, index) => (
+        journeyResults[index]?.name !== name
+        || journeyResults[index]?.status !== 'passed'
+      ))
+    ) {
+      throw new Error('Installed-app E2E did not pass every required journey');
+    }
+    const finishedAt = new Date();
+    const evidence = {
+      schemaVersion: 1,
+      kind: 'desktop-e2e',
+      revision: buildEvidence.revision,
+      target: buildEvidence.target,
+      mode: 'e2e',
+      package: {
+        name: buildEvidence.package.name,
+        bytes: packageBytes,
+        sha256: packageSha256,
+      },
+      status: 'pass',
+      journeys: journeyResults.map(({ name }) => ({ name, status: 'pass' })),
+      startedAt: startedAt.toISOString(),
+      finishedAt: finishedAt.toISOString(),
+    };
+    mkdirSync(dirname(evidencePath), { recursive: true });
+    writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
+  }
 
-const evidencePath = process.env['FACTORY_DESKTOP_E2E_EVIDENCE'];
-if (evidencePath) {
-  const packagePath = process.env['FACTORY_DESKTOP_E2E_PACKAGE'];
-  if (!packagePath) {
-    throw new Error(
-      'FACTORY_DESKTOP_E2E_PACKAGE must accompany FACTORY_DESKTOP_E2E_EVIDENCE',
-    );
-  }
-  const directory = dirname(packagePath);
-  const buildEvidence = JSON.parse(readFileSync(
-    resolve(directory, 'build-evidence.json'),
-    'utf8',
-  ));
-  const packageBytes = statSync(packagePath).size;
-  const packageSha256 = createHash('sha256')
-    .update(readFileSync(packagePath))
-    .digest('hex');
-  if (
-    buildEvidence.mode !== 'e2e'
-    || buildEvidence.package?.name !== packagePath.split(/[\\/]/).at(-1)
-    || buildEvidence.package?.sha256 !== packageSha256
-    || buildEvidence.package?.bytes !== packageBytes
-  ) {
-    throw new Error('Installed-app E2E package evidence is inconsistent');
-  }
-  const journeys = [
-    'renders_the_packaged_Fastify_origin',
-    'reaches_health_through_the_native_proxy',
-    'keeps_the_channel_out_of_page_state',
-    'reports_expected_api_errors',
-    'rejects_native_capability_access',
-    'supervises_guardian_and_node_children',
-  ];
-  const finishedAt = new Date();
-  const evidence = {
-    schemaVersion: 1,
-    kind: 'desktop-e2e',
-    revision: buildEvidence.revision,
-    target: buildEvidence.target,
-    mode: 'e2e',
-    package: {
-      name: buildEvidence.package.name,
-      bytes: packageBytes,
-      sha256: packageSha256,
-    },
-    status: result.status === 0 ? 'pass' : 'fail',
-    journeys: result.status === 0
-      ? journeys.map((name) => ({ name, status: 'pass' }))
-      : [],
-    startedAt: startedAt.toISOString(),
-    finishedAt: finishedAt.toISOString(),
-  };
-  mkdirSync(dirname(evidencePath), { recursive: true });
-  writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+} finally {
+  rmSync(taskRoot, {
+    force: true,
+    maxRetries: 20,
+    recursive: true,
+    retryDelay: 250,
+  });
 }
-
-if (result.error) throw result.error;
-process.exitCode = result.status ?? 1;

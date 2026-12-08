@@ -1,5 +1,8 @@
 use std::{fs, io, path::Path, sync::Mutex};
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 use url::Url;
 
 use crate::proxy::NativeProxy;
@@ -83,7 +86,7 @@ impl DesktopAdapter {
         data_dir: &Path,
         github_client_id: Option<&str>,
     ) -> io::Result<WindowBinding> {
-        fs::create_dir_all(data_dir)?;
+        create_data_directory(data_dir)?;
         let mut slot = self
             .session
             .lock()
@@ -128,6 +131,13 @@ impl DesktopAdapter {
         slot.as_ref()
             .is_some_and(|session| session.sidecar.guardian_closed())
     }
+}
+
+fn create_data_directory(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    Ok(())
 }
 
 impl Drop for DesktopAdapter {

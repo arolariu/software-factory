@@ -118,11 +118,18 @@ jobs:
           fi
           printf 'production=%s\n' "$production" >> "$GITHUB_OUTPUT"
           printf 'e2e=%s\n' "$e2e" >> "$GITHUB_OUTPUT"
+          printf 'FACTORY_DESKTOP_E2E_PACKAGE=%s\n' \
+            "$e2e" >> "$GITHUB_ENV"
+          printf 'FACTORY_DESKTOP_E2E_EVIDENCE=%s\n' \
+            "$RUNNER_TEMP/desktop-e2e.json" \
+            >> "$GITHUB_ENV"
       - name: Download prior verified package
         id: prior
         env:
           GH_TOKEN: ${{ github.token }}
           DESKTOP_RELEASE_GPG_FINGERPRINT: ${{ vars.DESKTOP_RELEASE_GPG_FINGERPRINT }}
+          DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ vars.DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT }}
+          DESKTOP_RELEASE_APPLE_TEAM_ID: ${{ vars.DESKTOP_RELEASE_APPLE_TEAM_ID }}
         run: |
           prior_dir="$RUNNER_TEMP/desktop-prior"
           if prior=$(bash scripts/download-desktop-prior.sh \
@@ -220,5 +227,6 @@ jobs:
             ${{ runner.temp }}/desktop-production
             ${{ runner.temp }}/desktop-e2e
             ${{ runner.temp }}/desktop-smoke.json
+            ${{ runner.temp }}/desktop-e2e.json
           if-no-files-found: error
 

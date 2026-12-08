@@ -36,6 +36,21 @@ fn smoke_profile_selects_only_the_explicit_data_directory_override() {
     assert_eq!(crate::desktop_data_dir(default.clone(), None), default);
 }
 
+#[cfg(unix)]
+#[test]
+fn creates_owner_only_desktop_data_directories() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("nested/data");
+    crate::adapter::create_data_directory(&data).unwrap();
+
+    assert_eq!(
+        std::fs::metadata(data).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
 #[test]
 fn declares_exact_cross_platform_bundle_targets() {
     let linux: serde_json::Value =

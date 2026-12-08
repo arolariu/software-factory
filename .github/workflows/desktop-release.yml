@@ -39,6 +39,11 @@ jobs:
           fi
           revision=$(git rev-parse HEAD)
           tag_revision=$(git rev-parse "$RELEASE_TAG^{commit}")
+          package_version=$(
+            node -p "require('./src-tauri/app/tauri.conf.json').version"
+          )
+          [[ $RELEASE_TAG == "desktop-v$package_version" ]] ||
+            exit 1
           [[ $revision == "$tag_revision" ]] ||
             exit 1
           printf 'tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
@@ -183,6 +188,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DESKTOP_RELEASE_GPG_FINGERPRINT: ${{ vars.DESKTOP_RELEASE_GPG_FINGERPRINT }}
+          DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ vars.DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT }}
+          DESKTOP_RELEASE_APPLE_TEAM_ID: ${{ vars.DESKTOP_RELEASE_APPLE_TEAM_ID }}
         run: |
           prior_dir="$RUNNER_TEMP/desktop-prior"
           if prior=$(bash scripts/download-desktop-prior.sh \
@@ -212,6 +219,7 @@ jobs:
         env:
           DESKTOP_RELEASE_WINDOWS_PFX_BASE64: ${{ secrets.DESKTOP_RELEASE_WINDOWS_PFX_BASE64 }}
           DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD: ${{ secrets.DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD }}
+          DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ vars.DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT }}
         run: |
           bash scripts/sign-desktop-release.sh \
             "${{ matrix.target }}" \
@@ -225,8 +233,18 @@ jobs:
           DESKTOP_RELEASE_APPLE_NOTARY_KEY_BASE64: ${{ secrets.DESKTOP_RELEASE_APPLE_NOTARY_KEY_BASE64 }}
           DESKTOP_RELEASE_APPLE_NOTARY_KEY_ID: ${{ secrets.DESKTOP_RELEASE_APPLE_NOTARY_KEY_ID }}
           DESKTOP_RELEASE_APPLE_NOTARY_ISSUER: ${{ secrets.DESKTOP_RELEASE_APPLE_NOTARY_ISSUER }}
+          DESKTOP_RELEASE_APPLE_TEAM_ID: ${{ vars.DESKTOP_RELEASE_APPLE_TEAM_ID }}
         run: |
           bash scripts/sign-desktop-release.sh \
+            "${{ matrix.target }}" \
+            "${{ steps.packages.outputs.production }}"
+      - name: Reverify signed production package
+        env:
+          DESKTOP_RELEASE_GPG_FINGERPRINT: ${{ vars.DESKTOP_RELEASE_GPG_FINGERPRINT }}
+          DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ vars.DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT }}
+          DESKTOP_RELEASE_APPLE_TEAM_ID: ${{ vars.DESKTOP_RELEASE_APPLE_TEAM_ID }}
+        run: |
+          bash scripts/verify-desktop-release.sh \
             "${{ matrix.target }}" \
             "${{ steps.packages.outputs.production }}"
       - name: Run signed native production smoke
@@ -340,6 +358,9 @@ jobs:
         with:
           path: release-artifacts
           pattern: release-*
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.3
       - name: Verify and stage unique release assets
         run: |
           bash scripts/stage-desktop-release-assets.sh \

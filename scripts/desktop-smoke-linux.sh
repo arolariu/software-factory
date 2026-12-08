@@ -311,9 +311,8 @@ probe_one_port() {
 }
 
 install_appimage() {
-  local source=$1 label
-  label=$(basename -- "$source")
-  app="$install/Software Factory-$label.AppImage"
+  local source=$1
+  app="$install/Software Factory.AppImage"
   cp -- "$source" "$app"
   chmod +x "$app"
   rm -rf -- "$extraction"

@@ -281,8 +281,8 @@ The optional prior package must come from the immediately previous verified desk
 Tag releases use [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml). The protected `desktop-release` environment must provide:
 
 - Linux: armored GPG private key/passphrase and the pinned public fingerprint in the repository variable `DESKTOP_RELEASE_GPG_FINGERPRINT`;
-- Windows: base64 PFX and password;
-- macOS: base64 Developer ID P12/password, signing identity, and App Store Connect notary API key/key ID/issuer.
+- Windows: base64 PFX/password and the pinned certificate thumbprint in `DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT`;
+- macOS: base64 Developer ID P12/password, signing identity, the pinned Team ID in `DESKTOP_RELEASE_APPLE_TEAM_ID`, and App Store Connect notary API key/key ID/issuer.
 
 The workflow signs or notarizes first, runs native smoke against those exact bytes, runs installed-app E2E on its corresponding instrumented package, verifies provenance, and attaches only the validated packages, hashes, signature, and smoke evidence to a draft release. Missing signing credentials or failed evidence blocks publication.
 

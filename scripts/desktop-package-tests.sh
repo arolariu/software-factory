@@ -88,10 +88,20 @@ grep -Fq 'xcrun notarytool submit' scripts/sign-desktop-release.sh ||
   fail 'macOS release package is not submitted for notarization'
 grep -Fq 'apple-notarized' scripts/desktop-smoke-macos.sh ||
   fail 'macOS release smoke does not preserve the Developer ID signature'
+grep -Fq 'com.apple.security.cs.allow-jit' \
+  scripts/sign-desktop-release.sh ||
+  fail 'macOS release signing omits the packaged Node JIT entitlement'
 grep -Fq 'signtool' scripts/sign-desktop-release.sh ||
   fail 'Windows release package is not Authenticode signed'
 grep -Fq 'gpg --batch --verify' scripts/sign-desktop-release.sh ||
   fail 'Linux release package has no detached GPG signature verification'
+grep -Fq 'verify-desktop-release.sh' .github/workflows/desktop-release.yml ||
+  fail 'desktop release does not independently reverify signed packages'
+grep -Fq 'DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT' \
+  scripts/verify-desktop-release.sh ||
+  fail 'prior Windows package signer is not pinned'
+grep -Fq 'DESKTOP_RELEASE_APPLE_TEAM_ID' scripts/verify-desktop-release.sh ||
+  fail 'prior macOS package team is not pinned'
 
 node --input-type=module - "$scratch/release-evidence" <<'NODE'
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -218,7 +228,34 @@ for (const [index, [target, extension, method]] of targets.entries()) {
     package: release.package,
     status: 'pass',
     journeys: journeys.map((name) => ({ name, status: 'pass' })),
+    startedAt: '2026-12-08T10:00:00.000Z',
+    finishedAt: '2026-12-08T10:00:01.000Z',
   }, null, 2)}\n`);
+  const e2eVerify = spawnSync(process.execPath, [
+    'scripts/desktop-e2e-evidence.mjs',
+    'verify',
+    '--target', target,
+    '--revision', revision,
+    '--evidence', path.join(directory, 'desktop-e2e.json'),
+  ]);
+  if (e2eVerify.status !== 0) {
+    throw new Error(e2eVerify.stderr.toString() || 'E2E evidence was rejected');
+  }
+  const e2ePath = path.join(directory, 'desktop-e2e.json');
+  const e2eEvidence = JSON.parse(readFileSync(e2ePath, 'utf8'));
+  e2eEvidence.journeys[0].status = 'skipped';
+  writeFileSync(e2ePath, `${JSON.stringify(e2eEvidence, null, 2)}\n`);
+  if (spawnSync(process.execPath, [
+    'scripts/desktop-e2e-evidence.mjs',
+    'verify',
+    '--target', target,
+    '--revision', revision,
+    '--evidence', e2ePath,
+  ]).status === 0) {
+    throw new Error('Skipped E2E evidence was accepted');
+  }
+  e2eEvidence.journeys[0].status = 'pass';
+  writeFileSync(e2ePath, `${JSON.stringify(e2eEvidence, null, 2)}\n`);
   cpSync(
     directory,
     path.join(root, 'artifacts', `release-${platforms[index]}`),
@@ -226,11 +263,13 @@ for (const [index, [target, extension, method]] of targets.entries()) {
   );
 }
 NODE
-bash scripts/stage-desktop-release-assets.sh \
+if bash scripts/stage-desktop-release-assets.sh \
   "$scratch/release-evidence/artifacts" \
   "$scratch/release-evidence/publish-assets" \
-  '1111111111111111111111111111111111111111' ||
-  fail 'desktop release asset staging rejected valid signed evidence'
+  '1111111111111111111111111111111111111111' \
+  > "$scratch/incomplete-release.log" 2>&1; then
+  fail 'desktop release asset staging accepted incomplete smoke evidence'
+fi
 
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64) target=x86_64-unknown-linux-gnu ;;

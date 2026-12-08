@@ -603,6 +603,27 @@ function cli() {
     }
     return;
   }
+  if (command === 'verify-release') {
+    assertOptionKeys(options, ['target', 'package', 'evidence']);
+    const current = readPackageContext(options.package, options.target);
+    const evidence = readJson(options.evidence, 'smoke evidence');
+    validateSmokeEvidence(evidence, {
+      target: options.target,
+      mode: 'production',
+      package: current.package,
+      priorPackage: evidence.priorPackage,
+      buildEvidenceSha256: current.buildEvidenceSha256,
+      priorBuildEvidenceSha256:
+        evidence.provenance?.priorBuildEvidenceSha256 ?? null,
+    });
+    if (
+      evidence.provenance.revision !== current.revision
+      || JSON.stringify(evidence.provenance.msi) !== JSON.stringify(current.msi)
+    ) {
+      reject('provenance identities differ from package build evidence');
+    }
+    return;
+  }
   reject(`unknown command ${command ?? ''}`);
 }
 
