@@ -56,17 +56,6 @@ const issueRow = object({
   linkedPr: nullable(object({ key: id, url })), launch: availability, run: Type.Optional(nullable(issueRun)),
 });
 const bodyText = object({ format: names('text', 'markdown', 'html'), content: text });
-const checkCounts = {
-  available: { availability: available, passed: count, total: count },
-  unavailable: { availability: unavailable, passed: Type.Null(), total: Type.Null() },
-};
-const checkRow = object({
-  id, name: text, state: names('passed', 'failed', 'pending', 'not_run', 'unknown'), url: nullable(url),
-});
-const checkSummary = Type.Union([
-  object({ headRevision: id, ...checkCounts.available }),
-  object({ headRevision: id, ...checkCounts.unavailable }),
-]);
 const taskFields = { taskId: id, repoId: id, workItemKey: id, title: nullable(text), issueUrl: nullable(url) };
 const task = object({ ...taskFields, state: taskState });
 const usage = object({ measured: nullable(credits), unmeasuredTasks: count });
@@ -183,7 +172,6 @@ export const ApiSchemas = {
   issueQuery: object({ state: names('open', 'closed', 'archived'), ...pagination }),
   issueDetailQuery: object({ commentCursor: Type.Optional(cursor), limit }),
   prQuery: object({ state: names('active', 'closed'), ...pagination }),
-  checkQuery: object({ headRevision: id, ...pagination }),
   taskQuery: object({ state: Type.Literal('active'), ...pagination }),
   optionsQuery: object({ copilotAccountId: Type.Optional(id), includeModels: Type.Optional(Type.Literal('1')) }),
   callbackQuery: Type.Union([
@@ -246,16 +234,11 @@ export const ApiSchemas = {
   pullRequests: snapshot(object({
     key: id, title: text, url, sourceBranch: nonempty, targetBranch: nonempty, state: names('active', 'merged', 'closed'),
     draft: Type.Boolean(), author: nullable(person), origin: names('mine', 'other', 'factory', 'unknown'),
-    checks: nullable(checkSummary),
     session: nullable(Type.Union([
       object({ kind: Type.Literal('github_cloud'), url }),
       object({ kind: Type.Literal('ado_worktree'), id }),
     ])),
   })),
-  checks: Type.Union([
-    object({ headRevision: id, ...checkCounts.available, items: page(checkRow) }),
-    object({ headRevision: id, ...checkCounts.unavailable, items: Type.Null() }),
-  ]),
   operation: object({
     id, kind: names('sync_connection', 'remove_connection', 'task_input', 'archive_task', 'plan_decision', 'run_action', 'stop_run'),
     state: names('queued', 'running', 'completed', 'partial', 'failed', 'needs_recovery'),

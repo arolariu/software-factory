@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { ApiSchemas, type ApiDto, type OperationView } from '../../shared/api/schemas.js';
-import { sha256Hex } from '../digest.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createCursorCodec } from './cursors.js';
@@ -156,7 +155,11 @@ export function createRepositoryService({
     const last = rows.length > limit ? rows[limit - 1] : undefined;
     return {
       freshness: meta.failed ? 'stale' : 'current',
-      items: rows.slice(0, limit).map((row) => JSON.parse(row.payload) as Row),
+      items: rows.slice(0, limit).map((row) => {
+        const payload = JSON.parse(row.payload) as Record<string, unknown>;
+        if (kind === 'pull_requests') delete payload['checks'];
+        return payload as Row;
+      }),
       fetchedAt: new Date(meta.fetched_at).toISOString(),
       nextCursor: last ? cursor(scope, meta.revision, last.ordinal) : null,
     };
@@ -289,24 +292,6 @@ export function createRepositoryService({
         const detail = await client.issue(key, limit, after || null);
         const next = detail.comments.nextCursor;
         return { ...detail, comments: { ...detail.comments, nextCursor: next === null ? null : cursor(scope, 'comments', next) } };
-      });
-    },
-    async checks(requester: Requester, id: string, key: string, query: ApiDto<'checkQuery'>) {
-      return live(requester, id, async (client, found) => {
-        const result = await client.checks(key, query.headRevision);
-        if (result.headRevision !== query.headRevision) throw new ApiFailure('PR_REVISION_CHANGED');
-        if (!result.items) {
-          if (query.cursor !== undefined) throw new ApiFailure('SNAPSHOT_CHANGED');
-          return result;
-        }
-        const scope = JSON.stringify([requester.id, id, found.generation, key, 'checks']);
-        const revision = sha256Hex(JSON.stringify(result));
-        const from = position<number>(query.cursor, scope, revision, 0);
-        const to = from + pageLimit(query);
-        return { ...result, items: {
-          items: result.items.items.slice(from, to),
-          nextCursor: to < result.items.items.length ? cursor(scope, revision, to) : null,
-        } } as ApiDto<'checks'>;
       });
     },
     sync(requester: Requester, id: string) {

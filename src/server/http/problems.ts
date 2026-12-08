@@ -13,7 +13,6 @@ const problems = {
   GRANT_REAUTH_REQUIRED: [409, 'Repository or Copilot reauthorization required'],
   COPILOT_REPO_IDENTITY_MISMATCH: [409, 'Copilot and repository identities differ'],
   ISSUE_CHANGED: [409, 'Issue has changed'],
-  PR_REVISION_CHANGED: [409, 'Pull request revision has changed'],
   PULL_HEAD_CHANGED: [409, 'Pull request head commit has changed'],
   REQUEST_ID_REUSED: [409, 'Request ID was reused'],
   SNAPSHOT_CHANGED: [409, 'Snapshot has changed'],

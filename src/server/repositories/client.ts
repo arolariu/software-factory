@@ -6,7 +6,6 @@ export type RecordValue = Record<string, unknown>;
 export const invalid = () => new ApiFailure('PROVIDER_ERROR');
 export const encoded = encodeURIComponent;
 export const disabled = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } as const;
-const notLoaded = { available: false, reasonCode: 'CHECKS_NOT_LOADED' } as const;
 export const maxPages = 20;
 
 export const optionalText = (value: unknown) => typeof value === 'string' ? value : '';
@@ -46,17 +45,12 @@ export function pullOrigin(author: PullRequestRow['author'], subject: string | u
   return author.id === subject ? 'mine' : 'other';
 }
 
-export function unloadedChecks(head: unknown): PullRequestRow['checks'] {
-  return head ? { headRevision: id(head), availability: notLoaded, passed: null, total: null } : null;
-}
-
 interface GetOptions {
   query?: string;
-  optionalCi?: boolean;
 }
 
 export function createProviderClient(origin: string, token: string, fetcher: typeof fetch) {
-  async function get(path: string, { query, optionalCi = false }: GetOptions = {}) {
+  async function get(path: string, { query }: GetOptions = {}) {
     let response: Response;
     try {
       response = await fetcher(`${origin}${path}`, {
@@ -70,7 +64,7 @@ export function createProviderClient(origin: string, token: string, fetcher: typ
     const limited = rateLimitFailure(response);
     if (limited) throw limited;
     if (response.status === 401 || response.status === 403) {
-      throw new ApiFailure(response.status === 403 && optionalCi ? 'CAPABILITY_UNAVAILABLE' : 'ACCESS_DENIED');
+      throw new ApiFailure('ACCESS_DENIED');
     }
     if (response.status === 404) throw new ApiFailure('NOT_FOUND');
     if (!response.ok) throw invalid();
@@ -82,10 +76,10 @@ export function createProviderClient(origin: string, token: string, fetcher: typ
   }
 
   async function pages(path: (page: number) => string, read: (data: unknown) => RecordValue[],
-    more: (length: number, next: boolean) => boolean, optionalCi = false) {
+    more: (length: number, next: boolean) => boolean) {
     const rows: RecordValue[] = [];
     for (let page = 1; page <= maxPages; page++) {
-      const response = await get(path(page), { optionalCi });
+      const response = await get(path(page));
       const batch = read(response.data);
       rows.push(...batch);
       if (!more(batch.length, response.next)) return rows;

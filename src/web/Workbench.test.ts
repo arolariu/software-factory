@@ -34,7 +34,7 @@ const issue = {
   key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: { displayName: 'Issue author' },
   createdAt: builtAt, assignees: [], launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
 };
-const pull = { key: '8', title: 'Improve startup', url: 'https://github.com/org/repo/pull/8', state: 'active', sourceBranch: 'change', targetBranch: 'main', draft: true, origin: 'mine', checks: { availability: { available: true }, passed: 1, total: 3 } };
+const pull = { key: '8', title: 'Improve startup', url: 'https://github.com/org/repo/pull/8', state: 'active', sourceBranch: 'change', targetBranch: 'main', draft: true, origin: 'mine' };
 const snapshot = (items: object[], nextCursor: string | null = null) => ({ items, fetchedAt: builtAt, freshness: 'current', nextCursor });
 type Reply = Response | Promise<Response>;
 const runsUnavailable = () => Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
@@ -881,7 +881,7 @@ it('keeps Sync tracking when switching repository panes with the keyboard', asyn
   (tab.element() as HTMLElement).focus();
   await userEvent.keyboard('{Enter}');
   await vi.waitFor(() => expect(target.textContent).toContain('Improve startup'));
-  expect(target.textContent).toContain('1/3 passed');
+  expect(target.textContent).not.toContain('Checks');
   expect(target.textContent).toContain('Draft');
   expect(target.textContent).toContain('Mine');
   receipt.resolve(Response.json({ state: 'completed' }));
@@ -958,8 +958,8 @@ it('opens a PR deep link and refreshes the snapshot through an explicit Sync rec
   browse('/connections/r.1/pull-requests?state=closed', (path, init) => {
     if (path === '/api/connections') return Response.json({ items: [repo] });
     if (path === '/api/connections/r.1/pull-requests?state=closed') return Response.json(synced ? snapshot([
-      { ...pull, state: 'merged', draft: false, checks: null },
-      { ...pull, key: '9', title: 'Closed without publication', state: 'closed', checks: { total: 0 } },
+      { ...pull, state: 'merged', draft: false },
+      { ...pull, key: '9', title: 'Closed without publication', state: 'closed' },
     ])
       : { items: null, freshness: 'not_synced', fetchedAt: null, nextCursor: null });
     if (path === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
@@ -979,8 +979,7 @@ it('opens a PR deep link and refreshes the snapshot through an explicit Sync rec
   await vi.waitFor(() => expect(target.textContent).toContain('Improve startup'), { timeout: 3000 });
   expect(target.textContent).toContain('Merged');
   expect(target.textContent).toContain('Closed without merge');
-  expect(target.textContent).toContain('Checks unavailable');
-  expect(target.textContent).toContain('No checks');
+  expect(target.textContent).not.toContain('Checks');
 });
 
 it('drops an old repository list after back navigation and handles a failed Sync receipt', async () => {
