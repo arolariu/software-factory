@@ -37,6 +37,27 @@ fn smoke_profile_selects_only_the_explicit_data_directory_override() {
 }
 
 #[test]
+fn native_page_load_publishes_one_exact_smoke_marker() {
+    let directory = std::env::temp_dir().join(format!(
+        "software-factory-page-ready-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let marker = directory.join("ready");
+    let origin = Url::parse("http://127.0.0.1:32123/").unwrap();
+
+    crate::publish_smoke_ready(&marker, &origin).unwrap();
+    crate::publish_smoke_ready(&marker, &Url::parse("http://127.0.0.1:32124/").unwrap()).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "http://127.0.0.1:32123/\n"
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn declares_exact_cross_platform_bundle_targets() {
     let linux: serde_json::Value =
         serde_json::from_str(include_str!("../tauri.linux.conf.json")).unwrap();
