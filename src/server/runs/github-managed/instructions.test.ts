@@ -256,6 +256,8 @@ describe('renderGitHubInstruction', () => {
     expect(reviewContext).toContain('[current] `stream-rows`');
     expect(reviewContext).not.toContain('Stream rows from parser');
     expect(res.text).toContain('<untrusted-data source="plan-progress">');
+    expect(res.text).toContain('`evidence` 1..400 chars');
+    expect(res.text).toContain('safe repo-relative path, 1..300 chars');
     expect(res.text).toContain('If the diff unexpectedly touches UI files or UI labels');
     expect(res.text).not.toContain('BEFORE_SCREENSHOT_URL');
     const match = res.text.match(/```json\n([\s\S]*?)\n```/);
