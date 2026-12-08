@@ -133,13 +133,37 @@ it('preserves selections and rejects unknown AI labels after retrying label look
   await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this');
 });
 
+it('allows label-free drafting while label choices are still loading', async () => {
+  const pending = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return pending.promise;
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Drafted', body: 'Body', labels: ['unknown'] });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await expect.element(page.getByText('Loading labels…')).toBeVisible();
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Drafted');
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
+  await expect.element(page.getByRole('checkbox', { name: 'unknown' })).not.toBeInTheDocument();
+  pending.resolve(Response.json({ labels: [], hasMore: false }));
+});
+
 it('selects and generates labels from later pages while retaining earlier selections', async () => {
   const calls: Record<string, unknown>[] = [];
   const first = Array.from({ length: 100 }, (_, i) => `label-${i}`);
+  let pageAttempts = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: first, hasMore: true });
-    if (url.endsWith('/issue-create-options?page=2')) return Response.json({ labels: ['later'], hasMore: false });
+    if (url.endsWith('/issue-create-options?page=2')) {
+      return ++pageAttempts === 1 ? new Response(null, { status: 503 }) : Response.json({ labels: ['later'], hasMore: false });
+    }
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
     if (url.endsWith('/draft-field')) {
@@ -153,6 +177,9 @@ it('selects and generates labels from later pages while retaining earlier select
   await page.getByLabelText('Title').fill('Title');
   await page.getByRole('checkbox', { name: 'label-0', exact: true }).click();
   await page.getByRole('button', { name: 'Next labels' }).click();
+  await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
+  await expect.element(page.getByRole('checkbox', { name: 'label-0', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Retry loading labels' }).click();
   await page.getByRole('checkbox', { name: 'later', exact: true }).click();
   await page.getByRole('button', { name: 'Previous labels' }).click();
   await expect.element(page.getByRole('checkbox', { name: 'later', exact: true })).toBeChecked();
