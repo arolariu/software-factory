@@ -167,7 +167,7 @@ it('bounds candidate reads by window and joins sessions and checkpoints through 
 
 it('does not execute a window scan when no connections are accessible', () => {
   const statements: string[] = [];
-  const db = new SQLite(':memory:', { verbose: (sql) => statements.push(sql) });
+  const db = new SQLite(':memory:', { verbose: (sql) => statements.push(String(sql)) });
   try {
     migrate(db);
     const store = createRunStore(db);
