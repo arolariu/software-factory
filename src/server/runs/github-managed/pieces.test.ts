@@ -1993,9 +1993,10 @@ it('normalizes unbounded or malformed failing checks and API review feedback bef
   await fix.tick();
   expect(fix.piece()).toMatchObject({ state: 'revising', roundsUsed: 1, blocker: null });
   const fixBody = fix.posted('mention:fix:a:1')[0]!;
-  expect(fixBody).toContain('`Unnamed check`');
-  expect(fixBody).toContain('`Unnamed check`: <https://github.com/org/repo/runs/9>');
-  expect(fixBody).toContain(`\`${clippedCheckName}\``);
+  expect(fixBody).toContain('<untrusted-data source="failing-checks">');
+  expect(fixBody).toContain('"name": "Unnamed check"');
+  expect(fixBody).toContain('"url": "https://github.com/org/repo/runs/9"');
+  expect(fixBody).toContain(`"name": "${clippedCheckName}"`);
   expect(fixBody).not.toContain(overlongUrl);
 
   // 2. requestApiFix normalizes malformed failing checks and preserves verbatim reviewFeedback paths (moving >300-char paths into fenced body).
@@ -2020,7 +2021,8 @@ it('normalizes unbounded or malformed failing checks and API review feedback bef
   await apiFix.tick();
   expect(apiFix.piece()).toMatchObject({ state: 'revising', roundsUsed: 1, blocker: null });
   const apiFixBody = apiFix.ports.state.comments.at(-1)?.body ?? '';
-  expect(apiFixBody).toContain('`Unnamed check`');
+  expect(apiFixBody).toContain('<untrusted-data source="failing-checks">');
+  expect(apiFixBody).toContain('"name": "Unnamed check"');
   expect(apiFixBody).not.toContain(overlongUrl);
   expect(apiFixBody).toContain(`Path: ${overlongPath}\\nOverlong path with valid line.`);
   expect(apiFixBody).not.toContain(`"path": "${overlongPath.slice(0, 299)}…"`);
