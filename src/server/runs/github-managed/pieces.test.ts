@@ -1826,8 +1826,10 @@ it('includes customInstructions, pieceProgress, targetPaths, verification, and d
   expect(implBody).toContain(customInstructions);
   expect(implBody).toContain('src/a.ts');
   expect(implBody).toContain('npx vitest run src/a.test.ts');
-  expect(implBody).toContain('[current] `a`: Stream rows');
-  expect(implBody).toContain('[upcoming] `b`: Page results (depends on: `a`)');
+  expect(implBody).toContain('- [current] `a`');
+  expect(implBody).toContain('- [upcoming] `b` (depends on: `a`)');
+  expect(implBody).toContain('<untrusted-data source="plan-progress">');
+  expect(implBody).toContain('"title": "Page results"');
   expect(implBody).not.toContain('Keep the pull request a draft.');
 
   // Complete implement, request review
@@ -1837,7 +1839,8 @@ it('includes customInstructions, pieceProgress, targetPaths, verification, and d
   const reviewBody = world.posted('mention:review:a:1')[0]!;
   expect(reviewBody).toContain(customInstructions);
   expect(reviewBody).toContain(reviewedHead);
-  expect(reviewBody).toContain('[current] `a`: Stream rows');
+  expect(reviewBody).toContain('- [current] `a`');
+  expect(reviewBody).toContain('<untrusted-data source="plan-progress">');
   expect(reviewBody).not.toContain('Keep the pull request a draft.');
 
   // Return changes_requested and request fix

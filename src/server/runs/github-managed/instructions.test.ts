@@ -198,6 +198,11 @@ describe('renderGitHubInstruction', () => {
     expect(res.text).toContain('Keep functions pure.');
     expect(res.text).toContain('Keep row parser synchronous.');
     expect(res.text).toContain('page-api');
+    const contextSection = res.text.slice(res.text.indexOf('## Context'), res.text.indexOf('## Untrusted inputs'));
+    expect(contextSection).toContain('[upcoming] `page-api` (depends on: `stream-rows`)');
+    expect(contextSection).not.toContain('Page API');
+    expect(res.text).toContain('<untrusted-data source="plan-progress">');
+    expect(res.text).toContain('"title": "Page API"');
     // Backend piece (visualEvidenceRequired: false) gets short conditional guardrail, not full screenshot checklist.
     expect(res.text).toContain('If your changes unexpectedly touch UI files or UI labels');
     expect(res.text).not.toContain('BEFORE_SCREENSHOT_URL');
@@ -242,6 +247,10 @@ describe('renderGitHubInstruction', () => {
     expect(res.text).toContain('piece-stream-rows-round-1.md');
     expect(res.text).toContain(sha);
     expect(res.text).toContain('discards');
+    const reviewContext = res.text.slice(res.text.indexOf('## Context'), res.text.indexOf('## Untrusted inputs'));
+    expect(reviewContext).toContain('[current] `stream-rows`');
+    expect(reviewContext).not.toContain('Stream rows from parser');
+    expect(res.text).toContain('<untrusted-data source="plan-progress">');
     expect(res.text).toContain('If the diff unexpectedly touches UI files or UI labels');
     expect(res.text).not.toContain('BEFORE_SCREENSHOT_URL');
     const match = res.text.match(/```json\n([\s\S]*?)\n```/);
