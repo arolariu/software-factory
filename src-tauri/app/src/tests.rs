@@ -51,15 +51,24 @@ fn production_paths_ignore_smoke_environment_overrides() {
 #[test]
 fn creates_owner_only_desktop_data_directories() {
     use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    let root = tempfile::tempdir().unwrap();
-    let data = root.path().join("nested/data");
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "software-factory-data-mode-{}-{unique}",
+        std::process::id()
+    ));
+    let data = root.join("nested/data");
     crate::adapter::create_data_directory(&data).unwrap();
 
     assert_eq!(
         std::fs::metadata(data).unwrap().permissions().mode() & 0o777,
         0o700
     );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

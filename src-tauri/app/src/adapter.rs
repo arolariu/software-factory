@@ -133,7 +133,7 @@ impl DesktopAdapter {
     }
 }
 
-fn create_data_directory(path: &Path) -> io::Result<()> {
+pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
