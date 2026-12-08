@@ -261,26 +261,30 @@ describe('installed Software Factory desktop package', () => {
         [
           'plugin:process|restart',
           {},
-          /not found|unknown command|does not exist/i,
+          /denied|not allowed|permission/i,
         ],
         [
           'plugin:fs|read_file',
           { path: 'factory-desktop-e2e' },
-          /not found|unknown command|does not exist/i,
+          /denied|not allowed|permission/i,
         ],
       ] as const;
       const rejected = [];
       for (const [command, args, expected] of attempts) {
         try {
           await internals.invoke(command, args);
-          rejected.push(false);
+          rejected.push({ command, matched: false, message: '' });
         } catch (error) {
-          rejected.push(expected.test(String(error)));
+          const message = String(error);
+          rejected.push({ command, matched: expected.test(message), message });
         }
       }
       return rejected;
     });
-    assert.deepEqual(rejections, [true, true, true, true]);
+    assert.ok(
+      rejections.every((rejection) => rejection.matched),
+      JSON.stringify(rejections),
+    );
   });
 
   it('supervises_guardian_and_node_children', () => {

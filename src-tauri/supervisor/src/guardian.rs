@@ -230,6 +230,10 @@ fn node_command(options: &GuardianOptions) -> std::process::Command {
 
 pub(crate) fn environment_is_allowed(name: &std::ffi::OsStr) -> bool {
     let name = name.to_string_lossy().to_ascii_uppercase();
+    #[cfg(test)]
+    if name.starts_with("FACTORY_TEST_") {
+        return true;
+    }
     matches!(
         name.as_str(),
         "PATH"
