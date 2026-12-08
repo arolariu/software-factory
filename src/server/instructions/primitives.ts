@@ -4,8 +4,6 @@ import { strictObject } from '../../shared/api/schemas.js';
 
 const sourceName = /^[a-z-]{1,40}$/;
 const maxDiagnosticMessageChars = 240;
-const openingJsonFence = /^[ \t]*```json[ \t]*$/gm;
-const closingJsonFence = /^[ \t]*`{3,}[ \t]*$/m;
 const markdownFenceOpen = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const markdownFenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const markdownHeading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
@@ -100,38 +98,67 @@ export function fenceUntrusted(source: string, text: string): string {
   return `<untrusted-data source="${source}">\n${text.replace(/<\/untrusted-data/gi, '<\\/untrusted-data')}\n</untrusted-data>`;
 }
 
-// The block opens at the last ```json fence, which must be closed.
+// The block opens at the last top-level ```json fence, which must be closed.
 export function lastJsonBlock(text: string): { before: string; json: string } | null {
-  const opening = [...text.matchAll(openingJsonFence)].at(-1);
-  if (!opening) return null;
-  const rest = text.slice(opening.index + opening[0].length);
-  const closing = closingJsonFence.exec(rest);
-  if (!closing) return null;
+  const last = scanMarkdown(text).jsonFences.at(-1);
+  if (!last || last.contentEnd === null) return null;
   return {
-    before: text.slice(0, opening.index),
-    json: rest.slice(0, closing.index).replace(/^\r?\n/, '').replace(/\r?\n$/, ''),
+    before: text.slice(0, last.openStart),
+    json: text.slice(last.contentStart, last.contentEnd).replace(/^\r?\n/, '').replace(/\r?\n$/, ''),
   };
+}
+
+interface TopLevelJsonFence {
+  openStart: number;
+  contentStart: number;
+  contentEnd: number | null;
 }
 
 interface MarkdownScan {
   headings: Array<{ level: number; text: string }>;
   closedFences: Array<{ language: string; hasContent: boolean }>;
+  jsonFences: TopLevelJsonFence[];
 }
 
 function scanMarkdown(text: string): MarkdownScan {
   const headings: Array<{ level: number; text: string }> = [];
   const closedFences: Array<{ language: string; hasContent: boolean }> = [];
-  let activeFence: { char: string; length: number; language: string; hasContent: boolean } | null = null;
+  const jsonFences: TopLevelJsonFence[] = [];
+  let activeFence: {
+    char: string;
+    length: number;
+    language: string;
+    hasContent: boolean;
+    isJsonFence: boolean;
+    openStart: number;
+    contentStart: number;
+  } | null = null;
 
-  for (const line of text.split(/\r?\n/)) {
+  let offset = 0;
+  while (offset <= text.length) {
+    const nl = text.indexOf('\n', offset);
+    const lineEnd = nl === -1 ? text.length : nl;
+    const rawLine = text.slice(offset, lineEnd);
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    const nextOffset = nl === -1 ? text.length + 1 : nl + 1;
+
     if (activeFence) {
       const closeMatch = markdownFenceClose.exec(line);
       if (closeMatch && closeMatch[1]![0] === activeFence.char && closeMatch[1]!.length >= activeFence.length) {
         closedFences.push({ language: activeFence.language, hasContent: activeFence.hasContent });
+        if (activeFence.isJsonFence) {
+          jsonFences.push({
+            openStart: activeFence.openStart,
+            contentStart: activeFence.contentStart,
+            contentEnd: offset,
+          });
+        }
         activeFence = null;
+        offset = nextOffset;
         continue;
       }
       if (line.trim().length > 0) activeFence.hasContent = true;
+      offset = nextOffset;
       continue;
     }
 
@@ -142,7 +169,16 @@ function scanMarkdown(text: string): MarkdownScan {
       const info = openMatch[2]!.trim();
       if (char === '~' || !info.includes('`')) {
         const language = info.split(/\s+/)[0]!.toLowerCase();
-        activeFence = { char, length: marker.length, language, hasContent: false };
+        activeFence = {
+          char,
+          length: marker.length,
+          language,
+          hasContent: false,
+          isJsonFence: char === '`' && info === 'json',
+          openStart: offset,
+          contentStart: Math.min(nextOffset, text.length),
+        };
+        offset = nextOffset;
         continue;
       }
     }
@@ -151,9 +187,18 @@ function scanMarkdown(text: string): MarkdownScan {
     if (headingMatch) {
       headings.push({ level: headingMatch[1]!.length, text: headingMatch[2]!.trim() });
     }
+    offset = nextOffset;
   }
 
-  return { headings, closedFences };
+  if (activeFence?.isJsonFence) {
+    jsonFences.push({
+      openStart: activeFence.openStart,
+      contentStart: activeFence.contentStart,
+      contentEnd: null,
+    });
+  }
+
+  return { headings, closedFences, jsonFences };
 }
 
 export function extractMarkdownHeadings(text: string, level = 2): string[] {

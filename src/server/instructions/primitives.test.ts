@@ -189,12 +189,21 @@ describe('instruction primitives', () => {
     expect(JSON.stringify(propNamesDiags)).not.toContain('SECRET_UNTRUSTED_KEY');
   });
 
-  it('extracts the last closed json fence', () => {
+  it('extracts the last top-level closed json fence and ignores nested json examples inside outer fences', () => {
     expect(lastJsonBlock('a\n```json\n{"a":1}\n```\nb\n```json\n{"b":2}\n```')).toEqual({
       before: 'a\n```json\n{"a":1}\n```\nb\n',
       json: '{"b":2}',
     });
     expect(lastJsonBlock('```json\n{"a":1}')).toBeNull();
+    expect(lastJsonBlock('````markdown\n```json\n{"example":true}\n```\n````')).toBeNull();
+    expect(lastJsonBlock('~~~~markdown\n```json\n{"example":true}\n```\n~~~~')).toBeNull();
+    expect(
+      lastJsonBlock('Real:\n```json\n{"real":1}\n```\nExample:\n````markdown\n```json\n{"fake":2}\n```\n````\n'),
+    ).toEqual({
+      before: 'Real:\n',
+      json: '{"real":1}',
+    });
+    expect(lastJsonBlock('    ```json\n    {"indented":true}\n    ```')).toBeNull();
     expect(lastJsonBlock('no json block here')).toBeNull();
   });
 });
