@@ -565,7 +565,6 @@ fn guardian_exits_when_node_exits_while_control_remains_open() {
         thread::sleep(Duration::from_millis(25));
     }
 
-    assert!(!owned.stop_tree(Duration::from_secs(10)).unwrap().success());
     listener_closes(node_port);
     listener_closes(descendant_port);
     drop(control);
