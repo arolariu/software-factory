@@ -1,18 +1,10 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
+set -euo pipefail
 export LC_ALL=C
 
 fail() {
   printf 'Linux desktop smoke failed: %s\n' "$1" >&2
   exit 1
-}
-
-desktop_smoke_error() {
-  local status=$1 line=$2 command=$3
-  trap - ERR
-  printf 'Linux desktop smoke command failed at line %s (status %s): %s\n' \
-    "$line" "$status" "$command" >&2
-  exit "$status"
 }
 
 static_check() {
@@ -135,7 +127,6 @@ cleanup_process_tree() {
 
 cleanup() {
   local status=$? label
-  trap - ERR
   trap - EXIT
   if (( status != 0 )); then
     printf 'Linux desktop smoke cleanup started from exit status %s.\n' "$status" >&2
@@ -153,7 +144,6 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-trap 'desktop_smoke_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
