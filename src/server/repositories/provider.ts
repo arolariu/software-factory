@@ -17,6 +17,13 @@ export type IssueRow = NonNullable<ApiDto<'issues'>['items']>[number];
 export type PullRequestRow = NonNullable<ApiDto<'pullRequests'>['items']>[number];
 export type CheckRow = NonNullable<ApiDto<'checks'>['items']>['items'][number];
 
+export type IssueView = 'open' | 'closed' | 'archived';
+
+export function classifyIssueView(issue: Pick<IssueRow, 'state' | 'closeReason'>): IssueView {
+  if (issue.state === 'open') return 'open';
+  return issue.closeReason === 'not_planned' ? 'archived' : 'closed';
+}
+
 export interface RepositoryProvider {
   issues(): Promise<IssueRow[]>;
   pullRequests(): Promise<PullRequestRow[]>;

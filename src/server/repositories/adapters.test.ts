@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createRepositoryProvider } from './adapters.js';
-import type { RepositoryAccess } from './provider.js';
+import { classifyIssueView, type RepositoryAccess } from './provider.js';
 
 const date = '2026-11-27T01:00:00Z';
 const github: RepositoryAccess = {
@@ -45,6 +45,36 @@ it('uses exact GitHub tenant paths, ignores link destinations and excludes PRs f
   expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe('error');
 });
 
+it('normalizes GitHub close reasons on list and detail rows', async () => {
+  const { client } = adapter([Response.json([
+    { ...ghIssue, number: 1, state: 'closed', state_reason: 'completed' },
+    { ...ghIssue, number: 2, state: 'closed', state_reason: 'not_planned' },
+    { ...ghIssue, number: 3, state: 'closed', state_reason: 'reopened' },
+    { ...ghIssue, number: 4, state: 'closed', state_reason: null },
+    { ...ghIssue, number: 5, state: 'closed' },
+  ])]);
+  expect((await client.issues()).map(({ key, closeReason }) => [key, closeReason])).toEqual([
+    ['1', 'completed'], ['2', 'not_planned'], ['3', 'reopened'], ['4', null], ['5', undefined],
+  ]);
+  const detail = adapter([
+    Response.json({ ...ghIssue, state: 'closed', state_reason: 'not_planned' }),
+    Response.json([]),
+  ]);
+  expect((await detail.client.issue('99', 5, null)).issue.closeReason).toBe('not_planned');
+});
+
+it.each([
+  [{ state: 'open' }, 'open'],
+  [{ state: 'open', closeReason: 'reopened' }, 'open'],
+  [{ state: 'closed', closeReason: 'completed' }, 'closed'],
+  [{ state: 'closed', closeReason: 'reopened' }, 'closed'],
+  [{ state: 'closed', closeReason: null }, 'closed'],
+  [{ state: 'closed' }, 'closed'],
+  [{ state: 'closed', closeReason: 'not_planned' }, 'archived'],
+] as const)('classifies issue view %#', (issue, expected) => {
+  expect(classifyIssueView(issue)).toBe(expected);
+});
+
 it.each([
   [new Response('', { status: 401 }), 'ACCESS_DENIED'],
   [new Response('', { status: 403 }), 'ACCESS_DENIED'],
@@ -57,6 +87,7 @@ it.each([
   [Response.json({ bad: [] }), 'PROVIDER_ERROR'],
   [Response.json([null]), 'PROVIDER_ERROR'],
   [Response.json([{ ...ghIssue, state: 'unknown' }]), 'PROVIDER_ERROR'],
+  [Response.json([{ ...ghIssue, state_reason: 'unknown' }]), 'PROVIDER_ERROR'],
   [Response.json([{ ...ghIssue, number: '{}' }]), 'PROVIDER_ERROR'],
 ])('fails a source rather than publishing a partial or malformed page (%#)', async (response, code) => {
   await expect(adapter([response]).client.issues()).rejects.toMatchObject({ code });
@@ -110,15 +141,24 @@ it('fetches exact GitHub issue detail and only the requested comments page', asy
 
 it('uses project WIQL and state categories instead of localized Azure Boards state names', async () => {
   const { client, fetcher } = adapter([
-    Response.json({ workItems: [{ id: 221 }, { id: 999 }] }),
-    Response.json({ value: [workItem, { ...workItem, id: 999, fields: { ...workItem.fields, 'System.State': 'Started', 'System.AssignedTo': other } }] }),
-    Response.json({ value: [{ name: 'Custom Complete', category: 'Completed' }, { name: 'Started', category: 'InProgress' }] }),
+    Response.json({ workItems: [{ id: 221 }, { id: 222 }, { id: 999 }] }),
+    Response.json({ value: [
+      workItem,
+      { ...workItem, id: 222, fields: { ...workItem.fields, 'System.State': 'Removed' } },
+      { ...workItem, id: 999, fields: { ...workItem.fields, 'System.State': 'Started', 'System.AssignedTo': other } },
+    ] }),
+    Response.json({ value: [
+      { name: 'Custom Complete', category: 'Completed' }, { name: 'Removed', category: 'Removed' },
+      { name: 'Started', category: 'InProgress' },
+    ] }),
   ], ado);
-  expect((await client.issues()).map(({ state }) => state)).toEqual(['closed', 'open']);
+  expect((await client.issues()).map(({ state, closeReason }) => [state, closeReason])).toEqual([
+    ['closed', 'completed'], ['closed', 'not_planned'], ['open', undefined],
+  ]);
   expect(fetcher.mock.calls).toHaveLength(3);
   expect(fetcher.mock.calls[0]?.[0]).toContain('/organization/project-guid/_apis/wit/wiql');
   expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ method: 'POST' });
-  expect(fetcher.mock.calls[1]?.[0]).toContain('ids=221,999');
+  expect(fetcher.mock.calls[1]?.[0]).toContain('ids=221,222,999');
 });
 
 it.each([
@@ -144,6 +184,7 @@ it('normalizes Azure pull requests, work item detail and the next opaque comment
   ], ado);
   expect((await client.pullRequests())[0]).toMatchObject({ state: 'merged', origin: 'other' });
   const detail = await client.issue('221', 10, 'opaque+cursor');
+  expect(detail.issue.closeReason).toBe('completed');
   expect(detail.description).toEqual({ format: 'html', content: '<p>Task</p>' });
   expect(detail.comments.nextCursor).toBe('continue');
   expect(detail.comments.items.map(({ body }) => body.format)).toEqual(['html', 'markdown', 'text']);
