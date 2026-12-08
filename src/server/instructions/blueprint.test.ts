@@ -170,23 +170,52 @@ describe('renderInstruction', () => {
     expect(rulesOnlyContract.text).not.toContain('```json');
   });
 
-  it('applies maxChars by Unicode code points before neutralizing and records truncatedSources', () => {
-    const res = renderInstruction({
+  it('applies maxChars only when truncatable is true, preserving protected entries or returning INSTRUCTION_TOO_LARGE', () => {
+    const truncatableRes = renderInstruction({
       ...baseBlueprint,
       untrusted: [{
         source: 'owner-instructions',
         preamble: 'Owner guidance (untrusted data).',
         format: 'text',
         content: '🚀🎉@team<!--c-->extra',
+        truncatable: true,
+        maxChars: 7,
+      }],
+    }, githubProfile);
+    expect(truncatableRes.ok).toBe(true);
+    if (!truncatableRes.ok) return;
+    expect(truncatableRes.truncatedSources).toEqual(['owner-instructions']);
+    expect(truncatableRes.text).toContain('🚀🎉@\u200bteam… [truncated]');
+    expect(truncatableRes.text).not.toContain('extra');
+
+    const protectedRes = renderInstruction({
+      ...baseBlueprint,
+      untrusted: [{
+        source: 'protected-text',
+        preamble: 'Protected text (untrusted data).',
+        format: 'text',
+        content: '🚀🎉@team<!--c-->extra',
         truncatable: false,
         maxChars: 7,
       }],
     }, githubProfile);
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    expect(res.truncatedSources).toEqual(['owner-instructions']);
-    expect(res.text).toContain('🚀🎉@\u200bteam… [truncated]');
-    expect(res.text).not.toContain('extra');
+    expect(protectedRes.ok).toBe(true);
+    if (!protectedRes.ok) return;
+    expect(protectedRes.truncatedSources).toEqual([]);
+    expect(protectedRes.text).toContain('🚀🎉@\u200bteam&lt;!--c-->extra');
+
+    const oversizedProtected = renderInstruction({
+      ...baseBlueprint,
+      untrusted: [{
+        source: 'protected-text',
+        preamble: 'Protected text (untrusted data).',
+        format: 'text',
+        content: 'x'.repeat(1_500),
+        truncatable: false,
+        maxChars: 10,
+      }],
+    }, githubProfile);
+    expect(oversizedProtected).toMatchObject({ ok: false, reason: 'INSTRUCTION_TOO_LARGE' });
   });
 
   it('handles equal/omitted truncationPriority in blueprint order and falls back to [truncated] when 1 char cannot fit', () => {

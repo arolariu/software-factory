@@ -187,7 +187,7 @@ export function renderInstruction(
     }
 
     const rawCodePoints = Array.from(entry.content);
-    const capped = entry.maxChars !== undefined && rawCodePoints.length > entry.maxChars;
+    const capped = entry.truncatable && entry.maxChars !== undefined && rawCodePoints.length > entry.maxChars;
     const codePoints = capped ? rawCodePoints.slice(0, entry.maxChars) : rawCodePoints;
     const payload = capped
       ? formatTruncatedText(codePoints, codePoints.length, profile.neutralizeText)
