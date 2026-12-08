@@ -17,7 +17,7 @@ flowchart TB
     mRepositories["repositories<br/>[Module]<br/>Read-only reads and Sync"]
     mTasks["tasks<br/>[Module]<br/>Single-session tasks"]
     mPersistence["persistence<br/>[Module]<br/>Migrations and stores"]
-    mRuns["runs<br/>[Module, planned]<br/>Run engine, effect ledger,<br/>Needs you"]
+    mRuns["runs<br/>[Module, planned]<br/>Run engine, effect ledger,<br/>Needs you, Insights projection"]
     subgraph mRuntimes["runtimes/*: one adapter per runtime"]
       rtGithub["runtimes/github-managed<br/>[Adapter, planned]"]
       rtFactory["runtimes/factory-managed<br/>[Adapter, planned]<br/>Local-session wrapper, git"]
@@ -69,6 +69,7 @@ flowchart TB
   mIdentity -.->|"Device flow per organization"| extEntra
   mIdentity -->|"Catalog and quota"| copilotRuntime
   mPersistence -->|"Migrations, SQL"| sFactory
+  mRuns -->|"Scoped session and checkpoint reads"| mPersistence
   mRepositories -->|"REST reads"| extGithub
   mRepositories -->|"REST reads, legacy mode"| extAzure
   mTasks -->|"Agent task status"| extGithub

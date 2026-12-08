@@ -1,0 +1,166 @@
+import SQLite from 'better-sqlite3';
+import { expect, it } from 'vitest';
+import { Value } from 'typebox/value';
+import { ApiSchemas } from '../../shared/api/schemas.js';
+import { migrate } from '../persistence/migrations.js';
+import { createRunStore, insightsMaterialSql, type NewRun } from '../persistence/run-store.js';
+import { summarizeInsights } from './insights.js';
+
+const now = 1_000_000_000;
+const start = now - 3_600_000;
+const runInput = (index: number, patch: Partial<NewRun> = {}): NewRun => ({
+  requesterId: 'owner', connectionId: 'connection', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+  copilotAccountId: 'account', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+  requesterLogin: 'owner', requesterGithubId: '1', workItemKey: String(index), parentIssueNumber: index,
+  title: 'Run', issueUrl: `https://example.test/issues/${index}`, workMode: 'github_managed',
+  planner: { model: 'model', reasoningEffort: null }, implementer: { model: 'model', reasoningEffort: null },
+  reviewer: { model: 'model', reasoningEffort: null, sameFamily: false }, merger: { model: 'model', reasoningEffort: null },
+  ...patch,
+});
+
+function fixture() {
+  const db = new SQLite(':memory:');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('owner'), ('other');
+    INSERT INTO identities (id,user_id,provider,issuer,subject)
+      VALUES ('identity','owner','github','github.com','1'), ('other-identity','other','github','github.com','2');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
+      VALUES ('connection','repo','owner','identity',1), ('not-allowed','repo','other','other-identity',1);
+  `);
+  const store = createRunStore(db, () => now);
+  const insertSession = db.prepare(`INSERT INTO run_sessions
+    (id,run_id,role,work_mode,model,session_id,observed_at,active,usage_source,ai_credits,premium_requests,created_at,updated_at)
+    VALUES (@id,@runId,'planner','github_managed',@model,@source,@observed,0,@usageSource,@credits,@premium,@created,@updated)`);
+  const insertCost = db.prepare(`INSERT INTO run_cost_checkpoints
+    (run_id,stage,run_session_id,source,source_id,ai_credits,premium_requests,source_ai_credits,source_premium_requests,
+      observation_marker,created_at,updated_at)
+    VALUES (@runId,@stage,@id,@source,@sourceId,@credits,@premium,@coverage,@premiumCoverage,@marker,@marker,@marker)`);
+  const session = (runId: string, id: string, patch: Partial<{
+    model: string; source: string | null; observed: number | null; usageSource: string | null;
+    credits: number | null; premium: number | null; created: number; updated: number;
+  }> = {}) => insertSession.run({
+    runId, id, model: 'model-a', source: id, observed: now, usageSource: null,
+    credits: null, premium: null, created: start, updated: now, ...patch,
+  });
+  const cost = (runId: string, id: string, patch: Partial<{
+    stage: string; source: string; sourceId: string; credits: number | null; premium: number | null;
+    coverage: number | null; premiumCoverage: number | null; marker: number;
+  }> = {}) => insertCost.run({ runId, id, stage: 'planning', source: 'tasks_api', sourceId: id,
+    credits: 10, premium: 1, coverage: 10, premiumCoverage: 1, marker: 1, ...patch });
+  return { db, store, session, cost };
+}
+const scope = { requesterId: 'owner', connectionIds: ['connection'], range: '1h' as const, now };
+
+it('projects durable source precedence, reuse, unknown costs and reconciled buckets', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const first = store.createRun(runInput(1));
+    session(first, 'p1', { source: 'shared', observed: start });
+    session(first, 'p2', { source: 'shared', model: 'model-b', observed: now });
+    session(first, 'missing', { source: null, model: '  ', observed: null });
+    cost(first, 'p1', { sourceId: 'shared', credits: 40, coverage: 40, marker: 1 });
+    cost(first, 'p1', { source: 'sdk', sourceId: 'shared', credits: 90, coverage: 90, marker: 2 });
+    cost(first, 'p2', { sourceId: 'shared', stage: 'review', credits: 60, coverage: 100, marker: 3 });
+    const second = store.createRun(runInput(2));
+    session(second, 'no-cost');
+    const third = store.createRun(runInput(3));
+    session(third, 'zero');
+    cost(third, 'zero', { credits: 0, coverage: 0, premium: null, premiumCoverage: null });
+    const ignored = store.createRun(runInput(4));
+    session(ignored, 'old', { observed: start - 1 });
+    session(ignored, 'future', { observed: now + 1 });
+    const otherOwner = store.createRun(runInput(5, { requesterId: 'other' }));
+    session(otherOwner, 'private');
+    const otherConnection = store.createRun(runInput(6, { connectionId: 'not-allowed' }));
+    session(otherConnection, 'withheld');
+
+    const runs: number[] = [];
+    const summary = summarizeInsights(store, scope, ({ run }) => runs.push(run.credits ?? -1));
+    expect(runs.sort((a, b) => a - b)).toEqual([-1, 0, 100]);
+    expect(summary.totals).toEqual({ runs: 3, measuredRuns: 2, sessions: 5, credits: 100, averageCreditsPerRun: 50,
+      premiumRequests: 2, unmeasuredRuns: 2, unmeasuredSessions: 2 });
+    expect(summary.costBuckets.map(({ runs: n, credits }) => [n, credits])).toEqual([[1, 0], [1, 100], [0, 0], [0, 0]]);
+    expect(summary.models.find(({ model }) => model === 'model-a')?.credits).toBe(40);
+    expect(summary.models.find(({ model }) => model === 'model-b')?.credits).toBe(60);
+    expect(summary.models.find(({ model }) => model === 'Unknown')).toMatchObject({ credits: null, unmeasuredSessions: 1 });
+    expect(summary.stages.find(({ stage }) => stage === 'review')?.credits).toBe(60);
+    expect(summary.modelStages.find(({ model, stage }) => model === 'model-b' && stage === 'review')?.credits).toBe(60);
+    expect(Value.Check(ApiSchemas.insights, { range: '1h', repositories: [], unchecked: [], ...summary })).toBe(true);
+    expect(summarizeInsights(store, { ...scope, repoId: 'other' }).totals.averageCreditsPerRun).toBeNull();
+    expect(summarizeInsights(store, { ...scope, connectionIds: [] }).totals.runs).toBe(0);
+  } finally { db.close(); }
+});
+
+it('keeps unresolved cumulative coverage in Unknown rather than assigning it to a stage', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const run = store.createRun(runInput(1));
+    session(run, 'one', { source: 'shared' });
+    session(run, 'two', { source: 'shared' });
+    cost(run, 'one', { sourceId: 'shared', credits: 2, coverage: 2 });
+    cost(run, 'two', { sourceId: 'shared', stage: 'review', credits: null, coverage: 5, marker: 2 });
+    const summary = summarizeInsights(store, scope);
+    expect(summary.totals).toMatchObject({ credits: 5, unmeasuredRuns: 1, unmeasuredSessions: 1 });
+    expect(summary.stages.find(({ stage }) => stage === 'review')?.credits).toBeNull();
+    expect(summary.stages.find(({ stage }) => stage === 'unknown')?.credits).toBe(3);
+    expect(summary.models.find(({ model }) => model === 'Unknown')?.credits).toBe(3);
+    expect(summary.costBuckets[0]).toMatchObject({ runs: 1, credits: 5 });
+  } finally { db.close(); }
+});
+
+it('does not pull reused historical coverage across the window boundary', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const run = store.createRun(runInput(1));
+    session(run, 'old', { source: 'shared', created: start - 100, observed: start - 1 });
+    session(run, 'new', { source: 'shared', created: start, observed: start });
+    cost(run, 'old', { sourceId: 'shared', credits: 2, coverage: 2 });
+    cost(run, 'new', { sourceId: 'shared', stage: 'review', credits: null, coverage: 5, marker: 2 });
+    const summary = summarizeInsights(store, scope);
+    expect(summary.totals).toMatchObject({ runs: 1, credits: null, measuredRuns: 0, unmeasuredSessions: 1,
+      averageCreditsPerRun: null });
+    expect(summary.costBuckets.map(({ runs }) => runs)).toEqual([0, 0, 0, 0]);
+  } finally { db.close(); }
+});
+
+it('uses SDK fallback and normalizes unsupported attribution without inventing costs', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const run = store.createRun(runInput(1));
+    session(run, 'measured');
+    cost(run, 'measured', { source: 'sdk', credits: 7, coverage: 7 });
+    cost(run, 'measured', { source: 'tasks_api', credits: null, premium: null, coverage: null, premiumCoverage: null });
+    session(run, 'unknown', { source: null, model: ' ', observed: null });
+    db.pragma('ignore_check_constraints=ON');
+    db.prepare("UPDATE run_sessions SET role='unsupported' WHERE id='unknown'").run();
+    const summary = summarizeInsights(store, scope);
+    expect(summary.totals).toMatchObject({ credits: 7, unmeasuredRuns: 1, unmeasuredSessions: 1 });
+    expect(summary.modelStages.find(({ model, stage }) => model === 'Unknown' && stage === 'unknown'))
+      .toMatchObject({ credits: null, averageCreditsPerRun: null, sessions: 1 });
+  } finally { db.close(); }
+});
+
+it('bounds candidate reads by window and joins sessions and checkpoints through indexes on a large fixture', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    db.transaction(() => {
+      for (let i = 1; i <= 2500; i++) {
+        const run = store.createRun(runInput(i));
+        session(run, `s${i}`, { observed: i <= 10 ? now : start - 1 });
+        cost(run, `s${i}`);
+      }
+    })();
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${insightsMaterialSql}`).all({
+      requesterId: 'owner', connectionIds: '["connection"]', repoId: null, start, end: now,
+    }) as { detail: string }[];
+    expect(plan.map(({ detail }) => detail)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/SEARCH s USING (COVERING )?INDEX run_sessions_insights_window/),
+      expect.stringMatching(/SEARCH s USING INDEX run_session_run_identity/),
+      expect.stringMatching(/SEARCH c USING INDEX run_cost_checkpoints_by_session \(run_id=\? AND run_session_id=\?\)/),
+    ]));
+    expect(summarizeInsights(store, scope).totals).toMatchObject({ runs: 10, credits: 100 });
+  } finally { db.close(); }
+});

@@ -35,7 +35,7 @@ export function totalUsage(sessions: readonly { usage: SessionUsage | null; aggr
 
 export function durableUsage(sessions: readonly SessionRecord[], checkpoints: readonly RunCostCheckpoint[]):
   { session: SessionRecord; usage: SessionUsage | null; aggregateUsage: SessionUsage | null; aggregateSince: number;
-    source: RunCostCheckpoint['source'] | null }[] {
+    source: RunCostCheckpoint['source'] | null; checkpoint: RunCostCheckpoint | undefined }[] {
   const grouped = new Map<string, RunCostCheckpoint>();
   for (const checkpoint of checkpoints) {
     const key = JSON.stringify([checkpoint.runSessionId, checkpoint.sourceId]);

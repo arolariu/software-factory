@@ -68,6 +68,7 @@ src/server/persistence/**
 !src/server/persistence/20261206010000-runs-model-source.sql
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/20261206085000-runs-conflict-attempts.sql
+!src/server/persistence/20261208140000-runs-insights-window.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -212,6 +213,8 @@ src/server/runs/**
 !src/server/runs/models.test.ts
 !src/server/runs/usage.ts
 !src/server/runs/usage.test.ts
+!src/server/runs/insights.ts
+!src/server/runs/insights.test.ts
 !src/server/runs/costs.ts
 !src/server/runs/hydrate-costs.ts
 !src/server/runs/hydrate-costs.test.ts
