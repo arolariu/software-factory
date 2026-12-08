@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   adrRequiredHeadingGroups,
+  isAdaptableApprovedPlan,
+  legacyPlanV1Schema,
   planDocumentV2Schema,
   planProblemNote,
   planRequiredHeadings,
@@ -440,6 +442,32 @@ describe('validatePlanDocuments (v2)', () => {
       expectedIssueNumber: 42,
       planDirectory: '',
     })).toMatchObject({ ok: true });
+  });
+
+  it('recognizes valid v2 and legacy v1 approved plans via isAdaptableApprovedPlan and rejects corrupt ones', () => {
+    const legacyV1 = {
+      summary: 'Stream rows, then page results.',
+      pieces: [
+        {
+          id: 'stream-rows',
+          title: 'Stream rows from parser',
+          scope: 'Yield one row at a time.',
+          acceptanceChecks: ['Memory stays flat'],
+          dependsOn: [],
+        },
+      ],
+    };
+    expect(legacyPlanV1Schema).toBeDefined();
+    expect(isAdaptableApprovedPlan(planV2Example(42))).toBe(true);
+    expect(isAdaptableApprovedPlan(legacyV1)).toBe(true);
+    expect(isAdaptableApprovedPlan({ ...legacyV1, extra: true })).toBe(false);
+    expect(isAdaptableApprovedPlan({ ...legacyV1, summary: '   ' })).toBe(false);
+    expect(isAdaptableApprovedPlan({ summary: 'Empty pieces', pieces: [] })).toBe(false);
+    expect(isAdaptableApprovedPlan({
+      summary: 'Bad piece id',
+      pieces: [{ ...legacyV1.pieces[0]!, id: 'BadId' }],
+    })).toBe(false);
+    expect(isAdaptableApprovedPlan(null)).toBe(false);
   });
 });
 

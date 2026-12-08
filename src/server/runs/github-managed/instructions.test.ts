@@ -569,4 +569,59 @@ describe('renderGitHubInstruction', () => {
       renderGitHubInstruction(null as unknown as GitHubInstructionSpec),
     ).toThrow(/Invalid GitHub instruction spec:/);
   });
+
+  it('renders implement_piece, review_piece, and fix_piece cleanly when v2-only piece/plan fields are omitted', () => {
+    const legacyPiece = {
+      id: 'stream-rows',
+      title: 'Stream rows from parser',
+      scope: 'Yield one row at a time.',
+      acceptanceChecks: ['Memory stays flat'],
+      dependsOn: [],
+      visualEvidenceRequired: false,
+    };
+    const legacyPlanContext = { summary: 'Stream rows, then page results.' };
+
+    const impl = renderGitHubInstruction({
+      pass: 'implement_piece', issueNumber: 42, baseBranch: 'main', keepDraft: true,
+      visualEvidence: true, piece: legacyPiece, planContext: legacyPlanContext,
+      piecePosition: { index: 1, total: 1 },
+      pieceProgress: [{ id: 'stream-rows', title: 'Stream rows from parser', status: 'current', dependsOn: [] }],
+    });
+    expect(impl.ok).toBe(true);
+    if (impl.ok) {
+      expect(impl.text).toContain('<untrusted-data source="plan-summary">');
+      expect(impl.text).not.toContain('<untrusted-data source="plan-context">');
+      expect(impl.text).not.toContain('targetPaths');
+      expect(impl.text).not.toContain('listed in the piece `verification` field');
+      expect(impl.text).toContain('Run the repository typecheck, lint, and test checks.');
+    }
+
+    const rev = renderGitHubInstruction({
+      pass: 'review_piece', issueNumber: 42, baseBranch: 'main', headSha: sha,
+      reviewPath: 'docs/plans/issue-42/reviews/piece-stream-rows-round-1.md',
+      round: 1, fixRoundsUsed: 0, maxFixRounds: 2, keepDraft: true, visualEvidence: false,
+      piece: legacyPiece, planContext: legacyPlanContext,
+      piecePosition: { index: 1, total: 1 },
+      pieceProgress: [{ id: 'stream-rows', title: 'Stream rows from parser', status: 'current', dependsOn: [] }],
+    });
+    expect(rev.ok).toBe(true);
+    if (rev.ok) {
+      expect(rev.text).not.toContain('<untrusted-data source="plan-context">');
+      expect(rev.text).toContain('<untrusted-data source="plan-summary">');
+    }
+
+    const fix = renderGitHubInstruction({
+      pass: 'fix_piece', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: false,
+      reviewPath: 'docs/plans/issue-42/reviews/piece-stream-rows-round-1.md', round: 1,
+      piece: legacyPiece, planContext: legacyPlanContext,
+      findings: [{ severity: 'high', path: 'src/a.ts', summary: 'Still buffers.', suggestion: 'Yield.' }],
+      failingChecks: [],
+    });
+    expect(fix.ok).toBe(true);
+    if (fix.ok) {
+      expect(fix.text).not.toContain('<untrusted-data source="plan-context">');
+      expect(fix.text).not.toContain('listed in the piece `verification` field');
+      expect(fix.text).toContain('Run the repository typecheck, lint, and test checks.');
+    }
+  });
 });

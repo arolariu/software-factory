@@ -157,6 +157,32 @@ export const planDocumentV2Schema = strictObject({
   }),
 });
 
+export const legacyPlanV1Schema = strictObject({
+  summary: nonBlankString(planV2Limits.maxSummaryChars),
+  pieces: Type.Array(
+    strictObject({
+      id: pieceIdSchema,
+      title: nonBlankString(planV2Limits.maxPieceTitleChars),
+      scope: nonBlankString(planV2Limits.maxPieceScopeChars),
+      acceptanceChecks: Type.Array(nonBlankString(planV2Limits.maxAcceptanceCheckChars), {
+        minItems: planV2Limits.minAcceptanceChecks,
+        maxItems: planV2Limits.maxAcceptanceChecks,
+      }),
+      dependsOn: Type.Array(pieceIdSchema, {
+        minItems: 0,
+        maxItems: planV2Limits.maxDependsOn,
+      }),
+    }),
+    { minItems: planV2Limits.minPieces, maxItems: planV2Limits.maxPieces },
+  ),
+});
+
+export type LegacyPlanV1 = Static<typeof legacyPlanV1Schema>;
+
+export function isAdaptableApprovedPlan(plan: unknown): boolean {
+  return Value.Check(planDocumentV2Schema, plan) || Value.Check(legacyPlanV1Schema, plan);
+}
+
 const maxProblemNoteChars = 400;
 const maxDiagnostics = 12;
 
