@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
+set -euo pipefail
 export LC_ALL=C
 
 fail() {
   printf 'macOS desktop smoke failed: %s\n' "$1" >&2
   exit 1
-}
-
-desktop_smoke_trace() {
-  printf 'macOS desktop smoke trace at line %s: %s\n' "$1" "$2" >&2
 }
 
 static_check() {
@@ -143,7 +139,6 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-trap 'desktop_smoke_trace "$LINENO" "$BASH_COMMAND"' ERR
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -280,6 +275,14 @@ one_process() {
   printf '%s\n' "$values" | awk 'NF { print; exit }'
 }
 
+probe_one_process() {
+  local root=$1 name=$2 values count
+  values=$(named_descendants "$root" "$name")
+  count=$(printf '%s\n' "$values" | awk 'NF { count++ } END { print count + 0 }')
+  [[ $count == 1 ]] || return 1
+  printf '%s\n' "$values" | awk 'NF { print; exit }'
+}
+
 one_port() {
   local pid=$1 values count
   values=$(lsof -Pan -p "$pid" -iTCP -sTCP:LISTEN -Fn 2>/dev/null |
@@ -287,6 +290,15 @@ one_port() {
   count=$(printf '%s\n' "$values" | awk 'NF { count++ } END { print count + 0 }')
   [[ $count == 1 ]] ||
     fail "Expected exactly one listening port, found $count"
+  printf '%s\n' "$values" | awk 'NF { print; exit }'
+}
+
+probe_one_port() {
+  local pid=$1 values count
+  values=$(lsof -Pan -p "$pid" -iTCP -sTCP:LISTEN -Fn 2>/dev/null |
+    sed -n 's/^n.*:\([0-9][0-9]*\)$/\1/p')
+  count=$(printf '%s\n' "$values" | awk 'NF { count++ } END { print count + 0 }')
+  [[ $count == 1 ]] || return 1
   printf '%s\n' "$values" | awk 'NF { print; exit }'
 }
 
@@ -374,11 +386,11 @@ wait_ready() {
       fi
       fail "$label exited with status $exit_status or was replaced before readiness"
     fi
-    guardian_pid=$(one_process "$pid" 'factory-desktop-guardian' 2>/dev/null || true)
-    node_pid=$(one_process "$pid" 'node' 2>/dev/null || true)
+    guardian_pid=$(probe_one_process "$pid" 'factory-desktop-guardian' 2>/dev/null || true)
+    node_pid=$(probe_one_process "$pid" 'node' 2>/dev/null || true)
     if [[ -n $guardian_pid && -n $node_pid ]] &&
-      proxy_port=$(one_port "$pid" 2>/dev/null) &&
-      sidecar_port=$(one_port "$node_pid" 2>/dev/null) &&
+      proxy_port=$(probe_one_port "$pid" 2>/dev/null) &&
+      sidecar_port=$(probe_one_port "$node_pid" 2>/dev/null) &&
       window_visible; then
       origin="http://127.0.0.1:$proxy_port"
       record_process_tree "$label" "$pid"
