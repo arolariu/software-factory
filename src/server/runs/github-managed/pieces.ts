@@ -268,13 +268,19 @@ async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: Pu
 // round's number too, so Retry review asks under a subject, and for a file, of its own.
 async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo,
   rounds: readonly RoundRecord[]): Promise<void> {
-  const { run, store } = ctx;
+  const { run, store, effects } = ctx;
   const attempt = Math.max(0, ...rounds.map((round) => round.attempt)) + 1;
   const subject = `mention:review:${piece.pieceId}:${attempt}`;
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, attempt);
   const prev = previousReviewPath(run.parentIssueNumber, piece.pieceId, rounds);
-  const activeRow = store.activeSession(run.id, 'reviewer', piece.pieceId);
-  const reviewHeadSha = activeRow?.pendingTurnId === subject && activeRow.headSha !== null ? activeRow.headSha : pull.headSha;
+  const attempted = effects.attempted(ctx, 'post_comment', subject);
+  let activeRow = store.activeSession(run.id, 'reviewer', piece.pieceId);
+  if (!attempted && activeRow?.pendingTurnId === subject && activeRow.headSha !== null && activeRow.headSha !== pull.headSha) {
+    retire(ctx, activeRow);
+    activeRow = undefined;
+  }
+  const reviewHeadSha = attempted && activeRow?.pendingTurnId === subject && activeRow.headSha !== null
+    ? activeRow.headSha : pull.headSha;
   const context = pieceInstructionContext(ctx, piece);
   if (context === null) return holdIncompatiblePlan(ctx);
   const rendered = renderGitHubInstruction({

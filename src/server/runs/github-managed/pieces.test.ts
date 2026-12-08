@@ -2082,3 +2082,48 @@ it('holds runs approved with an incompatible legacy v1 plan instead of throwing 
   await apiFix.tick();
   expect(apiFix.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
 });
+
+it('rebinds a deferred unattempted review reservation to the live head while preserving attempted bindings', async () => {
+  // 1. Rate-limited (unattempted): branch advances before retry -> retires old row, binds prompt & round to live head.
+  const deferred = fixture();
+  await deferred.implemented();
+  const oldHead = deferred.head();
+  deferred.ports.fault('github.createComment', 'rate_limit');
+  await deferred.tick();
+  const firstRow = deferred.row('reviewer');
+  expect(firstRow).toMatchObject({ pendingTurnId: 'mention:review:a:1', headSha: oldHead });
+
+  deferred.ports.copilot.commit(43, { 'src/a.ts': 'export const rows = 2;' });
+  const liveHead = deferred.head();
+  expect(liveHead).not.toBe(oldHead);
+  deferred.clock.now += 5_000;
+  await deferred.tick();
+
+  const reboundRow = deferred.row('reviewer');
+  expect(reboundRow?.id).not.toBe(firstRow?.id);
+  expect(reboundRow?.headSha).toBe(liveHead);
+  expect(deferred.rounds().at(-1)?.headSha).toBe(liveHead);
+  const reviewBody = deferred.posted('mention:review:a:1')[0]!;
+  expect(reviewBody).toContain(liveHead);
+  expect(reviewBody).not.toContain(oldHead);
+
+  // 2. Uncertain (attempted): branch advances before reconcile -> preserves original headSha binding.
+  const attempted = fixture();
+  await attempted.implemented();
+  const attemptedHead = attempted.head();
+  attempted.ports.fault('github.createComment', 'lose');
+  await attempted.tick();
+  const reservedRow = attempted.row('reviewer');
+  expect(reservedRow).toMatchObject({ pendingTurnId: 'mention:review:a:1', headSha: attemptedHead });
+
+  attempted.ports.copilot.commit(43, { 'src/a.ts': 'export const rows = 3;' });
+  const newerHead = attempted.head();
+  expect(newerHead).not.toBe(attemptedHead);
+  attempted.clock.now += reconcileDelayMs;
+  await attempted.runner.settle(attempted.ctx());
+  await attempted.tick();
+
+  expect(attempted.row('reviewer')?.id).toBe(reservedRow?.id);
+  expect(attempted.row('reviewer')?.headSha).toBe(attemptedHead);
+  expect(attempted.rounds().at(-1)?.headSha).toBe(attemptedHead);
+});
