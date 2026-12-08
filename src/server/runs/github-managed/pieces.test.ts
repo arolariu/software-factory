@@ -1998,12 +1998,11 @@ it('normalizes unbounded or malformed failing checks and API review feedback bef
   expect(fixBody).toContain(`\`${clippedCheckName}\``);
   expect(fixBody).not.toContain(overlongUrl);
 
-  // 2. requestApiFix normalizes malformed failing checks and reviewFeedback (line: 0 / < 1, blank path, >300-char path).
+  // 2. requestApiFix normalizes malformed failing checks and preserves verbatim reviewFeedback paths (moving >300-char paths into fenced body).
   const apiFix = fixture();
   await apiFix.implemented();
   await apiFix.reviewed(approved);
   const overlongPath = `src/${'p'.repeat(320)}.ts`;
-  const clippedPath = `${overlongPath.slice(0, 299)}…`;
   apiFix.ports.state.checkRuns.set(apiFix.head(), [
     { name: '', status: 'completed', conclusion: 'failure', url: overlongUrl },
   ]);
@@ -2011,9 +2010,9 @@ it('normalizes unbounded or malformed failing checks and API review feedback bef
     apiFix.ports.state.copilotReviews.push({
       pullNumber, headSha: apiFix.head(), providerRef: 'RR_malformed', state: 'completed', findings: [],
       feedback: [
-        { source: 'inline_comment', body: 'Zero line and blank path.', path: '   ', line: 0 },
+        { source: 'inline_comment', body: 'Zero line and empty path.', path: '', line: 0 },
         { source: 'inline_comment', body: 'Overlong path with valid line.', path: overlongPath, line: 12 },
-        { source: 'pull_comment', body: 'Trimmed path and negative line.', path: '  src/a.ts  ', line: -3 },
+        { source: 'pull_comment', body: 'Verbatim spaced path and negative line.', path: '  src/a.ts  ', line: -3 },
       ],
     });
     return { status: 'pending', providerRef: 'RR_malformed' };
@@ -2023,12 +2022,13 @@ it('normalizes unbounded or malformed failing checks and API review feedback bef
   const apiFixBody = apiFix.ports.state.comments.at(-1)?.body ?? '';
   expect(apiFixBody).toContain('`Unnamed check`');
   expect(apiFixBody).not.toContain(overlongUrl);
-  expect(apiFixBody).toContain(clippedPath);
+  expect(apiFixBody).toContain(`Path: ${overlongPath}\\nOverlong path with valid line.`);
+  expect(apiFixBody).not.toContain(`"path": "${overlongPath.slice(0, 299)}…"`);
   expect(apiFixBody).toContain('"line": 12');
-  expect(apiFixBody).toContain('"path": "src/a.ts"');
+  expect(apiFixBody).toContain('"path": "  src/a.ts  "');
   expect(apiFixBody).not.toContain('"line": 0');
   expect(apiFixBody).not.toContain('"line": -3');
-  expect(apiFixBody).not.toContain('"path": "   "');
+  expect(apiFixBody).not.toContain('"path": ""');
 });
 
 it('holds runs approved with an incompatible legacy v1 plan instead of throwing in the renderer', async () => {

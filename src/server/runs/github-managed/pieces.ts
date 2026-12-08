@@ -133,12 +133,19 @@ function normalizeFailingChecks(checks: Checks['failing']): Checks['failing'] {
 
 function normalizeReviewFeedback(feedback: readonly CopilotReviewFeedback[]): CopilotReviewFeedback[] {
   return feedback.map(({ source, body, path, line }) => {
-    const trimmedPath = path?.trim() ?? '';
+    const validLine = line !== undefined && Number.isInteger(line) && line >= 1 ? line : undefined;
+    if (path !== undefined && path.length > maxFeedbackPathChars) {
+      return {
+        source,
+        body: `Path: ${path}\n${body}`,
+        ...(validLine !== undefined && { line: validLine }),
+      };
+    }
     return {
       source,
       body,
-      ...(trimmedPath.length > 0 && { path: clipCodePoints(trimmedPath, maxFeedbackPathChars) }),
-      ...(line !== undefined && Number.isInteger(line) && line >= 1 && { line }),
+      ...(path !== undefined && path.length > 0 && { path }),
+      ...(validLine !== undefined && { line: validLine }),
     };
   });
 }
