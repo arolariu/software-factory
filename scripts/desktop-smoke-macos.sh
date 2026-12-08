@@ -469,7 +469,7 @@ scan_known_key_material() {
     -w \
     -a "$account" \
     -s dev.arolariu.softwarefactory.desktop-vault \
-    -k "$keychain" |
+    "$keychain" |
     node --input-type=commonjs -e '
       const { readFileSync, readdirSync, statSync } = require("node:fs");
       const path = require("node:path");
@@ -580,7 +580,7 @@ seed_key_store_entry() {
   if security find-generic-password \
     -a "$account" \
     -s dev.arolariu.softwarefactory.desktop-vault \
-    -k "$keychain" >/dev/null 2>&1; then
+    "$keychain" >/dev/null 2>&1; then
     return
   fi
   key=$(openssl rand -hex 16)
@@ -589,7 +589,7 @@ seed_key_store_entry() {
     -a "$account" \
     -s dev.arolariu.softwarefactory.desktop-vault \
     -w "$key" \
-    -k "$keychain" >/dev/null
+    "$keychain" >/dev/null
   unset key
 }
 
@@ -599,7 +599,7 @@ key_store_entry() {
   security find-generic-password \
     -a "$account" \
     -s dev.arolariu.softwarefactory.desktop-vault \
-    -k "$keychain" >/dev/null 2>&1
+    "$keychain" >/dev/null 2>&1
 }
 
 clear_key_store_entry() {
@@ -608,7 +608,7 @@ clear_key_store_entry() {
   security delete-generic-password \
     -a "$account" \
     -s dev.arolariu.softwarefactory.desktop-vault \
-    -k "$keychain" >/dev/null 2>&1 || true
+    "$keychain" >/dev/null 2>&1 || true
 }
 
 mount_dmg "$package"

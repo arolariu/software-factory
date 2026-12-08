@@ -51,6 +51,8 @@ grep -Fq -- '    -A \' scripts/desktop-smoke-macos.sh ||
   fail 'macOS native smoke does not grant its isolated test binary Keychain access'
 grep -Fq "'-A'," tests/desktop/wdio.conf.ts ||
   fail 'macOS installed-app E2E does not grant Keychain access'
+! grep -Fq -- '-k "$keychain"' scripts/desktop-smoke-macos.sh ||
+  fail 'macOS generic-password commands use an unsupported -k option'
 grep -Fq 'desktop-test-macos-keyring.sh' .github/workflows/desktop-ci.yml ||
   fail 'macOS CI does not exercise native Keychain first-run creation'
 grep -Fq 'desktop-test-macos-keyring.sh' \
