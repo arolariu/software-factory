@@ -2704,6 +2704,40 @@ it('auto-resumes adaptable PLAN_INCOMPATIBLE runs on recoverInterrupted while le
     attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Corrupt plan.',
   });
 
+  // 3. Valid v1 plan missing one of the run's pieces -> remains held.
+  const missingPieceRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 98, workItemKey: '98' });
+  store.appendRevision(missingPieceRun.id, legacyPlan, { headSha: 'c'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(missingPieceRun.id, 1, 'approve', null);
+  store.createPieces(missingPieceRun.id, {
+    summary: legacyPlan.summary,
+    pieces: [
+      ...legacyPlan.pieces,
+      { id: 'p2', title: 'Extra', scope: 'Extra.', acceptanceChecks: ['Extra ok'], dependsOn: [] },
+    ],
+  });
+  store.transition(missingPieceRun.id, ['planning'], 'working');
+  store.transition(missingPieceRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Missing piece.',
+  });
+
+  // 4. Zero-piece run and factory_managed run held on PLAN_INCOMPATIBLE -> remain held.
+  const emptyPiecesRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 99, workItemKey: '99' });
+  store.appendRevision(emptyPiecesRun.id, legacyPlan, { headSha: 'd'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(emptyPiecesRun.id, 1, 'approve', null);
+  store.transition(emptyPiecesRun.id, ['planning'], 'working');
+  store.transition(emptyPiecesRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'No pieces.',
+  });
+
+  const factoryRun = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 100, workItemKey: '100' });
+  store.appendRevision(factoryRun.id, legacyPlan);
+  store.decideRevision(factoryRun.id, 1, 'approve', null);
+  store.createPieces(factoryRun.id, legacyPlan);
+  store.transition(factoryRun.id, ['planning'], 'working');
+  store.transition(factoryRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Factory managed.',
+  });
+
   clock.now += 10_000;
   engine.recoverInterrupted();
 
@@ -2712,6 +2746,15 @@ it('auto-resumes adaptable PLAN_INCOMPATIBLE runs on recoverInterrupted while le
   });
   expect(store.activity(legacyRun.id, 10).map(({ label }) => label)).toContain('Resumed legacy plan run');
   expect(store.run(corruptRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(store.run(missingPieceRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(store.run(emptyPiecesRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(store.run(factoryRun.id)).toMatchObject({
     state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
   });
 });

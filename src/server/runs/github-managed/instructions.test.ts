@@ -630,5 +630,17 @@ describe('renderGitHubInstruction', () => {
       expect(fix.text).not.toContain('listed in the piece `verification` field');
       expect(fix.text).toContain('Run the repository typecheck, lint, and test checks.');
     }
+
+    const targetOnly = renderGitHubInstruction({
+      pass: 'implement_piece', issueNumber: 42, baseBranch: 'main', keepDraft: true,
+      visualEvidence: false, piece: { ...legacyPiece, targetPaths: ['src/a.ts'] }, planContext: legacyPlanContext,
+      piecePosition: { index: 1, total: 1 },
+      pieceProgress: [{ id: 'stream-rows', title: 'Stream rows from parser', status: 'current', dependsOn: [] }],
+    });
+    expect(targetOnly.ok).toBe(true);
+    if (targetOnly.ok) {
+      expect(targetOnly.text).toContain('describing scope, targetPaths, and acceptanceChecks');
+      expect(targetOnly.text).not.toContain('and verification');
+    }
   });
 });
