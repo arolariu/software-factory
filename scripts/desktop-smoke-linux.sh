@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 export LC_ALL=C
 
 fail() {
@@ -137,6 +137,9 @@ cleanup() {
   local status=$? label
   trap - ERR
   trap - EXIT
+  if (( status != 0 )); then
+    printf 'Linux desktop smoke cleanup started from exit status %s.\n' "$status" >&2
+  fi
   if [[ -s $observed_processes ]]; then
     while IFS= read -r label; do
       cleanup_process_tree "$label"
