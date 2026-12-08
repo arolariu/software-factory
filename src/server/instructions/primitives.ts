@@ -23,7 +23,6 @@ const htmlType6Open =
   /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s/>]|$)/i;
 const htmlType7Open =
   /^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>)[ \t]*$/;
-const inlineHtmlComment = /<!--[\s\S]*?(?:-->|$)/g;
 const propertyNamesSubschema = /(?<!\/properties)\/propertyNames(?:\/|$)/;
 const repoRelativePathPattern =
   '^(?![\\s\\S]*[\\\\\\x00-\\x1f\\x7f])(?!\\s*/)(?!\\s*[A-Za-z]:)(?![\\s\\S]*(?:^|/)\\s*\\.{1,2}\\s*(?:/|$))(?=[\\s\\S]*\\S)[\\s\\S]+$';
@@ -146,6 +145,52 @@ function matchHtmlBlockStart(line: string): { endPattern: RegExp | null; closesS
   if (htmlType5Open.test(line)) return { endPattern: htmlType5Close, closesSameLine: htmlType5Close.test(line) };
   if (htmlType6Open.test(line) || htmlType7Open.test(line)) return { endPattern: null, closesSameLine: false };
   return null;
+}
+
+function stripInlineHtmlComments(line: string): { visible: string; opensMultilineComment: boolean } {
+  let visible = '';
+  let index = 0;
+  let opensMultilineComment = false;
+  while (index < line.length) {
+    if (line[index] === '`') {
+      let ticks = 1;
+      while (index + ticks < line.length && line[index + ticks] === '`') ticks += 1;
+      const closeMarker = '`'.repeat(ticks);
+      let search = index + ticks;
+      let matchedClose = -1;
+      while (search < line.length) {
+        const candidate = line.indexOf(closeMarker, search);
+        if (candidate === -1) break;
+        const beforeOk = candidate === index + ticks || line[candidate - 1] !== '`';
+        const afterOk = candidate + ticks === line.length || line[candidate + ticks] !== '`';
+        if (beforeOk && afterOk) {
+          matchedClose = candidate;
+          break;
+        }
+        search = candidate + 1;
+      }
+      if (matchedClose !== -1) {
+        visible += line.slice(index, matchedClose + ticks);
+        index = matchedClose + ticks;
+        continue;
+      }
+      visible += closeMarker;
+      index += ticks;
+      continue;
+    }
+    if (line.startsWith('<!--', index)) {
+      const closeIndex = line.indexOf('-->', index + 4);
+      if (closeIndex === -1) {
+        opensMultilineComment = true;
+        break;
+      }
+      index = closeIndex + 3;
+      continue;
+    }
+    visible += line[index]!;
+    index += 1;
+  }
+  return { visible, opensMultilineComment };
 }
 
 function parseMarkdownHeading(line: string): { level: number; text: string } | null {
@@ -373,17 +418,15 @@ function scanMarkdown(text: string): MarkdownScan {
       }
     }
 
-    const heading = parseMarkdownHeading(line);
+    const { visible, opensMultilineComment } = stripInlineHtmlComments(line);
+    const heading = parseMarkdownHeading(visible);
     if (heading) {
       headings.push(heading);
       hasVisibleProse = true;
-      offset = nextOffset;
-      continue;
-    }
-
-    if (line.replace(inlineHtmlComment, '').trim().length > 0) {
+    } else if (visible.trim().length > 0) {
       hasVisibleProse = true;
     }
+    if (opensMultilineComment) activeHtmlBlock = { endPattern: htmlType2Close };
     offset = nextOffset;
   }
 

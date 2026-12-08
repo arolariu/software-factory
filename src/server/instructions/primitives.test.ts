@@ -297,4 +297,28 @@ describe('instruction primitives', () => {
     const quoteExit = ['> ```markdown', '> ## Inside', '## Outside'].join('\n');
     expect(extractMarkdownHeadings(quoteExit, 2)).toEqual(['Outside']);
   });
+
+  it('tracks multi-line HTML comments opened after prose while respecting inline code spans', () => {
+    const afterProse = [
+      'Intro <!--',
+      '## Hidden Problem',
+      '```mermaid',
+      'graph LR',
+      '  A --> B',
+      '```',
+      '```json',
+      '{"schemaVersion": 2}',
+      '```',
+      '-->',
+      '## Visible After <!-- still hiding',
+      '## Also Hidden',
+      '-->',
+      'Mention literal `<!--` and `` `<!--` `` and unmatched `tick',
+      '## Visible After Code Span',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(afterProse, 2)).toEqual(['Visible After', 'Visible After Code Span']);
+    expect(hasNonEmptyFencedBlock(afterProse, 'mermaid')).toBe(false);
+    expect(lastJsonBlock(afterProse)).toBeNull();
+  });
 });
