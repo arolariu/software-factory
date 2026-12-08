@@ -533,7 +533,7 @@
                   <a class="control-link" href="/settings/factory">Open Settings</a>
                 {:else if item.type === 'reconnect'}
                   <a class="control-link" href="/settings/repository">Reconnect</a>
-                {:else if item.type === 'pull_closed' && detail.actions.stop.available}
+                {:else if (item.type === 'pull_closed' || item.type === 'plan_incompatible') && detail.actions.stop.available}
                   <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
                 {/if}
               </div>

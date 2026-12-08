@@ -14,6 +14,7 @@ const pendingCopies: Partial<Record<PendingItem['type'], string>> = {
   checks_approval: 'Workflow changes on this pull request require your approval on GitHub before CI runs.',
   deployment_approval: 'A deployment environment gate is waiting for approval on GitHub.',
   pull_closed: "The run's pull request was closed without merging, so the run cannot continue.",
+  plan_incompatible: 'This run was approved with an incompatible legacy plan schema, so it cannot continue.',
   runs_disabled: 'Team runs are currently turned off in Factory settings.',
   reconnect: 'Reconnect your GitHub or Copilot authorization in Settings to resume this run.',
 };

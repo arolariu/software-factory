@@ -101,7 +101,7 @@ const pendingItem = object({
   kind: names('decision', 'action'),
   type: names(
     'plan_approval', 'merge_ready', 'question', 'checks_approval', 'deployment_approval',
-    'retry_planning', 'retry_piece', 'retry_review', 'recheck', 'reconnect', 'runs_disabled', 'pull_closed',
+    'retry_planning', 'retry_piece', 'retry_review', 'recheck', 'reconnect', 'runs_disabled', 'pull_closed', 'plan_incompatible',
   ),
   label: nonempty,
   detail: text,

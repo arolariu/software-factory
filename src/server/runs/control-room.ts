@@ -315,6 +315,19 @@ export function runPendingItems(
       actionLabel: 'Stop run',
       externalUrl: null,
     });
+  } else if (run.state === 'needs_attention' && code === 'PLAN_INCOMPATIBLE') {
+    items.push({
+      id: 'plan-incompatible',
+      kind: 'action',
+      type: 'plan_incompatible',
+      label: 'Incompatible plan schema',
+      detail: run.attentionNote ?? 'Stop this run and start a new run to replan.',
+      pieceId: null,
+      pieceOrdinal: null,
+      since: iso(run.updatedAt),
+      actionLabel: 'Stop run',
+      externalUrl: null,
+    });
   } else if (run.state === 'needs_attention' && code === 'VISUAL_EVIDENCE_INVALID') {
     items.push({
       id: 'visual-evidence',
