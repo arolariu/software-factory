@@ -34,16 +34,14 @@ it('mounts the initial portal only where the static entry provides a root', asyn
   }
 });
 
-it('waits for the portal navigation before publishing desktop readiness', async () => {
+it('waits for mounted portal content before publishing desktop readiness', async () => {
   const target = document.createElement('div');
   document.body.append(target);
   stubFetch();
   try {
     const readiness = publishMountedReadiness(target);
     await tick();
-    const navigation = document.createElement('nav');
-    navigation.setAttribute('aria-label', 'Factory');
-    target.append(navigation);
+    target.append(document.createElement('main'));
     await readiness;
     await vi.waitFor(() => {
       expect(target.getAttribute('data-factory-app-ready')).toBe('true');

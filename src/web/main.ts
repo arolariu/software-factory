@@ -1,14 +1,14 @@
 import { mount, tick } from 'svelte';
 import AppShell from './AppShell.svelte';
 
-async function waitForFactoryNavigation(target: HTMLElement) {
+async function waitForPortalContent(target: HTMLElement) {
   await tick();
-  if (target.querySelector('nav[aria-label="Factory"]')) return true;
+  if (target.firstElementChild) return true;
   return new Promise<boolean>((resolve) => {
     let complete = false;
     let timeout = 0;
     const finish = () => {
-      if (complete || !target.querySelector('nav[aria-label="Factory"]')) return;
+      if (complete || !target.firstElementChild) return;
       complete = true;
       observer.disconnect();
       clearTimeout(timeout);
@@ -26,7 +26,7 @@ async function waitForFactoryNavigation(target: HTMLElement) {
 }
 
 export async function publishMountedReadiness(target: HTMLElement) {
-  if (!await waitForFactoryNavigation(target)) return;
+  if (!await waitForPortalContent(target)) return;
   target.dataset['factoryAppReady'] = 'true';
   await fetch('/__factory_desktop_ready', {
     method: 'POST',
