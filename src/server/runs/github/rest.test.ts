@@ -32,6 +32,19 @@ it('sends bearer, accept and API version headers', async () => {
   });
 });
 
+it('returns explicitly accepted error responses without changing normal error handling', async () => {
+  const { rest } = setup('ghu_status', [
+    Response.json({ failure_reason: 'RATE_LIMITED' }, { status: 429, headers: { 'retry-after': '9' } }),
+    Response.json({ message: 'Conflict' }, { status: 409 }),
+  ]);
+  await expect(rest.request('POST', '/repos/o/n/pulls/1/copilot-code-review', {
+    acceptedStatuses: [409, 429],
+  })).resolves.toEqual({ status: 429, data: { failure_reason: 'RATE_LIMITED' }, link: null, retryAfter: 9 });
+  await expect(rest.request('POST', '/repos/o/n/pulls/1/copilot-code-review')).rejects.toMatchObject({
+    code: 'INVALID_REQUEST',
+  });
+});
+
 const limitedAt = { now: 1_800_000_000_000 };
 const exhausted = { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000042' };
 

@@ -13,9 +13,14 @@ import { createOAuthTransport } from './oauth.js';
 import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
-import { createRepositoryService } from '../repositories/sync.js';
+import {
+  createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
+} from '../repositories/sync.js';
+import { createGitHubDocumentation } from '../repositories/github-documentation.js';
+import { selectRepositoryDocumentation } from '../repositories/documentation-selection.js';
 import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from './copilot-catalog.js';
+import { appendVisualEvidenceBonus } from './visual-evidence-policy.js';
 import { createWorkItemDrafter, type WorkItemDrafter } from './work-item-draft.js';
 import { createSupervisedLaunch, type LaunchRuntime } from '../tasks/supervised-launch.js';
 import { createGitHubCloudAdmission, type TrialTarget } from '../tasks/github-cloud-admission.js';
@@ -28,6 +33,19 @@ import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 
 export interface IdentityFiles { configFile: string; keyFile: string }
+
+async function untilAborted<T>(signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  if (!signal) return operation();
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason); };
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(() => { signal.throwIfAborted(); return operation(); }).then(
+      (value) => { signal.removeEventListener('abort', abort); resolve(value); },
+      (error: unknown) => { signal.removeEventListener('abort', abort); reject(error); },
+    );
+  });
+}
 type LaunchOptions = LaunchRuntime | { approvedTarget: TrialTarget; probe?: typeof probeCloudTaskWithSdk };
 type IssueRow = ApiDto<'issue'>['issue'];
 
@@ -53,7 +71,7 @@ export function openIdentityPortal(db: SQLite.Database, dataDir: string, files: 
 
 export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<typeof parseIdentityConfig>,
   vault: CredentialVault, cursorKey: Buffer, fetcher = fetch, inspectCopilot?: CatalogInspection, launch?: LaunchOptions,
-  runs?: RunsOptions, draftWorkItem?: WorkItemDrafter) {
+  runs?: RunsOptions, automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy, draftWorkItem?: WorkItemDrafter) {
   const workerSignal = new AsyncLocalStorage<AbortSignal>();
   const request: typeof fetch = (input, options) => {
     const worker = workerSignal.getStore();
@@ -62,6 +80,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   };
   const transport = createOAuthTransport(request);
   const identity = createIdentity({ db, vault, ...setup, ...transport });
+  const documentation = createGitHubDocumentation({ fetcher: request, deadlineMs: 10_000 });
 
   async function verifyConnection(connection: RepositoryAccess, requester: Requester) {
     const host = connection.provider === 'github' ? connection.target.host : 'azure-devops';
@@ -78,7 +97,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }
 
   const repositories = createRepositoryService({
-    db, cursorKey,
+    db, cursorKey, automaticSync,
     access: {
       resolve: identity.repositoryContext, readGrant: identity.readGrant, deny: identity.markConnectionDenied,
       recordVerification: identity.markConnectionVerified, verify: verifyConnection,
@@ -128,9 +147,12 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   let running: Promise<void> | undefined;
   let launching: Promise<void> | undefined;
   let advancing: Promise<void> | undefined;
+  let hydrating: Promise<void> | undefined;
+  let hydrationTimer: ReturnType<typeof setImmediate> | undefined;
   const worker = new AbortController();
   const stop = () => {
     clearInterval(timer);
+    if (hydrationTimer) clearImmediate(hydrationTimer);
     worker.abort();
   };
   const unavailable = () => { throw new ApiFailure('TEMPORARILY_UNAVAILABLE'); };
@@ -226,8 +248,13 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const owner = encodeURIComponent(connection.target.scope);
     const repo = encodeURIComponent(connection.target.name);
     const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
-    const title = neutralizeGitHubText(input.title.trim());
-    const body = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
+    const rawTitle = input.title.trim();
+    const neutralizedBody = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
+    const withBonus = runs?.settings().visualEvidenceEnabled === true
+      ? appendVisualEvidenceBonus({ title: rawTitle, body: neutralizedBody, labels: input.labels ?? [] })
+      : neutralizedBody;
+    const title = neutralizeGitHubText(rawTitle);
+    const body = withBonus !== undefined ? neutralizeGitHubText(withBonus) : undefined;
     const { data: raw } = await rest.request<{
       number?: number; title?: string; body?: string | null; html_url?: string; created_at?: string; updated_at?: string;
       user?: { id?: number | string; login?: string } | null;
@@ -265,7 +292,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const description = raw.body === undefined ? body ?? '' : raw.body ?? '';
     return { issue, description: { format: 'markdown', content: description } };
   }
-  async function draftIssue(requester: Requester, connectionId: string, input: ApiDto<'draftIssue'>): Promise<ApiDto<'draftedIssue'>> {
+  async function draftIssue(requester: Requester, connectionId: string, input: ApiDto<'draftIssue'>,
+    signal?: AbortSignal): Promise<ApiDto<'draftedIssue'>> {
+    signal?.throwIfAborted();
     const connection = identity.repositoryContext(connectionId, requester);
     if (!connection) throw new ApiFailure('NOT_FOUND');
     const access = identity.readGrant(connectionId, requester);
@@ -278,26 +307,55 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       recentIssues = [];
     }
     let availableLabels: string[] = [];
+    let repositoryDocuments: ReturnType<typeof selectRepositoryDocumentation> = [];
     if (connection.provider === 'github' && access === 'valid') {
       try {
-        const { accessToken } = await identity.readTokens(connection.grantId, requester);
-        const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
-        const owner = encodeURIComponent(connection.target.scope);
-        const repo = encodeURIComponent(connection.target.name);
-        const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
-        const { data } = await rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`);
-        if (Array.isArray(data)) {
-          availableLabels = data
-            .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
-            .filter((name) => name.length > 0 && name.length <= 50)
-            .slice(0, 100);
-        }
-      } catch {
-        availableLabels = [];
-      }
+        const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
+        signal?.throwIfAborted();
+        try {
+          const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
+          const owner = encodeURIComponent(connection.target.scope);
+          const repo = encodeURIComponent(connection.target.name);
+          const fetcher: typeof fetch = (url, options) => {
+            const combined = signal && options?.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options?.signal;
+            return request(url, { ...options, ...(combined === undefined ? {} : { signal: combined }) });
+          };
+          const rest = createGitHubRest({ token: accessToken, fetcher, origin });
+          const { data } = await untilAborted(signal,
+            () => rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`));
+          if (Array.isArray(data)) {
+            availableLabels = data
+              .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
+              .filter((name) => name.length > 0 && name.length <= 50)
+              .slice(0, 100);
+          }
+        } catch { /* Labels are optional. */ }
+        signal?.throwIfAborted();
+        const started = performance.now();
+        let cache: 'hit' | 'miss' | 'unavailable' = 'unavailable';
+        try {
+          const index = await untilAborted(signal, () => documentation.index({
+            connectionId, repositoryId: connection.repositoryId, host: connection.target.host,
+          }, accessToken, signal));
+          signal?.throwIfAborted();
+          cache = index.cache;
+          repositoryDocuments = selectRepositoryDocumentation(index.entries,
+            [input.prompt, input.title, input.body].filter(Boolean).join('\n'));
+        } catch { /* Documentation is optional. */ }
+        if (!signal?.aborted) console.info({
+          connectionId, cache, paths: repositoryDocuments.map(({ path }) => path),
+          characters: repositoryDocuments.reduce((sum, { excerpt }) => sum + excerpt.length, 0),
+          durationMs: Math.max(0, performance.now() - started),
+        }, 'Repository documentation retrieval');
+      } catch { /* The original idea-only prompt remains available. */ }
     }
+    signal?.throwIfAborted();
     const repoName = `${connection.target.scope}/${connection.target.name}`;
-    return workItemDrafter(requester, { repoName, recentIssues, availableLabels, input });
+    return workItemDrafter(requester, {
+      repoName, recentIssues, availableLabels, repositoryDocuments,
+      visualEvidenceEnabled: runs?.settings().visualEvidenceEnabled === true,
+      input,
+    }, signal);
   }
   const portal = {
     publicOrigin: setup.origin,
@@ -336,7 +394,12 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       operations: {
         // A run command's operation is the runs module's; every other operation is a repository's.
         read: (requester, id) => teamRuns?.operation(requester, id) ?? repositories.read(requester, id),
-        sync: repositories.sync, input: disabled, archive: disabled, remove: disabled,
+        sync(requester, id) {
+          const result = repositories.sync(requester, id);
+          documentation.invalidate(id);
+          return result;
+        },
+        input: disabled, archive: disabled, remove: disabled,
         authorizeEffect(requester, effect) {
           if (!('connectionId' in effect) || !identity.connections(requester).items.some(({ id }) => id === effect.connectionId)) {
             throw new ApiFailure('NOT_FOUND');
@@ -351,9 +414,19 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   return {
     portal, identity, transport,
     start() {
+      if (timer || worker.signal.aborted) return;
       repositories.recoverInterrupted();
       launcher?.recoverInterrupted();
       teamRuns?.recoverInterrupted();
+      if (teamRuns) {
+        hydrationTimer = setImmediate(() => {
+          hydrationTimer = undefined;
+          if (worker.signal.aborted) return;
+          hydrating = teamRuns.hydrateCosts(worker.signal, (signal, work) => workerSignal.run(signal, work))
+            .catch(() => { console.error('Cost hydration failed.', { code: 'HYDRATION_FAILED' }); })
+            .finally(() => { hydrating = undefined; });
+        }).unref();
+      }
       timer = setInterval(() => {
         if (launcher && !launching) {
           launching = workerSignal.run(worker.signal, () => launcher.runNext(worker.signal))
@@ -374,7 +447,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     stop,
     async close() {
       stop();
-      await Promise.all([running, launching, advancing]);
+      await Promise.all([running, launching, advancing, hydrating]);
       cursorKey.fill(0);
       vault.close();
     },

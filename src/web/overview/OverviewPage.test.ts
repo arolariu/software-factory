@@ -81,8 +81,9 @@ const sampleOverview: RunsOverview = {
 
 it('renders the full control room Overview, stage filtering, CreditsChart table toggle, and date-range reload', async () => {
   const fetchMock = vi.fn(async (url: string) => Response.json(url.includes('range=30d') ? { ...sampleOverview, days: 30, range: '30d' } : sampleOverview));
+  const checkAccess = vi.fn(async () => {});
   vi.stubGlobal('fetch', fetchMock);
-  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, context: shellContext({ checkAccess }) });
 
   await expect.element(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
   await expect.element(page.getByText('Fix pagination on large imports').first()).toBeVisible();
@@ -182,10 +183,36 @@ it('renders the full control room Overview, stage filtering, CreditsChart table 
   }));
   await page.getByLabelText('Date range').selectOptions('7d');
   await expect.element(page.getByText('all sessions reported')).toBeVisible();
-  // Trigger a refresh failure while data is already on screen to exercise stale error notice
+  // Toggle CreditsChart table view with null-credit buckets to verify dash formatting
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await expect.element(page.getByRole('row', { name: /02:00/ })).toMatchTextContent('—');
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  await page.getByRole('button', { name: 'Check access to contoso/unchecked' }).click();
+  await vi.waitFor(() => expect(checkAccess).toHaveBeenCalledWith('cu'));
+  // Trigger a refresh failure while data is already on screen to exercise stale error notice and its Retry button
   fetchMock.mockImplementationOnce(async () => new Response(null, { status: 503 }));
   await page.getByLabelText('Date range').selectOptions('1h');
   await expect.element(page.getByRole('alert')).toBeVisible();
+  await page.getByRole('alert').getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+});
+
+it('distinguishes configured and unknown resolver models from provider reports', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...sampleOverview,
+    summary: {
+      ...sampleOverview.summary,
+      models: [
+        { model: 'configured-model', role: 'resolver', source: 'configured', credits: 1, sessions: 1, unmeasuredSessions: 0 },
+        { model: 'unknown-model', role: 'resolver', source: 'unknown', credits: null, sessions: 1, unmeasuredSessions: 1 },
+        { model: 'actual-model', role: 'resolver', source: 'provider', credits: 1, sessions: 1, unmeasuredSessions: 0 },
+      ],
+    },
+  })));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('· resolver · configured')).toBeVisible();
+  await expect.element(page.getByText('· resolver · source unknown')).toBeVisible();
+  await expect.element(page.getByText('· resolver · picked by GitHub')).toBeVisible();
 });
 
 it('keeps run decisions primary and appends settled conflict outcomes only to merge readiness', async () => {
@@ -224,6 +251,19 @@ it('keeps run decisions primary and appends settled conflict outcomes only to me
           startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
         },
       },
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'ready-no-conflict', state: 'ready_for_review', stage: 'merge', pendingItems: [], conflictStage: null,
+      },
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'working-empty', state: 'working', stage: 'build', pendingItems: [], pieces: [],
+      },
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'working-idle', state: 'working', stage: 'build', pendingItems: [],
+        pieces: [{ ...sampleOverview.runs[1]!.pieces[0]!, state: 'pending' }],
+      },
     ],
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(data)));
@@ -247,11 +287,25 @@ it('shows signed-out panel on 401 and onboarding checklist across partial setup 
 
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({
     ...sampleOverview, runs: [],
-    summary: { ...sampleOverview.summary, runsInFlight: 0, needsYouRuns: 0, credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null }, dailyCredits: [], models: [] },
+    summary: {
+      ...sampleOverview.summary, runsInFlight: 0, needsYouRuns: 0, oldestWaitAt: null,
+      credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+      medianCreditsPerMergedPr: { value: null, sampleSize: 0 }, dailyCredits: [], models: [],
+    },
   })));
   instance = mount(OverviewPage, { target, props: { connectionsCount: 1, copilotCount: 0 }, context: shellContext({}) });
   await expect.element(page.getByText('Connected')).toBeVisible();
+  await expect.element(page.getByText('nothing waiting')).toBeVisible();
+  await expect.element(page.getByText('not measured yet').first()).toBeVisible();
   await expect.element(page.getByText(/Nothing needs you right now/)).toBeVisible();
+  await unmount(instance);
+
+  instance = mount(OverviewPage, { target, props: { connectionsCount: null, copilotCount: 0 }, context: shellContext({}) });
+  await expect.element(page.getByText('Connect', { exact: true })).toBeVisible();
+  await unmount(instance);
+
+  instance = mount(OverviewPage, { target, props: { connectionsCount: 0, copilotCount: null }, context: shellContext({}) });
+  await expect.element(page.getByText('Link Copilot')).toBeVisible();
   await unmount(instance);
 
   instance = mount(OverviewPage, { target, props: { connectionsCount: 0, copilotCount: 1 }, context: shellContext({}) });

@@ -151,5 +151,8 @@ export function createSessionPort(input: { token: string; repository: { owner: s
       resumed(sessionId, 65_000, signal, (session, cancelled) => deliver(session, prompt, turnId, cancelled)),
     readTurn: ({ sessionId, turnId }, signal) =>
       resumed(sessionId, 30_000, signal, (session, cancelled) => read(session, turnId, cancelled)),
+    readUsage: (sessionId, signal) =>
+      resumed(sessionId, 30_000, signal, (session, cancelled) =>
+        Promise.race([session.rpc.usage.getMetrics(), cancelled]).then(sessionUsage)),
   };
 }

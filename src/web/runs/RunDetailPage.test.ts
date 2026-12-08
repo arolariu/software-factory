@@ -119,6 +119,285 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+it('links the current pull request beside the unchanged issue action only when a PR exists', async () => {
+  let detail = sampleDetail;
+  const replacementUrl = 'https://github.com/contoso/catalog-api/pull/85';
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST' && url === '/api/runs/run-43/refresh') {
+      detail = detail.pull === null
+        ? detail
+        : { ...detail, pull: { ...detail.pull, number: 85, url: replacementUrl } };
+      return Response.json(detail);
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  const issue = page.getByRole('link', { name: 'Open issue' });
+  await expect.element(issue).toHaveAttribute('href', sampleDetail.run.issueUrl);
+  await expect.element(issue).toHaveAttribute('target', '_blank');
+  await expect.element(issue).toHaveAttribute('rel', 'noreferrer');
+  await expect.element(issue).toHaveClass('control-link');
+
+  const pull = page.getByRole('link', { name: 'Open PR' });
+  await expect.element(pull).toHaveAttribute('href', sampleDetail.pull!.url);
+  await expect.element(pull).toHaveAttribute('target', '_blank');
+  await expect.element(pull).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect.element(pull).toHaveClass('control-link');
+
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('link', { name: 'Open PR' })).toHaveAttribute('href', replacementUrl);
+
+  detail = { ...detail, pull: null };
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByText("Waiting for Copilot's pull request")).toBeVisible();
+  expect(page.getByRole('link', { name: 'Open PR' }).query()).toBeNull();
+  await expect.element(page.getByRole('link', { name: 'Open issue' })).toHaveAttribute('href', sampleDetail.run.issueUrl);
+});
+
+it('submits guided conflict re-launches and disables the form while the request is pending', async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  let release: (() => void) | undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: 'Resolver failed.' },
+    pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
+    conflictAttempts: [{
+      attempt: 1, trigger: 'owner', guidance: 'Earlier guidance', mergerModel: 'merger', observedModel: null,
+      expectedBaseSha: 'base', expectedHeadSha: 'head', state: 'completed', outcome: 'failed',
+      problemCode: 'CONFLICT_RESOLUTION_FAILED', problemNote: 'Resolver failed.',
+      createdAt: '2026-12-03T11:00:00.000Z', updatedAt: '2026-12-03T11:00:00.000Z',
+    }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (init?.method === 'POST') {
+      posts.push({ url, body: JSON.parse(String(init.body)) });
+      await held;
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Instructions: Earlier guidance')).toBeVisible();
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByLabelText(/Additional context for Copilot/).fill('  Keep the published commits.  ');
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  await expect.element(page.getByRole('button', { name: 'Re-launch conflict resolution' })).toBeDisabled();
+  await expect.element(page.getByLabelText(/Additional context for Copilot/)).toBeDisabled();
+  expect(posts[0]).toEqual({
+    url: '/api/runs/run-43/actions',
+    body: { requestId: expect.any(String), action: 'retry_conflicts', guidance: 'Keep the published commits.' },
+  });
+  release?.();
+  await expect.element(page.getByText('Re-launching conflict resolution.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeEnabled();
+});
+
+it('holds conflict re-launch through delayed and failed refreshes and hides conflict recheck', async () => {
+  let release: (response: Response) => void = () => {};
+  const delayed = new Promise<Response>((resolve) => { release = resolve; });
+  let reads = 0;
+  const posts: string[] = [];
+  const reportFreshness = vi.fn();
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...sampleDetail.actions, retryConflicts: ok, recheck: ok },
+    pendingItems: [{
+      id: 'conflict-recheck', kind: 'action', type: 'recheck', label: 'Conflict resolution needs attention',
+      detail: 'Checks failed.', pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z',
+      actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(url);
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    if (++reads === 2) return delayed;
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ reportFreshness }) });
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
+  expect(target.textContent).not.toContain('Recheck');
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await vi.waitFor(() => expect(reads).toBe(2));
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeDisabled();
+  release(new Response(null, { status: 500 }));
+  await vi.waitFor(() => expect(reportFreshness).toHaveBeenCalledWith(expect.objectContaining({ kind: 'stale' })));
+  expect(posts).toEqual(['/api/runs/run-43/actions']);
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeEnabled();
+});
+
+it('rewrites generic conflict recheck copy when conflict recovery replaces recheck', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    actions: { ...sampleDetail.actions, retryConflicts: ok, recheck: ok },
+    pendingItems: [{
+      id: 'conflict-recheck', kind: 'action', type: 'recheck', label: 'Conflict resolution needs attention',
+      detail: 'Check the pull request on GitHub, then recheck.', pieceId: null, pieceOrdinal: null,
+      since: '2026-12-03T12:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Check the pull request on GitHub. ·')).toBeVisible();
+  expect(target.textContent).not.toContain('then recheck');
+});
+
+it('replays an unconfirmed conflict request with the same guidance and request id', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
+  };
+  const posts: unknown[] = [];
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      if (posts.length === 1) throw new TypeError('Lost response');
+      if (posts.length === 2) return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 });
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    if (++reads === 2) return new Response(null, { status: 500 });
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByLabelText('Additional context for Copilot (optional)').fill('Keep both changes.');
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await expect.element(page.getByText('The re-launch was not confirmed. Retry the same request before starting another.')).toBeVisible();
+  await expect.element(page.getByLabelText('Additional context for Copilot (optional)')).toBeDisabled();
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]).toEqual(posts[0]);
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(3));
+  expect(posts[2]).toEqual(posts[0]);
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeDisabled();
+});
+
+it('offers recheck for an invalid pull head', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'PULL_HEAD_INVALID', note: 'Invalid head.' },
+    actions: { ...sampleDetail.actions, recheck: ok, retryConflicts: off },
+    pendingItems: [{
+      id: 'conflict-recheck', kind: 'action', type: 'recheck', label: 'Conflict resolution needs attention',
+      detail: 'Invalid head.', pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z',
+      actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  const posts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Recheck' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
+  expect(target.textContent).not.toContain('Re-launch with instructions');
+});
+
+it('shows Visual evidence needed with Recheck and Retry with Copilot buttons', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'VISUAL_EVIDENCE_INVALID', note: 'Frontend work must include a "## Before and after" section.' },
+    actions: { ...sampleDetail.actions, recheck: ok, retryVisualEvidence: ok },
+    pendingItems: [{
+      id: 'visual-evidence', kind: 'action', type: 'recheck', label: 'Visual evidence needed',
+      detail: 'Frontend work must include a "## Before and after" section.', pieceId: null, pieceOrdinal: null,
+      since: '2026-12-03T12:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  const posts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-ve' }, { status: 202 });
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Visual evidence needed')).toBeVisible();
+  expect(target.textContent).not.toContain('reason not recognized');
+  await expect.element(page.getByRole('button', { name: 'Recheck' })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry with Copilot' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'retry_visual_evidence' }]));
+  await expect.element(page.getByText('Requesting Copilot to add visual evidence.')).toBeVisible();
+});
+
+it('allows editing again after a confirmed conflict retry rejection', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
+    pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 });
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeEnabled();
+});
+
+it('displays the durable premium total without attributing unknown stage costs', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    costs: [
+      { sessionId: 's1', role: 'planner', pieceId: null, aiCredits: 1.2, premiumRequests: 1, source: 'tasks_api' },
+      { sessionId: 's2', role: 'implementer', pieceId: 'p1', aiCredits: null, premiumRequests: null, source: 'tasks_api' },
+    ],
+    costTotals: { aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1 },
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ refreshSummary: vi.fn() }) });
+  await expect.element(page.getByText('Premium requests', { exact: true })).toBeVisible();
+  expect(page.getByText('Premium requests', { exact: true }).element().parentElement?.textContent).toContain('3');
+});
+
 it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piece evidence, and actions', async () => {
   const posts: { url: string; body: unknown }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -401,9 +680,12 @@ it('shows signed-out and unavailable states cleanly', async () => {
   await expect.element(page.getByText('Sign in to open this run')).toBeVisible();
   await unmount(instance);
 
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+  const failFetch = vi.fn(async () => new Response(null, { status: 404 }));
+  vi.stubGlobal('fetch', failFetch);
   instance = mount(RunDetailPage, { target, props: { runId: 'missing' }, context: shellContext({}) });
   await expect.element(page.getByText('Run unavailable')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(2));
 });
 
 it('loads live draft PR details, inline plan/ADR markdown, live refresh, degraded PR warning, and in-portal merge', async () => {
@@ -651,4 +933,132 @@ it('supports retrying a failed piece with additional context, skipping a failed 
   // Plan tab renders the Mermaid diagram as an SVG
   await page.getByRole('tab', { name: /Plan/ }).click();
   await expect.element(page.getByRole('img', { name: 'Rendered Mermaid diagram' })).toBeVisible();
+});
+
+it('handles empty pieces, disabled/minimal pending cards, whitespace revision submit, live pull edge cases, and terminal polling', async () => {
+  // 1. Empty pieces defaults to Plan tab, Pieces tab shows empty state, plan_approval hides unavailable actions & docs,
+  //    identical revisions omit diff summary, and livePull without diffStats or docs renders cleanly
+  const samePieces = [{ id: 'p1', title: 'Same', scope: 'same', acceptanceChecks: [], dependsOn: [] }];
+  const emptyPiecesDetail: RunDetail = {
+    ...sampleDetail,
+    pieces: [],
+    plan: { ...sampleDetail.plan!, documents: null, outsideFiles: 0, pieces: samePieces },
+    revisions: [
+      { ...sampleDetail.revisions![0]!, revision: 1, pieces: samePieces },
+      { ...sampleDetail.revisions![1]!, revision: 2, documents: null, outsideFiles: 0, pieces: samePieces },
+    ],
+    actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: off },
+    pendingItems: [
+      sampleDetail.pendingItems![0]!,
+      { id: 'ext-act', kind: 'action', type: 'question', label: 'Action link', detail: 'Check PR', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Inspect', externalUrl: 'https://github.com/contoso/catalog-api/pull/84' },
+      { id: 'pc-off', kind: 'action', type: 'pull_closed', label: 'PR closed', detail: 'Closed', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Stop', externalUrl: null },
+    ],
+  };
+  let pullResponse: unknown = {
+    pull: {
+      number: 84, url: 'https://github.com/contoso/catalog-api/pull/84', title: 'Minimal PR',
+      state: 'open', draft: true, merged: false, mergeable: true, mergeableState: 'clean',
+      headRef: 'copilot/min', baseRef: 'main', headSha: 'abc1234',
+      additions: null, deletions: null, changedFiles: null, files: [], filesComplete: true,
+      checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
+      documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
+    },
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/runs/run-43/pull') return Response.json(pullResponse);
+    return Response.json(emptyPiecesDetail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByRole('tab', { name: /Plan/ })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByText(/Minimal PR/)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Inspect' })).toHaveClass('control-link');
+  await page.getByRole('tab', { name: /Pieces/ }).click();
+  await expect.element(page.getByText('No pieces yet')).toBeVisible();
+  await unmount(instance);
+
+  // 2. Plan approval with outsideFiles + pull: null, whitespace-only feedback submit guard, disabled retry_piece/retry_review cards,
+  //    piece expanded with empty acceptanceChecks, and truncated livePull without plan.documents or files
+  const posts: string[] = [];
+  const edgeDetail: RunDetail = {
+    ...sampleDetail,
+    pull: null,
+    plan: { ...sampleDetail.plan!, documents: null, outsideFiles: 1, pieces: samePieces },
+    pieces: [{ ...sampleDetail.pieces[0]!, id: 'p1', actions: { retryPiece: off, retryReview: off } }],
+    actions: { approve: off, requestChanges: ok, reject: off, retryPlanning: off, recheck: off, stop: off },
+    pendingItems: [
+      sampleDetail.pendingItems![0]!,
+      { id: 'rp-off', kind: 'action', type: 'retry_piece', label: 'Retry piece', detail: 'Piece 1', pieceId: 'p1', pieceOrdinal: 1, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Retry piece', externalUrl: null },
+      { id: 'rr-off', kind: 'action', type: 'retry_review', label: 'Retry review', detail: 'Piece 1', pieceId: 'p1', pieceOrdinal: 1, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Retry review', externalUrl: null },
+    ],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') { posts.push(url); return Response.json({ operationId: 'op' }, { status: 202 }); }
+    return Response.json(edgeDetail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText(/changes 1 file outside the plan documents/)).toBeVisible();
+  await page.getByRole('button', { name: 'Request changes…' }).click();
+  await page.getByLabelText('What should the planner change?').fill('   ');
+  const form = target.querySelector('form.feedback-form') as HTMLFormElement;
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  expect(posts).toEqual([]);
+  await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
+  await expect.element(page.getByText(/Scope:\s*same/)).toBeVisible();
+  await unmount(instance);
+
+  // 3. Stale GET /pull resolve & reject ignored, non-pull payload ({}), truncated doc without detail.plan.documents, and terminal polling no-op
+  const firstPull = Promise.withResolvers<Response>();
+  const thirdPull = Promise.withResolvers<Response>();
+  let pullCall = 0;
+  let detailFetches = 0;
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      if (url === '/api/runs/run-43/refresh' && init?.method === 'POST') return Response.json({ ...sampleDetail, plan: { ...sampleDetail.plan!, documents: null } });
+      if (url === '/api/runs/run-43/pull') {
+        pullCall += 1;
+        if (pullCall === 1) return firstPull.promise;
+        if (pullCall === 2) return Response.json({});
+        if (pullCall === 3) return thirdPull.promise;
+        return Response.json({
+          pull: {
+            ...(pullResponse as { pull: Record<string, unknown> }).pull,
+            documents: { plan: 'Truncated body', adr: null, planTruncated: true, adrTruncated: false },
+            files: [],
+          },
+        });
+      }
+      detailFetches += 1;
+      return Response.json({
+        ...sampleDetail,
+        run: { ...sampleDetail.run, state: detailFetches >= 3 ? 'completed' : 'working' },
+        plan: { ...sampleDetail.plan!, documents: null },
+      });
+    }));
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await vi.waitFor(() => expect(pullCall).toBe(1));
+    // Trigger refresh -> starts pullCall 2 which returns {} (no 'pull' key)
+    await page.getByRole('button', { name: 'Check GitHub status' }).click();
+    await vi.waitFor(() => expect(pullCall).toBe(2));
+    // Resolve stale pullCall 1 -> ignored by !pullReads.current(ticket)
+    firstPull.resolve(Response.json({ pull: (pullResponse as { pull: Record<string, unknown> }).pull }));
+    await new Promise<void>((r) => setTimeout(r, 0));
+    // Trigger another refresh -> pullCall 3 stays pending, then refresh again -> pullCall 4 succeeds
+    await page.getByRole('button', { name: 'Check GitHub status' }).click();
+    await vi.waitFor(() => expect(pullCall).toBe(3));
+    await page.getByRole('button', { name: 'Check GitHub status' }).click();
+    await vi.waitFor(() => expect(pullCall).toBe(4));
+    // Reject stale pullCall 3 -> ignored by !pullReads.current(ticket)
+    thirdPull.reject(new Error('stale failure'));
+    await new Promise<void>((r) => setTimeout(r, 0));
+    await page.getByRole('tab', { name: /Plan/ }).click();
+    await expect.element(page.getByText('Preview truncated at 64 KB.')).toBeVisible();
+    // Terminal state ('completed') does not poll on interval tick
+    const beforeTick = detailFetches;
+    await vi.advanceTimersByTimeAsync(8_500);
+    expect(detailFetches).toBe(beforeTick);
+  } finally {
+    vi.useRealTimers();
+  }
 });

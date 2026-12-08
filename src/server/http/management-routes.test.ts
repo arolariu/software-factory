@@ -121,7 +121,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
       id: 11, account: { id: 12 }, permissions: { issues: 'read', pull_requests: 'read' },
     }] }))
     .mockResolvedValueOnce(Response.json({ repositories: [{ id: 99 }] }));
-  const inspectCopilot = vi.fn(async () => ({ models: [], quota: [] }));
+  const inspectCopilot = vi.fn(async () => ({ models: [], quota: [], credits: null }));
   const management = openManagementRuntime(db, root, {
     publicOrigin: origin, githubClientId: 'factory-client', inspectCopilot,
   }, wire);
@@ -191,6 +191,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     const info = await app.inject({ url: '/api/settings/instance', headers: signed });
     expect(info.json()).toEqual({
       version: 0, repositoryEnabled: true, githubClientId: 'factory-client', copilotEnabled: true, teamRuns: 'all',
+      visualEvidenceEnabled: false,
     });
     expect(info.body).not.toContain('ghu_');
     expect((await app.inject({ url: '/api/connections', headers: signed })).json()).toEqual({ items: [] });
@@ -240,7 +241,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     expect((await app.inject({ method: 'POST', url: `/api/copilot/accounts/${providerAccount.id}/catalog`, headers: signed })).statusCode).toBe(404);
     expect(inspectCopilot).not.toHaveBeenCalled();
     const catalog = await app.inject({ method: 'POST', url: catalogUrl, headers: signed });
-    expect(catalog.json()).toEqual({ models: [], quota: [] });
+    expect(catalog.json()).toEqual({ models: [], quota: [], credits: null });
     expect(catalog.headers['cache-control']).toBe('no-store');
     expect(inspectCopilot).toHaveBeenCalledExactlyOnceWith('ghu_fixture');
     wire.mockResolvedValueOnce(device()).mockResolvedValueOnce(token()).mockResolvedValueOnce(profile());
@@ -430,13 +431,13 @@ it('registers the stores only in configured management mode', async () => {
   }
 });
 
-it('accepts team runs settings', async () => {
+it('accepts team runs and visual evidence settings', async () => {
   const owner = await signedInOwner();
   try {
-    const saved = await owner.save({ version: 0, repositoryEnabled: true, teamRuns: 'factory_managed' });
+    const saved = await owner.save({ version: 0, repositoryEnabled: true, teamRuns: 'factory_managed', visualEvidenceEnabled: true });
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toEqual({
-      version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed',
+      version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed', visualEvidenceEnabled: true,
     });
     expect((await owner.read()).json()).toEqual(saved.json());
   } finally {
@@ -453,5 +454,49 @@ it('rejects a save that still names team run repositories with 400', async () =>
     expect((await owner.read()).json()).toMatchObject({ version: 0, teamRuns: 'all' });
   } finally {
     await owner.close();
+  }
+});
+
+it('handles anonymous flow queries, missing capability stores, and unresolved requesters on completion', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-mgmt-edge-'));
+  const db = openDatabase(join(root, 'factory.sqlite'));
+  migrate(db);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
+  const origin = 'https://factory.example';
+  const syncConnection = vi.fn();
+  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' });
+  if (!management.portal || !management.authorization) throw new Error('Expected configured management runtime');
+  const completeSpy = vi.spyOn(management.authorization, 'complete').mockReturnValueOnce({ redirectTo: '/', connectionId: 'conn-1' });
+  const resolveSpy = vi.spyOn(management.portal.modules.identity, 'resolveRequester').mockReturnValueOnce(null);
+  const app = await buildApp({
+    db,
+    management: { ...management, stores: undefined, syncConnection },
+    portal: management.portal,
+    staticRoot: root,
+    build: { revision: null, builtAt: null, runUrl: null },
+  });
+  try {
+    // GET /api/authorization/flows without a session cookie returns { flow: null }
+    expect((await app.inject('/api/authorization/flows')).json()).toEqual({ flow: null });
+    // Capability routes are absent when management.stores is omitted
+    expect((await app.inject('/api/settings/skills')).statusCode).toBe(404);
+    // Complete with connectionId when resolveRequester returns null skips syncConnection
+    const pre = await app.inject('/api/auth/csrf');
+    const cookie = String(pre.headers['set-cookie']).split(';')[0] ?? '';
+    const csrf = pre.json().csrfToken as string;
+    const completed = await app.inject({
+      method: 'POST', url: '/api/authorization/flows/00000000-0000-4000-8000-000000000001/complete',
+      headers: { cookie, origin, 'x-csrf-token': csrf },
+    });
+    expect(completed.statusCode).toBe(204);
+    expect(syncConnection).not.toHaveBeenCalled();
+  } finally {
+    completeSpy.mockRestore();
+    resolveSpy.mockRestore();
+    await app.close();
+    await management.close();
+    db.close();
+    rmSync(root, { recursive: true });
   }
 });

@@ -108,3 +108,31 @@ it('shows only a Sign in link to /settings when signed out', async () => {
   await expect.element(signIn).toHaveAttribute('href', '/settings');
   expect(target.querySelector('button')).toBeNull();
 });
+
+it('falls back to ? for blank display names, closes on focus outside, and closes when clicking Settings', async () => {
+  const outside = document.createElement('button');
+  outside.textContent = 'Outside';
+  document.body.append(outside);
+  const stopNav = (event: MouseEvent) => {
+    if ((event.target as Element | null)?.closest('a')) event.preventDefault();
+  };
+  document.addEventListener('click', stopNav);
+  try {
+    app = mount(AccountMenu, { target, props: { me: person('   '), copilot: null, onSignOut: vi.fn() } });
+    const trigger = page.getByRole('button', { name: /Account:/ });
+    await expect.element(trigger).toHaveTextContent('?');
+
+    await trigger.click();
+    await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
+    outside.focus();
+    await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    await trigger.click();
+    await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+  } finally {
+    document.removeEventListener('click', stopNav);
+    outside.remove();
+  }
+});

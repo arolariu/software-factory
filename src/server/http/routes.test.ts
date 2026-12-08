@@ -1,13 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { FastifyInstance, InjectOptions } from 'fastify';
+import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { buildApp } from '../build-app.js';
+import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
 import { openDatabase } from '../persistence/open.js';
 import { ApiFailure } from './problems.js';
 import type { PortalModules } from './portal-modules.js';
+import { logDraftFailure, registerPortalRoutes } from './routes.js';
 
 const origin = 'https://factory.example';
 const cookie = 'factory_session=session-one';
@@ -147,6 +149,7 @@ it('registers authenticated browser reads and strictly validates paging', async 
   const app = await server(f);
   for (const url of [
     '/api/me', '/api/copilot/accounts', '/api/connections', '/api/connections/c/issues?state=open',
+    '/api/connections/c/issues?state=closed', '/api/connections/c/issues?state=archived',
     '/api/connections/c/pull-requests?state=active', '/api/connections/c/pull-requests/p/checks?headRevision=head-1',
     '/api/connections/c/tasks?state=active', '/api/unlinked-sessions', '/api/tasks/t/activity', '/api/statistics',
     '/api/connections/c/issues/42', '/api/connections/c/task-options?copilotAccountId=explicit-one', '/api/operations/remove-one',
@@ -160,7 +163,9 @@ it('registers authenticated browser reads and strictly validates paging', async 
     expect(bad.statusCode).toBe(400);
     expect(bad.json().code).toBe('INVALID_REQUEST');
   }
-  expect(f.repositories.issues).toHaveBeenCalledTimes(1);
+  expect(f.repositories.issues).toHaveBeenCalledTimes(3);
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(2, requester, 'c', { state: 'closed' });
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(3, requester, 'c', { state: 'archived' });
 });
 
 it('keeps authorization purpose-specific and cookies opaque', async () => {
@@ -421,12 +426,15 @@ it('never leaks invalid output, invalid receipts, or upstream error strings', as
   expect(prototype.json().code).toBe('INVALID_REQUEST');
 });
 
-const noRunDefaults = { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null };
+const noRunDefaults = { workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null };
 const runRow = {
   runId: 'run:1', workItemKey: '42', title: 'Sample', issueUrl: issue.url, state: 'planning' as const, workMode: 'factory_managed' as const,
   pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 }, updatedAt: '2026-11-26T21:32:00Z',
 };
-const startRunBody = { startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed' };
+const startRunBody = {
+  startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'github_managed',
+  merger: { model: 'gpt-5-mini' },
+};
 const approval = { requestId: 'decision-1', revision: 1, decision: 'approve' };
 const retry = { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' };
 const runCommands = [
@@ -453,7 +461,8 @@ function runFixtures() {
     list: vi.fn(() => ({ items: [runRow], nextCursor: null })),
     detail: vi.fn(() => ({
       run: runRow, pull: null, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
-      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, conflictStage: null,
+      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null }, conflictStage: null,
       attention: null, plan: null,
       previousPlan: null, revisionsLeft: 3, pieces: [], sessions: [], activity: [], observedAt: null,
       actions: { approve: closed, requestChanges: closed, reject: closed, retryPlanning: closed, recheck: closed, stop: ready },
@@ -502,6 +511,8 @@ it('returns 202 with Location for starts, decisions, actions and stop', async ()
   const app = await server({ ...fixtures(), runs });
   const send = (command: InjectOptions) => app.inject({ ...command, headers });
   const [start, decision, action, stop] = runCommands;
+  expect((await send({ ...start, payload: { ...startRunBody, merger: { model: '' } } })).statusCode).toBe(400);
+  expect((await send({ ...start, payload: { ...startRunBody, merger: { model: 'x'.repeat(129) } } })).statusCode).toBe(400);
   const started = await send(start);
   expect(started.statusCode).toBe(202);
   expect(started.headers.location).toBe('/api/runs/run%3A1');
@@ -589,20 +600,31 @@ it('reads and saves run defaults', async () => {
   expect(read.statusCode).toBe(200);
   expect(read.json()).toEqual(noRunDefaults);
   expect(runs.defaults).toHaveBeenCalledExactlyOnceWith(requester);
-  const saved = { workMode: 'github_managed', plannerModel: 'claude-opus-4', implementerModel: 'gpt-5', reviewerModel: 'claude-sonnet-4' };
+  const saved = {
+    workMode: 'github_managed', plannerModel: 'claude-opus-4', implementerModel: 'gpt-5',
+    reviewerModel: 'claude-sonnet-4', mergerModel: 'gpt-5-mini',
+  };
   const save = (payload: object) => app.inject({ method: 'PUT', url: '/api/copilot/run-defaults', headers, payload });
   const updated = await save(saved);
   expect(updated.statusCode).toBe(200);
   expect(updated.headers['cache-control']).toBe('no-store');
   expect(updated.json()).toEqual(saved);
   expect(runs.saveDefaults).toHaveBeenCalledExactlyOnceWith(requester, saved);
+  const legacy = {
+    workMode: saved.workMode, plannerModel: saved.plannerModel, implementerModel: saved.implementerModel,
+    reviewerModel: saved.reviewerModel,
+  };
+  const legacyUpdate = await save(legacy);
+  expect(legacyUpdate.statusCode).toBe(200);
+  expect(legacyUpdate.json()).toEqual(legacy);
   for (const invalid of [
     { ...saved, implementerModel: '' }, { ...saved, reviewerModel: 'x'.repeat(129) }, { ...saved, plannerModel: '' },
+    { ...saved, mergerModel: '' }, { ...saved, mergerModel: 'x'.repeat(129) },
     { ...saved, workMode: 'pairing' }, { workMode: null }, { ...saved, requesterId: 'user-two' },
   ]) {
     expect((await save(invalid)).statusCode).toBe(400);
   }
-  expect(runs.saveDefaults).toHaveBeenCalledOnce();
+  expect(runs.saveDefaults).toHaveBeenCalledTimes(2);
   expect((await app.inject('/api/copilot/run-defaults')).statusCode).toBe(401);
 });
 
@@ -653,4 +675,280 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
   expect(ok.statusCode).toBe(201);
   expect(ok.json()).toEqual(created);
   expect(createIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', { title: 'Test issue', body: 'Details', labels: ['bug'] });
+});
+
+it('serves draft enhancements with stable classified failures, without creating issues', async () => {
+  const f = fixtures();
+  const result = { title: 'Complete title', body: '## Summary\nDetails', labels: ['bug'] };
+  const draftIssue = vi.fn(async () => result);
+  const createIssue = vi.fn(() => { throw new Error('Enhancement must not publish'); });
+  const app = await server({
+    ...f,
+    repositories: { ...f.repositories, draftIssue, createIssue },
+  });
+  const url = '/api/connections/c/issues/draft';
+  const input = { prompt: 'A new issue', title: 'Existing title', body: 'Existing body', labels: ['bug'], mode: 'enhance' };
+
+  expect((await app.inject({ method: 'POST', url, payload: input })).json()).toMatchObject({ code: 'AUTH_REQUIRED' });
+  expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).json()).toMatchObject({ code: 'CSRF_INVALID' });
+  expect((await app.inject({ method: 'POST', url, headers, payload: { ...input, mode: 'other' } })).statusCode).toBe(400);
+  expect(draftIssue).not.toHaveBeenCalled();
+
+  const success = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(success.statusCode).toBe(200);
+  expect(success.json()).toEqual(result);
+  expect(draftIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', input, expect.any(AbortSignal));
+  expect(createIssue).not.toHaveBeenCalled();
+
+  const categories = [
+    ['invalid_response', 'DRAFT_INVALID_RESPONSE'],
+    ['timeout', 'DRAFT_TIMEOUT'],
+    ['network', 'DRAFT_NETWORK'],
+    ['auth', 'DRAFT_AUTH'],
+    ['rate_limit', 'DRAFT_RATE_LIMIT'],
+    ['quota', 'DRAFT_QUOTA'],
+    ['cancelled', 'DRAFT_CANCELLED'],
+    ['invalid_input', 'DRAFT_INVALID_INPUT'],
+    ['unknown', 'DRAFT_UNKNOWN'],
+  ] as const;
+  for (const [category, code] of categories) {
+    draftIssue.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('classified draft failure'), { category });
+    });
+    const failed = await app.inject({ method: 'POST', url, headers, payload: input });
+    expect(failed.statusCode, category).not.toBe(200);
+    expect(failed.json(), category).toMatchObject({ code });
+    expect(failed.json(), category).not.toHaveProperty('diagnostics');
+    expect(failed.json(), category).not.toHaveProperty('responseExcerpt');
+  }
+  expect(createIssue).not.toHaveBeenCalled();
+
+  draftIssue.mockRejectedValueOnce(new ApiFailure('NOT_FOUND'));
+  const missingConnection = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(missingConnection.statusCode).toBe(404);
+  expect(missingConnection.json()).toMatchObject({ code: 'NOT_FOUND' });
+});
+
+it('keeps draft unavailable when the repository port does not provide enhancement', async () => {
+  const f = fixtures();
+  const app = await server(f);
+  const result = await app.inject({
+    method: 'POST', url: '/api/connections/c/issues/draft', headers,
+    payload: { prompt: 'A new issue' },
+  });
+  expect(result.statusCode).toBe(409);
+  expect(result.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+});
+
+it('logs only bounded draft failure metadata without provider or response text', () => {
+  const prompt = 'PRIVATE_PROMPT_DETAILS';
+  const title = 'PRIVATE_TITLE_DETAILS';
+  const body = 'PRIVATE_BODY_DETAILS';
+  const response = `${JSON.stringify({ title, body, labels: ['bug'] })}${' provider output'.repeat(30)}`;
+  const error = new DraftExecutionError('invalid_response', {
+    phase: 'validate',
+    attempts: 2,
+    source: new Error(['Bearer', 'sample-secret'].join(' ')),
+    response,
+  });
+  const warn = vi.fn();
+
+  expect(logDraftFailure({ warn }, error)).toBe('invalid_response');
+
+  const [record, message] = warn.mock.calls[0]!;
+  const serialized = JSON.stringify(record);
+  expect(message).toBe('Work item draft failed');
+  expect(record).toMatchObject({
+    draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
+  });
+  expect(record.draftFailure).toEqual({ category: 'invalid_response', phase: 'validate', attempts: 2 });
+  for (const privateText of [prompt, title, body, 'sample-secret', response, 'provider output']) {
+    expect(serialized).not.toContain(privateText);
+  }
+  expect(serialized).not.toMatch(/prompt|currentTitle|currentDescription|authorization:\s*Bearer/i);
+
+  const invalidResponseLog = vi.fn();
+  logDraftFailure({ warn: invalidResponseLog }, new DraftResponseError('INVALID_JSON', {
+    phase: 'validate', attempts: 2, response,
+  }));
+  expect(invalidResponseLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
+  });
+
+  const fallbackLog = vi.fn();
+  logDraftFailure({ warn: fallbackLog }, new DraftExecutionError('network', {
+    phase: '!!!', attempts: -1, source: { message: 'token=sample-secret\nprovider error' }, response: 'short',
+  }));
+  expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { category: 'network', phase: 'service', attempts: 0 },
+  });
+  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('short');
+  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('sample-secret');
+
+  const stringLog = vi.fn();
+  logDraftFailure({ warn: stringLog }, 'opaque failure');
+  expect(stringLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { category: 'unknown', phase: 'service', attempts: 0 },
+  });
+
+  const codeLog = vi.fn();
+  logDraftFailure({ warn: codeLog }, { code: 'ETIMEDOUT' });
+  expect(codeLog.mock.calls[0]?.[0]).toMatchObject({
+    draftFailure: { category: 'timeout', phase: 'service', attempts: 0 },
+  });
+});
+
+it('serves optional task cloud-status, record-cloud-outcome, runs overview, and guards unavailable optional ports', async () => {
+  const f = fixtures();
+  const baseRuns = runFixtures();
+  const appWithoutOptionals = await server({ ...f, runs: baseRuns });
+
+  // Unavailable optional ports return 409 CAPABILITY_UNAVAILABLE
+  for (const request of [
+    { method: 'GET', url: '/api/tasks/t1/cloud-status', headers: { cookie } },
+    { method: 'GET', url: '/api/runs', headers: { cookie } },
+    { method: 'GET', url: '/api/runs/run%3A1/pull', headers: { cookie } },
+    { method: 'POST', url: '/api/tasks/t1/record-cloud-outcome', headers, payload: { expectedState: 'completed' } },
+    { method: 'POST', url: '/api/connections/c/issues', headers, payload: { title: 'Test' } },
+    { method: 'POST', url: '/api/runs/run%3A1/refresh', headers },
+    { method: 'POST', url: '/api/runs/run%3A1/merge', headers, payload: { requestId: 'm1', method: 'squash', expectedHeadSha: 'abc' } },
+  ] satisfies InjectOptions[]) {
+    const response = await appWithoutOptionals.inject(request);
+    expect(response.statusCode, request.url).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  }
+
+  // Azure DevOps rejects reconnect_copilot and accepts connect (without hostId)
+  expect((await appWithoutOptionals.inject({
+    method: 'POST', url: '/api/auth/azure-devops/start', headers,
+    payload: { intent: 'reconnect_copilot', accountId: 'acc-1' },
+  })).statusCode).toBe(400);
+  expect((await appWithoutOptionals.inject({
+    method: 'POST', url: '/api/auth/azure-devops/start', headers,
+    payload: { intent: 'connect', repositoryUrl: 'https://dev.azure.com/org/proj/_git/repo' },
+  })).statusCode).toBe(200);
+  await appWithoutOptionals.close();
+  app = undefined;
+
+  // Enabled optional ports return validated payloads
+  const cloudStatus = vi.fn(() => ({ state: 'completed' as const, recordableOutcome: 'completed' as const }));
+  const recordCloudOutcome = vi.fn(() => ({ state: 'completed' as const }));
+  const overview = vi.fn(() => ({
+    days: 7,
+    repositories: [],
+    unchecked: [],
+    runs: [],
+    summary: {
+      runsInFlight: 0, activeSessions: 0, needsYouRuns: 0, needsYouHasDecision: false,
+      oldestWaitAt: null, prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
+      credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+      medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+      dailyCredits: [], dailyRunsInFlight: [], models: [],
+      friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+    },
+  }));
+  const appWithOptionals = await server({
+    ...f,
+    tasks: { ...f.tasks, cloudStatus, recordCloudOutcome },
+    runs: { ...baseRuns, overview },
+  });
+
+  const statusRes = await appWithOptionals.inject({ url: '/api/tasks/t1/cloud-status', headers: { cookie } });
+  expect(statusRes.statusCode).toBe(200);
+  expect(statusRes.json()).toEqual({ state: 'completed', recordableOutcome: 'completed' });
+  expect(cloudStatus).toHaveBeenCalledExactlyOnceWith(requester, 't1');
+
+  const outcomeRes = await appWithOptionals.inject({
+    method: 'POST', url: '/api/tasks/t1/record-cloud-outcome', headers, payload: { expectedState: 'completed' },
+  });
+  expect(outcomeRes.statusCode).toBe(200);
+  expect(outcomeRes.json()).toEqual({ state: 'completed' });
+  expect(recordCloudOutcome).toHaveBeenCalledExactlyOnceWith(requester, 't1', { expectedState: 'completed' });
+
+  const overviewRes = await appWithOptionals.inject({ url: '/api/runs?days=7', headers: { cookie } });
+  expect(overviewRes.statusCode).toBe(200);
+  expect(overviewRes.json().days).toBe(7);
+  expect(overview).toHaveBeenCalledExactlyOnceWith(requester, { days: '7' });
+});
+
+it('serves POST /api/copilot/accounts/:id/catalog when copilotCatalog is configured', async () => {
+  const f = fixtures();
+  const catalogPayload: ApiDto<'copilotCatalog'> = {
+    models: [{ id: 'gpt-5', name: 'GPT-5', policy: 'enabled', reasoning: ['low', 'high'], defaultReasoning: 'high' }],
+    quota: [{ kind: 'premium_interactions', unit: 'requests', used: 10, limit: 100, unlimited: false, resetsAt: null }],
+    credits: null,
+  };
+  const copilotCatalog = vi.fn(() => catalogPayload);
+  const app = await server({ ...f, identity: { ...f.identity, copilotCatalog } });
+
+  const response = await app.inject({ method: 'POST', url: '/api/copilot/accounts/acc-1/catalog', headers });
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(response.json()).toEqual(catalogPayload);
+  expect(copilotCatalog).toHaveBeenCalledExactlyOnceWith(requester, 'acc-1');
+});
+
+it('propagates request abort and ignores post-response close on draft requests', async () => {
+  const f = fixtures();
+  let mode: 'pre-destroyed' | 'aborted-midflight' | 'closed-after-end' = 'pre-destroyed';
+  let observedRaw: { req: import('node:http').IncomingMessage; res: import('node:http').ServerResponse } | undefined;
+  let capturedSignal: AbortSignal | undefined;
+  const draftIssue = vi.fn(async (_req: { id: string }, _id: string, _input: ApiDto<'draftIssue'>, signal?: AbortSignal) => {
+    capturedSignal = signal;
+    if (mode === 'aborted-midflight') {
+      observedRaw!.req.emit('aborted');
+      expect(signal?.aborted).toBe(true);
+      throw signal!.reason;
+    }
+    if (mode === 'closed-after-end') {
+      Object.defineProperty(observedRaw!.res, 'writableEnded', { value: true, configurable: true });
+      try {
+        observedRaw!.res.emit('close');
+      } finally {
+        Reflect.deleteProperty(observedRaw!.res, 'writableEnded');
+      }
+      expect(signal?.aborted).toBe(false);
+    }
+    return { title: 'Drafted', body: '## Summary\nReady.', labels: [] };
+  });
+
+  const localApp = Fastify({ logger: false });
+  localApp.addHook('preHandler', async (request, reply) => {
+    observedRaw = { req: request.raw, res: reply.raw };
+    if (mode === 'pre-destroyed') {
+      Object.defineProperty(reply.raw, 'destroyed', { value: true, configurable: true });
+    }
+  });
+  registerPortalRoutes(localApp, {
+    modules: { ...f, repositories: { ...f.repositories, draftIssue } },
+    publicOrigin: origin,
+  });
+  const address = await localApp.listen({ host: '127.0.0.1', port: 0 });
+  const postDraft = () => fetch(`${address}/api/connections/c/issues/draft`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'Idea' }),
+  });
+  try {
+    const preDestroyed = await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft', headers, payload: { prompt: 'Idea' },
+    });
+    expect(preDestroyed.statusCode).not.toBe(200);
+    expect(draftIssue).not.toHaveBeenCalled();
+
+    mode = 'aborted-midflight';
+    const midflight = await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft', headers, payload: { prompt: 'Idea' },
+    });
+    expect(midflight.json()).toMatchObject({ code: 'DRAFT_CANCELLED' });
+    expect(capturedSignal?.aborted).toBe(true);
+
+    mode = 'closed-after-end';
+    const closedAfterEnd = await postDraft();
+    expect(closedAfterEnd.status).toBe(200);
+    expect(await closedAfterEnd.json()).toEqual({ title: 'Drafted', body: '## Summary\nReady.', labels: [] });
+    expect(capturedSignal?.aborted).toBe(false);
+  } finally {
+    await localApp.close();
+  }
 });

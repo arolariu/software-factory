@@ -10,6 +10,7 @@ import type {
   ActivityEvent, AgentTask, AgentTaskState, EffectKind, PieceRecord, PullInfo, RevisionRecord, SessionRecord, WorkMode,
 } from './types.js';
 import { pickUsage } from './usage.js';
+import { captureCost, costObservationMarker } from './costs.js';
 
 type FollowUp = { text: string; subject: string };
 type Effect = { kind: EffectKind; subject: string };
@@ -53,12 +54,14 @@ function instructions(ctx: PhaseContext, piece: PieceRecord): string {
   return implementerInstructions({
     workMode: 'factory_managed', piece: { id, title, scope, acceptanceChecks, dependsOn }, issueNumber: piece.issueNumber as number,
     parentNumber: run.parentIssueNumber, planSummary: approved.plan.summary, guidance: piece.retryGuidance,
+    visualEvidence: ctx.visualEvidenceEnabled !== false,
   });
 }
 
 // Records what the tasks API reported for the session: its state, when it was seen, and its usage once measured.
-function observed(ctx: PhaseContext, row: SessionRecord, task: AgentTask): void {
+function observed(ctx: PhaseContext, row: SessionRecord, task: AgentTask, observationMarker: number): void {
   const measured = pickUsage(task.usage, null);
+  if (measured) captureCost(ctx.store, row, measured.source, task.id, measured.usage, observationMarker);
   ctx.store.updateSession(row.id, {
     providerState: task.state, observedAt: ctx.now(), ...(measured && { usageSource: measured.source, usage: measured.usage }),
   });
@@ -190,9 +193,10 @@ async function observe(ctx: PhaseContext, piece: PieceRecord): Promise<Implement
   const row = store.activeSession(ctx.run.id, 'implementer', piece.pieceId);
   // A piece is implemented only through its session, so without one there is nothing left to wait for.
   if (!row) return { kind: 'failed', error: null };
+  const observationMarker = costObservationMarker(store, row.runId, ctx.now());
   const task = await ports.tasks.task(row.sessionId as string);
   if (task) {
-    observed(ctx, row, task);
+    observed(ctx, row, task, observationMarker);
     if (failedNow(ctx, piece, row, task)) return { kind: 'failed', error: task.error };
     if (task.state === 'waiting_for_user') return { kind: 'agent_waiting', url: row.sessionUrl };
   }
@@ -220,7 +224,12 @@ async function observe(ctx: PhaseContext, piece: PieceRecord): Promise<Implement
 // make it close the sub-issue, so the piece never gets a second pull request.
 async function unlinked(ctx: PhaseContext, piece: PieceRecord): Promise<number | null> {
   const row = ctx.store.sessions(ctx.run.id).findLast(({ role, pieceId }) => role === 'implementer' && pieceId === piece.pieceId);
+  const observationMarker = costObservationMarker(ctx.store, ctx.run.id, ctx.now());
   const task = row && await ctx.ports.tasks.task(row.sessionId as string);
+  if (row && task) {
+    const measured = pickUsage(task.usage, null);
+    if (measured) captureCost(ctx.store, row, measured.source, task.id, measured.usage, observationMarker);
+  }
   for (const number of task?.pullNumbers ?? []) {
     if ((await ctx.ports.github.pull(number))?.state === 'open') return number;
   }

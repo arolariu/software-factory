@@ -3,12 +3,13 @@ import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import {
   AddServerVersion, AddSkillVersion, CreateServer, CreateSkill, DefaultLoadouts, DuplicateSkill, ImportResult, ImportServers,
-  LoadoutPreview, McpServerDetail, McpServerListQuery, McpServerPage, McpServerSaved, SetSecret, SkillDetail, SkillListQuery,
-  SkillPage, SkillSaved, SkillVersionFiles, ToolListing,
+  GenerateSkill, GeneratedSkill, LoadoutPreview, McpServerDetail, McpServerListQuery, McpServerPage, McpServerSaved, SetSecret,
+  SkillDetail, SkillListQuery, SkillPage, SkillSaved, SkillVersionFiles, ToolListing,
 } from '../../shared/api/capability-schemas.js';
 import { ApiSchemas, strictObject } from '../../shared/api/schemas.js';
 import { secretNamePattern } from '../capabilities/mcp-format.js';
 import type { CapabilityStores } from '../capabilities/module.js';
+import type { SkillGenerator } from '../capabilities/skill-generation.js';
 import type { Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
 
@@ -80,12 +81,31 @@ const listOptions = ({ archived, cursor, limit }: SkillListQuery) => ({
 
 // The guard identifies the requester. The skill and server stores serve only the instance owner, and default loadouts belong to
 // the requester.
-export function registerCapabilityRoutes(app: FastifyInstance, stores: CapabilityStores, guard: CapabilityGuard): void {
+export function registerCapabilityRoutes(
+  app: FastifyInstance, stores: CapabilityStores, guard: CapabilityGuard, generate?: SkillGenerator,
+): void {
   const { skills, servers, loadouts } = stores;
   route(app, 'GET', '/api/settings/skills', { querystring: SkillListQuery }, async (request, reply) =>
     send(reply, 200, SkillPage, skills.list(await guard.read(request), listOptions(request.query))));
   route(app, 'POST', '/api/settings/skills', { body: CreateSkill, bodyLimit: skillBodyLimit }, async (request, reply) =>
     send(reply, 201, SkillSaved, skills.create(await guard.write(request), request.body)));
+  route(app, 'POST', '/api/settings/skills/generate', { body: GenerateSkill, bodyLimit: smallBodyLimit }, async (request, reply) => {
+    const controller = new AbortController();
+    const cancel = () => {
+      if (!reply.raw.writableEnded && (reply.raw.destroyed || request.raw.aborted)) controller.abort();
+    };
+    reply.raw.once('close', cancel);
+    try {
+      cancel();
+      const requester = await guard.write(request);
+      controller.signal.throwIfAborted();
+      stores.assertOwner(requester);
+      if (!generate) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return send(reply, 200, GeneratedSkill, { skillMd: await generate(requester, request.body.description, controller.signal) });
+    } finally {
+      reply.raw.off('close', cancel);
+    }
+  });
   route(app, 'GET', '/api/settings/skills/:id', byId, async (request, reply) =>
     send(reply, 200, SkillDetail, skills.detail(await guard.read(request), request.params.id)));
   route(app, 'GET', '/api/settings/skills/:id/versions/:version', byVersion, async (request, reply) => {

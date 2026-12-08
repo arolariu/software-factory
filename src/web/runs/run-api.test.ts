@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem, problemCode } from '../portal-read.js';
-import { decidePlan, readRun, readRunOptions, readRuns, runAction, startRun, stopRun } from './run-api.js';
+import {
+  confirmedRunId, customRunLaunch, defaultRunLaunch, decidePlan, readRun, readRunOptions, readRuns, runAction, startRun, stopRun,
+} from './run-api.js';
 
 type Call = { url: string; init: RequestInit | undefined };
 
@@ -22,6 +24,67 @@ const signal = new AbortController().signal;
 const start: ApiDto<'startRun'> = {
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
 };
+
+it('includes the resolved merger in GitHub-managed default launches', () => {
+  const options: ApiDto<'runOptions'> = {
+    copilotAccountId: 'copilot-1', start: { available: true },
+    workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+    models: { availability: { available: true }, items: [] },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'planner' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+      merger: { model: 'merger' },
+    },
+    limits: {
+      maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+      maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+    },
+  };
+  expect(defaultRunLaunch(options)).toEqual({
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'planner' }, merger: { model: 'merger' },
+  });
+});
+
+it('builds custom run launches when the planner model is supported and rejects invalid options', () => {
+  const baseOptions: ApiDto<'runOptions'> = {
+    copilotAccountId: 'copilot-1', start: { available: true },
+    workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+    models: {
+      availability: { available: true },
+      items: [
+        { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['high'], workModes: ['github_managed', 'factory_managed'] },
+        { id: 'gh-only', name: 'GH Only', family: 'other', supportedEfforts: [], workModes: ['github_managed'] },
+      ],
+    },
+    defaults: {
+      workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'high' },
+      implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+    },
+    limits: {
+      maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+      maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+    },
+  };
+
+  expect(customRunLaunch({ ...baseOptions, start: { available: false, reasonCode: 'RUNS_DISABLED' } }, 'gpt-5', '')).toBeUndefined();
+  expect(customRunLaunch(baseOptions, 'unknown-model', '')).toBeUndefined();
+  expect(customRunLaunch(baseOptions, 'gh-only', '')).toBeUndefined();
+  expect(customRunLaunch(baseOptions, 'gpt-5', '  Focus on edge cases  ')).toEqual({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: 'high' },
+    implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+    customInstructions: 'Focus on edge cases',
+  });
+
+  const ghOptions: ApiDto<'runOptions'> = {
+    ...baseOptions,
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+    },
+  };
+  expect(customRunLaunch(ghOptions, 'gh-only', '   ')).toEqual({
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'gh-only' },
+  });
+});
 
 it('sends the CSRF token on unsafe calls', async () => {
   let tokens = 0;
@@ -74,4 +137,11 @@ it('surfaces problem codes', async () => {
   const signedOut = await stopRun('run:1', signal).catch((error: unknown) => error);
   expect(accessProblem(signedOut)).toBe('AUTH_REQUIRED');
   expect(calls.map(({ url }) => url)).toEqual(['/api/auth/csrf']);
+});
+
+it('confirms only a planning receipt with a safe run id', () => {
+  expect(confirmedRunId({ runId: 'run:1', state: 'planning' })).toBe('run:1');
+  expect(() => confirmedRunId({ runId: 'not/a/run', state: 'planning' })).toThrow('Unconfirmed receipt');
+  expect(() => confirmedRunId({ runId: 'run:1', state: 'queued' } as unknown as ApiDto<'runAccepted'>))
+    .toThrow('Unconfirmed receipt');
 });

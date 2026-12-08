@@ -27,27 +27,35 @@ export function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-type SnapshotPage<Item> = {
-  freshness: 'not_synced' | 'unavailable' | 'current' | 'stale';
+type WireSnapshotPage<Item> = {
+  freshness: 'not_synced' | 'unavailable' | 'syncing' | 'current' | 'stale';
   items: Item[] | null;
   fetchedAt: string | null;
   nextCursor?: string | null;
 };
 
+type SnapshotPage<Item> =
+  | { freshness: 'not_synced'; items: Item[] | null; fetchedAt: string | null; nextCursor?: string | null }
+  | { freshness: 'unavailable'; items: Item[] | null; fetchedAt: string | null; nextCursor?: string | null }
+  | { freshness: 'syncing'; items: Item[] | null; fetchedAt: string | null; nextCursor?: string | null }
+  | { freshness: 'current' | 'stale'; items: Item[]; fetchedAt: string | null; nextCursor?: string | null };
+
 export interface TruncatedSnapshot { connection: Connection; nextCursor: string }
 
 async function readPagesFrom<Item>(basePath: string, signal: AbortSignal, startCursor: string | null = null): Promise<SnapshotPage<Item>> {
   const firstUrl = startCursor ? `${basePath}&cursor=${encodeURIComponent(startCursor)}` : basePath;
-  const first = await readPortal<SnapshotPage<Item>>(firstUrl, signal);
-  if (first.freshness === 'not_synced' || first.freshness === 'unavailable') return first;
+  const first = await readPortal<WireSnapshotPage<Item>>(firstUrl, signal);
+  if (first.freshness === 'not_synced' || first.freshness === 'unavailable' || first.freshness === 'syncing') {
+    return { ...first, freshness: first.freshness };
+  }
   const items = [...(first.items ?? [])];
   let cursor = first.nextCursor ?? null;
   for (let page = 1; cursor && page < maxSnapshotPages && !signal.aborted; page += 1) {
-    const next = await readPortal<SnapshotPage<Item>>(`${basePath}&cursor=${encodeURIComponent(cursor)}`, signal);
+    const next = await readPortal<WireSnapshotPage<Item>>(`${basePath}&cursor=${encodeURIComponent(cursor)}`, signal);
     items.push(...(next.items ?? []));
     cursor = next.nextCursor ?? null;
   }
-  return { ...first, items, nextCursor: cursor };
+  return { ...first, freshness: first.freshness, items, nextCursor: cursor };
 }
 
 export async function loadScopedSnapshots<Item>(
@@ -57,6 +65,7 @@ export async function loadScopedSnapshots<Item>(
 ): Promise<{
   entries: { connection: Connection; item: Item }[];
   unsynced: Connection[];
+  syncing: Connection[];
   failed: Connection[];
   truncated: TruncatedSnapshot[];
   freshness: Freshness | null;
@@ -66,6 +75,7 @@ export async function loadScopedSnapshots<Item>(
   );
   const entries: { connection: Connection; item: Item }[] = [];
   const unsynced: Connection[] = [];
+  const syncing: Connection[] = [];
   const failed: Connection[] = [];
   const truncated: TruncatedSnapshot[] = [];
   let latestFetched: string | null = null;
@@ -82,6 +92,10 @@ export async function loadScopedSnapshots<Item>(
       unsynced.push(connection);
       continue;
     }
+    if (snapshot.freshness === 'syncing') {
+      syncing.push(connection);
+      continue;
+    }
     if (snapshot.freshness === 'unavailable') {
       failed.push(connection);
       continue;
@@ -90,15 +104,17 @@ export async function loadScopedSnapshots<Item>(
     if (snapshot.fetchedAt && (!latestFetched || snapshot.fetchedAt > latestFetched)) {
       latestFetched = snapshot.fetchedAt;
     }
-    for (const item of snapshot.items ?? []) {
+    for (const item of snapshot.items) {
       entries.push({ connection, item });
     }
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }
   const freshness: Freshness | null = latestFetched
-    ? (anyStale || failed.length > 0 ? { kind: 'stale', since: latestFetched } : { kind: 'synced', at: latestFetched })
-    : (failed.length > 0 ? { kind: 'unavailable' } : null);
-  return { entries, unsynced, failed, truncated, freshness };
+    ? syncing.length > 0 ? { kind: 'syncing' }
+      : (anyStale || failed.length > 0 ? { kind: 'stale', since: latestFetched } : { kind: 'synced', at: latestFetched })
+    : failed.length > 0 ? { kind: 'unavailable' }
+      : syncing.length > 0 ? { kind: 'syncing' } : null;
+  return { entries, unsynced, syncing, failed, truncated, freshness };
 }
 
 export async function loadMoreSnapshotPages<Item>(

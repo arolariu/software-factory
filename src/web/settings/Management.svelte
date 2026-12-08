@@ -3,7 +3,7 @@
   import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
   import When from '../format/When.svelte';
-  import { requestVersion } from '../portal-read.js';
+  import { readCopilotCatalog, requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import ShortcutSetting from '../shell/ShortcutSetting.svelte';
@@ -29,6 +29,7 @@
   let plannerModel = $state('');
   let implementerModel = $state('');
   let reviewerModel = $state('');
+  let mergerModel = $state('');
   let runModels = $state<CatalogModel[]>([]);
   let runModelsState = $state<RunModelsState>('loading');
   const runModelsHelp: Partial<Record<RunModelsState, string>> = {
@@ -56,6 +57,7 @@
   let code = $state('');
   let repo = $state('');
   let teamRunsMode = $state<InstanceSettings['teamRuns']>('all');
+  let visualEvidenceEnabled = $state(false);
   let paired = $state(false);
   let busy = $state(false);
   let message = $state('');
@@ -75,12 +77,19 @@
     });
   }
 
-  async function perform(action: () => Promise<void>) {
+  async function perform(action: () => Promise<void>, saving = false) {
     if (busy) return;
     busy = true;
     message = '';
     try { await action(); }
-    catch { if (!lifetime.signal.aborted) message = 'That action could not be completed. Check your session or try again.'; }
+    catch (error) {
+      if (lifetime.signal.aborted) return;
+      message = 'That action could not be completed. Check your session or try again.';
+      if (saving) {
+        console.error('Settings save failed', error);
+        shell.notifyToast({ kind: 'error', message });
+      }
+    }
     finally { busy = false; }
   }
 
@@ -176,15 +185,18 @@
 
   function showTeamRuns(current: InstanceSettings) {
     teamRunsMode = current.teamRuns;
+    visualEvidenceEnabled = current.visualEvidenceEnabled;
   }
 
   function saveTeamRuns(previous: InstanceSettings) {
     void perform(async () => {
       settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
         version: previous.version, repositoryEnabled: previous.repositoryEnabled, teamRuns: teamRunsMode,
+        visualEvidenceEnabled,
       });
       showTeamRuns(settings);
-    });
+      shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
+    }, true);
   }
 
   function checkCatalog(accountId: string) {
@@ -199,6 +211,7 @@
     void perform(async () => {
       await mutate('/api/copilot/accounts/default', 'PUT', { accountId });
       defaultCopilotAccount = accountId;
+      shell.refreshSession?.();
     });
   }
 
@@ -219,6 +232,7 @@
     plannerModel = defaults.plannerModel ?? '';
     implementerModel = defaults.implementerModel ?? '';
     reviewerModel = defaults.reviewerModel ?? '';
+    mergerModel = defaults.mergerModel ?? '';
     runDefaultsStatus = 'ready';
   }
 
@@ -226,9 +240,10 @@
     void perform(async () => {
       showRunDefaults(await mutate<RunDefaults>('/api/copilot/run-defaults', 'PUT', {
         workMode: runWorkMode || null, plannerModel: plannerModel || null, implementerModel: implementerModel || null,
-        reviewerModel: reviewerModel || null,
+        reviewerModel: reviewerModel || null, mergerModel: mergerModel || null,
       }));
-    });
+      shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
+    }, true);
   }
 
   // Not through perform: the catalog takes a few seconds, and the rest of Settings stays usable meanwhile.
@@ -237,7 +252,7 @@
     runModels = [];
     runModelsState = !account ? 'unlinked' : account.state === 'needs_auth' ? 'reauth' : 'loading';
     if (!account || account.state === 'needs_auth') return;
-    const models = await mutate<ApiDto<'copilotCatalog'>>(`/api/copilot/accounts/${encodeURIComponent(account.id)}/catalog`, 'POST')
+    const models = await readCopilotCatalog(account.id, lifetime.signal)
       .then((data) => data.models, () => null);
     if (!runModelLoads.current(ticket)) return;
     runModels = models?.filter((model) => model.policy === 'enabled') ?? [];
@@ -407,6 +422,10 @@
                 <select id="run-reviewer-model" bind:value={reviewerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
                   {@render runModelOptions(reviewerModel)}
                 </select>
+                <label for="run-merger-model">Merger model</label>
+                <select id="run-merger-model" bind:value={mergerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
+                  {@render runModelOptions(mergerModel)}
+                </select>
                 <button class="primary" type="submit" disabled={busy}>Save</button>
               </form>
             {/if}
@@ -436,6 +455,13 @@
           <option value="factory_managed">Factory-managed only (no runs until GitHub allows cloud sessions)</option>
           <option value="all">GitHub-managed and factory-managed</option>
         </select>
+        <label class="checkbox">
+          <input type="checkbox" bind:checked={visualEvidenceEnabled} aria-describedby="visual-evidence-hint" />
+          Require before/after visual evidence for frontend runs
+        </label>
+        <p class="hint" id="visual-evidence-hint">
+          When off, Factory skips before/after screenshot checks, automated screenshot requests, and work-item draft prompts.
+        </p>
         <button class="primary" type="submit" disabled={busy}>Save team runs</button>
       </form>
     </div>
@@ -491,6 +517,9 @@
   h3 { margin: .75rem 0 .25rem; font-size: var(--text-roomy); }
   .team-runs, .run-defaults form { display: grid; gap: .35rem; max-inline-size: 34rem; }
   .team-runs select, .team-runs button, .run-defaults select, .run-defaults button { justify-self: start; }
+  .team-runs .checkbox { display: flex; align-items: center; gap: .5rem; margin-block-start: .4rem; color: var(--ink); font-weight: 500; }
+  .team-runs .checkbox input { inline-size: auto; margin: 0; }
+  .team-runs .hint { margin: 0; font-size: var(--text-label); color: var(--muted); }
   .run-defaults form p { margin: 0; }
   .team-runs button, .run-defaults button { margin-block-start: .35rem; }
   @media (max-width: 480px) { .group { padding-inline: .85rem; } }

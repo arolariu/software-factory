@@ -123,6 +123,7 @@ it('shows factory-managed work as unavailable while GitHub refuses cloud session
     models: { availability: { available: true }, items: listed },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+      merger: { model: 'auto' },
     },
     limits,
   });
@@ -276,11 +277,12 @@ it('prefers a reviewer from another family in the defaults', async () => {
   state.catalog = [gpt5Mini, gpt5, sonnet];
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'gpt-5-mini' },
-    reviewer: { model: 'claude-sonnet-4' },
+    reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'auto' },
   });
   state.catalog = [gpt5, gpt5Mini];
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+    merger: { model: 'auto' },
   });
 });
 
@@ -288,7 +290,9 @@ it('defaults to GitHub-managed work', async () => {
   const { state, capabilities } = world();
   const workMode = async () => (await capabilities.options(requester, 'conn', {})).defaults?.workMode;
   expect(await workMode()).toBe('github_managed');
-  state.defaults = { workMode: 'factory_managed', plannerModel: null, implementerModel: null, reviewerModel: null };
+  state.defaults = {
+    workMode: 'factory_managed', plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
+  };
   expect(await workMode()).toBe('github_managed');
 });
 
@@ -296,28 +300,60 @@ it('uses the saved defaults while they are available', async () => {
   const { state, capabilities } = world();
   state.defaults = {
     workMode: 'github_managed', plannerModel: 'gpt-5-mini', implementerModel: 'claude-sonnet-4', reviewerModel: 'gpt-5-mini',
+    mergerModel: 'claude-sonnet-4',
   };
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'claude-sonnet-4' },
-    reviewer: { model: 'gpt-5-mini' },
+    reviewer: { model: 'gpt-5-mini' }, merger: { model: 'claude-sonnet-4' },
   });
   state.defaults = {
     workMode: 'nonsense', plannerModel: 'gemini-2.5-pro', implementerModel: 'gemini-2.5-pro', reviewerModel: 'retired-model',
+    mergerModel: 'retired-model',
   };
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+    merger: { model: 'auto' },
   });
 });
 
 it("defaults the planner to the implementer's model unless a saved planner is enabled", async () => {
   const { state, capabilities } = world();
   const planner = async () => (await capabilities.options(requester, 'conn', {})).defaults?.planner;
-  state.defaults = { workMode: null, plannerModel: null, implementerModel: 'claude-sonnet-4', reviewerModel: null };
+  state.defaults = {
+    workMode: null, plannerModel: null, implementerModel: 'claude-sonnet-4', reviewerModel: null, mergerModel: null,
+  };
   expect(await planner()).toEqual({ model: 'claude-sonnet-4' });
-  state.defaults = { workMode: null, plannerModel: 'retired-model', implementerModel: 'claude-sonnet-4', reviewerModel: null };
+  state.defaults = {
+    workMode: null, plannerModel: 'retired-model', implementerModel: 'claude-sonnet-4', reviewerModel: null, mergerModel: null,
+  };
   expect(await planner()).toEqual({ model: 'claude-sonnet-4' });
-  state.defaults = { workMode: null, plannerModel: 'gpt-5-mini', implementerModel: 'claude-sonnet-4', reviewerModel: null };
+  state.defaults = {
+    workMode: null, plannerModel: 'gpt-5-mini', implementerModel: 'claude-sonnet-4', reviewerModel: null, mergerModel: null,
+  };
   expect(await planner()).toEqual({ model: 'gpt-5-mini' });
+});
+
+it("falls back from an absent or unavailable merger to the implementer without changing other roles", async () => {
+  const { state, capabilities } = world();
+  const defaults = async () => (await capabilities.options(requester, 'conn', {})).defaults;
+  state.defaults = {
+    workMode: null, plannerModel: 'gpt-5-mini', implementerModel: 'claude-sonnet-4',
+    reviewerModel: 'gpt-5-mini', mergerModel: null,
+  };
+  expect(await defaults()).toEqual({
+    workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'claude-sonnet-4' },
+    reviewer: { model: 'gpt-5-mini' }, merger: { model: 'auto' },
+  });
+  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('auto');
+  state.defaults = { ...state.defaults, mergerModel: 'gemini-2.5-pro' };
+  expect(await defaults()).toMatchObject({
+    planner: { model: 'gpt-5-mini' }, implementer: { model: 'claude-sonnet-4' },
+    reviewer: { model: 'gpt-5-mini' }, merger: { model: 'auto' },
+  });
+  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('auto');
+  state.defaults = { ...state.defaults, mergerModel: 'retired-model' };
+  expect((await capabilities.admit(requester, 'conn', start())).merger.model).toBe('auto');
+  expect((await capabilities.admit(requester, 'conn', start({ merger: { model: 'auto' } }))).merger.model).toBe('auto');
 });
 
 it('caches the probe for 60 seconds', async () => {
@@ -344,8 +380,9 @@ it('admits a run bound to the connection, the requester and the issue', async ()
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
     requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
     title: 'Fix pagination on large imports', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+    customInstructions: null,
     planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
-    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'auto', reasoningEffort: null },
   });
   expect(state.calls).toContain('issue:42');
 });
@@ -356,17 +393,29 @@ it('admits a GitHub-managed run with only a planner model', async () => {
   // Copilot's work in the pull request runs on GitHub's Auto model, so the planner's effort and any other model are left out.
   expect(await admit({
     planner: { model: 'gpt-5-mini', reasoningEffort: 'high' }, implementer: { model: 'gemini-2.5-pro', reasoningEffort: 'low' },
-    reviewer: { model: 'retired-model' },
+    reviewer: { model: 'retired-model' }, merger: { model: 'claude-sonnet-4' },
   })).toMatchObject({
     workMode: 'github_managed', planner: { model: 'gpt-5-mini', reasoningEffort: null },
     implementer: { model: 'auto', reasoningEffort: null }, reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'claude-sonnet-4', reasoningEffort: null },
   });
+
   for (const model of ['gemini-2.5-pro', 'retired-model']) {
     await expect(admit({ planner: { model } }), model).rejects.toThrow('INVALID_REQUEST');
+    await expect(admit({ merger: { model } }), model).rejects.toThrow('INVALID_REQUEST');
   }
   state.catalog = [];
   await expect(admit({})).rejects.toThrow('INVALID_REQUEST');
   expect(state.calls.filter((call) => call.startsWith('issue'))).toEqual(['issue:42']);
+});
+
+it('trims and persists optional custom instructions with the admitted run', async () => {
+  const { capabilities } = world();
+  const withInstructions = await capabilities.admit(
+    requester, 'conn', start({ customInstructions: '  Prefer cursor-keyset pagination.\nKeep the API stable.  ' }),
+  );
+  expect(withInstructions.customInstructions).toBe('Prefer cursor-keyset pagination.\nKeep the API stable.');
+  expect((await capabilities.admit(requester, 'conn', start({ customInstructions: ' \n\t ' }))).customInstructions).toBeNull();
 });
 
 it('admits the requested planner, or else the default one', async () => {
@@ -375,8 +424,21 @@ it('admits the requested planner, or else the default one', async () => {
   expect(await planner({ planner: { model: 'claude-sonnet-4' } })).toEqual({ model: 'claude-sonnet-4', reasoningEffort: null });
   // The default planner is the one the options offer, whatever implementer the request names.
   expect(await planner({ implementer: { model: 'claude-sonnet-4' } })).toEqual({ model: 'gpt-5', reasoningEffort: null });
-  state.defaults = { workMode: null, plannerModel: 'gpt-5-mini', implementerModel: null, reviewerModel: null };
+  state.defaults = {
+    workMode: null, plannerModel: 'gpt-5-mini', implementerModel: null, reviewerModel: null, mergerModel: null,
+  };
   expect(await planner({})).toEqual({ model: 'gpt-5-mini', reasoningEffort: null });
+});
+
+it('admits and pins a valid merger override ahead of the saved default', async () => {
+  const { state, capabilities } = world();
+  state.defaults = {
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: 'gpt-5-mini',
+  };
+  expect((await capabilities.admit(requester, 'conn', start())).merger)
+    .toEqual({ model: 'gpt-5-mini', reasoningEffort: null });
+  expect((await capabilities.admit(requester, 'conn', start({ merger: { model: 'claude-sonnet-4' } }))).merger)
+    .toEqual({ model: 'claude-sonnet-4', reasoningEffort: null });
 });
 
 it('refuses to admit a factory-managed run', async () => {

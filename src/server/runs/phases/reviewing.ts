@@ -1,10 +1,11 @@
 import { findingsComment, followUp, marker, reviewerPrompt } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
-import { effect, gates, readChecks, type Checks } from '../pull-checks.js';
+import { effect, gates, holdVisualEvidence, readChecks, visualEvidenceProblem, type Checks } from '../pull-checks.js';
 import { nextReviewStep } from '../review-policy.js';
 import { readSessionTurn } from '../turns.js';
 import type { AgentTaskState, PieceRecord, PullInfo, RevisionRecord, RoundRecord, SessionRecord, Verdict } from '../types.js';
 import { pickUsage } from '../usage.js';
+import { captureCost, costObservationMarker } from '../costs.js';
 import { parseVerdict } from '../verdict.js';
 
 type Piece = PieceRecord & { prNumber: number; headSha: string };
@@ -59,7 +60,8 @@ function promptFor(ctx: PhaseContext, piece: Piece, headSha: string): string {
   const approved = ctx.store.revisions(ctx.run.id).find(({ decision }) => decision === 'approve') as RevisionRecord;
   const { pieceId: id, title, scope, acceptanceChecks, dependsOn } = piece;
   return reviewerPrompt({
-    piece: { id, title, scope, acceptanceChecks, dependsOn }, planSummary: approved.plan.summary, pullNumber: piece.prNumber, headSha,
+    piece: { id, title, scope, acceptanceChecks, dependsOn }, planSummary: approved.plan.summary, pullNumber: piece.prNumber,
+    headSha, visualEvidence: ctx.visualEvidenceEnabled !== false,
   });
 }
 
@@ -89,9 +91,11 @@ async function startRound(ctx: PhaseContext, piece: Piece, pull: PullInfo): Prom
 async function readVerdict(ctx: PhaseContext, piece: Piece, round: RoundRecord): Promise<Reviewed | null> {
   const { run, store, ports } = ctx;
   const reviewer = store.sessions(run.id).find(({ id }) => id === round.reviewerSession) as SessionRecord;
+  const observationMarker = costObservationMarker(store, reviewer.runId, ctx.now());
   const task = await ports.tasks.task(reviewer.sessionId as string);
   if (task) {
     const measured = pickUsage(task.usage, null);
+    if (measured) captureCost(store, reviewer, measured.source, task.id, measured.usage, observationMarker);
     store.updateSession(reviewer.id, {
       providerState: task.state, observedAt: ctx.now(), ...(measured && { usageSource: measured.source, usage: measured.usage }),
     });
@@ -160,6 +164,10 @@ async function actOnVerdict(ctx: PhaseContext, piece: Piece, round: Reviewed, ch
     return;
   }
   if (step !== 'follow_up') {
+    const pull = await ctx.ports.github.pull(piece.prNumber);
+    if (!pull || pull.headSha !== round.headSha) return discard(ctx, piece, round);
+    const problem = await visualEvidenceProblem(ctx, pull, piece.issueNumber);
+    if (problem !== null) return holdVisualEvidence(ctx, problem);
     // Out of rounds, the findings and failing checks stay open, and this round doesn't count.
     const openFindings = step === 'ready' ? 0 : findings.length + checks.failing.length;
     store.atomic(() => {

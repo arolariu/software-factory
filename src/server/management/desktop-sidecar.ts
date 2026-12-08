@@ -2,9 +2,15 @@ import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../main.js';
 import { InstanceLockError } from '../persistence/instance-lock.js';
+import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
 import { ManagementVaultError, OwnerAppError } from './runtime.js';
 
-type SidecarOptions = { dataDir: string; artifactDir: string; githubClientId?: string };
+type SidecarOptions = {
+  dataDir: string;
+  artifactDir: string;
+  githubClientId?: string;
+  env?: NodeJS.ProcessEnv;
+};
 const invalidFrame = 'Invalid desktop startup frame.';
 const startupCode = (error: unknown) => error instanceof StartupAssetsError ? 'assets'
   : error instanceof InstanceLockError ? 'locked' : error instanceof OwnerAppError ? 'owner'
@@ -28,18 +34,21 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
       (result) => { parentClosed = true; return result.done === true; },
       () => { parentClosed = true; return false; },
     );
-    const starting = startServer({
-      artifactDir: options.artifactDir,
-      dataDir: options.dataDir,
-      port: 0,
-      desktop: { channelToken: frame.toString('hex', 0, 32) },
-      management: {
-        publicOrigin: desktopOrigin,
-        loadVaultKey: () => frame.subarray(32),
-        githubClientId: options.githubClientId ?? defaultGitHubClientId,
-      },
-    });
-    try { server = await starting; }
+    try {
+      const repositoryAutoSync = parseRepositoryAutoSyncPolicy(options.env ?? process.env);
+      server = await startServer({
+        artifactDir: options.artifactDir,
+        dataDir: options.dataDir,
+        port: 0,
+        desktop: { channelToken: frame.toString('hex', 0, 32) },
+        management: {
+          publicOrigin: desktopOrigin,
+          loadVaultKey: () => frame.subarray(32),
+          githubClientId: options.githubClientId ?? defaultGitHubClientId,
+          repositoryAutoSync,
+        },
+      });
+    }
     catch (error) {
       if (!parentClosed) await new Promise<void>((resolve) => readiness.write(`error ${startupCode(error)}\n`, () => resolve()));
       throw error;

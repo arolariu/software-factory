@@ -1,8 +1,10 @@
-import type { SessionPatch } from '../../persistence/run-store.js';
+import type { RunStore, SessionPatch } from '../../persistence/run-store.js';
 import type { PhaseContext } from '../phase.js';
 import { verifiedSessionUrl } from '../session-url.js';
+import { isVisualEvidenceSession } from '../states.js';
 import type { AgentTask, AgentTaskState, PullInfo, SessionRecord } from '../types.js';
 import { pickUsage } from '../usage.js';
+import { captureCost, costObservationMarker } from '../costs.js';
 
 export type Progress = { kind: 'waiting' } | { kind: 'working' } | { kind: 'agent_waiting'; url: string | null }
   | { kind: 'ended' } | { kind: 'failed'; note: string };
@@ -19,6 +21,11 @@ const busy = new Set<AgentTaskState>(['queued', 'in_progress']);
 const running = new Set<AgentTaskState>([...busy, 'waiting_for_user']);
 const failedStates = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
 const notTakenUp = "Copilot didn't start on the request within 10 minutes";
+
+export function costTaskTakenUp(store: RunStore, row: SessionRecord, task: AgentTask): boolean {
+  const reused = store.sessions(row.runId).some((other) => other.id !== row.id && other.sessionId === task.id);
+  return !reused || busy.has(task.state) || (row.sessionId === task.id && row.readMarker !== null);
+}
 
 // The effect that makes a request: the planner's assignment to the parent issue, or a comment on the run's pull request. Its
 // confirmation starts the request's take-up limit.
@@ -76,24 +83,37 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
   const request = requestEffect(row.pendingTurnId as string);
   const requestedAt = ctx.effects.confirmedAt(ctx, request.kind, request.subject) ?? since;
   const lapsed = ctx.now() - requestedAt >= takeUpMs;
+  const observationMarker = costObservationMarker(ctx.store, row.runId, ctx.now());
   const selected = takenUp(await candidates(ctx, since, pull), row);
   if (selected === null) return lapsed ? { kind: 'failed', note: notTakenUp } : { kind: 'waiting' };
   const task = selected.hasSessionDetail === false ? (await ctx.ports.tasks.task(selected.id)) ?? selected : selected;
   const sessionUrl = verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url });
   const measured = pickUsage(task.usage, null);
+  const conflictResolver = row.role === 'resolver' && !isVisualEvidenceSession(row);
   const configuredModel = row.role === 'planner' ? ctx.run.planner.model
-    : row.role === 'implementer' || row.role === 'resolver' ? ctx.run.implementer.model : ctx.run.reviewer.model;
+    : row.role === 'implementer' ? ctx.run.implementer.model
+      : conflictResolver ? ctx.run.merger.model
+        : row.role === 'resolver' ? 'auto' : ctx.run.reviewer.model;
   const providerPicked = (ctx.run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
   const resolvedModel = providerPicked && task.model ? task.model : undefined;
   const switchedTask = row.sessionId !== null && row.sessionId !== task.id;
-  const usagePatch = measured
+  const costEligible = costTaskTakenUp(ctx.store, row, task);
+  const usagePatch = measured && costEligible
     ? { usageSource: measured.source, usage: measured.usage }
-    : (switchedTask ? { usageSource: null, usage: null } : {});
-  const record = (patch: SessionPatch) => ctx.store.updateSession(row.id, {
-    sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
-    ...(resolvedModel !== undefined && { model: resolvedModel }),
-    ...usagePatch, ...patch,
-  });
+    : (switchedTask || !costEligible ? { usageSource: null, usage: null } : {});
+  const record = (patch: SessionPatch) => {
+    ctx.store.updateSession(row.id, {
+      sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
+      ...(resolvedModel !== undefined && { model: resolvedModel }),
+      ...(conflictResolver && resolvedModel !== undefined && { modelSource: 'provider' as const }),
+      ...(conflictResolver && switchedTask && resolvedModel === undefined &&
+        { model: ctx.run.merger.model, modelSource: 'configured' as const }),
+      ...usagePatch, ...patch,
+    });
+    if (measured && costEligible) {
+      captureCost(ctx.store, row, measured.source, task.id, measured.usage, observationMarker);
+    }
+  };
   if (busy.has(task.state)) {
     record({ readMarker: task.updatedAt });
     return { kind: 'working' };

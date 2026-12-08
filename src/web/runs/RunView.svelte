@@ -2,9 +2,10 @@
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import When from '../format/When.svelte';
-  import { problemCode, requestVersion } from '../portal-read.js';
+  import { PortalReadError, problemCode, requestVersion } from '../portal-read.js';
   import { pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
 
@@ -31,7 +32,11 @@
   const liveStates = new Map(Object.entries({ queued: 'Queued', in_progress: 'In progress' }));
   // What an accepted command changed. A run command applies its change as the server accepts it.
   const decided = { approve: 'Plan approved.', request_changes: 'Changes requested.', reject: 'Plan rejected.' } as const;
-  const acted = { retry_planning: 'Retrying planning.', recheck: 'Rechecking.' } as const;
+  const acted = {
+    retry_planning: 'Retrying planning.',
+    recheck: 'Rechecking.',
+    retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
+  } as const;
   const uid = $props.id();
   const view = new AbortController();
   const reads = requestVersion();
@@ -40,6 +45,8 @@
   let reading = false;
   let now = $state(Date.now());
   let busy = $state(false);
+  let conflictRetrySnapshot = $state<Detail>();
+  let conflictRetryPending = $state<{ requestId: string; guidance: string; uncertain: boolean } | null>(null);
   let notice = $state('');
   let problem = $state('');
   let confirming = $state<Confirmation>();
@@ -78,13 +85,14 @@
   }
 
   // Each click is a new request; once it is accepted, the notice says what it changed, and the refresh shows the run after it.
-  async function send(request: () => Promise<unknown>, changed: string) {
+  async function send(request: () => Promise<unknown>, changed: string, accepted?: () => void) {
     busy = true;
     notice = '';
     problem = '';
     try {
       await request();
       notice = changed;
+      accepted?.();
       requesting = false;
       feedback = '';
     } catch (error) {
@@ -108,8 +116,31 @@
     void send(() => decidePlan(runId, input, lifetime), decided.request_changes);
   }
 
-  function act(action: 'retry_planning' | 'recheck') {
+  function act(action: 'retry_planning' | 'recheck' | 'retry_visual_evidence') {
     void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, lifetime), acted[action]);
+  }
+
+  function retryConflicts(guidance: string, accepted: () => void) {
+    const request = conflictRetryPending ?? { requestId: crypto.randomUUID(), guidance, uncertain: false };
+    conflictRetryPending = request;
+    void send(async () => {
+      try {
+        return await runAction(runId, {
+          requestId: request.requestId, action: 'retry_conflicts', ...(request.guidance ? { guidance: request.guidance } : {}),
+        }, lifetime);
+      } catch (error) {
+        if (!request.uncertain && error instanceof PortalReadError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+          conflictRetryPending = null;
+        } else {
+          request.uncertain = true;
+        }
+        throw error;
+      }
+    }, 'Re-launching conflict resolution.', () => {
+      conflictRetryPending = null;
+      conflictRetrySnapshot = detail;
+      accepted();
+    });
   }
 
   function actOnPiece(action: 'retry_piece' | 'retry_review', piece: Piece) {
@@ -262,6 +293,7 @@
     {/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     {#if notice}<p class="muted" role="status">{notice}</p>{/if}
+    <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} pending={conflictRetryPending !== null} onretry={retryConflicts} />
     {#if detail.plan && !detail.pieces.length}
       {@const plan = detail.plan}
       <div class="part roomy">
@@ -386,7 +418,12 @@
       {:else}
         <div class="buttons">
           {#if actions.retryPlanning.available}<button type="button" disabled={busy} onclick={() => act('retry_planning')}>Retry planning</button>{/if}
-          {#if actions.recheck.available}<button type="button" disabled={busy} onclick={() => act('recheck')}>Recheck</button>{/if}
+          {#if actions.retryVisualEvidence?.available}
+            <button type="button" class="primary" disabled={busy} onclick={() => act('retry_visual_evidence')}>Retry with Copilot</button>
+          {/if}
+          {#if actions.recheck.available && !(run.state === 'needs_attention' && detail.attention?.code.startsWith('CONFLICT_'))}
+            <button type="button" disabled={busy} onclick={() => act('recheck')}>Recheck</button>
+          {/if}
           {#if actions.stop.available}
             <button id={`${uid}-stop`} class="danger-action" type="button" disabled={busy} onclick={() => confirm('stop')}>Stop run</button>
           {/if}

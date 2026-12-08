@@ -1,4 +1,4 @@
-import type { ApiProblem } from '../shared/api/schemas.js';
+import type { ApiDto, ApiProblem } from '../shared/api/schemas.js';
 
 export class PortalReadError extends Error {
   readonly code: string;
@@ -46,4 +46,48 @@ export function problemFields(error: unknown) {
 export function requestVersion() {
   let version = 0;
   return { next: () => ++version, current: (ticket: number) => version === ticket };
+}
+
+type CatalogRead = {
+  controller: AbortController;
+  signals: Set<AbortSignal>;
+  listeners: Map<AbortSignal, () => void>;
+  promise: Promise<ApiDto<'copilotCatalog'>>;
+};
+const catalogReads = new Map<string, CatalogRead>();
+
+export function readCopilotCatalog(accountId: string, signal: AbortSignal): Promise<ApiDto<'copilotCatalog'>> {
+  const path = `/api/copilot/accounts/${encodeURIComponent(accountId)}/catalog`;
+  const active = catalogReads.get(path);
+  if (active) {
+    trackCatalogRead(active, signal);
+    return active.promise;
+  }
+  const entry = {
+    controller: new AbortController(),
+    signals: new Set<AbortSignal>(),
+    listeners: new Map<AbortSignal, () => void>(),
+  } as CatalogRead;
+  entry.promise = readPortal<ApiDto<'csrf'>>('/api/auth/csrf', entry.controller.signal)
+    .then(({ csrfToken }) => readPortal<ApiDto<'copilotCatalog'>>(path, entry.controller.signal, {
+      method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
+    }))
+    .finally(() => {
+      catalogReads.delete(path);
+      for (const [tracked, listener] of entry.listeners) tracked.removeEventListener('abort', listener);
+    });
+  trackCatalogRead(entry, signal);
+  catalogReads.set(path, entry);
+  return entry.promise;
+}
+
+function trackCatalogRead(read: CatalogRead, signal: AbortSignal) {
+  if (read.signals.has(signal)) return;
+  const abort = () => {
+    if ([...read.signals].every((tracked) => tracked.aborted)) read.controller.abort();
+  };
+  read.signals.add(signal);
+  read.listeners.set(signal, abort);
+  signal.addEventListener('abort', abort, { once: true });
+  if (signal.aborted) abort();
 }

@@ -1,4 +1,5 @@
 import { proceed, refusal } from './effects-runner.js';
+import { captureCost, costObservationMarker } from './costs.js';
 import type { PhaseContext } from './phase.js';
 import type { AgentTask, AgentTaskState, SessionRecord, TurnRead } from './types.js';
 
@@ -24,7 +25,9 @@ export async function readSessionTurn(ctx: PhaseContext, row: SessionRecord, tas
   if (task !== null && row.readMarker === task.updatedAt) return { turn: unchanged, refused: null };
   const sessionId = row.sessionId as string;
   const turnId = row.pendingTurnId as string;
+  const observationMarker = costObservationMarker(store, row.runId, ctx.now());
   const turn = await ports.sessions.readTurn({ sessionId, turnId }, ctx.signal);
+  if (turn.status === 'ended' && turn.usage) captureCost(store, row, 'sdk', sessionId, turn.usage, observationMarker);
   if (turn.status === 'pending' && task !== null) store.updateSession(row.id, { readMarker: task.updatedAt });
   if (turn.status !== 'missing' || (task !== null && failedStates.has(task.state))) return { turn, refused: null };
   const effect = { pieceId: row.pieceId, kind: 'resume_session', subject: turnSubject(row) } as const;

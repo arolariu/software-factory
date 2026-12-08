@@ -60,18 +60,41 @@ const sampleStats = {
 };
 
 it('combines runs analytics, charts, models, friction, repository outcomes, and weekly outcomes', async () => {
+  const withUnchecked: RunsOverview = {
+    ...sampleRuns,
+    unchecked: [{ id: 'r-u', connectionId: 'c-u', name: 'contoso/unchecked', provider: 'github' }],
+    summary: {
+      ...sampleRuns.summary,
+      models: [
+        ...sampleRuns.summary.models,
+        { model: 'gpt-5', role: 'implementer', source: 'provider', credits: null, sessions: 1, unmeasuredSessions: 1 },
+      ],
+    },
+  };
+  const statsMultiWeek = {
+    ...sampleStats,
+    weekly: [
+      { weekStart: '2026-12-07', completed: null, credits: null },
+      { weekStart: '2026-11-30', completed: 4, credits: 12.0 },
+    ],
+  };
   const fetchMock = vi.fn(async (url: string) => {
-    if (url.startsWith('/api/runs')) return Response.json(url.includes('range=30d') ? { ...sampleRuns, days: 30, range: '30d' } : sampleRuns);
-    if (url === '/api/statistics') return Response.json(sampleStats);
+    if (url.startsWith('/api/runs')) return Response.json(url.includes('range=30d') ? { ...withUnchecked, days: 30, range: '30d' } : withUnchecked);
+    if (url === '/api/statistics') return Response.json(statsMultiWeek);
     return new Response(null, { status: 404 });
   });
+  const checkAccess = vi.fn(async () => {});
   vi.stubGlobal('fetch', fetchMock);
-  instance = mount(InsightsPage, { target, context: shellContext({}) });
+  instance = mount(InsightsPage, { target, context: shellContext({ checkAccess }) });
 
   await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
   await expect.element(page.getByText('claude-sonnet-5')).toBeVisible();
   await expect.element(page.getByText('contoso/catalog-api')).toBeVisible();
   await expect.element(page.getByText('2026-11-30')).toBeVisible();
+  await expect.element(page.getByText('Not measured').first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Check access to contoso/unchecked' }).click();
+  await vi.waitFor(() => expect(checkAccess).toHaveBeenCalledWith('c-u'));
 
   await page.getByLabelText('Date range').selectOptions('30d');
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/runs?range=30d', expect.any(Object)));
@@ -81,16 +104,43 @@ it('combines runs analytics, charts, models, friction, repository outcomes, and 
 });
 
 it('handles scoped insights, partial read failures, unmeasured models/weeks, and empty states cleanly', async () => {
+  let statsMeasured: number | null = 7.5;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.startsWith('/api/runs')) return new Response(null, { status: 503 });
     return Response.json({
       ...sampleStats,
-      repositories: [],
+      repositories: [
+        sampleStats.repositories[0]!,
+        { ...sampleStats.repositories[0]!, repoId: 'r2', name: 'contoso/other' },
+      ],
       weekly: [{ weekStart: '2026-11-23', completed: null, credits: null }],
-      credits: { measured: 7.5, unmeasuredTasks: 0 },
+      credits: { measured: statsMeasured, unmeasuredTasks: statsMeasured === null ? 1 : 0 },
     });
   }));
   instance = mount(InsightsPage, { target, context: shellContext({ scope: 'r1', scopeName: 'contoso/catalog-api' }) });
+  await expect.element(page.getByText('contoso/catalog-api')).toBeVisible();
+  await expect.element(page.getByText('7.5', { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('contoso/other');
+  statsMeasured = null;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText('7.5', { exact: true })).not.toBeInTheDocument();
+  await unmount(instance);
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.startsWith('/api/runs')) {
+      return Response.json({
+        ...sampleRuns,
+        runs: [],
+        summary: {
+          ...sampleRuns.summary,
+          models: [],
+        },
+      });
+    }
+    return new Response(null, { status: 503 });
+  }));
+  instance = mount(InsightsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('No model sessions recorded in this period.')).toBeVisible();
   await expect.element(page.getByText('No repository outcomes recorded yet.')).toBeVisible();
   await unmount(instance);
 
@@ -125,7 +175,10 @@ it('shows signed-out panel on 401 and unavailable state when both reads fail', a
   await expect.element(page.getByText('Sign in to view factory insights')).toBeVisible();
   await unmount(instance);
 
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
+  const failFetch = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal('fetch', failFetch);
   instance = mount(InsightsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Insights are unavailable')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(4));
 });

@@ -8,6 +8,7 @@ import type { RunCapabilities } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { createRunEngine, pollMs } from './engine.js';
+import { captureCost } from './costs.js';
 import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
 import { reviewPath } from './github-managed/documents.js';
 import { githubConflicts } from './github-managed/conflicts.js';
@@ -20,6 +21,7 @@ import { planning } from './phases/planning.js';
 import {
   RunAccessLost, type AgentTask, type EffectKind, type PieceState, type Plan, type RunAccess, type RunRecord, type WorkMode,
 } from './types.js';
+import { totalUsage } from './usage.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -293,6 +295,35 @@ it('stops once no session is queued or in progress', async () => {
   expect(store.sessions(run.id).every(({ active }) => !active)).toBe(true);
   expect(ports.calls).toEqual(['tasks.task', 'tasks.task', 'tasks.task', 'tasks.task', 'tasks.task', 'tasks.task']);
   for (const phase of Object.values(phases)) expect(phase).not.toHaveBeenCalled();
+});
+
+it.each([
+  { confirmed: false, state: 'completed' as const, expected: null },
+  { confirmed: true, state: 'completed' as const, expected: 1 },
+  { confirmed: false, state: 'in_progress' as const, expected: 1 },
+])('attributes reused task usage while stopping only when take-up is established: $state, $confirmed',
+async ({ confirmed, state, expected }) => {
+  const { engine, store, ports, clock, db } = fixture();
+  const run = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 43 });
+  work(store, run.id, ['implementing']);
+  const planner = store.addSession({ runId: run.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: 'shared', headSha: null, pendingTurnId: null });
+  captureCost(store, planner, 'tasks_api', 'shared', { aiCredits: 1, premiumRequests: 1 }, clock.now);
+  store.updateSession(planner.id, { active: false });
+  clock.now++;
+  const implementer = store.addSession({ runId: run.id, pieceId: 'p1', role: 'implementer', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: 'shared', headSha: null, pendingTurnId: null });
+  if (confirmed) store.updateSession(implementer.id, { readMarker: clock.now });
+  ports.state.tasks.push({ ...task('shared', state), usage: { aiCredits: 2, premiumRequests: 2 } });
+  store.transition(run.id, ['working'], 'stopping');
+  await engine.runNext();
+  await engine.runNext();
+  const rows = store.costCheckpoints(run.id);
+  expect(rows[0]).toMatchObject({ runSessionId: planner.id, usage: { aiCredits: 1, premiumRequests: 1 } });
+  expect(rows).toHaveLength(expected === null ? 1 : 2);
+  if (expected !== null) expect(rows[1]).toMatchObject({
+    runSessionId: implementer.id, usage: { aiCredits: expected, premiumRequests: expected },
+  });
 });
 
 it('stops a run from needs_recovery without bouncing back while its effects stay unknown', async () => {
@@ -859,9 +890,13 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   ports.copilot.task(reviewTask, 'idle');
   await tick();
 
-  // 5. With no checks, the piece becomes ready, the PR is marked ready, and the run enters ready_for_review.
+  // 5. The clean mention review schedules native Copilot code review and waits for it.
+  await tick();
+  expect(store.pieces(gh.id)[0]?.state).toBe('in_review');
+  ports.copilot.completeReview(pullNumber, ports.state.pulls[0]!.headSha, []);
   await tick();
   expect(store.pieces(gh.id)[0]?.state).toBe('ready');
+  // With no checks, the PR is marked ready and the run enters ready_for_review.
   await tick();
   expect(ports.state.pulls[0]?.draft).toBe(true);
   expect(store.run(gh.id)?.state).toBe('ready_for_review');
@@ -870,6 +905,237 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   Object.assign(ports.state.pulls[0]!, { state: 'closed', merged: true });
   await tick();
   expect(store.run(gh.id)?.state).toBe('completed');
+});
+
+function remediationFixture() {
+  const f = fixture({ githubPieces });
+  const { db, store, effects, ports, clock, engine, run: factory } = f;
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: {} });
+  ports.copilot.task(taskId, 'completed');
+  const pull = ports.state.pulls[0]!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.appendRevision(run.id, plan, { headSha: pull.headSha, outsideFiles: 0 });
+  store.decideRevision(run.id, 1, 'approve', null);
+  store.createPieces(run.id, plan);
+  store.transition(run.id, ['planning'], 'working');
+  store.updatePiece(run.id, 'p1', { state: 'in_review', attempts: 1 });
+  const reviewer = store.addSession({
+    runId: run.id, pieceId: 'p1', role: 'reviewer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: taskId, headSha: pull.headSha, pendingTurnId: null,
+  });
+  store.updateSession(reviewer.id, { active: false });
+  const round = store.addRound({ runId: run.id, pieceId: 'p1', headSha: pull.headSha, reviewerSession: reviewer.id });
+  store.updateRound(run.id, 'p1', round.attempt, { state: 'posted', verdict: { verdict: 'approve', findings: [] } });
+  const decision = effects.reserve({
+    runId: run.id, pieceId: null, kind: 'post_comment', subject: 'comment:decision:1', generation: 1,
+  });
+  effects.confirm(decision.id, 'decision-comment');
+  const capabilities: RunCapabilities = { options: unused, admit: unused, offered: () => true };
+  const commands = createRunCommands({
+    store, effects, capabilities, access: () => 'valid', requestKey: new Uint8Array(32), now: () => clock.now,
+  });
+  const request = ports.github.requestCopilotReview;
+  vi.spyOn(ports.github, 'requestCopilotReview').mockImplementation(async (input) => {
+    const result = await request(input);
+    if (result.status === 'pending') {
+      ports.copilot.completeReview(pullNumber, pull.headSha, [
+        { severity: 'high', path: 'src/cursor.ts', summary: 'Handle the cursor.', suggestion: 'Validate the cursor.' },
+      ]);
+    }
+    return result;
+  });
+  const tick = async () => {
+    clock.now = store.run(run.id)!.nextPollAt;
+    await engine.runNext();
+  };
+  return { ...f, run, pullNumber, commands, tick };
+}
+
+it('does not post remediation when stop arrives during the native review read', async () => {
+  const { run, store, ports, commands, tick, db } = remediationFixture();
+  const observe = ports.github.observeCopilotReview;
+  const observed = vi.spyOn(ports.github, 'observeCopilotReview').mockImplementation(async (input) => {
+    const result = await observe(input);
+    commands.stop({ id: 'alice' }, run.id);
+    return result;
+  });
+
+  await tick();
+  expect(observed).toHaveBeenCalledOnce();
+  expect(store.run(run.id)?.state).toBe('stopping');
+  expect(ports.state.comments).toEqual([]);
+  expect(db.prepare("SELECT attempts FROM run_effects WHERE run_id=? AND subject LIKE 'mention:fix:%'")
+    .all(run.id).every((effect) => (effect as { attempts: number }).attempts === 0)).toBe(true);
+  await tick();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(ports.state.comments).toEqual([]);
+  expect(ports.state.pulls[0]).toMatchObject({ state: 'open', merged: false });
+});
+
+it.each(['completed', 'failed', 'unmeasured', 'detached'] as const)('stops remediation with outcome: %s', async (outcome) => {
+  const { run, store, ports, commands, tick, clock, pullNumber, db } = remediationFixture();
+  const tracked = outcome !== 'detached';
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  expect(row.pendingTurnId).toMatch(/^mention:fix:p1:1:/);
+  expect(ports.state.comments).toHaveLength(1);
+  clock.now += 1;
+  const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+  if (tracked) {
+    await tick();
+    expect(store.activeSession(run.id, 'implementer', 'p1')).toMatchObject({ id: row.id, sessionId: taskId });
+  }
+  const effectsBefore = db.prepare('SELECT kind, subject, state, attempts FROM run_effects WHERE run_id=? ORDER BY rowid').all(run.id);
+  const sessionsBefore = store.sessions(run.id).length;
+  commands.stop({ id: 'alice' }, run.id);
+  await tick();
+  expect(store.run(run.id)?.state).toBe(tracked ? 'stopping' : 'stopped');
+  expect(store.sessions(run.id).find(({ id }) => id === row.id)?.active).toBe(tracked);
+  if (tracked) {
+    const task = ports.state.tasks.find(({ id }) => id === taskId)!;
+    task.model = 'provider-model';
+    task.usage = outcome === 'unmeasured' ? null : { aiCredits: 1.5, premiumRequests: null };
+    if (outcome === 'completed') ports.copilot.commit(pullNumber, { 'src/change.ts': 'export const changed = true;' });
+    ports.copilot.task(taskId, outcome === 'unmeasured' ? 'failed' : outcome);
+    await tick();
+    expect(store.run(run.id)?.state).toBe('stopped');
+    const recorded = store.sessions(run.id).find(({ id }) => id === row.id)!;
+    expect(recorded).toMatchObject({
+      active: false, providerState: outcome === 'unmeasured' ? 'failed' : outcome, model: 'provider-model',
+      usageSource: outcome === 'unmeasured' ? null : 'tasks_api',
+      usage: outcome === 'unmeasured' ? null : { aiCredits: 1.5, premiumRequests: null },
+    });
+    expect(totalUsage([recorded])).toEqual({
+      aiCredits: outcome === 'unmeasured' ? null : 1.5, premiumRequests: null,
+      unmeasuredSessions: outcome === 'unmeasured' ? 1 : 0,
+    });
+  }
+  const expected = outcome === 'completed' ? 'succeeded' : outcome === 'unmeasured' ? 'failed' : outcome;
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe(
+    outcome === 'completed' ? 'concluded' : outcome === 'detached' ? 'discarded' : 'failed',
+  );
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain(`Copilot remediation: ${expected}`);
+  expect(store.sessions(run.id)).toHaveLength(sessionsBefore);
+  expect(db.prepare('SELECT kind, subject, state, attempts FROM run_effects WHERE run_id=? ORDER BY rowid').all(run.id))
+    .toEqual(effectsBefore);
+  expect(ports.state.comments).toHaveLength(1);
+  expect(ports.state.pulls[0]).toMatchObject({ state: 'open', merged: false });
+});
+
+it.each(['confirmed', 'uncertain'] as const)('detaches a %s remediation before round transition after restart', async (state) => {
+  const { run, store, effects, ports, commands, tick, clock, open, offered, workModes } = remediationFixture();
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  const effect = effects.find(run.id, 'post_comment', row.pendingTurnId!)!;
+  store.updateRound(run.id, 'p1', 1, { state: 'posted' });
+  if (state === 'uncertain') {
+    effects.release(effect.id);
+    effects.begin(effect.id);
+    effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  }
+  commands.stop({ id: 'alice' }, run.id);
+  const restarted = createRunEngine({
+    store, effects, access: { open }, offered, workModes, now: () => clock.now, newId: () => 'restart',
+  });
+  clock.now = store.run(run.id)!.nextPollAt;
+  await restarted.runNext();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
+  expect(store.sessions(run.id).find(({ id }) => id === row.id)?.active).toBe(false);
+  expect(ports.state.comments).toHaveLength(1);
+});
+
+it.each(['ACCESS_LOST', 'CONNECTION_REMOVED'] as const)('detaches tracked remediation on stop after %s', async (code) => {
+  const { run, store, ports, commands, tick, clock, pullNumber, open } = remediationFixture();
+  await tick();
+  clock.now += 1;
+  ports.copilot.newTask(pullNumber, 'in_progress');
+  await tick();
+  commands.stop({ id: 'alice' }, run.id);
+  open.mockRejectedValueOnce(new RunAccessLost(code));
+  await tick();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
+  expect(store.activeSession(run.id, 'implementer', 'p1')).toBeUndefined();
+});
+
+it.each(['github.pull', 'github.compare'] as const)('preserves terminal usage if %s fails while stopping', async (target) => {
+  const { run, store, ports, commands, tick, clock, pullNumber } = remediationFixture();
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  clock.now += 1;
+  const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+  await tick();
+  commands.stop({ id: 'alice' }, run.id);
+  ports.copilot.commit(pullNumber, { 'src/change.ts': 'export const changed = true;' });
+  ports.copilot.task(taskId, 'completed');
+  const task = ports.state.tasks.find(({ id }) => id === taskId)!;
+  task.model = 'provider-model';
+  task.usage = { aiCredits: 1.5, premiumRequests: null };
+  const pull = ports.github.pull;
+  let observedBeforePull = false;
+  vi.spyOn(ports.github, 'pull').mockImplementation(async (number) => {
+    const recorded = store.sessions(run.id).find(({ id }) => id === row.id);
+    observedBeforePull = recorded?.active === true && recorded.providerState === 'completed' &&
+      recorded.model === 'provider-model' && recorded.usage?.aiCredits === 1.5;
+    return pull(number);
+  });
+  ports.fault(target, 'refuse', 'PROVIDER_ERROR');
+  await tick();
+  expect(observedBeforePull).toBe(true);
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.sessions(run.id).find(({ id }) => id === row.id)).toMatchObject({
+    active: false, providerState: 'completed', model: 'provider-model', usage: task.usage,
+  });
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.activity(run.id, 100).map(({ label }) => label)).toContain('Copilot remediation: detached');
+});
+
+it.each(['closed_pull', 'unchanged_head', 'empty_compare'] as const)(
+  'classifies a completed remediation during stop when %s',
+  async (scenario) => {
+    const { run, store, ports, commands, tick, clock, pullNumber } = remediationFixture();
+    await tick();
+    clock.now += 1;
+    const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+    await tick();
+    commands.stop({ id: 'alice' }, run.id);
+    if (scenario === 'closed_pull') {
+      ports.state.pulls[0]!.state = 'closed';
+    } else if (scenario === 'empty_compare') {
+      ports.copilot.commit(pullNumber, { 'src/a.ts': 'export const a = 1;' });
+      vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: true });
+    }
+    ports.copilot.task(taskId, 'completed');
+    await tick();
+    expect(store.run(run.id)?.state).toBe('stopped');
+    const expectedRound = scenario === 'closed_pull' ? 'discarded' : 'failed';
+    const expectedNote = scenario === 'closed_pull' ? 'Copilot remediation: detached' : 'Copilot remediation: failed';
+    expect(store.rounds(run.id, 'p1')[0]?.state).toBe(expectedRound);
+    expect(store.activity(run.id, 100).map(({ label }) => label)).toContain(expectedNote);
+  },
+);
+
+it('stops cleanly when an active implementer session has no pendingTurnId or legacy null finding count', async () => {
+  const { run, store, ports, commands, tick, pullNumber } = remediationFixture();
+  const pull = ports.state.pulls[0]!;
+  store.updateRound(run.id, 'p1', 1, {
+    state: 'followed_up', apiReviewStatus: 'completed', apiReviewHeadSha: pull.headSha,
+    apiReviewProviderRef: 'RR_legacy_null', apiReviewFindingCount: null,
+  });
+  const session = store.addSession({
+    runId: run.id, pieceId: 'p1', role: 'implementer', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: ports.copilot.newTask(pullNumber, 'completed'), headSha: pull.headSha, pendingTurnId: null,
+  });
+  commands.stop({ id: 'alice' }, run.id);
+  await tick();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.sessions(run.id).find(({ id }) => id === session.id)?.active).toBe(false);
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('followed_up');
 });
 
 it('advances the generation past an unknown piece effect, blocking only that piece', async () => {
@@ -910,6 +1176,125 @@ it('deduplicates safe worker failure notes and supports immediate refreshRun', a
   await engine.refreshRun(run.id);
   expect(planningPhase).toHaveBeenCalledTimes(3);
   expect(log).toHaveBeenCalledTimes(2);
+});
+
+it('ends an evidence-held run if the parent issue is deleted', async () => {
+  const { store, ports, engine, run } = fixture();
+  store.transition(run.id, ['planning'], 'needs_attention', { attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  ports.state.issues = [];
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
+});
+
+it('rechecks a ready piece when a frontend label is added and removed', async () => {
+  const { store, ports, engine, run } = fixture();
+  work(store, run.id, ['ready', 'ready']);
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043',
+    url: 'https://github.com/org/repo/issues/43', labels: ['ux'] });
+  const { pullNumber } = ports.copilot.openPull({ closes: 43, files: { 'src/server/example.ts': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43',
+    prNumber: pullNumber, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  ports.state.issues[1]!.labels = [];
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+});
+
+it('rechecks a ready piece when a UI file is added and removed', async () => {
+  const { store, ports, engine, run } = fixture();
+  work(store, run.id, ['ready', 'ready']);
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043',
+    url: 'https://github.com/org/repo/issues/43', labels: [] });
+  const { pullNumber } = ports.copilot.openPull({ closes: 43, files: { 'src/server/example.ts': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43',
+    prNumber: pullNumber, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+  pull.files.push({ path: 'src/web/View.svelte', previousPath: null });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.files = pull.files.filter(({ path }) => path !== 'src/web/View.svelte');
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+});
+
+it('blocks merge on a newly added frontend label and automatically rechecks corrected evidence', async () => {
+  const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  ports.state.issues[0]!.labels = ['UI'];
+
+  await expect(engine.mergeRun('alice', run.id, { requestId: 'missing', method: 'squash', expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  expect(pull.draft).toBe(true);
+  expect(ports.calls).not.toContain('github.mergePull');
+
+  store.schedule(run.id, clock.now + pollMs.parked);
+  clock.now += pollMs.parked - 1;
+  await engine.runNext();
+  expect(store.run(run.id)?.attentionCode).toBe('VISUAL_EVIDENCE_INVALID');
+  clock.now += 1;
+  await engine.runNext();
+  expect(store.run(run.id)?.attentionCode).toBe('VISUAL_EVIDENCE_INVALID');
+  // Automatic 1-shot @copilot regression fix starts on the first recovery tick and polls at active cadence.
+  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + pollMs.active);
+
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  clock.now += pollMs.active;
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+});
+
+it('rechecks an externally merged frontend pull before completing the run', async () => {
+  const { db, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  ports.state.issues[0]!.labels = ['frontend'];
+  Object.assign(pull, { state: 'closed', merged: true });
+
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('completed');
+});
+
+it('holds an owner merge of an externally merged pull until visual evidence is corrected', async () => {
+  const { db, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  ports.state.issues[0]!.labels = ['frontend'];
+  Object.assign(pull, { state: 'closed', merged: true });
+
+  await expect(engine.mergeRun('alice', run.id, { requestId: 'external', method: 'squash', expectedHeadSha: pull.headSha }))
+    .rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('completed');
 });
 
 it('merges a ready_for_review pull request through the ledger, guards stale sha, retries refusals, and reconciles uncertain merges', async () => {
@@ -1187,9 +1572,34 @@ it('expires conflict resolution locally before opening provider access', async (
   expect(store.run(run.id)).toMatchObject({
     state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
   });
+
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
   });
+});
+
+it('retires the resolver row when conflict resolution expires', async () => {
+  const { clock, store, engine, run } = fixture();
+  store.transition(run.id, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(run.id, 'head-1');
+  store.addConflictAttempt({
+    runId: run.id, trigger: 'owner', guidance: null, mergerModel: run.merger.model,
+    expectedBaseSha: null, expectedHeadSha: 'head-1',
+  });
+  store.updateConflictAttempt(run.id, 1, { state: 'running' });
+  const resolver = store.addSession({
+    runId: run.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: run.merger.model,
+    reasoningEffort: null, sessionId: 'resolver-1', headSha: 'head-1', pendingTurnId: 'mention:resolve-conflicts:42:1:base:head-1',
+  });
+  const deadline = clock.now + 1_000;
+  store.updateConflictStage(run.id, { deadlineAt: deadline });
+  store.schedule(run.id, deadline);
+  clock.now = deadline;
+
+  await engine.runNext();
+
+  expect(store.activeSession(run.id, 'resolver', null)).toBeUndefined();
+  expect(store.sessions(run.id).find(({ id }) => id === resolver.id)?.active).toBe(false);
 });
 
 it('wakes a resolving run no later than its copied conflict deadline after rate limiting', async () => {
@@ -1270,7 +1680,7 @@ it.each([
     expect(store.conflictStage(run.id)).toMatchObject({
       outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
     });
-    expect(store.activeSession(run.id, 'resolver', null)).toMatchObject({ id: resolver.id, active: true });
+    expect(store.sessions(run.id).find(({ id }) => id === resolver.id)).toMatchObject({ id: resolver.id, active: false });
     expect(effects.find(run.id, 'post_comment', resolver.pendingTurnId as string)?.state).toBe('uncertain');
   },
 );
@@ -1623,4 +2033,552 @@ it('makes no new effect once a stop lands mid-tick, and ends the tick quietly', 
   expect(phases.reviewing).not.toHaveBeenCalled();
   expect(log).not.toHaveBeenCalled();
   expect(store.run(run.id)).toMatchObject({ state: 'stopping', nextPollAt: clock.now + pollMs.active });
+});
+
+it('uses default workModes, serializes concurrent work, handles refreshRun edge cases, and expires conflicts after opening', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  const run = seedRun(db, store);
+  const planningGate = Promise.withResolvers<void>();
+  let sawWorkMode = false;
+  const open = vi.fn<RunAccess['open']>(async () => ports);
+  // Omit workModes to exercise the default createWorkMode factory.
+  const engine = createRunEngine({
+    store, effects, access: { open }, now: () => clock.now,
+    phases: {
+      planning: async (ctx) => {
+        sawWorkMode = typeof ctx.workMode.start === 'function';
+        await planningGate.promise;
+      },
+    },
+  });
+
+  // Concurrent refreshRun waits on serialize() while runNext() is in flight.
+  const tick = engine.runNext();
+  await vi.waitFor(() => expect(sawWorkMode).toBe(true));
+  const refreshed = engine.refreshRun(run.id);
+  planningGate.resolve();
+  await Promise.all([tick, refreshed]);
+  expect(open).toHaveBeenCalledTimes(2);
+
+  // refreshRun is a no-op on missing or terminal runs.
+  await engine.refreshRun('missing-run');
+  const stoppedRun = seedRun(db, store, { parentIssueNumber: 43 });
+  store.transition(stoppedRun.id, ['planning'], 'stopped');
+  await engine.refreshRun(stoppedRun.id);
+
+  // refreshRun maps RunAccessLost to ApiFailure, plain Error to PROVIDER_ERROR, and swallows aborted errors.
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  open.mockRejectedValueOnce(new RunAccessLost('ACCESS_LOST'));
+  await expect(engine.refreshRun(run.id)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  store.resume(run.id);
+  open.mockRejectedValueOnce(new Error('unexpected crash'));
+  await expect(engine.refreshRun(run.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  const abort = new AbortController();
+  abort.abort();
+  open.mockRejectedValueOnce(new Error('aborted'));
+  await expect(engine.refreshRun(run.id, abort.signal)).resolves.toBeUndefined();
+
+  // Conflict stage expires during the second expireConflict check (after open() advances the clock past deadlineAt).
+  store.transition(run.id, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(run.id, 'head-1');
+  const deadline = clock.now + 5_000;
+  store.updateConflictStage(run.id, { deadlineAt: deadline });
+  open.mockImplementationOnce(async () => {
+    clock.now = deadline;
+    return ports;
+  });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+});
+
+it('exercises openRepository merge paths, generation reconnects, mark_ready failures/uncertainties, and merge edge guards', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  const open = vi.fn<RunAccess['open']>(async () => ports);
+  const openRepository = vi.fn<NonNullable<RunAccess['openRepository']>>(async () => ports.github);
+  const engine = createRunEngine({
+    store, effects, access: { open, openRepository }, now: () => clock.now,
+    phases: { githubWatch },
+  });
+
+  const makeReadyRun = (issue: number, draft = true) => {
+    if (!ports.state.issues.some(({ number }) => number === issue)) {
+      ports.state.issues.push({
+        number: issue, id: String(100_000 + issue), url: `https://github.com/org/repo/issues/${issue}`,
+        state: 'open', title: `Issue ${issue}`, body: '', assigneeLogins: [], authorLogin: 'alice',
+        createdAt: 0, subIssueIds: [], blockedByIds: [], assignment: null,
+      });
+    }
+    const run = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: issue });
+    const { pullNumber } = ports.copilot.openPull({ closes: issue, files: { 'a.ts': String(issue) } });
+    const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+    pull.draft = draft;
+    store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha, draft });
+    store.transition(run.id, ['planning'], 'ready_for_review');
+    store.startConflictStage(run.id, pull.headSha);
+    store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+    return { run, pull };
+  };
+
+  // 1. Happy path merge via openRepository deactivates active sessions and never calls access.open.
+  const r1 = makeReadyRun(42, false);
+  const activeSess = store.addSession({
+    runId: r1.run.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: 'sess-active', headSha: null, pendingTurnId: null,
+  });
+  await expect(engine.mergeRun('alice', r1.run.id, {
+    requestId: 'm-repo-1', method: 'squash', expectedHeadSha: r1.pull.headSha,
+  })).resolves.toEqual({ status: 'merged' });
+  expect(open).not.toHaveBeenCalled();
+  expect(openRepository).toHaveBeenCalledOnce();
+  expect(store.sessions(r1.run.id).find((s) => s.id === activeSess.id)?.active).toBe(false);
+
+  // 2. openRepository handles non-GENERATION_ADVANCED RunAccessLost, clean GENERATION_ADVANCED reconnect,
+  //    waiting unsettled effect, and unknown session effects via repoPorts stubs.
+  const r2 = makeReadyRun(43, false);
+  openRepository.mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
+  await expect(engine.mergeRun('alice', r2.run.id, {
+    requestId: 'm-repo-reauth', method: 'squash', expectedHeadSha: r2.pull.headSha,
+  })).rejects.toMatchObject({ code: 'GRANT_REAUTH_REQUIRED' });
+  store.resume(r2.run.id);
+
+  // GENERATION_ADVANCED while an unsettled effect is within reconcileDelayMs -> TEMPORARILY_UNAVAILABLE.
+  uncertain(effects, r2.run.id, null, 'post_comment', 'comment:wait');
+  openRepository.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
+  await expect(engine.mergeRun('alice', r2.run.id, {
+    requestId: 'm-repo-wait', method: 'squash', expectedHeadSha: r2.pull.headSha,
+  })).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+
+  // GENERATION_ADVANCED past reconcileDelayMs with unsettled create_session + resume_session effects ->
+  // repoPorts.tasks.task and repoPorts.sessions.readTurn reject with CAPABILITY_UNAVAILABLE so settle holds the run.
+  const s2 = store.addSession({
+    runId: r2.run.id, pieceId: null, role: 'planner', workMode: 'factory_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: 'sess-2', headSha: null, pendingTurnId: 'turn-2',
+  });
+  effects.abandon(effects.find(r2.run.id, 'post_comment', 'comment:wait')!.id, 'PROVIDER_ERROR');
+  uncertain(effects, r2.run.id, null, 'create_session', `session:${s2.id}`);
+  uncertain(effects, r2.run.id, null, 'resume_session', `turn:${s2.id}:turn-2`);
+  clock.now += reconcileDelayMs;
+  openRepository.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
+  await expect(engine.mergeRun('alice', r2.run.id, {
+    requestId: 'm-repo-unsettled', method: 'squash', expectedHeadSha: r2.pull.headSha,
+  })).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+  // Abandon those effects, resume, and verify clean GENERATION_ADVANCED advances generation and merges.
+  for (const eff of effects.unsettled(r2.run.id)) effects.abandon(eff.id, 'PROVIDER_ERROR');
+  store.resume(r2.run.id);
+  openRepository.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
+  await expect(engine.mergeRun('alice', r2.run.id, {
+    requestId: 'm-repo-gen2', method: 'squash', expectedHeadSha: r2.pull.headSha,
+  })).resolves.toEqual({ status: 'merged' });
+  expect(store.run(r2.run.id)?.connectionGeneration).toBe(2);
+
+  // 3. Pending mark_ready effect blocks mergeRun and triggers awaitingMergeReconcile in settled().
+  const r3 = makeReadyRun(44, true);
+  uncertain(effects, r3.run.id, null, 'mark_ready', `ready:${r3.pull.number}:old`);
+  await expect(engine.mergeRun('alice', r3.run.id, {
+    requestId: 'm-pending', method: 'squash', expectedHeadSha: r3.pull.headSha,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  clock.now += 2_000;
+  await engine.refreshRun(r3.run.id);
+  expect(store.run(r3.run.id)).toMatchObject({ state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN' });
+  effects.abandon(effects.find(r3.run.id, 'mark_ready', `ready:${r3.pull.number}:old`)!.id, 'PROVIDER_ERROR');
+  store.resume(r3.run.id);
+
+  // 4. mark_ready failed, deferred (429), and uncertain paths.
+  ports.fault('github.markReadyForReview', 'refuse', 'INVALID_REQUEST');
+  await expect(engine.mergeRun('alice', r3.run.id, {
+    requestId: 'm-mr-fail', method: 'squash', expectedHeadSha: r3.pull.headSha,
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  ports.fault('github.markReadyForReview', 'rate_limit');
+  await expect(engine.mergeRun('alice', r3.run.id, {
+    requestId: 'm-mr-rate', method: 'squash', expectedHeadSha: r3.pull.headSha,
+  })).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 5 });
+  ports.fault('github.markReadyForReview', 'lose');
+  await expect(engine.mergeRun('alice', r3.run.id, {
+    requestId: 'm-mr-uncertain', method: 'squash', expectedHeadSha: r3.pull.headSha,
+  })).resolves.toEqual({ status: 'uncertain' });
+  expect(store.run(r3.run.id)).toMatchObject({ state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN' });
+
+  // 5. Pull already merged on GitHub completes immediately; closed unmerged pull throws ACTION_UNAVAILABLE.
+  const r4 = makeReadyRun(45, false);
+  r4.pull.state = 'closed';
+  r4.pull.merged = true;
+  await expect(engine.mergeRun('alice', r4.run.id, {
+    requestId: 'm-already-merged', method: 'squash', expectedHeadSha: r4.pull.headSha,
+  })).resolves.toEqual({ status: 'merged' });
+
+  const r5 = makeReadyRun(46, false);
+  r5.pull.state = 'closed';
+  r5.pull.merged = false;
+  await expect(engine.mergeRun('alice', r5.run.id, {
+    requestId: 'm-closed', method: 'squash', expectedHeadSha: r5.pull.headSha,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+
+  // 6. Stale expectedHeadSha where pull.headSha also diverged from liveStage triggers revalidate + PULL_HEAD_CHANGED.
+  const r6 = makeReadyRun(47, false);
+  const oldSha = r6.pull.headSha;
+  ports.copilot.commit(r6.pull.number, { 'a.ts': 'moved' });
+  await expect(engine.mergeRun('alice', r6.run.id, {
+    requestId: 'm-moved', method: 'squash', expectedHeadSha: oldSha,
+  })).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  expect(store.run(r6.run.id)?.state).toBe('resolving_conflicts');
+
+  // 7. After mark_ready, head SHA changes (PULL_HEAD_CHANGED) or PR closes (ACTION_UNAVAILABLE).
+  const r7 = makeReadyRun(48, true);
+  const origMarkReady = ports.github.markReadyForReview;
+  vi.spyOn(ports.github, 'markReadyForReview').mockImplementationOnce(async (num) => {
+    await origMarkReady(num);
+    ports.copilot.commit(num, { 'a.ts': 'post-ready' });
+  });
+  await expect(engine.mergeRun('alice', r7.run.id, {
+    requestId: 'm-post-ready-sha', method: 'squash', expectedHeadSha: r7.pull.headSha,
+  })).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+
+  const r8 = makeReadyRun(49, true);
+  vi.spyOn(ports.github, 'markReadyForReview').mockImplementationOnce(async (num) => {
+    await origMarkReady(num);
+    r8.pull.state = 'closed';
+  });
+  await expect(engine.mergeRun('alice', r8.run.id, {
+    requestId: 'm-post-ready-closed', method: 'squash', expectedHeadSha: r8.pull.headSha,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+
+  // 8. RunStopping during mergeRun maps to ACTION_UNAVAILABLE; finishMerged failing transition throws ACTION_UNAVAILABLE.
+  const r9 = makeReadyRun(50, false);
+  const origPull = ports.github.pull;
+  vi.spyOn(ports.github, 'pull').mockImplementationOnce(async (num) => {
+    store.transition(r9.run.id, ['ready_for_review'], 'stopping');
+    return origPull(num);
+  });
+  await expect(engine.mergeRun('alice', r9.run.id, {
+    requestId: 'm-stopping', method: 'squash', expectedHeadSha: r9.pull.headSha,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+
+  const r10 = makeReadyRun(51, false);
+  const origMerge = ports.github.mergePull;
+  vi.spyOn(ports.github, 'mergePull').mockImplementationOnce(async (num, inp) => {
+    store.transition(r10.run.id, ['ready_for_review'], 'failed');
+    return origMerge(num, inp);
+  });
+  await expect(engine.mergeRun('alice', r10.run.id, {
+    requestId: 'm-finish-fail', method: 'squash', expectedHeadSha: r10.pull.headSha,
+  })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+});
+
+it('handles visual evidence holds during work, recovery edge cases, and post-ready merge checks', async () => {
+  // 1. work() returns early if reviewing transitions the run to VISUAL_EVIDENCE_INVALID.
+  {
+    const reviewing = vi.fn<Phase>(async (ctx) => {
+      ctx.store.transition(ctx.run.id, ['working'], 'needs_attention', {
+        attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+      });
+    });
+    const { store, engine, run } = fixture({ reviewing });
+    work(store, run.id, ['ready', 'ready']);
+    await engine.refreshRun(run.id);
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  }
+
+  // 2. work() skips ready pieces whose pull request is closed.
+  {
+    const { store, ports, engine, run } = fixture();
+    work(store, run.id, ['ready', 'ready']);
+    const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
+    const pull = ports.state.pulls[0]!;
+    pull.state = 'closed';
+    store.updatePiece(run.id, 'p1', { prNumber: pullNumber, prUrl: pull.url, headSha: pull.headSha, headRef: pull.headRef });
+    await engine.refreshRun(run.id);
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+  }
+
+  // 3. recoverVisual on github_managed without a pull returns cleanly.
+  {
+    const { db, store, engine, run: factory } = fixture();
+    store.transition(factory.id, ['planning'], 'stopped');
+    const gh = seedRun(db, store, { workMode: 'github_managed' });
+    store.transition(gh.id, ['planning'], 'needs_attention', { attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+    await engine.refreshRun(gh.id);
+    expect(store.run(gh.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  }
+
+  // 4. recoverVisual on factory_managed skips closed ready PRs and keeps holding when an in_review posted round lacks evidence.
+  {
+    const { store, ports, engine, run } = fixture();
+    work(store, run.id, ['ready', 'in_review']);
+    const p1Pr = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
+    const closedPull = ports.state.pulls.find((p) => p.number === p1Pr.pullNumber)!;
+    closedPull.state = 'closed';
+    store.updatePiece(run.id, 'p1', {
+      prNumber: p1Pr.pullNumber, prUrl: closedPull.url, headSha: closedPull.headSha, headRef: closedPull.headRef,
+    });
+    const p2Pr = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+    const openPull = ports.state.pulls.find((p) => p.number === p2Pr.pullNumber)!;
+    store.updatePiece(run.id, 'p2', {
+      prNumber: p2Pr.pullNumber, prUrl: openPull.url, headSha: openPull.headSha, headRef: openPull.headRef,
+    });
+    const reviewer = store.addSession({
+      runId: run.id, pieceId: 'p2', role: 'reviewer', workMode: 'factory_managed', model: 'gpt-5',
+      reasoningEffort: null, sessionId: 'rev-1', headSha: openPull.headSha, pendingTurnId: null,
+    });
+    const round = store.addRound({ runId: run.id, pieceId: 'p2', headSha: openPull.headSha, reviewerSession: reviewer.id });
+    store.updateRound(run.id, 'p2', round.attempt, { state: 'posted' });
+    store.transition(run.id, ['working'], 'needs_attention', { attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+
+    await engine.refreshRun(run.id);
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+
+    openPull.body = '## Before and after\n![Before: old button](https://example.test/old.png)\n![After: new button](https://example.test/new.png)';
+    await engine.refreshRun(run.id);
+    expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
+  }
+
+  // 5. mergeRun holds visual evidence if a frontend label appears after markReadyForReview.
+  {
+    const { db, store, ports, engine, run: factory } = fixture({ githubWatch });
+    store.transition(factory.id, ['planning'], 'stopped');
+    const gh = seedRun(db, store, { workMode: 'github_managed' });
+    const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
+    const pull = ports.state.pulls[0]!;
+    store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+    store.transition(gh.id, ['planning'], 'ready_for_review');
+    store.startConflictStage(gh.id, pull.headSha);
+    store.updateConflictStage(gh.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+    const origMarkReady = ports.github.markReadyForReview;
+    vi.spyOn(ports.github, 'markReadyForReview').mockImplementationOnce(async (num) => {
+      await origMarkReady(num);
+      ports.state.issues[0]!.labels = ['frontend'];
+    });
+
+    await expect(engine.mergeRun('alice', gh.id, {
+      requestId: 'm-visual-after-ready', method: 'squash', expectedHeadSha: pull.headSha,
+    })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+    expect(store.run(gh.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+    expect(pull.merged).toBe(false);
+  }
+});
+
+it('automatically triggers one bounded @copilot visual-evidence pass, handles failure/waiting/recheck, and supports manual retry', async () => {
+  const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber, taskId: initialTask } = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(gh.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Frontend work must include a "## Before and after" section.',
+  });
+
+  // 0. While an existing Copilot task is still running on the PR, mention() waits cleanly at active cadence.
+  const visualComments = () => ports.state.comments.filter((c) => c.body.includes(`mention:visual-evidence:${pullNumber}:`));
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(0);
+  expect(store.run(gh.id)?.nextPollAt).toBe(clock.now + pollMs.active);
+
+  // 1. Once the PR is idle, first tick posts one automatic @copilot mention and schedules at active cadence.
+  ports.copilot.task(initialTask, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(1);
+  expect(visualComments()[0]!.body).toContain('@copilot ');
+  expect(store.activeSession(gh.id, 'resolver', null)?.pendingTurnId).toBe(`mention:visual-evidence:${pullNumber}:1`);
+  expect(store.run(gh.id)?.nextPollAt).toBe(clock.now + pollMs.active);
+
+  // 2. While Copilot task runs, engine follows it without posting another comment.
+  clock.now += 1_000;
+  const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(1);
+  expect(store.activeSession(gh.id, 'resolver', null)?.sessionId).toBe(taskId);
+
+  // 3. When Copilot finishes without updating the PR body, session retires and stays parked with no second auto-mention.
+  ports.copilot.task(taskId, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  expect(store.run(gh.id)?.attentionNote).toContain('Copilot finished without valid before/after screenshots');
+  // Another tick does NOT post a second automatic mention and uses parked cadence.
+  clock.now += pollMs.parked;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(1);
+
+  // 4. Manual retry reserves :2; if Copilot enters waiting_for_user, session retires with waiting note.
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:2`,
+  });
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(2);
+  clock.now += 1_000;
+  const task2 = ports.copilot.newTask(pullNumber, 'waiting_for_user');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)?.attentionNote).toContain('waiting for input');
+
+  // 5. Manual retry :3 fails on provider task failure -> retires with failure note.
+  ports.copilot.task(task2, 'completed');
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:3`,
+  });
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(3);
+  clock.now += 1_000;
+  ports.copilot.newTask(pullNumber, 'failed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)?.attentionNote).toContain('Copilot failed');
+
+  // 6. Manual retry :4 waits while another PR session runs, then posts, tracks progress/cost, and resumes on completion.
+  const otherTask = ports.copilot.newTask(pullNumber, 'in_progress');
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:4`,
+  });
+  await engine.refreshRun(gh.id);
+  // Must keep the reserved :4 session alive while another task is running (finding #1).
+  expect(visualComments()).toHaveLength(3);
+  expect(store.activeSession(gh.id, 'resolver', null)?.pendingTurnId).toBe(`mention:visual-evidence:${pullNumber}:4`);
+
+  ports.copilot.task(otherTask, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(4);
+  const s4Id = store.activeSession(gh.id, 'resolver', null)!.id;
+  clock.now += 1_000;
+  const task4 = ports.copilot.newTask(pullNumber, 'in_progress');
+  ports.state.tasks.find((t) => t.id === task4)!.usage = { aiCredits: 2.5, premiumRequests: null };
+  // Updating PR body while Copilot is still in_progress must NOT prematurely retire or transition (finding #3).
+  pull.body = '## Before and after\n![Before: old button](https://example.test/old.png)\n![After: new button](https://example.test/new.png)';
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)?.id).toBe(s4Id);
+  expect(store.run(gh.id)?.state).toBe('needs_attention');
+
+  // Once Copilot finishes, progressOf captures sessionId/usage, retires the session, and resumes to working.
+  ports.copilot.task(task4, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.sessions(gh.id).find((s) => s.id === s4Id)).toMatchObject({
+    sessionId: task4, providerState: 'completed', usage: { aiCredits: 2.5, premiumRequests: null },
+  });
+  expect(store.run(gh.id)).toMatchObject({ state: 'working', attentionCode: null });
+
+  // 7. Refused createComment on automatic pass retires cleanly and parks with a note;
+  //    rate-limited createComment preserves Retry-After (finding #4);
+  //    uncertain createComment does NOT invoke progressOf (finding #2);
+  //    externally merged PR retires any active visual session (finding #5).
+  store.transition(gh.id, ['working'], 'completed');
+  const ghRefused = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber: pr2, taskId: t2 } = ports.copilot.openPull({ closes: 42, files: { 'src/web/App.svelte': '<main/>' } });
+  ports.copilot.task(t2, 'completed');
+  const pull2 = ports.state.pulls.find((item) => item.number === pr2)!;
+  store.setPull(ghRefused.id, { number: pr2, url: pull2.url, headSha: pull2.headSha });
+  store.transition(ghRefused.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  ports.fault('github.createComment', 'rate_limit');
+  await engine.refreshRun(ghRefused.id);
+  // Preserves fake-ports' 5s Retry-After instead of overwriting with pollMs.active (30s).
+  expect(store.run(ghRefused.id)?.nextPollAt).toBe(clock.now + 5_000);
+
+  ports.fault('github.createComment', 'refuse', 'INVALID_REQUEST');
+  await engine.refreshRun(ghRefused.id);
+  expect(store.activeSession(ghRefused.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(ghRefused.id)?.attentionNote).toContain('Could not request Copilot');
+
+  // Uncertain effect within reconcileDelayMs keeps session pending without calling progressOf.
+  const uncertainSession = store.addSession({
+    runId: ghRefused.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull2.headSha, pendingTurnId: `mention:visual-evidence:${pr2}:2`,
+  });
+  ports.fault('github.createComment', 'lose');
+  await engine.refreshRun(ghRefused.id);
+  const tasksSpy = vi.spyOn(ports.tasks, 'tasksSince');
+  clock.now += 1_000;
+  await engine.refreshRun(ghRefused.id);
+  expect(tasksSpy).not.toHaveBeenCalled();
+  expect(store.activeSession(ghRefused.id, 'resolver', null)?.id).toBe(uncertainSession.id);
+
+  // Externally merging the PR retires the active visual session cleanly instead of leaving it active forever.
+  Object.assign(pull2, { state: 'closed', merged: true });
+  await engine.refreshRun(ghRefused.id);
+  expect(store.activeSession(ghRefused.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(ghRefused.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+});
+
+it('immediately unblocks held VISUAL_EVIDENCE_INVALID runs without posting @copilot when visualEvidenceEnabled is false', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  let visualEnabled = false;
+  const engine = createRunEngine({
+    store, effects, access: { open: async () => ports }, now: () => clock.now,
+    visualEvidenceEnabled: () => visualEnabled,
+    phases: { githubWatch },
+  });
+
+  // 1. github_managed run held on VISUAL_EVIDENCE_INVALID with an active visual session unblocks immediately.
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+  ports.copilot.task(taskId, 'completed');
+  const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(gh.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:1`,
+  });
+
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)).toMatchObject({ state: 'working', attentionCode: null, attentionNote: null });
+  expect(store.activity(gh.id, 10).map(({ label }) => label)).toContain('Visual evidence check disabled');
+  expect(ports.state.comments).toHaveLength(0);
+
+  // 2. factory_managed run held on VISUAL_EVIDENCE_INVALID unblocks immediately without checking PRs.
+  ports.state.issues.push({
+    number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43', state: 'open',
+    title: 'UI fix', body: '', assigneeLogins: [], authorLogin: 'alice', createdAt: 0,
+    subIssueIds: [], blockedByIds: [], assignment: null,
+  });
+  const factory = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 43 });
+  work(store, factory.id, ['ready', 'ready']);
+  store.transition(factory.id, ['working'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  const pullSpy = vi.spyOn(ports.github, 'pull');
+  await engine.refreshRun(factory.id);
+  expect(store.run(factory.id)).toMatchObject({ state: 'working', attentionCode: null, attentionNote: null });
+  expect(pullSpy).not.toHaveBeenCalled();
+
+  visualEnabled = true;
+  expect(visualEnabled).toBe(true);
 });

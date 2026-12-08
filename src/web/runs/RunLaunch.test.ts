@@ -1,26 +1,36 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem } from '../portal-read.js';
+import { shellContext } from '../shell/context.js';
+import ToastHost from '../shell/ToastHost.svelte';
+import { createToastQueue } from '../shell/toasts.svelte.js';
 import RunLaunch from './RunLaunch.svelte';
 
 type Options = ApiDto<'runOptions'>;
 type Reply = (init: RequestInit) => Response | Promise<Response>;
 
 let target: HTMLDivElement;
+let toastTarget: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
+let toastApp: ReturnType<typeof mount> | undefined;
 
 beforeEach(() => {
   target = document.createElement('div');
   document.body.append(target);
+  toastTarget = document.createElement('div');
+  document.body.append(toastTarget);
 });
 
 afterEach(async () => {
   if (app) await unmount(app);
+  if (toastApp) await unmount(toastApp);
   app = undefined;
+  toastApp = undefined;
   vi.unstubAllGlobals();
   target.remove();
+  toastTarget.remove();
 });
 
 const issue: ApiDto<'issue'>['issue'] = {
@@ -44,7 +54,7 @@ function runOptions(patch: Partial<Options> = {}): Options {
     models: { availability: available, items: models },
     defaults: {
       workMode: 'factory_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'gpt-5', reasoningEffort: 'high' },
-      reviewer: { model: 'claude-sonnet-4.5' },
+      reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'claude-sonnet-4.5' },
     },
     limits: {
       maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
@@ -64,10 +74,15 @@ function launch(options: Options | Response, reply?: Reply, accessLost = false) 
     throw new Error(`Unexpected request: ${url}`);
   });
   vi.stubGlobal('fetch', fetcher);
+  const toasts = createToastQueue();
+  const navigate = vi.fn();
+  toastApp = mount(ToastHost, { target: toastTarget, props: { toasts } });
   app = mount(RunLaunch, {
-    target, props: { issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost },
+    target,
+    context: shellContext({ showToast: toasts.show, navigate }),
+    props: { issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost },
   });
-  return { onStarted, onAccessLost, fetcher };
+  return { onStarted, onAccessLost, fetcher, navigate, toasts };
 }
 
 const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
@@ -88,13 +103,21 @@ it('starts a run with the defaults, planner included', async () => {
     startRequestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
     workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed', planner: { model: 'gpt-5-mini' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
+    merger: { model: 'claude-sonnet-4.5' },
   });
 });
 
 it('disables Start run with the reason runs cannot start', async () => {
-  launch(runOptions({ start: unavailable('RUNS_DISABLED') }));
+  launch(runOptions({
+    start: unavailable('RUNS_DISABLED'),
+    workModes: { github_managed: unavailable('MODE_DISABLED'), factory_managed: unavailable('MODE_DISABLED') },
+    defaults: null,
+  }));
   await expect.element(startButton()).toBeDisabled();
   await expect.element(startButton()).toHaveAccessibleDescription('Team runs are turned off for this Factory.');
+  await configureButton().click();
+  await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
+  await expect.element(startButton()).toBeDisabled();
 });
 
 it('asks for models in Configure run when there are no defaults', async () => {
@@ -162,6 +185,7 @@ it('starts a configured factory-managed run with the chosen models and efforts',
   const { onStarted } = launch(runOptions({
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'assign-only' }, reviewer: { model: 'gpt-5' },
+      merger: { model: 'claude-sonnet-4.5' },
     },
   }), (init) => {
     bodies.push(JSON.parse(String(init.body)));
@@ -181,12 +205,13 @@ it('starts a configured factory-managed run with the chosen models and efforts',
   await vi.waitFor(() => expect(optionNames(effort.element())).toEqual(['Default', 'low', 'high']));
   await effort.selectOptions('low');
   await page.getByLabelText('Reviewer model').selectOptions('claude-sonnet-4.5');
+  await page.getByLabelText('Merger model').selectOptions('gpt-5-mini');
   await startButton().click();
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-2'));
   expect(bodies).toEqual([{
     startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
     planner: { model: 'gpt-5', reasoningEffort: 'high' }, implementer: { model: 'gpt-5', reasoningEffort: 'low' },
-    reviewer: { model: 'claude-sonnet-4.5' },
+    reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'gpt-5-mini' },
   }]);
 });
 
@@ -207,10 +232,6 @@ it('notes a same-family reviewer', async () => {
 
 it.each([
   ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
-  ['a receipt without a runId', () => Response.json({ state: 'planning' }, { status: 202 })],
-  ['a receipt with a null runId', () => Response.json({ runId: null, state: 'planning' }, { status: 202 })],
-  ['a receipt with a numeric runId', () => Response.json({ runId: 42, state: 'planning' }, { status: 202 })],
-  ['a receipt with an unsafe runId', () => Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })],
   ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
 ])('retries with the same startRequestId after %s', async (_outcome, unconfirmed: () => Response | Promise<Response>) => {
   const bodies: string[] = [];
@@ -228,6 +249,76 @@ it.each([
   expect(onStarted).toHaveBeenCalledOnce();
   expect(bodies).toHaveLength(2);
   expect(bodies[1]).toBe(bodies[0]);
+});
+
+it.each([
+  ['missing', undefined],
+  ['null', null],
+  ['numeric', 42],
+  ['unsafe', 'not/a/run'],
+])('shows a non-navigating success toast for a confirmed %s runId', async (_kind, runId) => {
+  const { onStarted, navigate } = launch(runOptions(), () => Response.json({ runId, state: 'planning' }, { status: 202 }));
+  await startButton().click();
+  await expect.element(page.getByText('Run started · #42 Document startup', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
+  expect(onStarted).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+  expect(target.textContent).not.toContain("Start wasn't confirmed");
+});
+
+it.each([
+  ['click', async (button: HTMLButtonElement) => { await button.click(); }],
+  ['Enter', async (button: HTMLButtonElement) => { button.focus(); await userEvent.keyboard('{Enter}'); }],
+  ['Space', async (button: HTMLButtonElement) => { button.focus(); await userEvent.keyboard(' '); }],
+] as const)('navigates once to the exact run after %s activation', async (_activation, activate) => {
+  const { navigate } = launch(runOptions(), () => Response.json({ runId: 'run:42', state: 'planning' }, { status: 202 }));
+  await startButton().click();
+  const toast = page.getByRole('button', { name: 'Run started · #42 Document startup' });
+  await expect.element(toast).toBeVisible();
+  const button = toast.element() as HTMLButtonElement;
+  await activate(button);
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith('/runs/run%3A42'));
+  await expect.element(toast).not.toBeInTheDocument();
+});
+
+it('does not toast while a run start is pending or after it fails', async () => {
+  const pending = Promise.withResolvers<Response>();
+  launch(runOptions(), () => pending.promise);
+  await startButton().click();
+  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
+  pending.resolve(Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A run is already active for this issue.');
+  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
+});
+
+it('keeps separate toast destinations for rapid starts', async () => {
+  let started = 0;
+  const { navigate, onStarted, onAccessLost, toasts } = launch(runOptions(), () =>
+    Response.json({ runId: `run-${++started}`, state: 'planning' }, { status: 202 }));
+  const secondTarget = document.createElement('div');
+  document.body.append(secondTarget);
+  const second = mount(RunLaunch, {
+    target: secondTarget,
+    context: shellContext({ showToast: toasts.show, navigate }),
+    props: {
+      issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost,
+    },
+  });
+  try {
+    const buttons = page.getByRole('button', { name: 'Start run', exact: true });
+    await vi.waitFor(() => expect(buttons.elements()).toHaveLength(2));
+    const [first, secondStart] = buttons.elements() as HTMLButtonElement[];
+    first!.click();
+    secondStart!.click();
+    await vi.waitFor(() => expect(toasts.entries).toHaveLength(2));
+    const notifications = page.getByRole('button', { name: 'Run started · #42 Document startup' }).elements();
+    await (notifications[0] as HTMLButtonElement).click();
+    await (notifications[1] as HTMLButtonElement).click();
+    expect(navigate.mock.calls).toEqual([['/runs/run-1'], ['/runs/run-2']]);
+  } finally {
+    await unmount(second);
+    secondTarget.remove();
+  }
 });
 
 it.each([
@@ -283,12 +374,13 @@ it('does not report a start that finishes after the launcher closes', async () =
   expect(onStarted).not.toHaveBeenCalled();
 });
 
-it('offers only the planner model for GitHub-managed work and sends no implementer or reviewer', async () => {
+it('offers planner and merger models for GitHub-managed work without implementer or reviewer controls', async () => {
   const bodies: unknown[] = [];
   const { onStarted } = launch(runOptions({
     workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+      merger: { model: 'gpt-5-mini' },
     },
   }), (init) => {
     bodies.push(JSON.parse(String(init.body)));
@@ -304,13 +396,34 @@ it('offers only the planner model for GitHub-managed work and sends no implement
   expect(page.getByLabelText('Planner effort').query()).toBeNull();
   expect(page.getByLabelText('Implementer model').query()).toBeNull();
   expect(page.getByLabelText('Reviewer model').query()).toBeNull();
+  await expect.element(page.getByLabelText('Merger model')).toHaveValue('gpt-5-mini');
   await page.getByLabelText('Planner model').selectOptions('gpt-5');
+  await page.getByLabelText('Merger model').selectOptions('claude-sonnet-4.5');
   await startButton().click();
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-5'));
   expect(bodies).toEqual([{
     startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
-    workMode: 'github_managed', planner: { model: 'gpt-5' },
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'claude-sonnet-4.5' },
   }]);
+});
+
+it('sends the implementer fallback when configuring a GitHub-managed run', async () => {
+  const bodies: unknown[] = [];
+  const { onStarted } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
+      reviewer: { model: 'gpt-5' }, merger: { model: 'auto' },
+    },
+  }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'run-auto', state: 'planning' }, { status: 202 });
+  });
+  await configureButton().click();
+  await expect.element(page.getByLabelText('Merger model')).toHaveValue('auto');
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-auto'));
+  expect(bodies).toMatchObject([{ merger: { model: 'auto' } }]);
 });
 
 it('defaults to the first available work mode when defaults are absent or unavailable', async () => {
@@ -319,6 +432,7 @@ it('defaults to the first available work mode when defaults are absent or unavai
     workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+      merger: { model: 'gpt-5-mini' },
     },
   }), (init) => {
     bodies.push(JSON.parse(String(init.body)));
@@ -328,6 +442,6 @@ it('defaults to the first available work mode when defaults are absent or unavai
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-6'));
   expect(bodies).toEqual([{
     startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
-    workMode: 'github_managed', planner: { model: 'gpt-5' },
+    workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'gpt-5-mini' },
   }]);
 });

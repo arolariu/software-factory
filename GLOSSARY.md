@@ -38,6 +38,9 @@ Creating a BYOC run's approved pieces on the platform: sub-issues with `blocked_
 One Copilot agent conversation working for a run, or for a draft, in a single role.
 _Avoid_: Agent task (GitHub's API term), worker, job
 
+**Conflict attempt**:
+One automatic or owner-requested resolver pass on a run's pull request. Its run-owned history records the trigger, optional owner guidance, pinned merger and observed model, expected heads and outcome; it does not restart the run.
+
 **Planner**:
 The session role that proposes a run's plan without changing code.
 
@@ -45,17 +48,17 @@ The session role that proposes a run's plan without changing code.
 The session role that changes code for one piece or one task.
 
 **Reviewer**:
-The session role that reviews one pull-request head and pushes nothing.
+The session role that reviews one pull-request head without changing product code. The GitHub-managed mention reviewer commits only the designated verdict file; other reviewers push nothing.
 _Avoid_: Auditor, checker
 
 **Review round**:
-One review of one pull-request head, plus the follow-up it triggers. Up to 2 per pull request by default.
+One review of one pull-request head, plus the fix pass it triggers. On GitHub-managed, an `@copilot` mention review runs first and a clean verdict schedules native Copilot code review once for that head. Both review sources share the same 2-fix-round limit by default.
 
 **Review topics**:
 What the owner asks a run's review to focus on. On GitHub-managed they travel in the fix pass, because Copilot code review takes no topics.
 
 **Fix pass**:
-One `@copilot` comment on a GitHub-managed run's pull request, and the work Copilot does for it, addressing one Copilot code review's findings together with the run's review topics. At most one per review round ([ADR 0012](docs/adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md), proposed).
+One `@copilot` comment on a GitHub-managed run's pull request, and the work Copilot does for it, addressing findings from the mention review or native Copilot code review together with the run's review topics. At most one per review round ([ADR 0012](docs/adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md), proposed).
 _Avoid_: Follow-up (PR #17's word)
 
 **Pass**:
@@ -176,7 +179,7 @@ _Avoid_: Copilot coding agent (the old name); `copilot-swe-agent` outside API ca
 GitHub's API object for one Copilot cloud agent job (queued, in_progress, waiting_for_user, completed, failed and others). Use it only when talking about GitHub's API.
 
 **Copilot code review**:
-GitHub's pull-request review by Copilot, requested through GitHub's API. The GitHub-managed runtime's review phase.
+GitHub's pull-request review by Copilot, requested through GitHub's API. In GitHub-managed runs it is the fallback after a clean `@copilot` mention review, is requested once per head SHA, and waits at most 30 minutes. A clean, unavailable or timed-out fallback records its outcome and continues through existing readiness checks; findings use a fix pass and return to mention review. This step never adds a phase or changes the explicit owner merge gate.
 
 **Copilot SDK**:
 GitHub's library for running Copilot sessions: the Node SDK in the factory and the Rust SDK in the runner. The factory's LLM API.
