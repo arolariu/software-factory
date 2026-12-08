@@ -303,7 +303,7 @@ probe_one_port() {
 }
 
 mount_dmg() {
-  local source=$1 app_bundle
+  local source=$1 app_bundle release_method
   hdiutil attach "$source" -nobrowse -readonly -mountpoint "$mount" \
     >/dev/null
   mounted=true
@@ -314,8 +314,23 @@ mount_dmg() {
   chmod -R u+w "$install/Software Factory.app"
   xattr -dr com.apple.quarantine "$install/Software Factory.app" \
     >/dev/null 2>&1 || true
-  codesign --force --deep --sign - "$install/Software Factory.app" \
-    >/dev/null
+  release_method=$(
+    node --input-type=module - \
+      "$(dirname -- "$source")/build-evidence.json" <<'NODE'
+import { readFileSync } from 'node:fs';
+const evidence = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+process.stdout.write(
+  evidence.release?.verified === true ? evidence.release.method : '',
+);
+NODE
+  )
+  if [[ $release_method == apple-notarized ]]; then
+    codesign --verify --deep --strict "$install/Software Factory.app" \
+      >/dev/null 2>&1 || fail 'Signed release application is invalid'
+  else
+    codesign --force --deep --sign - "$install/Software Factory.app" \
+      >/dev/null
+  fi
   app="$install/Software Factory.app/Contents/MacOS/software-factory"
   runtime="$install/Software Factory.app/Contents/Resources/runtime"
   [[ -x $app && -d $runtime ]] ||

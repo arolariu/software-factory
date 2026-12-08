@@ -50,6 +50,11 @@ impl OwnedChild {
         self.child.stdout.take()
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_exited(&mut self) -> io::Result<bool> {
+        Ok(self.child.try_wait()?.is_some())
+    }
+
     pub(crate) fn stop_tree(&mut self, timeout: Duration) -> io::Result<ExitStatus> {
         if self.finished {
             return cached_exit_status(&mut self.child);

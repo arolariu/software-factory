@@ -69,10 +69,25 @@ grep -Fq 'npm run desktop:e2e' .github/workflows/desktop-release.yml ||
   fail 'desktop release replaces macOS native smoke with a static check'
 grep -Fq 'publish-assets' .github/workflows/desktop-release.yml ||
   fail 'desktop release does not stage unique provenance assets'
+grep -Fq 'FACTORY_DESKTOP_SMOKE_EVIDENCE: ${{ runner.temp }}/desktop-release/desktop-smoke.json' \
+  .github/workflows/desktop-release.yml ||
+  fail 'desktop release smoke evidence is uploaded outside the package artifact root'
+grep -Fq 'needs.resolve.outputs.revision' \
+  .github/workflows/desktop-release.yml ||
+  fail 'desktop release builds are not bound to one resolved revision'
+grep -Fq 'commits/$RELEASE_TAG' .github/workflows/desktop-release.yml ||
+  fail 'desktop release does not recheck its tag before publication'
+grep -Fq 'FACTORY_DESKTOP_E2E_EVIDENCE' \
+  .github/workflows/desktop-release.yml ||
+  fail 'desktop release does not request installed-app E2E evidence'
+grep -Fq 'desktop-e2e.json' scripts/stage-desktop-release-assets.sh ||
+  fail 'desktop release assembly does not validate installed-app E2E evidence'
 grep -Fq 'desktop-resource-manifest.mjs' scripts/sign-desktop-release.sh ||
   fail 'macOS signing does not refresh signed runtime manifests'
 grep -Fq 'xcrun notarytool submit' scripts/sign-desktop-release.sh ||
   fail 'macOS release package is not submitted for notarization'
+grep -Fq 'apple-notarized' scripts/desktop-smoke-macos.sh ||
+  fail 'macOS release smoke does not preserve the Developer ID signature'
 grep -Fq 'signtool' scripts/sign-desktop-release.sh ||
   fail 'Windows release package is not Authenticode signed'
 grep -Fq 'gpg --batch --verify' scripts/sign-desktop-release.sh ||
@@ -151,16 +166,58 @@ for (const [index, [target, extension, method]] of targets.entries()) {
   if (release.target !== target || release.method !== method || release.verified !== true) {
     throw new Error('release signature evidence is incomplete');
   }
+  const requiredCases = [
+    'clean_install',
+    'exact_package_digest',
+    'exact_installed_resources',
+    'first_launch',
+    'native_webview_fastify_portal',
+    'ordinary_browser_rejection',
+    'direct_sidecar_rejection',
+    'process_hierarchy',
+    'second_launch_rejection',
+    'normal_close',
+    'forced_native_exit',
+    'unexpected_sidecar_exit',
+    'cleanup',
+    'restart_persistence',
+    'missing_key_fail_closed',
+    'upgrade',
+    'uninstall',
+  ];
+  const cases = Object.fromEntries(
+    requiredCases.map((name) => [
+      name,
+      name === 'upgrade'
+        ? { status: 'not-applicable', applicable: false }
+        : { status: 'pass' },
+    ]),
+  );
   writeFileSync(path.join(directory, 'desktop-smoke.json'), `${JSON.stringify({
     schemaVersion: 2,
     kind: 'desktop-smoke',
     mode: 'production',
     target,
     package: release.package,
-    cases: {
-      clean_install: { status: 'pass' },
-      upgrade: { status: 'not-applicable', applicable: false },
-    },
+    cases,
+  }, null, 2)}\n`);
+  const journeys = [
+    'renders_the_packaged_Fastify_origin',
+    'reaches_health_through_the_native_proxy',
+    'keeps_the_channel_out_of_page_state',
+    'reports_expected_api_errors',
+    'rejects_native_capability_access',
+    'supervises_guardian_and_node_children',
+  ];
+  writeFileSync(path.join(directory, 'desktop-e2e.json'), `${JSON.stringify({
+    schemaVersion: 1,
+    kind: 'desktop-e2e',
+    revision,
+    target,
+    mode: 'e2e',
+    package: release.package,
+    status: 'pass',
+    journeys: journeys.map((name) => ({ name, status: 'pass' })),
   }, null, 2)}\n`);
   cpSync(
     directory,

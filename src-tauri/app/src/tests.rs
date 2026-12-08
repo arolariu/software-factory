@@ -265,6 +265,6 @@ fn runtime_failures_stop_without_showing_a_startup_dialog() {
         || actions.borrow_mut().push("dialog"),
     );
 
-    assert_eq!(exit_code, 1);
+    assert_eq!(exit_code, crate::RUNTIME_EXIT_CODE);
     assert_eq!(actions.into_inner(), ["stop"]);
 }

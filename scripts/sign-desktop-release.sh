@@ -65,6 +65,7 @@ case "$target" in
     [[ $package == *.AppImage ]] || fail 'Linux signing expects an AppImage'
     require_secret DESKTOP_RELEASE_GPG_PRIVATE_KEY
     require_secret DESKTOP_RELEASE_GPG_PASSPHRASE
+    require_secret DESKTOP_RELEASE_GPG_FINGERPRINT
     export GNUPGHOME="$scratch/gnupg"
     mkdir -m 700 -- "$GNUPGHOME"
     node --input-type=module - "$GNUPGHOME/private.asc" <<'NODE' >/dev/null
@@ -80,6 +81,8 @@ NODE
         awk -F: '$1 == "fpr" { print $10; exit }'
     )
     [[ -n $fingerprint ]] || fail 'Imported GPG key has no fingerprint'
+    [[ $fingerprint == "$DESKTOP_RELEASE_GPG_FINGERPRINT" ]] ||
+      fail 'Imported release GPG key is not the pinned fingerprint'
     gpg --batch --yes --pinentry-mode loopback \
       --passphrase-fd 3 --local-user "$fingerprint" \
       --armor --detach-sign --output "$package.asc" "$package" \
@@ -264,6 +267,7 @@ node "$repo/scripts/desktop-release-evidence.mjs" "${release_evidence_args[@]}"
 unset \
   DESKTOP_RELEASE_GPG_PRIVATE_KEY \
   DESKTOP_RELEASE_GPG_PASSPHRASE \
+  DESKTOP_RELEASE_GPG_FINGERPRINT \
   DESKTOP_RELEASE_WINDOWS_PFX_BASE64 \
   DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD \
   DESKTOP_RELEASE_APPLE_P12_BASE64 \

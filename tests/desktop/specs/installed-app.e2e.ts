@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { isAbsolute, normalize, resolve } from 'node:path';
 
 const appValue = process.env['FACTORY_DESKTOP_APP'];
@@ -224,22 +225,30 @@ describe('installed Software Factory desktop package', () => {
         };
       }).__TAURI_INTERNALS__;
       const attempts = [
-        ['plugin:opener|open_url', {
-          url: 'https://example.invalid/factory-desktop-e2e',
-        }],
-        ['plugin:dialog|open', { title: 'blocked' }],
-        ['plugin:process|restart', {}],
-        ['plugin:fs|read_file', { path: 'factory-desktop-e2e' }],
+        [
+          'plugin:opener|open_url',
+          { url: 'https://example.invalid/factory-desktop-e2e' },
+          /denied|not allowed|permission/i,
+        ],
+        ['plugin:dialog|open', { title: 'blocked' }, /denied|not allowed|permission/i],
+        [
+          'plugin:process|restart',
+          {},
+          /not found|unknown command|does not exist/i,
+        ],
+        [
+          'plugin:fs|read_file',
+          { path: 'factory-desktop-e2e' },
+          /not found|unknown command|does not exist/i,
+        ],
       ] as const;
       const rejected = [];
-      for (const [command, args] of attempts) {
+      for (const [command, args, expected] of attempts) {
         try {
           await internals.invoke(command, args);
           rejected.push(false);
         } catch (error) {
-          rejected.push(
-            /denied|not allowed|not found|permission|unavailable/i.test(String(error)),
-          );
+          rejected.push(expected.test(String(error)));
         }
       }
       return rejected;
@@ -257,6 +266,13 @@ describe('installed Software Factory desktop package', () => {
     assert.ok(
       executables.some((executable) => /(?:^|[\\/])node(?:\.exe)?$/.test(executable)),
       'expected the packaged Node child',
+    );
+    const taskRoot = process.env['FACTORY_DESKTOP_E2E_TASK_ROOT'];
+    if (!taskRoot) throw new Error('FACTORY_DESKTOP_E2E_TASK_ROOT is unavailable');
+    writeFileSync(
+      resolve(taskRoot, 'process-identities.json'),
+      `${JSON.stringify(ownedProcesses, null, 2)}\n`,
+      { mode: 0o600 },
     );
   });
 });

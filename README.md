@@ -280,7 +280,7 @@ The optional prior package must come from the immediately previous verified desk
 
 Tag releases use [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml). The protected `desktop-release` environment must provide:
 
-- Linux: armored GPG private key and passphrase;
+- Linux: armored GPG private key/passphrase and the pinned public fingerprint in the repository variable `DESKTOP_RELEASE_GPG_FINGERPRINT`;
 - Windows: base64 PFX and password;
 - macOS: base64 Developer ID P12/password, signing identity, and App Store Connect notary API key/key ID/issuer.
 

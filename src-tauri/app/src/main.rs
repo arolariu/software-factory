@@ -67,12 +67,17 @@ fn finish_startup(
     match result {
         Ok(()) => 0,
         Err(failure) => {
+            let exit_code = if matches!(failure, StartupFailure::Runtime(_)) {
+                RUNTIME_EXIT_CODE
+            } else {
+                STARTUP_EXIT_CODE
+            };
             stop();
             eprintln!("Software Factory could not start: {failure}");
             if !matches!(failure, StartupFailure::Runtime(_)) {
                 show_error();
             }
-            STARTUP_EXIT_CODE
+            exit_code
         }
     }
 }

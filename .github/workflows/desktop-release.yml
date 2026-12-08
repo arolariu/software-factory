@@ -19,8 +19,67 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      revision: ${{ steps.release.outputs.revision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Resolve immutable release source
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if [[ $RELEASE_TAG != desktop-v* ]]; then
+            echo 'Desktop release tags must start with desktop-v' >&2
+            exit 1
+          fi
+          revision=$(git rev-parse HEAD)
+          tag_revision=$(git rev-parse "$RELEASE_TAG^{commit}")
+          [[ $revision == "$tag_revision" ]] ||
+            exit 1
+          printf 'tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+
+  quality:
+    needs: resolve
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.resolve.outputs.revision }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+      - run: npm install --global npm@12.2.3
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+      - run: npm ci
+      - run: npm exec -- playwright install --with-deps chromium
+      - run: npm run check
+      - run: npm run coverage
+      - run: npm run desktop:package:test
+      - run: bash scripts/desktop-package-smoke.sh --static-check
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+
   package:
     name: ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: [resolve, quality]
     strategy:
       fail-fast: false
       matrix:
@@ -46,14 +105,14 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-      - uses: actions/setup-node@v4
+          ref: ${{ needs.resolve.outputs.revision }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24.22.3
           cache: npm
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.95.0
           targets: ${{ matrix.target }}
@@ -114,10 +173,16 @@ jobs:
           fi
           printf 'production=%s\n' "$production" >> "$GITHUB_OUTPUT"
           printf 'e2e=%s\n' "$e2e" >> "$GITHUB_OUTPUT"
+          printf 'FACTORY_DESKTOP_E2E_PACKAGE=%s\n' \
+            "$e2e" >> "$GITHUB_ENV"
+          printf 'FACTORY_DESKTOP_E2E_EVIDENCE=%s\n' \
+            "$RUNNER_TEMP/desktop-release/desktop-e2e.json" \
+            >> "$GITHUB_ENV"
       - name: Download prior verified package
         id: prior
         env:
           GH_TOKEN: ${{ github.token }}
+          DESKTOP_RELEASE_GPG_FINGERPRINT: ${{ vars.DESKTOP_RELEASE_GPG_FINGERPRINT }}
         run: |
           prior_dir="$RUNNER_TEMP/desktop-prior"
           if prior=$(bash scripts/download-desktop-prior.sh \
@@ -132,12 +197,28 @@ jobs:
               exit "$status"
             fi
           fi
-      - name: Sign and attest production package
+      - name: Sign Linux production package
+        if: runner.os == 'Linux'
         env:
           DESKTOP_RELEASE_GPG_PRIVATE_KEY: ${{ secrets.DESKTOP_RELEASE_GPG_PRIVATE_KEY }}
           DESKTOP_RELEASE_GPG_PASSPHRASE: ${{ secrets.DESKTOP_RELEASE_GPG_PASSPHRASE }}
+          DESKTOP_RELEASE_GPG_FINGERPRINT: ${{ vars.DESKTOP_RELEASE_GPG_FINGERPRINT }}
+        run: |
+          bash scripts/sign-desktop-release.sh \
+            "${{ matrix.target }}" \
+            "${{ steps.packages.outputs.production }}"
+      - name: Sign Windows production package
+        if: runner.os == 'Windows'
+        env:
           DESKTOP_RELEASE_WINDOWS_PFX_BASE64: ${{ secrets.DESKTOP_RELEASE_WINDOWS_PFX_BASE64 }}
           DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD: ${{ secrets.DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD }}
+        run: |
+          bash scripts/sign-desktop-release.sh \
+            "${{ matrix.target }}" \
+            "${{ steps.packages.outputs.production }}"
+      - name: Sign and notarize macOS production package
+        if: runner.os == 'macOS'
+        env:
           DESKTOP_RELEASE_APPLE_P12_BASE64: ${{ secrets.DESKTOP_RELEASE_APPLE_P12_BASE64 }}
           DESKTOP_RELEASE_APPLE_P12_PASSWORD: ${{ secrets.DESKTOP_RELEASE_APPLE_P12_PASSWORD }}
           DESKTOP_RELEASE_APPLE_SIGNING_IDENTITY: ${{ secrets.DESKTOP_RELEASE_APPLE_SIGNING_IDENTITY }}
@@ -150,7 +231,7 @@ jobs:
             "${{ steps.packages.outputs.production }}"
       - name: Run signed native production smoke
         env:
-          FACTORY_DESKTOP_SMOKE_EVIDENCE: ${{ runner.temp }}/desktop-smoke.json
+          FACTORY_DESKTOP_SMOKE_EVIDENCE: ${{ runner.temp }}/desktop-release/desktop-smoke.json
         run: |
           args=(
             "${{ matrix.target }}"
@@ -241,47 +322,44 @@ jobs:
         run: |
           security delete-keychain \
             "$RUNNER_TEMP/desktop-e2e.keychain-db" || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: release-${{ matrix.platform }}
-          path: |
-            ${{ runner.temp }}/desktop-release
-            ${{ runner.temp }}/desktop-smoke.json
+          path: ${{ runner.temp }}/desktop-release
           if-no-files-found: error
 
   assemble:
-    needs: package
+    needs: [resolve, package]
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-      - uses: actions/download-artifact@v4
+          ref: ${{ needs.resolve.outputs.revision }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-artifacts
           pattern: release-*
       - name: Verify and stage unique release assets
         run: |
-          revision=$(git rev-parse HEAD)
           bash scripts/stage-desktop-release-assets.sh \
             release-artifacts \
             publish-assets \
-            "$revision"
-      - uses: actions/upload-artifact@v4
+            "${{ needs.resolve.outputs.revision }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-assets
           path: publish-assets
           if-no-files-found: error
 
   publish:
-    needs: assemble
+    needs: [resolve, assemble]
     runs-on: ubuntu-22.04
     environment: desktop-release
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-assets
           path: publish-assets
@@ -289,15 +367,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE_REVISION: ${{ needs.resolve.outputs.revision }}
         run: |
+          tag_revision=$(
+            gh api "/repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha
+          )
+          [[ $tag_revision == "$RELEASE_REVISION" ]]
           mapfile -d '' assets < <(
             find publish-assets -maxdepth 1 -type f -print0
           )
           gh release create "$RELEASE_TAG" \
             --draft \
             --verify-tag \
-            --target "$RELEASE_TAG" \
+            --target "$RELEASE_REVISION" \
             --title "Software Factory Desktop $RELEASE_TAG" \
             --notes "Signed and notarized exact-byte Linux x64 AppImage, Windows x64 MSI, and Apple Silicon DMG artifacts. Each package passed native installed smoke and the installed-app E2E matrix before publication; evidence and hashes are attached." \
             "${assets[@]}"

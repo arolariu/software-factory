@@ -75,8 +75,8 @@ pub(crate) fn run(options: GuardianOptions) -> io::Result<()> {
 
 fn supervise(
     options: GuardianOptions,
-    mut input: impl Read + Send,
-    output: impl Write + Send,
+    mut input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
 ) -> io::Result<()> {
     let mut frame = Zeroizing::new([0_u8; PRIVATE_FRAME_BYTES]);
     match input.read_exact(frame.as_mut_slice()) {
@@ -113,38 +113,68 @@ fn supervise(
     }
     frame.zeroize();
 
-    thread::scope(|scope| {
-        let (control_closed, control_state) = mpsc::channel();
-        let control = scope.spawn(move || {
-            let state = io::copy(&mut input, &mut node_input);
-            let _ = control_closed.send(());
-            state
-        });
-        let readiness = scope.spawn(move || {
-            let mut node_output = node_output;
-            let mut output = output;
-            io::copy(&mut node_output, &mut output)
-        });
+    enum Event {
+        Control(io::Result<()>),
+        NodeExited,
+        NodeOutput(io::Result<()>),
+        Termination,
+    }
 
-        loop {
-            if control_state.try_recv().is_ok() || termination_requested() {
-                break;
-            }
-            thread::sleep(POLL_INTERVAL);
+    let (event_send, event_receive) = mpsc::channel();
+    let control_send = event_send.clone();
+    thread::spawn(move || {
+        let state = io::copy(&mut input, &mut node_input).map(|_| ());
+        let _ = control_send.send(Event::Control(state));
+    });
+    thread::spawn(move || {
+        let mut node_output = node_output;
+        let mut output = output;
+        let state = io::copy(&mut node_output, &mut output).map(|_| ());
+        let _ = event_send.send(Event::NodeOutput(state));
+    });
+
+    let event = loop {
+        if termination_requested() {
+            break Event::Termination;
         }
+        if node.has_exited()? {
+            break Event::NodeExited;
+        }
+        match event_receive.recv_timeout(POLL_INTERVAL) {
+            Ok(event) => break event,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                node.force_stop_tree()?;
+                return Err(io::Error::other(
+                    "The desktop supervision relays stopped unexpectedly.",
+                ));
+            }
+        }
+    };
 
-        let cleanup = node.stop_tree(NODE_STOP_TIMEOUT);
-        let control_result = control
-            .join()
-            .map_err(|_| io::Error::other("The desktop control relay could not finish."))?;
-        let readiness_result = readiness
-            .join()
-            .map_err(|_| io::Error::other("The desktop readiness relay could not finish."))?;
-        cleanup?;
-        let _ = control_result;
-        let _ = readiness_result;
-        Ok(())
-    })
+    match event {
+        Event::Control(result) => {
+            node.stop_tree(NODE_STOP_TIMEOUT)?;
+            result
+        }
+        Event::NodeExited => {
+            node.force_stop_tree()?;
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "The desktop Node process exited unexpectedly.",
+            ))
+        }
+        Event::NodeOutput(result) => {
+            node.force_stop_tree()?;
+            result.and_then(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "The desktop Node process exited unexpectedly.",
+                ))
+            })
+        }
+        Event::Termination => node.stop_tree(NODE_STOP_TIMEOUT),
+    }
 }
 
 #[cfg(unix)]
@@ -250,6 +280,10 @@ mod platform {
 
         pub(super) fn take_stdout(&mut self) -> Option<ChildStdout> {
             self.child.stdout.take()
+        }
+
+        pub(super) fn has_exited(&mut self) -> io::Result<bool> {
+            Ok(self.child.try_wait()?.is_some())
         }
 
         pub(super) fn stop_tree(&mut self, timeout: Duration) -> io::Result<()> {
@@ -413,6 +447,10 @@ mod platform {
 
         pub(super) fn take_stdout(&mut self) -> Option<ChildStdout> {
             self.child.stdout.take()
+        }
+
+        pub(super) fn has_exited(&mut self) -> io::Result<bool> {
+            Ok(self.child.try_wait()?.is_some())
         }
 
         pub(super) fn stop_tree(&mut self, timeout: Duration) -> io::Result<()> {

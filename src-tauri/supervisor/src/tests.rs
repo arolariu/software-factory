@@ -489,7 +489,7 @@ fn guardian_and_node_share_owned_process_group() {
     let node = process_identity(root.path(), "node-process");
 
     drop(control);
-    assert!(owned.stop_tree(Duration::from_secs(10)).unwrap().success());
+    assert!(!owned.stop_tree(Duration::from_secs(10)).unwrap().success());
     listener_closes(node_port);
     listener_closes(descendant_port);
     drop(lock);
@@ -498,6 +498,40 @@ fn guardian_and_node_share_owned_process_group() {
     assert_eq!(guardian.0, guardian.1);
     assert_ne!(guardian.0, node.0);
     assert_eq!(guardian.1, node.1);
+}
+
+#[test]
+fn guardian_exits_when_node_exits_while_control_remains_open() {
+    let root = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let lock = InstanceLock::acquire(data.path()).unwrap();
+    let mut command = guardian_fixture(root.path());
+    command.env("FACTORY_TEST_NODE_EXITS_AFTER_READY", "1");
+    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+
+    read_line_marker(&mut output, "guardian ");
+    let mut control = owned.take_stdin().unwrap();
+    control.write_all(&[8; 64]).unwrap();
+    control.flush().unwrap();
+    read_line_marker(&mut output, "ready ");
+    let node_exit_deadline = Instant::now() + Duration::from_secs(2);
+    while !root.path().join("node-exiting").exists() {
+        assert!(
+            Instant::now() < node_exit_deadline,
+            "Node fixture did not begin exiting"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !owned.has_exited().unwrap() {
+        assert!(Instant::now() < deadline, "guardian survived Node exit");
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    assert!(!owned.stop_tree(Duration::from_secs(10)).unwrap().success());
+    drop(control);
+    drop(lock);
 }
 
 #[cfg(unix)]
@@ -655,6 +689,10 @@ fn guardian_node_fixture() {
     .unwrap();
     println!("ready {node_port}");
     io::stdout().flush().unwrap();
+    if env::var_os("FACTORY_TEST_NODE_EXITS_AFTER_READY").is_some() {
+        fs::write(root.join("node-exiting"), b"exiting").unwrap();
+        return;
+    }
     if env::var_os("FACTORY_TEST_NODE_IGNORE_CONTROL").is_none() {
         let mut byte = [0];
         while io::stdin().read(&mut byte).unwrap() != 0 {}
