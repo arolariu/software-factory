@@ -75,6 +75,34 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
   expect(runsReads).toBe(2);
 });
 
+it('updates the run action when the overview arrives and disables it after a failed refresh', async () => {
+  const delayedRuns = Promise.withResolvers<Response>();
+  let runsReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/runs?range=10y') {
+      runsReads += 1;
+      return runsReads === 1 ? delayedRuns.promise : new Response(null, { status: 503 });
+    }
+    if (url.includes('/pull-requests?state=')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  const name = 'Open run for PR contoso/catalog-api#84';
+  await expect.element(page.getByRole('button', { name })).toBeDisabled();
+  delayedRuns.resolve(Response.json({ runs: [
+    { runId: 'run-84', connectionId: 'c1', pull: { number: 84, url: samplePull.url }, createdAt: '2026-12-02', updatedAt: '2026-12-02' },
+  ] }));
+  await expect.element(page.getByRole('link', { name })).toHaveAttribute('href', '/runs/run-84');
+
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByRole('button', { name })).toBeDisabled();
+  expect(runsReads).toBe(2);
+});
+
 it('single-flights stalled runs-overview reads across pull-request polls', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const stalledRuns = Promise.withResolvers<Response>();
