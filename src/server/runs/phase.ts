@@ -5,6 +5,7 @@ import type { PieceRecord, PullInfo, RunPorts, RunRecord } from './types.js';
 export interface PhaseContext {
   run: RunRecord; ports: RunPorts; store: RunStore; effects: EffectsRunner; workMode: WorkModeStrategy;
   now: () => number; newId: () => string; signal: AbortSignal | undefined;
+  visualEvidenceEnabled?: boolean;
 }
 export type Phase = (ctx: PhaseContext) => Promise<void>;
 export type ImplementerObservation =

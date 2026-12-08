@@ -53,6 +53,7 @@ sequenceDiagram
     F-->>P: 202, first sync queued
     F->>A: First sync: work items by WIQL, pull requests and metadata
   end
+  F->>F: Normalize work item close reasons; classify each as open, closed or archived
   F->>F: One transaction: snapshots, poll cursors and change notices
   F--)P: connection.changed, connection.synced, work_items.changed, pull_requests.changed
   P->>F: Read the lists again, from the snapshots
@@ -66,6 +67,7 @@ sequenceDiagram
       F->>R: Existing single-flight Sync worker reads GitHub or Azure DevOps
       alt Sync succeeds
         R-->>F: Validated source data
+        F->>F: Normalize close reasons and reclassify each work item
         F->>F: Store snapshot and clear source failure
         P->>F: Read the snapshot again
         F-->>P: current
@@ -104,6 +106,7 @@ sequenceDiagram
 ## Notes
 
 - On `main` (d690a20) a GitHub repository connects through a grant of its own (purpose `repository`) and the App's installation, and its lists change only when the owner selects **Sync**; Azure DevOps connects only in the legacy identity mode. Everything else drawn is planned. The unavailable-report recovery path is built by [the issue #39 ADR](../../plans/issue-39/adr.md): it reuses the durable `repository_sync` queue, not a second provider reader.
+- For work items, a successful Sync indexes each row in exactly one view: open, closed, or archived. The binary lifecycle state is unchanged; closed `not_planned` items are archived, while missing reasons remain closed. A later Sync recomputes the view ([issue #85 ADR](../../plans/issue-85/adr.md), proposed).
 - Grants: [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) makes the owner grant from sign-in serve connections, so connecting on GitHub needs no device flow; one runs here only when that grant needs renewal, and the owner renews it in Settings › Account › GitHub access with **Sign in again**. With `main`'s separate grants it runs on the first connection. Azure DevOps uses one organization grant per organization ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md), proposed).
 - The routes are the [connectors design](../../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md)'s: `POST /api/authorization/flows` with `connect`, its `complete`, and `GET /api/azure-devops/organizations/{organization}/repositories`. The first sync is `main`'s durable Sync job.
 - Polls run every 5 minutes with jitter, one in flight per connection, within one rate budget per host and account (an Azure DevOps organization has its own), and at once after the factory writes to the connection. Every successful read records access as verified; after 15 minutes without one, lists read as `ACCESS_UNVERIFIED` (`main`'s rule).

@@ -11,6 +11,11 @@ function listFailure(error: unknown): never {
   throw error;
 }
 
+function issueCloseReason(value: unknown): IssueRow['closeReason'] {
+  if (value === undefined || value === null || value === 'completed' || value === 'not_planned' || value === 'reopened') return value;
+  throw invalid();
+}
+
 export function createGitHubProvider(connection: RepositoryAccess, token: string, fetcher: typeof fetch): RepositoryProvider {
   const { target } = connection;
   const origin = target.host === 'github.com' ? 'https://api.github.com' : `https://api.${target.host}`;
@@ -27,7 +32,9 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
     const key = id(data['number']);
     const state = data['state'];
     if (state !== 'open' && state !== 'closed') throw invalid();
-    return { key, state, title: text(data['title']), url: `${site}/issues/${key}`, author: person(data['user']),
+    const closeReason = issueCloseReason(data['state_reason']);
+    return { key, state, ...(closeReason !== undefined && { closeReason }),
+      title: text(data['title']), url: `${site}/issues/${key}`, author: person(data['user']),
       createdAt: text(data['created_at']), assignees: list(data['assignees']).map(account),
       revision: text(data['updated_at']), taskId: null, linkedPr: null, launch: disabled };
   }

@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
+import type { ApiDto } from '../../shared/api/schemas.js';
 import { shellContext } from '../shell/context.js';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
@@ -138,18 +139,27 @@ it('single-flights stalled runs-overview reads across pull-request polls', async
   }
 });
 
-it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
+it('automatically syncs an unavailable repository once and displays recovered issues', async () => {
   let snapshotReads = 0;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  let syncRequests = 0;
+  let operationRead = false;
+  const operation = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      syncRequests += 1;
+      return Response.json({ operationId: 'op-recover' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-recover') {
+      operationRead = true;
+      return operation.promise;
+    }
     if (url.includes('/issues?')) {
       snapshotReads += 1;
-      if (snapshotReads === 1) {
-        return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
-      }
-      if (snapshotReads === 2) {
-        return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
-      }
+      if (snapshotReads === 1) return Response.json({
+        freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
+      });
       return Response.json({
         freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
       });
@@ -157,11 +167,244 @@ it('shows automatic Sync progress and re-reads until the repository becomes curr
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
-  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(1), { timeout: 6_000 });
-  await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
-  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(2), { timeout: 6_000 });
+  await vi.waitFor(() => expect(operationRead).toBe(true));
+  await expect.element(page.getByText('Syncing contoso/catalog-api to reload issues…')).toBeVisible();
+  expect(syncRequests).toBe(1);
+  expect(target.querySelector('[role="alert"]')).toBeNull();
+  operation.resolve(Response.json({
+    id: 'op-recover', kind: 'sync_connection', state: 'completed', problemCode: null,
+  }));
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  expect(syncRequests).toBe(1);
+  expect(target.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('shows one safe start-failure reason and does not retry automatic Sync', { timeout: 10_000 }, async () => {
+  let syncRequests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      syncRequests += 1;
+      return Response.json({ code: 'SYNC_REJECTED' }, { status: 503 });
+    }
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  await expect.element(page.getByText(/Automatic Sync could not be started\. Use Sync to try again\./)).toBeVisible();
+  expect(syncRequests).toBe(1);
+  await new Promise((resolve) => setTimeout(resolve, 4_200));
+  expect(syncRequests).toBe(1);
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+});
+
+it('shows one terminal operation error and exhausts retry for the failure episode', { timeout: 12_000 }, async () => {
+  let syncRequests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      syncRequests += 1;
+      return Response.json({ operationId: 'op-partial' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-partial') return Response.json({
+      id: 'op-partial', kind: 'sync_connection', state: 'partial', problemCode: 'PROVIDER_ERROR',
+    });
+    if (url.includes('/issues?')) {
+      return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  await expect.element(page.getByText(/Automatic Sync did not complete successfully\. Use Sync to try again\./)).toBeVisible();
+  expect(syncRequests).toBe(1);
+  await new Promise((resolve) => setTimeout(resolve, 4_200));
+  expect(syncRequests).toBe(1);
+  expect(target.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+});
+
+it('does not render rows from the previous issue-state episode after its replacement load fails', async () => {
+  let issueState = 'open';
+  let openReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) {
+      const requestedState = /state=closed/.test(url) ? 'closed' : 'open';
+      issueState = requestedState;
+      if (requestedState === 'closed') return Response.json({ code: 'SNAPSHOT_UNAVAILABLE' }, { status: 503 });
+      openReads += 1;
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await vi.waitFor(() => expect(issueState).toBe('closed'));
+  await expect.element(page.getByText('Add cursor pagination')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  expect(openReads).toBe(1);
+});
+
+it('does not post Sync while a repository reports an existing background Sync', async () => {
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeDisabled();
+  expect(fetcher.mock.calls.some(([url, init]) =>
+    String(url).endsWith('/sync') && (init as RequestInit | undefined)?.method === 'POST')).toBe(false);
+});
+
+it('manual Sync targets only repositories that are not already syncing', async () => {
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' };
+  let c2Reads = 0;
+  const synced: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') {
+      synced.push(url);
+      return Response.json({ operationId: 'op-c2' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-c2') return Response.json({
+      id: 'op-c2', kind: 'sync_connection', state: 'completed', problemCode: null,
+    });
+    if (url.includes('/c1/issues?')) return Response.json({
+      freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null,
+    });
+    if (url.includes('/c2/issues?')) {
+      c2Reads += 1;
+      return c2Reads === 1
+        ? Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null })
+        : Response.json({
+          freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+          items: [{ ...sampleIssue, key: '84', title: 'Web portal issue' }], nextCursor: null,
+        });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/contoso\/web-portal has not synced yet/)).toBeVisible();
+  await page.getByRole('button', { name: 'Sync now', exact: true }).click();
+  await expect.element(page.getByText('Web portal issue')).toBeVisible();
+  expect(synced).toEqual(['/api/connections/c2/sync']);
+});
+
+it('shares the manual Sync in-flight guard and keeps manual re-entry usable', async () => {
+  let snapshotReads = 0;
+  let syncRequests = 0;
+  const operation = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      syncRequests += 1;
+      return Response.json({ operationId: 'op-manual' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-manual') return operation.promise;
+    if (url.includes('/issues?')) {
+      snapshotReads += 1;
+      return snapshotReads === 1
+        ? Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null })
+        : Response.json({
+          freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+        });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  const syncNow = page.getByRole('button', { name: 'Sync now', exact: true });
+  await syncNow.click();
+  await expect.element(page.getByRole('button', { name: 'Syncing…', exact: true })).toBeDisabled();
+  await syncNow.click({ force: true }).catch(() => {});
+  expect(syncRequests).toBe(1);
+  operation.resolve(Response.json({
+    id: 'op-manual', kind: 'sync_connection', state: 'completed', problemCode: null,
+  }));
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  expect(syncRequests).toBe(1);
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+});
+
+it('does not let a superseded scope recovery consume the next scope attempt', async () => {
+  let updateScope = () => {};
+  const subscribe = createSubscriber((update) => { updateScope = update; });
+  let scope: string | null = 'r1';
+  const context = shellContext({});
+  const shell = [...context.values()][0] as object;
+  Object.defineProperty(shell, 'scope', { get() { subscribe(); return scope; } });
+  const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' };
+  const oldOperation = Promise.withResolvers<Response>();
+  let oldOperationSettled = false;
+  let c1Syncs = 0;
+  let c2Syncs = 0;
+  let c2Reloaded = false;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/connections/c1/sync' && init?.method === 'POST') {
+      c1Syncs += 1;
+      return Response.json({ operationId: 'op-old' }, { status: 202 });
+    }
+    if (url === '/api/connections/c2/sync' && init?.method === 'POST') {
+      c2Syncs += 1;
+      return Response.json({ operationId: 'op-new' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-old') return oldOperation.promise;
+    if (url === '/api/operations/op-new') return Response.json({
+      id: 'op-new', kind: 'sync_connection', state: 'failed', problemCode: 'PROVIDER_ERROR',
+    });
+    if (url.includes('/c1/issues?')) return oldOperationSettled
+      ? Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [{ ...sampleIssue, key: '83', title: 'Old scope issue' }], nextCursor: null,
+      })
+      : Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    if (url.includes('/c2/issues?')) {
+      if (c2Syncs === 0) return Response.json({
+        freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
+      });
+      c2Reloaded = true;
+      return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await vi.waitFor(() => expect(c1Syncs).toBe(1));
+  scope = null;
+  updateScope();
+  await vi.waitFor(() => expect(c2Syncs).toBe(1));
+  await vi.waitFor(() => expect(c2Reloaded).toBe(true));
+  expect(c1Syncs).toBe(1);
+  expect(c2Syncs).toBe(1);
+  oldOperationSettled = true;
+  oldOperation.resolve(Response.json({
+    id: 'op-old', kind: 'sync_connection', state: 'partial', problemCode: 'PROVIDER_ERROR',
+  }));
+  await expect.element(page.getByText('Old scope issue')).toBeVisible();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/web-portal.');
+  await expect.element(page.getByText(
+    'contoso/web-portal: Automatic Sync did not complete successfully. Use Sync to try again.',
+  )).toBeVisible();
+  await expect.element(page.getByText(
+    'contoso/catalog-api: Automatic Sync did not complete successfully. Use Sync to try again.',
+  )).toBeVisible();
+  expect(c2Reloaded).toBe(true);
 });
 
 it('keeps aggregate freshness at syncing while another repository has cached rows', async () => {
@@ -198,6 +441,264 @@ const runOptions = {
   limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2 },
 };
 
+it('selects issue views by keyboard and displays archived rows without run launch', async () => {
+  const requests: string[] = [];
+  const openIssue = { ...sampleIssue, title: 'Open issue', run: null, launch: { available: true } };
+  const archivedIssue = { ...openIssue, key: '43', title: 'Archived issue', state: 'closed', closeReason: 'not_planned' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    requests.push(url);
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/issues/42') || url.endsWith('/issues/43')) return Response.json({
+      issue: url.endsWith('/42') ? openIssue : archivedIssue,
+      description: { format: 'text', content: 'Issue details' }, fields: [], related: [],
+      comments: { items: [], nextCursor: null },
+    });
+    if (url.includes('/issues?state=')) {
+      const state = new URL(url, location.origin).searchParams.get('state');
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: state === 'open' ? [openIssue] : state === 'archived' ? [archivedIssue] : [], nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Open issue')).toBeVisible();
+  const group = page.getByRole('group', { name: 'Issue state' });
+  const open = group.getByRole('button', { name: 'Open', exact: true });
+  const closed = group.getByRole('button', { name: 'Closed', exact: true });
+  const archived = group.getByRole('button', { name: 'Archived', exact: true });
+  await expect.element(open).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(closed).toHaveAttribute('aria-pressed', 'false');
+  await expect.element(archived).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Open issue' }).click();
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeVisible();
+
+  (target.querySelector('button[aria-pressed="true"]') as HTMLButtonElement).focus();
+  await userEvent.tab();
+  await expect.element(closed).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByText('No closed issues match')).toBeVisible();
+  await expect.element(closed).toHaveAttribute('aria-pressed', 'true');
+  await userEvent.tab();
+  await expect.element(archived).toHaveFocus();
+  await userEvent.keyboard(' ');
+  await expect.element(page.getByText('Archived issue')).toBeVisible();
+  await expect.element(archived).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(closed).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Archived issue' }).click();
+  await expect.element(page.getByText('Issue details')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
+  await page.getByLabelText('Search issues').fill('missing');
+  await expect.element(page.getByText('No archived issues match')).toBeVisible();
+  await page.getByLabelText('Search issues').fill('');
+  await expect.element(page.getByText('Archived issue')).toBeVisible();
+  await open.click();
+  await expect.element(page.getByText('Open issue')).toBeVisible();
+  expect(requests.filter((url) => url.includes('/issues?state='))).toEqual([
+    '/api/connections/c1/issues?state=open', '/api/connections/c1/issues?state=closed',
+    '/api/connections/c1/issues?state=archived', '/api/connections/c1/issues?state=open',
+  ]);
+});
+
+it('uses archived loading, empty, error, Sync and pagination paths', async () => {
+  const requests: string[] = [];
+  let releaseConnections: (() => void) | undefined;
+  const waitForConnections = new Promise<void>((resolve) => { releaseConnections = resolve; });
+  let archivedResult: 'empty' | 'error' | 'pages' = 'empty';
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    requests.push(url);
+    if (url === '/api/connections') {
+      await waitForConnections;
+      return Response.json({ items: connections });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') return Response.json({}, { status: 202 });
+    if (url.includes('/issues?state=archived')) {
+      if (archivedResult === 'error') return new Response(null, { status: 503 });
+      const cursor = new URL(url, location.origin).searchParams.get('cursor');
+      const n = cursor ? Number(cursor) : 1;
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: archivedResult === 'empty' ? [] : [{ ...sampleIssue, state: 'closed', run: null, key: String(n), title: `Archived page ${n}` }],
+        nextCursor: archivedResult === 'pages' && n < 11 ? String(n + 1) : null,
+      });
+    }
+    return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Loading issues…')).toBeVisible();
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Loading issues…')).toBeVisible();
+  releaseConnections!();
+  await expect.element(page.getByText('No archived issues found in the synced snapshots.')).toBeVisible();
+  archivedResult = 'error';
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
+  archivedResult = 'pages';
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(page.getByText('Archived page 1')).toBeVisible();
+  await expect.element(page.getByText(/Showing partial results/)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Archived page 11')).toBeVisible();
+  expect(requests).toContain('/api/connections/c1/issues?state=archived&cursor=11');
+});
+
+it('does not show the previous view while an archived read is pending or fails', async () => {
+  const openIssue = { ...sampleIssue, title: 'Launchable open issue', run: null, launch: { available: true } };
+  let connectionReads = 0;
+  let failRead: ((response: Response) => void) | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') {
+      connectionReads += 1;
+      if (connectionReads === 2) return new Promise<Response>((resolve) => { failRead = resolve; });
+      return Response.json({ items: connections });
+    }
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.includes('/issues/42')) return Response.json({
+      issue: openIssue, description: { format: 'text', content: 'Open details' },
+      fields: [], related: [], comments: { items: [], nextCursor: null },
+    });
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: url.includes('state=open') ? [openIssue] : [], nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Launchable open issue' }).click();
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Loading issues…')).toBeVisible();
+  await expect.element(page.getByText('Launchable open issue')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(failRead).toBeDefined());
+  failRead!(new Response(null, { status: 503 }));
+  await expect.element(page.getByText('Issues are unavailable')).toBeVisible();
+  await expect.element(page.getByText('Launchable open issue')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByText('No archived issues found in the synced snapshots.')).toBeVisible();
+});
+
+it('ignores a previous view’s delayed pagination after switching to Archived', async () => {
+  let releasePage: ((response: Response) => void) | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?state=archived')) return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: [{ ...sampleIssue, key: '99', title: 'Archived result', state: 'closed', run: null }], nextCursor: null,
+    });
+    if (url.includes('/issues?state=open')) {
+      const cursor = new URL(url, location.origin).searchParams.get('cursor');
+      const n = cursor ? Number(cursor) : 1;
+      if (n === 11) return new Promise<Response>((resolve) => { releasePage = resolve; });
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [{ ...sampleIssue, key: String(n), title: `Open page ${n}` }], nextCursor: String(n + 1),
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText(/Showing partial results/)).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await vi.waitFor(() => expect(releasePage).toBeDefined());
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Archived result')).toBeVisible();
+  releasePage!(Response.json({
+    freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+    items: [{ ...sampleIssue, key: '11', title: 'Late open page' }], nextCursor: null,
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await expect.element(page.getByText('Archived result')).toBeVisible();
+  await expect.element(page.getByText('Late open page')).not.toBeInTheDocument();
+  await expect.element(page.getByText('Open page 1')).not.toBeInTheDocument();
+});
+
+it('reloads Open after creating a work item from Archived', async () => {
+  const requestedViews: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
+      issue: { ...sampleIssue, key: '98', title: 'New work item', run: null, launch: { available: true } },
+      description: { format: 'markdown', content: '' },
+    }, { status: 201 });
+    if (url.includes('/issues?state=')) {
+      const state = new URL(url, location.origin).searchParams.get('state')!;
+      requestedViews.push(state);
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: state === 'archived' ? [{ ...sampleIssue, title: 'Archived work item', state: 'closed', run: null }] : [],
+        nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Archived work item')).toBeVisible();
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('New work item');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'New work item', exact: true })).toBeVisible();
+  await expect.element(page.getByText('Archived work item')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Open', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  expect(requestedViews).toEqual(['open', 'archived', 'open']);
+});
+
+it('preserves creation and run recovery when the Open reload fails', async () => {
+  let created = false;
+  let createCount = 0;
+  const starts: { startRequestId: string; workItemKey: string }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') {
+      return created ? new Response(null, { status: 503 }) : Response.json({ items: connections });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      created = true;
+      createCount += 1;
+      return Response.json({
+        issue: { ...sampleIssue, key: '98', title: 'Created from archive', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: '' },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return starts.length === 1 ? new Response(null, { status: 503 })
+        : Response.json({ runId: 'run-98', state: 'planning' }, { status: 202 });
+    }
+    if (url.includes('/issues?state=')) return Response.json({
+      freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+      items: url.includes('state=archived')
+        ? [{ ...sampleIssue, title: 'Archived work item', state: 'closed', run: null }]
+        : [], nextCursor: null,
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect.element(page.getByText('Archived work item')).toBeVisible();
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Created from archive');
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await expect.element(page.getByText('Issues are unavailable')).toBeVisible();
+  await expect.element(page.getByText(/Created work item #98 in contoso\/catalog-api/)).toBeVisible();
+  await expect.element(page.getByText('Work item #98 was created, but its run could not be started. The work item will not be created again.')).toBeVisible();
+  await expect.element(page.getByText('Archived work item')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await expect.element(page.getByText(/Created work item #98 in contoso\/catalog-api and started a run/)).toBeVisible();
+  expect(createCount).toBe(1);
+  expect(starts).toHaveLength(2);
+  expect(starts[0]!.workItemKey).toBe('98');
+  expect(starts[1]!.startRequestId).toBe(starts[0]!.startRequestId);
+});
+
 it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
   const synced: string[] = [];
   const createdPayloads: unknown[] = [];
@@ -213,8 +714,10 @@ it('aggregates issues across repositories, expands details in place, creates wor
     if (url.endsWith('/issues') && init?.method === 'POST') {
       if (failCreate) { failCreate = false; return new Response(null, { status: 403 }); }
       createdPayloads.push(JSON.parse(String(init.body)));
+      const payload = JSON.parse(String(init.body));
       return Response.json({
         issue: { ...sampleIssue, key: String(98 + createdPayloads.length), title: 'New feature request', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: payload.body ?? '' },
       }, { status: 201 });
     }
     if (url.includes('/issues/42')) {
@@ -449,6 +952,7 @@ it('publishes a frontend work item without requiring Before and after fields in 
       sentPayload = JSON.parse(String(init.body)) as Record<string, unknown>;
       return Response.json({
         issue: { ...sampleIssue, key: '92', title: 'Add a settings panel', labels: ['ui'] },
+        description: { format: 'markdown', content: '## Summary\nAdd a panel.' },
       }, { status: 201 });
     }
     return new Response(null, { status: 404 });
@@ -481,6 +985,7 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
       }
       return Response.json({
         issue: { ...sampleIssue, key: '88', title: 'Add health metrics', labels: ['telemetry'] },
+        description: { format: 'markdown', content: 'Track p95 latency' },
       }, { status: 201 });
     }
     return new Response(null, { status: 404 });
@@ -505,6 +1010,76 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
   await expect.element(page.getByRole('heading', { name: '✨ Create work item' })).not.toBeInTheDocument();
 });
 
+it('renders each newly created issue description immediately and keeps it through refresh', async () => {
+  let nextKey = 90;
+  const created = new Map<string, { issue: ApiDto<'issue'>['issue']; description: string }>();
+  const detailReads: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') return Response.json({ operationId: 'op-1' }, { status: 202 });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      const payload = JSON.parse(String(init.body));
+      const key = String(++nextKey);
+      const issue: ApiDto<'issue'>['issue'] = {
+        ...sampleIssue, key, title: payload.title, run: null,
+        launch: { available: true },
+      };
+      const description = payload.body ?? '';
+      created.set(key, { issue, description });
+      return Response.json({
+        issue,
+        description: { format: 'markdown', content: description },
+      }, { status: 201 });
+    }
+    const detail = String(url).match(/\/issues\/(\d+)$/);
+    if (detail) {
+      detailReads.push(detail[1]!);
+      const item = created.get(detail[1]!);
+      if (!item) return new Response(null, { status: 404 });
+      return Response.json({
+        issue: item.issue,
+        description: { format: 'markdown', content: item.description },
+        fields: [], related: [], comments: { items: [], nextCursor: null },
+      });
+    }
+    if (url.includes('/issues?state=')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: '✨ New work item' })).toBeVisible();
+
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('First created issue');
+  await page.getByLabelText('Description (Markdown)').fill('## First\n\nFirst **paragraph**.');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('heading', { name: 'First' })).toBeVisible();
+  await expect.element(page.getByText('paragraph', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Second created issue');
+  await page.getByLabelText('Description (Markdown)').fill('Second **details**.');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByText('details', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'First created issue' }).click();
+  await expect.element(page.getByText('paragraph', { exact: true })).toBeVisible();
+  await vi.waitFor(() => expect(detailReads).toContain('91'));
+
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('No description issue');
+  await page.getByLabelText('Description (Markdown)').fill('   ');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByText('No description provided.')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: 'Second created issue' }).click();
+  await expect.element(page.getByText('details', { exact: true })).toBeVisible();
+  await vi.waitFor(() => expect(detailReads).toContain('92'));
+});
+
 it('creates and starts a run with defaults while disabling every create action', async () => {
   let issueRequests = 0;
   const starts: unknown[] = [];
@@ -520,6 +1095,7 @@ it('creates and starts a run with defaults while disabling every create action',
       await issueGate;
       return Response.json({
         issue: { ...sampleIssue, key: '90', title: 'Create and start', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
     if (url.endsWith('/runs') && init?.method === 'POST') {
@@ -564,6 +1140,7 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
       issueRequests++;
       return Response.json({
         issue: { ...sampleIssue, key: '91', title: 'Custom start', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
     if (url.endsWith('/runs') && init?.method === 'POST') {
@@ -616,6 +1193,7 @@ it('does not start after creation failure and retries only the run start after i
       if (createAttempts === 1) return new Response(null, { status: 403 });
       return Response.json({
         issue: { ...sampleIssue, key: '92', title: 'Retry start', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
     if (url.endsWith('/runs') && init?.method === 'POST') {
@@ -662,6 +1240,7 @@ it('keeps an unconfirmed start receipt retryable without changing its request', 
     if (url.includes('/run-options')) return Response.json(runOptions);
     if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
       issue: { ...sampleIssue, key: '93', title: 'Retry receipt', run: null, launch: { available: true } },
+      description: { format: 'markdown', content: '' },
     }, { status: 201 });
     if (url.endsWith('/runs') && init?.method === 'POST') {
       starts.push(JSON.parse(String(init.body)));
@@ -1517,6 +2096,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
       const n = ++createdCount;
       return Response.json({
         issue: { ...openLaunchIssue, key: String(500 + n), title: `Created ${n}` },
+        description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
     return new Response(null, { status: 404 });
@@ -1582,7 +2162,10 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/sync') && init?.method === 'POST') return pendingSync.promise;
     if (url.endsWith('/issues') && init?.method === 'POST') {
-      return Response.json({ issue: { ...openLaunchIssue, key: '599', title: 'Guarded run' } }, { status: 201 });
+      return Response.json({
+        issue: { ...openLaunchIssue, key: '599', title: 'Guarded run' },
+        description: { format: 'markdown', content: '' },
+      }, { status: 201 });
     }
     if (url.endsWith('/run-options')) return Response.json(runOptions);
     if (url.endsWith('/runs') && init?.method === 'POST') {

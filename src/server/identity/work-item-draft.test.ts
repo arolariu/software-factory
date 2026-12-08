@@ -231,6 +231,15 @@ it('runs an offline tool-less Copilot session with one correction retry and disc
   });
 
   // Throws COPILOT_REAUTH_REQUIRED when auth status is invalid
+  const prompt = buildDraftPrompt({
+    ...baseContext,
+    visualEvidenceEnabled: false,
+    input: { mode: 'generate', prompt: 'Add a dark mode switch to the UI', labels: ['frontend'] },
+  });
+  expect(prompt).not.toContain('## Before and after');
+  expect(prompt).not.toContain('BEFORE_SCREENSHOT_URL');
+  expect(prompt).not.toContain('AFTER_SCREENSHOT_URL');
+
   const unauthed: OfflineDraftClient = { ...client, getAuthStatus: async () => ({ isAuthenticated: false }) };
   await expect(draftWorkItemWithClient(unauthed, baseContext)).rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
 });

@@ -260,6 +260,34 @@ it('coalesces explicit Sync, reads indexed cached pages without a provider, and 
   expect(() => api.issues(requester, 'conn', { state: 'open', cursor })).toThrow('SNAPSHOT_CHANGED');
 });
 
+it('indexes each issue into one derived view and moves it on subsequent Sync', async () => {
+  const api = service();
+  const archived = { ...row('1'), state: 'closed' as const, closeReason: 'not_planned' as const };
+  const legacy = { ...row('2'), state: 'closed' as const };
+  const completed = { ...row('3'), state: 'closed' as const, closeReason: 'completed' as const };
+  issues.mockResolvedValueOnce([archived, legacy, completed]);
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+
+  expect(api.issues(requester, 'conn', { state: 'archived' }).items).toEqual([archived]);
+  expect(api.issues(requester, 'conn', { state: 'closed' }).items).toEqual([legacy, completed]);
+  expect(api.issues(requester, 'conn', { state: 'open' }).items).toEqual([]);
+
+  const reopened = { ...archived, state: 'open' as const, closeReason: 'reopened' as const };
+  issues.mockResolvedValueOnce([reopened, legacy, completed]);
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  expect(api.issues(requester, 'conn', { state: 'open' }).items).toEqual([reopened]);
+  expect(api.issues(requester, 'conn', { state: 'archived' }).items).toEqual([]);
+
+  const reclassified = { ...archived, closeReason: 'completed' as const };
+  issues.mockResolvedValueOnce([reclassified, legacy, completed]);
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  expect(api.issues(requester, 'conn', { state: 'closed' }).items).toEqual([reclassified, legacy, completed]);
+  expect(api.issues(requester, 'conn', { state: 'archived' }).items).toEqual([]);
+});
+
 it('retains the last complete source on a partial fetch but hides it after a confirmed denial', async () => {
   const api = service();
   api.sync(requester, 'conn');

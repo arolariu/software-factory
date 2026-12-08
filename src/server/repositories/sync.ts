@@ -5,7 +5,7 @@ import { ApiSchemas, type ApiDto, type OperationView } from '../../shared/api/sc
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createCursorCodec } from './cursors.js';
-import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
+import { classifyIssueView, type IssueRow, type PullRequestRow, type RepositoryAccess, type RepositoryProvider } from './provider.js';
 
 interface Access {
   resolve(id: string, requester: Requester): RepositoryAccess | undefined;
@@ -174,8 +174,13 @@ export function createRepositoryService({
     const factoryKeys = kind === 'pull_requests' ? new Set(db.prepare<[string, string], { key: string }>(
       `SELECT draft_pr_key AS key FROM tasks WHERE requester_id=? AND connection_id=? AND draft_pr_key IS NOT NULL`,
     ).all(requester.id, connection.id).map(({ key }) => key)) : new Set<string>();
-    rows.forEach((row, index) => insert.run(connection.id, kind, row.state === 'merged' ? 'closed' : row.state, index,
-      JSON.stringify(factoryKeys.has(row.key) ? { ...row, origin: 'factory' } : row)));
+    rows.forEach((row, index) => {
+      const viewState = kind === 'work_items'
+        ? classifyIssueView(row as IssueRow)
+        : row.state === 'merged' ? 'closed' : row.state;
+      insert.run(connection.id, kind, viewState, index,
+        JSON.stringify(factoryKeys.has(row.key) ? { ...row, origin: 'factory' } : row));
+    });
   }
 
   function failSource(original: RepositoryAccess, kind: Source): SourceResults[number] {

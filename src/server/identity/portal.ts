@@ -250,11 +250,13 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
     const rawTitle = input.title.trim();
     const neutralizedBody = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
-    const withBonus = appendVisualEvidenceBonus({ title: rawTitle, body: neutralizedBody, labels: input.labels ?? [] });
+    const withBonus = runs?.settings().visualEvidenceEnabled === true
+      ? appendVisualEvidenceBonus({ title: rawTitle, body: neutralizedBody, labels: input.labels ?? [] })
+      : neutralizedBody;
     const title = neutralizeGitHubText(rawTitle);
     const body = withBonus !== undefined ? neutralizeGitHubText(withBonus) : undefined;
     const { data: raw } = await rest.request<{
-      number?: number; title?: string; html_url?: string; created_at?: string; updated_at?: string;
+      number?: number; title?: string; body?: string | null; html_url?: string; created_at?: string; updated_at?: string;
       user?: { id?: number | string; login?: string } | null;
       assignees?: { id?: number | string; login?: string }[];
     }>('POST', `/repos/${owner}/${repo}/issues`, {
@@ -287,7 +289,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     });
     // Kick off a background sync so the local snapshot picks up the newly created work item immediately.
     void Promise.resolve().then(() => repositories.sync(requester, connectionId)).catch(() => {});
-    return { issue };
+    const description = raw.body === undefined ? body ?? '' : raw.body ?? '';
+    return { issue, description: { format: 'markdown', content: description } };
   }
   async function draftIssue(requester: Requester, connectionId: string, input: ApiDto<'draftIssue'>,
     signal?: AbortSignal): Promise<ApiDto<'draftedIssue'>> {
@@ -348,7 +351,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     }
     signal?.throwIfAborted();
     const repoName = `${connection.target.scope}/${connection.target.name}`;
-    return workItemDrafter(requester, { repoName, recentIssues, availableLabels, repositoryDocuments, input }, signal);
+    return workItemDrafter(requester, {
+      repoName, recentIssues, availableLabels, repositoryDocuments,
+      visualEvidenceEnabled: runs?.settings().visualEvidenceEnabled === true,
+      input,
+    }, signal);
   }
   const portal = {
     publicOrigin: setup.origin,

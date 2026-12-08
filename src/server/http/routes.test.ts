@@ -145,6 +145,7 @@ it('registers authenticated browser reads and strictly validates paging', async 
   const app = await server(f);
   for (const url of [
     '/api/me', '/api/copilot/accounts', '/api/connections', '/api/connections/c/issues?state=open',
+    '/api/connections/c/issues?state=closed', '/api/connections/c/issues?state=archived',
     '/api/connections/c/pull-requests?state=active',
     '/api/connections/c/tasks?state=active', '/api/unlinked-sessions', '/api/tasks/t/activity', '/api/statistics',
     '/api/connections/c/issues/42', '/api/connections/c/task-options?copilotAccountId=explicit-one', '/api/operations/remove-one',
@@ -158,7 +159,9 @@ it('registers authenticated browser reads and strictly validates paging', async 
     expect(bad.statusCode).toBe(400);
     expect(bad.json().code).toBe('INVALID_REQUEST');
   }
-  expect(f.repositories.issues).toHaveBeenCalledTimes(1);
+  expect(f.repositories.issues).toHaveBeenCalledTimes(3);
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(2, requester, 'c', { state: 'closed' });
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(3, requester, 'c', { state: 'archived' });
 });
 
 it('does not expose the retired repository pull-request checks endpoint', async () => {
@@ -664,6 +667,7 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
       revision: '2026-12-03T10:00:00.000Z', taskId: null, linkedPr: null,
       launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     },
+    description: { format: 'markdown' as const, content: 'Details' },
   };
   const createIssue = vi.fn(() => created);
   const app = await server({ ...f, repositories: { ...f.repositories, createIssue } });
