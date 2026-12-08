@@ -284,7 +284,7 @@ Tag releases use [`.github/workflows/desktop-release.yml`](.github/workflows/des
 - Windows: base64 PFX/password and the pinned certificate thumbprint in `DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT`;
 - macOS: base64 Developer ID P12/password, signing identity, the pinned Team ID in `DESKTOP_RELEASE_APPLE_TEAM_ID`, and App Store Connect notary API key/key ID/issuer.
 
-The workflow signs or notarizes first, runs native smoke against those exact bytes, runs installed-app E2E on its corresponding instrumented package, verifies provenance, and attaches only the validated packages, hashes, signature, and smoke evidence to a draft release. Missing signing credentials or failed evidence blocks publication.
+The workflow signs or notarizes first, runs native smoke against those exact bytes, runs installed-app E2E on its corresponding instrumented package, verifies provenance, and attaches only the validated packages, hashes, signatures, smoke evidence, E2E journey evidence, and process-exit proof to a draft release. Missing signing credentials or failed evidence blocks publication.
 
 ## Verify the Linux image
 

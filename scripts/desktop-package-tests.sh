@@ -120,6 +120,7 @@ grep -Fq 'DESKTOP_RELEASE_APPLE_TEAM_ID' scripts/verify-desktop-release.sh ||
 node --input-type=module - "$scratch/release-evidence" <<'NODE'
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 const root = process.argv[2];
@@ -154,6 +155,13 @@ for (const [index, [target, extension, method]] of targets.entries()) {
       sha256: '0'.repeat(64),
       bytes: 0,
     },
+    runtime: target === 'x86_64-pc-windows-msvc'
+      ? {
+        msiProductCode: '{11111111-1111-5111-8111-111111111111}',
+        msiPackageCode: '{22222222-2222-5222-8222-222222222222}',
+        msiUpgradeCode: '{33333333-3333-5333-8333-333333333333}',
+      }
+      : {},
   }, null, 2)}\n`);
   if (method === 'gpg') {
     writeFileSync(`${packagePath}.asc`, 'signature');
@@ -190,39 +198,133 @@ for (const [index, [target, extension, method]] of targets.entries()) {
   if (release.target !== target || release.method !== method || release.verified !== true) {
     throw new Error('release signature evidence is incomplete');
   }
-  const requiredCases = [
-    'clean_install',
-    'exact_package_digest',
-    'exact_installed_resources',
-    'first_launch',
-    'native_webview_fastify_portal',
-    'ordinary_browser_rejection',
-    'direct_sidecar_rejection',
-    'process_hierarchy',
-    'second_launch_rejection',
-    'normal_close',
-    'forced_native_exit',
-    'unexpected_sidecar_exit',
-    'cleanup',
-    'restart_persistence',
-    'missing_key_fail_closed',
-    'upgrade',
-    'uninstall',
+  const cases = {
+    clean_install: { status: 'pass' },
+    exact_package_digest: {
+      status: 'pass',
+      sha256: release.package.sha256,
+    },
+    exact_installed_resources: { status: 'pass' },
+    first_launch: {
+      status: 'pass',
+      appPid: 101,
+      guardianPid: 102,
+      nodePid: 103,
+      proxyPort: 43123,
+      sidecarPort: 43122,
+      webviewProcesses: target === 'x86_64-pc-windows-msvc' ? 1 : 0,
+    },
+    native_webview_fastify_portal: {
+      status: 'pass',
+      domReadyMarker: true,
+      readyOrigin: 'http://127.0.0.1:43123/',
+    },
+    ordinary_browser_rejection: { status: 'pass', httpStatus: 404 },
+    direct_sidecar_rejection: { status: 'pass', httpStatus: 404 },
+    process_hierarchy: {
+      status: 'pass',
+      guardians: 1,
+      nodes: 1,
+      webviews: target === 'x86_64-pc-windows-msvc' ? 1 : 0,
+    },
+    second_launch_rejection: { status: 'pass' },
+    normal_close: { status: 'pass' },
+    forced_native_exit: { status: 'pass' },
+    unexpected_sidecar_exit: { status: 'pass' },
+    cleanup: {
+      status: 'pass',
+      listeners: 0,
+      orphans: 0,
+      activeLocks: 0,
+      postCloseRelaunchAcquired: true,
+    },
+    restart_persistence: { status: 'pass' },
+    missing_key_fail_closed: {
+      status: 'pass',
+      keyRecreated: false,
+      vaultMutated: false,
+    },
+    upgrade: {
+      status: 'not-applicable',
+      applicable: false,
+      priorProductCode: null,
+      priorRemoved: null,
+    },
+    uninstall: {
+      status: 'pass',
+      filesAbsent: true,
+      registrationAbsent: target === 'x86_64-pc-windows-msvc' ? true : null,
+      productCode: target === 'x86_64-pc-windows-msvc'
+        ? '{11111111-1111-5111-8111-111111111111}'
+        : null,
+    },
+  };
+  const windows = target === 'x86_64-pc-windows-msvc';
+  const processRows = [
+    {
+      label: 'current',
+      role: 'app',
+      pid: 101,
+      startIdentity: 'start-101',
+      executable: windows ? 'C:\\Factory\\software-factory.exe' : '/factory/software-factory',
+    },
+    {
+      label: 'current',
+      role: 'guardian',
+      pid: 102,
+      startIdentity: 'start-102',
+      executable: windows
+        ? 'C:\\Factory\\factory-desktop-guardian.exe'
+        : '/factory/factory-desktop-guardian',
+    },
+    {
+      label: 'current',
+      role: 'node',
+      pid: 103,
+      startIdentity: 'start-103',
+      executable: windows ? 'C:\\Factory\\node.exe' : '/factory/bin/node',
+    },
   ];
-  const cases = Object.fromEntries(
-    requiredCases.map((name) => [
-      name,
-      name === 'upgrade'
-        ? { status: 'not-applicable', applicable: false }
-        : { status: 'pass' },
-    ]),
-  );
+  if (windows) {
+    processRows.push({
+      label: 'current',
+      role: 'webview',
+      pid: 104,
+      startIdentity: 'start-104',
+      executable: 'C:\\WebView2\\msedgewebview2.exe',
+    });
+  }
+  const buildEvidencePath = path.join(directory, 'build-evidence.json');
+  const buildEvidenceSha256 = createHash('sha256')
+    .update(readFileSync(buildEvidencePath))
+    .digest('hex');
+  const smokePackage = {
+    name: release.package.name,
+    sha256: release.package.sha256,
+  };
   writeFileSync(path.join(directory, 'desktop-smoke.json'), `${JSON.stringify({
     schemaVersion: 2,
     kind: 'desktop-smoke',
     mode: 'production',
     target,
-    package: release.package,
+    package: smokePackage,
+    priorPackage: null,
+    startedAt: '2026-12-08T10:00:00.000Z',
+    finishedAt: '2026-12-08T10:00:01.000Z',
+    elapsedMs: 1000,
+    provenance: {
+      script: `desktop-smoke-${platforms[index]}.sh`,
+      revision,
+      buildEvidenceSha256,
+      priorBuildEvidenceSha256: null,
+      msi: windows ? {
+        productCode: '{11111111-1111-5111-8111-111111111111}',
+        packageCode: '{22222222-2222-5222-8222-222222222222}',
+        upgradeCode: '{33333333-3333-5333-8333-333333333333}',
+      } : null,
+      priorMsi: null,
+    },
+    processes: processRows,
     cases,
   }, null, 2)}\n`);
   const journeys = [
@@ -254,12 +356,23 @@ for (const [index, [target, extension, method]] of targets.entries()) {
     startedAt: '2026-12-08T10:00:00.000Z',
     finishedAt: '2026-12-08T10:00:01.000Z',
   }, null, 2)}\n`);
+  const e2eBuildEvidencePath = path.join(
+    directory,
+    'desktop-e2e-build-evidence.json',
+  );
+  writeFileSync(e2eBuildEvidencePath, `${JSON.stringify({
+    mode: 'e2e',
+    target,
+    revision,
+    package: release.package,
+  }, null, 2)}\n`);
   const e2eVerify = spawnSync(process.execPath, [
     'scripts/desktop-e2e-evidence.mjs',
     'verify',
     '--target', target,
     '--revision', revision,
     '--evidence', path.join(directory, 'desktop-e2e.json'),
+    '--build-evidence', e2eBuildEvidencePath,
   ]);
   if (e2eVerify.status !== 0) {
     throw new Error(e2eVerify.stderr.toString() || 'E2E evidence was rejected');
@@ -274,6 +387,7 @@ for (const [index, [target, extension, method]] of targets.entries()) {
     '--target', target,
     '--revision', revision,
     '--evidence', e2ePath,
+    '--build-evidence', e2eBuildEvidencePath,
   ]).status === 0) {
     throw new Error('Skipped E2E evidence was accepted');
   }
@@ -285,6 +399,21 @@ for (const [index, [target, extension, method]] of targets.entries()) {
     { recursive: true },
   );
 }
+NODE
+if ! bash scripts/stage-desktop-release-assets.sh \
+  "$scratch/release-evidence/artifacts" \
+  "$scratch/release-evidence/publish-assets" \
+  '1111111111111111111111111111111111111111' \
+  > "$scratch/release-stage.log" 2>&1; then
+  cat "$scratch/release-stage.log" >&2
+  fail 'desktop release asset staging rejected complete signed evidence'
+fi
+node --input-type=module - \
+  "$scratch/release-evidence/artifacts/release-linux/desktop-smoke.json" <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const evidence = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+delete evidence.cases.cleanup;
+writeFileSync(process.argv[2], `${JSON.stringify(evidence, null, 2)}\n`);
 NODE
 if bash scripts/stage-desktop-release-assets.sh \
   "$scratch/release-evidence/artifacts" \

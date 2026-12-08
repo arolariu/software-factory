@@ -38,7 +38,8 @@ stage_platform() {
   node "$repo/scripts/desktop-e2e-evidence.mjs" verify \
     --target "$target" \
     --revision "$revision" \
-    --evidence "$directory/desktop-e2e.json"
+    --evidence "$directory/desktop-e2e.json" \
+    --build-evidence "$directory/desktop-e2e-build-evidence.json"
   evidence_revision=$(
     node --input-type=module - "$directory/build-evidence.json" <<'NODE'
 import { readFileSync } from 'node:fs';
@@ -57,6 +58,7 @@ NODE
     runtime-manifest.json \
     desktop-smoke.json \
     desktop-e2e.json \
+    desktop-e2e-build-evidence.json \
     release-signature.json
   do
     [[ -f $directory/$name ]] || fail "$directory is missing $name"

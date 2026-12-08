@@ -129,7 +129,7 @@ function parseOptions(arguments_) {
 function cli() {
   const [command, ...arguments_] = process.argv.slice(2);
   const options = parseOptions(arguments_);
-  const expectedKeys = ['target', 'revision', 'evidence'];
+  const expectedKeys = ['target', 'revision', 'evidence', 'build-evidence'];
   if (
     command !== 'verify'
     || Object.keys(options).sort().join('\0') !== expectedKeys.sort().join('\0')
@@ -137,10 +137,21 @@ function cli() {
     reject('usage: desktop-e2e-evidence.mjs verify --target <target> --revision <sha> --evidence <file>');
   }
   const evidence = JSON.parse(readFileSync(options.evidence, 'utf8'));
+  const buildEvidence = JSON.parse(readFileSync(options['build-evidence'], 'utf8'));
   validateEvidence(evidence, {
     target: options.target,
     revision: options.revision,
   });
+  if (
+    buildEvidence.mode !== 'e2e'
+    || buildEvidence.target !== evidence.target
+    || buildEvidence.revision !== evidence.revision
+    || buildEvidence.package?.name !== evidence.package.name
+    || buildEvidence.package?.bytes !== evidence.package.bytes
+    || buildEvidence.package?.sha256 !== evidence.package.sha256
+  ) {
+    reject('E2E build evidence does not match the recorded package');
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

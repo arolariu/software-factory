@@ -26,6 +26,7 @@ fn production_capability_has_no_native_permissions() {
 }
 
 #[test]
+#[cfg(feature = "desktop-e2e")]
 fn smoke_profile_selects_only_the_explicit_data_directory_override() {
     let default = std::path::PathBuf::from("default-data");
     let selected = crate::desktop_data_dir(

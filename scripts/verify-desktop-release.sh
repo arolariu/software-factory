@@ -72,6 +72,14 @@ case "$target" in
     [[ $package == *.dmg ]] || fail 'macOS verification expects a DMG'
     [[ -n ${DESKTOP_RELEASE_APPLE_TEAM_ID:-} ]] ||
       fail 'DESKTOP_RELEASE_APPLE_TEAM_ID is not configured'
+    codesign --verify --deep --strict "$package" >/dev/null
+    package_team_id=$(
+      codesign -dv --verbose=4 "$package" 2>&1 |
+        sed -n 's/^TeamIdentifier=//p' |
+        tail -n 1
+    )
+    [[ $package_team_id == "$DESKTOP_RELEASE_APPLE_TEAM_ID" ]] ||
+      fail 'Release DMG Team Identifier is not pinned'
     xcrun stapler validate "$package" >/dev/null
     spctl --assess --type open --context context:primary-signature \
       "$package" >/dev/null

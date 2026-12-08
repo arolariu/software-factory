@@ -9,7 +9,7 @@ import {
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { dirname, normalize, resolve } from 'node:path';
+import { basename, dirname, normalize, resolve } from 'node:path';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const taskParent = resolve(repo, '.desktop-e2e-tasks');
@@ -181,7 +181,10 @@ try {
       journeys: journeyResults.map(({ name }) => ({ name, status: 'pass' })),
       processExit: {
         status: 'pass',
-        processes: exitedProcesses,
+        processes: exitedProcesses.map((identity) => ({
+          ...identity,
+          executable: basename(identity.executable),
+        })),
       },
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),

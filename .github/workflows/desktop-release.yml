@@ -189,6 +189,9 @@ jobs:
           printf 'FACTORY_DESKTOP_E2E_EVIDENCE=%s\n' \
             "$RUNNER_TEMP/desktop-release/desktop-e2e.json" \
             >> "$GITHUB_ENV"
+          cp \
+            "$RUNNER_TEMP/desktop-e2e/build-evidence.json" \
+            "$RUNNER_TEMP/desktop-release/desktop-e2e-build-evidence.json"
       - name: Download prior verified package
         id: prior
         env:

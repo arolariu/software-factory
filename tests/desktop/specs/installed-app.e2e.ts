@@ -236,6 +236,38 @@ describe('installed Software Factory desktop package', () => {
     });
     assert.equal(result.status, 404);
     assert.match(result.contentType ?? '', /json/i);
+
+    const overview = await browser.$('#rail nav a[href="/overview"]');
+    await overview.click();
+    await browser.waitUntil(async () => /\/overview$/.test(await browser.getUrl()));
+    await browser.execute(() => {
+      const state = globalThis as unknown as {
+        fetch: typeof fetch;
+        __factoryOriginalFetch: typeof fetch;
+      };
+      state.__factoryOriginalFetch = state.fetch;
+      state.fetch = async (input, init) => (
+        String(input) === '/api/me'
+          ? new Response(JSON.stringify({ title: 'Unavailable' }), {
+            status: 503,
+            headers: { 'content-type': 'application/problem+json' },
+          })
+          : state.__factoryOriginalFetch(input, init)
+      );
+    });
+    const settings = await browser.$('#rail nav a[href="/settings"]');
+    await settings.click();
+    const alert = await browser.$('[role="alert"]');
+    await alert.waitForDisplayed();
+    assert.match(await alert.getText(), /could not be completed/i);
+    await browser.execute(() => {
+      const state = globalThis as unknown as {
+        fetch: typeof fetch;
+        __factoryOriginalFetch?: typeof fetch;
+      };
+      if (state.__factoryOriginalFetch) state.fetch = state.__factoryOriginalFetch;
+      delete state.__factoryOriginalFetch;
+    });
   });
 
   it('stays_on_the_factory_origin_for_unapproved_navigation', async () => {

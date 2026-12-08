@@ -75,7 +75,8 @@ for pair in \
   resources.paths \
   resources.sha256 \
   runtime-manifest.json \
-  release-signature.json
+  release-signature.json \
+  desktop-e2e-build-evidence.json
 do
   source="$output/$prefix-$pair"
   [[ -f $source ]] || fail "release $tag is missing $prefix-$pair"
@@ -113,5 +114,6 @@ node "$repo/scripts/desktop-smoke-evidence.mjs" verify-release \
 node "$repo/scripts/desktop-e2e-evidence.mjs" verify \
   --target "$target" \
   --revision "$tag_revision" \
-  --evidence "$output/$prefix-desktop-e2e.json"
+  --evidence "$output/$prefix-desktop-e2e.json" \
+  --build-evidence "$output/desktop-e2e-build-evidence.json"
 printf '%s\n' "$package"
