@@ -124,6 +124,7 @@ function configure_macos_key_store(): void {
     'security',
     [
       'add-generic-password',
+      '-A',
       '-a',
       macosKeychainAccount,
       '-s',

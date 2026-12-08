@@ -1,10 +1,14 @@
 use std::{
     fmt::Write as _,
-    io::{self, Write},
+    io::{self, Read, Write},
     mem,
     path::Path,
     process::{ChildStdout, Command, ExitStatus, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -28,6 +32,7 @@ pub struct Sidecar {
     lock: Option<InstanceLock>,
     token: Zeroizing<[u8; 32]>,
     port: u16,
+    guardian_closed: Arc<AtomicBool>,
 }
 
 impl Sidecar {
@@ -76,12 +81,13 @@ impl Sidecar {
             lock: Some(lock),
             token,
             port: 0,
+            guardian_closed: Arc::new(AtomicBool::new(false)),
         };
         let input = started
             .control
             .as_mut()
             .ok_or_else(|| io::Error::other("Desktop control pipe is unavailable."))?;
-        let output =
+        let mut output =
             output.ok_or_else(|| io::Error::other("Desktop readiness pipe is unavailable."))?;
         let mut frame = Zeroizing::new([0_u8; 64]);
         frame[..32].copy_from_slice(started.token.as_slice());
@@ -89,7 +95,8 @@ impl Sidecar {
         input.write_all(frame.as_slice())?;
         drop(frame);
         drop(key);
-        started.port = started.wait_for_readiness(output)?;
+        started.port = started.wait_for_readiness(&mut output)?;
+        started.guardian_closed = watch_guardian_output(output);
         Ok(started)
     }
 
@@ -106,6 +113,10 @@ impl Sidecar {
         token
     }
 
+    pub fn guardian_closed(&self) -> bool {
+        self.guardian_closed.load(Ordering::Acquire)
+    }
+
     pub fn stop(&mut self) -> io::Result<ExitStatus> {
         self.control.take();
         let status = self.child.stop_tree(STOP_TIMEOUT)?;
@@ -118,7 +129,7 @@ impl Sidecar {
         Ok(status)
     }
 
-    fn wait_for_readiness(&mut self, output: ChildStdout) -> io::Result<u16> {
+    fn wait_for_readiness(&mut self, output: &mut ChildStdout) -> io::Result<u16> {
         thread::scope(|scope| {
             let (send, receive) = mpsc::sync_channel(1);
             let reader = scope.spawn(move || {
@@ -153,6 +164,16 @@ impl Sidecar {
             }
         })
     }
+}
+
+fn watch_guardian_output(mut output: impl Read + Send + 'static) -> Arc<AtomicBool> {
+    let closed = Arc::new(AtomicBool::new(false));
+    let closed_in_thread = Arc::clone(&closed);
+    thread::spawn(move || {
+        let _ = io::copy(&mut output, &mut io::sink());
+        closed_in_thread.store(true, Ordering::Release);
+    });
+    closed
 }
 
 impl Drop for Sidecar {

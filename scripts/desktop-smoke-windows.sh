@@ -22,6 +22,7 @@ static_check() {
     second_launch_rejection \
     normal_close \
     forced_native_exit \
+    unexpected_sidecar_exit \
     cleanup \
     restart_persistence \
     missing_key_fail_closed \
@@ -884,6 +885,12 @@ wait_launch_dead "$current_launch_label"
 assert_listener_gone "$proxy_port"
 assert_listener_gone "$sidecar_port"
 
+launch_app unexpected-sidecar "$profile"
+stop_pid "$node_pid"
+wait_launch_dead "$current_launch_label"
+assert_listener_gone "$proxy_port"
+assert_listener_gone "$sidecar_port"
+
 launch_app recovery "$profile"
 post_close_relaunch_acquired=true
 assert_persistence_marker "$profile" "$persisted_database"
@@ -1153,6 +1160,7 @@ const evidence = {
     second_launch_rejection: { status: 'pass' },
     normal_close: { status: 'pass' },
     forced_native_exit: { status: 'pass' },
+    unexpected_sidecar_exit: { status: 'pass' },
     cleanup: {
       status: 'pass',
       listeners: Number(cleanupListeners),

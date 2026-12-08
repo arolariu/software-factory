@@ -58,16 +58,16 @@ The HTTP routes themselves are listed in the [internal API design](../../superpo
 
 ![Deployment: hosted container](05-deployment-hosted.png)
 
-## 6. Deployment: Windows desktop and local development
+## 6. Deployment: cross-platform desktop and local development
 
 - **The desktop edition:**
-  - the Tauri window and native proxy (planned);
-  - the native supervisor;
+  - the Tauri window and native proxy;
+  - a native guardian for Linux, Windows, or macOS;
   - the Node sidecar on loopback;
-  - the DPAPI-protected vault key.
+  - a vault key in Secret Service, DPAPI, or Keychain.
 - **Local development:** `npm start` and the developer trials.
 
-![Deployment: Windows desktop and local development](06-deployment-desktop-and-local.png)
+![Deployment: cross-platform desktop and local development](06-deployment-desktop-and-local.png)
 
 ## 7. Data: SQLite stores
 

@@ -10,7 +10,7 @@ flowchart TB
     portal["Portal<br/>[Svelte 5 SPA]<br/>Triage, drafts, runs,<br/>customizations, runners"]
   end
 
-  subgraph factoryhost["Factory host: hosted container, Windows desktop or npm start"]
+  subgraph factoryhost["Factory host: hosted container, cross-platform desktop or npm start"]
     server["Factory server<br/>[Node 24, Fastify 5]<br/>API and server-sent events, run engine,<br/>connectors, runtime adapters, stores, MCP gateway"]
     store[("factory.sqlite<br/>[SQLite, WAL]<br/>Snapshots, drafts, runs, event log,<br/>effect ledger, customization stores")]
     vault[("credentials.sqlite<br/>[Encrypted vault]<br/>Grant tokens, MCP secrets")]

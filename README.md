@@ -247,21 +247,44 @@ Colocate `<module>.test.ts` with its production module. Run `npm exec -- playwri
 
 `npm run check` uses the shared strict TypeScript settings for the server, Svelte, tests, and tooling, including declaration-file checks. The compiler is pinned to the newest stable release supported by `svelte-check`; see the [dependency baseline](docs/superpowers/specs/2026-11-26-npm-dependencies.md#exact-pins).
 
-## Stage the Windows runtime
+## Build and test the desktop application
 
-On Windows x64, use Git Bash and download `node-v24.22.3-win-x64.zip` from the [official Node release directory](https://nodejs.org/dist/v24.22.3/). Point `NPM_CONFIG_USERCONFIG` at the approved npm registry configuration outside the checkout, then run:
+Desktop is the same Node/Fastify/Svelte Factory application inside a thin Tauri 2 shell. The supported target packages are:
+
+| Host | Target | Package | Vault key |
+|---|---|---|---|
+| Linux x64 | `x86_64-unknown-linux-gnu` | AppImage | Login Secret Service |
+| Windows x64 | `x86_64-pc-windows-msvc` | Per-user MSI | DPAPI |
+| Apple Silicon | `aarch64-apple-darwin` | DMG | User Keychain |
+
+Build committed `HEAD` from a native runner with:
 
 ```bash
-bash scripts/package-windows-sidecar.sh /path/to/node-v24.22.3-win-x64.zip /path/to/new-output
+bash scripts/package-desktop-sidecar.sh <target> /path/to/new-output
+bash scripts/package-desktop-sidecar.sh --e2e <target> /path/to/e2e-output
 ```
 
-The script checks the ZIP against the pinned SHA-256, builds committed `HEAD` with pinned npm and Tauri CLI, stages an allowlisted runtime, and builds one per-user Windows x64 NSIS installer. It verifies the packaged Node, production dependency licenses, native SQLite module, real database migrations and installed runtime before exposing the installer and checksums.
+The packager fetches the exact-pinned Node archive, builds the shared `dist`, creates an allowlisted runtime tree, checks native SQLite and licenses, and emits the target package plus resource manifests, a SHA-256 sidecar, and build evidence. It never stages plaintext credentials. Run `npm run desktop:package:test` for the cross-platform package contracts.
 
-The native vault-key component uses Windows user-scope DPAPI and refuses to replace a missing or invalid key for an existing vault. The native supervisor owns one child per data directory. It passes the key and per-launch channel token through anonymous pipes and stops the child when the supervisor exits. The child binds an ephemeral IPv4 loopback port, and the Tauri window reaches it through a private native proxy.
+The native supervisor owns one guardian and one Node child per data directory. It passes the vault key and per-launch channel token through anonymous pipes and closes the complete process tree when either the native shell or Node exits unexpectedly. The Node sidecar binds an ephemeral IPv4 loopback port; the Tauri window reaches it through a native proxy, while ordinary browsers and direct sidecar requests are rejected.
 
-For a clean native runner, verify the exact installer lifecycle with `bash scripts/windows-install-smoke.sh <current-installer> [prior-installer]`. Provide the prior installer to include in-place upgrade and persistent-data verification. The harness emits the installer SHA-256 and covers WebView2 launch, browser rejection, normal and forced shutdown, missing-key failure, and relaunch.
+Verify an installed production package and its corresponding process lifecycle with:
 
-On Windows, run `cargo test --locked --manifest-path src-tauri/vault-key/Cargo.toml` to test key protection. Set `FACTORY_TEST_WINDOWS_STAGE` to the staging directory created above, then run `cargo test --locked --manifest-path src-tauri/supervisor/Cargo.toml -- --include-ignored` to test start, stop, restart, and supervisor crash with the packaged Node executable.
+```bash
+bash scripts/desktop-package-smoke.sh <target> /path/to/package [prior-package]
+```
+
+The optional prior package must come from the immediately previous verified desktop release. The smoke harness installs or extracts the package and covers exact resources and digest, first and second launch, portal readiness, channel rejection, normal close, forced native exit, unexpected sidecar exit, persistence, fail-closed missing-key behavior, upgrade when a prior package is supplied, cleanup, and uninstall.
+
+`npm run desktop:e2e` runs the separately feature-gated WebdriverIO build. Set `FACTORY_DESKTOP_APP` to the installed application executable. The E2E build grants WebdriverIO only the random loopback origin and keeps those permissions out of production. The Windows, Linux, and macOS jobs in [`.github/workflows/desktop-ci.yml`](.github/workflows/desktop-ci.yml) execute both the native production smoke and installed-app E2E paths.
+
+Tag releases use [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml). The protected `desktop-release` environment must provide:
+
+- Linux: armored GPG private key and passphrase;
+- Windows: base64 PFX and password;
+- macOS: base64 Developer ID P12/password, signing identity, and App Store Connect notary API key/key ID/issuer.
+
+The workflow signs or notarizes first, runs native smoke against those exact bytes, runs installed-app E2E on its corresponding instrumented package, verifies provenance, and attaches only the validated packages, hashes, signature, and smoke evidence to a draft release. Missing signing credentials or failed evidence blocks publication.
 
 ## Verify the Linux image
 

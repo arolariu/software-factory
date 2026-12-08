@@ -73,3 +73,21 @@ it('retries transient desktop readiness publication failures', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it('publishes desktop readiness without AbortSignal.timeout support', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('AbortSignal', class LegacyAbortSignal {});
+  const target = document.createElement('main');
+  target.append(document.createElement('div'));
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
+  try {
+    const readiness = publishMountedReadiness(target);
+    await vi.runAllTimersAsync();
+    await readiness;
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(target.getAttribute('data-factory-app-ready')).toBe('true');
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

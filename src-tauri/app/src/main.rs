@@ -18,6 +18,7 @@ use std::sync::{
 };
 
 const STARTUP_EXIT_CODE: i32 = 1;
+const RUNTIME_EXIT_CODE: i32 = 2;
 const STARTUP_ERROR_MESSAGE: &str = "Software Factory could not start. Close any other running instance, verify that the installation is complete and that the data directory is writable, then try again.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +26,7 @@ enum StartupFailure {
     Builder,
     Setup,
     Run(i32),
+    Runtime(i32),
 }
 
 impl std::fmt::Display for StartupFailure {
@@ -34,6 +36,12 @@ impl std::fmt::Display for StartupFailure {
             Self::Setup => formatter.write_str("desktop startup failed"),
             Self::Run(code) => {
                 write!(formatter, "the desktop application exited with code {code}")
+            }
+            Self::Runtime(code) => {
+                write!(
+                    formatter,
+                    "the desktop runtime exited unexpectedly with code {code}"
+                )
             }
         }
     }
@@ -61,7 +69,9 @@ fn finish_startup(
         Err(failure) => {
             stop();
             eprintln!("Software Factory could not start: {failure}");
-            show_error();
+            if !matches!(failure, StartupFailure::Runtime(_)) {
+                show_error();
+            }
             STARTUP_EXIT_CODE
         }
     }
@@ -94,16 +104,22 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
         })
         .build(tauri::generate_context!())
         .map_err(|_| StartupFailure::Builder)?;
-    let exit_code = app.run_return(|app, event| {
-        let stop = match event {
-            RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
-            RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::CloseRequested { .. },
-                ..
-            } => label == "main",
-            _ => false,
-        };
+    let exit_code = app.run_return(move |app, event| {
+        let sidecar_exited =
+            matches!(&event, RunEvent::MainEventsCleared) && adapter.sidecar_exited();
+        if sidecar_exited {
+            app.exit(RUNTIME_EXIT_CODE);
+        }
+        let stop = sidecar_exited
+            || match event {
+                RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
+                RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { .. },
+                    ..
+                } => label == "main",
+                _ => false,
+            };
         if stop {
             app.state::<Arc<adapter::DesktopAdapter>>().stop();
         }
@@ -112,6 +128,8 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
         Err(StartupFailure::Setup)
     } else if exit_code == 0 {
         Ok(())
+    } else if exit_code == RUNTIME_EXIT_CODE {
+        Err(StartupFailure::Runtime(exit_code))
     } else {
         Err(StartupFailure::Run(exit_code))
     }

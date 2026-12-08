@@ -28,6 +28,8 @@ async function waitForPortalContent(target: HTMLElement) {
 export async function publishMountedReadiness(target: HTMLElement) {
   if (!await waitForPortalContent(target)) return;
   for (let attempt = 0; attempt < 12; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 2_000);
     try {
       const response = await fetch('/__factory_desktop_ready', {
         method: 'POST',
@@ -37,7 +39,7 @@ export async function publishMountedReadiness(target: HTMLElement) {
           origin: window.location.origin,
         }),
         keepalive: true,
-        signal: AbortSignal.timeout(2_000),
+        signal: controller.signal,
       });
       if (response.ok) {
         target.dataset['factoryAppReady'] = 'true';
@@ -45,6 +47,8 @@ export async function publishMountedReadiness(target: HTMLElement) {
       }
     } catch {
       // The native portal can finish mounting before its controlled origin is ready.
+    } finally {
+      clearTimeout(timeout);
     }
     if (attempt < 11) {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 250));

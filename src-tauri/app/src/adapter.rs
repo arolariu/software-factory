@@ -120,6 +120,14 @@ impl DesktopAdapter {
             let _ = session.sidecar.stop();
         }
     }
+
+    pub fn sidecar_exited(&self) -> bool {
+        let Ok(slot) = self.session.lock() else {
+            return true;
+        };
+        slot.as_ref()
+            .is_some_and(|session| session.sidecar.guardian_closed())
+    }
 }
 
 impl Drop for DesktopAdapter {

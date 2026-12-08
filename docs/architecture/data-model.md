@@ -15,7 +15,7 @@ Every table the factory has or plans, by owner module, with its key columns, sou
 | `factory.sqlite`, `-wal`, `-shm` | Every table below except the vault's | Each table's module; file: `persistence` | Before migrations (ADR 0021); by the operator (ADR 0004) |
 | `credentials.sqlite` | The vault: 2 tables | `identity` | As a pair with `factory.sqlite` |
 | `.factory-instance.sqlite` | The instance lock, no tables | `persistence` | No |
-| `management-vault.key` (hosted) | The vault key (desktop: DPAPI) | `identity` | Separately, escrowed (ADR 0004) |
+| `management-vault.key` (hosted) | The vault key (desktop: Secret Service, DPAPI, or Keychain) | `identity` | Separately, escrowed (ADR 0004) |
 | `backups/<YYYYMMDDHHMMSS>/` | Pre-migration pairs, the last 3; never the key | `persistence` | It is one |
 | `workspaces/<run-id>/` | Factory-managed clones (ADR 0013, proposed) | `runtimes.factory-managed` | No |
 | Local MCP server directories | One per server process (ADR 0017 rule 10, proposed); the path is ADR 0023's | `mcp-gateway` | No |

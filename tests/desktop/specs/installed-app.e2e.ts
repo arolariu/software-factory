@@ -204,23 +204,47 @@ describe('installed Software Factory desktop package', () => {
     assert.equal(matches, 0);
   });
 
+  it('reports_expected_api_errors', async () => {
+    const result = await browser.execute(async () => {
+      const response = await fetch('/api/__desktop_e2e_missing__');
+      return {
+        status: response.status,
+        contentType: response.headers.get('content-type'),
+      };
+    });
+    assert.equal(result.status, 404);
+    assert.match(result.contentType ?? '', /json/i);
+  });
+
   it('rejects_native_capability_access', async () => {
-    const rejected = await browser.execute(async () => {
+    const rejections = await browser.execute(async () => {
       const internals = (globalThis as unknown as {
         __TAURI_INTERNALS__: {
           invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
         };
       }).__TAURI_INTERNALS__;
-      try {
-        await internals.invoke('plugin:opener|open_url', {
+      const attempts = [
+        ['plugin:opener|open_url', {
           url: 'https://example.invalid/factory-desktop-e2e',
-        });
-        return false;
-      } catch (error) {
-        return /denied|not allowed|permission/i.test(String(error));
+        }],
+        ['plugin:dialog|open', { title: 'blocked' }],
+        ['plugin:process|restart', {}],
+        ['plugin:fs|read_file', { path: 'factory-desktop-e2e' }],
+      ] as const;
+      const rejected = [];
+      for (const [command, args] of attempts) {
+        try {
+          await internals.invoke(command, args);
+          rejected.push(false);
+        } catch (error) {
+          rejected.push(
+            /denied|not allowed|not found|permission|unavailable/i.test(String(error)),
+          );
+        }
       }
+      return rejected;
     });
-    assert.equal(rejected, true);
+    assert.deepEqual(rejections, [true, true, true, true]);
   });
 
   it('supervises_guardian_and_node_children', () => {

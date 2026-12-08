@@ -244,6 +244,7 @@ export function validateSmokeEvidence(evidence, expected) {
     'second_launch_rejection',
     'normal_close',
     'forced_native_exit',
+    'unexpected_sidecar_exit',
     'cleanup',
     'restart_persistence',
     'missing_key_fail_closed',
@@ -346,6 +347,7 @@ export function validateSmokeEvidence(evidence, expected) {
     'second_launch_rejection',
     'normal_close',
     'forced_native_exit',
+    'unexpected_sidecar_exit',
     'restart_persistence',
   ]) {
     passCase(cases[name], `cases.${name}`);

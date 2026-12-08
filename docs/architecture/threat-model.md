@@ -11,7 +11,7 @@ Read this before you design or review a change that moves data, a token or text 
 | Asset | Where it lives | Harm if leaked or misused |
 |---|---|---|
 | Grants: the owner grant, runners' BYOC grants, Azure DevOps organization grants | Vault; access tokens in memory while in use, in a session container for its lease, on a runner for one push ([ADR 0022][a0022]) | Acting as the owner wherever the App is installed; on Azure DevOps, for about an hour per token |
-| The vault key | A key file in the data directory (hosted); DPAPI, unwrapped by the supervisor (desktop) ([ADR 0004][a0004]) | Every grant and MCP secret |
+| The vault key | A key file in the data directory (hosted); Secret Service, DPAPI, or Keychain, unwrapped by the supervisor (desktop) ([ADR 0004][a0004]) | Every grant and MCP secret |
 | MCP secrets | Vault; memory and a local server's environment while in use ([ADR 0017][a0017]) | The third-party accounts behind MCP servers |
 | Portal session, setup code, pairing tickets, runner and gateway keys | The browser's cookie; `factory.sqlite`; runners' local state | Control of the factory; posing as a runner or as the instance |
 | Repositories and work items | GitHub, Azure DevOps | Writes in the owner's name; unreviewed code merged |

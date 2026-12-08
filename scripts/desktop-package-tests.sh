@@ -47,6 +47,133 @@ grep -Fq \
   "FACTORY_DESKTOP_SMOKE_READY_FILE: resolve(profile, 'ready')" \
   tests/desktop/wdio.conf.ts ||
   fail 'installed-app E2E does not publish controlled portal readiness'
+grep -Fq -- '    -A \' scripts/desktop-smoke-macos.sh ||
+  fail 'macOS native smoke does not grant its isolated test binary Keychain access'
+grep -Fq "'-A'," tests/desktop/wdio.conf.ts ||
+  fail 'macOS installed-app E2E does not grant Keychain access'
+grep -Fq '  contents: read' .github/workflows/desktop-release.yml ||
+  fail 'desktop release grants build jobs write access'
+grep -Fq 'bash scripts/sign-desktop-release.sh' \
+  .github/workflows/desktop-release.yml ||
+  fail 'desktop release publishes packages before signing'
+grep -Fq 'bash scripts/download-desktop-prior.sh' \
+  .github/workflows/desktop-release.yml ||
+  fail 'desktop release cannot exercise a prior verified package'
+grep -Fq 'bash scripts/download-desktop-prior.sh' \
+  .github/workflows/desktop-ci.yml ||
+  fail 'desktop CI cannot exercise a prior verified package'
+grep -Fq 'npm run desktop:e2e' .github/workflows/desktop-release.yml ||
+  fail 'desktop release does not run installed-app E2E'
+! grep -Fq 'Validate macOS package contract' \
+  .github/workflows/desktop-release.yml ||
+  fail 'desktop release replaces macOS native smoke with a static check'
+grep -Fq 'publish-assets' .github/workflows/desktop-release.yml ||
+  fail 'desktop release does not stage unique provenance assets'
+grep -Fq 'desktop-resource-manifest.mjs' scripts/sign-desktop-release.sh ||
+  fail 'macOS signing does not refresh signed runtime manifests'
+grep -Fq 'xcrun notarytool submit' scripts/sign-desktop-release.sh ||
+  fail 'macOS release package is not submitted for notarization'
+grep -Fq 'signtool' scripts/sign-desktop-release.sh ||
+  fail 'Windows release package is not Authenticode signed'
+grep -Fq 'gpg --batch --verify' scripts/sign-desktop-release.sh ||
+  fail 'Linux release package has no detached GPG signature verification'
+
+node --input-type=module - "$scratch/release-evidence" <<'NODE'
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+
+const root = process.argv[2];
+const revision = '1'.repeat(40);
+const targets = [
+  ['x86_64-unknown-linux-gnu', 'AppImage', 'gpg'],
+  ['x86_64-pc-windows-msvc', 'msi', 'authenticode'],
+  ['aarch64-apple-darwin', 'dmg', 'apple-notarized'],
+];
+const platforms = ['linux', 'windows', 'macos'];
+for (const [index, [target, extension, method]] of targets.entries()) {
+  const directory = path.join(root, target);
+  const packagePath = path.join(directory, `Software Factory.${extension}`);
+  const signedBytes = `signed ${target}`;
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(packagePath, signedBytes);
+  writeFileSync(
+    path.join(directory, 'runtime-manifest.json'),
+    `${JSON.stringify({ target, revision }, null, 2)}\n`,
+  );
+  writeFileSync(path.join(directory, 'resources.paths'), 'f ./bin/node\0');
+  writeFileSync(path.join(directory, 'resources.sha256'), `${'0'.repeat(64)}  ./bin/node\n`);
+  writeFileSync(path.join(directory, 'build-evidence.json'), `${JSON.stringify({
+    schemaVersion: 1,
+    mode: 'production',
+    target,
+    bundle: extension,
+    revision,
+    source: 'committed-git-archive',
+    package: {
+      name: path.basename(packagePath),
+      sha256: '0'.repeat(64),
+      bytes: 0,
+    },
+  }, null, 2)}\n`);
+  if (method === 'gpg') {
+    writeFileSync(`${packagePath}.asc`, 'signature');
+    writeFileSync(
+      path.join(directory, 'desktop-release-signing-public-key.asc'),
+      'public key',
+    );
+  }
+  const refresh = spawnSync(process.execPath, [
+    'scripts/desktop-release-evidence.mjs',
+    'refresh',
+    '--target', target,
+    '--package', packagePath,
+    '--method', method,
+  ]);
+  if (refresh.status !== 0) {
+    throw new Error(refresh.stderr.toString() || 'refresh failed');
+  }
+  const verify = () => spawnSync(process.execPath, [
+    'scripts/desktop-release-evidence.mjs',
+    'verify',
+    '--target', target,
+    '--package', packagePath,
+  ]);
+  if (verify().status !== 0) throw new Error('fresh release evidence did not verify');
+  writeFileSync(packagePath, `tampered ${target}`);
+  if (verify().status === 0) throw new Error('tampered release evidence was accepted');
+  writeFileSync(packagePath, signedBytes);
+  if (verify().status !== 0) throw new Error('restored release evidence did not verify');
+  const release = JSON.parse(readFileSync(
+    path.join(directory, 'release-signature.json'),
+    'utf8',
+  ));
+  if (release.target !== target || release.method !== method || release.verified !== true) {
+    throw new Error('release signature evidence is incomplete');
+  }
+  writeFileSync(path.join(directory, 'desktop-smoke.json'), `${JSON.stringify({
+    schemaVersion: 2,
+    kind: 'desktop-smoke',
+    mode: 'production',
+    target,
+    package: release.package,
+    cases: {
+      clean_install: { status: 'pass' },
+      upgrade: { status: 'not-applicable', applicable: false },
+    },
+  }, null, 2)}\n`);
+  cpSync(
+    directory,
+    path.join(root, 'artifacts', `release-${platforms[index]}`),
+    { recursive: true },
+  );
+}
+NODE
+bash scripts/stage-desktop-release-assets.sh \
+  "$scratch/release-evidence/artifacts" \
+  "$scratch/release-evidence/publish-assets" \
+  '1111111111111111111111111111111111111111' ||
+  fail 'desktop release asset staging rejected valid signed evidence'
 
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64) target=x86_64-unknown-linux-gnu ;;
@@ -592,6 +719,7 @@ const evidence = {
     second_launch_rejection: { status: 'pass' },
     normal_close: { status: 'pass' },
     forced_native_exit: { status: 'pass' },
+    unexpected_sidecar_exit: { status: 'pass' },
     cleanup: {
       status: 'pass',
       listeners: 0,
@@ -685,6 +813,7 @@ for journey in \
   renders_the_packaged_Fastify_origin \
   reaches_health_through_the_native_proxy \
   keeps_the_channel_out_of_page_state \
+  reports_expected_api_errors \
   rejects_native_capability_access \
   supervises_guardian_and_node_children
 do
@@ -819,6 +948,11 @@ for dependency in gnome-keyring libsecret-tools xdotool; do
   grep -Fq "$dependency" .github/workflows/desktop-ci.yml ||
     fail "Linux native CI omits $dependency"
 done
+grep -Fq 'dbus-run-session -- bash -c' .github/workflows/desktop-ci.yml ||
+  fail 'Linux installed-app E2E does not start a private Secret Service session'
+grep -Fq 'dbus-run-session -- bash -c' \
+  .github/workflows/desktop-release.yml ||
+  fail 'Linux release E2E does not start a private Secret Service session'
 ! grep -Fq "if: runner.os != 'macOS'" .github/workflows/desktop-ci.yml ||
   fail 'macOS installed-DMG smoke is excluded from the native matrix'
 ! grep -Fq 'Check macOS smoke contract' .github/workflows/desktop-ci.yml ||

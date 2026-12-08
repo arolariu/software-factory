@@ -118,10 +118,36 @@ jobs:
           fi
           printf 'production=%s\n' "$production" >> "$GITHUB_OUTPUT"
           printf 'e2e=%s\n' "$e2e" >> "$GITHUB_OUTPUT"
+      - name: Download prior verified package
+        id: prior
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prior_dir="$RUNNER_TEMP/desktop-prior"
+          if prior=$(bash scripts/download-desktop-prior.sh \
+            "${{ matrix.target }}" "$prior_dir"); then
+            if command -v cygpath >/dev/null 2>&1; then
+              prior=$(cygpath -w "$prior")
+            fi
+            printf 'path=%s\n' "$prior" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ $status != 3 ]]; then
+              exit "$status"
+            fi
+          fi
       - name: Run native production smoke
         env:
           FACTORY_DESKTOP_SMOKE_EVIDENCE: ${{ runner.temp }}/desktop-smoke.json
-        run: bash scripts/desktop-package-smoke.sh "${{ matrix.target }}" "${{ steps.packages.outputs.production }}"
+        run: |
+          args=(
+            "${{ matrix.target }}"
+            "${{ steps.packages.outputs.production }}"
+          )
+          if [[ -n '${{ steps.prior.outputs.path }}' ]]; then
+            args+=("${{ steps.prior.outputs.path }}")
+          fi
+          bash scripts/desktop-package-smoke.sh "${args[@]}"
       - name: Install Windows E2E package
         if: runner.os == 'Windows'
         shell: pwsh
@@ -168,7 +194,10 @@ jobs:
       - name: Run installed-app E2E
         run: |
           if [[ $RUNNER_OS == Linux ]]; then
-            xvfb-run -a npm run desktop:e2e
+            xvfb-run -a dbus-run-session -- bash -c '
+              eval "$(gnome-keyring-daemon --start --components=secrets)"
+              npm run desktop:e2e
+            '
           else
             npm run desktop:e2e
           fi

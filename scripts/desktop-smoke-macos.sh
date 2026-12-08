@@ -14,7 +14,7 @@ static_check() {
     clean_install exact_package_digest exact_installed_resources first_launch \
     native_webview_fastify_portal ordinary_browser_rejection \
     direct_sidecar_rejection process_hierarchy second_launch_rejection \
-    normal_close forced_native_exit cleanup restart_persistence \
+    normal_close forced_native_exit unexpected_sidecar_exit cleanup restart_persistence \
     missing_key_fail_closed upgrade uninstall
   do
     grep -Fq "$expected" "$source" ||
@@ -562,6 +562,7 @@ seed_key_store_entry() {
   fi
   key=$(openssl rand -hex 16)
   security add-generic-password \
+    -A \
     -a "$account" \
     -s dev.arolariu.softwarefactory.desktop-vault \
     -w "$key" \
@@ -639,6 +640,12 @@ launch_app restart "$profile"
 post_close_relaunch_acquired=true
 assert_persistence_marker "$profile" "$persisted_database"
 stop_process_identity "$app_identity"
+wait_launch_dead "$current_launch_label"
+assert_port_gone "$proxy_port"
+assert_port_gone "$sidecar_port"
+
+launch_app unexpected-sidecar "$profile"
+kill -KILL "$node_pid"
 wait_launch_dead "$current_launch_label"
 assert_port_gone "$proxy_port"
 assert_port_gone "$sidecar_port"
@@ -829,6 +836,7 @@ const evidence = {
     second_launch_rejection: { status: 'pass' },
     normal_close: { status: 'pass' },
     forced_native_exit: { status: 'pass' },
+    unexpected_sidecar_exit: { status: 'pass' },
     cleanup: {
       status: 'pass',
       listeners: Number(cleanupListeners),

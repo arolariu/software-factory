@@ -12,23 +12,31 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   package:
+    name: ${{ matrix.platform }} ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: linux
+            arch: x64
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             extension: AppImage
           - platform: windows
+            arch: x64
             runner: windows-2025
             target: x86_64-pc-windows-msvc
             extension: msi
           - platform: macos
+            arch: arm64
             runner: macos-15
             target: aarch64-apple-darwin
             extension: dmg
@@ -39,6 +47,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.3
@@ -57,27 +67,182 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
-            lsof
+            dbus-x11 \
+            file \
+            gnome-keyring \
+            libsecret-tools \
+            lsof \
+            xdotool \
+            xvfb
+      - run: node --version && npm --version && rustc --version
       - run: npm ci
       - run: npm run check
       - run: npm test -- --run
+      - run: npm run desktop:package:test
       - name: Build production package
-        run: bash scripts/package-desktop-sidecar.sh "${{ matrix.target }}" "$RUNNER_TEMP/desktop-release"
-      - name: Select package
-        id: package
         run: |
-          package=$(find "$RUNNER_TEMP/desktop-release" -maxdepth 1 -type f -name '*.${{ matrix.extension }}' -print -quit)
-          test -n "$package"
-          printf 'path=%s\n' "$package" >> "$GITHUB_OUTPUT"
-      - name: Run native production smoke
-        if: runner.os != 'macOS'
+          bash scripts/package-desktop-sidecar.sh \
+            "${{ matrix.target }}" \
+            "$RUNNER_TEMP/desktop-release"
+      - name: Build installed-app E2E package
+        run: |
+          bash scripts/package-desktop-sidecar.sh --e2e \
+            "${{ matrix.target }}" \
+            "$RUNNER_TEMP/desktop-e2e"
+      - name: Select package artifacts
+        id: packages
+        run: |
+          production=$(
+            find "$RUNNER_TEMP/desktop-release" \
+              -maxdepth 1 \
+              -type f \
+              -name '*.${{ matrix.extension }}' \
+              -print -quit
+          )
+          e2e=$(
+            find "$RUNNER_TEMP/desktop-e2e" \
+              -maxdepth 1 \
+              -type f \
+              -name '*.${{ matrix.extension }}' \
+              -print -quit
+          )
+          test -n "$production"
+          test -n "$e2e"
+          if command -v cygpath >/dev/null 2>&1; then
+            production=$(cygpath -w "$production")
+            e2e=$(cygpath -w "$e2e")
+          fi
+          printf 'production=%s\n' "$production" >> "$GITHUB_OUTPUT"
+          printf 'e2e=%s\n' "$e2e" >> "$GITHUB_OUTPUT"
+      - name: Download prior verified package
+        id: prior
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prior_dir="$RUNNER_TEMP/desktop-prior"
+          if prior=$(bash scripts/download-desktop-prior.sh \
+            "${{ matrix.target }}" "$prior_dir"); then
+            if command -v cygpath >/dev/null 2>&1; then
+              prior=$(cygpath -w "$prior")
+            fi
+            printf 'path=%s\n' "$prior" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ $status != 3 ]]; then
+              exit "$status"
+            fi
+          fi
+      - name: Sign and attest production package
+        env:
+          DESKTOP_RELEASE_GPG_PRIVATE_KEY: ${{ secrets.DESKTOP_RELEASE_GPG_PRIVATE_KEY }}
+          DESKTOP_RELEASE_GPG_PASSPHRASE: ${{ secrets.DESKTOP_RELEASE_GPG_PASSPHRASE }}
+          DESKTOP_RELEASE_WINDOWS_PFX_BASE64: ${{ secrets.DESKTOP_RELEASE_WINDOWS_PFX_BASE64 }}
+          DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD: ${{ secrets.DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD }}
+          DESKTOP_RELEASE_APPLE_P12_BASE64: ${{ secrets.DESKTOP_RELEASE_APPLE_P12_BASE64 }}
+          DESKTOP_RELEASE_APPLE_P12_PASSWORD: ${{ secrets.DESKTOP_RELEASE_APPLE_P12_PASSWORD }}
+          DESKTOP_RELEASE_APPLE_SIGNING_IDENTITY: ${{ secrets.DESKTOP_RELEASE_APPLE_SIGNING_IDENTITY }}
+          DESKTOP_RELEASE_APPLE_NOTARY_KEY_BASE64: ${{ secrets.DESKTOP_RELEASE_APPLE_NOTARY_KEY_BASE64 }}
+          DESKTOP_RELEASE_APPLE_NOTARY_KEY_ID: ${{ secrets.DESKTOP_RELEASE_APPLE_NOTARY_KEY_ID }}
+          DESKTOP_RELEASE_APPLE_NOTARY_ISSUER: ${{ secrets.DESKTOP_RELEASE_APPLE_NOTARY_ISSUER }}
+        run: |
+          bash scripts/sign-desktop-release.sh \
+            "${{ matrix.target }}" \
+            "${{ steps.packages.outputs.production }}"
+      - name: Run signed native production smoke
         env:
           FACTORY_DESKTOP_SMOKE_EVIDENCE: ${{ runner.temp }}/desktop-smoke.json
-        run: bash scripts/desktop-package-smoke.sh "${{ matrix.target }}" "${{ steps.package.outputs.path }}"
-      - name: Validate macOS package contract
+        run: |
+          args=(
+            "${{ matrix.target }}"
+            "${{ steps.packages.outputs.production }}"
+          )
+          if [[ -n '${{ steps.prior.outputs.path }}' ]]; then
+            args+=("${{ steps.prior.outputs.path }}")
+          fi
+          bash scripts/desktop-package-smoke.sh "${args[@]}"
+      - name: Install Windows E2E package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $install = Join-Path $env:RUNNER_TEMP 'desktop-e2e-install'
+          $process = Start-Process msiexec.exe `
+            -ArgumentList "/i `"${{ steps.packages.outputs.e2e }}`" /qn /norestart INSTALLDIR=`"$install`" WIXUI_EXITDIALOGOPTIONALCHECKBOX=0" `
+            -PassThru -Wait
+          if ($process.ExitCode -ne 0) {
+            throw "MSI install failed: $($process.ExitCode)"
+          }
+          $app = Get-ChildItem `
+            -Path $install `
+            -Recurse `
+            -Filter software-factory.exe `
+            -File |
+            Select-Object -First 1
+          if (-not $app) { throw 'Installed E2E executable is missing' }
+          Add-Content $env:GITHUB_ENV "FACTORY_DESKTOP_APP=$($app.FullName)"
+      - name: Prepare Linux E2E package
+        if: runner.os == 'Linux'
+        run: |
+          chmod +x "${{ steps.packages.outputs.e2e }}"
+          printf 'FACTORY_DESKTOP_APP=%s\n' \
+            "${{ steps.packages.outputs.e2e }}" >> "$GITHUB_ENV"
+      - name: Prepare macOS E2E package
         if: runner.os == 'macOS'
-        run: bash scripts/desktop-smoke-macos.sh --static-check
+        run: |
+          mount="$RUNNER_TEMP/desktop-e2e-mount"
+          install="$RUNNER_TEMP/desktop-e2e-install"
+          mkdir -p "$mount" "$install"
+          hdiutil attach \
+            "${{ steps.packages.outputs.e2e }}" \
+            -nobrowse \
+            -readonly \
+            -mountpoint "$mount" >/dev/null
+          bundle=$(
+            find "$mount" -maxdepth 2 -type d -name '*.app' -print -quit
+          )
+          cp -R "$bundle" "$install/Software Factory.app"
+          hdiutil detach "$mount" -force >/dev/null
+          chmod -R u+w "$install/Software Factory.app"
+          xattr -dr com.apple.quarantine "$install/Software Factory.app" || true
+          codesign --force --deep --sign - "$install/Software Factory.app"
+          printf 'FACTORY_DESKTOP_APP=%s\n' \
+            "$install/Software Factory.app/Contents/MacOS/software-factory" \
+            >> "$GITHUB_ENV"
+      - name: Unlock macOS E2E Keychain
+        if: runner.os == 'macOS'
+        run: |
+          keychain="$RUNNER_TEMP/desktop-e2e.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          printf 'FACTORY_DESKTOP_E2E_KEYCHAIN=%s\n' \
+            "$keychain" >> "$GITHUB_ENV"
+      - name: Run installed-app E2E
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            xvfb-run -a dbus-run-session -- bash -c '
+              eval "$(gnome-keyring-daemon --start --components=secrets)"
+              npm run desktop:e2e
+            '
+          else
+            npm run desktop:e2e
+          fi
+      - name: Uninstall Windows E2E package
+        if: always() && runner.os == 'Windows' && steps.packages.outputs.e2e != ''
+        shell: pwsh
+        run: |
+          Start-Process msiexec.exe `
+            -ArgumentList "/x `"${{ steps.packages.outputs.e2e }}`" /qn /norestart" `
+            -Wait | Out-Null
+      - name: Delete macOS E2E Keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          security delete-keychain \
+            "$RUNNER_TEMP/desktop-e2e.keychain-db" || true
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: release-${{ matrix.platform }}
           path: |
@@ -85,31 +250,54 @@ jobs:
             ${{ runner.temp }}/desktop-smoke.json
           if-no-files-found: error
 
-  publish:
+  assemble:
     needs: package
     runs-on: ubuntu-22.04
-    environment: desktop-release
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/download-artifact@v4
         with:
           path: release-artifacts
           pattern: release-*
-      - name: Verify the complete release set
+      - name: Verify and stage unique release assets
         run: |
-          test "$(find release-artifacts -type f -name '*.AppImage' | wc -l)" -eq 1
-          test "$(find release-artifacts -type f -name '*.msi' | wc -l)" -eq 1
-          test "$(find release-artifacts -type f -name '*.dmg' | wc -l)" -eq 1
-          test "$(find release-artifacts -type f -name 'build-evidence.json' | wc -l)" -eq 3
-      - name: Create exact-byte draft release
+          revision=$(git rev-parse HEAD)
+          bash scripts/stage-desktop-release-assets.sh \
+            release-artifacts \
+            publish-assets \
+            "$revision"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: publish-assets
+          if-no-files-found: error
+
+  publish:
+    needs: assemble
+    runs-on: ubuntu-22.04
+    environment: desktop-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: publish-assets
+      - name: Create signed exact-byte draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          mapfile -d '' assets < <(find release-artifacts -type f -print0)
+          mapfile -d '' assets < <(
+            find publish-assets -maxdepth 1 -type f -print0
+          )
           gh release create "$RELEASE_TAG" \
             --draft \
-            --target "$GITHUB_SHA" \
+            --verify-tag \
+            --target "$RELEASE_TAG" \
             --title "Software Factory Desktop $RELEASE_TAG" \
-            --notes "Validated Linux x64 AppImage, Windows x64 MSI, and Apple Silicon DMG artifacts." \
+            --notes "Signed and notarized exact-byte Linux x64 AppImage, Windows x64 MSI, and Apple Silicon DMG artifacts. Each package passed native installed smoke and the installed-app E2E matrix before publication; evidence and hashes are attached." \
             "${assets[@]}"

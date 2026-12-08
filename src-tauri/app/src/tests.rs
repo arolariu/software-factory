@@ -251,3 +251,20 @@ fn successful_startup_does_not_repeat_cleanup_or_show_a_dialog() {
     assert_eq!(exit_code, 0);
     assert!(actions.into_inner().is_empty());
 }
+
+#[test]
+fn runtime_failures_stop_without_showing_a_startup_dialog() {
+    use std::cell::RefCell;
+
+    use crate::{StartupFailure, finish_startup};
+
+    let actions = RefCell::new(Vec::new());
+    let exit_code = finish_startup(
+        Err(StartupFailure::Runtime(2)),
+        || actions.borrow_mut().push("stop"),
+        || actions.borrow_mut().push("dialog"),
+    );
+
+    assert_eq!(exit_code, 1);
+    assert_eq!(actions.into_inner(), ["stop"]);
+}

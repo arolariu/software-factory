@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Cursor, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -16,6 +16,7 @@ use super::{
     guardian::{GuardianOptions, run},
     platform::{InstanceLock, OwnedChild, RuntimePaths},
     readiness::read_ready,
+    watch_guardian_output,
 };
 
 #[cfg(any(unix, windows))]
@@ -67,6 +68,16 @@ fn reads_only_exact_allowlisted_readiness() {
         let error = read_ready(invalid).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!error.to_string().contains("provider text"));
+    }
+}
+
+#[test]
+fn observes_guardian_output_close() {
+    let closed = watch_guardian_output(Cursor::new(Vec::<u8>::new()));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !closed.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "guardian EOF was not observed");
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -226,6 +237,7 @@ fn stop_preserves_instance_claim_after_cleanup_failure() {
         lock: Some(lock),
         token: zeroize::Zeroizing::new([0; 32]),
         port: 0,
+        guardian_closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
 
     assert_eq!(sidecar.stop().unwrap_err().kind(), io::ErrorKind::Other);
