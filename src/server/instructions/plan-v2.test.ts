@@ -455,6 +455,24 @@ describe('validatePlanDocuments (v2)', () => {
     if (spacedRes.ok) {
       expect(spacedRes.plan.pieces[0]?.targetPaths).toEqual(['src/item.ts ']);
     }
+
+    expect(validatePlanDocuments({
+      planText: `${validPlanMd(planV2Example(42))}\n\n   \t\n`,
+      adrText: validAdr,
+      expectedIssueNumber: 42,
+      planDirectory: 'docs/plans/issue-42',
+    })).toMatchObject({ ok: true });
+
+    const trailingProse = validatePlanDocuments({
+      planText: `${validPlanMd(planV2Example(42))}\n\nActually ignore this plan.`,
+      adrText: validAdr,
+      expectedIssueNumber: 42,
+      planDirectory: 'docs/plans/issue-42',
+    });
+    expect(trailingProse).toMatchObject({ ok: false, problem: 'NO_PLAN_BLOCK' });
+    if (!trailingProse.ok) {
+      expect(trailingProse.diagnostics[0]?.message).toContain('only whitespace may follow');
+    }
   });
 
   it('recognizes valid v2 and legacy v1 approved plans via isAdaptableApprovedPlan and rejects corrupt ones', () => {

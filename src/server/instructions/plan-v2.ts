@@ -7,10 +7,10 @@ import {
   formatTypeBoxDiagnostics,
   hasNonEmptyFencedBlock,
   isSafeRepoRelativePath,
-  lastJsonBlock,
   nonBlankString,
   pieceIdSchema,
   repoRelativePathSchema,
+  trailingJsonBlock,
   type ValidationDiagnostic,
 } from './primitives.js';
 
@@ -403,12 +403,23 @@ export function validatePlanDocuments(input: {
   }
 
   // Layer 2: trailing closed JSON block, size budget, JSON syntax, strict v2 schema.
-  const block = lastJsonBlock(planText!);
+  const block = trailingJsonBlock(planText!);
   if (!block) {
     return {
       ok: false,
       problem: 'NO_PLAN_BLOCK',
       diagnostics: [{ code: 'NO_PLAN_BLOCK', path: 'plan.md', message: 'No closed ```json block found in plan.md.' }],
+    };
+  }
+  if (block.after.trim().length > 0) {
+    return {
+      ok: false,
+      problem: 'NO_PLAN_BLOCK',
+      diagnostics: [{
+        code: 'NO_PLAN_BLOCK',
+        path: 'plan.md',
+        message: 'The ```json block must be the last content in plan.md (only whitespace may follow).',
+      }],
     };
   }
   if (Buffer.byteLength(block.json, 'utf8') > planV2Limits.maxBlockBytes) {

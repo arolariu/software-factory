@@ -114,20 +114,29 @@ export function fenceUntrusted(source: string, text: string): string {
   return `<untrusted-data source="${source}">\n${text.replace(/<\/untrusted-data/gi, '<\\/untrusted-data')}\n</untrusted-data>`;
 }
 
-// The block opens at the last top-level ```json fence, which must be closed.
-export function lastJsonBlock(text: string): { before: string; json: string } | null {
+// The block opens at the last top-level ```json fence, which must be closed, and exposes its closing offset and trailing text.
+export function trailingJsonBlock(text: string): { before: string; json: string; after: string; closeEnd: number } | null {
   const last = scanMarkdown(text).jsonFences.at(-1);
-  if (!last || last.contentEnd === null) return null;
+  if (!last || last.contentEnd === null || last.closeEnd === null) return null;
   return {
     before: text.slice(0, last.openStart),
     json: text.slice(last.contentStart, last.contentEnd).replace(/^\r?\n/, '').replace(/\r?\n$/, ''),
+    after: text.slice(last.closeEnd),
+    closeEnd: last.closeEnd,
   };
+}
+
+// The block opens at the last top-level ```json fence, which must be closed.
+export function lastJsonBlock(text: string): { before: string; json: string } | null {
+  const block = trailingJsonBlock(text);
+  return block ? { before: block.before, json: block.json } : null;
 }
 
 interface TopLevelJsonFence {
   openStart: number;
   contentStart: number;
   contentEnd: number | null;
+  closeEnd: number | null;
 }
 
 interface MarkdownScan {
@@ -314,6 +323,7 @@ function scanMarkdown(text: string): MarkdownScan {
               openStart: activeFence.openStart,
               contentStart: activeFence.contentStart,
               contentEnd: offset,
+              closeEnd: lineEnd,
             });
           }
           activeFence = null;
@@ -447,6 +457,7 @@ function scanMarkdown(text: string): MarkdownScan {
       openStart: activeFence.openStart,
       contentStart: activeFence.contentStart,
       contentEnd: null,
+      closeEnd: null,
     });
   }
 

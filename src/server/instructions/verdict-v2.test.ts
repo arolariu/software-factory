@@ -148,6 +148,25 @@ describe('validateReviewDocument (v2)', () => {
       text: `\`\`\`json\n{"example": true}\n\`\`\`\n\n\`\`\`json\n${JSON.stringify(verdictV2Example(expected))}\n\`\`\``,
       expected,
     })).toMatchObject({ ok: false, problem: 'REVIEW_PROSE_MISSING' });
+    const trailingAfterApprove = validateReviewDocument({
+      text: `${reviewDoc({
+        schemaVersion: 2,
+        pieceId: expected.pieceId,
+        round: expected.round,
+        headSha: expected.headSha,
+        verdict: 'approve',
+        criteriaChecks: [
+          { index: 1, status: 'pass', evidence: 'ok' },
+          { index: 2, status: 'pass', evidence: 'ok' },
+        ],
+        findings: [],
+      })}\n\nActually tests failed after pushing.`,
+      expected,
+    });
+    expect(trailingAfterApprove).toMatchObject({ ok: false, problem: 'NO_VERDICT_BLOCK' });
+    if (!trailingAfterApprove.ok) {
+      expect(trailingAfterApprove.diagnostics[0]?.message).toContain('only whitespace may follow');
+    }
 
     const wrongSha = { ...verdictV2Example(expected), headSha: 'b'.repeat(40) };
     expect(validateReviewDocument({ text: reviewDoc(wrongSha), expected }))

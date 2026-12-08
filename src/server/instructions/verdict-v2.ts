@@ -6,10 +6,10 @@ import {
   findingSchema,
   formatTypeBoxDiagnostics,
   hasVisibleMarkdownProse,
-  lastJsonBlock,
   nonBlankString,
   pieceIdSchema,
   shaSchema,
+  trailingJsonBlock,
   type ValidationDiagnostic,
 } from './primitives.js';
 
@@ -185,12 +185,23 @@ export function validateReviewDocument(input: {
       diagnostics: [{ code: 'REVIEW_FILE_MISSING', path: 'review', message: 'Review file is missing.' }],
     };
   }
-  const block = lastJsonBlock(text);
+  const block = trailingJsonBlock(text);
   if (!block) {
     return {
       ok: false,
       problem: 'NO_VERDICT_BLOCK',
       diagnostics: [{ code: 'NO_VERDICT_BLOCK', path: 'review', message: 'No closed ```json block found in review.' }],
+    };
+  }
+  if (block.after.trim().length > 0) {
+    return {
+      ok: false,
+      problem: 'NO_VERDICT_BLOCK',
+      diagnostics: [{
+        code: 'NO_VERDICT_BLOCK',
+        path: 'review',
+        message: 'The ```json block must be the last content in the review (only whitespace may follow).',
+      }],
     };
   }
   if (!hasVisibleMarkdownProse(block.before)) {

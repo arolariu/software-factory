@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   escapeJsonUntrusted, extractMarkdownHeadings, fenceUntrusted, findingSchema, formatTypeBoxDiagnostics,
   hasNonEmptyFencedBlock, hasVisibleMarkdownProse, isSafeRepoRelativePath, lastJsonBlock, neutralizeGitHubText, nonBlankString,
-  pieceIdSchema, repoRelativePathSchema, severitySchema, shaSchema,
+  pieceIdSchema, repoRelativePathSchema, severitySchema, shaSchema, trailingJsonBlock,
 } from './primitives.js';
 
 describe('instruction primitives', () => {
@@ -205,6 +205,13 @@ describe('instruction primitives', () => {
     });
     expect(lastJsonBlock('    ```json\n    {"indented":true}\n    ```')).toBeNull();
     expect(lastJsonBlock('no json block here')).toBeNull();
+    const trailing = trailingJsonBlock('Lead\n```json\n{"ok":true}\n```\nTrailing prose');
+    expect(trailing).toEqual({
+      before: 'Lead\n',
+      json: '{"ok":true}',
+      after: '\nTrailing prose',
+      closeEnd: 'Lead\n```json\n{"ok":true}\n```'.length,
+    });
   });
 
   it('ignores headings, fences, json blocks, and prose inside HTML comments and HTML blocks', () => {
