@@ -27,16 +27,26 @@ async function waitForPortalContent(target: HTMLElement) {
 
 export async function publishMountedReadiness(target: HTMLElement) {
   if (!await waitForPortalContent(target)) return;
-  target.dataset['factoryAppReady'] = 'true';
-  await fetch('/__factory_desktop_ready', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      marker: 'factory-dom-ready',
-      origin: window.location.origin,
-    }),
-    keepalive: true,
-  }).catch(() => undefined);
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    try {
+      const response = await fetch('/__factory_desktop_ready', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          marker: 'factory-dom-ready',
+          origin: window.location.origin,
+        }),
+        keepalive: true,
+      });
+      if (response.ok) {
+        target.dataset['factoryAppReady'] = 'true';
+        return;
+      }
+    } catch {
+      // The native portal can finish mounting before its controlled origin is ready.
+    }
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+  }
 }
 
 export function mountPortal(target: HTMLElement | null) {

@@ -54,3 +54,19 @@ it('waits for mounted portal content before publishing desktop readiness', async
     target.remove();
   }
 });
+
+it('retries transient desktop readiness publication failures', async () => {
+  const target = document.createElement('main');
+  target.append(document.createElement('div'));
+  const response = new Response(null, { status: 204 });
+  vi.stubGlobal('fetch', vi.fn()
+    .mockRejectedValueOnce(new TypeError('connection not ready'))
+    .mockResolvedValue(response));
+  try {
+    await publishMountedReadiness(target);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(target.getAttribute('data-factory-app-ready')).toBe('true');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
