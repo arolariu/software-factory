@@ -42,13 +42,19 @@
     issueKey, title: values.title.slice(0, 256), body: values.description.slice(0, 20_000),
     labels: [...values.labels], assignees: [...values.assignees],
   });
-  const changed = $derived(fields.some((f) => JSON.stringify(values[f.name]) !== JSON.stringify(baseline[f.name])));
+  function fieldChanged(field: Field) {
+    if (field === 'labels' || field === 'assignees') {
+      return values[field].length !== baseline[field].length || values[field].some((value) => !baseline[field].includes(value));
+    }
+    return field === 'title' ? values.title.trim() !== baseline.title : values.description !== baseline.description;
+  }
+  const changed = $derived(fields.some((f) => fieldChanged(f.name)));
   const anyBusy = $derived(Object.values(busy).some(Boolean));
   const invalid = $derived(fields.some((f) => {
     if (f.name === 'title') return (f.required && !values.title.trim()) || values.title.length > 256;
     if (f.name === 'description') return (f.required && !values.description.trim()) || values.description.length > 65_536;
-    if (f.name === 'labels') return (f.required && !values.labels.length) || values.labels.length > 100 || values.labels.some((v) => !f.options.includes(v));
-    return (f.required && !values.assignees.length) || values.assignees.length > 100 || values.assignees.some((v) => !f.options.some((p) => p.id === v));
+    if (f.name === 'labels') return fieldChanged('labels') && ((f.required && !values.labels.length) || values.labels.length > 100 || values.labels.some((v) => !f.options.includes(v)));
+    return fieldChanged('assignees') && ((f.required && !values.assignees.length) || values.assignees.length > 100 || values.assignees.some((v) => !f.options.some((p) => p.id === v)));
   }));
   const copy = (v: Values): Values => ({ ...v, labels: [...v.labels], assignees: [...v.assignees] });
   const generatedDescription = (text: string) => descriptionField?.name === 'description' && descriptionField.value.format === 'html' ? safeMarkdown(text) : text;
@@ -101,7 +107,7 @@
     if (!detail?.edit.available || !changed || invalid || saving || conflict || aiBusy || anyBusy) return;
     const changes: ApiDto<'updateIssue'>['changes'] = {};
     for (const field of fields) {
-      if (JSON.stringify(values[field.name]) === JSON.stringify(baseline[field.name])) continue;
+      if (!fieldChanged(field.name)) continue;
       if (field.name === 'title') changes.title = values.title;
       if (field.name === 'description') changes.body = values.description;
       if (field.name === 'labels') changes.labels = [...values.labels];
@@ -123,6 +129,7 @@
       const code = problemCode(e);
       conflict = code === 'ISSUE_CHANGED' || code === 'ISSUE_CLOSED' || code === 'CAPABILITY_UNAVAILABLE';
       uncertain = !conflict && (uncertain || (writeStarted && (!(e instanceof PortalReadError) || e.status >= 500 || code === 'ISSUE_UPDATE_PENDING' || code === 'ISSUE_UPDATE_UNCERTAIN')));
+      if (!uncertain) pending = undefined;
       error = conflict ? 'This work item changed or closed remotely. Reload from the host to continue.' :
         uncertain ? 'The save outcome is not yet known. Retry the same save or reload from the host before making further changes.' :
           'Could not save the work item. Your edits are preserved; retry or reload.';
@@ -222,6 +229,11 @@
               {#if field.required && !values.labels.length}<p role="alert">Select at least one label.</p>{/if}
             {:else}
               <fieldset disabled={saving || aiBusy || busy.assignees || uncertain}><legend>Assignees</legend>
+                {#each field.value.filter((person) => values.assignees.includes(person.id) && !field.options.some((option) => option.id === person.id)) as person (person.id)}
+                  <label><input type="checkbox" checked onchange={() => {
+                    values.assignees = values.assignees.filter((id) => id !== person.id);
+                  }} /> {person.displayName} (unavailable)</label>
+                {/each}
                 {#each field.options as option (option.id)}
                   <label><input type="checkbox" checked={values.assignees.includes(option.id)} onchange={(e) => {
                     values.assignees = e.currentTarget.checked ? [...values.assignees, option.id] : values.assignees.filter((id) => id !== option.id);

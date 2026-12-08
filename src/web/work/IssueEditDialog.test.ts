@@ -93,6 +93,76 @@ it('replays the same request after an uncertain save without allowing edits', as
   expect(updates[1]).toEqual(updates[0]);
 });
 
+it('uses a fresh request ID after a definitive rate-limit failure', async () => {
+  const updates: Record<string, unknown>[] = [];
+  const { onSaved } = start(async (input, init) => {
+    if (String(input) === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') {
+      updates.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return updates.length === 1 ? Response.json({ code: 'RATE_LIMITED' }, { status: 429 }) : json({ issue });
+    }
+    return json(detail);
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Changed');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not save the work item. Your edits are preserved; retry or reload.');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(updates[0]?.['requestId']).not.toEqual(updates[1]?.['requestId']);
+  expect(updates[1]?.['changes']).toEqual(updates[0]?.['changes']);
+});
+
+it('omits reordered labels and assignees from the sparse patch', async () => {
+  let update: Record<string, unknown> | undefined;
+  const { onSaved } = start(async (input, init) => {
+    if (String(input) === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') {
+      update = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return json({ issue });
+    }
+    return json({ ...detail, edit: { ...detail.edit, fields: [
+      detail.edit.fields[0],
+      { name: 'labels', required: false, generation: 'available', value: ['bug', 'feature'], options: ['bug', 'feature'] },
+      { name: 'assignees', required: false, generation: 'unavailable', value: [{ id: 'alice', displayName: 'Alice' }, { id: 'bob', displayName: 'Bob' }], options: [{ id: 'alice', displayName: 'Alice' }, { id: 'bob', displayName: 'Bob' }] },
+    ] } });
+  });
+  await page.getByRole('checkbox', { name: 'bug' }).click();
+  await page.getByRole('checkbox', { name: 'bug' }).click();
+  await page.getByRole('checkbox', { name: 'Alice' }).click();
+  await page.getByRole('checkbox', { name: 'Alice' }).click();
+  await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+  await page.getByLabelText('Title', { exact: true }).fill('Changed');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(update?.['changes']).toEqual({ title: 'Changed' });
+});
+
+it('allows unrelated edits with unavailable current choices and permits their removal', async () => {
+  const updates: Record<string, unknown>[] = [];
+  start(async (input, init) => {
+    if (String(input) === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') {
+      updates.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return Response.json({ code: 'RATE_LIMITED' }, { status: 429 });
+    }
+    return json({ ...detail, edit: { ...detail.edit, fields: [
+      detail.edit.fields[0],
+      { name: 'labels', required: false, generation: 'available', value: ['old'], options: ['bug'] },
+      { name: 'assignees', required: false, generation: 'unavailable', value: [{ id: 'old', displayName: 'Former user' }], options: [] },
+    ] } });
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Changed');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(updates).toHaveLength(1));
+  await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+  expect(updates[0]?.['changes']).toEqual({ title: 'Changed' });
+  await page.getByRole('checkbox', { name: /old\s*\(unavailable\)/ }).click();
+  await page.getByRole('checkbox', { name: 'Former user (unavailable)' }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(updates).toHaveLength(2));
+  expect(updates[1]?.['changes']).toEqual({ title: 'Changed', labels: [], assignees: [] });
+});
+
 it('retries and cancels field generation without changing sibling fields', async () => {
   let attempts = 0;
   const deferred = Promise.withResolvers<Response>();

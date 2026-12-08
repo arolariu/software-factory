@@ -79,6 +79,7 @@
   let createBusy = $state(false);
   let createError = $state('');
   let createdRows = $state<ScopedIssue[]>([]);
+  let editedRows = $state<ScopedIssue[]>([]);
   let customRunOpen = $state(false);
   let runStartBusy = $state(false);
   let pendingRun = $state<PendingRunStart | null>(null);
@@ -100,6 +101,9 @@
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
         signal,
       );
+      editedRows = editedRows.filter((edited) => !loaded.entries.some((row) =>
+        rowId(row.connection.id, row.item.key) === rowId(edited.connection.id, edited.item.key) &&
+        row.item.revision != null && row.item.revision === edited.item.revision));
       rowsOverride = null;
       remainingTruncated = null;
       return {
@@ -111,7 +115,8 @@
     {
       watchScope: true,
       pollMs: 4_000,
-      pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
+      pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0 ||
+        editedRows.some((row) => splitScopeConnections(d.connections, shell.scope).checked.some((c) => c.id === row.connection.id))) && !syncing,
       onBeforeLoad: () => { expandedKey = null; detail = null; detailError = ''; startedRunId = null; },
     },
   );
@@ -124,9 +129,18 @@
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
   function mergeCreated(base: readonly ScopedIssue[]): ScopedIssue[] {
-    if (stateFilter !== 'open' || createdRows.length === 0) return [...base];
-    const seen = new Set(base.map((r) => rowId(r.connection.id, r.item.key)));
-    return [...createdRows.filter((r) => !seen.has(rowId(r.connection.id, r.item.key))), ...base];
+    if (stateFilter !== 'open') return [...base];
+    const checked = new Set(scopeParts.checked.map((connection) => connection.id));
+    const overlays = editedRows.filter((r) => checked.has(r.connection.id));
+    const updated = base.map((r) => overlays.find((edited) => rowId(edited.connection.id, edited.item.key) === rowId(r.connection.id, r.item.key)) ?? r);
+    const seen = new Set(updated.map((r) => rowId(r.connection.id, r.item.key)));
+    const additional = [...overlays, ...createdRows].filter((r) => {
+      const id = rowId(r.connection.id, r.item.key);
+      if (!checked.has(r.connection.id) || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    return [...additional, ...updated];
   }
 
   async function startPendingRun() {
@@ -691,8 +705,10 @@
           if (!entry) return;
           rowsOverride = (rowsOverride ?? loader.data?.rows ?? []).map((row) =>
             rowId(row.connection.id, row.item.key) === rowId(entry.connection.id, issue.key) ? { ...row, item: issue } : row);
-          createdRows = [{ connection: entry.connection, item: issue }, ...createdRows.filter((row) =>
+          editedRows = [{ connection: entry.connection, item: issue }, ...editedRows.filter((row) =>
             rowId(row.connection.id, row.item.key) !== rowId(entry.connection.id, issue.key))];
+          createdRows = createdRows.map((row) =>
+            rowId(row.connection.id, row.item.key) === rowId(entry.connection.id, issue.key) ? { ...row, item: issue } : row);
           editing = null;
           syncNote = `Updated work item #${issue.key} in ${entry.connection.name}.`;
           void loader.load();
