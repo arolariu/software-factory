@@ -50,6 +50,7 @@ it('generates, retries, cancels and undoes individual create fields without chan
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Whole draft', body: 'Whole body', labels: ['bug'] });
     if (url.endsWith('/issues/draft-field')) return await new Promise<Response>((resolve) => {
       requests.push({ body: JSON.parse(String(init?.body)) as { field: string }, signal: init?.signal as AbortSignal, resolve });
     });
@@ -85,11 +86,24 @@ it('generates, retries, cancels and undoes individual create fields without chan
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
   await page.getByRole('button', { name: 'Retry labels' }).click();
   await vi.waitFor(() => expect(requests).toHaveLength(5));
-  requests[4]?.resolve(Response.json({ field: 'labels', value: ['frontend'] }));
+  requests[4]?.resolve(Response.json({ field: 'labels', value: Array.from({ length: 21 }, (_, i) => `label-${i}`) }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
+  await page.getByRole('button', { name: 'Retry labels' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(6));
+  requests[5]?.resolve(Response.json({ field: 'labels', value: ['frontend'] }));
   await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('frontend');
   await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
   await page.getByRole('button', { name: 'Undo labels AI edit' }).click();
   await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('bug');
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Whole draft');
+  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(7));
+  requests[6]?.resolve(Response.json({ field: 'title', value: 'Field draft' }));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Field draft');
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await expect.element(page.getByRole('button', { name: 'Undo title AI edit' })).not.toBeInTheDocument();
 });
 
 it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {

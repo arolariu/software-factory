@@ -41,6 +41,7 @@ it('rejects generated choices not in the supplied options and allows retry', asy
   const component = mount(AiAssistance, {
     target, props: { mode: 'field', field: 'labels', options: ['allowed'], onGenerate, onResult },
   });
+
   try {
     await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
     await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
@@ -49,6 +50,33 @@ it('rejects generated choices not in the supplied options and allows retry', asy
     await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(['allowed']));
   } finally {
     await unmount(component);
+    target.remove();
+  }
+});
+
+it('does not apply a whole-draft result after destruction', async () => {
+  const target = document.createElement('div');
+  document.body.append(target);
+  let resolve!: (value: string) => void;
+  let signal: AbortSignal | undefined;
+  const onResult = vi.fn();
+  const component = mount(AiAssistance, {
+    target, props: {
+      mode: 'whole', field: 'generate', onResult,
+      onGenerate: (value?: AbortSignal) => {
+        signal = value;
+        return new Promise<string>((done) => { resolve = done; });
+      },
+    },
+  });
+  try {
+    await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+    await unmount(component);
+    expect(signal?.aborted).toBe(true);
+    resolve('stale');
+    await Promise.resolve();
+    expect(onResult).not.toHaveBeenCalled();
+  } finally {
     target.remove();
   }
 });

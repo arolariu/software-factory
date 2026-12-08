@@ -267,6 +267,7 @@
     newBody = draft.body;
     newLabels = draft.labels;
     previousDraft = null;
+    previousFields = {};
     aiNote = 'Restored your previous draft.';
   }
 
@@ -286,7 +287,7 @@
     combined.throwIfAborted();
     if (!creating || selectedCreateConn?.id !== conn.id || result.field !== field) throw new Error('Invalid field response');
     if (field === 'labels') {
-      if (!Array.isArray(result.value) || result.value.length > 100 ||
+      if (!Array.isArray(result.value) || result.value.length > 20 ||
           result.value.some((value) => typeof value !== 'string' || value.length < 1 || value.length > 50)) throw new Error('Invalid field response');
       return result.value;
     } else {

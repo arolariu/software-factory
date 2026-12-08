@@ -42,8 +42,19 @@
 
   async function generate() {
     if (mode === 'whole') {
-      const result = await onGenerate(undefined, context);
-      if (result !== undefined) onResult?.(result);
+      if (localBusy || busy || disabled) return;
+      const ticket = ++generation;
+      controller = new AbortController();
+      localBusy = true;
+      try {
+        const result = await onGenerate(controller.signal, context);
+        if (ticket === generation && !controller.signal.aborted && result !== undefined) onResult?.(result);
+      } finally {
+        if (ticket === generation) {
+          controller = undefined;
+          localBusy = false;
+        }
+      }
       return;
     }
     if (localBusy || disabled) return;
