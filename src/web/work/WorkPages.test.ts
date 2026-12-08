@@ -27,6 +27,7 @@ const connections = [
     repositoryUrl: 'https://github.com/contoso/catalog-api', accountLabel: 'alice', state: 'connected', access: 'checked',
   },
 ];
+const labelChoices = ['bug', 'frontend', 'enhancement', 'ui', 'telemetry', 'ops', 'backend', 'reliability', 'fresh', 'original', 'enhanced'];
 
 const sampleIssue = {
   key: '42', title: 'Add cursor pagination', url: 'https://github.com/contoso/catalog-api/issues/42',
@@ -44,10 +45,68 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
+it('preserves exact label choices across field generation, enhancement, undo and creation', async () => {
+  const choices = ['bug, urgent', ...Array.from({ length: 19 }, (_, i) => `label-${i}`)];
+  const calls: { url: string; body: Record<string, unknown> }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: choices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    if (init?.method === 'POST') {
+      calls.push({ url, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+      if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: choices });
+      if (url.endsWith('/draft')) return Response.json({ title: 'Enhanced', body: 'Enhanced body', labels: choices.slice(0, 10) });
+      return Response.json({ issue: sampleIssue }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
+  await expect.element(page.getByText('Whole-draft AI considers the first 10 labels. Your full selection will be preserved.')).toBeVisible();
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
+  expect(calls[1]?.body['labels']).toEqual(choices.slice(0, 10));
+  await expect.element(page.getByRole('checkbox', { name: 'label-18' })).toBeChecked();
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(calls[2]?.body['labels']).toEqual(choices));
+});
+
+it('preserves the draft when label choices fail and rejects unknown AI labels after retry', async () => {
+  let attempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) {
+      return ++attempts === 1 ? new Response(null, { status: 503 }) : Response.json({ labels: ['bug, urgent'] });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: ['invented'] });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Keep this');
+  await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Retry loading labels' }).click();
+  await page.getByRole('checkbox', { name: 'bug, urgent' }).click();
+  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
+  await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this');
+});
+
 it('generates, retries, cancels and undoes individual create fields without changing siblings', async () => {
   const requests: { body: { field: string }; signal: AbortSignal; resolve: (response: Response) => void }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
     if (url.endsWith('/issues/draft')) return Response.json({ title: 'Whole draft', body: 'Whole body', labels: ['bug'] });
@@ -60,7 +119,7 @@ it('generates, retries, cancels and undoes individual create fields without chan
   await page.getByRole('button', { name: '✨ New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('Keep body');
-  await page.getByLabelText('Labels (optional, comma-separated)').fill('bug');
+  await page.getByRole('checkbox', { name: 'bug', exact: true }).click();
   await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
   await vi.waitFor(() => expect(requests).toHaveLength(1));
   expect(requests[0]?.body.field).toBe('title');
@@ -77,7 +136,7 @@ it('generates, retries, cancels and undoes individual create fields without chan
   requests[2]?.resolve(Response.json({ field: 'title', value: 'Generated' }));
   await expect.element(page.getByLabelText('Title')).toHaveValue('Generated');
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Keep body');
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('bug');
+  await expect.element(page.getByRole('checkbox', { name: 'bug', exact: true })).toBeChecked();
   await page.getByRole('button', { name: 'Undo title AI edit' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
   await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
@@ -91,10 +150,10 @@ it('generates, retries, cancels and undoes individual create fields without chan
   await page.getByRole('button', { name: 'Retry labels' }).click();
   await vi.waitFor(() => expect(requests).toHaveLength(6));
   requests[5]?.resolve(Response.json({ field: 'labels', value: ['frontend'] }));
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('frontend');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend', exact: true })).toBeChecked();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
   await page.getByRole('button', { name: 'Undo labels AI edit' }).click();
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('bug');
+  await expect.element(page.getByRole('checkbox', { name: 'bug', exact: true })).toBeChecked();
   await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Whole draft');
   await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
@@ -173,6 +232,7 @@ it('aggregates issues across repositories, expands details in place, creates wor
   const twoGitHub = [connections[0]!, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' }];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: twoGitHub });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/sync') && init?.method === 'POST') {
       synced.push(url);
@@ -231,7 +291,8 @@ it('aggregates issues across repositories, expands details in place, creates wor
   await page.getByLabelText('Repository').selectOptions('c2');
   await page.getByLabelText('Title').fill('New feature request');
   await page.getByLabelText('Description (Markdown)').fill('Details here');
-  await page.getByLabelText('Labels (optional, comma-separated)').fill('enhancement, ui');
+  await page.getByRole('checkbox', { name: 'enhancement', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'ui', exact: true }).click();
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await expect.element(page.getByText(/Could not create the work item/)).toBeVisible();
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
@@ -419,6 +480,7 @@ it('publishes a frontend work item without requiring Before and after fields in 
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
     if (url === '/api/connections/c1/issues' && init?.method === 'POST') {
       sentPayload = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -433,7 +495,7 @@ it('publishes a frontend work item without requiring Before and after fields in 
   await page.getByRole('button', { name: '✨ New work item' }).click();
   await page.getByLabelText('Title').fill('Add a settings panel');
   await page.getByLabelText('Description (Markdown)').fill('## Summary\nAdd a panel.');
-  await page.getByLabelText('Labels (optional, comma-separated)').fill('ui');
+  await page.getByRole('checkbox', { name: 'ui', exact: true }).click();
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
 
   await expect.element(page.getByText('Add a settings panel')).toBeVisible();
@@ -447,6 +509,7 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
   const secondRepo = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/payments' };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!, secondRepo] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
     if (url === '/api/connections/c2/issues' && init?.method === 'POST') {
@@ -467,7 +530,8 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
   await page.getByLabelText('Repository').selectOptions('c2');
   await page.getByLabelText('Title').fill('Add health metrics');
   await page.getByLabelText('Description (Markdown)').fill('Track p95 latency');
-  await page.getByLabelText('Labels (optional, comma-separated)').fill('telemetry, ops');
+  await page.getByRole('checkbox', { name: 'telemetry', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'ops', exact: true }).click();
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.');
 
@@ -486,6 +550,7 @@ it('creates and starts a run with defaults while disabling every create action',
   let releaseIssue: (() => void) | undefined;
   const issueGate = new Promise<void>((resolve) => { releaseIssue = resolve; });
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
@@ -531,6 +596,7 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
   const starts: unknown[] = [];
   let issueRequests = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
@@ -582,6 +648,7 @@ it('does not start after creation failure and retries only the run start after i
   let startAttempts = 0;
   const startBodies: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
@@ -631,6 +698,7 @@ it('does not start after creation failure and retries only the run start after i
 it('keeps an unconfirmed start receipt retryable without changing its request', async () => {
   const starts: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
@@ -665,6 +733,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   let resolveDraftResponse: ((response: Response) => void) | undefined;
   let draftRequestSignal: AbortSignal | undefined;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
@@ -717,7 +786,8 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   await page.getByRole('button', { name: '✨ Generate with AI' }).click();
   await expect.element(page.getByText('✨ Generated a structured title, description, and labels — review before creating.')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
+  await expect.element(page.getByRole('checkbox', { name: 'enhancement', exact: true })).toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'backend', exact: true })).toBeChecked();
   expect(draftCalls[1]).toMatchObject({ mode: 'generate', prompt: 'Add webhook retry backoff' });
 
   // Preview renders the structured Markdown
@@ -735,7 +805,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
     idea: (page.getByLabelText(/Idea or enhancement prompt/).element() as HTMLTextAreaElement).value,
     title: (page.getByLabelText('Title').element() as HTMLInputElement).value,
     body: (page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value,
-    labels: (page.getByLabelText('Labels (optional, comma-separated)').element() as HTMLInputElement).value,
+    labels: [...target.querySelectorAll<HTMLInputElement>('fieldset input:checked')].map((element) => element.parentElement?.textContent?.trim()),
   };
   const failures = [
     { code: 'DRAFT_INVALID_RESPONSE', status: 502, guidance: 'valid response' },
@@ -765,14 +835,15 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
     await expect.element(page.getByLabelText(/Idea or enhancement prompt/)).toHaveValue(beforeFailure.idea);
     await expect.element(page.getByLabelText('Title')).toHaveValue(beforeFailure.title);
     await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue(beforeFailure.body);
-    await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue(beforeFailure.labels);
+    expect([...target.querySelectorAll<HTMLInputElement>('fieldset input:checked')].map((element) => element.parentElement?.textContent?.trim())).toEqual(beforeFailure.labels);
     await expect.element(page.getByRole('button', { name: '✨ Enhance with AI' })).toBeEnabled();
   }
   expect(messages).toHaveLength(failures.length);
 
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhancement, backend');
+  await expect.element(page.getByRole('checkbox', { name: 'enhancement', exact: true })).toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'backend', exact: true })).toBeChecked();
 
   // Two activations during one in-flight request produce one request; destroying the page aborts it.
   holdDraftResponse = true;
@@ -799,6 +870,7 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
   let resolveDraft!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
@@ -854,7 +926,8 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
   }
   await expect.element(page.getByLabelText('Title')).toHaveValue('Retry deliveries');
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('## Requirements\n\nRetry safely.');
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('backend, reliability');
+  await expect.element(page.getByRole('checkbox', { name: 'backend', exact: true })).toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'reliability', exact: true })).toBeChecked();
   for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
     expect(target.querySelector(`[data-testid="${id}"]`)).toBeNull();
   }
@@ -864,7 +937,8 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('');
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('');
+  await expect.element(page.getByRole('checkbox', { name: 'backend', exact: true })).not.toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'reliability', exact: true })).not.toBeChecked();
 });
 
 it('clears loading when the scoped connection changes and ignores its late response', async () => {
@@ -879,6 +953,7 @@ it('clears loading when the scoped connection changes and ignores its late respo
   const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
   const twoGitHub = [connections[0]!, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' }];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: twoGitHub });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
@@ -915,6 +990,7 @@ it('cancels a pending draft on close and ignores its stale response and timers a
   const startedResolvers: Array<() => void> = [];
   const started = [0, 1].map(() => new Promise<void>((resolve) => { startedResolvers.push(resolve); }));
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
@@ -927,6 +1003,7 @@ it('cancels a pending draft on close and ignores its stale response and timers a
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   await page.getByRole('button', { name: '✨ New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
+  await expect.element(page.getByRole('button', { name: '✨ Generate with AI' })).toBeEnabled();
   const realTimeout = window.setTimeout.bind(window);
   const waitFor = async (condition: () => boolean) => {
     for (let attempt = 0; attempt < 100 && !condition(); attempt++) {
@@ -946,6 +1023,7 @@ it('cancels a pending draft on close and ignores its stale response and timers a
     expect(target.querySelector('progress')).toBeNull();
     (page.getByRole('button', { name: '✨ New work item' }).element() as HTMLButtonElement).click();
     await tick();
+    await waitFor(() => !(page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).disabled);
     (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
     await started[1];
     let staleRead = false;
@@ -976,12 +1054,13 @@ it('cancels a pending draft on close and ignores its stale response and timers a
   }
   await expect.element(page.getByLabelText('Title')).toHaveValue('Fresh title');
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Fresh body');
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('fresh');
+  await expect.element(page.getByRole('checkbox', { name: 'fresh', exact: true })).toBeChecked();
 });
 
 it('rejects malformed successful draft responses without partially replacing the draft', async () => {
   let resolveDraft!: (response: Response) => void;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
@@ -994,7 +1073,7 @@ it('rejects malformed successful draft responses without partially replacing the
   await page.getByRole('button', { name: '✨ New work item' }).click();
   await page.getByLabelText('Title').fill('Original title');
   await page.getByLabelText('Description (Markdown)').fill('Original description');
-  await page.getByLabelText('Labels (optional, comma-separated)').fill('original');
+  await page.getByRole('checkbox', { name: 'original', exact: true }).click();
   for (const malformed of [
     { title: 'Partial title', body: null, labels: ['changed'] },
     { title: 'Partial title', body: 'Partial description', labels: [42] },
@@ -1007,7 +1086,7 @@ it('rejects malformed successful draft responses without partially replacing the
     await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item with a valid response. Shorten the draft and try again. Your draft was left unchanged.');
     await expect.element(page.getByLabelText('Title')).toHaveValue('Original title');
     await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Original description');
-    await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('original');
+    await expect.element(page.getByRole('checkbox', { name: 'original', exact: true })).toBeChecked();
     expect(target.querySelector('progress')).toBeNull();
     expect(target.querySelector('[data-testid="draft-loading-title"]')).toBeNull();
   }
@@ -1016,6 +1095,7 @@ it('rejects malformed successful draft responses without partially replacing the
 it('prevents activating obscured Preview links while drafting and restores them on failure', async () => {
   let resolveDraft!: (response: Response) => void;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
@@ -1065,6 +1145,7 @@ it('prevents activating obscured Preview links while drafting and restores them 
 it('preserves an enhanced draft and undo on failure, and resets loading stages on retry and unmount', async () => {
   const pending: Array<(response: Response) => void> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
@@ -1077,7 +1158,7 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
   await page.getByRole('button', { name: '✨ New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('Original description');
-  await page.getByLabelText('Labels (optional, comma-separated)').fill('original');
+  await page.getByRole('checkbox', { name: 'original', exact: true }).click();
   await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
   await vi.waitFor(() => expect(pending).toHaveLength(1));
   pending[0]!(Response.json({ title: 'Enhanced', body: 'Enhanced description', labels: ['enhanced'] }));
@@ -1098,11 +1179,11 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
   expect(target.querySelector('[data-testid="draft-loading-description"]')).toBeNull();
   await expect.element(page.getByText('Enhanced description')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('enhanced');
+  await expect.element(page.getByRole('checkbox', { name: 'enhanced', exact: true })).toBeChecked();
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
   await expect.element(page.getByText('Original description')).toBeVisible();
-  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('original');
+  await expect.element(page.getByRole('checkbox', { name: 'original', exact: true })).toBeChecked();
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
@@ -1480,6 +1561,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   let createdCount = 0;
 
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') {
       connectionReads += 1;
       return Response.json({ items: [connections[0]!, second, uncheckedConn] });
@@ -1570,6 +1652,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   let detail1Calls = 0;
   let runStarts = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/sync') && init?.method === 'POST') return pendingSync.promise;
@@ -1634,6 +1717,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   const draftDeferred = Promise.withResolvers<Response>();
   let holdCsrf = true;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
     if (url === '/api/auth/csrf') return holdCsrf ? csrfDeferred.promise : Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/issues/draft') && init?.method === 'POST') return draftDeferred.promise;

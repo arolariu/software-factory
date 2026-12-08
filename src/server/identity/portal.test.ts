@@ -1227,6 +1227,22 @@ it('returns null cloud status when the Copilot token cannot be read, and skips o
   }
 });
 
+it('loads bounded exact create label choices for an accessible repository', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'off' }));
+  try {
+    world.transport.mockImplementationOnce(async (url) => {
+      expect(String(url)).toContain('/repos/me/disposable/labels');
+      return Response.json([{ name: 'bug, urgent' }, { name: 'bug, urgent' }, { name: '' }, { name: 'x'.repeat(51) }]);
+    });
+    await expect(world.auth.portal.modules.repositories.issueCreateOptions!(world.principal, world.connection.id))
+      .resolves.toEqual({ labels: ['bug, urgent'] });
+    await expect(world.auth.portal.modules.repositories.issueCreateOptions!(world.principal, 'missing'))
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  } finally {
+    await world.close();
+  }
+});
+
 it('drafts directly without an AbortSignal, wires catalog into runs, and guards start/stop hydration timers', async () => {
   const draft = vi.fn<WorkItemDrafter>(async (_token, ctx) => ({
     title: `Draft ${ctx.repoName}`, body: `Labels:${(ctx.availableLabels ?? []).join(',')}`, labels: [],

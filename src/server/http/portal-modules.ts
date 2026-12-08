@@ -32,6 +32,7 @@ export interface PortalModules {
     issues: Read<'issues', [string, ApiDto<'issueQuery'>]>;
     issue: Read<'issue', [string, string, ApiDto<'issueDetailQuery'>]>;
     createIssue?: Read<'issueCreated', [string, ApiDto<'createIssue'>]>;
+    issueCreateOptions?: Read<'issueCreateOptions', [string]>;
     updateIssue?: Read<'issueUpdated', [string, string, ApiDto<'updateIssue'>]>;
     draftIssue?: Read<'draftedIssue', [string, ApiDto<'draftIssue'>, AbortSignal?]>;
     draftIssueField?: Read<'draftedIssueField', [string, ApiDto<'draftIssueField'>, AbortSignal?]>;

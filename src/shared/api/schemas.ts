@@ -349,6 +349,9 @@ export const ApiSchemas = {
     body: Type.Optional(Type.String({ maxLength: 65536 })),
     labels: Type.Optional(Type.Array(nonempty, { maxItems: 20 })),
   }),
+  issueCreateOptions: object({
+    labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),
+  }),
   updateIssue: object({
     requestId: id,
     expectedRevision: id,

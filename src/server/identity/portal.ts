@@ -359,6 +359,28 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const repoName = `${connection.target.scope}/${connection.target.name}`;
     return workItemDrafter(requester, { repoName, recentIssues, availableLabels, repositoryDocuments, input }, signal);
   }
+  async function issueCreateOptions(requester: Requester, connectionId: string, signal?: AbortSignal): Promise<ApiDto<'issueCreateOptions'>> {
+    const connection = identity.repositoryContext(connectionId, requester);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const access = identity.readGrant(connectionId, requester);
+    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+    const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
+    const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
+    const owner = encodeURIComponent(connection.target.scope);
+    const repo = encodeURIComponent(connection.target.name);
+    const fetcher: typeof fetch = (url, options) => {
+      const combined = signal && options?.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options?.signal;
+      return request(url, { ...options, ...(combined === undefined ? {} : { signal: combined }) });
+    };
+    const rest = createGitHubRest({ token: accessToken, fetcher, origin });
+    const { data } = await untilAborted(signal,
+      () => rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`));
+    if (!Array.isArray(data)) throw new ApiFailure('PROVIDER_ERROR');
+    return { labels: [...new Set(data.map((entry) => typeof entry?.name === 'string' ? entry.name : '')
+      .filter((name) => name.trim().length > 0 && name.length <= 50))].slice(0, 100) };
+  }
   async function draftIssueField(requester: Requester, connectionId: string, input: ApiDto<'draftIssueField'>,
     signal?: AbortSignal): Promise<ApiDto<'draftedIssueField'>> {
     signal?.throwIfAborted();
@@ -397,23 +419,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       }
       if (input.field === 'labels' && access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
       if (connection.provider === 'github' && input.field === 'labels') {
-        const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
-        signal?.throwIfAborted();
-        const origin = connection.target.host === 'github.com' ? 'https://api.github.com'
-          : `https://api.${connection.target.host}`;
-        const owner = encodeURIComponent(connection.target.scope);
-        const repo = encodeURIComponent(connection.target.name);
-        const fetcher: typeof fetch = (url, options) => {
-          const combined = signal && options?.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options?.signal;
-          return request(url, { ...options, ...(combined === undefined ? {} : { signal: combined }) });
-        };
-        const rest = createGitHubRest({ token: accessToken, fetcher, origin });
-        const { data } = await untilAborted(signal,
-          () => rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`));
-        if (!Array.isArray(data)) throw new ApiFailure('PROVIDER_ERROR');
-        choices = { labels: data.map((entry) =>
-          typeof entry?.name === 'string' ? entry.name.trim() : '',
-        ).filter((name) => name.length > 0 && name.length <= 50).slice(0, 100) };
+        choices = await issueCreateOptions(requester, connectionId, signal);
       }
     }
     signal?.throwIfAborted();
@@ -439,6 +445,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           return { ...result, issue: withRuns(requester, id)(withTask(requester, id, key, result.issue)) };
         },
         createIssue,
+        issueCreateOptions,
         updateIssue: repositories.updateIssue,
         draftIssue,
         draftIssueField,

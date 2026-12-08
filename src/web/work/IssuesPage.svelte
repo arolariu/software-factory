@@ -20,6 +20,7 @@
   import StatusChip from '../status/StatusChip.svelte';
   import CustomRunDialog from './CustomRunDialog.svelte';
   import AiAssistance from './AiAssistance.svelte';
+  import ChoicePicker from './ChoicePicker.svelte';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
     type Connection, type TruncatedSnapshot,
@@ -49,7 +50,13 @@
   let aiPrompt = $state('');
   let newTitle = $state('');
   let newBody = $state('');
-  let newLabels = $state('');
+  let newLabels = $state<string[]>([]);
+  let labelOptions = $state<string[] | null>(null);
+  let labelOptionsError = $state(false);
+  let labelOptionsLoading = $state(false);
+  let labelOptionsRequest = 0;
+  let labelOptionsController: AbortController | undefined;
+  const validLabels = $derived(labelOptions !== null && newLabels.every((label) => labelOptions!.includes(label)));
   let bodyPreview = $state(false);
   let aiBusy = $state(false);
   let aiStage = $state(0);
@@ -57,10 +64,10 @@
   let aiController: AbortController | undefined;
   let aiTimers: ReturnType<typeof setTimeout>[] = [];
   let aiNote = $state('');
-  let previousDraft = $state<{ title: string; body: string; labels: string } | null>(null);
+  let previousDraft = $state<{ title: string; body: string; labels: string[] } | null>(null);
   type DraftField = 'title' | 'description' | 'labels';
   let fieldBusy = $state<Record<DraftField, boolean>>({ title: false, description: false, labels: false });
-  let previousFields = $state<Partial<Record<DraftField, string>>>({});
+  let previousFields = $state<Partial<Record<DraftField, string | string[]>>>({});
   const anyFieldBusy = $derived(Object.values(fieldBusy).some(Boolean));
   let createBusy = $state(false);
   let createError = $state('');
@@ -152,7 +159,7 @@
   const aiMode = $derived<'generate' | 'enhance'>(newTitle.trim() || newBody.trim() ? 'enhance' : 'generate');
   const fieldContext = $derived({
     title: newTitle.slice(0, 256), body: newBody.slice(0, 20_000),
-    labels: newLabels.split(',').map((s) => s.trim()).filter((s) => s.length > 0 && s.length <= 50).slice(0, 100),
+    labels: [...newLabels],
   });
 
   function clearAiRequest() {
@@ -167,16 +174,40 @@
 
   let activeConnection: string | undefined;
   let fieldConnection: string | undefined;
+  async function loadLabelOptions(connectionId: string) {
+    const ticket = ++labelOptionsRequest;
+    labelOptionsController?.abort();
+    labelOptionsController = new AbortController();
+    const signal = AbortSignal.any([loader.signal, labelOptionsController.signal]);
+    labelOptions = null;
+    labelOptionsError = false;
+    labelOptionsLoading = true;
+    try {
+      const result = await readPortal<ApiDto<'issueCreateOptions'>>(
+        `/api/connections/${encodeURIComponent(connectionId)}/issue-create-options`, signal);
+      if (ticket === labelOptionsRequest && !signal.aborted) labelOptions = result.labels;
+    } catch {
+      if (ticket === labelOptionsRequest && !signal.aborted) labelOptionsError = true;
+    } finally {
+      if (ticket === labelOptionsRequest) labelOptionsLoading = false;
+    }
+  }
   $effect(() => {
     const current = creating ? selectedCreateConn?.id : undefined;
     if (aiBusy && current !== activeConnection) clearAiRequest();
     if (current !== fieldConnection) {
       previousFields = {};
       fieldConnection = current;
+      if (current) void loadLabelOptions(current);
+      else {
+        labelOptionsRequest++;
+        labelOptionsController?.abort();
+        labelOptions = null;
+      }
     }
   });
 
-  onMount(() => () => { clearAiRequest(); });
+  onMount(() => () => { clearAiRequest(); labelOptionsRequest++; labelOptionsController?.abort(); });
 
   const draftProblemCategories: Record<string, DraftFailureCategory> = {
     DRAFT_INVALID_RESPONSE: 'invalid_response',
@@ -192,7 +223,7 @@
 
   async function enhanceWithAi() {
     const conn = selectedCreateConn;
-    if (!conn || aiBusy || createBusy || !hasDraftInput) return undefined;
+    if (!conn || aiBusy || createBusy || !hasDraftInput || !validLabels) return undefined;
     const mode = aiMode;
     const ticket = ++aiRequest;
     activeConnection = conn.id;
@@ -207,11 +238,11 @@
     }, delay));
     createError = '';
     aiNote = '';
-    const before = { title: newTitle, body: newBody, labels: newLabels };
+    const before = { title: newTitle, body: newBody, labels: [...newLabels] };
     try {
       const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
       if (!isCurrentRequest()) return undefined;
-      const labels = newLabels.split(',').map((s) => s.trim()).filter(Boolean);
+      const labels = newLabels.slice(0, 10);
       const payload: ApiDto<'draftIssue'> = {
         mode,
         ...(aiPrompt.trim() && { prompt: aiPrompt.trim() }),
@@ -232,7 +263,7 @@
       if (!drafted || typeof drafted.title !== 'string' || drafted.title.length < 1 || drafted.title.length > 256 ||
           typeof drafted.body !== 'string' || drafted.body.length < 1 || drafted.body.length > 20_000 ||
           !Array.isArray(drafted.labels) || drafted.labels.length > 10 ||
-          drafted.labels.some((label) => typeof label !== 'string' || label.length < 1 || label.length > 50)) {
+          drafted.labels.some((label) => typeof label !== 'string' || label.length < 1 || label.length > 50 || !labelOptions?.includes(label))) {
         throw Object.assign(new Error('Invalid draft response'), { code: 'DRAFT_INVALID_RESPONSE' });
       }
       return { drafted, before, mode };
@@ -250,19 +281,19 @@
   function applyWholeResult(result: unknown) {
     if (!result || typeof result !== 'object' || !('drafted' in result) || !('before' in result) || !('mode' in result)) return;
     const { drafted, before, mode } = result as {
-      drafted: ApiDto<'draftedIssue'>; before: { title: string; body: string; labels: string }; mode: 'generate' | 'enhance';
+      drafted: ApiDto<'draftedIssue'>; before: { title: string; body: string; labels: string[] }; mode: 'generate' | 'enhance';
     };
     previousDraft = before;
     previousFields = {};
     newTitle = drafted.title;
     newBody = drafted.body;
-    newLabels = drafted.labels.join(', ');
+    newLabels = before.labels.length > 10 ? before.labels : drafted.labels;
     aiNote = mode === 'generate'
       ? '✨ Generated a structured title, description, and labels — review before creating.'
       : '✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.';
   }
 
-  function undoAiEdit(draft: { title: string; body: string; labels: string }) {
+  function undoAiEdit(draft: { title: string; body: string; labels: string[] }) {
     newTitle = draft.title;
     newBody = draft.body;
     newLabels = draft.labels;
@@ -298,21 +329,20 @@
   }
 
   function applyField(field: DraftField, value: unknown) {
-    if (field === 'labels' && Array.isArray(value) && value.every((item) => typeof item === 'string')) value = value.join(', ');
-    if (typeof value !== 'string') return;
-    const before = field === 'title' ? newTitle : field === 'description' ? newBody : newLabels;
-    if (field === 'title') newTitle = value;
-    else if (field === 'description') newBody = value;
-    else newLabels = value;
+    const before = field === 'title' ? newTitle : field === 'description' ? newBody : [...newLabels];
+    if (field === 'labels' && Array.isArray(value) && value.every((item) => typeof item === 'string')) newLabels = value;
+    else if (field === 'title' && typeof value === 'string') newTitle = value;
+    else if (field === 'description' && typeof value === 'string') newBody = value;
+    else return;
     previousFields = { ...previousFields, [field]: before };
   }
 
   function undoField(field: DraftField) {
     const value = previousFields[field];
     if (value === undefined) return;
-    if (field === 'title') newTitle = value;
-    else if (field === 'description') newBody = value;
-    else newLabels = value;
+    if (field === 'title' && typeof value === 'string') newTitle = value;
+    else if (field === 'description' && typeof value === 'string') newBody = value;
+    else if (field === 'labels' && Array.isArray(value)) newLabels = value;
     const next = { ...previousFields };
     delete next[field];
     previousFields = next;
@@ -322,13 +352,13 @@
     if (aiBusy || anyFieldBusy || createBusy || runStartBusy || pendingRun) return;
     const conn = selectedCreateConn;
     const title = newTitle.trim();
-    if (!conn || !title) return;
+    if (!conn || !title || !validLabels) return;
     createBusy = true;
     createError = '';
     const requestId = shouldStart ? crypto.randomUUID() : null;
     try {
       const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
-      const labels = newLabels.split(',').map((s) => s.trim()).filter(Boolean);
+      const labels = [...newLabels];
       const payload: ApiDto<'createIssue'> = { title };
       if (newBody.trim()) payload.body = newBody.trim();
       if (labels.length > 0) payload.labels = labels;
@@ -346,7 +376,7 @@
       aiPrompt = '';
       newTitle = '';
       newBody = '';
-      newLabels = '';
+      newLabels = [];
       previousDraft = null;
       previousFields = {};
       aiNote = '';
@@ -532,9 +562,12 @@
               </select>
             </div>
           {/if}
-          <AiAssistance mode="whole" bind:prompt={aiPrompt} context={fieldContext} field={aiMode} busy={aiBusy} disabled={createBusy || anyFieldBusy}
+          <AiAssistance mode="whole" bind:prompt={aiPrompt} context={fieldContext} field={aiMode} busy={aiBusy} disabled={createBusy || anyFieldBusy || !validLabels}
             canGenerate={hasDraftInput} stage={aiStage} error={createError} note={aiNote} canUndo={!!previousDraft}
             onGenerate={enhanceWithAi} onResult={applyWholeResult} onUndo={() => { if (previousDraft) undoAiEdit(previousDraft); }} />
+          {#if newLabels.length > 10}
+            <p class="muted">Whole-draft AI considers the first 10 labels. Your full selection will be preserved.</p>
+          {/if}
           <div class="field">
             <label for={`${uid}-title`}>Title</label>
             <span class="draft-field">
@@ -576,26 +609,31 @@
             {/key}
           </div>
           <div class="field">
-            <label for={`${uid}-labels`}>Labels (optional, comma-separated)</label>
             <span class="draft-field">
-              <input id={`${uid}-labels`} type="text" bind:value={newLabels} placeholder="enhancement, frontend" disabled={aiBusy || createBusy || fieldBusy.labels} />
+              <ChoicePicker label="Labels (optional)" options={labelOptions ?? []} bind:value={newLabels} disabled={aiBusy || createBusy || fieldBusy.labels || labelOptionsLoading} />
               {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-labels" aria-hidden="true"></span>{/if}
             </span>
+            {#if labelOptionsLoading}<p role="status">Loading labels…</p>{/if}
+            {#if labelOptionsError}<p role="alert">Labels could not be loaded. Your draft is preserved.</p>
+              <button type="button" onclick={() => void loadLabelOptions(selectedCreateConn.id)}>Retry loading labels</button>
+            {:else if labelOptions && !validLabels}
+              <p role="alert">Remove unavailable labels before continuing.</p>
+            {/if}
             {#key selectedCreateConn.id}
-              <AiAssistance mode="field" field="labels" context={fieldContext} disabled={aiBusy || createBusy} canUndo={previousFields.labels !== undefined}
+              <AiAssistance mode="field" field="labels" context={fieldContext} options={labelOptions ?? []} disabled={aiBusy || createBusy || !validLabels} canUndo={previousFields.labels !== undefined}
                 onGenerate={(signal, context) => generateField('labels', signal, context)} onResult={(value) => applyField('labels', value)} onUndo={() => undoField('labels')}
                 onBusyChange={(busy) => { fieldBusy.labels = busy; }} />
             {/key}
           </div>
         </div>
         <div class="composer-actions">
-          <button type="submit" class="primary" value="create" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || !newTitle.trim()}>
+          <button type="submit" class="primary" value="create" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || !newTitle.trim() || !validLabels}>
             {createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
           </button>
-          <button type="submit" value="start" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || !newTitle.trim()}>
+          <button type="submit" value="start" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || !newTitle.trim() || !validLabels}>
             Create work item and start agentic run
           </button>
-          <button type="submit" value="custom" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || !newTitle.trim()}>
+          <button type="submit" value="custom" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || !newTitle.trim() || !validLabels}>
             Create work item and start custom agentic run
           </button>
           <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }}
