@@ -17,7 +17,7 @@ import { gateNotes } from '../pull-checks.js';
 import { checksWaitMs } from '../review-policy.js';
 import { totalUsage } from '../usage.js';
 import {
-  runLimits, type CheckRun, type Finding, type PieceRecord, type Verdict, type WorkflowRunInfo,
+  runLimits, type CheckRun, type Finding, type PieceRecord, type Plan, type Verdict, type WorkflowRunInfo,
 } from '../types.js';
 import { takeUpMs } from './copilot-sessions.js';
 import { reviewPath } from './documents.js';
@@ -131,7 +131,7 @@ const capabilities: RunCapabilities = { options: unused, admit: unused, offered:
 
 // A GitHub-managed run of issue #42 whose plan, revision 1, the requester approved in Copilot's draft pull request #43. The
 // planner's session has ended, and the run is working on its pieces, none started yet.
-function fixture(options: { customInstructions?: string | null; visualEvidenceEnabled?: boolean } = {}) {
+function fixture(options: { customInstructions?: string | null; visualEvidenceEnabled?: boolean; approvedPlan?: Plan } = {}) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -164,9 +164,10 @@ function fixture(options: { customInstructions?: string | null; visualEvidenceEn
     sessionId: taskId, headSha: null, pendingTurnId: 'assign:plan:1',
   });
   store.updateSession(planner.id, { active: false, pendingTurnId: null });
-  store.appendRevision(run.id, plan, { headSha, outsideFiles: 0 });
+  const initialPlan = options.approvedPlan ?? plan;
+  store.appendRevision(run.id, initialPlan, { headSha, outsideFiles: 0 });
   store.decideRevision(run.id, 1, 'approve', null);
-  store.createPieces(run.id, plan);
+  store.createPieces(run.id, initialPlan);
   store.transition(run.id, ['planning'], 'working');
   const runner = createEffectsRunner({ effects, store, now });
   const requestKey = new Uint8Array(32);
@@ -214,9 +215,13 @@ function fixture(options: { customInstructions?: string | null; visualEvidenceEn
     const resolved = typeof verdict === 'string' ? makeVerdict(verdict, id, round, head()) : verdict;
     return step({ [reviewPath(42, id, round)]: reviewFile(resolved) });
   };
+  const downgradePlan = (replacement: Plan) => {
+    db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ? AND revision = 1')
+      .run(JSON.stringify(replacement), run.id);
+  };
   return {
     clock, commands, effects, ports, run, runner, store, ctx, tick, current, piece, rounds, row, head, posted, subjects, notes, retry,
-    work, step, implemented, reviewed,
+    work, step, implemented, reviewed, downgradePlan,
   };
 }
 
@@ -2024,4 +2029,56 @@ it('normalizes unbounded or malformed failing checks and API review feedback bef
   expect(apiFixBody).not.toContain('"line": 0');
   expect(apiFixBody).not.toContain('"line": -3');
   expect(apiFixBody).not.toContain('"path": "   "');
+});
+
+it('holds runs approved with an incompatible legacy v1 plan instead of throwing in the renderer', async () => {
+  const legacyV1Plan: Plan = {
+    summary: 'Legacy v1 plan.',
+    pieces: [
+      { id: 'a', title: 'Stream rows', scope: 'Yield rows.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] },
+    ],
+  };
+
+  // 1. Legacy v1 plan during implementation request.
+  const impl = fixture({ approvedPlan: legacyV1Plan });
+  await impl.tick();
+  expect(impl.current()).toMatchObject({
+    state: 'needs_attention',
+    attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(impl.current().attentionNote).toMatch(/incompatible legacy plan/i);
+  expect(impl.current().attentionNote).toMatch(/Stop this run and start a new run to replan/i);
+  expect(impl.posted('mention:implement:a:1')).toEqual([]);
+
+  // 2. Legacy v1 plan during review request.
+  const rev = fixture();
+  await rev.implemented();
+  rev.downgradePlan(legacyV1Plan);
+  await rev.tick();
+  expect(rev.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+  expect(rev.posted('mention:review:a:1')).toEqual([]);
+
+  // 3. Legacy v1 plan during mention-review fix request.
+  const fix = fixture();
+  await fix.implemented();
+  await fix.reviewed(changes);
+  fix.downgradePlan(legacyV1Plan);
+  await fix.tick();
+  expect(fix.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+  expect(fix.posted('mention:fix:a:1')).toEqual([]);
+
+  // 4. Legacy v1 plan during API-review fix request.
+  const apiFix = fixture();
+  await apiFix.implemented();
+  await apiFix.reviewed(approved);
+  vi.mocked(apiFix.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+    apiFix.ports.state.copilotReviews.push({
+      pullNumber, headSha: apiFix.head(), providerRef: 'RR_legacy', state: 'completed', findings: [],
+      feedback: [{ source: 'inline_comment', body: 'Fix edge case.', path: 'src/a.ts', line: 5 }],
+    });
+    return { status: 'pending', providerRef: 'RR_legacy' };
+  });
+  apiFix.downgradePlan(legacyV1Plan);
+  await apiFix.tick();
+  expect(apiFix.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
 });

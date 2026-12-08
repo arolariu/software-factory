@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { PlanPieceV2, PlanV2 } from '../../instructions/plan-v2.js';
+import Value from 'typebox/value';
+import { planDocumentV2Schema, type PlanPieceV2 } from '../../instructions/plan-v2.js';
 import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../persistence/run-store.js';
 import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../effects-runner.js';
@@ -34,6 +35,9 @@ type Reviewed = RoundRecord & { verdict: Verdict };
 const moving = new Set<PieceBlocker | null>([null, 'agent_waiting', ...gates]);
 const cleared = { attentionCode: null, attentionNote: null } as const;
 const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
+const incompatiblePlanCode = 'PLAN_INCOMPATIBLE';
+const incompatiblePlanNote =
+  'This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.';
 const priorReviewStates = new Set<RoundRecord['state']>(['posted', 'followed_up', 'concluded']);
 const maxCheckNameChars = 300;
 const maxCheckUrlChars = 2_000;
@@ -47,10 +51,25 @@ export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber
 export const isApiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number, subject: string | null) =>
   subject === apiFixSubject(piece, round, pullNumber) || subject === fixSubject(piece, round);
 
+function holdIncompatiblePlan(ctx: PhaseContext): void {
+  const { run, store } = ctx;
+  store.atomic(() => {
+    for (const session of store.sessions(run.id).filter(({ active }) => active)) retire(ctx, session);
+    if (store.transition(run.id, ['working', 'needs_attention'], 'needs_attention', {
+      attentionCode: incompatiblePlanCode,
+      attentionNote: incompatiblePlanNote,
+    })) {
+      store.addActivity(run.id, 'note', incompatiblePlanNote);
+    }
+  });
+}
+
 function pieceInstructionContext(ctx: PhaseContext, piece: PieceRecord) {
   const { run, store } = ctx;
-  const approvedPlan = store.revisions(run.id).find(({ decision }) => decision === 'approve')!.plan as PlanV2;
-  const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId)!;
+  const approvedPlan = store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
+  if (!approvedPlan || !Value.Check(planDocumentV2Schema, approvedPlan)) return null;
+  const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
+  if (!approvedPiece) return null;
   const ordered = pieceOrder(store.pieces(run.id));
   const index = ordered.findIndex(({ pieceId }) => pieceId === piece.pieceId) + 1;
   const planPiece: PlanPieceV2 = {
@@ -170,6 +189,7 @@ async function requestImplementation(ctx: PhaseContext, piece: PieceRecord, pull
   const { run, store } = ctx;
   const attempts = piece.attempts + 1;
   const context = pieceInstructionContext(ctx, piece);
+  if (context === null) return holdIncompatiblePlan(ctx);
   const rendered = renderGitHubInstruction({
     pass: 'implement_piece',
     issueNumber: run.parentIssueNumber,
@@ -256,6 +276,7 @@ async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullIn
   const activeRow = store.activeSession(run.id, 'reviewer', piece.pieceId);
   const reviewHeadSha = activeRow?.pendingTurnId === subject && activeRow.headSha !== null ? activeRow.headSha : pull.headSha;
   const context = pieceInstructionContext(ctx, piece);
+  if (context === null) return holdIncompatiblePlan(ctx);
   const rendered = renderGitHubInstruction({
     pass: 'review_piece',
     issueNumber: run.parentIssueNumber,
@@ -351,6 +372,7 @@ async function requestFix(ctx: PhaseContext, piece: PieceRecord, round: Reviewed
   const { findings } = round.verdict;
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt);
   const context = pieceInstructionContext(ctx, piece);
+  if (context === null) return holdIncompatiblePlan(ctx);
   const rendered = renderGitHubInstruction({
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,
@@ -461,6 +483,7 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
   const attempted = effects.attempted(ctx, 'post_comment', subject);
   const failingChecks = attempted ? [] : (await readChecks(ctx, piece, pull)).failing;
   const context = pieceInstructionContext(ctx, piece);
+  if (context === null) return holdIncompatiblePlan(ctx);
   const rendered = renderGitHubInstruction({
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,
