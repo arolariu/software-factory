@@ -16,7 +16,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::{fs::OpenOptions, io::Write as _, path::Path};
 
 const STARTUP_EXIT_CODE: i32 = 1;
 const STARTUP_ERROR_MESSAGE: &str = "Software Factory could not start. Close any other running instance, verify that the installation is complete and that the data directory is writable, then try again.";
@@ -144,9 +143,6 @@ fn start_shell<R: tauri::Runtime>(
     let origin = binding.origin.clone();
     let navigation_origin = origin.clone();
     let new_window_origin = origin.clone();
-    let page_ready_origin = origin.clone();
-    let smoke_ready_file =
-        std::env::var_os("FACTORY_DESKTOP_SMOKE_READY_FILE").map(std::path::PathBuf::from);
     let window_builder =
         WebviewWindowBuilder::new(app, "main", WebviewUrl::External("about:blank".parse()?))
             .title("Software Factory")
@@ -163,43 +159,12 @@ fn start_shell<R: tauri::Runtime>(
                     open_external(&url);
                 }
                 NewWindowResponse::Deny
-            })
-            .on_page_load(move |_window, payload| {
-                if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
-                    || payload.url() != page_ready_origin.as_url()
-                {
-                    return;
-                }
-                let Some(file) = smoke_ready_file.as_deref() else {
-                    return;
-                };
-                if let Err(error) = publish_smoke_ready(file, page_ready_origin.as_url()) {
-                    eprintln!("[ERROR] Could not publish desktop page readiness: {error}");
-                }
             });
     let window = window_builder.build()?;
     window.set_cookie(binding.proof)?;
     window.navigate(origin.as_url().clone())?;
     window.show()?;
     Ok(())
-}
-
-fn publish_smoke_ready(file: &Path, origin: &url::Url) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(file) {
-        Ok(mut output) => {
-            writeln!(output, "{}", origin.as_str())?;
-            output.sync_all()
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error),
-    }
 }
 
 fn desktop_data_dir(
