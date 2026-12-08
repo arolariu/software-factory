@@ -321,4 +321,18 @@ describe('instruction primitives', () => {
     expect(hasNonEmptyFencedBlock(afterProse, 'mermaid')).toBe(false);
     expect(lastJsonBlock(afterProse)).toBeNull();
   });
+
+  it('pairs maximal backtick runs in linear time on adversarial unmatched runs with inline comments', () => {
+    const parts: string[] = [];
+    for (let len = 1; len <= 400; len += 1) {
+      parts.push('a', '`'.repeat(len));
+    }
+    const adversarialLine = `${parts.join('')} <!--\n## Hidden\n-->\n## Visible`;
+    expect(adversarialLine.length).toBeGreaterThan(80_000);
+    const start = performance.now();
+    const headings = extractMarkdownHeadings(adversarialLine, 2);
+    const elapsedMs = performance.now() - start;
+    expect(headings).toEqual(['Visible']);
+    expect(elapsedMs).toBeLessThan(200);
+  });
 });

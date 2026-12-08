@@ -148,34 +148,46 @@ function matchHtmlBlockStart(line: string): { endPattern: RegExp | null; closesS
 }
 
 function stripInlineHtmlComments(line: string): { visible: string; opensMultilineComment: boolean } {
+  if (!line.includes('<!--')) return { visible: line, opensMultilineComment: false };
+
+  // Index maximal backtick runs once so equal-length inline code spans pair in O(n) total time.
+  const runStartsByLength = new Map<number, { positions: number[]; cursor: number }>();
+  for (let i = 0; i < line.length;) {
+    if (line[i] !== '`') {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < line.length && line[i] === '`') i += 1;
+    const len = i - start;
+    let bucket = runStartsByLength.get(len);
+    if (!bucket) {
+      bucket = { positions: [], cursor: 0 };
+      runStartsByLength.set(len, bucket);
+    }
+    bucket.positions.push(start);
+  }
+
   let visible = '';
   let index = 0;
   let opensMultilineComment = false;
   while (index < line.length) {
     if (line[index] === '`') {
-      let ticks = 1;
-      while (index + ticks < line.length && line[index + ticks] === '`') ticks += 1;
-      const closeMarker = '`'.repeat(ticks);
-      let search = index + ticks;
-      let matchedClose = -1;
-      while (search < line.length) {
-        const candidate = line.indexOf(closeMarker, search);
-        if (candidate === -1) break;
-        const beforeOk = candidate === index + ticks || line[candidate - 1] !== '`';
-        const afterOk = candidate + ticks === line.length || line[candidate + ticks] !== '`';
-        if (beforeOk && afterOk) {
-          matchedClose = candidate;
-          break;
-        }
-        search = candidate + 1;
+      const start = index;
+      while (index < line.length && line[index] === '`') index += 1;
+      const ticks = index - start;
+      const bucket = runStartsByLength.get(ticks)!;
+      while (bucket.cursor < bucket.positions.length && bucket.positions[bucket.cursor]! <= start) {
+        bucket.cursor += 1;
       }
-      if (matchedClose !== -1) {
-        visible += line.slice(index, matchedClose + ticks);
+      if (bucket.cursor < bucket.positions.length) {
+        const matchedClose = bucket.positions[bucket.cursor]!;
+        bucket.cursor += 1;
+        visible += line.slice(start, matchedClose + ticks);
         index = matchedClose + ticks;
-        continue;
+      } else {
+        visible += line.slice(start, index);
       }
-      visible += closeMarker;
-      index += ticks;
       continue;
     }
     if (line.startsWith('<!--', index)) {
