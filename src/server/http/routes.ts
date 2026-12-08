@@ -205,9 +205,9 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
   read('/api/connections', {}, 'connections', (m, p) => m.repositories.connections(p));
   read('/api/connections/:id/issues', { params: 'byId', querystring: 'issueQuery' }, 'issues',
     (m, p, r) => m.repositories.issues(p, r.params.id, r.query));
-  read('/api/connections/:id/issue-create-options', { params: 'byId' }, 'issueCreateOptions', (m, p, r) => {
+  read('/api/connections/:id/issue-create-options', { params: 'byId', querystring: 'issueCreateOptionsQuery' }, 'issueCreateOptions', (m, p, r) => {
     if (!m.repositories.issueCreateOptions) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return m.repositories.issueCreateOptions(p, r.params.id);
+    return m.repositories.issueCreateOptions(p, r.params.id, r.query);
   });
   read('/api/connections/:id/issues/:key', { params: 'byKey', querystring: 'issueDetailQuery' }, 'issue',
     (m, p, r) => m.repositories.issue(p, r.params.id, r.params.key, r.query));

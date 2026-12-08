@@ -359,7 +359,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const repoName = `${connection.target.scope}/${connection.target.name}`;
     return workItemDrafter(requester, { repoName, recentIssues, availableLabels, repositoryDocuments, input }, signal);
   }
-  async function issueCreateOptions(requester: Requester, connectionId: string, signal?: AbortSignal): Promise<ApiDto<'issueCreateOptions'>> {
+  async function issueCreateOptions(requester: Requester, connectionId: string,
+    query: ApiDto<'issueCreateOptionsQuery'> = {}, signal?: AbortSignal): Promise<ApiDto<'issueCreateOptions'>> {
     const connection = identity.repositoryContext(connectionId, requester);
     if (!connection) throw new ApiFailure('NOT_FOUND');
     if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
@@ -375,11 +376,13 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       return request(url, { ...options, ...(combined === undefined ? {} : { signal: combined }) });
     };
     const rest = createGitHubRest({ token: accessToken, fetcher, origin });
-    const { data } = await untilAborted(signal,
-      () => rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`));
+    const page = Number(query.page ?? '1');
+    const { data, link } = await untilAborted(signal,
+      () => rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100${page > 1 ? `&page=${page}` : ''}`));
     if (!Array.isArray(data)) throw new ApiFailure('PROVIDER_ERROR');
     return { labels: [...new Set(data.map((entry) => typeof entry?.name === 'string' ? entry.name : '')
-      .filter((name) => name.trim().length > 0 && name.length <= 50))].slice(0, 100) };
+      .filter((name) => name.trim().length > 0 && name.length <= 50))].slice(0, 100),
+      hasMore: page < 999999 && /;\s*rel="next"/.test(link ?? '') };
   }
   async function draftIssueField(requester: Requester, connectionId: string, input: ApiDto<'draftIssueField'>,
     signal?: AbortSignal): Promise<ApiDto<'draftedIssueField'>> {
@@ -419,7 +422,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       }
       if (input.field === 'labels' && access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
       if (connection.provider === 'github' && input.field === 'labels') {
-        choices = await issueCreateOptions(requester, connectionId, signal);
+        const options = await issueCreateOptions(requester, connectionId,
+          input.labelPage === undefined ? {} : { page: String(input.labelPage) }, signal);
+        choices = { labels: options.labels };
       }
     }
     signal?.throwIfAborted();

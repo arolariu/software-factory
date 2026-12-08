@@ -287,6 +287,10 @@ it('validates one-field draft requests and discriminated field results', () => {
   })).toBe(true);
   expect(Value.Check(s.draftIssueField, { field: 'milestone' })).toBe(false);
   expect(Value.Check(s.draftIssueField, { field: 'title', extra: true })).toBe(false);
+  expect(Value.Check(s.draftIssueField, { field: 'labels', labelPage: 2 })).toBe(true);
+  expect(Value.Check(s.draftIssueField, { field: 'labels', labelPage: 0 })).toBe(false);
+  expect(Value.Check(s.issueCreateOptionsQuery, { page: '2' })).toBe(true);
+  expect(Value.Check(s.issueCreateOptionsQuery, { page: '1000000' })).toBe(false);
   expect(Value.Check(s.draftedIssueField, { field: 'title', value: 'Improve keyboard navigation' })).toBe(true);
   expect(Value.Check(s.draftedIssueField, { field: 'description', value: 'Structured description' })).toBe(true);
   expect(Value.Check(s.draftedIssueField, { field: 'labels', value: ['ui'] })).toBe(true);

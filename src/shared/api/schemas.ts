@@ -203,6 +203,7 @@ export const ApiSchemas = {
   paging: object(pagination),
   issueQuery: object({ state: names('open', 'closed'), ...pagination }),
   issueDetailQuery: object({ commentCursor: Type.Optional(cursor), limit }),
+  issueCreateOptionsQuery: object({ page: Type.Optional(Type.String({ pattern: '^[1-9][0-9]{0,5}$' })) }),
   prQuery: object({ state: names('active', 'closed'), ...pagination }),
   checkQuery: object({ headRevision: id, ...pagination }),
   taskQuery: object({ state: Type.Literal('active'), ...pagination }),
@@ -351,6 +352,7 @@ export const ApiSchemas = {
   }),
   issueCreateOptions: object({
     labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),
+    hasMore: Type.Boolean(),
   }),
   updateIssue: object({
     requestId: id,
@@ -372,6 +374,7 @@ export const ApiSchemas = {
   draftIssueField: object({
     field: names('title', 'description', 'labels', 'assignees'),
     issueKey: Type.Optional(id),
+    labelPage: Type.Optional(Type.Integer({ minimum: 1, maximum: 999999 })),
     prompt: Type.Optional(Type.String({ maxLength: 4000 })),
     title: Type.Optional(Type.String({ maxLength: 256 })),
     body: Type.Optional(Type.String({ maxLength: 20_000 })),

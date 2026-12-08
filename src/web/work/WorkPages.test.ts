@@ -79,10 +79,42 @@ it('preserves exact label choices across field generation, enhancement, undo and
 
 it('preserves the draft when label choices fail and rejects unknown AI labels after retry', async () => {
   let attempts = 0;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  const calls: Record<string, unknown>[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.endsWith('/issue-create-options')) {
       return ++attempts === 1 ? new Response(null, { status: 503 }) : Response.json({ labels: ['bug, urgent'] });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Drafted', body: 'Drafted body', labels: ['invented'] });
+    if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: ['invented'] });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      calls.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return Response.json({ issue: sampleIssue }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Keep this');
+  await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Drafted');
+  await expect.element(page.getByText('Label suggestions were not applied', { exact: false })).toBeVisible();
+  await expect.element(page.getByRole('checkbox', { name: 'invented' })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]?.['labels']).toBeUndefined();
+});
+
+it('preserves selections and rejects unknown AI labels after retrying label lookup', async () => {
+  let attempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) {
+      return ++attempts === 1 ? new Response(null, { status: 503 }) : Response.json({ labels: ['bug, urgent'], hasMore: false });
     }
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
@@ -93,13 +125,43 @@ it('preserves the draft when label choices fail and rejects unknown AI labels af
   await page.getByRole('button', { name: '✨ New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this');
   await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Retry loading labels' }).click();
   await page.getByRole('checkbox', { name: 'bug, urgent' }).click();
   await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
   await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this');
+});
+
+it('selects and generates labels from later pages while retaining earlier selections', async () => {
+  const calls: Record<string, unknown>[] = [];
+  const first = Array.from({ length: 100 }, (_, i) => `label-${i}`);
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: first, hasMore: true });
+    if (url.endsWith('/issue-create-options?page=2')) return Response.json({ labels: ['later'], hasMore: false });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/draft-field')) {
+      calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({ field: 'labels', value: ['later'] });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Title');
+  await page.getByRole('checkbox', { name: 'label-0', exact: true }).click();
+  await page.getByRole('button', { name: 'Next labels' }).click();
+  await page.getByRole('checkbox', { name: 'later', exact: true }).click();
+  await page.getByRole('button', { name: 'Previous labels' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'later', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Next labels' }).click();
+  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await vi.waitFor(() => expect(calls[0]?.['labelPage']).toBe(2));
+  await page.getByRole('button', { name: 'Undo labels AI edit' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'label-0', exact: true })).toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'later', exact: true })).toBeChecked();
 });
 
 it('generates, retries, cancels and undoes individual create fields without changing siblings', async () => {

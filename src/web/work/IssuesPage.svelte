@@ -54,9 +54,15 @@
   let labelOptions = $state<string[] | null>(null);
   let labelOptionsError = $state(false);
   let labelOptionsLoading = $state(false);
+  let labelPage = $state(1);
+  let labelHasMore = $state(false);
+  let labelRetryPage = 1;
+  let firstLabelOptions = $state<string[]>([]);
+  let rememberedLabels = $state<string[]>([]);
   let labelOptionsRequest = 0;
   let labelOptionsController: AbortController | undefined;
-  const validLabels = $derived(labelOptions !== null && newLabels.every((label) => labelOptions!.includes(label)));
+  const knownLabels = $derived([...new Set([...firstLabelOptions, ...(labelOptions ?? []), ...rememberedLabels])]);
+  const validLabels = $derived(newLabels.every((label) => knownLabels.includes(label)));
   let bodyPreview = $state(false);
   let aiBusy = $state(false);
   let aiStage = $state(0);
@@ -174,18 +180,26 @@
 
   let activeConnection: string | undefined;
   let fieldConnection: string | undefined;
-  async function loadLabelOptions(connectionId: string) {
+  async function loadLabelOptions(connectionId: string, page = 1) {
     const ticket = ++labelOptionsRequest;
     labelOptionsController?.abort();
     labelOptionsController = new AbortController();
     const signal = AbortSignal.any([loader.signal, labelOptionsController.signal]);
-    labelOptions = null;
+    labelRetryPage = page;
     labelOptionsError = false;
     labelOptionsLoading = true;
     try {
       const result = await readPortal<ApiDto<'issueCreateOptions'>>(
-        `/api/connections/${encodeURIComponent(connectionId)}/issue-create-options`, signal);
-      if (ticket === labelOptionsRequest && !signal.aborted) labelOptions = result.labels;
+        `/api/connections/${encodeURIComponent(connectionId)}/issue-create-options${page > 1 ? `?page=${page}` : ''}`, signal);
+      if (ticket === labelOptionsRequest && !signal.aborted) {
+        rememberedLabels = [...new Set([
+          ...newLabels, ...(previousFields.labels ?? []), ...(previousDraft?.labels ?? []),
+        ].filter((label): label is string => typeof label === 'string' && knownLabels.includes(label)))];
+        labelOptions = result.labels;
+        if (page === 1) firstLabelOptions = result.labels;
+        labelPage = page;
+        labelHasMore = result.hasMore;
+      }
     } catch {
       if (ticket === labelOptionsRequest && !signal.aborted) labelOptionsError = true;
     } finally {
@@ -198,6 +212,11 @@
     if (current !== fieldConnection) {
       previousFields = {};
       fieldConnection = current;
+      labelOptions = null;
+      firstLabelOptions = [];
+      rememberedLabels = [];
+      labelPage = 1;
+      labelHasMore = false;
       if (current) void loadLabelOptions(current);
       else {
         labelOptionsRequest++;
@@ -263,10 +282,12 @@
       if (!drafted || typeof drafted.title !== 'string' || drafted.title.length < 1 || drafted.title.length > 256 ||
           typeof drafted.body !== 'string' || drafted.body.length < 1 || drafted.body.length > 20_000 ||
           !Array.isArray(drafted.labels) || drafted.labels.length > 10 ||
-          drafted.labels.some((label) => typeof label !== 'string' || label.length < 1 || label.length > 50 || !labelOptions?.includes(label))) {
+          drafted.labels.some((label) => typeof label !== 'string' || label.length < 1 || label.length > 50 ||
+            (labelOptions !== null && !knownLabels.includes(label)))) {
         throw Object.assign(new Error('Invalid draft response'), { code: 'DRAFT_INVALID_RESPONSE' });
       }
-      return { drafted, before, mode };
+      return { drafted: labelOptions === null ? { ...drafted, labels: before.labels } : drafted, before, mode,
+        labelsUnavailable: labelOptions === null };
     } catch (error) {
       if (!isCurrentRequest()) return undefined;
       const code = problemCode(error);
@@ -280,8 +301,8 @@
 
   function applyWholeResult(result: unknown) {
     if (!result || typeof result !== 'object' || !('drafted' in result) || !('before' in result) || !('mode' in result)) return;
-    const { drafted, before, mode } = result as {
-      drafted: ApiDto<'draftedIssue'>; before: { title: string; body: string; labels: string[] }; mode: 'generate' | 'enhance';
+    const { drafted, before, mode, labelsUnavailable } = result as {
+      drafted: ApiDto<'draftedIssue'>; before: { title: string; body: string; labels: string[] }; mode: 'generate' | 'enhance'; labelsUnavailable?: boolean;
     };
     previousDraft = before;
     previousFields = {};
@@ -291,6 +312,7 @@
     aiNote = mode === 'generate'
       ? '✨ Generated a structured title, description, and labels — review before creating.'
       : '✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.';
+    if (labelsUnavailable) aiNote += ' Label suggestions were not applied because label choices are unavailable.';
   }
 
   function undoAiEdit(draft: { title: string; body: string; labels: string[] }) {
@@ -307,7 +329,7 @@
     if (!conn || !signal) return;
     const combined = AbortSignal.any([loader.signal, signal]);
     const payload: ApiDto<'draftIssueField'> = {
-      field, prompt: aiPrompt.slice(0, 4000), ...context,
+      field, prompt: aiPrompt.slice(0, 4000), ...context, ...(field === 'labels' && { labelPage }),
     };
     const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', combined);
     combined.throwIfAborted();
@@ -610,17 +632,27 @@
           </div>
           <div class="field">
             <span class="draft-field">
-              <ChoicePicker label="Labels (optional)" options={labelOptions ?? []} bind:value={newLabels} disabled={aiBusy || createBusy || fieldBusy.labels || labelOptionsLoading} />
+              <ChoicePicker label="Labels (optional)" options={knownLabels} bind:value={newLabels} disabled={aiBusy || createBusy || fieldBusy.labels} />
               {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-labels" aria-hidden="true"></span>{/if}
             </span>
             {#if labelOptionsLoading}<p role="status">Loading labels…</p>{/if}
             {#if labelOptionsError}<p role="alert">Labels could not be loaded. Your draft is preserved.</p>
-              <button type="button" onclick={() => void loadLabelOptions(selectedCreateConn.id)}>Retry loading labels</button>
-            {:else if labelOptions && !validLabels}
+              <button type="button" disabled={aiBusy || createBusy || fieldBusy.labels} onclick={() => void loadLabelOptions(selectedCreateConn.id, labelRetryPage)}>Retry loading labels</button>
+            {/if}
+            {#if !validLabels}
               <p role="alert">Remove unavailable labels before continuing.</p>
             {/if}
+            {#if labelOptions !== null}
+              <div aria-label="Label pages">
+                <button type="button" disabled={labelPage === 1 || labelOptionsLoading || aiBusy || createBusy || fieldBusy.labels}
+                  onclick={() => void loadLabelOptions(selectedCreateConn.id, labelPage - 1)}>Previous labels</button>
+                <span>Page {labelPage}</span>
+                <button type="button" disabled={!labelHasMore || labelOptionsLoading || aiBusy || createBusy || fieldBusy.labels}
+                  onclick={() => void loadLabelOptions(selectedCreateConn.id, labelPage + 1)}>Next labels</button>
+              </div>
+            {/if}
             {#key selectedCreateConn.id}
-              <AiAssistance mode="field" field="labels" context={fieldContext} options={labelOptions ?? []} disabled={aiBusy || createBusy || !validLabels} canUndo={previousFields.labels !== undefined}
+              <AiAssistance mode="field" field="labels" context={fieldContext} options={labelOptions ?? []} disabled={aiBusy || createBusy || !validLabels || labelOptions === null || labelOptionsLoading} canUndo={previousFields.labels !== undefined}
                 onGenerate={(signal, context) => generateField('labels', signal, context)} onResult={(value) => applyField('labels', value)} onUndo={() => undoField('labels')}
                 onBusyChange={(busy) => { fieldBusy.labels = busy; }} />
             {/key}

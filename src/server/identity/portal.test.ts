@@ -20,7 +20,7 @@ import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
 import type { CatalogInspection } from './copilot-catalog.js';
 import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
-  type WorkItemDrafter,
+  type WorkItemDrafter, type WorkItemFieldDrafter,
 } from './work-item-draft.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
@@ -439,7 +439,8 @@ const teamRunPlan: Plan = {
 
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
-async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter, inspectCopilot?: CatalogInspection) {
+async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter, inspectCopilot?: CatalogInspection,
+  fieldDraft?: WorkItemFieldDrafter) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
   const data = openDatabase(join(root, 'factory.sqlite'));
   migrate(data);
@@ -465,7 +466,7 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     });
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, inspectCopilot, undefined, { settings }, undefined, draft);
+    randomBytes(32), transport, inspectCopilot, undefined, { settings }, undefined, draft, fieldDraft);
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
@@ -1235,9 +1236,33 @@ it('loads bounded exact create label choices for an accessible repository', asyn
       return Response.json([{ name: 'bug, urgent' }, { name: 'bug, urgent' }, { name: '' }, { name: 'x'.repeat(51) }]);
     });
     await expect(world.auth.portal.modules.repositories.issueCreateOptions!(world.principal, world.connection.id))
-      .resolves.toEqual({ labels: ['bug, urgent'] });
+      .resolves.toEqual({ labels: ['bug, urgent'], hasMore: false });
     await expect(world.auth.portal.modules.repositories.issueCreateOptions!(world.principal, 'missing'))
       .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  } finally {
+    await world.close();
+  }
+});
+
+it('loads later create label pages and supplies the same authoritative page to field generation', async () => {
+  const draft = vi.fn<WorkItemFieldDrafter>(async (_token, context) => ({ field: 'labels', value: [...(context.choices?.labels ?? [])] }));
+  const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, draft);
+  try {
+    world.transport.mockImplementation(async (url) => {
+      const request = new URL(String(url));
+      expect(request.searchParams.get('per_page')).toBe('100');
+      if (request.searchParams.get('page') === '2') return Response.json([{ name: 'later' }]);
+      return Response.json(Array.from({ length: 100 }, (_, i) => ({ name: `label-${i}` })), {
+        headers: { link: '<https://api.github.com/repos/me/disposable/labels?page=2>; rel="next"' },
+      });
+    });
+    const repository = world.auth.portal.modules.repositories;
+    expect(await repository.issueCreateOptions!(world.principal, world.connection.id)).toMatchObject({ hasMore: true });
+    expect(await repository.issueCreateOptions!(world.principal, world.connection.id, { page: '2' }))
+      .toEqual({ labels: ['later'], hasMore: false });
+    expect(await repository.draftIssueField!(world.principal, world.connection.id, { field: 'labels', title: 'Example', labelPage: 2 }))
+      .toEqual({ field: 'labels', value: ['later'] });
+    expect(draft.mock.calls[0]?.[1].choices?.labels).toEqual(['later']);
   } finally {
     await world.close();
   }

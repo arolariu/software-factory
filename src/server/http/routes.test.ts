@@ -676,15 +676,18 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
 
 it('serves create label choices only to the authenticated owner', async () => {
   const f = fixtures();
-  const issueCreateOptions = vi.fn(() => ({ labels: ['bug, urgent'] }));
+  const issueCreateOptions = vi.fn(() => ({ labels: ['bug, urgent'], hasMore: true }));
   const app = await server({ ...f, repositories: { ...f.repositories, issueCreateOptions } });
   const url = '/api/connections/c/issue-create-options';
   expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
   expect(issueCreateOptions).not.toHaveBeenCalled();
   const result = await app.inject({ method: 'GET', url, headers: { cookie } });
   expect(result.statusCode).toBe(200);
-  expect(result.json()).toEqual({ labels: ['bug, urgent'] });
-  expect(issueCreateOptions).toHaveBeenCalledExactlyOnceWith(requester, 'c');
+  expect(result.json()).toEqual({ labels: ['bug, urgent'], hasMore: true });
+  expect(issueCreateOptions).toHaveBeenCalledExactlyOnceWith(requester, 'c', {});
+  expect((await app.inject({ method: 'GET', url: `${url}?page=2`, headers: { cookie } })).statusCode).toBe(200);
+  expect(issueCreateOptions).toHaveBeenLastCalledWith(requester, 'c', { page: '2' });
+  expect((await app.inject({ method: 'GET', url: `${url}?page=0`, headers: { cookie } })).statusCode).toBe(400);
 });
 
 it('serves sparse revision-checked issue updates with auth, CSRF, and exact wire validation', async () => {
