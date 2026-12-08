@@ -360,7 +360,7 @@ export function validateReviewDocument(input: {
     findings: parsed.findings.map((finding) => ({
       severity: finding.severity,
       ...(finding.criterionIndex === undefined ? {} : { criterionIndex: finding.criterionIndex }),
-      path: finding.path.trim(),
+      path: finding.path,
       ...(finding.line === undefined ? {} : { line: finding.line }),
       summary: finding.summary.trim(),
       suggestion: finding.suggestion.trim(),

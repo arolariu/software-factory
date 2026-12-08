@@ -118,7 +118,7 @@ describe('validateReviewDocument (v2)', () => {
     expect(result.verdict.criteriaChecks[0]?.evidence).toBe('Empty file test passes.');
     expect(result.verdict.findings[0]).toEqual({
       severity: 'medium',
-      path: 'src/imports/parser.ts',
+      path: ' src/imports/parser.ts ',
       summary: 'Missing error handling on malformed UTF-8.',
       suggestion: 'Handle decoder errors explicitly.',
     });
