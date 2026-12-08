@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
+import type { ApiDto } from '../../shared/api/schemas.js';
 import { shellContext } from '../shell/context.js';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
@@ -286,6 +287,7 @@ it('reloads Open after creating a work item from Archived', async () => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
       issue: { ...sampleIssue, key: '98', title: 'New work item', run: null, launch: { available: true } },
+      description: { format: 'markdown', content: '' },
     }, { status: 201 });
     if (url.includes('/issues?state=')) {
       const state = new URL(url, location.origin).searchParams.get('state')!;
@@ -325,6 +327,7 @@ it('preserves creation and run recovery when the Open reload fails', async () =>
       createCount += 1;
       return Response.json({
         issue: { ...sampleIssue, key: '98', title: 'Created from archive', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
     if (url.endsWith('/run-options')) return Response.json(runOptions);
@@ -375,8 +378,10 @@ it('aggregates issues across repositories, expands details in place, creates wor
     if (url.endsWith('/issues') && init?.method === 'POST') {
       if (failCreate) { failCreate = false; return new Response(null, { status: 403 }); }
       createdPayloads.push(JSON.parse(String(init.body)));
+      const payload = JSON.parse(String(init.body));
       return Response.json({
         issue: { ...sampleIssue, key: String(98 + createdPayloads.length), title: 'New feature request', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: payload.body ?? '' },
       }, { status: 201 });
     }
     if (url.includes('/issues/42')) {
@@ -618,6 +623,7 @@ it('publishes a frontend work item without requiring Before and after fields in 
       sentPayload = JSON.parse(String(init.body)) as Record<string, unknown>;
       return Response.json({
         issue: { ...sampleIssue, key: '92', title: 'Add a settings panel', labels: ['ui'] },
+        description: { format: 'markdown', content: '## Summary\nAdd a panel.' },
       }, { status: 201 });
     }
     return new Response(null, { status: 404 });
@@ -650,6 +656,7 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
       }
       return Response.json({
         issue: { ...sampleIssue, key: '88', title: 'Add health metrics', labels: ['telemetry'] },
+        description: { format: 'markdown', content: 'Track p95 latency' },
       }, { status: 201 });
     }
     return new Response(null, { status: 404 });
@@ -674,6 +681,76 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
   await expect.element(page.getByRole('heading', { name: '✨ Create work item' })).not.toBeInTheDocument();
 });
 
+it('renders each newly created issue description immediately and keeps it through refresh', async () => {
+  let nextKey = 90;
+  const created = new Map<string, { issue: ApiDto<'issue'>['issue']; description: string }>();
+  const detailReads: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') return Response.json({ operationId: 'op-1' }, { status: 202 });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      const payload = JSON.parse(String(init.body));
+      const key = String(++nextKey);
+      const issue: ApiDto<'issue'>['issue'] = {
+        ...sampleIssue, key, title: payload.title, run: null,
+        launch: { available: true },
+      };
+      const description = payload.body ?? '';
+      created.set(key, { issue, description });
+      return Response.json({
+        issue,
+        description: { format: 'markdown', content: description },
+      }, { status: 201 });
+    }
+    const detail = String(url).match(/\/issues\/(\d+)$/);
+    if (detail) {
+      detailReads.push(detail[1]!);
+      const item = created.get(detail[1]!);
+      if (!item) return new Response(null, { status: 404 });
+      return Response.json({
+        issue: item.issue,
+        description: { format: 'markdown', content: item.description },
+        fields: [], related: [], comments: { items: [], nextCursor: null },
+      });
+    }
+    if (url.includes('/issues?state=')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: '✨ New work item' })).toBeVisible();
+
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('First created issue');
+  await page.getByLabelText('Description (Markdown)').fill('## First\n\nFirst **paragraph**.');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('heading', { name: 'First' })).toBeVisible();
+  await expect.element(page.getByText('paragraph', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Second created issue');
+  await page.getByLabelText('Description (Markdown)').fill('Second **details**.');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByText('details', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'First created issue' }).click();
+  await expect.element(page.getByText('paragraph', { exact: true })).toBeVisible();
+  await vi.waitFor(() => expect(detailReads).toContain('91'));
+
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('No description issue');
+  await page.getByLabelText('Description (Markdown)').fill('   ');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByText('No description provided.')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: 'Second created issue' }).click();
+  await expect.element(page.getByText('details', { exact: true })).toBeVisible();
+  await vi.waitFor(() => expect(detailReads).toContain('92'));
+});
+
 it('creates and starts a run with defaults while disabling every create action', async () => {
   let issueRequests = 0;
   const starts: unknown[] = [];
@@ -689,6 +766,7 @@ it('creates and starts a run with defaults while disabling every create action',
       await issueGate;
       return Response.json({
         issue: { ...sampleIssue, key: '90', title: 'Create and start', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
     if (url.endsWith('/runs') && init?.method === 'POST') {
@@ -733,6 +811,7 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
       issueRequests++;
       return Response.json({
         issue: { ...sampleIssue, key: '91', title: 'Custom start', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
     if (url.endsWith('/runs') && init?.method === 'POST') {
@@ -785,6 +864,7 @@ it('does not start after creation failure and retries only the run start after i
       if (createAttempts === 1) return new Response(null, { status: 403 });
       return Response.json({
         issue: { ...sampleIssue, key: '92', title: 'Retry start', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
     if (url.endsWith('/runs') && init?.method === 'POST') {
@@ -831,6 +911,7 @@ it('keeps an unconfirmed start receipt retryable without changing its request', 
     if (url.includes('/run-options')) return Response.json(runOptions);
     if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
       issue: { ...sampleIssue, key: '93', title: 'Retry receipt', run: null, launch: { available: true } },
+      description: { format: 'markdown', content: '' },
     }, { status: 201 });
     if (url.endsWith('/runs') && init?.method === 'POST') {
       starts.push(JSON.parse(String(init.body)));
@@ -1703,6 +1784,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
       const n = ++createdCount;
       return Response.json({
         issue: { ...openLaunchIssue, key: String(500 + n), title: `Created ${n}` },
+        description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
     return new Response(null, { status: 404 });
@@ -1768,7 +1850,10 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/sync') && init?.method === 'POST') return pendingSync.promise;
     if (url.endsWith('/issues') && init?.method === 'POST') {
-      return Response.json({ issue: { ...openLaunchIssue, key: '599', title: 'Guarded run' } }, { status: 201 });
+      return Response.json({
+        issue: { ...openLaunchIssue, key: '599', title: 'Guarded run' },
+        description: { format: 'markdown', content: '' },
+      }, { status: 201 });
     }
     if (url.endsWith('/run-options')) return Response.json(runOptions);
     if (url.endsWith('/runs') && init?.method === 'POST') {
