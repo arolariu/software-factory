@@ -61,7 +61,10 @@ it('retries transient desktop readiness publication failures', async () => {
   const response = new Response(null, { status: 204 });
   vi.stubGlobal('fetch', vi.fn()
     .mockRejectedValueOnce(new TypeError('connection not ready'))
-    .mockResolvedValue(response));
+    .mockImplementationOnce(async (_input, init) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return response;
+    }));
   try {
     await publishMountedReadiness(target);
     expect(fetch).toHaveBeenCalledTimes(2);
