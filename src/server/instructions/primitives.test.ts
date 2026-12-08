@@ -251,4 +251,16 @@ describe('instruction primitives', () => {
     expect(hasVisibleMarkdownProse('Visible prose <!-- with inline comment -->')).toBe(true);
     expect(hasVisibleMarkdownProse('```ts\nconst x = 1;\n```')).toBe(true);
   });
+
+  it('parses ATX headings in linear time without regex backtracking on long whitespace runs', () => {
+    const spaces = ' '.repeat(50_000);
+    const start = performance.now();
+    const headings = extractMarkdownHeadings(
+      `## a${spaces}b\n## Problem ###  \n## Keep#Hash\n## ###\n##    \n`,
+      2,
+    );
+    const elapsedMs = performance.now() - start;
+    expect(headings).toEqual([`a${spaces}b`, 'Problem', 'Keep#Hash']);
+    expect(elapsedMs).toBeLessThan(200);
+  });
 });

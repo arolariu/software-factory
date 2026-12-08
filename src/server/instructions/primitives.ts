@@ -6,7 +6,7 @@ const sourceName = /^[a-z-]{1,40}$/;
 const maxDiagnosticMessageChars = 240;
 const markdownFenceOpen = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const markdownFenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-const markdownHeading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+const markdownHeadingPrefix = /^ {0,3}(#{1,6})[ \t]+/;
 const htmlType1Open = /^ {0,3}<(?:pre|script|style|textarea)(?:[\s>]|$)/i;
 const htmlType1Close = /<\/(?:pre|script|style|textarea)>/i;
 const htmlType2Open = /^ {0,3}<!--/;
@@ -146,6 +146,24 @@ function matchHtmlBlockStart(line: string): { endPattern: RegExp | null; closesS
   return null;
 }
 
+function parseMarkdownHeading(line: string): { level: number; text: string } | null {
+  const prefix = markdownHeadingPrefix.exec(line);
+  if (!prefix) return null;
+  let end = line.length;
+  while (end > prefix[0].length && (line[end - 1] === ' ' || line[end - 1] === '\t')) end -= 1;
+  let hashStart = end;
+  while (hashStart > prefix[0].length && line[hashStart - 1] === '#') hashStart -= 1;
+  if (hashStart < end) {
+    if (hashStart === prefix[0].length) return null;
+    if (line[hashStart - 1] === ' ' || line[hashStart - 1] === '\t') {
+      end = hashStart;
+      while (end > prefix[0].length && (line[end - 1] === ' ' || line[end - 1] === '\t')) end -= 1;
+    }
+  }
+  const text = line.slice(prefix[0].length, end).trim();
+  return text.length > 0 ? { level: prefix[1]!.length, text } : null;
+}
+
 function scanMarkdown(text: string): MarkdownScan {
   const headings: Array<{ level: number; text: string }> = [];
   const closedFences: Array<{ language: string; hasContent: boolean }> = [];
@@ -231,9 +249,9 @@ function scanMarkdown(text: string): MarkdownScan {
       }
     }
 
-    const headingMatch = markdownHeading.exec(line);
-    if (headingMatch) {
-      headings.push({ level: headingMatch[1]!.length, text: headingMatch[2]!.trim() });
+    const heading = parseMarkdownHeading(line);
+    if (heading) {
+      headings.push(heading);
       hasVisibleProse = true;
       offset = nextOffset;
       continue;
