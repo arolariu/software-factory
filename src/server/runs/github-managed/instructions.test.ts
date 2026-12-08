@@ -92,6 +92,11 @@ describe('renderGitHubInstruction', () => {
     expect(res.text).toContain('`docs/plans/issue-42/adr.md`');
     expect(res.text).toContain('Closes #42');
     expect(res.text).toContain('Before and after');
+    expect(res.text).toContain('`nonGoals` (1..10 items, each 1..300 chars)');
+    expect(res.text).toContain('`constraints` (0..12 items, each 1..300 chars)');
+    expect(res.text).toContain('`risk` 1..300 chars, `mitigation` 1..500 chars');
+    expect(res.text).toContain('`acceptanceChecks` (1..8 items, each 1..300 chars)');
+    expect(res.text).toContain('`verification` (1..6 concrete test/check steps, each 1..300 chars)');
     expect(res.text).not.toMatch(/@(?!\u200b)/);
     expect(res.text).not.toContain('<!--');
     assertPlanExampleValid(res.text, 42);
