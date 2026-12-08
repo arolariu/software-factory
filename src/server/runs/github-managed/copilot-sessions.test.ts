@@ -486,6 +486,28 @@ it('hydrates summary-only tasks from tasks.task(id) to capture usage and resolve
   expect(row(reviewer.id)).toMatchObject({ model: 'claude-opus-4.5', usageSource: null, usage: null });
 });
 
+it('keeps visual-evidence resolver sessions on auto model instead of merger.model on task switch', async () => {
+  const { clock, ctx, ports, planned, progress, row, task } = fixture();
+  await planned();
+  const pull = ports.state.pulls[0]!;
+  const posted = await mention(ctx(), pull, {
+    role: 'resolver', pieceId: null, subject: 'mention:visual-evidence:43:1', body: '@copilot Add screenshots.',
+  });
+  expect(posted.status).toBe('sent');
+  const visual = (posted as Extract<typeof posted, { status: 'sent' }>).row;
+  expect(row(visual.id)).toMatchObject({ model: 'auto' });
+  clock.now += 10_000;
+  const firstTask = ports.copilot.newTask(43, 'in_progress');
+  task(firstTask).model = null;
+  expect(await progress(visual.id)).toEqual({ kind: 'working' });
+  clock.now += 10_000;
+  const nextTask = ports.copilot.newTask(43, 'in_progress');
+  task(nextTask).model = null;
+  expect(await progress(visual.id)).toEqual({ kind: 'working' });
+  expect(row(visual.id)).toMatchObject({ sessionId: nextTask, model: 'auto' });
+  expect(row(visual.id)?.modelSource).toBeUndefined();
+});
+
 it("reads only the run's three most recently observed tasks again", async () => {
   const { clock, ports, ctx, store, open, row, request, progress } = fixture();
   // The planner's task opened the pull request and was found, but never observed.

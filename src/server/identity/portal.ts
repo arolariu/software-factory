@@ -250,7 +250,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
     const rawTitle = input.title.trim();
     const neutralizedBody = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
-    const withBonus = appendVisualEvidenceBonus({ title: rawTitle, body: neutralizedBody, labels: input.labels ?? [] });
+    const withBonus = runs?.settings().visualEvidenceEnabled === true
+      ? appendVisualEvidenceBonus({ title: rawTitle, body: neutralizedBody, labels: input.labels ?? [] })
+      : neutralizedBody;
     const title = neutralizeGitHubText(rawTitle);
     const body = withBonus !== undefined ? neutralizeGitHubText(withBonus) : undefined;
     const { data: raw } = await rest.request<{
@@ -348,7 +350,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     }
     signal?.throwIfAborted();
     const repoName = `${connection.target.scope}/${connection.target.name}`;
-    return workItemDrafter(requester, { repoName, recentIssues, availableLabels, repositoryDocuments, input }, signal);
+    return workItemDrafter(requester, {
+      repoName, recentIssues, availableLabels, repositoryDocuments,
+      visualEvidenceEnabled: runs?.settings().visualEvidenceEnabled === true,
+      input,
+    }, signal);
   }
   const portal = {
     publicOrigin: setup.origin,

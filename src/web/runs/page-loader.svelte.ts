@@ -24,9 +24,10 @@ export function createPageLoader<T>(
   let errorText = $state('');
   let inFlight = 0;
 
-  async function load() {
+  async function load(clearData = false) {
     const ticket = reads.next();
     inFlight += 1;
+    if (clearData) data = null;
     loading = data === null;
     errorText = '';
     options.onBeforeLoad?.();

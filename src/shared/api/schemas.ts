@@ -49,7 +49,9 @@ const person = object({ id, displayName: text });
 // The nonterminal run an issue belongs to, as its parent issue or as one of its pieces' sub-issues.
 const issueRun = object({ runId: id, relation: names('parent', 'piece') });
 const issueRow = object({
-  key: id, title: text, url, state: names('open', 'closed'), author: nullable(person), createdAt: at,
+  key: id, title: text, url, state: names('open', 'closed'),
+  closeReason: Type.Optional(nullable(names('completed', 'not_planned', 'reopened'))),
+  author: nullable(person), createdAt: at,
   assignees: Type.Array(person), revision: nullable(id), taskId: nullable(id),
   linkedPr: nullable(object({ key: id, url })), launch: availability, run: Type.Optional(nullable(issueRun)),
 });
@@ -178,7 +180,7 @@ export const ApiSchemas = {
   byKey: object({ id, key: id }),
   providerPath: object({ provider: names('github', 'azure-devops') }),
   paging: object(pagination),
-  issueQuery: object({ state: names('open', 'closed'), ...pagination }),
+  issueQuery: object({ state: names('open', 'closed', 'archived'), ...pagination }),
   issueDetailQuery: object({ commentCursor: Type.Optional(cursor), limit }),
   prQuery: object({ state: names('active', 'closed'), ...pagination }),
   checkQuery: object({ headRevision: id, ...pagination }),
@@ -447,7 +449,8 @@ export const ApiSchemas = {
     }))),
     costTotals: Type.Optional(runUsage),
     actions: object({ approve: availability, requestChanges: availability, reject: availability,
-      retryPlanning: availability, retryConflicts: Type.Optional(availability), recheck: availability,
+      retryPlanning: availability, retryConflicts: Type.Optional(availability),
+      retryVisualEvidence: Type.Optional(availability), recheck: availability,
       merge: Type.Optional(availability), stop: availability }),
     activity: Type.Array(object({ at, kind: id, label: text, pieceId: nullable(id) })),
     observedAt: nullable(at),
@@ -459,7 +462,7 @@ export const ApiSchemas = {
     object({ requestId: id, revision: revisionNumber, decision: Type.Literal('reject') }),
   ]),
   runAction: Type.Union([
-    object({ requestId: id, action: names('retry_planning', 'recheck') }),
+    object({ requestId: id, action: names('retry_planning', 'recheck', 'retry_visual_evidence') }),
     object({
       requestId: id, action: Type.Literal('retry_conflicts'),
       guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),

@@ -90,7 +90,10 @@ async function requestImplementation(ctx: PhaseContext, piece: PieceRecord, pull
   const attempts = piece.attempts + 1;
   const posted = await mention(ctx, pull, {
     role: 'implementer', pieceId: piece.pieceId, subject: `mention:implement:${piece.pieceId}:${attempts}`,
-    body: implementMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece), guidance: piece.retryGuidance }),
+    body: implementMention({
+      issueNumber: run.parentIssueNumber, piece: planPiece(piece), guidance: piece.retryGuidance,
+      visualEvidence: ctx.visualEvidenceEnabled !== false,
+    }),
   });
   if (posted.status === 'sent') {
     store.updatePiece(run.id, piece.pieceId, { state: 'implementing', attempts, assignedAt: ctx.now(), blocker: null, retryGuidance: null });
@@ -152,7 +155,10 @@ async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullIn
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, attempt);
   const posted = await mention(ctx, pull, {
     role: 'reviewer', pieceId: piece.pieceId, subject: `mention:review:${piece.pieceId}:${attempt}`,
-    body: reviewMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece), path }),
+    body: reviewMention({
+      issueNumber: run.parentIssueNumber, piece: planPiece(piece), path,
+      visualEvidence: ctx.visualEvidenceEnabled !== false,
+    }),
   });
   if (posted.status === 'pending') return;
   store.atomic(() => {
@@ -218,7 +224,10 @@ async function requestFix(ctx: PhaseContext, piece: PieceRecord, round: Reviewed
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt);
   const posted = await mention(ctx, pull, {
     role: 'implementer', pieceId: piece.pieceId, subject: fixSubject(piece, round),
-    body: fixMention({ issueNumber: run.parentIssueNumber, piece: planPiece(piece), path, findings, failingChecks }),
+    body: fixMention({
+      issueNumber: run.parentIssueNumber, piece: planPiece(piece), path, findings, failingChecks,
+      visualEvidence: ctx.visualEvidenceEnabled !== false,
+    }),
   });
   if (posted.status === 'failed') {
     // The round ends with its refused fix. Retry piece implements the piece again, and its next review waits for its own
@@ -308,6 +317,7 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
     issueNumber: run.parentIssueNumber, piece: planPiece(piece),
     path: reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt),
     findings: [], failingChecks, reviewFeedback: feedback,
+    visualEvidence: ctx.visualEvidenceEnabled !== false,
   });
   if (!attempted && Buffer.byteLength(`${body}\n\n${marker(run.id, subject)}`, 'utf8') > maxCommentBytes) {
     const row = store.activeSession(run.id, 'implementer', piece.pieceId);

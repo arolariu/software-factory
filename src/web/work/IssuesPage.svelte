@@ -42,7 +42,7 @@
   const uid = $props.id();
   const detailReads = requestVersion();
 
-  let stateFilter = $state<'open' | 'closed'>('open');
+  let stateFilter = $state<'open' | 'closed' | 'archived'>('open');
   const currentEpisode = $derived(`${shell.scope ?? 'all'}:${stateFilter}`);
   let query = $state('');
   let hasRunOnly = $state(false);
@@ -60,6 +60,7 @@
   let loadingMore = $state(false);
   let rowsOverride = $state<ScopedIssue[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
+  let snapshotGeneration = 0;
 
   let creating = $state(new URLSearchParams(location.search).get('new') === '1');
   let targetConnectionId = $state('');
@@ -90,6 +91,8 @@
 
   const loader = createPageLoader<IssuesData>(
     async (signal) => {
+      const generation = snapshotGeneration;
+      const view = stateFilter;
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
       const episode = `${shell.scope ?? 'all'}:${stateFilter}`;
       const targets = splitScopeConnections(items, shell.scope).checked;
@@ -99,11 +102,13 @@
       };
       const loaded = await loadScopedSnapshots<IssueRow>(
         targets,
-        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
         signal,
       );
-      rowsOverride = null;
-      remainingTruncated = null;
+      if (generation === snapshotGeneration) {
+        rowsOverride = null;
+        remainingTruncated = null;
+      }
       return {
         data: {
           episode, connections: items, rows: loaded.entries, unsynced: loaded.unsynced, syncing: loaded.syncing,
@@ -119,7 +124,11 @@
       pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) &&
         !splitScopeConnections(d.connections, shell.scope).checked
           .some((connection) => syncingConnections.includes(connection.id)),
-      onBeforeLoad: () => { expandedKey = null; detail = null; detailError = ''; startedRunId = null; },
+      onBeforeLoad: () => {
+        snapshotGeneration += 1;
+        loadingMore = false;
+        expandedKey = null; detail = null; detailError = ''; startedRunId = null;
+      },
     },
   );
 
@@ -318,7 +327,7 @@
       aiNote = '';
       bodyPreview = false;
       creating = false;
-      stateFilter = 'open';
+      switchState('open');
       expandedKey = rowId(conn.id, issue.key);
       if (requestId) {
         pendingRun = { connection: conn, issue, requestId, launch, error: '' };
@@ -585,21 +594,26 @@
   });
 
   async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedIssue[]) {
+    const generation = snapshotGeneration;
+    const view = stateFilter;
     loadingMore = true;
     try {
       const more = await loadMoreSnapshotPages<IssueRow>(
         list,
-        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
         loader.signal,
       );
+      if (generation !== snapshotGeneration) return;
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       remainingTruncated = more.truncated;
+    } catch (error) {
+      if (generation === snapshotGeneration) throw error;
     } finally {
-      loadingMore = false;
+      if (generation === snapshotGeneration) loadingMore = false;
     }
   }
 
-  function switchState(next: 'open' | 'closed') {
+  function switchState(next: 'open' | 'closed' | 'archived') {
     if (stateFilter === next) return;
     automaticSyncAttempted = [];
     automaticSyncError = '';
@@ -608,7 +622,9 @@
     automaticSyncTargets = [];
     backgroundSyncObserved = [];
     stateFilter = next;
-    void loader.load();
+    rowsOverride = null;
+    remainingTruncated = null;
+    void loader.load(true);
   }
 </script>
 
@@ -618,6 +634,7 @@
       <div class="seg-toggle" role="group" aria-label="Issue state">
         <button type="button" aria-pressed={stateFilter === 'open'} onclick={() => switchState('open')}>Open</button>
         <button type="button" aria-pressed={stateFilter === 'closed'} onclick={() => switchState('closed')}>Closed</button>
+        <button type="button" aria-pressed={stateFilter === 'archived'} onclick={() => switchState('archived')}>Archived</button>
       </div>
     {/snippet}
     {#snippet actions()}
@@ -635,6 +652,18 @@
       {/if}
     {/snippet}
   </PageHeader>
+
+  {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
+  {#if pendingRun}
+    <div class="sheet notice sync-banner" role="alert">
+      <span>{pendingRun.error || 'The work item was created. Finishing the run start…'}</span>
+      {#if pendingRun.error}
+        <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => void startPendingRun()}>
+          {runStartBusy ? 'Starting…' : 'Retry starting run'}
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   {#if loader.signedOut}
     <SignedOutPanel
@@ -663,17 +692,6 @@
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
-    {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
-    {#if pendingRun}
-      <div class="sheet notice sync-banner" role="alert">
-        <span>{pendingRun.error || 'The work item was created. Finishing the run start…'}</span>
-        {#if pendingRun.error}
-          <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => void startPendingRun()}>
-            {runStartBusy ? 'Starting…' : 'Retry starting run'}
-          </button>
-        {/if}
-      </div>
-    {/if}
     {#if creating && selectedCreateConn}
       <form class="sheet composer roomy" onsubmit={(e) => void submitWorkItem(e)}>
         <div class="composer-head">

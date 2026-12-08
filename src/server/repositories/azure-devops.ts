@@ -41,9 +41,10 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
     const category = await stateCategory(text(fields['System.WorkItemType']), text(fields['System.State']));
     const key = id(data['id']);
     const assigned = person(fields['System.AssignedTo']);
+    const closeReason = category === 'Completed' ? 'completed' : category === 'Removed' ? 'not_planned' : undefined;
     return {
       key, title: text(fields['System.Title']), url: `https://dev.azure.com/${encoded(target.scope)}/${encoded(target.project ?? '')}/_workitems/edit/${key}`,
-      state: category === 'Completed' || category === 'Removed' ? 'closed' : 'open',
+      state: category === 'Completed' || category === 'Removed' ? 'closed' : 'open', ...(closeReason && { closeReason }),
       author: person(fields['System.CreatedBy']), createdAt: text(fields['System.CreatedDate']),
       assignees: assigned ? [assigned] : [], revision: id(data['rev']), taskId: null, linkedPr: null, launch: disabled,
     };

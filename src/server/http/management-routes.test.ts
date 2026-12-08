@@ -191,6 +191,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     const info = await app.inject({ url: '/api/settings/instance', headers: signed });
     expect(info.json()).toEqual({
       version: 0, repositoryEnabled: true, githubClientId: 'factory-client', copilotEnabled: true, teamRuns: 'all',
+      visualEvidenceEnabled: false,
     });
     expect(info.body).not.toContain('ghu_');
     expect((await app.inject({ url: '/api/connections', headers: signed })).json()).toEqual({ items: [] });
@@ -430,13 +431,13 @@ it('registers the stores only in configured management mode', async () => {
   }
 });
 
-it('accepts team runs settings', async () => {
+it('accepts team runs and visual evidence settings', async () => {
   const owner = await signedInOwner();
   try {
-    const saved = await owner.save({ version: 0, repositoryEnabled: true, teamRuns: 'factory_managed' });
+    const saved = await owner.save({ version: 0, repositoryEnabled: true, teamRuns: 'factory_managed', visualEvidenceEnabled: true });
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toEqual({
-      version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed',
+      version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed', visualEvidenceEnabled: true,
     });
     expect((await owner.read()).json()).toEqual(saved.json());
   } finally {
