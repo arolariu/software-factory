@@ -21,6 +21,7 @@
   import CustomRunDialog from './CustomRunDialog.svelte';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';
+  import IssueEditDialog from './IssueEditDialog.svelte';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
     type Connection, type TruncatedSnapshot,
@@ -87,6 +88,7 @@
   let detailLoading = $state(false);
   let detailError = $state('');
   let startedRunId = $state<string | null>(null);
+  let editing = $state<ScopedIssue | null>(null);
 
   const loader = createPageLoader<IssuesData>(
     async (signal) => {
@@ -681,6 +683,21 @@
         onConfirm={confirmCustomRun}
       />
     {/if}
+    {#if editing}
+      <IssueEditDialog connectionId={editing.connection.id} issueKey={editing.item.key} lifetime={loader.signal}
+        onClose={() => { editing = null; }}
+        onSaved={(issue) => {
+          const entry = editing;
+          if (!entry) return;
+          rowsOverride = (rowsOverride ?? loader.data?.rows ?? []).map((row) =>
+            rowId(row.connection.id, row.item.key) === rowId(entry.connection.id, issue.key) ? { ...row, item: issue } : row);
+          createdRows = [{ connection: entry.connection, item: issue }, ...createdRows.filter((row) =>
+            rowId(row.connection.id, row.item.key) !== rowId(entry.connection.id, issue.key))];
+          editing = null;
+          syncNote = `Updated work item #${issue.key} in ${entry.connection.name}.`;
+          void loader.load();
+        }} />
+    {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
 
     {#if failedRepos.length > 0}
@@ -756,6 +773,9 @@
                     <button type="button" class="row-toggle" aria-expanded={isOpen} onclick={() => void toggleIssue(entry)}>
                       {issue.title}
                     </button>
+                    {#if issue.state === 'open'}
+                      <button type="button" aria-label={`Edit work item #${issue.key}`} onclick={() => { editing = entry; }}>Edit</button>
+                    {/if}
                   </td>
                   {#if shell.scope === null}
                     <td class="muted repo-cell">{entry.connection.name}</td>

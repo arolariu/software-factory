@@ -1,0 +1,269 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { ApiDto } from '../../shared/api/schemas.js';
+  import { safeMarkdown } from '../markdown.js';
+  import { PortalReadError, problemCode, readPortal } from '../portal-read.js';
+  import AiAssistance from './AiAssistance.svelte';
+  import ChoicePicker from './ChoicePicker.svelte';
+
+  let { connectionId, issueKey, lifetime, onClose, onSaved }: {
+    connectionId: string; issueKey: string; lifetime: AbortSignal;
+    onClose: () => void; onSaved: (issue: ApiDto<'issueUpdated'>['issue']) => void;
+  } = $props();
+  type Field = 'title' | 'description' | 'labels' | 'assignees';
+  type Values = { title: string; description: string; labels: string[]; assignees: string[] };
+  const uid = $props.id();
+  const path = $derived(`/api/connections/${encodeURIComponent(connectionId)}/issues/${encodeURIComponent(issueKey)}`);
+  let dialog: HTMLDialogElement;
+  let detail = $state<ApiDto<'issue'> | null>(null);
+  let values = $state<Values>({ title: '', description: '', labels: [], assignees: [] });
+  let baseline = $state<Values>({ title: '', description: '', labels: [], assignees: [] });
+  let loading = $state(true);
+  let saving = $state(false);
+  let error = $state('');
+  let conflict = $state(false);
+  let uncertain = $state(false);
+  let confirmation = $state<'close' | 'reload' | null>(null);
+  let prompt = $state('');
+  let aiBusy = $state(false);
+  let aiStage = $state(0);
+  let aiError = $state('');
+  let candidate = $state<ApiDto<'draftedIssue'> | null>(null);
+  let wholeUndo = $state<Values | null>(null);
+  let fieldUndo = $state<Partial<Record<Field, string | string[]>>>({});
+  let busy = $state<Record<Field, boolean>>({ title: false, description: false, labels: false, assignees: false });
+  let pending: { key: string; id: string } | undefined;
+  let controller = new AbortController();
+  const signal = $derived(AbortSignal.any([lifetime, controller.signal]));
+  const fields = $derived(detail?.edit.available ? detail.edit.fields : []);
+  const labelField = $derived(fields.find((f) => f.name === 'labels'));
+  const descriptionField = $derived(fields.find((f) => f.name === 'description'));
+  const fieldContext = $derived({
+    issueKey, title: values.title.slice(0, 256), body: values.description.slice(0, 20_000),
+    labels: [...values.labels], assignees: [...values.assignees],
+  });
+  const changed = $derived(fields.some((f) => JSON.stringify(values[f.name]) !== JSON.stringify(baseline[f.name])));
+  const anyBusy = $derived(Object.values(busy).some(Boolean));
+  const invalid = $derived(fields.some((f) => {
+    if (f.name === 'title') return (f.required && !values.title.trim()) || values.title.length > 256;
+    if (f.name === 'description') return (f.required && !values.description.trim()) || values.description.length > 65_536;
+    if (f.name === 'labels') return (f.required && !values.labels.length) || values.labels.length > 100 || values.labels.some((v) => !f.options.includes(v));
+    return (f.required && !values.assignees.length) || values.assignees.length > 100 || values.assignees.some((v) => !f.options.some((p) => p.id === v));
+  }));
+  const copy = (v: Values): Values => ({ ...v, labels: [...v.labels], assignees: [...v.assignees] });
+  const generatedDescription = (text: string) => descriptionField?.name === 'description' && descriptionField.value.format === 'html' ? safeMarkdown(text) : text;
+
+  onMount(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.showModal();
+    void load();
+    return () => { controller.abort(); if (dialog.open) dialog.close(); if (previous?.isConnected) previous.focus(); };
+  });
+
+  async function load() {
+    loading = true;
+    error = '';
+    try {
+      const result = await readPortal<ApiDto<'issue'>>(`${path}?limit=1`, signal);
+      signal.throwIfAborted();
+      detail = result;
+      const next: Values = { title: result.issue.title, description: result.description.content, labels: [], assignees: [] };
+      if (result.edit.available) for (const field of result.edit.fields) {
+        if (field.name === 'title') next.title = field.value;
+        if (field.name === 'description') next.description = field.value.content;
+        if (field.name === 'labels') next.labels = [...field.value];
+        if (field.name === 'assignees') next.assignees = field.value.map((p) => p.id);
+      }
+      values = copy(next); baseline = copy(next);
+      conflict = false; uncertain = false; candidate = null; wholeUndo = null; fieldUndo = {}; pending = undefined;
+    } catch {
+      if (!signal.aborted) error = 'Could not load the work item. Try again.';
+    } finally { loading = false; }
+  }
+
+  function close() {
+    if (saving || aiBusy || anyBusy) return;
+    if (changed || candidate) confirmation = 'close';
+    else onClose();
+  }
+  function reload() {
+    if (changed || candidate) confirmation = 'reload';
+    else void load();
+  }
+  async function post<T>(url: string, payload: unknown, requestSignal: AbortSignal): Promise<T> {
+    const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', requestSignal);
+    return readPortal<T>(url, requestSignal, {
+      method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+  async function save() {
+    if (!detail?.edit.available || !changed || invalid || saving || conflict || aiBusy || anyBusy) return;
+    const changes: ApiDto<'updateIssue'>['changes'] = {};
+    for (const field of fields) {
+      if (JSON.stringify(values[field.name]) === JSON.stringify(baseline[field.name])) continue;
+      if (field.name === 'title') changes.title = values.title;
+      if (field.name === 'description') changes.body = values.description;
+      if (field.name === 'labels') changes.labels = [...values.labels];
+      if (field.name === 'assignees') changes.assignees = [...values.assignees];
+    }
+    const key = JSON.stringify({ revision: detail.edit.revision, changes });
+    if (!pending || pending.key !== key) pending = { key, id: crypto.randomUUID() };
+    saving = true; error = '';
+    let writeStarted = false;
+    try {
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
+      writeStarted = true;
+      const result = await readPortal<ApiDto<'issueUpdated'>>(path, signal, {
+        method: 'PATCH', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: pending.id, expectedRevision: detail.edit.revision, changes }),
+      });
+      onSaved(result.issue);
+    } catch (e) {
+      const code = problemCode(e);
+      conflict = code === 'ISSUE_CHANGED' || code === 'ISSUE_CLOSED' || code === 'CAPABILITY_UNAVAILABLE';
+      uncertain = !conflict && (uncertain || (writeStarted && (!(e instanceof PortalReadError) || e.status >= 500 || code === 'ISSUE_UPDATE_PENDING' || code === 'ISSUE_UPDATE_UNCERTAIN')));
+      error = conflict ? 'This work item changed or closed remotely. Reload from the host to continue.' :
+        uncertain ? 'The save outcome is not yet known. Retry the same save or reload from the host before making further changes.' :
+          'Could not save the work item. Your edits are preserved; retry or reload.';
+    } finally { saving = false; }
+  }
+  async function generateWhole(requestSignal?: AbortSignal): Promise<ApiDto<'draftedIssue'> | undefined> {
+    if (!requestSignal) return;
+    const combined = AbortSignal.any([signal, requestSignal]);
+    aiBusy = true; aiError = ''; aiStage = 0;
+    const timers = [2_000, 5_000].map((delay, i) => setTimeout(() => { aiStage = i + 1; }, delay));
+    try {
+      const result = await post<ApiDto<'draftedIssue'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft`, {
+        mode: 'enhance', ...(prompt.trim() && { prompt: prompt.trim() }), title: values.title.slice(0, 256),
+        body: values.description.slice(0, 20_000), labels: values.labels.slice(0, 10),
+      }, combined);
+      if (!result.title?.trim() || result.title.length > 256 || !result.body?.trim() || result.body.length > 20_000 ||
+          !Array.isArray(result.labels) || (labelField?.name === 'labels' && result.labels.some((label) => !labelField.options.includes(label)))) {
+        throw new Error('Invalid draft');
+      }
+      return result;
+    } catch {
+      if (!combined.aborted) aiError = 'Could not generate a draft. Your edits are preserved; try again.';
+      return undefined;
+    } finally { timers.forEach(clearTimeout); aiBusy = false; }
+  }
+  function applyCandidate() {
+    if (!candidate) return;
+    wholeUndo = copy(values);
+    if (fields.some((f) => f.name === 'title')) values.title = candidate.title;
+    if (fields.some((f) => f.name === 'description')) values.description = generatedDescription(candidate.body);
+    if (labelField?.name === 'labels') values.labels = [...new Set([...candidate.labels, ...values.labels.slice(10)])];
+    candidate = null; fieldUndo = {};
+  }
+  async function generateField(field: Field, requestSignal?: AbortSignal) {
+    if (!requestSignal) return;
+    const result = await post<ApiDto<'draftedIssueField'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
+      { field, prompt: prompt.slice(0, 4000), ...fieldContext }, AbortSignal.any([signal, requestSignal]));
+    if (result.field !== field) throw new Error('Invalid field');
+    if (field === 'title' || field === 'description') {
+      if (typeof result.value !== 'string' || !result.value.trim() || result.value.length > (field === 'title' ? 256 : 20_000)) throw new Error('Invalid value');
+    } else if (!Array.isArray(result.value) || result.value.length > 100) throw new Error('Invalid choices');
+    return result.value;
+  }
+  function applyField(field: Field, result: unknown) {
+    if ((field === 'title' || field === 'description') && typeof result === 'string') {
+      fieldUndo = { ...fieldUndo, [field]: values[field] }; values[field] = field === 'description' ? generatedDescription(result) : result;
+    } else if ((field === 'labels' || field === 'assignees') && Array.isArray(result) && result.every((v) => typeof v === 'string')) {
+      fieldUndo = { ...fieldUndo, [field]: [...values[field]] }; values[field] = result;
+    }
+  }
+  function undoField(field: Field) {
+    const old = fieldUndo[field];
+    if ((field === 'title' || field === 'description') && typeof old === 'string') values[field] = old;
+    if ((field === 'labels' || field === 'assignees') && Array.isArray(old)) values[field] = old;
+    delete fieldUndo[field];
+  }
+</script>
+
+<dialog bind:this={dialog} aria-labelledby={`${uid}-heading`}
+  oncancel={(event) => { event.preventDefault(); close(); }}
+  onclick={(event) => { if (event.target === dialog) close(); }}>
+  <div class="head"><h2 id={`${uid}-heading`}>Edit work item #{issueKey}</h2></div>
+  <div class="body">
+    {#if loading}<p role="status">Loading work item…</p>
+    {:else}
+      {#if error}<p role="alert">{error}</p>{/if}
+      {#if !detail}<button type="button" onclick={() => void load()}>Retry loading</button>
+      {:else if !detail.edit.available}<p role="status">Editing is unavailable ({detail.edit.reasonCode}).</p>
+      {:else}
+        <AiAssistance mode="whole" bind:prompt context={fieldContext} field="enhance" busy={aiBusy}
+          disabled={saving || anyBusy || uncertain} stage={aiStage} error={aiError} canUndo={wholeUndo !== null}
+          note={values.labels.length > 10 ? 'Whole-draft AI considers the first 10 labels. Your remaining selections will be preserved.' : ''}
+          onGenerate={generateWhole} onResult={(result) => { candidate = result as ApiDto<'draftedIssue'>; }}
+          onUndo={() => { if (wholeUndo) values = copy(wholeUndo); wholeUndo = null; }} />
+        {#if candidate}
+          <section aria-label="Review AI draft">
+            <h3>Review AI draft</h3>
+            {#if fields.some((f) => f.name === 'title')}<p>Current title: {values.title}</p><p>Suggested title: {candidate.title}</p>{/if}
+            {#if descriptionField?.name === 'description'}<p>Current description:</p><pre>{values.description}</pre><p>Suggested description ({descriptionField.value.format}):</p><pre>{generatedDescription(candidate.body)}</pre>{/if}
+            {#if labelField?.name === 'labels'}<p>Current labels: {values.labels.join(', ')}</p><p>Suggested labels: {candidate.labels.join(', ')}</p>{/if}
+            <button type="button" onclick={applyCandidate} disabled={uncertain}>Apply reviewed draft</button>
+            <button type="button" onclick={() => { candidate = null; }}>Keep editing</button>
+          </section>
+        {/if}
+        {#each fields as field (field.name)}
+          <div class="field">
+            {#if field.name === 'title'}
+              <label for={`${uid}-title`}>Title</label>
+              <input id={`${uid}-title`} bind:value={values.title} maxlength="256" disabled={saving || aiBusy || busy.title || uncertain} />
+              {#if field.required && !values.title.trim()}<p role="alert">Title is required.</p>{/if}
+            {:else if field.name === 'description'}
+              <label for={`${uid}-description`}>Description ({field.value.format})</label>
+              <textarea id={`${uid}-description`} bind:value={values.description} maxlength="65536" rows="8" disabled={saving || aiBusy || busy.description || uncertain}></textarea>
+              {#if field.required && !values.description.trim()}<p role="alert">Description is required.</p>{/if}
+            {:else if field.name === 'labels'}
+              <ChoicePicker label="Labels" options={field.options} bind:value={values.labels} max={100} disabled={saving || aiBusy || busy.labels || uncertain} />
+              {#if field.required && !values.labels.length}<p role="alert">Select at least one label.</p>{/if}
+            {:else}
+              <fieldset disabled={saving || aiBusy || busy.assignees || uncertain}><legend>Assignees</legend>
+                {#each field.options as option (option.id)}
+                  <label><input type="checkbox" checked={values.assignees.includes(option.id)} onchange={(e) => {
+                    values.assignees = e.currentTarget.checked ? [...values.assignees, option.id] : values.assignees.filter((id) => id !== option.id);
+                  }} /> {option.displayName}</label>
+                {/each}
+              </fieldset>
+              {#if field.required && !values.assignees.length}<p role="alert">Select at least one assignee.</p>{/if}
+            {/if}
+            {#if field.generation === 'available'}
+              <AiAssistance mode="field" field={field.name} context={fieldContext}
+                {...(field.name === 'labels' ? { options: field.options } : field.name === 'assignees' ? { options: field.options.map((p) => p.id) } : {})}
+                disabled={saving || aiBusy || uncertain} canUndo={fieldUndo[field.name] !== undefined}
+                onGenerate={(s) => generateField(field.name, s)} onResult={(v) => applyField(field.name, v)}
+                onUndo={() => undoField(field.name)} onBusyChange={(value) => { busy[field.name] = value; }} />
+            {/if}
+          </div>
+        {/each}
+        {#if conflict || uncertain}<button type="button" onclick={reload}>Reload from host</button>{/if}
+      {/if}
+    {/if}
+    {#if confirmation}
+      <div role="alert"><p>Discard unsaved edits?</p>
+        <button type="button" onclick={() => { const action = confirmation; confirmation = null; if (action === 'close') onClose(); else void load(); }}>Discard edits</button>
+        <button type="button" onclick={() => { confirmation = null; }}>Keep editing</button>
+      </div>
+    {/if}
+  </div>
+  <div class="actions">
+    <button type="button" onclick={close} disabled={saving || aiBusy || anyBusy}>Cancel</button>
+    <button type="button" class="primary" onclick={() => void save()} disabled={loading || saving || aiBusy || anyBusy || !changed || invalid || conflict || confirmation !== null}>{saving ? 'Saving…' : 'Save changes'}</button>
+  </div>
+</dialog>
+
+<style>
+  dialog { inline-size: min(760px, calc(100vw - 16px)); max-block-size: 90vh; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); }
+  dialog::backdrop { background: color-mix(in srgb, var(--ink) 18%, transparent); }
+  .head, .body, .actions { padding: var(--space-4) var(--space-5); }
+  .head { border-block-end: 1px solid var(--line); }
+  .body, .field { display: grid; gap: var(--space-2); }
+  .actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+  h2, p { margin: 0; }
+  textarea, input { font: inherit; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  fieldset { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+</style>

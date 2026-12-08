@@ -1,0 +1,167 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import IssueEditDialog from './IssueEditDialog.svelte';
+
+let target: HTMLDivElement;
+let component: ReturnType<typeof mount> | undefined;
+afterEach(async () => { if (component) await unmount(component); component = undefined; target?.remove(); vi.unstubAllGlobals(); });
+
+const issue = {
+  key: '42', title: 'Original', state: 'open', url: 'https://github.com/acme/repo/issues/42',
+  author: null, createdAt: '2026-12-01T00:00:00Z', assignees: [], revision: 'r1', taskId: null,
+  linkedPr: null, launch: { available: false, reasonCode: 'UNAVAILABLE' },
+};
+const detail = {
+  issue, description: { format: 'markdown', content: 'Original body' }, comments: { items: [], nextCursor: null },
+  edit: { available: true, revision: 'r1', fields: [
+    { name: 'title', required: true, generation: 'available', value: 'Original' },
+    { name: 'description', required: false, generation: 'available', value: { format: 'markdown', content: 'Original body' } },
+    { name: 'labels', required: false, generation: 'available', value: ['bug'], options: ['bug', 'feature'] },
+    { name: 'assignees', required: false, generation: 'unavailable', value: [], options: [{ id: 'alice', displayName: 'Alice' }] },
+  ] },
+};
+function start(fetcher: typeof fetch) {
+  target = document.createElement('div'); document.body.append(target);
+  vi.stubGlobal('fetch', vi.fn(fetcher));
+  const onClose = vi.fn(); const onSaved = vi.fn();
+  component = mount(IssueEditDialog, { target, props: {
+    connectionId: 'c1', issueKey: '42', lifetime: new AbortController().signal, onClose, onSaved,
+  } });
+  return { onClose, onSaved };
+}
+const json = (value: unknown) => Response.json(value);
+
+it('prefills capability fields, validates, and saves a sparse patch', async () => {
+  const updates: Record<string, unknown>[] = [];
+  const { onSaved } = start(async (input, init) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') {
+      updates.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return json({ issue: { ...issue, title: 'Changed', revision: 'r2' } });
+    }
+    return json(detail);
+  });
+  await expect.element(page.getByRole('dialog', { name: 'Edit work item #42' })).toBeVisible();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original');
+  await expect.element(page.getByRole('checkbox', { name: 'bug' })).toBeChecked();
+  await page.getByLabelText('Title', { exact: true }).fill('');
+  await expect.element(page.getByText('Title is required.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+  await page.getByLabelText('Title', { exact: true }).fill('Changed');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(updates[0]).toMatchObject({ expectedRevision: 'r1', changes: { title: 'Changed' } });
+  expect(updates[0]?.['requestId']).toBeTruthy();
+});
+
+it('preserves edits on conflict and confirms discard before reloading or closing', async () => {
+  const { onClose } = start(async (input, init) => {
+    if (String(input) === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+    return json(detail);
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Local change');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('This work item changed or closed remotely. Reload from the host to continue.');
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Local change');
+  await page.getByRole('button', { name: 'Reload from host' }).click();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(onClose).not.toHaveBeenCalled();
+  await page.getByRole('button', { name: 'Discard edits' }).click();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it('replays the same request after an uncertain save without allowing edits', async () => {
+  const updates: Record<string, unknown>[] = [];
+  const { onSaved } = start(async (input, init) => {
+    if (String(input) === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') {
+      updates.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      if (updates.length === 1) return Response.json({ code: 'ISSUE_UPDATE_UNCERTAIN' }, { status: 409 });
+      return json({ issue: { ...issue, title: 'Changed', revision: 'r2' } });
+    }
+    return json(detail);
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Changed');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(updates[1]).toEqual(updates[0]);
+});
+
+it('retries and cancels field generation without changing sibling fields', async () => {
+  let attempts = 0;
+  const deferred = Promise.withResolvers<Response>();
+  start(async (input) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (url.endsWith('/draft-field')) {
+      attempts++;
+      if (attempts === 1) return Response.json({ code: 'UNAVAILABLE' }, { status: 503 });
+      if (attempts === 2) return deferred.promise;
+      return json({ field: 'title', value: 'Generated' });
+    }
+    return json(detail);
+  });
+  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Retry title' }).click();
+  await page.getByRole('button', { name: 'Cancel title generation' }).click();
+  deferred.resolve(json({ field: 'title', value: 'Cancelled' }));
+  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Generated');
+  await expect.element(page.getByLabelText('Description (markdown)')).toHaveValue('Original body');
+});
+
+it('stages whole draft until apply, and supports whole and field undo', async () => {
+  start(async (input) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (url.endsWith('/draft')) return json({ title: 'Suggested', body: 'Suggested body', labels: ['feature'] });
+    if (url.endsWith('/draft-field')) return json({ field: 'title', value: 'Field title' });
+    return json(detail);
+  });
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByRole('region', { name: 'Review AI draft' })).toBeVisible();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original');
+  await page.getByRole('button', { name: 'Apply reviewed draft' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Suggested');
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original');
+  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Field title');
+  await expect.element(page.getByLabelText('Description (markdown)')).toHaveValue('Original body');
+  await page.getByRole('button', { name: 'Undo title AI edit' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original');
+});
+
+it('renders only declared fields and restores trigger focus on close', async () => {
+  const trigger = document.createElement('button'); document.body.append(trigger); trigger.focus();
+  const { onClose } = start(async () => json({ ...detail, edit: { available: true, revision: 'r1', fields: [detail.edit.fields[0]] } }));
+  await expect.element(page.getByLabelText('Title', { exact: true })).toBeVisible();
+  await expect.element(page.getByLabelText('Description (markdown)')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(onClose).toHaveBeenCalledOnce();
+  if (component) await unmount(component);
+  component = undefined;
+  expect(document.activeElement).toBe(trigger);
+  trigger.remove();
+});
+
+it('converts generated markdown to safe HTML for HTML descriptions', async () => {
+  start(async (input) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (url.endsWith('/draft-field')) return json({ field: 'description', value: '**Generated** <script>alert(1)</script>' });
+    return json({ ...detail, description: { format: 'html', content: '<p>Original</p>' }, edit: {
+      ...detail.edit, fields: [{ name: 'description', required: false, generation: 'available', value: { format: 'html', content: '<p>Original</p>' } }],
+    } });
+  });
+  await page.getByRole('button', { name: '✨ Generate description with AI' }).click();
+  await expect.element(page.getByLabelText('Description (html)')).toHaveValue('<p><strong>Generated</strong> </p>\n');
+  await page.getByRole('button', { name: 'Undo description AI edit' }).click();
+  await expect.element(page.getByLabelText('Description (html)')).toHaveValue('<p>Original</p>');
+});

@@ -45,6 +45,35 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
+it('edits an open work item and refreshes the issue list after saving', async () => {
+  let updated = false;
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) {
+      reads++;
+      return Response.json({ freshness: 'current', fetchedAt: null, items: [updated ? { ...sampleIssue, title: 'Updated issue' } : sampleIssue], nextCursor: null });
+    }
+    if (init?.method === 'PATCH') {
+      expect(JSON.parse(String(init.body))).toMatchObject({ expectedRevision: 'rev-1', changes: { title: 'Updated issue' } });
+      updated = true;
+      return Response.json({ issue: { ...sampleIssue, title: 'Updated issue', revision: 'rev-2' } });
+    }
+    if (url.includes('/issues/42?')) return Response.json({
+      issue: sampleIssue, description: { format: 'markdown', content: '' },
+      edit: { available: true, revision: 'rev-1', fields: [{ name: 'title', required: true, generation: 'available', value: sampleIssue.title }] },
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await page.getByLabelText('Title', { exact: true }).fill('Updated issue');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByText('Updated issue', { exact: true })).toBeVisible();
+  await vi.waitFor(() => expect(reads).toBeGreaterThan(1));
+});
+
 it('preserves exact label choices across field generation, enhancement, undo and creation', async () => {
   const choices = ['bug, urgent', ...Array.from({ length: 19 }, (_, i) => `label-${i}`)];
   const calls: { url: string; body: Record<string, unknown> }[] = [];
