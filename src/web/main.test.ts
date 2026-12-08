@@ -1,24 +1,57 @@
 import { tick, unmount } from 'svelte';
 import { expect, it, vi } from 'vitest';
-import { mountPortal } from './main.js';
+import { mountPortal, publishMountedReadiness } from './main.js';
+
+function stubFetch() {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (
+    String(input) === '/__factory_desktop_ready'
+      ? new Response(null, { status: 204 })
+      : Response.json({ error: 'unavailable' }, { status: 503 })
+  )));
+}
 
 it('mounts the initial portal only where the static entry provides a root', async () => {
   expect(mountPortal(null)).toBeUndefined();
   const target = document.createElement('div');
   document.body.append(target);
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ revision: null, builtAt: null, runUrl: null })));
+  stubFetch();
   const app = mountPortal(target);
   try {
     expect(target.getAttribute('data-factory-app-ready')).toBeNull();
     await tick();
     expect(target.querySelector('nav[aria-label="Factory"]')).not.toBeNull();
-    expect(target.getAttribute('data-factory-app-ready')).toBe('true');
+    await vi.waitFor(() => {
+      expect(target.getAttribute('data-factory-app-ready')).toBe('true');
+    });
     expect(fetch).toHaveBeenCalledWith('/__factory_desktop_ready', expect.objectContaining({
       method: 'POST',
       body: expect.stringContaining('factory-dom-ready'),
     }));
   } finally {
     if (app) await unmount(app);
+    vi.unstubAllGlobals();
+    target.remove();
+  }
+});
+
+it('waits for the portal navigation before publishing desktop readiness', async () => {
+  const target = document.createElement('div');
+  document.body.append(target);
+  stubFetch();
+  try {
+    const readiness = publishMountedReadiness(target);
+    await tick();
+    const navigation = document.createElement('nav');
+    navigation.setAttribute('aria-label', 'Factory');
+    target.append(navigation);
+    await readiness;
+    await vi.waitFor(() => {
+      expect(target.getAttribute('data-factory-app-ready')).toBe('true');
+    });
+    expect(fetch).toHaveBeenCalledWith('/__factory_desktop_ready', expect.objectContaining({
+      method: 'POST',
+    }));
+  } finally {
     vi.unstubAllGlobals();
     target.remove();
   }
