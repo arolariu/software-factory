@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import Value from 'typebox/value';
-import { planDocumentV2Schema, type PlanPieceV2 } from '../../instructions/plan-v2.js';
+import { classifyFrontendWorkItem } from '../../identity/visual-evidence-policy.js';
+import { legacyPlanV1Schema, planDocumentV2Schema } from '../../instructions/plan-v2.js';
 import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../persistence/run-store.js';
 import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../effects-runner.js';
@@ -67,27 +68,8 @@ function holdIncompatiblePlan(ctx: PhaseContext): void {
 function pieceInstructionContext(ctx: PhaseContext, piece: PieceRecord) {
   const { run, store } = ctx;
   const approvedPlan = store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
-  if (!approvedPlan || !Value.Check(planDocumentV2Schema, approvedPlan)) return null;
-  const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
-  if (!approvedPiece) return null;
   const ordered = pieceOrder(store.pieces(run.id));
   const index = ordered.findIndex(({ pieceId }) => pieceId === piece.pieceId) + 1;
-  const planPiece: PlanPieceV2 = {
-    id: approvedPiece.id,
-    title: approvedPiece.title,
-    scope: approvedPiece.scope,
-    targetPaths: approvedPiece.targetPaths,
-    acceptanceChecks: approvedPiece.acceptanceChecks,
-    verification: approvedPiece.verification,
-    dependsOn: approvedPiece.dependsOn,
-    visualEvidenceRequired: approvedPiece.visualEvidenceRequired,
-  };
-  const planContext = {
-    summary: approvedPlan.summary,
-    goal: approvedPlan.goal,
-    nonGoals: approvedPlan.nonGoals,
-    constraints: approvedPlan.constraints,
-  };
   const pieceProgress = ordered.map((item) => ({
     id: item.pieceId,
     title: item.title,
@@ -100,12 +82,57 @@ function pieceInstructionContext(ctx: PhaseContext, piece: PieceRecord) {
           : 'upcoming' as const,
     dependsOn: item.dependsOn,
   }));
-  return {
-    piece: planPiece,
-    planContext,
-    piecePosition: { index, total: ordered.length },
-    pieceProgress,
-  };
+
+  if (Value.Check(planDocumentV2Schema, approvedPlan)) {
+    const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
+    if (!approvedPiece) return null;
+    return {
+      piece: {
+        id: approvedPiece.id,
+        title: approvedPiece.title,
+        scope: approvedPiece.scope,
+        targetPaths: approvedPiece.targetPaths,
+        acceptanceChecks: approvedPiece.acceptanceChecks,
+        verification: approvedPiece.verification,
+        dependsOn: approvedPiece.dependsOn,
+        visualEvidenceRequired: approvedPiece.visualEvidenceRequired,
+      },
+      planContext: {
+        summary: approvedPlan.summary,
+        goal: approvedPlan.goal,
+        nonGoals: approvedPlan.nonGoals,
+        constraints: approvedPlan.constraints,
+      },
+      piecePosition: { index, total: ordered.length },
+      pieceProgress,
+    };
+  }
+
+  if (Value.Check(legacyPlanV1Schema, approvedPlan)) {
+    const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
+    if (!approvedPiece) return null;
+    return {
+      piece: {
+        id: approvedPiece.id,
+        title: approvedPiece.title,
+        scope: approvedPiece.scope,
+        acceptanceChecks: approvedPiece.acceptanceChecks,
+        dependsOn: approvedPiece.dependsOn,
+        visualEvidenceRequired: classifyFrontendWorkItem({
+          labels: [],
+          title: approvedPiece.title,
+          body: approvedPiece.scope,
+        }).isFrontendRelated,
+      },
+      planContext: {
+        summary: approvedPlan.summary,
+      },
+      piecePosition: { index, total: ordered.length },
+      pieceProgress,
+    };
+  }
+
+  return null;
 }
 
 function previousReviewPath(issueNumber: number, pieceId: string, rounds: readonly RoundRecord[]): string | null {

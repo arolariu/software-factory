@@ -2673,3 +2673,45 @@ it('passes customInstructions, baseBranch, planDirectory, keepDraft to fix_visua
   expect(store.run(ghLarge.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
   expect(store.run(ghLarge.id)?.attentionNote).toContain('Could not request Copilot automatically');
 });
+
+it('auto-resumes adaptable PLAN_INCOMPATIBLE runs on recoverInterrupted while leaving corrupt plans held', () => {
+  const { engine, store, clock, db } = fixture();
+
+  // 1. Legacy v1 approved plan held on PLAN_INCOMPATIBLE -> auto-resumes to working and schedules now().
+  const legacyRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 96, workItemKey: '96' });
+  const legacyPlan = {
+    summary: 'Legacy v1 plan.',
+    pieces: [{ id: 'p1', title: 'Finish docs', scope: 'Update docs.', acceptanceChecks: ['Docs updated'], dependsOn: [] }],
+  };
+  store.appendRevision(legacyRun.id, legacyPlan, { headSha: 'a'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(legacyRun.id, 1, 'approve', null);
+  store.createPieces(legacyRun.id, legacyPlan);
+  store.transition(legacyRun.id, ['planning'], 'working');
+  store.transition(legacyRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy plan.',
+  });
+  store.schedule(legacyRun.id, clock.now + 999_000);
+
+  // 2. Truly corrupt approved plan held on PLAN_INCOMPATIBLE -> remains held.
+  const corruptRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 97, workItemKey: '97' });
+  store.appendRevision(corruptRun.id, legacyPlan, { headSha: 'b'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(corruptRun.id, 1, 'approve', null);
+  store.createPieces(corruptRun.id, legacyPlan);
+  db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ? AND revision = 1')
+    .run(JSON.stringify({ summary: '', pieces: [], extra: true }), corruptRun.id);
+  store.transition(corruptRun.id, ['planning'], 'working');
+  store.transition(corruptRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Corrupt plan.',
+  });
+
+  clock.now += 10_000;
+  engine.recoverInterrupted();
+
+  expect(store.run(legacyRun.id)).toMatchObject({
+    state: 'working', attentionCode: null, attentionNote: null, nextPollAt: clock.now,
+  });
+  expect(store.activity(legacyRun.id, 10).map(({ label }) => label)).toContain('Resumed legacy plan run');
+  expect(store.run(corruptRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+});

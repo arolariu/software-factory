@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { ApiFailure } from '../http/problems.js';
+import { isAdaptableApprovedPlan } from '../instructions/plan-v2.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RunStore } from '../persistence/run-store.js';
 import {
@@ -760,6 +761,18 @@ export function createRunEngine(deps: {
     },
     recoverInterrupted() {
       effects.recoverInterrupted();
+      for (const run of store.incompatiblePlanRuns()) {
+        const approved = store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
+        if (!approved || !isAdaptableApprovedPlan(approved)) continue;
+        const pieceIds = new Set(approved.pieces.map(({ id }) => id));
+        if (!store.pieces(run.id).every(({ pieceId }) => pieceIds.has(pieceId))) continue;
+        store.atomic(() => {
+          if (store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null })) {
+            store.addActivity(run.id, 'note', 'Resumed legacy plan run');
+            store.schedule(run.id, now());
+          }
+        });
+      }
     },
   };
 }

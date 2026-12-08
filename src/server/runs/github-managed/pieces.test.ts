@@ -2031,16 +2031,78 @@ it('normalizes unbounded or malformed failing checks and API review feedback bef
   expect(apiFixBody).not.toContain('"path": ""');
 });
 
-it('holds runs approved with an incompatible legacy v1 plan instead of throwing in the renderer', async () => {
+it('continues runs approved with a valid legacy v1 plan across implement, review, fix, and API fix while inferring UI visual evidence', async () => {
   const legacyV1Plan: Plan = {
-    summary: 'Legacy v1 plan.',
+    summary: 'Legacy v1 plan for backend and UI work.',
     pieces: [
-      { id: 'a', title: 'Stream rows', scope: 'Yield rows.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] },
+      {
+        id: 'a', title: 'Stream rows', scope: 'Yield rows incrementally from the parser.',
+        acceptanceChecks: ['Memory stays flat'], dependsOn: [],
+      },
+      {
+        id: 'b', title: 'Show toast banner in UI', scope: 'Add toast notification button in Settings panel.',
+        acceptanceChecks: ['Toast appears on save'], dependsOn: ['a'],
+      },
     ],
   };
 
-  // 1. Legacy v1 plan during implementation request.
-  const impl = fixture({ approvedPlan: legacyV1Plan });
+  // 1. Implement, review (v2 review prompt), mention-fix, and API-fix all succeed on a legacy v1 backend piece.
+  const run = fixture({ approvedPlan: legacyV1Plan, visualEvidenceEnabled: true });
+  await run.tick();
+  expect(run.current().state).toBe('working');
+  expect(run.piece('a').state).toBe('implementing');
+  const implBodyA = run.posted('mention:implement:a:1')[0]!;
+  expect(implBodyA).toContain('<untrusted-data source="plan-summary">');
+  expect(implBodyA).not.toContain('<untrusted-data source="plan-context">');
+  expect(implBodyA).not.toContain('BEFORE_SCREENSHOT_URL');
+
+  await run.step({ 'src/a.ts': 'export const rows = 1;' });
+  expect(run.piece('a').state).toBe('in_review');
+  await run.tick();
+  const revBodyA = run.posted('mention:review:a:1')[0]!;
+  expect(revBodyA).toContain('"schemaVersion": 2');
+  expect(revBodyA).not.toContain('<untrusted-data source="plan-context">');
+
+  await run.reviewed(changes, 1, 'a');
+  await run.tick();
+  expect(run.piece('a').state).toBe('revising');
+  const fixBodyA = run.posted('mention:fix:a:1')[0]!;
+  expect(fixBodyA).toContain('Run the repository typecheck, lint, and test checks.');
+  expect(fixBodyA).not.toContain('BEFORE_SCREENSHOT_URL');
+
+  await run.step({ 'src/a.ts': 'export const rows = 2;' });
+  await run.tick();
+  await run.reviewed(approved, 2, 'a');
+  vi.mocked(run.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
+    run.ports.state.copilotReviews.push({
+      pullNumber, headSha: run.head(), providerRef: 'RR_v1_api', state: 'completed', findings: [],
+      feedback: [{ source: 'inline_comment', body: 'Handle empty stream.', path: 'src/a.ts', line: 1 }],
+    });
+    return { status: 'pending', providerRef: 'RR_v1_api' };
+  });
+  await run.tick();
+  expect(run.piece('a').state).toBe('revising');
+
+  // 2. UI piece inferred from title/scope gets full screenshot capture rules.
+  run.store.updatePiece(run.run.id, 'a', { state: 'ready', blocker: null });
+  await run.tick();
+  expect(run.piece('b').state).toBe('implementing');
+  const implBodyB = run.posted('mention:implement:b:1')[0]!;
+  expect(implBodyB).toContain('BEFORE_SCREENSHOT_URL');
+});
+
+it('holds runs with a truly corrupt or missing approved plan as PLAN_INCOMPATIBLE instead of throwing', async () => {
+  const corruptPlan = { summary: '   ', pieces: [], unexpected: true } as unknown as Plan;
+  const missingPiecePlan: Plan = {
+    summary: 'Valid v1 plan missing piece a.',
+    pieces: [
+      { id: 'other', title: 'Other piece', scope: 'Unrelated.', acceptanceChecks: ['Passes'], dependsOn: [] },
+    ],
+  };
+
+  // 1. Corrupt plan during implementation request.
+  const impl = fixture();
+  impl.downgradePlan(corruptPlan);
   await impl.tick();
   expect(impl.current()).toMatchObject({
     state: 'needs_attention',
@@ -2050,35 +2112,35 @@ it('holds runs approved with an incompatible legacy v1 plan instead of throwing 
   expect(impl.current().attentionNote).toMatch(/Stop this run and start a new run to replan/i);
   expect(impl.posted('mention:implement:a:1')).toEqual([]);
 
-  // 2. Legacy v1 plan during review request.
+  // 2. Missing piece in approved v1 plan during review request.
   const rev = fixture();
   await rev.implemented();
-  rev.downgradePlan(legacyV1Plan);
+  rev.downgradePlan(missingPiecePlan);
   await rev.tick();
   expect(rev.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
   expect(rev.posted('mention:review:a:1')).toEqual([]);
 
-  // 3. Legacy v1 plan during mention-review fix request.
+  // 3. Corrupt plan during mention-review fix request.
   const fix = fixture();
   await fix.implemented();
   await fix.reviewed(changes);
-  fix.downgradePlan(legacyV1Plan);
+  fix.downgradePlan(corruptPlan);
   await fix.tick();
   expect(fix.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
   expect(fix.posted('mention:fix:a:1')).toEqual([]);
 
-  // 4. Legacy v1 plan during API-review fix request.
+  // 4. Corrupt plan during API-review fix request.
   const apiFix = fixture();
   await apiFix.implemented();
   await apiFix.reviewed(approved);
   vi.mocked(apiFix.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
     apiFix.ports.state.copilotReviews.push({
-      pullNumber, headSha: apiFix.head(), providerRef: 'RR_legacy', state: 'completed', findings: [],
+      pullNumber, headSha: apiFix.head(), providerRef: 'RR_corrupt', state: 'completed', findings: [],
       feedback: [{ source: 'inline_comment', body: 'Fix edge case.', path: 'src/a.ts', line: 5 }],
     });
-    return { status: 'pending', providerRef: 'RR_legacy' };
+    return { status: 'pending', providerRef: 'RR_corrupt' };
   });
-  apiFix.downgradePlan(legacyV1Plan);
+  apiFix.downgradePlan(corruptPlan);
   await apiFix.tick();
   expect(apiFix.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
 });
