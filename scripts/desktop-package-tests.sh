@@ -386,6 +386,8 @@ do
     fail "$smoke_script can kill an unvalidated reused process ID"
 done
 for smoke_script in scripts/desktop-smoke-linux.sh scripts/desktop-smoke-macos.sh; do
+  grep -Fq '[[ -s $marker ]]' "$smoke_script" ||
+    fail "$smoke_script treats window visibility as DOM readiness"
   grep -Fq 'probe_one_process()' "$smoke_script" ||
     fail "$smoke_script uses fatal process assertions while polling readiness"
   grep -Fq 'probe_one_port()' "$smoke_script" ||

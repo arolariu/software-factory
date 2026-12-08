@@ -391,7 +391,8 @@ wait_ready() {
     if [[ -n $guardian_pid && -n $node_pid ]] &&
       proxy_port=$(probe_one_port "$pid" 2>/dev/null) &&
       sidecar_port=$(probe_one_port "$node_pid" 2>/dev/null) &&
-      window_visible; then
+      window_visible &&
+      [[ -s $marker ]]; then
       origin="http://127.0.0.1:$proxy_port"
       record_process_tree "$label" "$pid"
       observed_ports+=("$proxy_port" "$sidecar_port")
