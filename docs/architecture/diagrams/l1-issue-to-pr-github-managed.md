@@ -22,6 +22,7 @@ flowchart TB
     f11["(11) Request @copilot mention review<br/>of the head"]
     f12["(12) After an explicit clean verdict,<br/>request API fallback for that SHA"]
     f14["(14) Post one @copilot fix pass<br/>with findings and review topics"]
+    fHidden["Internal hidden dangling-review pass<br/>one ledger-backed attempt per eligible review"]
     f16["(16) Optional bounded conflict<br/>resolution revalidates the PR"]
     f17["(17) Run is ready_for_review,<br/>with the PR still draft"]
   end
@@ -55,7 +56,7 @@ flowchart TB
   c13 -->|"findings and a fix round left"| f14 --> c15
   c13 -->|"findings and no fix round left"| checks
   c13 -->|"clean or skipped after bounded wait"| checks["Existing checks"]
-  checks -->|"passed, timed out, or no fix round left"| f16
+  checks -->|"passed, timed out, or no fix round left"| fHidden --> f16
   checks -->|"failed and a fix round is left"| f14
   c15 -->|"new head returns to mention review"| f11
   f16 --> f17 --> o18
@@ -64,7 +65,7 @@ flowchart TB
   classDef planned fill:#1168bd,stroke:#0b4884,color:#ffffff,stroke-dasharray: 6 4
   classDef external fill:#6b6b6b,stroke:#4d4d4d,color:#ffffff
   class o1,o6,oWorkflow,o18 person
-  class f2,f5,f7,fReject,f10,f11,f12,f14,f16,f17 planned
+  class f2,f5,f7,fReject,f10,f11,f12,f14,fHidden,f16,f17 planned
   class g3,g9,c4,c8,cReview,c13,c15 external
 ```
 
@@ -84,6 +85,7 @@ flowchart TB
 - Every factory step that writes to GitHub (2, 7, 10, 11, 12, 14, 16 and the reject path) is an effect in the ledger, reserved first and confirmed by GitHub's reference; every comment carries a hidden marker.
 - Step 9 can follow any push by Copilot, plan commits included, and the run doesn't wait for checks. The factory never approves a held run when the pull request changes `.github/workflows/` or `copilot-setup-steps`, a deployment review, a moved head or an incomplete file list.
 - A review round starts with step 11. Copilot performs that mention review and changes only its verdict file. Step 12 runs only after an explicit clean verdict and is idempotent per head SHA. Native review waits at most 30 minutes; a terminal skip warns and continues, while findings go through step 14 and return to step 11 on the new head. Both review sources share at most 2 fix rounds.
+- The hidden pass follows ordinary review and precedes conflict resolution. It records no-op or a single submitted/completed/failed recovery per eligible review and continues even on failure; it is not a new review round, station or owner action.
 - Not drawn: questions and steering (both `@copilot` comments, see [S5](s5-github-managed-run.md)), Stop, and the `needs_attention` paths (see [M2](m2-github-agent-task-states.md)).
 - Step 18: merge is owner-initiated through ADR 0026; the owner's merge action runs `mark_ready` first while the pull request is still draft. Where approving reviews are required, someone other than the owner must approve because Copilot's pull request is attributed to the owner; the factory never merges automatically.
 

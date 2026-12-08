@@ -61,8 +61,11 @@ What the owner asks a run's review to focus on. On GitHub-managed they travel in
 One `@copilot` comment on a GitHub-managed run's pull request, and the work Copilot does for it, addressing findings from the mention review or native Copilot code review together with the run's review topics. At most one per review round ([ADR 0012](docs/adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md), proposed).
 _Avoid_: Follow-up (PR #17's word)
 
+**Hidden dangling-review pass**:
+An internal, single-attempt recovery per eligible GitHub-managed review after ordinary pieces are ready and before conflict resolution. It addresses verified unaddressed findings from a pass-limit review; it is not an ordinary fix pass, review round, station or owner action.
+
 **Pass**:
-One request the factory makes of Copilot in a GitHub-managed run (the assignment, or one `@copilot` comment) plus the work Copilot does for it: plan, revise, implement, fix, steer, answer or retry.
+One request the factory makes of Copilot in a GitHub-managed run (the assignment, or one `@copilot` comment) plus the work Copilot does for it: plan, revise, implement, fix, hidden dangling-review recovery, steer, answer or retry.
 
 **Needs you**:
 Anything that waits on the owner: a plan to approve, a question to answer, a workflow run to approve, a run that needs attention or recovery, a grant to renew, a plugin update or changed MCP tools to review. The kinds are listed in the [run engine spec](docs/superpowers/specs/2026-11-29-run-engine-design.md#needs-you) ([ADR 0018](docs/adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), proposed); the first four, `plan_approval`, `question`, `workflow_approval` and `merge_needed`, are decisions.

@@ -32,6 +32,8 @@ What each runtime does, who does what, which limits apply, and how the portal ch
 | Pre-merge conflict resolution | A bounded resolver pass on the run's PR, attributed initially to the pinned merger (fallback: implementer); GitHub selects the mention model. Failed conflict stages can be re-launched by the owner with optional guidance; attempts are recorded on the same run | Not available | Capability-dependent; guided re-launch is currently GitHub-managed | P, issues #64 and #76 |
 | Merge | The owner explicitly merges in the portal or on GitHub after the PR is validated; the factory never merges automatically | The owner, on the platform | The owner, on the platform; while later pieces wait on a pull request, a `merge_needed` Needs you item (P, ADR 0018) | S, ADR 0026 |
 
+After ordinary GitHub-managed review, an internal, ledger-backed hidden dangling-review pass may attempt eligible final-pass findings once before conflict resolution. It is not a declared capability, normal review round, station or owner action; a failure is recorded and the run continues.
+
 ## 3. Customizations
 
 | | GitHub-managed | Factory-managed | BYOC | Status |

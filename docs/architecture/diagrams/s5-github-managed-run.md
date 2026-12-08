@@ -115,6 +115,14 @@ sequenceDiagram
     end
   end
   Factory-->>Portal: checks leave no actionable fix, or the fix-round limit is exhausted
+  Note over Factory: Ordinary pieces ready; hidden pass is not another review round or station
+  Factory->>Factory: scan concluded reviews and classify eligible findings
+  opt Eligible unaddressed findings on a pass-limit review
+    Factory->>GitHub: ledger-backed @copilot mention once per review
+    GitHub->>Agent: one bounded implementer attempt
+    Factory->>GitHub: observe task and reconcile the existing effect
+  end
+  Factory-->>Portal: safe no-op, submitted, completed or failed evidence; continue
   Factory->>GitHub: read live mergeability for the run PR
   alt No conflicts
     Factory-->>Portal: conflict_resolution.settled, skipped
