@@ -5,13 +5,12 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
-  rmdirSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { TauriCapabilities, TauriServiceOptions } from '@wdio/tauri-service';
 
@@ -42,7 +41,22 @@ function validate_e2e_profile(value: string): string {
 
 const e2eTaskParent = resolve(repo, '.desktop-e2e-tasks');
 mkdirSync(e2eTaskParent, { recursive: true, mode: 0o700 });
-const e2eTaskRoot = mkdtempSync(resolve(e2eTaskParent, 'run-'));
+const configuredTaskRoot = process.env['FACTORY_DESKTOP_E2E_TASK_ROOT'];
+const e2eTaskRoot = configuredTaskRoot
+  ? realpathSync(configuredTaskRoot)
+  : mkdtempSync(resolve(e2eTaskParent, 'run-'));
+const taskRootFromParent = relative(
+  realpathSync(e2eTaskParent),
+  e2eTaskRoot,
+);
+if (
+  !taskRootFromParent
+  || taskRootFromParent === '..'
+  || taskRootFromParent.startsWith(`..${sep}`)
+  || isAbsolute(taskRootFromParent)
+) {
+  throw new Error('E2E task root escaped its owned parent directory');
+}
 const profile = resolve(
   e2eTaskRoot,
   validate_e2e_profile(process.env['FACTORY_DESKTOP_E2E_PROFILE'] ?? 'profile'),
@@ -67,14 +81,9 @@ function owned_profile(): string {
   return owned;
 }
 
-function remove_owned_profile() {
-  if (existsSync(profile)) {
-    rmSync(owned_profile(), { force: true, recursive: true });
-  }
-  if (existsSync(e2eTaskRoot)) rmdirSync(e2eTaskRoot);
-}
 const appEnvironment: Record<string, string> = {
   FACTORY_DESKTOP_SMOKE_DATA_DIR: resolve(profile, 'data'),
+  FACTORY_DESKTOP_SMOKE_READY_FILE: resolve(profile, 'ready'),
   FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS: '1',
   TEMP: resolve(profile, 'temp'),
   TMP: resolve(profile, 'temp'),
@@ -90,6 +99,74 @@ if (process.platform === 'linux') {
     XDG_STATE_HOME: resolve(profile, 'xdg', 'state'),
   });
 }
+let macosKeychain: string | undefined;
+let macosKeychainAccount: string | undefined;
+
+function configure_macos_key_store(): void {
+  if (process.platform !== 'darwin') return;
+  macosKeychain = process.env['FACTORY_DESKTOP_E2E_KEYCHAIN'];
+  if (!macosKeychain) {
+    throw new Error(
+      'FACTORY_DESKTOP_E2E_KEYCHAIN must name the prepared macOS test Keychain',
+    );
+  }
+  const configuredDataDirectory =
+    appEnvironment['FACTORY_DESKTOP_SMOKE_DATA_DIR'];
+  if (!configuredDataDirectory) {
+    throw new Error('The macOS E2E data directory is not configured');
+  }
+  const dataDirectory = realpathSync(configuredDataDirectory);
+  macosKeychainAccount = createHash('sha256')
+    .update(dataDirectory)
+    .digest('hex');
+  const secret = randomBytes(16).toString('hex');
+  const result = spawnSync(
+    'security',
+    [
+      'add-generic-password',
+      '-a',
+      macosKeychainAccount,
+      '-s',
+      'dev.arolariu.softwarefactory.desktop-vault',
+      '-w',
+      secret,
+      '-k',
+      macosKeychain,
+      '-U',
+    ],
+    { stdio: 'ignore' },
+  );
+  if (result.error || result.status !== 0) {
+    throw new Error('Could not preseed the macOS E2E Keychain');
+  }
+}
+
+function clear_macos_key_store(): void {
+  if (
+    process.platform !== 'darwin'
+    || !macosKeychain
+    || !macosKeychainAccount
+  ) {
+    return;
+  }
+  const result = spawnSync(
+    'security',
+    [
+      'delete-generic-password',
+      '-a',
+      macosKeychainAccount,
+      '-s',
+      'dev.arolariu.softwarefactory.desktop-vault',
+      '-k',
+      macosKeychain,
+    ],
+    { stdio: 'ignore' },
+  );
+  if (result.error || result.status !== 0) {
+    throw new Error('Could not remove the macOS E2E Keychain entry');
+  }
+}
+
 const serviceOptions: TauriServiceOptions = {
   appBinaryPath: app,
   driverProvider: 'embedded',
@@ -132,15 +209,29 @@ export const config: WebdriverIO.Config = {
       flag: 'wx',
       mode: 0o600,
     });
-    for (const directory of Object.values(appEnvironment)) {
-      mkdirSync(directory, { recursive: true });
+    for (const directoryKey of [
+      'FACTORY_DESKTOP_SMOKE_DATA_DIR',
+      'TEMP',
+      'TMP',
+      'TMPDIR',
+      'HOME',
+      'XDG_CACHE_HOME',
+      'XDG_CONFIG_HOME',
+      'XDG_DATA_HOME',
+      'XDG_RUNTIME_DIR',
+      'XDG_STATE_HOME',
+    ]) {
+      const directory = appEnvironment[directoryKey];
+      if (directory) mkdirSync(directory, { recursive: true });
     }
     mkdirSync(resolve(profile, 'xdg', 'runtime'), {
       mode: 0o700,
       recursive: true,
     });
+    owned_profile();
+    configure_macos_key_store();
   },
   onComplete() {
-    remove_owned_profile();
+    clear_macos_key_store();
   },
 };

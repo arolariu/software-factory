@@ -410,7 +410,9 @@ wait_ready() {
 launch_app() {
   local label=$1 selected_profile=$2 marker
   marker="$smoke/$label-ready"
+  ready_marker=$marker
   mkdir -p -- "$selected_profile/data" "$smoke/$label-temp"
+  seed_key_store_entry "$selected_profile"
   TMPDIR="$smoke/$label-temp" \
     FACTORY_DESKTOP_SMOKE_DATA_DIR="$selected_profile/data" \
     FACTORY_DESKTOP_SMOKE_READY_FILE="$marker" \
@@ -547,6 +549,24 @@ secret_account() {
   data_dir=$(cd -- "$data_dir" && pwd -P)
   printf '%s' "$data_dir" |
     shasum -a 256 | awk '{print $1}'
+}
+
+seed_key_store_entry() {
+  local selected_profile=$1 account key
+  account=$(secret_account "$selected_profile/data")
+  if security find-generic-password \
+    -a "$account" \
+    -s dev.arolariu.softwarefactory.desktop-vault \
+    -k "$keychain" >/dev/null 2>&1; then
+    return
+  fi
+  key=$(openssl rand -hex 16)
+  security add-generic-password \
+    -a "$account" \
+    -s dev.arolariu.softwarefactory.desktop-vault \
+    -w "$key" \
+    -k "$keychain" >/dev/null
+  unset key
 }
 
 key_store_entry() {

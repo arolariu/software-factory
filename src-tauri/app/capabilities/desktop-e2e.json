@@ -3,5 +3,8 @@
   "identifier": "desktop-e2e",
   "description": "WebdriverIO commands are available only in feature-gated desktop E2E builds.",
   "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*"]
+  },
   "permissions": ["wdio:default"]
 }

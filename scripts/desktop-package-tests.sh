@@ -20,6 +20,34 @@ manifest=scripts/desktop-targets.json
 runtime_tool=scripts/desktop-resource-manifest.mjs
 checker=scripts/check-desktop-resources.sh
 
+node --input-type=module <<'NODE' ||
+import { readFileSync } from 'node:fs';
+const root = JSON.parse(readFileSync('package.json', 'utf8'));
+const service = JSON.parse(readFileSync(
+  'node_modules/@wdio/tauri-service/package.json',
+  'utf8',
+));
+const expected = {
+  '@wdio/cli': '9.31.9',
+  '@wdio/local-runner': '9.31.9',
+  '@wdio/mocha-framework': '9.31.9',
+  '@wdio/spec-reporter': '9.31.2',
+};
+for (const [name, version] of Object.entries(expected)) {
+  if (root.devDependencies[name] !== version) {
+    throw new Error(`${name} must be pinned to ${version}`);
+  }
+}
+if (service.peerDependencies.webdriverio !== '^9.0.0') {
+  throw new Error('The installed Tauri service no longer targets WebdriverIO 9');
+}
+NODE
+  fail 'installed desktop E2E runner versions do not match @wdio/tauri-service'
+grep -Fq \
+  "FACTORY_DESKTOP_SMOKE_READY_FILE: resolve(profile, 'ready')" \
+  tests/desktop/wdio.conf.ts ||
+  fail 'installed-app E2E does not publish controlled portal readiness'
+
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64) target=x86_64-unknown-linux-gnu ;;
   MINGW*:x86_64) target=x86_64-pc-windows-msvc ;;
@@ -409,6 +437,8 @@ for smoke_script in scripts/desktop-smoke-linux.sh scripts/desktop-smoke-macos.s
   if [[ $(grep -Fc -- '--max-time 10' "$smoke_script") -lt 2 ]]; then
     fail "$smoke_script has unbounded loopback HTTP probes"
   fi
+  grep -Fq 'ready_marker=$marker' "$smoke_script" ||
+    fail "$smoke_script does not retain the current readiness marker"
 done
 grep -Fq 'chmod -R u+w "$smoke"' scripts/desktop-smoke-linux.sh ||
   fail 'Linux smoke cannot remove the frozen extracted AppImage tree'
@@ -419,6 +449,11 @@ grep -Fq 'chmod -R u+w "$install/Software Factory.app"' \
   fail 'macOS E2E does not make the extracted application writable'
 grep -Fq 'security create-keychain' .github/workflows/desktop-ci.yml ||
   fail 'macOS installed-app E2E does not provision an unlocked Keychain'
+grep -Fq 'seed_key_store_entry "$selected_profile"' \
+  scripts/desktop-smoke-macos.sh ||
+  fail 'macOS installed smoke does not preseed its ephemeral vault key'
+grep -Fq 'FACTORY_DESKTOP_E2E_KEYCHAIN' tests/desktop/wdio.conf.ts ||
+  fail 'macOS installed-app E2E does not use the prepared Keychain'
 grep -Fq "FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS: '1'" \
   tests/desktop/wdio.conf.ts ||
   fail 'installed-app E2E hides native backend startup errors'
@@ -634,6 +669,11 @@ grep -Fq '/desktop-e2e.ts' vite.desktop-e2e.config.ts ||
   fail 'E2E Vite entry is not isolated from the production entry'
 grep -Fq "import '@wdio/tauri-plugin'" src/web/desktop-e2e.ts ||
   fail 'E2E frontend does not import the WDIO plugin'
+grep -Fq '"desktop:e2e": "node scripts/run-desktop-e2e.mjs"' \
+  package.json ||
+  fail 'installed-app E2E does not clean up after the WDIO launcher exits'
+grep -Fq 'FACTORY_DESKTOP_E2E_TASK_ROOT' scripts/run-desktop-e2e.mjs ||
+  fail 'installed-app E2E does not pass its owned task root to WDIO'
 if grep -Fq '@wdio/tauri-plugin' src/web/main.ts; then
   fail 'production frontend imports the WDIO plugin'
 fi
@@ -646,7 +686,7 @@ for journey in \
   reaches_health_through_the_native_proxy \
   keeps_the_channel_out_of_page_state \
   rejects_native_capability_access \
-  exits_without_child_processes
+  supervises_guardian_and_node_children
 do
   grep -Fq "$journey" tests/desktop/specs/installed-app.e2e.ts ||
     fail "installed-app E2E omits $journey"

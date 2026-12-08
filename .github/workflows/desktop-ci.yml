@@ -164,6 +164,7 @@ jobs:
           security unlock-keychain -p "$password" "$keychain"
           security list-keychains -d user -s "$keychain"
           security default-keychain -d user -s "$keychain"
+          printf 'FACTORY_DESKTOP_E2E_KEYCHAIN=%s\n' "$keychain" >> "$GITHUB_ENV"
       - name: Run installed-app E2E
         run: |
           if [[ $RUNNER_OS == Linux ]]; then

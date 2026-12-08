@@ -119,6 +119,12 @@ fn keeps_e2e_capability_out_of_production() {
         e2e_capability["permissions"],
         serde_json::json!(["wdio:default"])
     );
+    assert_eq!(
+        e2e_capability["remote"],
+        serde_json::json!({
+            "urls": ["http://127.0.0.1:*"]
+        })
+    );
 }
 
 fn url(value: &str) -> Url {

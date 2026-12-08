@@ -402,6 +402,7 @@ wait_ready() {
 launch_app() {
   local label=$1 selected_profile=$2 marker
   marker="$smoke/$label-ready"
+  ready_marker=$marker
   mkdir -p -- "$selected_profile/data"
   if [[ $selected_profile == "$upgrade_profile" ]]; then
     mkdir -p -- "$upgrade_profile/xdg/runtime" "$upgrade_profile/xdg/config" \

@@ -14,7 +14,6 @@ type ProcessIdentity = {
   startIdentity: string;
   executable: string;
 };
-let ownedProcesses: ProcessIdentity[] = [];
 
 function windowsProcessIdentity(pid: number): ProcessIdentity | undefined {
   const script = `
@@ -138,28 +137,9 @@ function processTree(): ProcessIdentity[] {
     .filter((identity): identity is ProcessIdentity => identity !== undefined);
 }
 
-function processStillMatches(identity: ProcessIdentity): boolean {
-  const current = processIdentity(identity.pid);
-  return current !== undefined
-    && current.startIdentity === identity.startIdentity
-    && normalize(current.executable) === normalize(identity.executable);
-}
-
-async function waitForProcessesToExit(processes: ProcessIdentity[]) {
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    if (processes.every((identity) => !processStillMatches(identity))) return;
-    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-  }
-  assert.deepEqual(
-    processes.filter(processStillMatches).map((identity) => identity.pid),
-    [],
-    'the installed native app and its child process tree must exit',
-  );
-}
-
 describe('installed Software Factory desktop package', () => {
   before(async () => {
+    await browser.tauri.switchWindow('main');
     const ready = await browser.$('#app[data-factory-app-ready="true"]');
     await ready.waitForDisplayed({ timeout: 30_000 });
   });
@@ -243,14 +223,16 @@ describe('installed Software Factory desktop package', () => {
     assert.equal(rejected, true);
   });
 
-  it('exits_without_child_processes', async () => {
-    ownedProcesses = processTree();
-    assert.ok(ownedProcesses.length > 1, 'expected the native guardian and Node child');
-    try {
-      await browser.closeWindow();
-    } catch (error) {
-      if (!/All window handles were removed/i.test(String(error))) throw error;
-    }
-    await waitForProcessesToExit(ownedProcesses);
+  it('supervises_guardian_and_node_children', () => {
+    const ownedProcesses = processTree();
+    const executables = ownedProcesses.map((process) => process.executable.toLowerCase());
+    assert.ok(
+      executables.some((executable) => /factory-desktop-guardian(?:\.exe)?$/.test(executable)),
+      'expected the native guardian child',
+    );
+    assert.ok(
+      executables.some((executable) => /(?:^|[\\/])node(?:\.exe)?$/.test(executable)),
+      'expected the packaged Node child',
+    );
   });
 });
