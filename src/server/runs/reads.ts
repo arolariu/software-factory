@@ -4,7 +4,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RequestKind, RunStore } from '../persistence/run-store.js';
-import { pieceOfActiveRun } from './capabilities.js';
+import { pieceOfActiveRun, type RunCapabilities } from './capabilities.js';
 import { buildControlRoomRun, resolveTimeRange, runPendingItems, summarizeControlRoom, type RunMaterial } from './control-room.js';
 import { documentPaths, documentUrl } from './github-managed/documents.js';
 import { pieceNotes } from './github-managed/pieces.js';
@@ -122,7 +122,7 @@ function issueOf(run: RunRecord, piece: PieceRecord | undefined) {
 }
 
 export function createRunReads(deps: {
-  store: RunStore; effects: RunEffects;
+  store: RunStore; effects: RunEffects; capabilities: Pick<RunCapabilities, 'offered'>;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
   connections?(requester: Requester): ApiDto<'connections'>;
   cursorKey: Uint8Array; now?: () => number;
@@ -213,9 +213,22 @@ export function createRunReads(deps: {
       const costs = durableUsage(sessions, store.costCheckpoints(runId));
       const notes = store.latestNotes(runId);
       const closedPrs = store.closedPrs(runId);
+      const additionalPasses = store.additionalPasses(runId);
+      const mergeActive = deps.effects.unsettled(runId).some(({ kind, state }) =>
+        (kind === 'mark_ready' || kind === 'merge_pull') && (state === 'in_flight' || state === 'uncertain'));
       const latest = revisions.at(-1);
       const previous = revisions.at(-2);
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
+      const actions = runActions({
+        run, revisions, pieces,
+        resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
+        visualFixActive: sessions.some(isVisualEvidenceSession),
+        additionalPassActive: additionalPasses.some(({ state }) => state === 'requested' || state === 'running'),
+        mergeActive,
+      });
+      if (actions.additionalPass.available && !deps.capabilities.offered(requester, run.connectionId, run.workMode)) {
+        actions.additionalPass = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' };
+      }
       return {
         run: row(run, pieces, sessions),
         conflictStage: (() => {
@@ -230,6 +243,11 @@ export function createRunReads(deps: {
           const { runId: _runId, ...view } = attempt;
           return { ...view, createdAt: iso(attempt.createdAt), updatedAt: iso(attempt.updatedAt) };
         }),
+        additionalPasses: additionalPasses.slice(-100).map((pass) => ({
+          number: pass.number, pullNumber: pass.pullNumber, expectedHeadSha: pass.expectedHeadSha, state: pass.state,
+          sessionId: pass.sessionId, outcome: pass.outcome, headChanged: pass.headChanged,
+          createdAt: iso(pass.createdAt), updatedAt: iso(pass.updatedAt),
+        })),
         pull: run.pull === null ? null : {
           number: run.pull.number, url: run.pull.url,
           ...(run.pull.draft !== undefined && { draft: run.pull.draft }),
@@ -263,11 +281,7 @@ export function createRunReads(deps: {
           aiCredits: usage?.aiCredits ?? null, premiumRequests: usage?.premiumRequests ?? null, source,
         })),
         costTotals: totalUsage(costs),
-        actions: runActions({
-          run, revisions, pieces,
-          resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
-          visualFixActive: sessions.some(isVisualEvidenceSession),
-        }),
+        actions,
         activity: store.activity(runId, activityLimit)
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),

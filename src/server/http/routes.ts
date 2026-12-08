@@ -355,6 +355,27 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (!refresh) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return json(reply, s.runDetail, await refresh(principal, request.params.id));
   });
+  route('POST', '/api/runs/:id/additional-pass/enhance', { params: 'byId', body: 'enhancePassPrompt' },
+    async (request, reply) => {
+      const { principal, ports } = await command(request);
+      const enhance = runs(ports).enhancePassPrompt;
+      if (!enhance) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const controller = new AbortController();
+      const cancel = () => {
+        if (!reply.raw.writableEnded && (reply.raw.destroyed || request.raw.aborted)) {
+          controller.abort(new DOMException('Request was cancelled.', 'AbortError'));
+        }
+      };
+      reply.raw.once('close', cancel);
+      try {
+        cancel();
+        controller.signal.throwIfAborted();
+        const result = await enhance(principal, request.params.id, request.body, controller.signal);
+        return reply.header('Cache-Control', 'no-store').send(validated(s.enhancedPassPrompt, result));
+      } finally {
+        reply.raw.off('close', cancel);
+      }
+    });
   route('POST', '/api/runs/:id/merge', { params: 'byId', body: 'mergeRun' }, async (request, reply) => {
     const { principal, ports } = await command(request);
     const merge = runs(ports).merge;

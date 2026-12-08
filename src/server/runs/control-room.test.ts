@@ -64,6 +64,7 @@ function fixture() {
   const grants = new Map<string, 'valid' | 'denied' | 'unverified'>([['conn', 'valid'], ['conn-other', 'unverified']]);
   const reads = createRunReads({
     store, effects,
+    capabilities: { offered: () => true },
     access: (connectionId) => grants.get(connectionId) ?? 'denied',
     connections: () => ({
       items: [

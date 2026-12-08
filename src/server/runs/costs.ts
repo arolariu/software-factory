@@ -3,6 +3,7 @@ import type { RunCostSource, RunCostStage, SessionRecord, SessionUsage } from '.
 
 const stages: Record<SessionRecord['role'], RunCostStage> = {
   planner: 'planning', implementer: 'implementation', reviewer: 'review', resolver: 'merge_conflict_solving',
+  additional_pass: 'implementation',
 };
 
 const markers = new WeakMap<RunStore, number>();

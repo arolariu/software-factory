@@ -10,6 +10,7 @@ import { githubConflicts } from './github-managed/conflicts.js';
 import { holdVisualEvidence, visualEvidenceAttention, visualEvidenceProblem } from './pull-checks.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
+import { githubAdditionalPass } from './github-managed/additional-pass.js';
 import { mention, retire } from './github-managed/mentions.js';
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
 import { visualEvidenceMention } from './instructions.js';
@@ -32,7 +33,7 @@ import { pickUsage } from './usage.js';
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
 type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces'
-  | 'githubConflicts' | 'githubWatch';
+  | 'githubConflicts' | 'githubWatch' | 'githubAdditionalPass';
 // An opened run's context, and whether opening it already settled its effects (after a reconnect).
 type Opened = { ctx: PhaseContext; settled: boolean };
 const workingStates: readonly RunState[] = ['working', 'waiting_for_merge', 'ready_for_review'];
@@ -85,13 +86,16 @@ export function createRunEngine(deps: {
   runNext(signal?: AbortSignal): Promise<void>;
   refreshRun(runId: string, signal?: AbortSignal): Promise<void>;
   mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal): Promise<MergeRunResult>;
+  admitCommand<P, R, T>(runId: string, prepare: () => P, read: (prepared: P) => Promise<R>,
+    admit: (prepared: P, result: R, stale: boolean) => T): Promise<T>;
+  mergeActive(runId: string): boolean;
   recoverInterrupted(): void;
 } {
   const {
     store, effects, access, workModes = (mode) => createWorkMode(mode), offered = () => true,
     visualEvidenceEnabled = () => true, requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
   } = deps;
-  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubConflicts, githubWatch,
+  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubConflicts, githubWatch, githubAdditionalPass,
     ...deps.phases };
   const runner = createEffectsRunner({ effects, store, now });
   const phaseFor: Partial<Record<RunState, Phase>> = {
@@ -103,13 +107,26 @@ export function createRunEngine(deps: {
     ready_for_review: phases.githubWatch,
   };
   let running: Promise<void> | undefined;
+  const activeMerges = new Map<string, number>();
+  const runCommands = new Map<string, Promise<void>>();
+  const commandReads = new Map<string, { stale: boolean }>();
 
   const context = (run: RunRecord, ports: RunPorts, signal: AbortSignal | undefined): PhaseContext =>
     ({ run, ports, store, effects: runner, workMode: workModes(run.workMode), now, newId, signal,
       visualEvidenceEnabled: visualEvidenceEnabled() });
 
+  function endAdditionalPass(runId: string) {
+    const pass = store.activeAdditionalPass(runId);
+    if (!pass) return;
+    const session = store.activeSession(runId, 'additional_pass', null);
+    if (session) store.updateSession(session.id, { active: false, pendingTurnId: null });
+    store.updateAdditionalPass(runId, pass.number, { state: 'failed', outcome: 'failed', headChanged: null });
+  }
+
   function end(runId: string, to: 'failed' | 'stopped', code: string) {
-    store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
+    store.atomic(() => {
+      if (store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null })) endAdditionalPass(runId);
+    });
   }
 
   function remediationRound(run: RunRecord, session: SessionRecord) {
@@ -127,7 +144,9 @@ export function createRunEngine(deps: {
 
   function detachRemediation(run: RunRecord, session: SessionRecord) {
     const remediation = remediationRound(run, session);
-    store.updateSession(session.id, { active: false, ...(remediation && { pendingTurnId: null }) });
+    store.updateSession(session.id, {
+      active: false, ...((remediation || session.role === 'additional_pass') && { pendingTurnId: null }),
+    });
     if (remediation) {
       store.updateRound(run.id, remediation.piece.pieceId, remediation.round.attempt, { state: 'discarded' });
       store.addActivity(run.id, 'note', 'Copilot remediation: detached', remediation.piece.pieceId);
@@ -141,6 +160,7 @@ export function createRunEngine(deps: {
       if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
       const run = store.run(runId) as RunRecord;
       for (const session of store.sessions(runId).filter(({ active }) => active)) detachRemediation(run, session);
+      endAdditionalPass(runId);
       return true;
     });
   }
@@ -201,7 +221,8 @@ export function createRunEngine(deps: {
         store.schedule(run.id, awaitingMergeReconcile.updatedAt + reconcileDelayMs);
         return false;
       }
-      if (plannerHeld(run)) {
+      if (plannerHeld(run) || (run.state === 'needs_recovery' && run.resumeState === 'ready_for_review' &&
+        run.attentionCode === 'EFFECT_UNCERTAIN' && store.activeAdditionalPass(run.id) !== undefined)) {
         store.resume(run.id);
         store.schedule(run.id, now() + cadence(store.run(run.id) as RunRecord));
       }
@@ -398,7 +419,9 @@ export function createRunEngine(deps: {
       if (task && busyTasks.has(task.state)) continue;
       const remediation = remediationRound(run, session);
       if (!remediation) {
-        store.updateSession(session.id, { active: false });
+        store.updateSession(session.id, {
+          active: false, ...(session.role === 'additional_pass' && { pendingTurnId: null }),
+        });
         continue;
       }
       const { piece, round } = remediation;
@@ -434,7 +457,7 @@ export function createRunEngine(deps: {
       });
     }
     if (store.sessions(run.id).every(({ active }) => !active)) {
-      store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
+      endStopping(run.id);
     }
   }
 
@@ -444,7 +467,8 @@ export function createRunEngine(deps: {
     if (visualWaiting(run) && !(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
     if (visualWaiting(run)) return recoverVisual(ctx);
     const phase = run.workMode === 'github_managed'
-      ? (parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state])
+      ? (run.state === 'ready_for_review' && store.activeAdditionalPass(run.id) !== undefined ? phases.githubAdditionalPass
+        : parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state])
       : (parked(run) ? work : plannerWaiting(run) ? phases.planning : phaseFor[run.state]);
     if (!phase) return;
     if (!(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
@@ -517,6 +541,8 @@ export function createRunEngine(deps: {
   }
 
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
+    const read = commandReads.get(due.id);
+    if (read) read.stale = true;
     if (expireConflict(due.id)) return;
     schedule(due.id, now() + cadence(due));
     try {
@@ -551,6 +577,15 @@ export function createRunEngine(deps: {
     running = task.catch(() => {}).finally(() => { running = undefined; });
     await task;
     return outcome;
+  }
+
+  function serializeRun<T>(runId: string, work: () => Promise<T>): Promise<T> {
+    const previous = runCommands.get(runId) ?? Promise.resolve();
+    const task = previous.then(work);
+    const tail = task.then(() => {}, () => {});
+    runCommands.set(runId, tail);
+    void tail.then(() => { if (runCommands.get(runId) === tail) runCommands.delete(runId); });
+    return task;
   }
 
   function finishMerged(runId: string, requesterId: string, requestId: string, signed: string): MergeRunResult {
@@ -604,13 +639,16 @@ export function createRunEngine(deps: {
 
   async function executeMerge(requesterId: string, runId: string, input: MergeRunInput, signal: AbortSignal | undefined):
     Promise<MergeRunResult> {
+    const run = store.run(runId);
+    if (!run || run.requesterId !== requesterId) throw new ApiFailure('NOT_FOUND');
     const signed = createHmac('sha256', requestKey)
       .update(JSON.stringify(['merge', runId, input.method, input.expectedHeadSha])).digest('hex');
     const replay = store.receipt(requesterId, input.requestId, 'action', signed);
     if (replay) return { status: store.run(runId)?.state === 'completed' ? 'merged' : 'uncertain' };
 
-    const run = store.run(runId);
-    if (!run || run.state !== 'ready_for_review' || run.pull === null) throw new ApiFailure('ACTION_UNAVAILABLE');
+    if (run.state !== 'ready_for_review' || run.pull === null || store.activeAdditionalPass(runId)) {
+      throw new ApiFailure('ACTION_UNAVAILABLE');
+    }
     const pendingMerge = effects.unsettled(runId).some(({ kind, state }) =>
       (kind === 'mark_ready' || kind === 'merge_pull') && (state === 'in_flight' || state === 'uncertain'));
     if (pendingMerge) throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -741,8 +779,32 @@ export function createRunEngine(deps: {
       });
     },
     mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
-      return serialize(() => executeMerge(requesterId, runId, input, signal));
+      activeMerges.set(runId, (activeMerges.get(runId) ?? 0) + 1);
+      return serializeRun(runId, () => serialize(() => executeMerge(requesterId, runId, input, signal))).finally(() => {
+        const remaining = (activeMerges.get(runId) as number) - 1;
+        if (remaining === 0) activeMerges.delete(runId);
+        else activeMerges.set(runId, remaining);
+      });
     },
+    admitCommand(runId, prepare, read, admit) {
+      return serializeRun(runId, async () => {
+        const guard = { stale: false };
+        // A worker already in flight must finish before the read starts. A later same-run tick invalidates the read;
+        // neither the provider read nor a queued same-run merge holds the engine-wide worker mutex.
+        const prepared = await serialize(async () => {
+          const value = prepare();
+          commandReads.set(runId, guard);
+          return value;
+        });
+        try {
+          const result = await read(prepared);
+          return await serialize(async () => admit(prepared, result, guard.stale));
+        } finally {
+          commandReads.delete(runId);
+        }
+      });
+    },
+    mergeActive: (runId) => activeMerges.has(runId),
     recoverInterrupted() {
       effects.recoverInterrupted();
     },

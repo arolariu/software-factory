@@ -12,7 +12,7 @@ const watchedStates: readonly RunState[] = runStates.filter((state) => !isTermin
 
 // Reads the run's pull request. A merged one completes the run. One closed without merging, or one that GitHub no longer
 // returns, holds the run in needs_attention (PULL_CLOSED), where only Stop is left; a run already held so is left as it is.
-// The run's requests end with its pull request, so its active rows are retired in the same step as the run moves.
+// The run's requests end with its pull request, so its active rows and pass settle in the same step as the run moves.
 export async function watchPull(ctx: PhaseContext): Promise<Watched> {
   const { run, store, ports: { github } } = ctx;
   if (run.pull === null) return { status: 'none' };
@@ -36,7 +36,11 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
       ? store.transition(run.id, watchedStates, 'completed', { attentionCode: null, attentionNote: null })
       : !isPullClosed(store.run(run.id) as RunRecord) &&
         store.transition(run.id, watchedStates, 'needs_attention', { attentionCode: 'PULL_CLOSED', attentionNote: null });
-    if (moved) for (const row of store.sessions(run.id).filter(({ active }) => active)) retire(ctx, row);
+    if (moved || isPullClosed(store.run(run.id) as RunRecord)) {
+      for (const row of store.sessions(run.id).filter(({ active }) => active)) retire(ctx, row);
+      const pass = store.activeAdditionalPass(run.id);
+      if (pass) store.updateAdditionalPass(run.id, pass.number, { state: 'failed', outcome: 'failed', headChanged: null });
+    }
   });
   return { status: 'settled', merged: pull?.merged === true };
 }
@@ -45,23 +49,31 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
 // owner merge click to discover the change.
 export const githubWatch: Phase = async (ctx) => {
   const watched = await watchPull(ctx);
+  if (watched.status !== 'open') return;
   const run = ctx.store.run(ctx.run.id) as RunRecord;
-  if (watched.status !== 'open' || run.state !== 'ready_for_review') return;
+  if (run.state !== 'ready_for_review') return;
   const problem = await visualEvidenceProblem(ctx, watched.pull);
   if (problem !== null) return holdVisualEvidence(ctx, problem);
+  revalidateReadyPull(ctx, watched.pull);
+};
+
+// Called in the same transaction that finishes a pass so its merge gate cannot reopen on stale evidence.
+export function revalidateReadyPull(ctx: PhaseContext, pull: PullInfo, force = false): void {
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  if (run.state !== 'ready_for_review') return;
   const stage = ctx.store.conflictStage(run.id);
-  const mergeability = classifyMergeability(watched.pull);
+  const mergeability = classifyMergeability(pull);
   if (stage === undefined) {
     ctx.store.atomic(() => {
-      ctx.store.startConflictStage(run.id, watched.pull.headSha);
-      if (mergeability === 'clean' && run.pull?.headSha === watched.pull.headSha) {
+      ctx.store.startConflictStage(run.id, pull.headSha);
+      if (!force && mergeability === 'clean' && run.pull?.headSha === pull.headSha) {
         ctx.store.updateConflictStage(run.id, {
           outcome: 'skipped', problemCode: null, manualRecheck: false,
         });
         ctx.store.addActivity(run.id, 'note', 'Conflict resolution skipped: no merge conflicts');
         return;
       }
-      if (run.pull?.headSha !== watched.pull.headSha) {
+      if (force || run.pull?.headSha !== pull.headSha) {
         ctx.store.updateConflictStage(run.id, { manualRecheck: true });
       }
       ctx.store.transition(run.id, ['ready_for_review'], 'resolving_conflicts',
@@ -71,10 +83,10 @@ export const githubWatch: Phase = async (ctx) => {
     });
     return;
   }
-  if (stage.outcome !== 'skipped' && stage.outcome !== 'resolved') return;
-  if (mergeability === 'clean' && conflictEvidenceCurrent(watched.pull, stage)) return;
+  if (!force && stage.outcome !== 'skipped' && stage.outcome !== 'resolved') return;
+  if (!force && mergeability === 'clean' && conflictEvidenceCurrent(pull, stage)) return;
   ctx.store.atomic(() => {
-    ctx.store.resetConflictStage(run.id, watched.pull.headSha, true);
+    ctx.store.resetConflictStage(run.id, pull.headSha, true);
     if (stage.expectedBaseSha !== null) {
       ctx.store.updateConflictStage(run.id, { expectedBaseSha: stage.expectedBaseSha });
     }
@@ -82,7 +94,7 @@ export const githubWatch: Phase = async (ctx) => {
     ctx.store.addActivity(run.id, 'note', 'Pull request needs conflict validation again');
     ctx.store.schedule(run.id, ctx.now());
   });
-};
+}
 
 // Records the pull request's head as the one the run has acted on.
 export function recordHead(ctx: PhaseContext, pull: PullInfo): void {

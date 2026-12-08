@@ -18,6 +18,7 @@ erDiagram
   REPO_CONNECTIONS ||--o{ DRAFTS : "drafts work items for"
   RUNNERS |o--o{ RUNS : "hosts"
   RUNS ||--o{ RUN_REQUESTS : "receives"
+  RUNS ||--o{ RUN_ADDITIONAL_PASSES : "retains"
   RUNS ||--o{ RUN_MESSAGES : "holds"
   RUNS ||--o{ RUN_EVENTS : "appends"
   RUNS ||--o{ RUN_EFFECTS : "reserves"
@@ -100,6 +101,13 @@ erDiagram
   RUN_REQUESTS {
     text run_id PK, FK
     text request_id PK
+  }
+  RUN_ADDITIONAL_PASSES {
+    text run_id PK, FK
+    integer number PK
+    text request_id "unique with run_id"
+    text state "one requested or running per run"
+    text session_id "optional session reference"
   }
   RUN_MESSAGES {
     text id PK

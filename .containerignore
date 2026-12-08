@@ -66,6 +66,8 @@ src/server/persistence/**
 !src/server/persistence/20261206010000-runs-model-source.sql
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/20261206085000-runs-conflict-attempts.sql
+!src/server/persistence/20261207093000-runs-additional-passes.sql
+!src/server/persistence/20261207101500-runs-additional-pass-session.sql
 !src/server/persistence/20261207110000-management-visual-evidence.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
@@ -239,6 +241,8 @@ src/server/runs/**
 !src/server/runs/access.test.ts
 !src/server/runs/module.ts
 !src/server/runs/module.test.ts
+!src/server/runs/prompt-enhancement.ts
+!src/server/runs/prompt-enhancement.test.ts
 !src/server/runs/github/
 src/server/runs/github/**
 !src/server/runs/github/rest.ts
@@ -257,6 +261,8 @@ src/server/runs/github-managed/**
 !src/server/runs/github-managed/documents.test.ts
 !src/server/runs/github-managed/pull.ts
 !src/server/runs/github-managed/pull.test.ts
+!src/server/runs/github-managed/additional-pass.ts
+!src/server/runs/github-managed/additional-pass.test.ts
 !src/server/runs/github-managed/mentions.ts
 !src/server/runs/github-managed/mentions.test.ts
 !src/server/runs/github-managed/copilot-sessions.ts

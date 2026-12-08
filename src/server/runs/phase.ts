@@ -13,6 +13,7 @@ export type ImplementerObservation =
   | { kind: 'failed'; error: string | null } | { kind: 'agent_waiting'; url: string | null };
 export interface WorkModeStrategy {
   conflictResolution?: boolean;
+  additionalPass?: boolean;
   start(ctx: PhaseContext, piece: PieceRecord): Promise<void>;
   observe(ctx: PhaseContext, piece: PieceRecord): Promise<ImplementerObservation>;
   followUp(ctx: PhaseContext, piece: PieceRecord, input: { text: string; subject: string }): Promise<'sent' | 'pending' | 'failed'>;

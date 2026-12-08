@@ -64,6 +64,9 @@ _Avoid_: Follow-up (PR #17's word)
 **Pass**:
 One request the factory makes of Copilot in a GitHub-managed run (the assignment, or one `@copilot` comment) plus the work Copilot does for it: plan, revise, implement, fix, steer, answer or retry.
 
+**Additional pass**:
+An owner-requested, bounded task for Copilot on the existing pull request at the merge stage. It is a run-owned sub-operation, separate from a review round and the explicit merge action ([issue #96 decision](docs/plans/issue-96/adr.md), proposed).
+
 **Needs you**:
 Anything that waits on the owner: a plan to approve, a question to answer, a workflow run to approve, a run that needs attention or recovery, a grant to renew, a plugin update or changed MCP tools to review. The kinds are listed in the [run engine spec](docs/superpowers/specs/2026-11-29-run-engine-design.md#needs-you) ([ADR 0018](docs/adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), proposed); the first four, `plan_approval`, `question`, `workflow_approval` and `merge_needed`, are decisions.
 

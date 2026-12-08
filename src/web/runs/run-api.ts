@@ -7,8 +7,9 @@ const runPath = (runId: string) => `/api/runs/${encodeURIComponent(runId)}`;
 export type RunLaunch = Omit<ApiDto<'startRun'>, 'startRequestId' | 'workItemKey'>;
 const cleanRunId = new RegExp(`^${opaqueIdSegment}$`);
 
-async function post<T>(url: string, body: unknown, signal: AbortSignal): Promise<T> {
+async function post<T>(url: string, body: unknown, signal: AbortSignal, onDispatch?: () => void): Promise<T> {
   const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
+  onDispatch?.();
   return readPortal<T>(url, signal, {
     method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
@@ -79,12 +80,16 @@ export function mergeRun(runId: string, input: ApiDto<'mergeRun'>, signal: Abort
   return post(`${runPath(runId)}/merge`, input, signal);
 }
 
+export function enhancePassPrompt(runId: string, input: ApiDto<'enhancePassPrompt'>, signal: AbortSignal): Promise<ApiDto<'enhancedPassPrompt'>> {
+  return post(`${runPath(runId)}/additional-pass/enhance`, input, signal);
+}
+
 export function decidePlan(runId: string, input: ApiDto<'planDecision'>, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {
   return post(`${runPath(runId)}/plan-decisions`, input, signal);
 }
 
-export function runAction(runId: string, input: ApiDto<'runAction'>, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {
-  return post(`${runPath(runId)}/actions`, input, signal);
+export function runAction(runId: string, input: ApiDto<'runAction'>, signal: AbortSignal, onDispatch?: () => void): Promise<ApiDto<'operationAccepted'>> {
+  return post(`${runPath(runId)}/actions`, input, signal, onDispatch);
 }
 
 export function stopRun(runId: string, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {

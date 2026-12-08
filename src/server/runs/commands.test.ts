@@ -55,6 +55,7 @@ function fixture() {
   const effects = createRunEffects(db, () => clock.now);
   const grants = new Map<string, 'valid' | 'denied' | 'unverified'>([['conn', 'valid'], ['bob-conn', 'valid']]);
   const admitted: ApiDto<'startRun'>[] = [];
+  const offer = { available: true };
   const capabilities: RunCapabilities = {
     options: () => Promise.reject(new Error('Commands never read run options.')),
     async admit(_requester, _connectionId, input) {
@@ -62,14 +63,15 @@ function fixture() {
       await Promise.resolve();
       return newRun(Number(input.workItemKey), { customInstructions: input.customInstructions?.trim() || null });
     },
-    offered: () => true,
+    offered: (requester, connectionId, workMode) =>
+      offer.available && requester.id === 'alice' && connectionId === 'conn' && workMode === 'github_managed',
   };
   let operations = 0;
   const commands = createRunCommands({
     store, effects, capabilities, access: (connectionId) => grants.get(connectionId) ?? 'denied', requestKey,
     newId: () => `operation-${++operations}`, now: () => clock.now,
   });
-  return { db, clock, store, effects, grants, admitted, commands };
+  return { db, clock, store, effects, grants, admitted, commands, offer };
 }
 
 // A run whose planner proposed the given number of revisions and awaits the requester.
@@ -100,6 +102,32 @@ const session = (runId: string, pieceId: string, role: 'implementer' | 'reviewer
   runId, pieceId, role, workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: null, sessionId: `${role}-${pieceId}`,
   headSha: role === 'reviewer' ? 'abc123' : null, pendingTurnId: 'turn-1',
 } as const);
+
+it('checks the current offer before and after the live pass read, but replays receipts first', () => {
+  const { db, store, commands, offer } = fixture();
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  store.transition(runId, ['planning'], 'ready_for_review');
+  const input = { action: 'additional_pass', requestId: 'pass-1', prompt: 'Improve tests', expectedHeadSha: 'abc' } as const;
+
+  expect(commands.prepareAdditionalPass(alice, runId, input)).toMatchObject({ run: { id: runId } });
+  offer.available = false;
+  expect(() => commands.prepareAdditionalPass(alice, runId, input)).toThrow('ACTION_UNAVAILABLE');
+  expect(() => commands.admitAdditionalPass(alice, runId, input, 43)).toThrow('ACTION_UNAVAILABLE');
+  expect(store.run(runId)?.state).toBe('ready_for_review');
+  expect(store.additionalPasses(runId)).toEqual([]);
+  expect(db.prepare('SELECT count(*) FROM run_requests').pluck().get()).toBe(0);
+
+  offer.available = true;
+  const receipt = commands.admitAdditionalPass(alice, runId, input, 43);
+  offer.available = false;
+  expect(commands.prepareAdditionalPass(alice, runId, input)).toEqual({ receipt });
+  expect(commands.admitAdditionalPass(alice, runId, input, 43)).toEqual(receipt);
+  expect(() => commands.prepareAdditionalPass(alice, runId, { ...input, prompt: 'Other' })).toThrow('REQUEST_ID_REUSED');
+  store.updateAdditionalPass(runId, 1, { state: 'completed', outcome: 'unchanged', headChanged: false });
+  expect(() => commands.prepareAdditionalPass(alice, runId, { ...input, requestId: 'pass-2' })).toThrow('ACTION_UNAVAILABLE');
+  expect(store.additionalPasses(runId)).toHaveLength(1);
+});
 
 it('replays a start and rejects a changed reuse', async () => {
   const { db, admitted, commands, store } = fixture();

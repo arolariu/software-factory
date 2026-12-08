@@ -30,6 +30,7 @@ What each runtime does, who does what, which limits apply, and how the portal ch
 | Isolation | GitHub's agent environment | File tools and the permission handler; a process sandbox once spike G-1 passes (P, ADR 0023) | A container per session on the runner host | S · P, ADR 0023 · S |
 | Workflow runs held on Copilot's pushes | The factory approves them within the run, except when the PR changes workflows or `copilot-setup-steps`: then a `workflow_approval` Needs you item | — | — | P, ADR 0012 |
 | Pre-merge conflict resolution | A bounded resolver pass on the run's PR, attributed initially to the pinned merger (fallback: implementer); GitHub selects the mention model. Failed conflict stages can be re-launched by the owner with optional guidance; attempts are recorded on the same run | Not available | Capability-dependent; guided re-launch is currently GitHub-managed | P, issues #64 and #76 |
+| Additional pass at merge | Capability-supported: one owner-requested, head-bound pass at a time on the same PR, dispatched by a ledger-backed mention; changed heads re-enter validation | Not currently supported | Not currently supported | P, [issue #96 decision](../plans/issue-96/adr.md) |
 | Merge | The owner explicitly merges in the portal or on GitHub after the PR is validated; the factory never merges automatically | The owner, on the platform | The owner, on the platform; while later pieces wait on a pull request, a `merge_needed` Needs you item (P, ADR 0018) | S, ADR 0026 |
 
 ## 3. Customizations
@@ -111,6 +112,7 @@ flowchart TD
 ```
 
 Drafting a work item is not a run: it always uses factory-managed offline sessions with no tools ([ADR 0014](../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md), proposed).
+Optional additional-pass prompt enhancement likewise uses a transient tool-less local session; it does not dispatch a pass or merge. Admission is derived from the runtime capability, run readiness, an open PR, the expected head and the absence of an active pass or merge write.
 
 ## Sources
 

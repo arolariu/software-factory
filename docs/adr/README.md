@@ -45,6 +45,8 @@ Issue #78's [proposed drafting-context decision](../plans/issue-78/adr.md) recor
 
 The [issue #76 decision](../plans/issue-76/adr.md) proposes guided conflict re-launch alongside ADRs 0010, 0018 and 0023; the final merge remains governed by ADR 0026. PR #81 is still under review.
 
+The [issue #96 decision](../plans/issue-96/adr.md) proposes an owner-requested additional pass and transient prompt enhancement, amending ADRs 0012, 0018, 0023 and 0026. Merge remains an explicit owner action.
+
 ## Reserved numbers
 
 Each row holds the decision already settled by the owner or the default the owner accepted on 29 November 2026. The ADR records it and fills in the rest. Numbers 0012–0024 were written in Waves 2 and 3 and are listed under Records.

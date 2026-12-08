@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem, problemCode } from '../portal-read.js';
 import {
-  confirmedRunId, customRunLaunch, defaultRunLaunch, decidePlan, readRun, readRunOptions, readRuns, runAction, startRun, stopRun,
+  confirmedRunId, customRunLaunch, defaultRunLaunch, decidePlan, enhancePassPrompt, readRun, readRunOptions, readRuns, runAction, startRun, stopRun,
 } from './run-api.js';
 
 type Call = { url: string; init: RequestInit | undefined };
@@ -98,6 +98,7 @@ it('sends the CSRF token on unsafe calls', async () => {
   await expect(decidePlan('run:1', decision, signal)).resolves.toEqual({ operationId: 'op-1' });
   await expect(runAction('run:1', action, signal)).resolves.toEqual({ operationId: 'op-1' });
   await expect(stopRun('run:1', signal)).resolves.toEqual({ operationId: 'op-1' });
+  await enhancePassPrompt('run:1', { prompt: 'Improve this' }, signal);
   const posted = (token: string) => ({ 'X-CSRF-Token': token, 'Content-Type': 'application/json' });
   expect(calls.map(({ url, init }) => [url, init?.method, init?.headers, init?.body])).toEqual([
     ['/api/auth/csrf', undefined, undefined, undefined],
@@ -108,6 +109,8 @@ it('sends the CSRF token on unsafe calls', async () => {
     ['/api/runs/run%3A1/actions', 'POST', posted('token-3'), JSON.stringify(action)],
     ['/api/auth/csrf', undefined, undefined, undefined],
     ['/api/runs/run%3A1/stop', 'POST', posted('token-4'), '{"confirmed":true}'],
+    ['/api/auth/csrf', undefined, undefined, undefined],
+    ['/api/runs/run%3A1/additional-pass/enhance', 'POST', posted('token-5'), '{"prompt":"Improve this"}'],
   ]);
   expect(calls.every(({ init }) => init?.signal === signal)).toBe(true);
 });

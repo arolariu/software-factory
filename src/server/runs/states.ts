@@ -2,6 +2,7 @@ import {
   runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
   type RunState, type SessionRecord,
 } from './types.js';
+import { createWorkMode } from './work-modes.js';
 
 export type Availability = { available: true } | { available: false; reasonCode: string };
 export const visualEvidencePrefix = 'mention:visual-evidence:';
@@ -50,10 +51,11 @@ export function deriveWorkingState(pieces: readonly PieceRecord[]):
 }
 
 export function runActions(input: {
-  run: RunRecord; revisions: readonly RevisionRecord[]; pieces: readonly PieceRecord[];
-  resolverActive?: boolean; visualFixActive?: boolean;
-}): Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'retryConflicts' | 'retryVisualEvidence' | 'recheck' | 'merge' | 'stop', Availability> {
-  const { run, revisions, pieces, resolverActive = false, visualFixActive = false } = input;
+  run: RunRecord; revisions: readonly RevisionRecord[]; pieces: readonly PieceRecord[]; resolverActive?: boolean;
+  visualFixActive?: boolean; additionalPassActive?: boolean; mergeActive?: boolean; supportsAdditionalPass?: boolean;
+}): Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'retryConflicts' | 'retryVisualEvidence' | 'recheck' | 'merge' | 'additionalPass' | 'stop', Availability> {
+  const { run, revisions, pieces, resolverActive = false, visualFixActive = false, additionalPassActive = false, mergeActive = false,
+    supportsAdditionalPass = createWorkMode(run.workMode).additionalPass === true } = input;
   const ended = terminalReason(run.state);
   const halted = haltReason(run.state);
   const awaiting = check(run.state === 'awaiting_approval', 'NOT_AWAITING_APPROVAL');
@@ -79,7 +81,11 @@ export function runActions(input: {
       check(run.pull !== null, 'NO_PULL_REQUEST')),
     recheck: availability(halted, pullClosedReason(run), check(
       run.state === 'needs_recovery' || uncertain || (run.state === 'needs_attention' && conflictRecheck), 'NOTHING_TO_RECHECK')),
-    merge: availability(halted, check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'), check(run.pull !== null, 'NO_PULL_REQUEST')),
+    merge: availability(halted, check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'),
+      check(run.pull !== null, 'NO_PULL_REQUEST'), check(!additionalPassActive && !mergeActive, 'ACTION_IN_PROGRESS')),
+    additionalPass: availability(halted, check(supportsAdditionalPass, 'CAPABILITY_UNAVAILABLE'),
+      check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'), check(run.pull !== null, 'NO_PULL_REQUEST'),
+      check(!additionalPassActive && !mergeActive, 'ACTION_IN_PROGRESS')),
     stop: availability(halted),
   };
 }

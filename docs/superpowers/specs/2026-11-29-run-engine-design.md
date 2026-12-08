@@ -49,6 +49,7 @@ The store is SQLite in WAL mode with one writer (ADR 0004); PR #22's migration a
 | `waiting_for_merge` | `working`, `ready_for_review` | A blocking pull request merged; nothing left to start | — | `pr.state_changed` | Resolves or closes `merge_needed` |
 | `working` | `resolving_conflicts` | Work ready: last round or review skipped; inspect the pull request before merge readiness | A supported pull request target and a runtime-declared conflict capability | `conflict_resolution.started` | — |
 | `resolving_conflicts` | `ready_for_review` | No conflicts (`skipped`) or conflicts resolved and revalidated | Mergeability is no longer conflicted; required checks pass | `conflict_resolution.settled` | — |
+| `ready_for_review` | `resolving_conflicts` | An additional pass observes a changed PR head | Invalidate old conflict and check evidence; revalidate the new head | — | — |
 | `needs_attention` | `resolving_conflicts` | Owner requests `retry_conflicts` | Retryable conflict failure, PR present, no active resolver or uncertain resolver write | Attempt recorded | Resolves the item |
 | `ready_for_review` | `working` | A piece starts; a retry | — | — | — |
 | `working`, `waiting_for_merge`, `ready_for_review` | `completed` | Every pull request merged, or closed where the runtime counts that as done | GitHub-managed: from any phase on a merge (ADR 0012) | `pr.state_changed` | Closes all |
@@ -73,6 +74,14 @@ The resolver session initially records the run's pinned merger model, the confli
 `ready_for_review` describes the run's lifecycle readiness, not GitHub's PR state. A run still stores the last observed pull-request `draft` value separately; until an explicit owner **Mark ready** effect is observed, Control Room and Run detail continue to show **Draft** even when the conflict stage is settled.
 
 Run detail and Control Room projections include the durable conflict-stage outcome, attempt count, limits, expected head/base evidence, deadline and safe problem code. Portal stage reporting uses `resolve_conflicts` between `review` and `merge`; a merge-ready decision exists only after the stage is `skipped` or `resolved`.
+
+### Additional pass at the merge stage
+
+The [issue #96 decision](../../plans/issue-96/adr.md) proposes a capability-derived additional pass, currently supported by the GitHub-managed adapter. The owner submits nonblank instructions of at most 4,000 Unicode code points with a request id and expected PR head. Admission requires an owned, supported `ready_for_review` run, an open PR at that head, and no active pass or merge write. A receipt replays an identical request; a run-owned history row records the exact instructions and starts in `requested`. The run remains `ready_for_review`: this is a sub-operation, not a new run state. While it is `requested` or `running`, both another pass and merge are unavailable.
+
+The adapter reserves a session and a unique `mention:additional-pass:<number>` `post_comment` effect, fences the instructions after fixed rules and observes the GitHub task. An uncertain write is reconciled through the ledger, not blindly repeated. Completion records a safe `changed` or `unchanged` outcome; failure records `failed` without changing the plan or pieces. A changed head, including one observed after a failed task, invalidates the old merge evidence and returns through conflict/check validation before merge readiness. An unchanged head can retain the verified merge stage. Merge always remains a separate explicit owner action.
+
+Optional enhancement is a transient, no-tools local session: it creates no pass, run event, platform comment or merge effect. The owner can edit the validated rewrite or undo it. Pass prompts remain in run-owned pass history for the lifetime of the run and are omitted from activity, events, logs, cost checkpoints and factory-stored transcripts. Dispatch necessarily sends the fenced instructions in the PR comment to GitHub and Copilot; the factory cannot control provider-side retention.
 
 ### Blockers and the resume state
 
@@ -298,6 +307,7 @@ Proposed: one migration named as ADR 0021 says re-cuts PR #22's tables, with `ma
 | `run_messages` | `id`, `run_id`, `kind`, `author`, `session_id`, `question_id`, `text`, `choices_json`; one answer per question |
 | `run_effects` | `id`, `run_id` or `draft_id` (exactly one), `piece_id`, `kind`, `subject`, `state`, `performer` (`factory`, `runner`), `attempts`, `platform_ref` (PR #22's `provider_ref`), `problem_code`, `request_id`, `connection_generation`, `reserved_at`, `settled_at`; unique `(run_id, kind, subject)` and `(draft_id, kind, subject)`; `platform_ref` set exactly when `confirmed` |
 | `run_sessions` | `run_id`, `piece_id`, `role`, `model`, `upstream_ref`, `url`, `state`, `outcome`, `usage_source`, `ai_credits`, `premium_requests` (null: unmeasured), `started_at`, `ended_at`; PR #22's one-active-session indexes |
+| `run_additional_passes` | Run-owned `(run_id, number)` history with unique `(run_id, request_id)`, exact bounded `prompt`, PR number and expected head, state, session, safe outcome, head-change indicator and timestamps; one `requested` or `running` row per run |
 | `run_cost_checkpoints` | Current PR #70: key `(run_id, stage, run_session_id, source, source_id)`; normalized usage, cumulative source coverage and monotonic observation marker; retained with the run |
 | `run_events`; `run_plan_revisions`, `run_review_rounds` | The envelope, unique `(run_id, seq)`, append-only (ADR 0020); PR #22's, plus ADR 0012's fields |
 | `needs_you_items` | `id`, `kind`, `scope` (`run`, `factory`), `run_id`, `piece_id`, `subject`, `action`, `reason`, `decision`, `state` (`open`, `resolved`, `closed`), `opened_seq`, `closed_seq`, `opened_at`, `closed_at`; one open item per run or scope, kind and subject |

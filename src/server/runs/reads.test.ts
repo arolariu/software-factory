@@ -70,14 +70,17 @@ function fixture(file = ':memory:') {
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
   const grants = new Map<string, 'valid' | 'denied' | 'unverified'>([['conn', 'valid'], ['conn-other', 'valid'], ['bob-conn', 'valid']]);
+  const offer = { available: true };
   const reads = createRunReads({
     store, effects, access: (connectionId) => grants.get(connectionId) ?? 'denied', cursorKey, now: () => clock.now,
+    capabilities: { offered: (requester, connectionId, workMode) =>
+      offer.available && requester.id === 'alice' && connectionId === 'conn' && workMode === 'github_managed' },
   });
   const create = (issue: number, at: number, patch: Partial<NewRun> = {}) => {
     clock.now = at;
     return store.createRun(newRun(issue, patch));
   };
-  return { db, clock, store, grants, reads, create };
+  return { db, clock, store, grants, reads, create, offer };
 }
 
 const session = (runId: string, pieceId: string | null, role: 'planner' | 'implementer' | 'reviewer', sessionId: string): NewSession => ({
@@ -97,6 +100,43 @@ function working(store: RunStore, runId: string) {
   store.updatePiece(runId, 'p2', { state: 'blocked', issueNumber: 58, issueId: 'I_58', issueUrl: 'https://github.com/org/repo/issues/58' });
   store.transition(runId, ['planning'], 'working');
 }
+
+it('projects bounded pass metadata without exposing owner instructions', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(41, 1_000, { workMode: 'github_managed' });
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  store.transition(runId, ['planning'], 'ready_for_review');
+  store.addAdditionalPass({ runId, requestId: 'pass-1', prompt: 'private instructions', pullNumber: 43, expectedHeadSha: 'abc' });
+  let detail = reads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.additionalPasses).toMatchObject([{ number: 1, state: 'requested', outcome: null }]);
+  expect(detail.actions.merge).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  expect(detail.actions.additionalPass).toEqual({ available: false, reasonCode: 'ACTION_IN_PROGRESS' });
+  expect(JSON.stringify(detail)).not.toContain('private instructions');
+
+  store.updateAdditionalPass(runId, 1, { state: 'completed', outcome: 'unchanged', headChanged: false });
+  detail = reads.detail(alice, runId);
+  expect(detail.additionalPasses).toMatchObject([{ number: 1, state: 'completed', outcome: 'unchanged' }]);
+  expect(detail.actions.merge).toEqual({ available: true });
+  expect(detail.actions.additionalPass).toEqual({ available: true });
+});
+
+it('projects the current pass offer even before a ready run is parked', () => {
+  const { store, reads, create, offer } = fixture();
+  const runId = create(41, 1_000, { workMode: 'github_managed' });
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc' });
+  store.transition(runId, ['planning'], 'ready_for_review');
+  expect(reads.detail(alice, runId).actions.additionalPass).toEqual({ available: true });
+
+  offer.available = false;
+  const detail = reads.detail(alice, runId);
+  expect(detail.run.state).toBe('ready_for_review');
+  expect(detail.actions.additionalPass).toEqual({ available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' });
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+
+  offer.available = true;
+  expect(reads.detail(alice, runId).actions.additionalPass).toEqual({ available: true });
+});
 
 it('pages active runs with a signed cursor', () => {
   const { store, reads, create } = fixture();
@@ -832,7 +872,7 @@ it('projects stage costs across SQLite reconstruction and repeated hydration', a
   const restartedStore = createRunStore(reopened, () => clock.now);
   const restartedReads = createRunReads({
     store: restartedStore, effects: createRunEffects(reopened, () => clock.now),
-    access: () => 'valid', cursorKey, now: () => clock.now,
+    access: () => 'valid', capabilities: { offered: () => true }, cursorKey, now: () => clock.now,
   });
 
   async function checkHistoricalAndSwitchedSources() {
@@ -866,7 +906,7 @@ it('projects stage costs across SQLite reconstruction and repeated hydration', a
       connection.pragma('foreign_keys=ON');
       const restored = createRunStore(connection, () => clock.now);
       const reads = createRunReads({ store: restored, effects: createRunEffects(connection, () => clock.now),
-        access: () => 'valid', cursorKey, now: () => clock.now });
+        access: () => 'valid', capabilities: { offered: () => true }, cursorKey, now: () => clock.now });
       return { connection, restored, reads };
     };
     const snapshot = (reads: ReturnType<typeof createRunReads>) => {
@@ -963,7 +1003,7 @@ it('preserves partially checkpointed cumulative totals through reconstruction an
   reopened.pragma('foreign_keys=ON');
   const restored = createRunStore(reopened, () => clock.now);
   const restartedReads = createRunReads({ store: restored, effects: createRunEffects(reopened, () => clock.now),
-    access: () => 'valid', cursorKey, now: () => clock.now });
+    access: () => 'valid', capabilities: { offered: () => true }, cursorKey, now: () => clock.now });
   expect(snapshot(restartedReads)).toEqual(before);
   const unavailable: RunAccess = { open: async () => { throw new Error('unavailable'); } };
   for (let i = 0; i < 2; i++) {

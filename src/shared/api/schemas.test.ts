@@ -2,6 +2,14 @@ import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import { ApiSchemas as s } from './schemas.js';
 
+it('validates additional pass actions without accepting extra fields or oversized prompts', () => {
+  const action = { requestId: 'request-1', action: 'additional_pass', expectedHeadSha: 'abc', prompt: 'x'.repeat(4000) };
+  expect(Value.Check(s.runAction, action)).toBe(true);
+  expect(Value.Check(s.runAction, { ...action, prompt: 'x'.repeat(4001) })).toBe(false);
+  expect(Value.Check(s.runAction, { ...action, expectedHeadSha: '' })).toBe(false);
+  expect(Value.Check(s.runAction, { ...action, pieceId: 'p1' })).toBe(false);
+});
+
 it('strictly validates task starts, paging, and purpose-specific authorization intents', () => {
   const start = { startRequestId: 'request-1', workItemKey: '42', copilotAccountId: 'copilot-1' };
   expect(Value.Check(s.startTask, start)).toBe(true);
@@ -158,6 +166,11 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'safe\u0000unsafe' })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'x'.repeat(4_001) })).toBe(false);
   expect(Value.Check(s.runDetail, runDetail)).toBe(true);
+  expect(Value.Check(s.runDetail, {
+    ...runDetail,
+    sessions: [{ ...runDetail.sessions[0], role: 'additional_pass', pieceId: null }],
+    costs: [{ sessionId: 'session-1', role: 'additional_pass', pieceId: null, aiCredits: 1, premiumRequests: null }],
+  })).toBe(true);
   const [piece] = runDetail.pieces;
   const finding = { severity: 'low', path: 'src/search.ts', summary: 'Rename the route.' };
   const reviewed = (findings: unknown[]) => ({ ...runDetail, pieces: [{ ...piece, review: { verdict: 'approve', findings } }] });
@@ -217,6 +230,7 @@ it('carries the run row, operations, session owners and issue runs in the shapes
   const sessions = (...items: object[]) => Value.Check(s.activeSessions, { repositories: [], unchecked: [], sessions: items });
   const planner = { kind: 'run', runId: 'run-1', pieceId: null, role: 'planner' };
   expect(sessions(session, { ...session, sessionId: 'run-1:plan', owner: planner, blocker: 'plan_approval', connectionId: 'conn' })).toBe(true);
+  expect(sessions({ ...session, owner: { ...planner, role: 'additional_pass' } })).toBe(true);
   for (const blocker of ['checks_approval', 'deployment_approval', 'agent_waiting']) {
     const owner = { kind: 'run', runId: 'run-1', pieceId: 'p2', role: 'implementer' };
     expect(sessions({ ...session, owner, blocker }), blocker).toBe(true);
