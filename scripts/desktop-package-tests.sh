@@ -785,6 +785,10 @@ done
   fail 'macOS CI smoke requires release Gatekeeper signing'
 grep -Fq 'codesign --force --deep --sign -' scripts/desktop-smoke-macos.sh ||
   fail 'macOS CI smoke does not ad-hoc sign its installed test copy'
+! grep -Fq 'HOME="$selected_profile/home"' scripts/desktop-smoke-macos.sh ||
+  fail 'macOS smoke hides the user keychain behind an isolated HOME'
+grep -Fq "if (process.platform === 'linux')" tests/desktop/wdio.conf.ts ||
+  fail 'WDIO applies Linux HOME isolation to macOS Keychain access'
 grep -Fq 'mktemp -d "$repo/.factory-desktop-package.XXXXXX"' \
   scripts/package-desktop-sidecar.sh ||
   fail 'packager scratch path is not bounded for Windows WiX'

@@ -80,7 +80,7 @@ const appEnvironment: Record<string, string> = {
   TMP: resolve(profile, 'temp'),
   TMPDIR: resolve(profile, 'temp'),
 };
-if (process.platform !== 'win32') {
+if (process.platform === 'linux') {
   Object.assign(appEnvironment, {
     HOME: resolve(profile, 'home'),
     XDG_CACHE_HOME: resolve(profile, 'xdg', 'cache'),
