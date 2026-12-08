@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use super::{
     Sidecar,
-    guardian::{GuardianOptions, run},
+    guardian::{GuardianOptions, environment_is_allowed, run},
     platform::{InstanceLock, OwnedChild, RuntimePaths},
     readiness::read_ready,
     watch_guardian_output,
@@ -68,6 +68,31 @@ fn reads_only_exact_allowlisted_readiness() {
         let error = read_ready(invalid).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!error.to_string().contains("provider text"));
+    }
+}
+
+#[test]
+fn node_environment_does_not_inherit_unrelated_credentials() {
+    for allowed in [
+        "PATH",
+        "HOME",
+        "APPDATA",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "FACTORY_DESKTOP_SMOKE_READY_FILE",
+    ] {
+        assert!(environment_is_allowed(std::ffi::OsStr::new(allowed)));
+    }
+    for denied in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "DESKTOP_RELEASE_GPG_PRIVATE_KEY",
+        "DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+    ] {
+        assert!(!environment_is_allowed(std::ffi::OsStr::new(denied)));
     }
 }
 

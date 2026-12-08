@@ -38,11 +38,16 @@ case "$target" in
     export GNUPGHOME
     mkdir -m 700 -- "$GNUPGHOME"
     gpg --batch --import "$public_key" >/dev/null 2>&1
-    fingerprint=$(
+    fingerprints=$(
       gpg --batch --with-colons --list-keys |
-        awk -F: '$1 == "fpr" { print $10; exit }'
+        awk -F: '
+          $1 == "pub" { primary = 1; next }
+          primary && $1 == "fpr" { print $10; primary = 0 }
+        '
     )
-    [[ $fingerprint == "$DESKTOP_RELEASE_GPG_FINGERPRINT" ]] ||
+    [[ $(printf '%s\n' "$fingerprints" | awk 'NF { count++ } END { print count + 0 }') == 1 ]] ||
+      fail 'Release public key contains an unexpected primary key'
+    [[ $fingerprints == "$DESKTOP_RELEASE_GPG_FINGERPRINT" ]] ||
       fail 'Release GPG fingerprint is not pinned'
     gpg --batch --verify "$package.asc" "$package" >/dev/null 2>&1 ||
       fail 'Linux AppImage GPG signature is invalid'

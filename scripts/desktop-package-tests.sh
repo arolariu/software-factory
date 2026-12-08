@@ -51,6 +51,11 @@ grep -Fq -- '    -A \' scripts/desktop-smoke-macos.sh ||
   fail 'macOS native smoke does not grant its isolated test binary Keychain access'
 grep -Fq "'-A'," tests/desktop/wdio.conf.ts ||
   fail 'macOS installed-app E2E does not grant Keychain access'
+grep -Fq 'desktop-test-macos-keyring.sh' .github/workflows/desktop-ci.yml ||
+  fail 'macOS CI does not exercise native Keychain first-run creation'
+grep -Fq 'desktop-test-macos-keyring.sh' \
+  .github/workflows/desktop-release.yml ||
+  fail 'macOS release does not exercise native Keychain first-run creation'
 grep -Fq '  contents: read' .github/workflows/desktop-release.yml ||
   fail 'desktop release grants build jobs write access'
 grep -Fq 'bash scripts/sign-desktop-release.sh' \
@@ -80,10 +85,19 @@ grep -Fq 'commits/$RELEASE_TAG' .github/workflows/desktop-release.yml ||
 grep -Fq 'FACTORY_DESKTOP_E2E_EVIDENCE' \
   .github/workflows/desktop-release.yml ||
   fail 'desktop release does not request installed-app E2E evidence'
+grep -Fq 'verify-desktop-release.sh" "$target" "$package" \' \
+  scripts/download-desktop-prior.sh ||
+  fail 'prior package verification output is not constrained to stderr/empty'
 grep -Fq 'desktop-e2e.json' scripts/stage-desktop-release-assets.sh ||
   fail 'desktop release assembly does not validate installed-app E2E evidence'
 grep -Fq 'desktop-resource-manifest.mjs' scripts/sign-desktop-release.sh ||
   fail 'macOS signing does not refresh signed runtime manifests'
+grep -Fq -- '--lock "$repo/package-lock.json"' \
+  scripts/sign-desktop-release.sh ||
+  fail 'macOS signing expects a package lock removed from the staged runtime'
+grep -Fq 'chmod -R u+w "$scratch/signed-root/Software Factory.app"' \
+  scripts/sign-desktop-release.sh ||
+  fail 'macOS signing does not make the extracted app writable'
 grep -Fq 'xcrun notarytool submit' scripts/sign-desktop-release.sh ||
   fail 'macOS release package is not submitted for notarization'
 grep -Fq 'apple-notarized' scripts/desktop-smoke-macos.sh ||
@@ -216,6 +230,7 @@ for (const [index, [target, extension, method]] of targets.entries()) {
     'reaches_health_through_the_native_proxy',
     'keeps_the_channel_out_of_page_state',
     'reports_expected_api_errors',
+    'stays_on_the_factory_origin_for_unapproved_navigation',
     'rejects_native_capability_access',
     'supervises_guardian_and_node_children',
   ];
@@ -228,6 +243,14 @@ for (const [index, [target, extension, method]] of targets.entries()) {
     package: release.package,
     status: 'pass',
     journeys: journeys.map((name) => ({ name, status: 'pass' })),
+    processExit: {
+      status: 'pass',
+      processes: [
+        { pid: 101, startIdentity: 'start-101', executable: 'software-factory.exe' },
+        { pid: 102, startIdentity: 'start-102', executable: 'factory-desktop-guardian.exe' },
+        { pid: 103, startIdentity: 'start-103', executable: 'node.exe' },
+      ],
+    },
     startedAt: '2026-12-08T10:00:00.000Z',
     finishedAt: '2026-12-08T10:00:01.000Z',
   }, null, 2)}\n`);
@@ -910,6 +933,7 @@ for journey in \
   reaches_health_through_the_native_proxy \
   keeps_the_channel_out_of_page_state \
   reports_expected_api_errors \
+  stays_on_the_factory_origin_for_unapproved_navigation \
   rejects_native_capability_access \
   supervises_guardian_and_node_children
 do

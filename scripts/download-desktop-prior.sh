@@ -66,7 +66,7 @@ fi
 gh release download "$tag" \
   --clobber \
   --dir "$output" \
-  "${download_patterns[@]}"
+  "${download_patterns[@]}" >/dev/null
 
 prefix="desktop-$platform-$arch"
 for pair in \
@@ -93,7 +93,8 @@ package=$(
 node "$repo/scripts/desktop-release-evidence.mjs" verify \
   --target "$target" \
   --package "$package"
-bash "$repo/scripts/verify-desktop-release.sh" "$target" "$package"
+bash "$repo/scripts/verify-desktop-release.sh" "$target" "$package" \
+  >/dev/null
 tag_revision=$(
   gh api "repos/{owner}/{repo}/commits/$tag" --jq .sha
 )

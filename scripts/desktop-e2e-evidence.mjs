@@ -15,6 +15,7 @@ const journeys = [
   'reaches_health_through_the_native_proxy',
   'keeps_the_channel_out_of_page_state',
   'reports_expected_api_errors',
+  'stays_on_the_factory_origin_for_unapproved_navigation',
   'rejects_native_capability_access',
   'supervises_guardian_and_node_children',
 ];
@@ -44,6 +45,7 @@ function validateEvidence(evidence, expected) {
     'package',
     'status',
     'journeys',
+    'processExit',
     'startedAt',
     'finishedAt',
   ], 'evidence');
@@ -77,6 +79,29 @@ function validateEvidence(evidence, expected) {
     exactKeys(journey, ['name', 'status'], `journeys[${index}]`);
     if (journey.name !== expectedName || journey.status !== 'pass') {
       reject(`journey ${expectedName} did not pass`);
+    }
+  }
+  exactKeys(evidence.processExit, ['status', 'processes'], 'processExit');
+  if (evidence.processExit.status !== 'pass'
+    || !Array.isArray(evidence.processExit.processes)
+    || evidence.processExit.processes.length < 3) {
+    reject('process-exit proof is incomplete');
+  }
+  for (const [index, process] of evidence.processExit.processes.entries()) {
+    exactKeys(
+      process,
+      ['pid', 'startIdentity', 'executable'],
+      `processExit.processes[${index}]`,
+    );
+    if (
+      !Number.isSafeInteger(process.pid)
+      || process.pid < 1
+      || typeof process.startIdentity !== 'string'
+      || process.startIdentity.length === 0
+      || typeof process.executable !== 'string'
+      || process.executable.length === 0
+    ) {
+      reject(`processExit.processes[${index}] is invalid`);
     }
   }
   const started = Date.parse(evidence.startedAt);

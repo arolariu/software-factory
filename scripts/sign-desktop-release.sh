@@ -78,9 +78,14 @@ NODE
     gpg --batch --import "$GNUPGHOME/private.asc" >/dev/null 2>&1
     fingerprint=$(
       gpg --batch --with-colons --list-secret-keys |
-        awk -F: '$1 == "fpr" { print $10; exit }'
+        awk -F: '
+          $1 == "sec" { primary = 1; next }
+          primary && $1 == "fpr" { print $10; primary = 0 }
+        '
     )
     [[ -n $fingerprint ]] || fail 'Imported GPG key has no fingerprint'
+    [[ $(printf '%s\n' "$fingerprint" | awk 'NF { count++ } END { print count + 0 }') == 1 ]] ||
+      fail 'Imported release private key contains multiple primary keys'
     [[ $fingerprint == "$DESKTOP_RELEASE_GPG_FINGERPRINT" ]] ||
       fail 'Imported release GPG key is not the pinned fingerprint'
     gpg --batch --yes --pinentry-mode loopback \
@@ -243,9 +248,15 @@ NODE
         --entitlements :- \
         "$runtime/bin/node" 2>/dev/null
     )
-    printf '%s' "$node_entitlements" |
-      grep -q 'com.apple.security.cs.allow-jit' ||
-      fail 'Signed Node executable is missing its JIT entitlement'
+    for entitlement in \
+      com.apple.security.cs.allow-jit \
+      com.apple.security.cs.allow-unsigned-executable-memory
+    do
+      printf '%s' "$node_entitlements" |
+        grep -A1 "$entitlement" |
+        grep -q '<true/>' ||
+        fail "Signed Node executable is missing $entitlement"
+    done
     hdiutil detach "$scratch/mount" -force >/dev/null
     mounted=false
     signed_package="$scratch/$(basename -- "$package")"

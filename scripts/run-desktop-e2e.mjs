@@ -102,7 +102,9 @@ async function verifyProcessesExited() {
   }
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
-    if (identities.every((identity) => !processStillMatches(identity))) return;
+    if (identities.every((identity) => !processStillMatches(identity))) {
+      return identities;
+    }
     await new Promise((resolveWait) => setTimeout(resolveWait, 100));
   }
   const remaining = identities.filter(processStillMatches).map((identity) => identity.pid);
@@ -110,7 +112,9 @@ async function verifyProcessesExited() {
 }
 
 try {
-  if (result.status === 0) await verifyProcessesExited();
+  const exitedProcesses = result.status === 0
+    ? await verifyProcessesExited()
+    : [];
 
   const evidencePath = process.env['FACTORY_DESKTOP_E2E_EVIDENCE'];
   if (evidencePath) {
@@ -142,6 +146,7 @@ try {
       'reaches_health_through_the_native_proxy',
       'keeps_the_channel_out_of_page_state',
       'reports_expected_api_errors',
+      'stays_on_the_factory_origin_for_unapproved_navigation',
       'rejects_native_capability_access',
       'supervises_guardian_and_node_children',
     ];
@@ -174,6 +179,10 @@ try {
       },
       status: 'pass',
       journeys: journeyResults.map(({ name }) => ({ name, status: 'pass' })),
+      processExit: {
+        status: 'pass',
+        processes: exitedProcesses,
+      },
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),
     };

@@ -13,5 +13,11 @@ pub fn should_open_externally(target: &Url) -> bool {
         return false;
     };
     let domain = domain.trim_end_matches('.');
-    domain != "localhost" && !domain.ends_with(".localhost")
+    domain == "github.com"
+        || domain.ends_with(".github.com")
+        || domain == "dev.azure.com"
+        || domain.ends_with(".dev.azure.com")
+        || domain == "visualstudio.com"
+        || domain.ends_with(".visualstudio.com")
+        || domain == "login.microsoftonline.com"
 }

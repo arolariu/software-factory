@@ -91,3 +91,18 @@ it('publishes desktop readiness without AbortSignal.timeout support', async () =
     vi.unstubAllGlobals();
   }
 });
+
+it('stops when the desktop readiness endpoint is absent', async () => {
+  const target = document.createElement('main');
+  target.append(document.createElement('div'));
+  vi.stubGlobal('fetch', vi.fn(async () => (
+    new Response(null, { status: 404 })
+  )));
+  try {
+    await publishMountedReadiness(target);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(target.getAttribute('data-factory-app-ready')).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -238,6 +238,12 @@ describe('installed Software Factory desktop package', () => {
     assert.match(result.contentType ?? '', /json/i);
   });
 
+  it('stays_on_the_factory_origin_for_unapproved_navigation', async () => {
+    const origin = await browser.getUrl();
+    await browser.url('https://example.invalid/factory-desktop-e2e');
+    assert.equal(await browser.getUrl(), origin);
+  });
+
   it('rejects_native_capability_access', async () => {
     const rejections = await browser.execute(async () => {
       const internals = (globalThis as unknown as {

@@ -415,7 +415,6 @@ launch_app() {
     XDG_DATA_HOME="$selected_profile/xdg/data" \
     XDG_STATE_HOME="$selected_profile/xdg/state" \
     XDG_RUNTIME_DIR="$selected_profile/xdg/runtime" \
-    FACTORY_DESKTOP_SMOKE_DATA_DIR="$selected_profile/data" \
     FACTORY_DESKTOP_SMOKE_READY_FILE="$marker" \
     FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
     "$app" >"$smoke/$label-app.log" 2>&1 &
@@ -586,7 +585,6 @@ HOME="$profile/home" \
   XDG_DATA_HOME="$profile/xdg/data" \
   XDG_STATE_HOME="$profile/xdg/state" \
   XDG_RUNTIME_DIR="$profile/xdg/runtime" \
-  FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$second_marker" \
   FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
   "$app" >"$smoke/second-app.log" 2>&1 &
@@ -642,7 +640,6 @@ HOME="$profile/home" \
   XDG_DATA_HOME="$profile/xdg/data" \
   XDG_STATE_HOME="$profile/xdg/state" \
   XDG_RUNTIME_DIR="$profile/xdg/runtime" \
-  FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$missing_marker" \
   FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
   "$app" >"$smoke/missing-key-app.log" 2>&1 &

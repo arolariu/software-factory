@@ -61,7 +61,11 @@ profile="$smoke/profile"
 upgrade_profile="$smoke/upgrade-profile"
 mount="$smoke/mount"
 keychain="$smoke/factory-smoke.keychain-db"
+desktop_data="$HOME/Library/Application Support/dev.arolariu.softwarefactory"
+desktop_data_owned=false
 mkdir -p -- "$install" "$profile/home" "$upgrade_profile/home" "$mount"
+[[ ! -e $desktop_data ]] ||
+  fail 'macOS smoke refuses to replace an existing Factory data directory'
 started_at=$(node -e 'process.stdout.write(new Date().toISOString())')
 started_ms=$(node -e 'process.stdout.write(String(Date.now()))')
 launched_pids=()
@@ -134,6 +138,10 @@ cleanup() {
     security default-keychain -d user -s "$original_default" \
       >/dev/null 2>&1 || true
   security delete-keychain "$keychain" >/dev/null 2>&1 || true
+  if [[ $desktop_data_owned == true ]]; then
+    chmod -R u+w "$desktop_data" 2>/dev/null || true
+    rm -rf -- "$desktop_data"
+  fi
   chmod -R u+w "$smoke" 2>/dev/null || true
   rm -rf -- "$smoke"
   exit "$status"
@@ -426,10 +434,10 @@ launch_app() {
   local label=$1 selected_profile=$2 marker
   marker="$smoke/$label-ready"
   ready_marker=$marker
-  mkdir -p -- "$selected_profile/data" "$smoke/$label-temp"
+  mkdir -p -- "$desktop_data" "$smoke/$label-temp"
+  desktop_data_owned=true
   seed_key_store_entry "$selected_profile"
   TMPDIR="$smoke/$label-temp" \
-    FACTORY_DESKTOP_SMOKE_DATA_DIR="$selected_profile/data" \
     FACTORY_DESKTOP_SMOKE_READY_FILE="$marker" \
     FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
     "$app" >"$smoke/$label-app.log" 2>&1 &
@@ -509,7 +517,7 @@ database_path() {
   while IFS= read -r database; do
     [[ -z $database ]] || databases+=("$database")
   done < <(
-    find "$selected_profile" -type f -name factory.sqlite -print
+    find "$desktop_data" -type f -name factory.sqlite -print
   )
   [[ ${#databases[@]} == 1 ]] ||
     fail 'Expected exactly one Factory database'
@@ -555,7 +563,7 @@ assert_persistence_marker() {
 
 key_identity() {
   local selected_profile=$1
-  find "$selected_profile" -type f -name factory.sqlite -exec dirname {} \; |
+  find "$desktop_data" -type f -name factory.sqlite -exec dirname {} \; |
     sed -n '1p'
 }
 
@@ -568,7 +576,7 @@ secret_account() {
 
 seed_key_store_entry() {
   local selected_profile=$1 account key
-  account=$(secret_account "$selected_profile/data")
+  account=$(secret_account "$desktop_data")
   if security find-generic-password \
     -a "$account" \
     -s dev.arolariu.softwarefactory.desktop-vault \
@@ -626,7 +634,6 @@ direct_status=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' \
   fail 'Protected macOS loopback endpoints accepted an ordinary request'
 
 second_marker="$smoke/second-ready"
-FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$second_marker" \
   FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
   "$app" >"$smoke/second-app.log" 2>&1 &
@@ -670,13 +677,12 @@ post_close_relaunch_acquired=true
 assert_persistence_marker "$profile" "$persisted_database"
 normal_close
 
-vault=$(find "$profile" -type f -name credentials.sqlite -print -quit)
+vault=$(find "$desktop_data" -type f -name credentials.sqlite -print -quit)
 vault_digest_before=$(digest "$vault")
 key_store_entry "$profile" || fail 'Keychain did not retain the vault key'
 scan_known_key_material "$profile"
 clear_key_store_entry "$profile"
 missing_marker="$smoke/missing-key-ready"
-FACTORY_DESKTOP_SMOKE_DATA_DIR="$profile/data" \
   FACTORY_DESKTOP_SMOKE_READY_FILE="$missing_marker" \
   FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS=1 \
   "$app" >"$smoke/missing-key-app.log" 2>&1 &
@@ -704,6 +710,8 @@ wait_process_identity_dead "$failed_identity" 'Fail-closed macOS launch'
 
 upgrade_status=not-applicable
 if [[ -n $prior ]]; then
+  rm -rf -- "$desktop_data"
+  desktop_data_owned=false
   mount_dmg "$prior"
   verify_installed_resources "$prior"
   launch_app upgrade-prior "$upgrade_profile"

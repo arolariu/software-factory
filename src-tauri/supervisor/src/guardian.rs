@@ -207,6 +207,12 @@ fn install_signal_handler() -> io::Result<()> {
 
 fn node_command(options: &GuardianOptions) -> std::process::Command {
     let mut command = std::process::Command::new(&options.node);
+    command.env_clear();
+    for (name, value) in env::vars_os() {
+        if environment_is_allowed(&name) {
+            command.env(name, value);
+        }
+    }
     command
         .args(&options.node_args)
         .current_dir(&options.stage)
@@ -218,11 +224,53 @@ fn node_command(options: &GuardianOptions) -> std::process::Command {
             } else {
                 Stdio::null()
             },
-        )
-        .env_remove("NODE_OPTIONS")
-        .env_remove("NODE_PATH")
-        .env_remove("NODE_TLS_REJECT_UNAUTHORIZED");
+        );
     command
+}
+
+pub(crate) fn environment_is_allowed(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_uppercase();
+    matches!(
+        name.as_str(),
+        "PATH"
+            | "PATHEXT"
+            | "SYSTEMROOT"
+            | "COMSPEC"
+            | "WINDIR"
+            | "TEMP"
+            | "TMP"
+            | "TMPDIR"
+            | "HOME"
+            | "USERPROFILE"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "PROGRAMDATA"
+            | "XDG_CACHE_HOME"
+            | "XDG_CONFIG_HOME"
+            | "XDG_DATA_HOME"
+            | "XDG_RUNTIME_DIR"
+            | "XDG_STATE_HOME"
+            | "DBUS_SESSION_BUS_ADDRESS"
+            | "GNOME_KEYRING_CONTROL"
+            | "SSH_AUTH_SOCK"
+            | "DISPLAY"
+            | "WAYLAND_DISPLAY"
+            | "XAUTHORITY"
+            | "LANG"
+            | "LC_ALL"
+            | "LC_CTYPE"
+            | "TZ"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "NO_PROXY"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "NODE_EXTRA_CA_CERTS"
+            | "FACTORY_DESKTOP_SMOKE_READY_FILE"
+            | "FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS"
+            | "FACTORY_REPOSITORY_AUTO_SYNC"
+    )
 }
 
 #[cfg(windows)]

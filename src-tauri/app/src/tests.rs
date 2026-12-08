@@ -36,6 +36,16 @@ fn smoke_profile_selects_only_the_explicit_data_directory_override() {
     assert_eq!(crate::desktop_data_dir(default.clone(), None), default);
 }
 
+#[test]
+fn production_paths_ignore_smoke_environment_overrides() {
+    let default = std::path::PathBuf::from("default-path");
+    let override_path = Some(std::ffi::OsString::from("smoke-path"));
+    assert_eq!(
+        crate::desktop_path(default.clone(), override_path, false),
+        default
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn creates_owner_only_desktop_data_directories() {
@@ -190,7 +200,8 @@ fn external_https_urls_open_outside_webview() {
         "https://github.com/login/device",
         "https://github.com/arolariu/software-factory/pull/36",
         "https://dev.azure.com/arolariu/software-factory/_workitems/edit/42",
-        "https://example.com:443/work-items/42?view=details#activity",
+        "https://arolariu.visualstudio.com/software-factory/_workitems/edit/42",
+        "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
     ] {
         assert!(
             crate::external::should_open_externally(&url(value)),
@@ -215,6 +226,9 @@ fn loopback_credentials_and_non_https_stay_blocked() {
         "https://:secret@example.com/callback",
         "https://owner:secret@example.com/callback",
         "https://example.com:8443/callback",
+        "https://example.com/work-items/42?view=details#activity",
+        "https://github.com.attacker.example/callback",
+        "https://visualstudio.com.attacker.example/callback",
         "file:///C:/Factory/callback",
         "javascript:alert('factory')",
         "data:text/html,factory",

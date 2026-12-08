@@ -45,6 +45,7 @@ export async function publishMountedReadiness(target: HTMLElement) {
         target.dataset['factoryAppReady'] = 'true';
         return;
       }
+      if (response.status === 404) return;
     } catch {
       // The native portal can finish mounting before its controlled origin is ready.
     } finally {
