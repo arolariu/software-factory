@@ -136,6 +136,14 @@ describe('validateReviewDocument (v2)', () => {
       text: `   \n\t\n\`\`\`json\n${JSON.stringify(verdictV2Example(expected))}\n\`\`\``,
       expected,
     })).toMatchObject({ ok: false, problem: 'REVIEW_PROSE_MISSING' });
+    expect(validateReviewDocument({
+      text: `<!-- comment-only prefix -->\n\n\`\`\`json\n${JSON.stringify(verdictV2Example(expected))}\n\`\`\``,
+      expected,
+    })).toMatchObject({ ok: false, problem: 'REVIEW_PROSE_MISSING' });
+    expect(validateReviewDocument({
+      text: `<div>\nhidden html block\n</div>\n\n\`\`\`json\n${JSON.stringify(verdictV2Example(expected))}\n\`\`\``,
+      expected,
+    })).toMatchObject({ ok: false, problem: 'REVIEW_PROSE_MISSING' });
 
     const wrongSha = { ...verdictV2Example(expected), headSha: 'b'.repeat(40) };
     expect(validateReviewDocument({ text: reviewDoc(wrongSha), expected }))

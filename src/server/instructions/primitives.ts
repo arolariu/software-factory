@@ -7,6 +7,21 @@ const maxDiagnosticMessageChars = 240;
 const markdownFenceOpen = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const markdownFenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const markdownHeading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+const htmlType1Open = /^ {0,3}<(?:pre|script|style|textarea)(?:[\s>]|$)/i;
+const htmlType1Close = /<\/(?:pre|script|style|textarea)>/i;
+const htmlType2Open = /^ {0,3}<!--/;
+const htmlType2Close = /-->/;
+const htmlType3Open = /^ {0,3}<\?/;
+const htmlType3Close = /\?>/;
+const htmlType4Open = /^ {0,3}<![A-Za-z]/;
+const htmlType4Close = />/;
+const htmlType5Open = /^ {0,3}<!\[CDATA\[/;
+const htmlType5Close = /\]\]>/;
+const htmlType6Open =
+  /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s/>]|$)/i;
+const htmlType7Open =
+  /^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>)[ \t]*$/;
+const inlineHtmlComment = /<!--[\s\S]*?(?:-->|$)/g;
 const propertyNamesSubschema = /(?<!\/properties)\/propertyNames(?:\/|$)/;
 const repoRelativePathPattern =
   '^(?![\\s\\S]*[\\\\\\x00-\\x1f\\x7f])(?!\\s*/)(?!\\s*[A-Za-z]:)(?![\\s\\S]*(?:^|/)\\s*\\.{1,2}\\s*(?:/|$))(?=[\\s\\S]*\\S)[\\s\\S]+$';
@@ -118,12 +133,24 @@ interface MarkdownScan {
   headings: Array<{ level: number; text: string }>;
   closedFences: Array<{ language: string; hasContent: boolean }>;
   jsonFences: TopLevelJsonFence[];
+  hasVisibleProse: boolean;
+}
+
+function matchHtmlBlockStart(line: string): { endPattern: RegExp | null; closesSameLine: boolean } | null {
+  if (htmlType1Open.test(line)) return { endPattern: htmlType1Close, closesSameLine: htmlType1Close.test(line) };
+  if (htmlType2Open.test(line)) return { endPattern: htmlType2Close, closesSameLine: htmlType2Close.test(line) };
+  if (htmlType3Open.test(line)) return { endPattern: htmlType3Close, closesSameLine: htmlType3Close.test(line) };
+  if (htmlType4Open.test(line)) return { endPattern: htmlType4Close, closesSameLine: htmlType4Close.test(line) };
+  if (htmlType5Open.test(line)) return { endPattern: htmlType5Close, closesSameLine: htmlType5Close.test(line) };
+  if (htmlType6Open.test(line) || htmlType7Open.test(line)) return { endPattern: null, closesSameLine: false };
+  return null;
 }
 
 function scanMarkdown(text: string): MarkdownScan {
   const headings: Array<{ level: number; text: string }> = [];
   const closedFences: Array<{ language: string; hasContent: boolean }> = [];
   const jsonFences: TopLevelJsonFence[] = [];
+  let hasVisibleProse = false;
   let activeFence: {
     char: string;
     length: number;
@@ -133,6 +160,7 @@ function scanMarkdown(text: string): MarkdownScan {
     openStart: number;
     contentStart: number;
   } | null = null;
+  let activeHtmlBlock: { endPattern: RegExp | null } | null = null;
 
   let offset = 0;
   while (offset <= text.length) {
@@ -157,7 +185,27 @@ function scanMarkdown(text: string): MarkdownScan {
         offset = nextOffset;
         continue;
       }
-      if (line.trim().length > 0) activeFence.hasContent = true;
+      if (line.trim().length > 0) {
+        activeFence.hasContent = true;
+        hasVisibleProse = true;
+      }
+      offset = nextOffset;
+      continue;
+    }
+
+    if (activeHtmlBlock) {
+      if (activeHtmlBlock.endPattern !== null) {
+        if (activeHtmlBlock.endPattern.test(line)) activeHtmlBlock = null;
+      } else if (line.trim().length === 0) {
+        activeHtmlBlock = null;
+      }
+      offset = nextOffset;
+      continue;
+    }
+
+    const htmlStart = matchHtmlBlockStart(line);
+    if (htmlStart) {
+      if (!htmlStart.closesSameLine) activeHtmlBlock = { endPattern: htmlStart.endPattern };
       offset = nextOffset;
       continue;
     }
@@ -186,6 +234,13 @@ function scanMarkdown(text: string): MarkdownScan {
     const headingMatch = markdownHeading.exec(line);
     if (headingMatch) {
       headings.push({ level: headingMatch[1]!.length, text: headingMatch[2]!.trim() });
+      hasVisibleProse = true;
+      offset = nextOffset;
+      continue;
+    }
+
+    if (line.replace(inlineHtmlComment, '').trim().length > 0) {
+      hasVisibleProse = true;
     }
     offset = nextOffset;
   }
@@ -198,7 +253,7 @@ function scanMarkdown(text: string): MarkdownScan {
     });
   }
 
-  return { headings, closedFences, jsonFences };
+  return { headings, closedFences, jsonFences, hasVisibleProse };
 }
 
 export function extractMarkdownHeadings(text: string, level = 2): string[] {
@@ -208,4 +263,8 @@ export function extractMarkdownHeadings(text: string, level = 2): string[] {
 export function hasNonEmptyFencedBlock(text: string, language: string): boolean {
   const target = language.trim().toLowerCase();
   return scanMarkdown(text).closedFences.some((fence) => fence.language === target && fence.hasContent);
+}
+
+export function hasVisibleMarkdownProse(text: string): boolean {
+  return scanMarkdown(text).hasVisibleProse;
 }

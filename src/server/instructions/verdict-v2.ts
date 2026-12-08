@@ -5,6 +5,7 @@ import type { CriterionCheck, Finding, Verdict } from '../runs/types.js';
 import {
   findingSchema,
   formatTypeBoxDiagnostics,
+  hasVisibleMarkdownProse,
   lastJsonBlock,
   nonBlankString,
   pieceIdSchema,
@@ -192,7 +193,7 @@ export function validateReviewDocument(input: {
       diagnostics: [{ code: 'NO_VERDICT_BLOCK', path: 'review', message: 'No closed ```json block found in review.' }],
     };
   }
-  if (block.before.trim().length === 0) {
+  if (!hasVisibleMarkdownProse(block.before)) {
     return {
       ok: false,
       problem: 'REVIEW_PROSE_MISSING',

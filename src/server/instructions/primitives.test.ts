@@ -3,7 +3,7 @@ import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
 import {
   escapeJsonUntrusted, extractMarkdownHeadings, fenceUntrusted, findingSchema, formatTypeBoxDiagnostics,
-  hasNonEmptyFencedBlock, isSafeRepoRelativePath, lastJsonBlock, neutralizeGitHubText, nonBlankString,
+  hasNonEmptyFencedBlock, hasVisibleMarkdownProse, isSafeRepoRelativePath, lastJsonBlock, neutralizeGitHubText, nonBlankString,
   pieceIdSchema, repoRelativePathSchema, severitySchema, shaSchema,
 } from './primitives.js';
 
@@ -205,5 +205,50 @@ describe('instruction primitives', () => {
     });
     expect(lastJsonBlock('    ```json\n    {"indented":true}\n    ```')).toBeNull();
     expect(lastJsonBlock('no json block here')).toBeNull();
+  });
+
+  it('ignores headings, fences, json blocks, and prose inside HTML comments and HTML blocks', () => {
+    const hidden = [
+      '<!--',
+      '## Hidden Heading',
+      '```mermaid',
+      'graph LR',
+      '  A --> B',
+      '```',
+      '```json',
+      '{"hidden": true}',
+      '```',
+      '-->',
+      '<!-- single line comment -->',
+      '<script>',
+      '## Script Heading',
+      '</script>',
+      '<?xml version="1.0"?>',
+      '<!DOCTYPE html>',
+      '<![CDATA[## CData Heading]]>',
+      '<div>',
+      '## Div Heading',
+      '```mermaid',
+      'graph TD',
+      '  X --> Y',
+      '```',
+      '</div>',
+      '',
+      '<custom-el>',
+      '## Custom Heading',
+      '</custom-el>',
+      '',
+      '## Real Heading',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(hidden, 2)).toEqual(['Real Heading']);
+    expect(hasNonEmptyFencedBlock(hidden, 'mermaid')).toBe(false);
+    expect(lastJsonBlock(hidden)).toBeNull();
+
+    expect(hasVisibleMarkdownProse('<!-- only a comment -->\n\n')).toBe(false);
+    expect(hasVisibleMarkdownProse('<!--\nmulti-line\n-->\n<div>\nhidden\n</div>')).toBe(false);
+    expect(hasVisibleMarkdownProse('   <!-- inline only -->  ')).toBe(false);
+    expect(hasVisibleMarkdownProse('Visible prose <!-- with inline comment -->')).toBe(true);
+    expect(hasVisibleMarkdownProse('```ts\nconst x = 1;\n```')).toBe(true);
   });
 });
