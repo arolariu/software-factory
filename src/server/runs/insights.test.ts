@@ -164,3 +164,15 @@ it('bounds candidate reads by window and joins sessions and checkpoints through 
     expect(summarizeInsights(store, scope).totals).toMatchObject({ runs: 10, credits: 100 });
   } finally { db.close(); }
 });
+
+it('does not execute a window scan when no connections are accessible', () => {
+  const statements: string[] = [];
+  const db = new SQLite(':memory:', { verbose: (sql) => statements.push(sql) });
+  try {
+    migrate(db);
+    const store = createRunStore(db);
+    statements.length = 0;
+    expect(summarizeInsights(store, { ...scope, connectionIds: [] }).totals.runs).toBe(0);
+    expect(statements).toEqual([]);
+  } finally { db.close(); }
+});

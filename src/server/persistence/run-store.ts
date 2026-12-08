@@ -583,6 +583,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       return costCheckpointRows.all(runId).map(toCostCheckpoint);
     },
     *insightsMaterials(scope: InsightsScope): Generator<InsightsMaterial> {
+      if (scope.connectionIds.length === 0) return;
       let material: InsightsMaterial | undefined;
       let sessionId: string | undefined;
       for (const row of insightsRows.iterate({ ...scope, repoId: scope.repoId ?? null, connectionIds: JSON.stringify(scope.connectionIds) })) {
