@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 export LC_ALL=C
 
 fail() {
   printf 'Linux desktop smoke failed: %s\n' "$1" >&2
   exit 1
+}
+
+desktop_smoke_trace() {
+  printf 'Linux desktop smoke trace at line %s: %s\n' "$1" "$2" >&2
 }
 
 static_check() {
@@ -144,6 +148,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+trap 'desktop_smoke_trace "$LINENO" "$BASH_COMMAND"' ERR
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM

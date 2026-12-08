@@ -386,6 +386,11 @@ do
     fail "$smoke_script can kill an unvalidated reused process ID"
 done
 for smoke_script in scripts/desktop-smoke-linux.sh scripts/desktop-smoke-macos.sh; do
+  grep -Fq 'set -Eeuo pipefail' "$smoke_script" ||
+    fail "$smoke_script does not inherit ERR traces through functions"
+  grep -Fq "trap 'desktop_smoke_trace \"\$LINENO\" \"\$BASH_COMMAND\"' ERR" \
+    "$smoke_script" ||
+    fail "$smoke_script does not trace failed commands"
   grep -Fq 'cleanup started from exit status' "$smoke_script" ||
     fail "$smoke_script does not report its original cleanup status"
 done
