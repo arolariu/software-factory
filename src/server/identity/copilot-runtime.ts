@@ -30,10 +30,14 @@ export const createSdk: RuntimeFactory<CopilotRuntime> = async (options) => {
 };
 
 export async function withCopilotRuntime<R extends Runtime, Result>(token: string,
-  create: RuntimeFactory<R>, read: (runtime: R) => Promise<Result>, timeoutMs = 20_000, startTimeoutMs = 20_000,
-  cancellationOrAbsoluteTimeout: AbortSignal | boolean = false) {
-  const absoluteTimeout = cancellationOrAbsoluteTimeout === true;
+  create: RuntimeFactory<R>, read: (runtime: R, signal: AbortSignal) => Promise<Result>,
+  timeoutMs = 20_000, startTimeoutMs = 20_000,
+  cancellationOrAbsoluteTimeout: AbortSignal | boolean = false, useAbsoluteTimeout = false) {
+  const absoluteTimeout = cancellationOrAbsoluteTimeout === true || useAbsoluteTimeout;
   const signal = typeof cancellationOrAbsoluteTimeout === 'boolean' ? undefined : cancellationOrAbsoluteTimeout;
+  signal?.throwIfAborted();
+  const lifecycle = new AbortController();
+  const cancelled = signal ? AbortSignal.any([signal, lifecycle.signal]) : lifecycle.signal;
   const directory = mkdtempDisposableSync(join(tmpdir(), 'factory-copilot-'));
   const deadlineAt = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadlineAt - Date.now());
@@ -62,22 +66,45 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
       return runtime;
     });
     const createdClient = await (absoluteTimeout || signal
-      ? deadline(created, absoluteTimeout ? remaining() : timeoutMs, signal) : created);
+      ? deadline(created, absoluteTimeout ? remaining() : timeoutMs, cancelled) : created);
     client = createdClient;
     checkDeadline();
     signal?.throwIfAborted();
-    await deadline(client.start(), Math.min(startTimeoutMs, absoluteTimeout ? remaining() : timeoutMs), signal);
+    const starting = client.start();
+    try {
+      await deadline(starting, Math.min(startTimeoutMs, absoluteTimeout ? remaining() : timeoutMs), cancelled);
+    } catch (error) {
+      const lateClient = client;
+      void starting.then(() => stop(lateClient), () => {});
+      throw error;
+    }
     checkDeadline();
     signal?.throwIfAborted();
-    const result = await deadline(read(client), absoluteTimeout ? remaining() : timeoutMs, signal);
+    const result = await deadline(read(client, cancelled), absoluteTimeout ? remaining() : timeoutMs, cancelled);
     checkDeadline();
     signal?.throwIfAborted();
     return result;
   } finally {
+    lifecycle.abort();
     abandoned = true;
     if (client) await stop(client);
     try { directory.remove(); }
     catch { console.warn('Copilot runtime temporary directory could not be removed.'); }
+    signal?.throwIfAborted();
+  }
+}
+
+export async function raceWithAbort<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return pending;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    })]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 

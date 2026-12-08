@@ -449,6 +449,23 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
     { type: 'reconnect', detail: 'Repository or Copilot access expired' },
   ]);
 
+  store.transition(rAtt, ['needs_auth'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Frontend work must include a "## Before and after" section.',
+  });
+  expect(runPendingItems(store.run(rAtt)!, [], [], [])).toMatchObject([
+    {
+      id: 'visual-evidence', kind: 'action', type: 'recheck', label: 'Visual evidence needed',
+      detail: 'Frontend work must include a "## Before and after" section.', actionLabel: 'Recheck', externalUrl: null,
+    },
+  ]);
+  store.transition(rAtt, ['needs_attention'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: null,
+  });
+  expect(runPendingItems(store.run(rAtt)!, [], [], [])).toMatchObject([
+    { id: 'visual-evidence', detail: 'Add before and after screenshots to the pull request, then recheck.' },
+  ]);
+  store.transition(rAtt, ['needs_attention'], 'needs_auth', { attentionCode: 'REAUTH_REQUIRED', attentionNote: null });
+
   // buildControlRoomRun computes open review round, null checkCounts, and attention on needs_attention/needs_auth/needs_recovery.
   const builtPieces = buildControlRoomRun({
     run: store.run(rAtt)!, repoName: 'org/catalog-api', revisions: [], pieces: store.pieces(rPieces),

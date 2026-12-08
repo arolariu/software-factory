@@ -10,7 +10,7 @@ import { documentPaths, documentUrl } from './github-managed/documents.js';
 import { pieceNotes } from './github-managed/pieces.js';
 import { gateNotes } from './pull-checks.js';
 import { verifiedSessionUrl } from './session-url.js';
-import { isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
+import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
 import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
   type RunRecord, type RunState, type SessionRecord, type SessionRole,
@@ -222,6 +222,7 @@ export function createRunReads(deps: {
       const actions = runActions({
         run, revisions, pieces,
         resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
+        visualFixActive: sessions.some(isVisualEvidenceSession),
         additionalPassActive: additionalPasses.some(({ state }) => state === 'requested' || state === 'running'),
         mergeActive,
       });

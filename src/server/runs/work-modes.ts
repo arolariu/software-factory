@@ -54,6 +54,7 @@ function instructions(ctx: PhaseContext, piece: PieceRecord): string {
   return implementerInstructions({
     workMode: 'factory_managed', piece: { id, title, scope, acceptanceChecks, dependsOn }, issueNumber: piece.issueNumber as number,
     parentNumber: run.parentIssueNumber, planSummary: approved.plan.summary, guidance: piece.retryGuidance,
+    visualEvidence: ctx.visualEvidenceEnabled !== false,
   });
 }
 

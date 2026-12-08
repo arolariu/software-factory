@@ -119,6 +119,44 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+it('links the current pull request beside the unchanged issue action only when a PR exists', async () => {
+  let detail = sampleDetail;
+  const replacementUrl = 'https://github.com/contoso/catalog-api/pull/85';
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST' && url === '/api/runs/run-43/refresh') {
+      detail = detail.pull === null
+        ? detail
+        : { ...detail, pull: { ...detail.pull, number: 85, url: replacementUrl } };
+      return Response.json(detail);
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  const issue = page.getByRole('link', { name: 'Open issue' });
+  await expect.element(issue).toHaveAttribute('href', sampleDetail.run.issueUrl);
+  await expect.element(issue).toHaveAttribute('target', '_blank');
+  await expect.element(issue).toHaveAttribute('rel', 'noreferrer');
+  await expect.element(issue).toHaveClass('control-link');
+
+  const pull = page.getByRole('link', { name: 'Open PR' });
+  await expect.element(pull).toHaveAttribute('href', sampleDetail.pull!.url);
+  await expect.element(pull).toHaveAttribute('target', '_blank');
+  await expect.element(pull).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect.element(pull).toHaveClass('control-link');
+
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('link', { name: 'Open PR' })).toHaveAttribute('href', replacementUrl);
+
+  detail = { ...detail, pull: null };
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByText("Waiting for Copilot's pull request")).toBeVisible();
+  expect(page.getByRole('link', { name: 'Open PR' }).query()).toBeNull();
+  await expect.element(page.getByRole('link', { name: 'Open issue' })).toHaveAttribute('href', sampleDetail.run.issueUrl);
+});
+
 it('submits guided conflict re-launches and disables the form while the request is pending', async () => {
   const posts: { url: string; body: unknown }[] = [];
   let release: (() => void) | undefined;
@@ -290,6 +328,37 @@ it('offers recheck for an invalid pull head', async () => {
   await page.getByRole('button', { name: 'Recheck' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
   expect(target.textContent).not.toContain('Re-launch with instructions');
+});
+
+it('shows Visual evidence needed with Recheck and Retry with Copilot buttons', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'VISUAL_EVIDENCE_INVALID', note: 'Frontend work must include a "## Before and after" section.' },
+    actions: { ...sampleDetail.actions, recheck: ok, retryVisualEvidence: ok },
+    pendingItems: [{
+      id: 'visual-evidence', kind: 'action', type: 'recheck', label: 'Visual evidence needed',
+      detail: 'Frontend work must include a "## Before and after" section.', pieceId: null, pieceOrdinal: null,
+      since: '2026-12-03T12:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  const posts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-ve' }, { status: 202 });
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Visual evidence needed')).toBeVisible();
+  expect(target.textContent).not.toContain('reason not recognized');
+  await expect.element(page.getByRole('button', { name: 'Recheck' })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry with Copilot' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'retry_visual_evidence' }]));
+  await expect.element(page.getByText('Requesting Copilot to add visual evidence.')).toBeVisible();
 });
 
 it('allows editing again after a confirmed conflict retry rejection', async () => {

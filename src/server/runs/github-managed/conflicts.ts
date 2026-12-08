@@ -3,7 +3,7 @@ import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor } from '../ch
 import { documentPaths } from './documents.js';
 import { classifyMergeability } from '../github/mergeability.js';
 import { conflictResolutionMention } from '../instructions.js';
-import { approveHeldRuns } from '../pull-checks.js';
+import { approveHeldRuns, holdVisualEvidence, visualEvidenceProblem } from '../pull-checks.js';
 import type { ConflictStageRecord, PullInfo, SessionRecord } from '../types.js';
 import { progressOf, runningSession } from './copilot-sessions.js';
 import { mention, retire } from './mentions.js';
@@ -30,6 +30,14 @@ const markerScanLimit = 100;
 const markerScans = new Map<string, {
   files: readonly { path: string; previousPath: string | null }[]; next: number; clean: boolean;
 }>();
+
+async function visualReady(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
+  const problem = await visualEvidenceProblem(ctx, pull);
+  if (problem === null) return true;
+  ctx.store.updateConflictStage(ctx.run.id, { outcome: 'failed', problemCode: 'VISUAL_EVIDENCE_INVALID' });
+  holdVisualEvidence(ctx, problem);
+  return false;
+}
 
 function stageOf(ctx: PhaseContext): ConflictStageRecord {
   return ctx.store.conflictStage(ctx.run.id) as ConflictStageRecord;
@@ -357,6 +365,7 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
     return retryOrFail(ctx, fresh, codes.failed,
       'The pull request is still conflicted during revalidation. Automatic resolution will retry within the limit.');
   }
+  if (!(await visualReady(ctx, fresh))) return 'settled';
   store.atomic(() => {
     concludeAttempt(ctx, 'resolved');
     recordHead(ctx, fresh);
@@ -449,6 +458,7 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
     return retryOrFail(ctx, fresh, codes.failed,
       'The pull request is still conflicted after automatic resolution. Automatic resolution will retry within the limit.');
   }
+  if (!(await visualReady(ctx, fresh))) return 'settled';
   store.atomic(() => {
     concludeAttempt(ctx, 'resolved');
     recordHead(ctx, fresh);
@@ -568,6 +578,7 @@ async function enterClean(ctx: PhaseContext, pull: PullInfo): Promise<void> {
     await validateResolved(ctx, pull, undefined);
     return;
   }
+  if (!(await visualReady(ctx, pull))) return;
   ctx.store.atomic(() => {
     concludeAttempt(ctx, 'resolved');
     ctx.store.updateConflictStage(ctx.run.id, {

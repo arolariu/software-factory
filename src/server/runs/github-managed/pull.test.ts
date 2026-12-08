@@ -72,6 +72,30 @@ it('completes the run when its pull request is merged', async () => {
   }
 });
 
+it('holds a merged frontend pull until its evidence is corrected', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  const pull = open();
+  ports.state.issues[0]!.labels = ['frontend'];
+  to('working');
+  Object.assign(pull, { state: 'closed', merged: true });
+  await watchPull(ctx());
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  await watchPull(ctx());
+  expect(store.run(run.id)?.state).toBe('completed');
+});
+
+it('holds an externally merged frontend pull while planning awaits approval', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  const pull = open();
+  ports.state.issues[0]!.labels = ['ux'];
+  to('awaiting_approval');
+  Object.assign(pull, { state: 'closed', merged: true });
+  await watchPull(ctx());
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+});
+
 it('restarts conflict resolution when a ready pull request develops conflicts', async () => {
   const { ctx, run, store, open, to } = fixture();
   const pull = open();
@@ -245,4 +269,28 @@ it('reports no pull request before the planner opens one, and the open one after
   expect(store.run(run.id)).toMatchObject({
     state: 'planning', pull: { number: 43, url: pull.url, headSha: head, draft: false },
   });
+});
+
+it('holds an open ready_for_review frontend pull when visual evidence is invalid', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  open();
+  ports.state.issues[0]!.labels = ['frontend'];
+  to('ready_for_review');
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+});
+
+it('leaves a ready_for_review pull alone when its conflict stage is neither skipped nor resolved', async () => {
+  const { ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED' });
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(store.conflictStage(run.id)?.outcome).toBe('failed');
 });

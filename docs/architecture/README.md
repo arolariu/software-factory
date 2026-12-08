@@ -48,6 +48,7 @@ The owner uses the portal in a browser and, for BYOC, installs and pairs runners
 | Who uses it | One owner; everything merged is on; only real preconditions stop an action | ADR 0011 |
 | Platforms | One connector per platform, behind one connector port; Azure DevOps through Entra delegated sign-in | [ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) (proposed) |
 | Drafting | Offline local sessions with no tools on factory-managed; drafts versioned in the factory; **Create** publishes through the connector and the effect ledger | [ADR 0014](../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) (proposed) |
+| Frontend evidence | Labeled capture placeholders at drafting and creation; real before and after images at PR completion, re-evaluated from live evidence | [Visual-evidence decision](../plans/issue-77/adr.md) (proposed); [run design](../superpowers/specs/2026-11-29-run-engine-design.md#retries) |
 | Customizations | Skills and plugins delivered as one pinned loadout plugin in each BYOC session's Copilot home; MCP tool calls through the runner's shim and the runner link to the factory MCP gateway | [ADR 0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md), [ADR 0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) (proposed) |
 | GitHub-managed runs | One draft PR from plan to review: owner approval, `@copilot` implementation and mention review, then a head-bound Copilot code review fallback; findings return through `@copilot` fix passes | [ADR 0012](../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) (proposed) |
 | Additional pass | At the merge stage, capability-supported runs can admit one owner-requested pass on the same PR; optional prompt enhancement is transient, and merge remains explicit | [Issue #96 decision](../plans/issue-96/adr.md) (proposed); ADRs 0012, 0018, 0023, 0026 |
@@ -58,10 +59,21 @@ The owner uses the portal in a browser and, for BYOC, installs and pairs runners
 | Durability | Persist first; external writes through the effect ledger; reconcile after a restart; an effect whose outcome stops mattering is `abandoned`, never `failed` | ADR 0005 points 7–8; [ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) (proposed) |
 | Live updates | Poll every connection in the background within a rate budget; write run events and change notices; push them over one event stream per tab | ADR 0005 points 6–7; [ADR 0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed) |
 | Repository recovery | An unavailable snapshot returns immediately and schedules one background Sync through the existing queue; a per-connection cooldown limits repeated triggers and later reads report syncing | [Issue #39 ADR](../plans/issue-39/adr.md) (proposed) |
+| Issue views | Sync normalizes close reasons and indexes each work item as Open, Closed or Archived without changing its binary lifecycle state | [Issue #85 ADR](../plans/issue-85/adr.md) (proposed); [S2](diagrams/s2-connect-a-repository-and-sync.md) |
 | BYOC dispatch | One runner per run; sessions start as it has room, within an account limit of 3 running sessions | [ADR 0019](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed) |
 | Identity | One GitHub App; signing in creates the owner grant; short-lived tokens, refreshed by one token service | [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) |
 | Trust | Agents and platform text are untrusted at every boundary | [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) (proposed); [threat model](threat-model.md) |
 | Data and versions | One owner module per table; timestamped migrations after a backup; exact version pins | [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), [ADR 0024](../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) (proposed); [data model](data-model.md) |
+
+For the current GitHub.com AI draft endpoint, the factory sparsely indexes regular text documents under root
+`docs/`, `adr/`, and `adrs/`, including the `docs/adr/` ADR layout, using bounded REST reads of the default
+branch. There is no local working copy: the factory, not the offline tool-less session, reads and ranks the
+documents. Its in-memory index is keyed by connection, repository and revision; refresh invalidates it and a
+changed revision rebuilds it. Selected excerpts are fenced as untrusted reference data. Missing, unsupported,
+failed or slow retrieval falls back to the idea-only prompt while the request is live. The portal's loading
+stages are client-only estimates, not server progress.
+The [issue plan](../plans/issue-78/plan.md)'s original working-copy breakdown and acceptance wording predate
+the [GitHub REST decision](../plans/issue-78/adr.md); they do not describe the current implementation.
 
 ## 6. Building blocks
 

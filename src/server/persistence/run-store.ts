@@ -214,7 +214,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const due = db.prepare<[number, number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
       AND (
         ((state<>'awaiting_approval' OR work_mode='github_managed')
-          AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
+          AND (state<>'needs_attention' OR attention_code IN
+            ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED','VISUAL_EVIDENCE_INVALID'))
           AND (state<>'needs_recovery' OR resume_state='planning'
             OR (resume_state='ready_for_review' AND attention_code='EFFECT_UNCERTAIN'
               AND EXISTS (SELECT 1 FROM run_additional_passes pass

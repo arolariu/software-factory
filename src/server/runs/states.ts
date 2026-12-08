@@ -1,10 +1,18 @@
 import {
   runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
-  type RunState,
+  type RunState, type SessionRecord,
 } from './types.js';
 import { createWorkMode } from './work-modes.js';
 
 export type Availability = { available: true } | { available: false; reasonCode: string };
+export const visualEvidencePrefix = 'mention:visual-evidence:';
+export const visualEvidenceSubjectPrefix = (pullNumber: number) => `${visualEvidencePrefix}${pullNumber}:`;
+export function isVisualEvidenceSession(
+  session: Pick<SessionRecord, 'active' | 'role' | 'pieceId' | 'pendingTurnId'>,
+): boolean {
+  return session.active && session.role === 'resolver' && session.pieceId === null
+    && (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false);
+}
 
 const terminal = new Set<RunState>(terminalRunStates);
 const progressing = new Set<PieceState>(['pending', 'filed', 'implementing', 'in_review', 'revising']);
@@ -44,9 +52,9 @@ export function deriveWorkingState(pieces: readonly PieceRecord[]):
 
 export function runActions(input: {
   run: RunRecord; revisions: readonly RevisionRecord[]; pieces: readonly PieceRecord[]; resolverActive?: boolean;
-  additionalPassActive?: boolean; mergeActive?: boolean; supportsAdditionalPass?: boolean;
-}): Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'retryConflicts' | 'recheck' | 'merge' | 'additionalPass' | 'stop', Availability> {
-  const { run, revisions, pieces, resolverActive = false, additionalPassActive = false, mergeActive = false,
+  visualFixActive?: boolean; additionalPassActive?: boolean; mergeActive?: boolean; supportsAdditionalPass?: boolean;
+}): Record<'approve' | 'requestChanges' | 'reject' | 'retryPlanning' | 'retryConflicts' | 'retryVisualEvidence' | 'recheck' | 'merge' | 'additionalPass' | 'stop', Availability> {
+  const { run, revisions, pieces, resolverActive = false, visualFixActive = false, additionalPassActive = false, mergeActive = false,
     supportsAdditionalPass = createWorkMode(run.workMode).additionalPass === true } = input;
   const ended = terminalReason(run.state);
   const halted = haltReason(run.state);
@@ -54,7 +62,7 @@ export function runActions(input: {
   const latestRevision = Math.max(0, ...revisions.map(({ revision }) => revision));
   const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
   const conflictRecheck = run.attentionCode?.startsWith('CONFLICT_') === true ||
-    (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null);
+    (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null) || run.attentionCode === 'VISUAL_EVIDENCE_INVALID';
   const conflictRetry = run.attentionCode?.startsWith('CONFLICT_') === true;
   return {
     approve: availability(ended, awaiting),
@@ -65,6 +73,11 @@ export function runActions(input: {
       check(run.workMode === 'github_managed', 'NOT_NEEDED'),
       check(!resolverActive, 'SESSION_ACTIVE'),
       check(run.state === 'needs_attention' && conflictRetry, 'NOT_NEEDED'),
+      check(run.pull !== null, 'NO_PULL_REQUEST')),
+    retryVisualEvidence: availability(halted, pullClosedReason(run),
+      check(run.workMode === 'github_managed', 'NOT_NEEDED'),
+      check(!resolverActive && !visualFixActive, 'SESSION_ACTIVE'),
+      check(run.state === 'needs_attention' && run.attentionCode === 'VISUAL_EVIDENCE_INVALID', 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),
     recheck: availability(halted, pullClosedReason(run), check(
       run.state === 'needs_recovery' || uncertain || (run.state === 'needs_attention' && conflictRecheck), 'NOTHING_TO_RECHECK')),

@@ -192,6 +192,21 @@ This is factory-managed's input to the runtime contract design's mapping. The ad
 
 ## Design, part 2: drafting
 
+The current Issues AI draft endpoint is distinct from the versioned flow proposed below. For GitHub.com,
+the factory reads the default branch through bounded REST requests and sparsely indexes regular text under
+root `docs/`, `adr/`, and `adrs/`, including `docs/adr/`. It caches the index in memory by connection,
+repository and revision, invalidates it on repository refresh, and rebuilds it when the revision changes.
+There is no local checkout. The factory ranks excerpts against the owner's input and sends a bounded selection
+in a `repository-documents` untrusted-data fence; the offline session has no repository tools. Missing,
+unsupported, failed or slow retrieval leaves the idea-only prompt intact if the request remains live. The
+response contract and available-label filtering remain unchanged. See the [grounding decision](../../plans/issue-78/adr.md).
+
+The Issues composer overlays title, description and labels with loading placeholders without replacing the
+saved draft. Extracting, ranking and building stages are advisory client timers, not server phase events;
+progress stays below completion. A polite status and reduced-motion styling accompany them. Success applies
+the validated response together; failure, cancellation, connection changes and destruction clear the cues
+without losing the prior draft.
+
 ### The draft and its prompt
 
 The owner opens **New work item** on the Workbench for a connection, writes a goal, and can pick existing work items and an issue template. The factory creates an `open` draft and runs the first turn; each later turn starts from an owner message. Each valid proposal from the session, and each save by the owner, is a new version. **Create** publishes the version the owner sees. [M3](../../architecture/diagrams/m3-draft-states.md) draws the states.
@@ -230,6 +245,15 @@ interface DraftProposal {
 ```
 
 The factory parses the block, checks the schema, then the vocabulary: the type, GitHub labels, areas and iterations must exist in the snapshot; Azure DevOps tags may be new, an assumption the connectors design confirms. An invalid block gets one correction turn listing the errors; if that block is invalid too, the reply is kept, no version is made, and the editor shows the errors.
+
+The same validation owns the visual-evidence format for work that is classified as frontend-related by the `frontend`, `ui`, `ux`, or `accessibility` label, or by UI/UX behavior in the owner input. A frontend draft's body has a `## Before and after` section with two labeled Markdown image placeholders:
+
+```markdown
+![Before: describe the previous or absent UI state](BEFORE_SCREENSHOT_URL)
+![After: describe the expected implemented UI state](AFTER_SCREENSHOT_URL)
+```
+
+The placeholders include descriptive alt text and capture instructions. Generate and Enhance both use this format; an invalid response gets a correction turn. For wholly new UI, Before captures the prior empty state or absence of the control, not an imagined old implementation. At draft and manual **Create** time the placeholders are valid; implementation must replace them with real attached images before the later pull-request readiness gate. A label or behavior change is classified again when the owner publishes. Non-frontend work does not need the section. The [proposed visual-evidence decision](../../plans/issue-77/adr.md) specifies the section boundaries and validation modes.
 
 A valid proposal becomes a version authored by `session` after neutralization: every `@` is broken, and `<!--` and `&` references are escaped, as PR #22 does. The owner's saves become versions authored by `owner`, kept as typed.
 

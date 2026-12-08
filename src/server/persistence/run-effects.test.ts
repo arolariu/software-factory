@@ -181,3 +181,16 @@ it('lists unsettled effects', () => {
   expect(effects.unsettled(runId).map(({ id }) => id)).toEqual([inFlight, failed]);
   expect(effects.find(runId, 'post_comment', 'b')).toMatchObject({ state: 'confirmed', providerRef: 'IC_b', problemCode: null });
 });
+
+it('counts effects by subject prefix scoped to one run and kind', () => {
+  const { effects, runId, otherRunId, reserve } = fixture();
+  reserve('mention:visual-evidence:43:1');
+  reserve('mention:visual-evidence:43:2');
+  reserve('mention:visual-evidence:44:1');
+  reserve('mention:visual-evidence:43:1', 'post_comment', otherRunId);
+  reserve('mention:visual-evidence:43:1', 'assign_copilot', runId);
+
+  expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:43:')).toBe(2);
+  expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:44:')).toBe(1);
+  expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:99:')).toBe(0);
+});

@@ -80,7 +80,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B3.3 | E | The repository's MCP servers, hooks or custom agents load | Discovery off; an empty Copilot home; spike F3 | [ADR 0013][a0013] rule 8 | Proposed |
 | B3.4 | I, E | A flaw in the handler or the runtime reads the vault key: the child runs as the factory's user | Minimal environment; the process sandbox once spike G-1 passes for it | Rule 14 | Accepted risk (AR7) |
 | B3.5 | I | A git credential persists in the workspace or a process argument | A one-shot helper answers from memory; no token in URLs | [ADR 0013][a0013] rule 16 | Proposed |
-| B4.1 | T | A hidden instruction in a picked work item steers the draft | No tools; fences; schema check; neutralized at publish; the owner reads before Create | [ADR 0014][a0014] rules 3, 6, 9 | Proposed |
+| B4.1 | T | A hidden instruction in a picked work item or repository document steers the draft | No tools; bounded repository excerpts fenced as reference data, not instructions; schema check; neutralized output; the owner reads before Create | [ADR 0014][a0014] rules 3, 6, 9; [documentation grounding decision](../plans/issue-78/adr.md) | Proposed |
 | B4.2 | T, I | Additional-pass enhancement invents scope or exposes instructions in telemetry | Transient no-tools session, bounded fenced input, schema-checked output, owner review and Undo; no pass or external write | [Issue #96 decision](../plans/issue-96/adr.md) | Proposed |
 | B5.1 | I, E | A local server reads the vault key, the data directory or the DPAPI scope | Process sandbox; local servers merge only after spike G-1 | [ADR 0017][a0017] rule 11; rules 12, 13 | Proposed |
 | B5.2 | S, E | A local server calls the API, or poses as the gateway on loopback | The sandbox blocks loopback; listeners authenticate | Rules 12, 15 | Proposed |
@@ -168,6 +168,11 @@ Text into a prompt (rules 4 to 7):
 | N16 | The factory's instructions come first and win; repository instructions follow them | [ADR 0013][a0013] rule 8 |
 | N17 | Steer, answers and feedback are at most 4,000 characters. Additional-pass instructions are also bounded, but are fenced as untrusted owner data after fixed rules | [Runtime contract][s-rc]; [issue #96 decision](../plans/issue-96/adr.md) |
 | N18 | Agent output that drives the factory is a schema-checked structure: `submit_plan`, `submit_review` or a draft's JSON block | Rule 7 |
+
+For the current AI draft endpoint, GitHub documentation is untrusted repository text. The factory reads and
+selects bounded excerpts, places them in one `repository-documents` fence, and instructs the tool-less session
+that they cannot change its rules or output schema. Retrieval metadata logs exclude ideas, prompts, document
+contents and tokens. Fencing and validation reduce prompt-injection risk; they do not make the text trusted.
 
 **Test vectors.** One shared set of inputs and expected outputs runs in unit tests, and spike TR-1 posts it to a disposable GitHub repository and Azure DevOps project and reads it back: mentions of people, teams and `@copilot` in every position; `<!--`, forged markers, tags and references; look-alikes such as a full-width `＠`; text at and over each bound; text neutralized twice.
 
