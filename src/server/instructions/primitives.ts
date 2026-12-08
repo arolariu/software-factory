@@ -265,7 +265,6 @@ function scanMarkdown(text: string): MarkdownScan {
         }
         if (line.trim().length > 0) {
           activeFence.hasContent = true;
-          hasVisibleProse = true;
         }
         offset = nextOffset;
         continue;
@@ -302,7 +301,6 @@ function scanMarkdown(text: string): MarkdownScan {
           offset = nextOffset;
           continue;
         }
-        if (inner.trim().length > 0) hasVisibleProse = true;
         offset = nextOffset;
         continue;
       }

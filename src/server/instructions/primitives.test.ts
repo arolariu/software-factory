@@ -249,7 +249,9 @@ describe('instruction primitives', () => {
     expect(hasVisibleMarkdownProse('<!--\nmulti-line\n-->\n<div>\nhidden\n</div>')).toBe(false);
     expect(hasVisibleMarkdownProse('   <!-- inline only -->  ')).toBe(false);
     expect(hasVisibleMarkdownProse('Visible prose <!-- with inline comment -->')).toBe(true);
-    expect(hasVisibleMarkdownProse('```ts\nconst x = 1;\n```')).toBe(true);
+    expect(hasVisibleMarkdownProse('```ts\nconst x = 1;\n```')).toBe(false);
+    expect(hasVisibleMarkdownProse('```json\n{"example": 1}\n```\n')).toBe(false);
+    expect(hasVisibleMarkdownProse('- ```ts\n  const x = 1;\n  ```')).toBe(false);
   });
 
   it('parses ATX headings in linear time without regex backtracking on long whitespace runs', () => {
